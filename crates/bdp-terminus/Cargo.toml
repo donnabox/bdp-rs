@@ -1,0 +1,16 @@
+[package]
+name = "bdp-terminus"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+bdp-primitives = { path = "../bdp-primitives" }
+bytes = "1"
+serde_json = { version = "1", features = ["raw_value"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync"] }
+terminus-store = "0.20"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+tempfile = "3"

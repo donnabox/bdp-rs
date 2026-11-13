@@ -4,6 +4,7 @@ members = [
     "crates/bdp-primitives",
     "crates/bdp-postgres",
     "crates/bdp-fs",
+    "crates/bdp-terminus",
 ]
 
 [workspace.package]
