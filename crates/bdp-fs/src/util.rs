@@ -40,10 +40,8 @@ pub fn encode_id(id: &str) -> String {
     out
 }
 
-/// Inverse of [`encode_id`] — kept so a resource's id is recoverable from its path alone (the
-/// git-history/scan path can lean on it). Not yet exercised by the in-memory scan, which trusts
-/// the `id` stored in each file.
-#[allow(dead_code)]
+/// Inverse of [`encode_id`] — recovers a resource's id from its file stem (markdown projection:
+/// the file path IS the id).
 pub fn decode_id(stem: &str) -> String {
     let bytes = stem.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -65,10 +63,12 @@ pub fn decode_id(stem: &str) -> String {
 /// An RFC 3339 UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`) for "now". Hand-rolled so the crate needs
 /// no date dependency; opaque to the protocol (`Timestamp` is just a string).
 pub fn now_rfc3339() -> String {
-    let secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
+    rfc3339_from_system(SystemTime::now())
+}
+
+/// RFC 3339 UTC for an arbitrary `SystemTime` (e.g. a file's mtime).
+pub fn rfc3339_from_system(t: SystemTime) -> String {
+    let secs = t.duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
     rfc3339_from_unix(secs)
 }
 

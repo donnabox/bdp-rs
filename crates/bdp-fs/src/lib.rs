@@ -18,9 +18,11 @@ use bdp_primitives::*;
 
 mod filter;
 mod jsonptr;
+mod markdown;
 mod store;
 mod util;
 
+pub use store::Options as FsOptions;
 use store::{CommittedWrite, Inner};
 
 /// A filesystem-backed, opened BDP scope rooted at `root`.
@@ -34,9 +36,14 @@ pub struct FsScope {
 }
 
 impl FsScope {
-    /// Open (or create) the on-disk store for `scope` under `root`.
+    /// Open (or create) the on-disk store for `scope` under `root`, with markdown projection ON.
     pub fn open(root: PathBuf, scope: Scope) -> Result<Self, BdpError> {
-        let inner = Inner::open(&root, scope.clone())?;
+        Self::open_with(root, scope, FsOptions::default())
+    }
+
+    /// Open with explicit [`FsOptions`] (e.g. to turn markdown projection off).
+    pub fn open_with(root: PathBuf, scope: Scope, opts: FsOptions) -> Result<Self, BdpError> {
+        let inner = Inner::open(&root, scope.clone(), opts)?;
         Ok(Self { root, scope, inner: Mutex::new(inner) })
     }
 

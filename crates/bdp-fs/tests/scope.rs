@@ -5,7 +5,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use bdp_fs::FsScope;
+use bdp_fs::{FsOptions, FsScope};
 use bdp_primitives::*;
 use bytes::Bytes;
 use serde_json::{json, Value};
@@ -249,6 +249,80 @@ fn reopen_reloads_state_from_disk() {
     let rep = block_on(s2.get(&rid("p1"), None)).unwrap().value.unwrap();
     assert_eq!(props(&rep), json!({"status": "open"}));
     assert!(matches!(block_on(s2.get(&rid("p2"), None)), Err(BdpError::NotFound(_))));
+}
+
+// ---- markdown projection -----------------------------------------------------
+
+/// Write a markdown file directly into the scope's resources dir (as if hand-authored / dropped in).
+fn write_md(dir: &TmpDir, id: &str, content: &str) {
+    let res = dir.0.join("_this").join("resources");
+    fs::create_dir_all(&res).unwrap();
+    fs::write(res.join(format!("{id}.md")), content).unwrap();
+}
+
+#[test]
+fn markdown_file_projected_as_bead() {
+    let dir = tmp();
+    write_md(
+        &dir,
+        "note-1",
+        "---\nstatus: open\nprio: 2\ntags: [x, y]\n---\n# Title\n\nHello world.",
+    );
+    let s = scope(&dir); // markdown projection ON by default
+
+    let rep = block_on(s.get(&rid("note-1"), None)).unwrap().value.unwrap();
+    assert_eq!(kind_of(&rep), "note"); // default kind for projected markdown
+    assert_eq!(
+        props(&rep),
+        json!({"status": "open", "prio": 2, "tags": ["x", "y"], "body": "# Title\n\nHello world."})
+    );
+
+    // it also shows up in list
+    let ids = block_on(s.list(&ListFilter::default(), Page::default())).unwrap().value.unwrap();
+    assert_eq!(ids.len(), 1);
+    assert_eq!(&*ids[0].id.0, "note-1");
+}
+
+#[test]
+fn markdown_projection_can_be_disabled() {
+    let dir = tmp();
+    write_md(&dir, "note-off", "---\nk: v\n---\nbody");
+    let s = FsScope::open_with(dir.0.clone(), Scope::This, FsOptions { markdown: false, markdown_kind: "note".into() }).unwrap();
+    assert!(matches!(block_on(s.get(&rid("note-off"), None)), Err(BdpError::NotFound(_))));
+}
+
+#[test]
+fn mutating_markdown_bead_promotes_to_json() {
+    let dir = tmp();
+    write_md(&dir, "m1", "---\nstatus: open\n---\noriginal body");
+    let res = dir.0.join("_this").join("resources");
+    {
+        let s = scope(&dir);
+        // full-state replace via put -> promotes to JSON, removes the .md shadow
+        block_on(s.put(rid("m1"), body("task", json!({"status": "done"}), json!({})))).unwrap();
+    }
+    assert!(res.join("m1.json").exists(), "json should exist after mutation");
+    assert!(!res.join("m1.md").exists(), "md shadow should be gone");
+
+    // reopen: served from json now
+    let s2 = scope(&dir);
+    let rep = block_on(s2.get(&rid("m1"), None)).unwrap().value.unwrap();
+    assert_eq!(kind_of(&rep), "task");
+    assert_eq!(props(&rep), json!({"status": "done"}));
+}
+
+#[test]
+fn json_wins_over_markdown_for_same_id() {
+    let dir = tmp();
+    // first create a json-backed bead, then drop a competing .md with the same id
+    {
+        let s = scope(&dir);
+        block_on(s.put(rid("dup"), body("issue", json!({"src": "json"}), json!({})))).unwrap();
+    }
+    write_md(&dir, "dup", "---\nsrc: markdown\n---\nbody");
+    let s2 = scope(&dir);
+    let rep = block_on(s2.get(&rid("dup"), None)).unwrap().value.unwrap();
+    assert_eq!(props(&rep), json!({"src": "json"}), "json authoritative over md");
 }
 
 // ---- derived edge index (prototype $ref convention) --------------------------

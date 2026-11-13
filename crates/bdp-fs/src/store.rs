@@ -67,17 +67,34 @@ pub struct EdgeRow {
 // In-memory state (mirrors the resources/ directory)
 // =============================================================================
 
+/// Open-time knobs. `markdown` projection is ON by default: `.md` files with front matter are read
+/// as beads (front matter -> properties, body -> `properties.body`).
+#[derive(Clone, Debug)]
+pub struct Options {
+    pub markdown: bool,
+    pub markdown_kind: String,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Options { markdown: true, markdown_kind: "note".to_string() }
+    }
+}
+
 pub struct Inner {
     scope: Scope,
     res_dir: PathBuf, // root/<scope-dir>/resources
     beads: HashMap<String, StoredBead>,
     edges: HashMap<String, Vec<EdgeRow>>,
     alloc_counter: u64,
+    opts: Options,
 }
 
 impl Inner {
     /// Open (or create) the store for `scope` under `root`, loading the current resource files.
-    pub fn open(root: &Path, scope: Scope) -> Result<Inner, BdpError> {
+    /// JSON files are the store's own authoritative writes; `.md` files are projected in (and lose
+    /// to a `.json` of the same id).
+    pub fn open(root: &Path, scope: Scope, opts: Options) -> Result<Inner, BdpError> {
         let key = scope_key(&scope);
         let sub = if key.is_empty() { "_this".to_string() } else { sanitize(&key) };
         let res_dir = root.join(sub).join("resources");
@@ -85,20 +102,37 @@ impl Inner {
 
         let mut beads = HashMap::new();
         let mut edges = HashMap::new();
+        let mut md_paths = Vec::new();
         for entry in fs::read_dir(&res_dir).map_err(io("read resources dir"))? {
             let entry = entry.map_err(io("read dir entry"))?;
             let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("json") {
-                continue; // skip .tmp and anything else
+            match path.extension().and_then(|e| e.to_str()) {
+                Some("json") => {
+                    let bytes = fs::read(&path).map_err(io("read resource file"))?;
+                    let bead: StoredBead = serde_json::from_slice(&bytes).map_err(|e| {
+                        BdpError::Backend(format!("resource {} corrupt: {e}", path.display()))
+                    })?;
+                    edges.insert(bead.id.clone(), derive_edges(&bead));
+                    beads.insert(bead.id.clone(), bead);
+                }
+                Some("md") if opts.markdown => md_paths.push(path),
+                _ => {} // skip .tmp and anything else
             }
-            let bytes = fs::read(&path).map_err(io("read resource file"))?;
-            let bead: StoredBead = serde_json::from_slice(&bytes)
-                .map_err(|e| BdpError::Backend(format!("resource {} corrupt: {e}", path.display())))?;
+        }
+
+        // Second pass: project `.md` files, but only for ids a `.json` did not already claim.
+        for path in md_paths {
+            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else { continue };
+            let id = decode_id(stem);
+            if beads.contains_key(&id) {
+                continue; // json wins
+            }
+            let bead = md_bead(&path, &id, &opts.markdown_kind)?;
             edges.insert(bead.id.clone(), derive_edges(&bead));
             beads.insert(bead.id.clone(), bead);
         }
 
-        Ok(Inner { scope, res_dir, beads, edges, alloc_counter: 0 })
+        Ok(Inner { scope, res_dir, beads, edges, alloc_counter: 0, opts })
     }
 
     fn in_scope(&self, s: &Scope) -> bool {
@@ -179,11 +213,23 @@ impl Inner {
             }
         }
 
-        // Persist: writes first, then removals (both via atomic per-file ops).
+        // Persist: writes first, then removals (both via atomic per-file ops). A mutated
+        // md-projected bead is promoted to JSON (its shadow `.md` is removed); a delete removes
+        // whichever file(s) back the id.
         for (id, state) in &staged {
             match state {
-                Some(bead) => self.write_bead_file(bead)?,
-                None => self.remove_bead_file(id)?,
+                Some(bead) => {
+                    self.write_bead_file(bead)?;
+                    if self.opts.markdown {
+                        self.remove_file(&self.md_path(id))?;
+                    }
+                }
+                None => {
+                    self.remove_file(&self.bead_path(id))?;
+                    if self.opts.markdown {
+                        self.remove_file(&self.md_path(id))?;
+                    }
+                }
             }
         }
 
@@ -351,19 +397,59 @@ impl Inner {
         self.res_dir.join(format!("{}.json", encode_id(id)))
     }
 
+    fn md_path(&self, id: &str) -> PathBuf {
+        self.res_dir.join(format!("{}.md", encode_id(id)))
+    }
+
     fn write_bead_file(&self, bead: &StoredBead) -> Result<(), BdpError> {
         let bytes = serde_json::to_vec_pretty(bead)
             .map_err(|e| BdpError::Backend(format!("serialize resource: {e}")))?;
         atomic_write(&self.bead_path(&bead.id), &bytes)
     }
 
-    fn remove_bead_file(&self, id: &str) -> Result<(), BdpError> {
-        match fs::remove_file(self.bead_path(id)) {
+    fn remove_file(&self, path: &Path) -> Result<(), BdpError> {
+        match fs::remove_file(path) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(e) => Err(BdpError::Backend(format!("remove resource: {e}"))),
         }
     }
+}
+
+/// Build a bead by projecting a markdown file: front matter -> `properties`, body -> `properties.body`.
+/// `created_at`/`updated_at` come from the file's mtime; `kind` is the configured default (no
+/// reserved front-matter keys yet). Provenance inception is `import` (projected from an external file).
+fn md_bead(path: &Path, id: &str, default_kind: &str) -> Result<StoredBead, BdpError> {
+    let content = fs::read_to_string(path).map_err(io("read markdown file"))?;
+    let (front, body) = crate::markdown::parse(&content);
+    let mut props = match front {
+        Value::Object(m) => m,
+        _ => serde_json::Map::new(),
+    };
+    props.insert("body".to_string(), Value::String(body));
+
+    let ts = fs::metadata(path)
+        .and_then(|m| m.modified())
+        .map(rfc3339_from_system)
+        .unwrap_or_else(|_| now_rfc3339());
+
+    Ok(StoredBead {
+        id: id.to_string(),
+        kind: default_kind.to_string(),
+        type_scope: None,
+        type_id: None,
+        type_rev: None,
+        created_at: ts.clone(),
+        updated_at: ts.clone(),
+        properties: value_to_raw(Value::Object(props)),
+        metadata: value_to_raw(Value::Object(serde_json::Map::new())),
+        provenance: StoredProvenance {
+            principals: vec![],
+            inception: "import".into(),
+            committed_at: ts,
+            message: None,
+        },
+    })
 }
 
 enum Planned {
