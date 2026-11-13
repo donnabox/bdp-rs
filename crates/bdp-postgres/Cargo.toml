@@ -7,4 +7,10 @@ publish = false
 [dependencies]
 bdp-primitives = { path = "../bdp-primitives" }
 bytes = "1"
-# wired next: tokio, sqlx (postgres, runtime-tokio), serde_json
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+tokio-postgres = "0.7"
+serde_json = "1"
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
