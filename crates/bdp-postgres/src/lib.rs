@@ -8,8 +8,11 @@
 //! the append-log, atomic per `apply`). `patch`, `list`, `changes`, edge re-derivation and the
 //! acyclicity check are the next increment.
 
+use std::collections::BTreeSet;
+
 use bdp_primitives::*;
 use bytes::Bytes;
+use tokio_postgres::error::SqlState;
 use tokio_postgres::{Client, NoTls};
 use uuid::Uuid;
 
@@ -59,6 +62,83 @@ impl PgScope {
             .await
             .map_err(be)?;
         Ok(row.map(|r| Head { rev: r.get(0), op: r.get(1), created_at: r.get(2), kind: r.get(3) }))
+    }
+
+    /// Re-derive the holder's edge rows in the SAME transaction as its revision append (model §5),
+    /// then run the family-scoped acyclicity reachability check (model §6). Delete-then-insert =
+    /// the "current" projection. A uniqueness clash -> `Conflict(Uniqueness)`; a cycle ->
+    /// `Conflict(Cycle)`. This is the advertised GRAPH capability, enforced on write.
+    async fn rederive_edges(&self, scope: &str, id: &str, props: &RawJson, rev: &str) -> Result<(), BdpError> {
+        self.client
+            .execute("delete from edges where scope=$1 and from_id=$2", &[&scope, &id])
+            .await
+            .map_err(be)?;
+        let edges = derive_edges(scope, props);
+        let mut families: BTreeSet<String> = BTreeSet::new();
+        for e in &edges {
+            let r = self
+                .client
+                .execute(
+                    "insert into edges (scope,fromprop,from_id,to_scope,to_id,idx,family,rev) \
+                     values ($1,$2,$3,$4,$5,$6,$7,$8)",
+                    &[&scope, &e.fromprop, &id, &e.to_scope, &e.to_id, &e.idx, &e.family, &rev],
+                )
+                .await;
+            if let Err(err) = r {
+                if err.as_db_error().map(|d| d.code() == &SqlState::UNIQUE_VIOLATION).unwrap_or(false) {
+                    return Err(BdpError::Conflict(ConstraintViolation::Uniqueness {
+                        fromprop: e.fromprop.clone(),
+                        to: ResourceId::head(scope_from_str(&e.to_scope), Id(e.to_id.clone().into())),
+                    }));
+                }
+                return Err(be(err));
+            }
+            families.insert(e.family.clone());
+        }
+        for fam in &families {
+            if self.reaches_self(scope, id, fam).await? {
+                return Err(BdpError::Conflict(ConstraintViolation::Cycle {
+                    family: fam.clone(),
+                    from: ResourceId::head(Scope::Named(ScopeName(scope.into())), Id(id.into())),
+                    to: ResourceId::head(Scope::Named(ScopeName(scope.into())), Id(id.into())),
+                }));
+            }
+        }
+        Ok(())
+    }
+
+    /// Family-scoped reachability: can `id` reach itself following `family` edges? (A cycle.) The
+    /// one constraint that is a graph query in the write path (model §6) — a recursive CTE.
+    async fn reaches_self(&self, scope: &str, id: &str, family: &str) -> Result<bool, BdpError> {
+        let row = self
+            .client
+            .query_opt(
+                "with recursive reach(node) as ( \
+                    select to_id from edges where scope=$1 and from_id=$2 and family=$3 \
+                    union \
+                    select e.to_id from edges e join reach r on e.from_id = r.node \
+                      where e.scope=$1 and e.family=$3 \
+                 ) select 1 from reach where node=$2 limit 1",
+                &[&scope, &id, &family],
+            )
+            .await
+            .map_err(be)?;
+        Ok(row.is_some())
+    }
+
+    /// Test/inspection hook: the current derived edges for a holder as (fromprop, to_id, family).
+    #[doc(hidden)]
+    pub async fn edges_from(&self, id: &str) -> Result<Vec<(String, String, String)>, BdpError> {
+        let scope = self.scope_name.clone();
+        let rows = self
+            .client
+            .query(
+                "select fromprop, to_id, family from edges where scope=$1 and from_id=$2 order by fromprop, to_id",
+                &[&scope, &id],
+            )
+            .await
+            .map_err(be)?;
+        Ok(rows.iter().map(|r| (r.get(0), r.get(1), r.get(2))).collect())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -123,6 +203,7 @@ impl PgScope {
                 let (props, meta) = (json_str(&body.properties), json_str(&body.metadata));
                 self.insert(&scope, &id_s, &rev, body.kind.0.as_ref(), ts.as_deref(), ti.as_deref(),
                     Some(&props), Some(&meta), "create", &prov, None, txn, None).await?;
+                self.rederive_edges(&scope, &id_s, &body.properties, &rev).await?;
                 Ok(WriteResult {
                     reference: ResourceId::pinned(Scope::Named(ScopeName(scope.into())), Id(id_s.into()), Rev(rev.into())),
                     created: true,
@@ -144,6 +225,7 @@ impl PgScope {
                 let (props, meta) = (json_str(&body.properties), json_str(&body.metadata));
                 self.insert(&scope, &id_s, &rev, body.kind.0.as_ref(), ts.as_deref(), ti.as_deref(),
                     Some(&props), Some(&meta), op, &prov, prev.as_deref(), txn, created_at.as_deref()).await?;
+                self.rederive_edges(&scope, &id_s, &body.properties, &rev).await?;
                 Ok(WriteResult {
                     reference: ResourceId::pinned(target.scope.clone(), target.id.clone(), Rev(rev.into())),
                     created,
@@ -170,6 +252,11 @@ impl PgScope {
                 let prov = prov_json("delete", prev.as_deref());
                 self.insert(&scope, &id_s, &rev, &kind, None, None, None, None, "delete", &prov,
                     prev.as_deref(), txn, created_at.as_deref()).await?;
+                // tombstone drops the holder's edges (the ref-properties are gone)
+                self.client
+                    .execute("delete from edges where scope=$1 and from_id=$2", &[&scope, &id_s])
+                    .await
+                    .map_err(be)?;
                 Ok(WriteResult {
                     reference: ResourceId::pinned(target.scope.clone(), target.id.clone(), Rev(rev.into())),
                     created: false,
@@ -210,6 +297,64 @@ fn prov_json(inception: &str, prev: Option<&str>) -> String {
     serde_json::json!({ "principals": [], "inception": inception, "previousRevision": prev }).to_string()
 }
 
+/// A derived edge — the runtime form of one `edges` row (scope/from/rev filled at insert time).
+struct Edge {
+    fromprop: String,
+    to_scope: String,
+    to_id: String,
+    idx: Option<i32>,
+    family: String,
+}
+
+/// Re-derive a bead's ref-property edges from its `properties`. A ref is a natural-JSON
+/// `ResourceIdentifier` — an object with a string `id` (optional `scope`). A top-level property
+/// that is a ref -> one edge; an array of refs -> one edge per element (carrying `idx`). `family`
+/// defaults to the property name (leaf == super for now; real family grouping arrives with Types).
+/// Set semantics: deduped on (fromprop, to_id).
+fn derive_edges(scope_name: &str, props: &RawJson) -> Vec<Edge> {
+    let v: serde_json::Value = serde_json::from_slice(&props.0).unwrap_or(serde_json::Value::Null);
+    let mut out: Vec<Edge> = Vec::new();
+    let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
+    if let serde_json::Value::Object(map) = v {
+        for (k, val) in map {
+            match &val {
+                serde_json::Value::Object(_) => {
+                    if let Some(e) = as_ref(&k, &val, None, scope_name) {
+                        if seen.insert((e.fromprop.clone(), e.to_id.clone())) {
+                            out.push(e);
+                        }
+                    }
+                }
+                serde_json::Value::Array(arr) => {
+                    for (i, el) in arr.iter().enumerate() {
+                        if let Some(e) = as_ref(&k, el, Some(i as i32), scope_name) {
+                            if seen.insert((e.fromprop.clone(), e.to_id.clone())) {
+                                out.push(e);
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+fn as_ref(prop: &str, val: &serde_json::Value, idx: Option<i32>, scope_name: &str) -> Option<Edge> {
+    let obj = val.as_object()?;
+    let id = obj.get("id")?.as_str()?;
+    let to_scope = obj.get("scope").and_then(|s| s.as_str()).unwrap_or(scope_name).to_string();
+    Some(Edge { fromprop: prop.to_string(), to_scope, to_id: id.to_string(), idx, family: prop.to_string() })
+}
+
+fn scope_from_str(s: &str) -> Scope {
+    match s {
+        "WEB" => Scope::Web,
+        n => Scope::Named(ScopeName(n.into())),
+    }
+}
+
 fn one(r: WriteResult) -> BdpResult<WriteResult> {
     let rev = r.reference.rev.clone();
     BdpResult::ok(r).with_protocol(ProtocolMeta { rev, ..Default::default() })
@@ -222,7 +367,7 @@ impl BdpScope for PgScope {
             PrimitiveCapabilities::Create(CreateCaps { server_allocates_id: true, client_proposed_id: true }),
             PrimitiveCapabilities::Put(PutCaps {}),
             PrimitiveCapabilities::Delete(DeleteCaps { if_match: true }),
-            PrimitiveCapabilities::Apply(ApplyCaps { max_writes: None, acyclicity: false }),
+            PrimitiveCapabilities::Apply(ApplyCaps { max_writes: None, acyclicity: true }),
         ]
     }
 
@@ -366,5 +511,61 @@ mod tests {
         assert!(r.is_err(), "apply should fail");
         let got = s.get(&ResourceId::head(Scope::This, good.clone()), None).await;
         assert!(matches!(got, Err(BdpError::NotFound(_))), "rolled back; got {got:?}");
+    }
+
+    // --- graph capability: edge derivation + acyclicity on write ---
+
+    /// A bead with a single `dependsOn` ref property.
+    fn dep(to: &str) -> CreateBody {
+        body("Task", &format!(r#"{{"dependsOn":{{"id":"{to}"}}}}"#))
+    }
+
+    #[tokio::test]
+    async fn edges_derived_from_ref_property() {
+        let s = scope().await;
+        s.put(ResourceId::head(Scope::This, Id("A".into())), dep("B")).await.unwrap();
+        let edges = s.edges_from("A").await.unwrap();
+        assert_eq!(edges, vec![("dependsOn".to_string(), "B".to_string(), "dependsOn".to_string())]);
+    }
+
+    #[tokio::test]
+    async fn self_loop_rejected() {
+        let s = scope().await;
+        let r = s.put(ResourceId::head(Scope::This, Id("X".into())), dep("X")).await;
+        assert!(matches!(r, Err(BdpError::Conflict(ConstraintViolation::Cycle { .. }))), "got {r:?}");
+        // the write rolled back: X was never committed
+        let got = s.get(&ResourceId::head(Scope::This, Id("X".into())), None).await;
+        assert!(matches!(got, Err(BdpError::NotFound(_))), "got {got:?}");
+    }
+
+    #[tokio::test]
+    async fn cycle_rejected_and_rolled_back() {
+        let s = scope().await;
+        s.put(ResourceId::head(Scope::This, Id("A".into())), dep("B")).await.unwrap();
+        s.put(ResourceId::head(Scope::This, Id("B".into())), dep("C")).await.unwrap();
+        s.put(ResourceId::head(Scope::This, Id("C".into())), body("Task", "{}")).await.unwrap();
+        // C -> A would close A -> B -> C -> A
+        let r = s.put(ResourceId::head(Scope::This, Id("C".into())), dep("A")).await;
+        assert!(matches!(r, Err(BdpError::Conflict(ConstraintViolation::Cycle { .. }))), "got {r:?}");
+        // C's failed write rolled back: no edge from C
+        assert!(s.edges_from("C").await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn acyclicity_cost_on_a_long_chain() {
+        let s = scope().await;
+        let n = 200usize;
+        for i in 0..n {
+            s.put(ResourceId::head(Scope::This, Id(format!("n{i}").into())), dep(&format!("n{}", i + 1)))
+                .await
+                .unwrap();
+        }
+        s.put(ResourceId::head(Scope::This, Id(format!("n{n}").into())), body("Task", "{}")).await.unwrap();
+        // close the loop: n{n} -> n0 makes the whole chain cyclic
+        let t = std::time::Instant::now();
+        let r = s.put(ResourceId::head(Scope::This, Id(format!("n{n}").into())), dep("n0")).await;
+        let elapsed = t.elapsed();
+        assert!(matches!(r, Err(BdpError::Conflict(ConstraintViolation::Cycle { .. }))), "got {r:?}");
+        println!("acyclicity: a back-edge over a {n}-deep chain was rejected in {elapsed:?}");
     }
 }
