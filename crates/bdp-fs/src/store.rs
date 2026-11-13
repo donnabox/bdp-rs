@@ -1,0 +1,532 @@
+//! The on-disk store behind `FsScope` — a plain 1:1 resource-per-path model. NO invented
+//! revisioning: each resource is exactly one file holding its current full state, and history is
+//! git's job (a later cut commits each `apply` as one git commit; `changes()` will read `git log`).
+//!
+//! Layout (per opened scope, under `root/<scope-dir>/`):
+//! ```text
+//!   resources/<encoded-id>.json   one file per resource = its current state (1:1 with the id)
+//! ```
+//! A write replaces (or removes) a resource file via temp-then-rename (atomic per file). An
+//! `apply` write-set validates every write against an in-memory snapshot BEFORE touching disk, so
+//! a write-set that fails validation leaves the store untouched. Writes are serialized by the
+//! `Mutex` around `Inner` in `lib.rs`.
+
+use std::collections::HashMap;
+use std::fs;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+
+use bdp_primitives::*;
+use bytes::Bytes;
+use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
+use serde_json::Value;
+
+use crate::util::*;
+
+// =============================================================================
+// On-disk serde model — one record per resource, current state only
+// =============================================================================
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct StoredBead {
+    pub id: String,
+    pub kind: String,
+    pub type_scope: Option<String>,
+    pub type_id: Option<String>,
+    pub type_rev: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+    pub properties: Box<RawValue>,
+    pub metadata: Box<RawValue>,
+    pub provenance: StoredProvenance,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct StoredProvenance {
+    pub principals: Vec<Value>,
+    pub inception: String, // "create" | "import" | "revive" | "unknown"
+    pub committed_at: String,
+    pub message: Option<String>,
+}
+
+/// A derived edge row (the traversal + constraint surface). Prototype convention: a ref is a
+/// property value shaped `{"$ref": {"scope"?: null|string, "id": string}}`; the relationship
+/// `family` is the property's leaf name until the Type layer supplies super-families. Rebuilt from
+/// a bead's properties on every write (kept in memory; git-free, revision-free).
+#[derive(Clone, Debug, PartialEq)]
+pub struct EdgeRow {
+    pub fromprop: String,
+    pub to_scope: String,
+    pub to_id: String,
+    pub idx: Option<u32>,
+    pub family: String,
+}
+
+// =============================================================================
+// In-memory state (mirrors the resources/ directory)
+// =============================================================================
+
+pub struct Inner {
+    scope: Scope,
+    res_dir: PathBuf, // root/<scope-dir>/resources
+    beads: HashMap<String, StoredBead>,
+    edges: HashMap<String, Vec<EdgeRow>>,
+    alloc_counter: u64,
+}
+
+impl Inner {
+    /// Open (or create) the store for `scope` under `root`, loading the current resource files.
+    pub fn open(root: &Path, scope: Scope) -> Result<Inner, BdpError> {
+        let key = scope_key(&scope);
+        let sub = if key.is_empty() { "_this".to_string() } else { sanitize(&key) };
+        let res_dir = root.join(sub).join("resources");
+        fs::create_dir_all(&res_dir).map_err(io("create resources dir"))?;
+
+        let mut beads = HashMap::new();
+        let mut edges = HashMap::new();
+        for entry in fs::read_dir(&res_dir).map_err(io("read resources dir"))? {
+            let entry = entry.map_err(io("read dir entry"))?;
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue; // skip .tmp and anything else
+            }
+            let bytes = fs::read(&path).map_err(io("read resource file"))?;
+            let bead: StoredBead = serde_json::from_slice(&bytes)
+                .map_err(|e| BdpError::Backend(format!("resource {} corrupt: {e}", path.display())))?;
+            edges.insert(bead.id.clone(), derive_edges(&bead));
+            beads.insert(bead.id.clone(), bead);
+        }
+
+        Ok(Inner { scope, res_dir, beads, edges, alloc_counter: 0 })
+    }
+
+    fn in_scope(&self, s: &Scope) -> bool {
+        *s == Scope::This || *s == self.scope
+    }
+
+    /// Edges currently derived for an id (traversal/constraint surface) — crate-internal inspection.
+    pub fn edges_for(&self, id: &str) -> Vec<EdgeRow> {
+        self.edges.get(id).cloned().unwrap_or_default()
+    }
+
+    // -------------------------------------------------------------------------
+    // Reads
+    // -------------------------------------------------------------------------
+
+    pub fn get(&self, r: &ResourceId) -> Result<Representation, BdpError> {
+        if !self.in_scope(&r.scope) {
+            return Err(BdpError::NotFound(r.clone()));
+        }
+        // Pinned revisions are a git concern; this cut tracks current state only.
+        let bead = self.beads.get(&*r.id.0).ok_or_else(|| BdpError::NotFound(r.clone()))?;
+        Ok(representation(bead, &self.scope))
+    }
+
+    pub fn resolve(&self, refs: &[ResourceId]) -> Vec<ResolvedRepresentation> {
+        refs.iter()
+            .map(|r| match (self.in_scope(&r.scope), self.beads.get(&*r.id.0)) {
+                (true, Some(b)) => ResolvedRepresentation::Present(representation(b, &self.scope)),
+                _ => ResolvedRepresentation::Absent,
+            })
+            .collect()
+    }
+
+    /// Enumerate resources matching `filter`, ordered by id, paged. Returns head refs (rev = None).
+    pub fn list(&self, filter: &ListFilter, page: &Page) -> Result<Vec<ResourceId>, BdpError> {
+        let mut ids: Vec<&String> = self.beads.keys().collect();
+        ids.sort();
+
+        let start = page_start(page, &ids);
+        let limit = page.limit.map(|l| l as usize).unwrap_or(usize::MAX);
+
+        let mut out = Vec::new();
+        for id in ids.into_iter().skip(start) {
+            if out.len() >= limit {
+                break;
+            }
+            let bead = &self.beads[id];
+            if crate::filter::matches(&query_doc(bead), filter).map_err(BdpError::Unprocessable)? {
+                out.push(ResourceId::head(self.scope.clone(), Id(id.as_str().into())));
+            }
+        }
+        Ok(out)
+    }
+
+    // -------------------------------------------------------------------------
+    // Writes — the atomic write-set
+    // -------------------------------------------------------------------------
+
+    pub fn commit(&mut self, writes: &[Write]) -> Result<Vec<CommittedWrite>, BdpError> {
+        // Stage against a snapshot so later writes observe earlier ones, and nothing hits disk
+        // until the whole set validates (all-or-nothing on validation failure).
+        let mut staged: HashMap<String, Option<StoredBead>> = HashMap::new(); // Some=upsert, None=delete
+        let mut results: Vec<CommittedWrite> = Vec::new();
+        let now = now_rfc3339();
+
+        for w in writes {
+            let outcome = self.plan_write(w, &now, &staged)?;
+            match outcome {
+                Planned::Upsert { bead, result } => {
+                    staged.insert(bead.id.clone(), Some(bead));
+                    results.push(result);
+                }
+                Planned::Delete { id, result } => {
+                    staged.insert(id, None);
+                    results.push(result);
+                }
+                Planned::Noop { result } => results.push(result),
+            }
+        }
+
+        // Persist: writes first, then removals (both via atomic per-file ops).
+        for (id, state) in &staged {
+            match state {
+                Some(bead) => self.write_bead_file(bead)?,
+                None => self.remove_bead_file(id)?,
+            }
+        }
+
+        // Advance in-memory state only after disk succeeds.
+        for (id, state) in staged {
+            match state {
+                Some(bead) => {
+                    self.edges.insert(id.clone(), derive_edges(&bead));
+                    self.beads.insert(id, bead);
+                }
+                None => {
+                    self.beads.remove(&id);
+                    self.edges.remove(&id);
+                }
+            }
+        }
+        Ok(results)
+    }
+
+    fn effective<'a>(&'a self, staged: &'a HashMap<String, Option<StoredBead>>, id: &str) -> Option<&'a StoredBead> {
+        match staged.get(id) {
+            Some(Some(b)) => Some(b),
+            Some(None) => None, // staged for deletion
+            None => self.beads.get(id),
+        }
+    }
+
+    fn plan_write(
+        &self,
+        w: &Write,
+        now: &str,
+        staged: &HashMap<String, Option<StoredBead>>,
+    ) -> Result<Planned, BdpError> {
+        match w {
+            Write::Create { id, body } => {
+                let id = match id {
+                    Some(given) => {
+                        if self.effective(staged, &given.0).is_some() {
+                            return Err(BdpError::Unprocessable(format!(
+                                "create: id \"{}\" already exists (use put/patch)",
+                                given.0
+                            )));
+                        }
+                        given.0.to_string()
+                    }
+                    None => self.alloc_id(staged),
+                };
+                let bead = self.make_bead(&id, body, now, now, "create")?;
+                let result = CommittedWrite::minted(&bead, &self.scope, true, ChangeOp::Create);
+                Ok(Planned::Upsert { bead, result })
+            }
+            Write::Put { target, body } => {
+                self.require_scope(target)?;
+                let id = target.id.0.to_string();
+                let existing = self.effective(staged, &id);
+                let created = existing.is_none();
+                let birth = existing.map(|b| b.created_at.clone()).unwrap_or_else(|| now.to_string());
+                let inception = if created { "create" } else { "unknown" };
+                let op = if created { ChangeOp::Create } else { ChangeOp::Update };
+                let bead = self.make_bead(&id, body, &birth, now, inception)?;
+                let result = CommittedWrite::minted(&bead, &self.scope, created, op);
+                Ok(Planned::Upsert { bead, result })
+            }
+            Write::Patch { target, patch, if_rev: _ } => {
+                // if_rev is a revision guard; unsupported in the no-revision cut (capabilities say so).
+                self.require_scope(target)?;
+                let id = target.id.0.to_string();
+                let cur = self.effective(staged, &id).cloned();
+                let Some(cur) = cur else { return Err(BdpError::NotFound(target.clone())) };
+
+                let mut doc = Value::Object(serde_json::Map::new());
+                doc["properties"] = raw_to_value(&cur.properties);
+                doc["metadata"] = raw_to_value(&cur.metadata);
+                let patch_val: Value = serde_json::from_slice(patch.0 .0.as_ref())
+                    .map_err(|e| BdpError::Unprocessable(format!("patch is not valid JSON: {e}")))?;
+                crate::jsonptr::apply_patch(&mut doc, &patch_val).map_err(BdpError::Unprocessable)?;
+
+                let bead = StoredBead {
+                    id: id.clone(),
+                    kind: cur.kind.clone(),
+                    type_scope: cur.type_scope.clone(),
+                    type_id: cur.type_id.clone(),
+                    type_rev: cur.type_rev.clone(),
+                    created_at: cur.created_at.clone(),
+                    updated_at: now.to_string(),
+                    properties: value_to_raw(doc.get("properties").cloned().unwrap_or(Value::Null)),
+                    metadata: value_to_raw(doc.get("metadata").cloned().unwrap_or(Value::Null)),
+                    provenance: StoredProvenance {
+                        principals: vec![],
+                        inception: "unknown".into(),
+                        committed_at: now.to_string(),
+                        message: None,
+                    },
+                };
+                let result = CommittedWrite::minted(&bead, &self.scope, false, ChangeOp::Update);
+                Ok(Planned::Upsert { bead, result })
+            }
+            Write::Delete { target, if_rev: _ } => {
+                self.require_scope(target)?;
+                let id = target.id.0.to_string();
+                let reference = ResourceId::head(self.scope.clone(), Id(id.as_str().into()));
+                let result = CommittedWrite { reference, created: false, op: ChangeOp::Delete, rev: None };
+                if self.effective(staged, &id).is_some() {
+                    Ok(Planned::Delete { id, result })
+                } else {
+                    // Idempotent: deleting an absent resource is a no-op success.
+                    Ok(Planned::Noop { result })
+                }
+            }
+        }
+    }
+
+    fn make_bead(
+        &self,
+        id: &str,
+        body: &CreateBody,
+        birth: &str,
+        now: &str,
+        inception: &str,
+    ) -> Result<StoredBead, BdpError> {
+        Ok(StoredBead {
+            id: id.to_string(),
+            kind: body.kind.0.to_string(),
+            type_scope: Some(scope_key(&body.r#type.scope)),
+            type_id: Some(body.r#type.id.0.to_string()),
+            type_rev: body.r#type.rev.as_ref().map(|r| r.0.to_string()),
+            created_at: birth.to_string(),
+            updated_at: now.to_string(),
+            properties: raw_from_bytes(&body.properties.0, "{}")?,
+            metadata: raw_from_bytes(&body.metadata.0, "{}")?,
+            provenance: StoredProvenance {
+                principals: vec![],
+                inception: inception.to_string(),
+                committed_at: now.to_string(),
+                message: None,
+            },
+        })
+    }
+
+    fn require_scope(&self, r: &ResourceId) -> Result<(), BdpError> {
+        if self.in_scope(&r.scope) {
+            Ok(())
+        } else {
+            Err(BdpError::Unprocessable(format!("ref targets a different scope: {:?}", r.scope)))
+        }
+    }
+
+    fn alloc_id(&self, staged: &HashMap<String, Option<StoredBead>>) -> String {
+        let mut n = self.alloc_counter;
+        loop {
+            n += 1;
+            let candidate = format!("b-{n:08x}");
+            let taken = matches!(staged.get(&candidate), Some(Some(_))) || self.beads.contains_key(&candidate);
+            if !taken {
+                return candidate;
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Disk IO (atomic per file via temp-then-rename)
+    // -------------------------------------------------------------------------
+
+    fn bead_path(&self, id: &str) -> PathBuf {
+        self.res_dir.join(format!("{}.json", encode_id(id)))
+    }
+
+    fn write_bead_file(&self, bead: &StoredBead) -> Result<(), BdpError> {
+        let bytes = serde_json::to_vec_pretty(bead)
+            .map_err(|e| BdpError::Backend(format!("serialize resource: {e}")))?;
+        atomic_write(&self.bead_path(&bead.id), &bytes)
+    }
+
+    fn remove_bead_file(&self, id: &str) -> Result<(), BdpError> {
+        match fs::remove_file(self.bead_path(id)) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(BdpError::Backend(format!("remove resource: {e}"))),
+        }
+    }
+}
+
+enum Planned {
+    Upsert { bead: StoredBead, result: CommittedWrite },
+    Delete { id: String, result: CommittedWrite },
+    Noop { result: CommittedWrite },
+}
+
+/// One committed write's observable result, pre-mapped to protocol types. `rev` is `None` — this
+/// cut mints no revision tokens (git owns history).
+pub struct CommittedWrite {
+    pub reference: ResourceId,
+    pub created: bool,
+    pub op: ChangeOp,
+    pub rev: Option<Rev>,
+}
+
+impl CommittedWrite {
+    fn minted(bead: &StoredBead, scope: &Scope, created: bool, op: ChangeOp) -> Self {
+        CommittedWrite {
+            reference: ResourceId::head(scope.clone(), Id(bead.id.as_str().into())),
+            created,
+            op,
+            rev: None,
+        }
+    }
+}
+
+// =============================================================================
+// Free helpers
+// =============================================================================
+
+fn representation(bead: &StoredBead, scope: &Scope) -> Representation {
+    Representation::Bead {
+        id: ResourceId::head(scope.clone(), Id(bead.id.as_str().into())),
+        kind: Kind(bead.kind.as_str().into()),
+        r#type: ResourceId {
+            scope: bead.type_scope.as_deref().map(scope_from_key).unwrap_or(Scope::This),
+            id: Id(bead.type_id.clone().unwrap_or_default().into()),
+            rev: bead.type_rev.as_ref().map(|r| Rev(r.as_str().into())),
+        },
+        created_at: Timestamp(bead.created_at.as_str().into()),
+        properties: raw_json(&bead.properties),
+        metadata: raw_json(&bead.metadata),
+        provenance: Provenance {
+            principals: bead.provenance.principals.iter().map(|v| Principal(value_to_rawjson(v))).collect(),
+            inception: match bead.provenance.inception.as_str() {
+                "create" => Inception::Create,
+                "import" => Inception::Import,
+                "revive" => Inception::Revive,
+                _ => Inception::Unknown,
+            },
+            committed_at: Timestamp(bead.provenance.committed_at.as_str().into()),
+            message: bead.provenance.message.clone(),
+            previous_revision: None,
+        },
+    }
+}
+
+/// The document `list` filters navigate.
+fn query_doc(bead: &StoredBead) -> Value {
+    serde_json::json!({
+        "id": bead.id,
+        "kind": bead.kind,
+        "type": { "scope": bead.type_scope, "id": bead.type_id, "rev": bead.type_rev },
+        "created_at": bead.created_at,
+        "properties": raw_to_value(&bead.properties),
+        "metadata": raw_to_value(&bead.metadata),
+    })
+}
+
+/// Derive edge rows from a bead's ref-shaped properties (prototype `$ref` convention).
+fn derive_edges(bead: &StoredBead) -> Vec<EdgeRow> {
+    let mut out = Vec::new();
+    let Value::Object(map) = raw_to_value(&bead.properties) else { return out };
+    for (prop, val) in map {
+        match &val {
+            Value::Object(_) => {
+                if let Some((scope, id)) = as_ref(&val) {
+                    out.push(EdgeRow { fromprop: prop.clone(), to_scope: scope, to_id: id, idx: None, family: prop });
+                }
+            }
+            Value::Array(items) => {
+                for (i, item) in items.iter().enumerate() {
+                    if let Some((scope, id)) = as_ref(item) {
+                        out.push(EdgeRow { fromprop: prop.clone(), to_scope: scope, to_id: id, idx: Some(i as u32), family: prop.clone() });
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn as_ref(v: &Value) -> Option<(String, String)> {
+    let inner = v.get("$ref")?;
+    let id = inner.get("id")?.as_str()?.to_string();
+    let scope = inner.get("scope").and_then(|s| s.as_str()).unwrap_or("").to_string();
+    Some((scope, id))
+}
+
+// ---- RawValue / RawJson / Value bridges --------------------------------------
+
+fn raw_from_bytes(bytes: &Bytes, default: &str) -> Result<Box<RawValue>, BdpError> {
+    let slice = bytes.as_ref();
+    if slice.is_empty() || slice.iter().all(|b| b.is_ascii_whitespace()) {
+        return Ok(RawValue::from_string(default.to_string()).unwrap());
+    }
+    serde_json::from_slice::<Box<RawValue>>(slice)
+        .map_err(|e| BdpError::Unprocessable(format!("body is not valid JSON: {e}")))
+}
+
+fn raw_json(rv: &RawValue) -> RawJson {
+    RawJson(Bytes::copy_from_slice(rv.get().as_bytes()))
+}
+
+fn raw_to_value(rv: &RawValue) -> Value {
+    serde_json::from_str(rv.get()).unwrap_or(Value::Null)
+}
+
+fn value_to_raw(v: Value) -> Box<RawValue> {
+    serde_json::value::to_raw_value(&v).unwrap_or_else(|_| RawValue::from_string("null".into()).unwrap())
+}
+
+fn value_to_rawjson(v: &Value) -> RawJson {
+    RawJson(Bytes::from(serde_json::to_vec(v).unwrap_or_else(|_| b"null".to_vec())))
+}
+
+// ---- paging ------------------------------------------------------------------
+
+fn page_start(page: &Page, ids: &[&String]) -> usize {
+    if let Some(cursor) = &page.after {
+        if let Ok(last) = std::str::from_utf8(cursor.0.as_ref()) {
+            if let Some(pos) = ids.iter().position(|id| id.as_str() == last) {
+                return pos + 1;
+            }
+        }
+        return ids.len();
+    }
+    if let Some(ord) = &page.from {
+        return ord.0 as usize;
+    }
+    0
+}
+
+// ---- fs helpers --------------------------------------------------------------
+
+fn sanitize(key: &str) -> String {
+    key.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect()
+}
+
+fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), BdpError> {
+    let tmp = path.with_extension("tmp");
+    {
+        let mut f = fs::File::create(&tmp).map_err(io("create temp"))?;
+        f.write_all(bytes).map_err(io("write temp"))?;
+        f.sync_all().map_err(io("sync temp"))?;
+    }
+    fs::rename(&tmp, path).map_err(io("rename temp"))?;
+    Ok(())
+}
+
+fn io(ctx: &'static str) -> impl Fn(std::io::Error) -> BdpError {
+    move |e| BdpError::Backend(format!("{ctx}: {e}"))
+}

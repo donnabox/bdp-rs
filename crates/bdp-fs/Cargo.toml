@@ -7,4 +7,9 @@ publish = false
 [dependencies]
 bdp-primitives = { path = "../bdp-primitives" }
 bytes = "1"
-# the parallel session adds what it needs (serde_json, tokio/async-fs, etc.)
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+
+# No async runtime dependency: the trait's `async fn`s do only synchronous fs work
+# (no await points), so the crate needs no executor. Tests drive the futures with a
+# tiny dependency-free `block_on` (see `tests/`).

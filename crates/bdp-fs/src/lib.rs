@@ -1,37 +1,167 @@
 //! Filesystem-backed BDP scope — built in a PARALLEL session (postgres leads; this runs
-//! alongside). Same `BdpScope` trait, same event-sourced model: an append-only revision log on
-//! disk is the source of truth, with a derived edges index; a write is an atomic log-append +
-//! index update; the changefeed is the log tailed by a cursor.
+//! alongside). Same `BdpScope` trait; a DIFFERENT, deliberately simple storage model from the
+//! event-sourced postgres store: **one file per resource, 1:1 with its id, current state only**.
+//! No invented revision log and no minted revision tokens — history belongs to git (a later cut
+//! commits each `apply` as one git commit, and `changes()` reads `git log`). See `store.rs`.
 //!
-//! Placeholder so the workspace compiles. The `FsScope` impl lands here. Own this crate only
-//! (`crates/bdp-fs/*`); the shared trait lives in `bdp-primitives` — do not edit it, raise
-//! surface questions with Shelly.
+//! Own this crate only (`crates/bdp-fs/*`); the shared trait lives in `bdp-primitives` — raise
+//! surface questions with Shelly rather than editing it.
+//!
+//! Supported primitives (reflected in [`FsScope::capabilities`]): `get`, `resolve`, `list`,
+//! `create`, `put`, `patch`, `delete`, `apply`. Everything else keeps the trait's not-implemented
+//! default. `changes`/`pull`/`export`/`import`/`evaluate`/`call` are future cuts.
+
+use std::path::PathBuf;
+use std::sync::Mutex;
 
 use bdp_primitives::*;
-use std::path::PathBuf;
+
+mod filter;
+mod jsonptr;
+mod store;
+mod util;
+
+use store::{CommittedWrite, Inner};
 
 /// A filesystem-backed, opened BDP scope rooted at `root`.
+///
+/// `self` IS the opened scope: every resource lives under `root/<scope-dir>/resources/`. The
+/// `Mutex` serializes writes and guards the in-memory mirror of the directory.
 pub struct FsScope {
     pub root: PathBuf,
     pub scope: Scope,
+    inner: Mutex<Inner>,
 }
 
 impl FsScope {
+    /// Open (or create) the on-disk store for `scope` under `root`.
+    pub fn open(root: PathBuf, scope: Scope) -> Result<Self, BdpError> {
+        let inner = Inner::open(&root, scope.clone())?;
+        Ok(Self { root, scope, inner: Mutex::new(inner) })
+    }
+
+    /// Back-compat constructor; panics if the store cannot be opened. Prefer [`FsScope::open`].
     pub fn new(root: PathBuf, scope: Scope) -> Self {
-        Self { root, scope }
+        Self::open(root, scope).expect("open FsScope")
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Crate-internal inspection of the derived edge index for an id (used by tests).
+    #[doc(hidden)]
+    pub fn edges_for(&self, id: &str) -> Vec<store::EdgeRow> {
+        self.lock().edges_for(id)
+    }
+
+    /// Map a single committed write to a `WriteResult`, carrying its (absent) rev into protocol.
+    fn single(cw: CommittedWrite) -> BdpResult<WriteResult> {
+        let rev = cw.rev.clone();
+        let wr = WriteResult { reference: cw.reference, created: cw.created, op: cw.op };
+        let mut out = BdpResult::ok(wr);
+        out.protocol.rev = rev;
+        out
     }
 }
 
 impl BdpScope for FsScope {
     fn capabilities(&self) -> Vec<PrimitiveCapabilities> {
-        vec![PrimitiveCapabilities::Get(GetCaps { selector: false })]
+        use ConditionKind::*;
+        vec![
+            PrimitiveCapabilities::Get(GetCaps { selector: false }),
+            PrimitiveCapabilities::Resolve(ResolveCaps { selector: false, max_batch: None }),
+            PrimitiveCapabilities::List(ListCaps {
+                // Matches supports Substring + Glob (not Regex); IsType is kind-equality only.
+                conditions: vec![Compare, Matches, Has, Missing, Contains, ContainsAny, Excludes, IsType],
+                selector: false,
+                sort: false,
+                max_limit: None,
+            }),
+            PrimitiveCapabilities::Create(CreateCaps { server_allocates_id: true, client_proposed_id: true }),
+            PrimitiveCapabilities::Put(PutCaps {}),
+            // if_match (revision guard) is unsupported without revisioning.
+            PrimitiveCapabilities::Patch(PatchCaps { if_match: false }),
+            PrimitiveCapabilities::Delete(DeleteCaps { if_match: false }),
+            PrimitiveCapabilities::Apply(ApplyCaps { max_writes: None, acyclicity: false }),
+        ]
     }
 
     async fn get(
         &self,
-        _r: &ResourceId,
+        r: &ResourceId,
         _selector: Option<&Selector>,
     ) -> Result<BdpResult<Representation>, BdpError> {
-        Err(BdpError::Backend("FsScope::get not wired yet".into()))
+        let rep = self.lock().get(r)?;
+        Ok(BdpResult::ok(rep))
+    }
+
+    async fn resolve(
+        &self,
+        refs: &[ResourceId],
+        _selector: Option<&Selector>,
+    ) -> Result<BdpResult<Vec<ResolvedRepresentation>>, BdpError> {
+        let resolved = self.lock().resolve(refs);
+        Ok(BdpResult::ok(resolved))
+    }
+
+    async fn list(
+        &self,
+        filter: &ListFilter,
+        page: Page,
+    ) -> Result<BdpResult<Vec<ResourceId>>, BdpError> {
+        let ids = self.lock().list(filter, &page)?;
+        Ok(BdpResult::ok(ids))
+    }
+
+    async fn create(
+        &self,
+        id: Option<Id>,
+        body: CreateBody,
+    ) -> Result<BdpResult<WriteResult>, BdpError> {
+        let mut inner = self.lock();
+        let mut results = inner.commit(&[Write::Create { id, body }])?;
+        Ok(Self::single(results.remove(0)))
+    }
+
+    async fn put(
+        &self,
+        target: ResourceId,
+        body: CreateBody,
+    ) -> Result<BdpResult<WriteResult>, BdpError> {
+        let mut inner = self.lock();
+        let mut results = inner.commit(&[Write::Put { target, body }])?;
+        Ok(Self::single(results.remove(0)))
+    }
+
+    async fn patch(
+        &self,
+        target: ResourceId,
+        patch: JsonPatch,
+        if_rev: Option<Rev>,
+    ) -> Result<BdpResult<WriteResult>, BdpError> {
+        let mut inner = self.lock();
+        let mut results = inner.commit(&[Write::Patch { target, patch, if_rev }])?;
+        Ok(Self::single(results.remove(0)))
+    }
+
+    async fn delete(
+        &self,
+        target: ResourceId,
+        if_rev: Option<Rev>,
+    ) -> Result<BdpResult<WriteResult>, BdpError> {
+        let mut inner = self.lock();
+        let mut results = inner.commit(&[Write::Delete { target, if_rev }])?;
+        Ok(Self::single(results.remove(0)))
+    }
+
+    async fn apply(&self, writes: &[Write]) -> Result<BdpResult<Vec<WriteResult>>, BdpError> {
+        let mut inner = self.lock();
+        let committed = inner.commit(writes)?;
+        let results = committed
+            .into_iter()
+            .map(|cw| WriteResult { reference: cw.reference, created: cw.created, op: cw.op })
+            .collect();
+        Ok(BdpResult::ok(results))
     }
 }

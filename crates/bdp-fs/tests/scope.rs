@@ -1,0 +1,272 @@
+//! End-to-end tests for `FsScope` over the `BdpScope` trait. Drives the async methods with a tiny
+//! dependency-free `block_on` (the methods never actually await — all fs work is synchronous).
+
+use std::fs;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use bdp_fs::FsScope;
+use bdp_primitives::*;
+use bytes::Bytes;
+use serde_json::{json, Value};
+
+// ---- test harness ------------------------------------------------------------
+
+fn block_on<F: std::future::Future>(f: F) -> F::Output {
+    use std::pin::pin;
+    use std::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
+    fn vt() -> &'static RawWakerVTable {
+        &RawWakerVTable::new(|_| RawWaker::new(std::ptr::null(), vt()), |_| {}, |_| {}, |_| {})
+    }
+    let waker = unsafe { Waker::from_raw(RawWaker::new(std::ptr::null(), vt())) };
+    let mut cx = Context::from_waker(&waker);
+    let mut f = pin!(f);
+    loop {
+        match f.as_mut().poll(&mut cx) {
+            Poll::Ready(v) => return v,
+            Poll::Pending => std::thread::yield_now(),
+        }
+    }
+}
+
+static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+struct TmpDir(PathBuf);
+impl Drop for TmpDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+fn tmp() -> TmpDir {
+    let mut p = std::env::temp_dir();
+    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+    p.push(format!("bdp-fs-test-{}-{n}", std::process::id()));
+    fs::create_dir_all(&p).unwrap();
+    TmpDir(p)
+}
+
+fn scope(dir: &TmpDir) -> FsScope {
+    FsScope::open(dir.0.clone(), Scope::This).unwrap()
+}
+
+fn body(kind: &str, properties: Value, metadata: Value) -> CreateBody {
+    CreateBody {
+        kind: Kind(kind.into()),
+        r#type: ResourceId::head(Scope::This, Id(format!("BeadType:{kind}").into())),
+        properties: RawJson(Bytes::from(serde_json::to_vec(&properties).unwrap())),
+        metadata: RawJson(Bytes::from(serde_json::to_vec(&metadata).unwrap())),
+    }
+}
+
+fn rid(id: &str) -> ResourceId {
+    ResourceId::head(Scope::This, Id(id.into()))
+}
+
+fn props(rep: &Representation) -> Value {
+    match rep {
+        Representation::Bead { properties, .. } => serde_json::from_slice(properties.0.as_ref()).unwrap(),
+        _ => panic!("expected a bead"),
+    }
+}
+fn kind_of(rep: &Representation) -> String {
+    match rep {
+        Representation::Bead { kind, .. } => kind.0.to_string(),
+        _ => panic!("expected a bead"),
+    }
+}
+
+// ---- round-trips -------------------------------------------------------------
+
+#[test]
+fn put_then_get() {
+    let dir = tmp();
+    let s = scope(&dir);
+    let b = body("issue", json!({"status": "open", "prio": 3}), json!({"source": "test"}));
+    let w = block_on(s.put(rid("issue-1"), b)).unwrap();
+    assert!(w.value.as_ref().unwrap().created, "first put creates");
+
+    let got = block_on(s.get(&rid("issue-1"), None)).unwrap();
+    let rep = got.value.unwrap();
+    assert_eq!(kind_of(&rep), "issue");
+    assert_eq!(props(&rep), json!({"status": "open", "prio": 3}));
+
+    // put again = full-state replace, not created.
+    let w2 = block_on(s.put(rid("issue-1"), body("issue", json!({"status": "closed"}), json!({})))).unwrap();
+    assert!(!w2.value.as_ref().unwrap().created);
+    let rep2 = block_on(s.get(&rid("issue-1"), None)).unwrap().value.unwrap();
+    assert_eq!(props(&rep2), json!({"status": "closed"}));
+}
+
+#[test]
+fn create_allocates_id_and_resolve_batch() {
+    let dir = tmp();
+    let s = scope(&dir);
+    let w = block_on(s.create(None, body("note", json!({"text": "hi"}), json!({})))).unwrap();
+    let wr = w.value.unwrap();
+    assert!(wr.created);
+    let allocated = wr.reference.clone();
+
+    // client-proposed id too
+    block_on(s.create(Some(Id("note-x".into())), body("note", json!({"text": "x"}), json!({})))).unwrap();
+
+    let resolved = block_on(s.resolve(&[allocated.clone(), rid("note-x"), rid("does-not-exist")], None))
+        .unwrap()
+        .value
+        .unwrap();
+    assert_eq!(resolved.len(), 3);
+    assert!(matches!(resolved[0], ResolvedRepresentation::Present(_)));
+    assert!(matches!(resolved[1], ResolvedRepresentation::Present(_)));
+    assert!(matches!(resolved[2], ResolvedRepresentation::Absent));
+
+    // creating the same client id again is rejected
+    let dup = block_on(s.create(Some(Id("note-x".into())), body("note", json!({}), json!({}))));
+    assert!(matches!(dup, Err(BdpError::Unprocessable(_))));
+}
+
+#[test]
+fn patch_then_get() {
+    let dir = tmp();
+    let s = scope(&dir);
+    block_on(s.put(rid("issue-7"), body("issue", json!({"status": "open", "tags": ["a"]}), json!({})))).unwrap();
+
+    let patch = JsonPatch(RawJson(Bytes::from(
+        serde_json::to_vec(&json!([
+            {"op": "replace", "path": "/properties/status", "value": "closed"},
+            {"op": "add", "path": "/properties/tags/-", "value": "b"},
+            {"op": "add", "path": "/metadata/closedBy", "value": "ada"}
+        ]))
+        .unwrap(),
+    )));
+    block_on(s.patch(rid("issue-7"), patch, None)).unwrap();
+
+    let rep = block_on(s.get(&rid("issue-7"), None)).unwrap().value.unwrap();
+    assert_eq!(props(&rep), json!({"status": "closed", "tags": ["a", "b"]}));
+
+    // patch of a missing target is an error
+    let bad = block_on(s.patch(rid("nope"), JsonPatch(RawJson(Bytes::from_static(b"[]"))), None));
+    assert!(matches!(bad, Err(BdpError::NotFound(_))));
+}
+
+#[test]
+fn delete_then_get_is_not_found() {
+    let dir = tmp();
+    let s = scope(&dir);
+    block_on(s.put(rid("d1"), body("issue", json!({}), json!({})))).unwrap();
+    block_on(s.delete(rid("d1"), None)).unwrap();
+    assert!(matches!(block_on(s.get(&rid("d1"), None)), Err(BdpError::NotFound(_))));
+    // idempotent: deleting again is a no-op success
+    assert!(block_on(s.delete(rid("d1"), None)).is_ok());
+}
+
+// ---- list filtering ----------------------------------------------------------
+
+#[test]
+fn list_filtering_and_paging() {
+    let dir = tmp();
+    let s = scope(&dir);
+    block_on(s.put(rid("i-open-1"), body("issue", json!({"status": "open", "prio": 1}), json!({})))).unwrap();
+    block_on(s.put(rid("i-open-2"), body("issue", json!({"status": "open", "prio": 5}), json!({})))).unwrap();
+    block_on(s.put(rid("i-closed"), body("issue", json!({"status": "closed", "prio": 9}), json!({})))).unwrap();
+
+    let fp = |p: &[&str]| FieldPath(p.iter().map(|s| s.to_string()).collect());
+    let raw = |v: Value| RawJson(Bytes::from(serde_json::to_vec(&v).unwrap()));
+
+    // status == open AND prio >= 2  -> only i-open-2
+    let filter = ListFilter(vec![
+        ListCondition::Compare { field: fp(&["properties", "status"]), op: CompareOp::Eq, value: raw(json!("open")) },
+        ListCondition::Compare { field: fp(&["properties", "prio"]), op: CompareOp::Ge, value: raw(json!(2)) },
+    ]);
+    let ids = block_on(s.list(&filter, Page::default())).unwrap().value.unwrap();
+    assert_eq!(ids.len(), 1);
+    assert_eq!(&*ids[0].id.0, "i-open-2");
+
+    // all open, paged by limit
+    let open = ListFilter(vec![ListCondition::Compare {
+        field: fp(&["properties", "status"]),
+        op: CompareOp::Eq,
+        value: raw(json!("open")),
+    }]);
+    let page1 = block_on(s.list(&open, Page { after: None, from: None, limit: Some(1) })).unwrap().value.unwrap();
+    assert_eq!(page1.len(), 1);
+    assert_eq!(&*page1[0].id.0, "i-open-1");
+}
+
+// ---- apply: atomic write-set -------------------------------------------------
+
+#[test]
+fn apply_commits_all_writes() {
+    let dir = tmp();
+    let s = scope(&dir);
+    let writes = vec![
+        Write::Put { target: rid("a"), body: body("issue", json!({"n": 1}), json!({})) },
+        Write::Put { target: rid("b"), body: body("issue", json!({"n": 2}), json!({})) },
+        Write::Create { id: Some(Id("c".into())), body: body("issue", json!({"n": 3}), json!({})) },
+    ];
+    let res = block_on(s.apply(&writes)).unwrap().value.unwrap();
+    assert_eq!(res.len(), 3);
+    for id in ["a", "b", "c"] {
+        assert!(block_on(s.get(&rid(id), None)).is_ok(), "{id} should exist");
+    }
+}
+
+#[test]
+fn apply_is_all_or_nothing_on_failure() {
+    let dir = tmp();
+    let s = scope(&dir);
+    block_on(s.put(rid("keep"), body("issue", json!({"v": "orig"}), json!({})))).unwrap();
+
+    // A write-set that mutates `keep`, adds `new`, then fails on a patch of a missing target.
+    let writes = vec![
+        Write::Put { target: rid("keep"), body: body("issue", json!({"v": "changed"}), json!({})) },
+        Write::Put { target: rid("new"), body: body("issue", json!({"v": "x"}), json!({})) },
+        Write::Patch { target: rid("ghost"), patch: JsonPatch(RawJson(Bytes::from_static(b"[]"))), if_rev: None },
+    ];
+    let err = block_on(s.apply(&writes));
+    assert!(matches!(err, Err(BdpError::NotFound(_))), "write-set should fail");
+
+    // Nothing from the failed set landed.
+    assert!(matches!(block_on(s.get(&rid("new"), None)), Err(BdpError::NotFound(_))), "new must not exist");
+    let keep = block_on(s.get(&rid("keep"), None)).unwrap().value.unwrap();
+    assert_eq!(props(&keep), json!({"v": "orig"}), "keep must be unchanged");
+}
+
+// ---- durability: reopen reloads from disk ------------------------------------
+
+#[test]
+fn reopen_reloads_state_from_disk() {
+    let dir = tmp();
+    {
+        let s = scope(&dir);
+        block_on(s.apply(&[
+            Write::Put { target: rid("p1"), body: body("issue", json!({"status": "open"}), json!({})) },
+            Write::Put { target: rid("p2"), body: body("issue", json!({"status": "done"}), json!({})) },
+        ]))
+        .unwrap();
+        block_on(s.delete(rid("p2"), None)).unwrap();
+    }
+    // Fresh handle on the same root: p1 present, p2 gone.
+    let s2 = scope(&dir);
+    let rep = block_on(s2.get(&rid("p1"), None)).unwrap().value.unwrap();
+    assert_eq!(props(&rep), json!({"status": "open"}));
+    assert!(matches!(block_on(s2.get(&rid("p2"), None)), Err(BdpError::NotFound(_))));
+}
+
+// ---- derived edge index (prototype $ref convention) --------------------------
+
+#[test]
+fn edges_are_derived_on_write() {
+    let dir = tmp();
+    let s = scope(&dir);
+    block_on(s.put(
+        rid("task-1"),
+        body("task", json!({"blocks": {"$ref": {"id": "task-2"}}, "owner": {"$ref": {"id": "alice"}}}), json!({})),
+    ))
+    .unwrap();
+    let mut edges = s.edges_for("task-1");
+    edges.sort_by(|a, b| a.fromprop.cmp(&b.fromprop));
+    assert_eq!(edges.len(), 2);
+    assert_eq!(edges[0].fromprop, "blocks");
+    assert_eq!(edges[0].to_id, "task-2");
+    assert_eq!(edges[1].fromprop, "owner");
+    assert_eq!(edges[1].to_id, "alice");
+}
