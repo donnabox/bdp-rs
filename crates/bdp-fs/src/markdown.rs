@@ -50,6 +50,136 @@ fn split_front_matter(content: &str) -> Option<(String, String)> {
 }
 
 // =============================================================================
+// Emitter — write a front-matter object + body back out (the inverse of `parse`)
+// =============================================================================
+
+/// Render `front` (a front-matter mapping) and `body` as a markdown document with a `---` block.
+pub fn emit(front: &Map<String, Value>, body: &str) -> String {
+    let mut out = String::from("---\n");
+    emit_map(front, 0, &mut out);
+    out.push_str("---\n");
+    if !body.is_empty() {
+        out.push_str(body);
+        out.push('\n');
+    }
+    out
+}
+
+fn indent_of(level: usize, out: &mut String) {
+    for _ in 0..level * 2 {
+        out.push(' ');
+    }
+}
+
+fn emit_map(map: &Map<String, Value>, level: usize, out: &mut String) {
+    for (k, v) in map {
+        let key = emit_scalar_str(k);
+        match v {
+            Value::Object(m) if !m.is_empty() => {
+                indent_of(level, out);
+                out.push_str(&format!("{key}:\n"));
+                emit_map(m, level + 1, out);
+            }
+            Value::Array(a) if !a.is_empty() => {
+                indent_of(level, out);
+                out.push_str(&format!("{key}:\n"));
+                emit_seq(a, level + 1, out);
+            }
+            Value::Object(_) => {
+                indent_of(level, out);
+                out.push_str(&format!("{key}: {{}}\n"));
+            }
+            Value::Array(_) => {
+                indent_of(level, out);
+                out.push_str(&format!("{key}: []\n"));
+            }
+            scalar => {
+                indent_of(level, out);
+                out.push_str(&format!("{key}: {}\n", emit_scalar(scalar)));
+            }
+        }
+    }
+}
+
+fn emit_seq(arr: &[Value], level: usize, out: &mut String) {
+    for item in arr {
+        match item {
+            Value::Object(m) if !m.is_empty() => {
+                indent_of(level, out);
+                out.push_str("-\n");
+                emit_map(m, level + 1, out);
+            }
+            Value::Array(a) if !a.is_empty() => {
+                indent_of(level, out);
+                out.push_str("-\n");
+                emit_seq(a, level + 1, out);
+            }
+            Value::Object(_) => {
+                indent_of(level, out);
+                out.push_str("- {}\n");
+            }
+            Value::Array(_) => {
+                indent_of(level, out);
+                out.push_str("- []\n");
+            }
+            scalar => {
+                indent_of(level, out);
+                out.push_str(&format!("- {}\n", emit_scalar(scalar)));
+            }
+        }
+    }
+}
+
+fn emit_scalar(v: &Value) -> String {
+    match v {
+        Value::Null => "null".to_string(),
+        Value::Bool(b) => b.to_string(),
+        Value::Number(n) => n.to_string(),
+        Value::String(s) => emit_scalar_str(s),
+        _ => "null".to_string(), // containers handled by the caller
+    }
+}
+
+/// A string scalar, bare when unambiguous, else double-quoted-and-escaped.
+fn emit_scalar_str(s: &str) -> String {
+    if needs_quote(s) {
+        let mut q = String::from("\"");
+        for c in s.chars() {
+            match c {
+                '\\' => q.push_str("\\\\"),
+                '"' => q.push_str("\\\""),
+                '\n' => q.push_str("\\n"),
+                '\t' => q.push_str("\\t"),
+                '\r' => q.push_str("\\r"),
+                _ => q.push(c),
+            }
+        }
+        q.push('"');
+        q
+    } else {
+        s.to_string()
+    }
+}
+
+fn needs_quote(s: &str) -> bool {
+    if s.is_empty() || s != s.trim() {
+        return true;
+    }
+    let lower = s.to_ascii_lowercase();
+    if matches!(lower.as_str(), "null" | "~" | "true" | "false" | "yes" | "no" | "on" | "off") {
+        return true;
+    }
+    if s.parse::<i64>().is_ok() || s.parse::<f64>().is_ok() {
+        return true;
+    }
+    let first = s.chars().next().unwrap();
+    if "-?:,[]{}#&*!|>'\"%@`".contains(first) {
+        return true;
+    }
+    s.contains(": ") || s.ends_with(':') || s.contains(" #") || s.chars().any(|c| c.is_control())
+}
+
+// =============================================================================
 // The YAML-subset parser
 // =============================================================================
 
@@ -347,5 +477,25 @@ mod tests {
         let src = "deps:\n  - id: t2\n    note: blocks\n  - id: t3\n";
         let v = parse_yaml(src);
         assert_eq!(v, json!({"deps": [{"id": "t2", "note": "blocks"}, {"id": "t3"}]}));
+    }
+
+    #[test]
+    fn emit_then_parse_roundtrips() {
+        let front = json!({
+            "status": "open",
+            "weird": "a: colon, and #hash",
+            "n": 42,
+            "f": 1.5,
+            "flag": false,
+            "nothing": null,
+            "tags": ["x", "y"],
+            "nested": {"a": 1, "b": ["p", "q"]},
+            "listmaps": [{"id": "t2", "k": true}]
+        });
+        let Value::Object(map) = front.clone() else { unreachable!() };
+        let text = emit(&map, "the body\nline two");
+        let (back, body) = parse(&text);
+        assert_eq!(back, front, "front matter must survive emit->parse");
+        assert_eq!(body, "the body\nline two");
     }
 }

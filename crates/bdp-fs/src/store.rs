@@ -81,11 +81,19 @@ impl Default for Options {
     }
 }
 
+/// Which on-disk form a bead currently takes. Writes are format-preserving.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Format {
+    Json,
+    Markdown,
+}
+
 pub struct Inner {
     scope: Scope,
     res_dir: PathBuf, // root/<scope-dir>/resources
     beads: HashMap<String, StoredBead>,
     edges: HashMap<String, Vec<EdgeRow>>,
+    formats: HashMap<String, Format>,
     alloc_counter: u64,
     opts: Options,
 }
@@ -102,6 +110,7 @@ impl Inner {
 
         let mut beads = HashMap::new();
         let mut edges = HashMap::new();
+        let mut formats = HashMap::new();
         let mut md_paths = Vec::new();
         for entry in fs::read_dir(&res_dir).map_err(io("read resources dir"))? {
             let entry = entry.map_err(io("read dir entry"))?;
@@ -112,8 +121,10 @@ impl Inner {
                     let bead: StoredBead = serde_json::from_slice(&bytes).map_err(|e| {
                         BdpError::Backend(format!("resource {} corrupt: {e}", path.display()))
                     })?;
-                    edges.insert(bead.id.clone(), derive_edges(&bead));
-                    beads.insert(bead.id.clone(), bead);
+                    let id = bead.id.clone();
+                    edges.insert(id.clone(), derive_edges(&bead));
+                    formats.insert(id.clone(), Format::Json);
+                    beads.insert(id, bead);
                 }
                 Some("md") if opts.markdown => md_paths.push(path),
                 _ => {} // skip .tmp and anything else
@@ -128,11 +139,20 @@ impl Inner {
                 continue; // json wins
             }
             let bead = md_bead(&path, &id, &opts.markdown_kind)?;
-            edges.insert(bead.id.clone(), derive_edges(&bead));
-            beads.insert(bead.id.clone(), bead);
+            edges.insert(id.clone(), derive_edges(&bead));
+            formats.insert(id.clone(), Format::Markdown);
+            beads.insert(id, bead);
         }
 
-        Ok(Inner { scope, res_dir, beads, edges, alloc_counter: 0, opts })
+        Ok(Inner { scope, res_dir, beads, edges, formats, alloc_counter: 0, opts })
+    }
+
+    fn default_format(&self) -> Format {
+        if self.opts.markdown {
+            Format::Markdown
+        } else {
+            Format::Json
+        }
     }
 
     fn in_scope(&self, s: &Scope) -> bool {
@@ -213,15 +233,24 @@ impl Inner {
             }
         }
 
-        // Persist: writes first, then removals (both via atomic per-file ops). A mutated
-        // md-projected bead is promoted to JSON (its shadow `.md` is removed); a delete removes
-        // whichever file(s) back the id.
+        // Persist: writes first, then removals (both via atomic per-file ops). Writes are
+        // format-preserving (an md-backed bead stays md; a new bead takes the default format); the
+        // other format's file is cleared so an id never has two backing files. Delete removes both.
         for (id, state) in &staged {
             match state {
                 Some(bead) => {
-                    self.write_bead_file(bead)?;
-                    if self.opts.markdown {
-                        self.remove_file(&self.md_path(id))?;
+                    let fmt = self.formats.get(id).copied().unwrap_or_else(|| self.default_format());
+                    match fmt {
+                        Format::Json => {
+                            self.write_bead_file(bead)?;
+                            if self.opts.markdown {
+                                self.remove_file(&self.md_path(id))?;
+                            }
+                        }
+                        Format::Markdown => {
+                            self.write_md_file(bead)?;
+                            self.remove_file(&self.bead_path(id))?;
+                        }
                     }
                 }
                 None => {
@@ -237,12 +266,15 @@ impl Inner {
         for (id, state) in staged {
             match state {
                 Some(bead) => {
+                    let fmt = self.formats.get(&id).copied().unwrap_or_else(|| self.default_format());
                     self.edges.insert(id.clone(), derive_edges(&bead));
+                    self.formats.insert(id.clone(), fmt);
                     self.beads.insert(id, bead);
                 }
                 None => {
                     self.beads.remove(&id);
                     self.edges.remove(&id);
+                    self.formats.remove(&id);
                 }
             }
         }
@@ -407,6 +439,12 @@ impl Inner {
         atomic_write(&self.bead_path(&bead.id), &bytes)
     }
 
+    fn write_md_file(&self, bead: &StoredBead) -> Result<(), BdpError> {
+        let (front, body) = bead_to_frontmatter(bead);
+        let text = crate::markdown::emit(&front, &body);
+        atomic_write(&self.md_path(&bead.id), text.as_bytes())
+    }
+
     fn remove_file(&self, path: &Path) -> Result<(), BdpError> {
         match fs::remove_file(path) {
             Ok(()) => Ok(()),
@@ -417,8 +455,10 @@ impl Inner {
 }
 
 /// Build a bead by projecting a markdown file: front matter -> `properties`, body -> `properties.body`.
-/// `created_at`/`updated_at` come from the file's mtime; `kind` is the configured default (no
-/// reserved front-matter keys yet). Provenance inception is `import` (projected from an external file).
+/// A reserved `bdp:` front-matter key (written by this store for round-trip fidelity) carries the
+/// structural fields — `kind`, `type`, `created_at`, `metadata`, `provenance` — and is hoisted out
+/// of `properties`. A hand-authored file with no `bdp:` key gets defaults (`kind` = configured
+/// default, timestamps from the file's mtime, inception `import`).
 fn md_bead(path: &Path, id: &str, default_kind: &str) -> Result<StoredBead, BdpError> {
     let content = fs::read_to_string(path).map_err(io("read markdown file"))?;
     let (front, body) = crate::markdown::parse(&content);
@@ -426,30 +466,121 @@ fn md_bead(path: &Path, id: &str, default_kind: &str) -> Result<StoredBead, BdpE
         Value::Object(m) => m,
         _ => serde_json::Map::new(),
     };
-    props.insert("body".to_string(), Value::String(body));
+    let structural = props.remove("bdp");
 
-    let ts = fs::metadata(path)
+    let mtime = fs::metadata(path)
         .and_then(|m| m.modified())
         .map(rfc3339_from_system)
         .unwrap_or_else(|_| now_rfc3339());
 
+    let (kind, type_scope, type_id, type_rev, created_at, updated_at, metadata, provenance) =
+        match structural {
+            Some(Value::Object(s)) => {
+                let kind = s.get("kind").and_then(Value::as_str).unwrap_or(default_kind).to_string();
+                let (ts_c, ti, tr) = parse_type(s.get("type"));
+                let created = s.get("created_at").and_then(Value::as_str).unwrap_or(&mtime).to_string();
+                let updated = s.get("updated_at").and_then(Value::as_str).unwrap_or(&created).to_string();
+                let metadata = value_to_raw(s.get("metadata").cloned().unwrap_or_else(|| Value::Object(serde_json::Map::new())));
+                let provenance = parse_prov(s.get("provenance"), &created);
+                (kind, ts_c, ti, tr, created, updated, metadata, provenance)
+            }
+            _ => (
+                default_kind.to_string(),
+                None,
+                None,
+                None,
+                mtime.clone(),
+                mtime.clone(),
+                value_to_raw(Value::Object(serde_json::Map::new())),
+                StoredProvenance { principals: vec![], inception: "import".into(), committed_at: mtime.clone(), message: None },
+            ),
+        };
+
+    if !body.is_empty() {
+        props.insert("body".to_string(), Value::String(body));
+    }
+
     Ok(StoredBead {
         id: id.to_string(),
-        kind: default_kind.to_string(),
-        type_scope: None,
-        type_id: None,
-        type_rev: None,
-        created_at: ts.clone(),
-        updated_at: ts.clone(),
+        kind,
+        type_scope,
+        type_id,
+        type_rev,
+        created_at,
+        updated_at,
         properties: value_to_raw(Value::Object(props)),
-        metadata: value_to_raw(Value::Object(serde_json::Map::new())),
-        provenance: StoredProvenance {
-            principals: vec![],
-            inception: "import".into(),
-            committed_at: ts,
-            message: None,
-        },
+        metadata,
+        provenance,
     })
+}
+
+/// Serialize a bead to a markdown front-matter object + body: user properties stay top-level, the
+/// `body` property becomes the markdown body, and structural fields go under the reserved `bdp:` key.
+fn bead_to_frontmatter(bead: &StoredBead) -> (serde_json::Map<String, Value>, String) {
+    let mut props = match raw_to_value(&bead.properties) {
+        Value::Object(m) => m,
+        _ => serde_json::Map::new(),
+    };
+    let body = match props.remove("body") {
+        Some(Value::String(s)) => s,
+        Some(other) => {
+            props.insert("body".to_string(), other); // non-string body stays a property
+            String::new()
+        }
+        None => String::new(),
+    };
+
+    let mut bdp = serde_json::Map::new();
+    bdp.insert("kind".to_string(), Value::String(bead.kind.clone()));
+    if bead.type_id.is_some() || bead.type_scope.is_some() {
+        let mut t = serde_json::Map::new();
+        t.insert("scope".to_string(), bead.type_scope.clone().map(Value::String).unwrap_or(Value::Null));
+        t.insert("id".to_string(), bead.type_id.clone().map(Value::String).unwrap_or(Value::Null));
+        if let Some(r) = &bead.type_rev {
+            t.insert("rev".to_string(), Value::String(r.clone()));
+        }
+        bdp.insert("type".to_string(), Value::Object(t));
+    }
+    bdp.insert("created_at".to_string(), Value::String(bead.created_at.clone()));
+    bdp.insert("updated_at".to_string(), Value::String(bead.updated_at.clone()));
+    let meta = raw_to_value(&bead.metadata);
+    if !matches!(&meta, Value::Object(m) if m.is_empty()) && !meta.is_null() {
+        bdp.insert("metadata".to_string(), meta);
+    }
+    let mut prov = serde_json::Map::new();
+    prov.insert("principals".to_string(), Value::Array(bead.provenance.principals.clone()));
+    prov.insert("inception".to_string(), Value::String(bead.provenance.inception.clone()));
+    prov.insert("committed_at".to_string(), Value::String(bead.provenance.committed_at.clone()));
+    if let Some(m) = &bead.provenance.message {
+        prov.insert("message".to_string(), Value::String(m.clone()));
+    }
+    bdp.insert("provenance".to_string(), Value::Object(prov));
+
+    props.insert("bdp".to_string(), Value::Object(bdp));
+    (props, body)
+}
+
+fn parse_type(v: Option<&Value>) -> (Option<String>, Option<String>, Option<String>) {
+    match v {
+        Some(Value::Object(t)) => (
+            t.get("scope").and_then(Value::as_str).map(str::to_string),
+            t.get("id").and_then(Value::as_str).map(str::to_string),
+            t.get("rev").and_then(Value::as_str).map(str::to_string),
+        ),
+        _ => (None, None, None),
+    }
+}
+
+fn parse_prov(v: Option<&Value>, created: &str) -> StoredProvenance {
+    match v {
+        Some(Value::Object(p)) => StoredProvenance {
+            principals: p.get("principals").and_then(Value::as_array).cloned().unwrap_or_default(),
+            inception: p.get("inception").and_then(Value::as_str).unwrap_or("import").to_string(),
+            committed_at: p.get("committed_at").and_then(Value::as_str).unwrap_or(created).to_string(),
+            message: p.get("message").and_then(Value::as_str).map(str::to_string),
+        },
+        _ => StoredProvenance { principals: vec![], inception: "import".into(), committed_at: created.to_string(), message: None },
+    }
 }
 
 enum Planned {

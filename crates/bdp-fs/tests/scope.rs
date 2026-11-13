@@ -292,35 +292,71 @@ fn markdown_projection_can_be_disabled() {
 }
 
 #[test]
-fn mutating_markdown_bead_promotes_to_json() {
+fn mutating_markdown_bead_stays_markdown() {
     let dir = tmp();
     write_md(&dir, "m1", "---\nstatus: open\n---\noriginal body");
     let res = dir.0.join("_this").join("resources");
     {
         let s = scope(&dir);
-        // full-state replace via put -> promotes to JSON, removes the .md shadow
-        block_on(s.put(rid("m1"), body("task", json!({"status": "done"}), json!({})))).unwrap();
+        // md writes are lossless now, so a mutation stays markdown (no promotion to json)
+        block_on(s.put(rid("m1"), body("task", json!({"status": "done", "body": "new body"}), json!({})))).unwrap();
     }
-    assert!(res.join("m1.json").exists(), "json should exist after mutation");
-    assert!(!res.join("m1.md").exists(), "md shadow should be gone");
+    assert!(res.join("m1.md").exists(), "md should remain after mutation");
+    assert!(!res.join("m1.json").exists(), "no json shadow");
 
-    // reopen: served from json now
+    // reopen: served from md, full fidelity (kind survived via the bdp: block)
     let s2 = scope(&dir);
     let rep = block_on(s2.get(&rid("m1"), None)).unwrap().value.unwrap();
     assert_eq!(kind_of(&rep), "task");
-    assert_eq!(props(&rep), json!({"status": "done"}));
+    assert_eq!(props(&rep), json!({"status": "done", "body": "new body"}));
+}
+
+#[test]
+fn created_bead_is_written_as_markdown_by_default() {
+    let dir = tmp();
+    let res = dir.0.join("_this").join("resources");
+    let s = scope(&dir); // markdown on by default
+    block_on(s.create(Some(Id("c1".into())), body("issue", json!({"status": "open"}), json!({})))).unwrap();
+    assert!(res.join("c1.md").exists(), "new bead should be written as .md");
+    assert!(!res.join("c1.json").exists());
+}
+
+#[test]
+fn write_roundtrips_through_markdown() {
+    let dir = tmp();
+    {
+        let s = scope(&dir);
+        block_on(s.put(
+            rid("rt"),
+            body("issue", json!({"status": "open", "tags": ["a", "b"], "body": "# Notes\n\ndetail"}), json!({"src": "api"})),
+        ))
+        .unwrap();
+    }
+    // reopen and confirm kind, type, properties (incl. body), and metadata all survived the md write
+    let s2 = scope(&dir);
+    let rep = block_on(s2.get(&rid("rt"), None)).unwrap().value.unwrap();
+    assert_eq!(kind_of(&rep), "issue");
+    assert_eq!(props(&rep), json!({"status": "open", "tags": ["a", "b"], "body": "# Notes\n\ndetail"}));
+    match &rep {
+        Representation::Bead { r#type, metadata, .. } => {
+            assert_eq!(&*r#type.id.0, "BeadType:issue");
+            let m: serde_json::Value = serde_json::from_slice(metadata.0.as_ref()).unwrap();
+            assert_eq!(m, json!({"src": "api"}));
+        }
+        _ => panic!("expected bead"),
+    }
 }
 
 #[test]
 fn json_wins_over_markdown_for_same_id() {
     let dir = tmp();
-    // first create a json-backed bead, then drop a competing .md with the same id
+    // force a json-backed bead (markdown off), then drop a competing .md with the same id
     {
-        let s = scope(&dir);
+        let s = FsScope::open_with(dir.0.clone(), Scope::This, FsOptions { markdown: false, markdown_kind: "note".into() }).unwrap();
         block_on(s.put(rid("dup"), body("issue", json!({"src": "json"}), json!({})))).unwrap();
     }
     write_md(&dir, "dup", "---\nsrc: markdown\n---\nbody");
-    let s2 = scope(&dir);
+    let s2 = scope(&dir); // markdown on
     let rep = block_on(s2.get(&rid("dup"), None)).unwrap().value.unwrap();
     assert_eq!(props(&rep), json!({"src": "json"}), "json authoritative over md");
 }
