@@ -1,0 +1,10 @@
+[package]
+name = "bdp-fs"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+bdp-primitives = { path = "../bdp-primitives" }
+bytes = "1"
+# the parallel session adds what it needs (serde_json, tokio/async-fs, etc.)

@@ -1,0 +1,10 @@
+[package]
+name = "bdp-postgres"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+bdp-primitives = { path = "../bdp-primitives" }
+bytes = "1"
+# wired next: tokio, sqlx (postgres, runtime-tokio), serde_json
