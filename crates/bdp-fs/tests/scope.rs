@@ -205,9 +205,13 @@ fn create_allocates_id_and_resolve_batch() {
     assert!(matches!(resolved[1], ResolvedRepresentation::Present(_)));
     assert!(matches!(resolved[2], ResolvedRepresentation::Absent));
 
-    // creating the same client id again is rejected
+    // creating the same client id again is an existence conflict → AlreadyExists (Lydia §72:
+    // 409 already-exists, distinct from a payload error), carrying the conflicting id.
     let dup = block_on(s.create(Some(Id("note-x".into())), body("note", json!({}), json!({}))));
-    assert!(matches!(dup, Err(BdpError::Unprocessable(_))));
+    match dup {
+        Err(BdpError::AlreadyExists(r)) => assert_eq!(r.id.0.to_string(), "note-x"),
+        other => panic!("re-create same id -> AlreadyExists; got {other:?}"),
+    }
 }
 
 #[test]
