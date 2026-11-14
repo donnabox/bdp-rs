@@ -89,8 +89,9 @@ fn target_for(id: &p::Id, rev: Option<&p::Rev>) -> String {
 
 /// Decode a non-2xx response into a `BdpError`, using the Problem `code` when present.
 fn error_from(status: u16, body: &[u8], rid: &p::ResourceId) -> p::BdpError {
-    let code = serde_json::from_slice::<WireProblem>(body).ok().map(|pb| pb.code);
-    match (status, code.as_deref()) {
+    let prob = serde_json::from_slice::<WireProblem>(body).ok();
+    let code = prob.as_ref().map(|pb| pb.code.as_str());
+    match (status, code) {
         (404, _) => p::BdpError::NotFound(rid.clone()),
         (410, Some("cursor-expired")) => p::BdpError::CursorExpired(p::Cursor(bytes::Bytes::new())),
         (410, _) => p::BdpError::Erased { id: rid.clone(), at: rid.rev.clone().unwrap_or(p::Rev(Arc::from(""))) },
@@ -103,6 +104,16 @@ fn error_from(status: u16, body: &[u8], rid: &p::ResourceId) -> p::BdpError {
             fromprop: String::new(),
             detail: format!("server returned 409 {:?}", code),
         }),
+        // Donna-ruled over-limit: reconstruct the structured rejection from the Problem's extension
+        // members, so a caller sees WHICH advertised bound it exceeded (distinct from Unprocessable).
+        (422, Some("limit-exceeded")) => {
+            let pb = prob.as_ref().expect("code came from a parsed problem");
+            p::BdpError::LimitExceeded {
+                capability: pb.capability.clone().unwrap_or_default(),
+                limit: pb.limit.clone().unwrap_or_default(),
+                detail: pb.detail.clone().unwrap_or_default(),
+            }
+        }
         (422, _) => p::BdpError::Unprocessable(format!("server returned 422 {:?}", code)),
         (s, c) => p::BdpError::Backend(format!("http {s} {:?}", c)),
     }

@@ -524,6 +524,13 @@ pub enum BdpError {
     RevisionMismatch { id: ResourceId, expected: Rev, found: Option<Rev> },
     Conflict(ConstraintViolation),
     Unprocessable(String),
+    /// The op IS advertised, but this request exceeds that capability's advertised limits — a
+    /// REJECTION the client fixes by adjusting the request (a batch past `max_batch`, a `List`
+    /// condition kind not advertised, a selector when `selector:false`, …). Distinct from
+    /// `not_implemented` (absent — the op isn't advertised) and `Unprocessable` (malformed, not
+    /// over-bound). Donna-ruled; wire = HTTP 422, problem code `limit-exceeded` (see
+    /// `bdp-protocol/LIMIT-EXCEEDED.md`). `capability`/`limit` name the bound, e.g. "apply"/"maxWrites".
+    LimitExceeded { capability: String, limit: String, detail: String },
     CursorExpired(Cursor),
     Backend(String),
 }

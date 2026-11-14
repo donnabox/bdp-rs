@@ -411,24 +411,43 @@ pub struct WireProblem {
     pub retry: String,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub detail: Option<String>,
+    // RFC 9457 extension members — populated only for `limit-exceeded`, so a client can see WHICH
+    // advertised bound a request exceeded and adjust it (not just a prose `detail`).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub capability: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub limit: Option<String>,
 }
 
 impl WireProblem {
     /// Map a `BdpError` to (http status, Problem body).
     pub fn from_error(e: &p::BdpError) -> (u16, Self) {
-        let (status, code, title, detail) = match e {
-            p::BdpError::NotFound(id) => (404, "not-found", "Resource not found", Some(format!("{:?}", id))),
-            p::BdpError::Erased { id, at } => (410, "erased", "Resource erased", Some(format!("{:?} at {:?}", id, at))),
+        // (status, code, title, detail, capability, limit)
+        let (status, code, title, detail, capability, limit) = match e {
+            p::BdpError::NotFound(id) => (404, "not-found", "Resource not found", Some(format!("{:?}", id)), None, None),
+            p::BdpError::Erased { id, at } => (410, "erased", "Resource erased", Some(format!("{:?} at {:?}", id, at)), None, None),
             p::BdpError::RevisionMismatch { expected, found, .. } => (
                 412,
                 "revision-mismatch",
                 "Revision precondition failed",
                 Some(format!("expected {:?}, found {:?}", expected, found)),
+                None,
+                None,
             ),
-            p::BdpError::Conflict(c) => (409, "conflict", "Constraint violation", Some(format!("{:?}", c))),
-            p::BdpError::Unprocessable(m) => (422, "unprocessable", "Unprocessable request", Some(m.clone())),
-            p::BdpError::CursorExpired(_) => (410, "cursor-expired", "Cursor expired", None),
-            p::BdpError::Backend(m) => (500, "backend", "Backend error", Some(m.clone())),
+            p::BdpError::Conflict(c) => (409, "conflict", "Constraint violation", Some(format!("{:?}", c)), None, None),
+            p::BdpError::Unprocessable(m) => (422, "unprocessable", "Unprocessable request", Some(m.clone()), None, None),
+            // Donna-ruled: advertised op, request over its advertised limits → 422 `limit-exceeded`
+            // (NOT 501/not-implemented). Distinct from generic `unprocessable` by the problem code.
+            p::BdpError::LimitExceeded { capability, limit, detail } => (
+                422,
+                "limit-exceeded",
+                "Request exceeds advertised limits",
+                Some(detail.clone()),
+                Some(capability.clone()),
+                Some(limit.clone()),
+            ),
+            p::BdpError::CursorExpired(_) => (410, "cursor-expired", "Cursor expired", None, None, None),
+            p::BdpError::Backend(m) => (500, "backend", "Backend error", Some(m.clone()), None, None),
         };
         (
             status,
@@ -439,6 +458,8 @@ impl WireProblem {
                 code: code.to_string(),
                 retry: "never".to_string(),
                 detail,
+                capability,
+                limit,
             },
         )
     }
@@ -641,6 +662,25 @@ mod tests {
         assert_eq!(list.max_limit, Some(500));
         let get = back.iter().find_map(|c| match c { PrimitiveCapabilities::Get(g) => Some(g), _ => None }).unwrap();
         assert!(get.selector);
+    }
+
+    #[test]
+    fn limit_exceeded_maps_to_422_with_code_and_extension_members() {
+        let e = p::BdpError::LimitExceeded {
+            capability: "list".into(),
+            limit: "conditions".into(),
+            detail: "condition kind `containsAny` not advertised".into(),
+        };
+        let (status, prob) = WireProblem::from_error(&e);
+        assert_eq!(status, 422);
+        assert_eq!(prob.code, "limit-exceeded");
+        assert_eq!(prob.capability.as_deref(), Some("list"));
+        assert_eq!(prob.limit.as_deref(), Some("conditions"));
+        // Distinct from generic unprocessable at the SAME status — keyed by the problem code.
+        let (gen_status, gen) = WireProblem::from_error(&p::BdpError::Unprocessable("bad".into()));
+        assert_eq!(gen_status, 422);
+        assert_eq!(gen.code, "unprocessable");
+        assert!(gen.capability.is_none() && gen.limit.is_none());
     }
 
     #[test]
