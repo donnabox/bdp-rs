@@ -6,3 +6,8 @@ publish = false
 
 [dependencies]
 serde_json = "1"
+bdp-primitives = { path = "../bdp-primitives" }
+bytes = "1"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt"] }

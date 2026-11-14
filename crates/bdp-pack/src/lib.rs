@@ -354,6 +354,523 @@ fn json_type(v: &Value) -> &'static str {
     }
 }
 
+// ============================================================================
+// PackRuntime — the dynamic-discovery facade over ANY BdpScope.
+//
+// This is the runtime half of Donna's "both ways" mandate (the other is Rachel-lowered code-spit).
+// A pack is ONE implementation at the trait level: `PackRuntime<S>` wraps any backend (pg, fs,
+// inmem, dolt, terminus) and enforces a registered pack's resolved kinds on the write path — and it
+// IS a `BdpScope` itself, a transparent validating decorator, so it composes anywhere a scope does.
+// Reads pass straight through; `create`/`put` and the `Create`/`Put` writes inside `apply` are
+// validated against the matching registered kind BEFORE the scope is touched. A bead whose kind is
+// not registered passes through unchecked (the runtime governs only the packs it knows).
+// ============================================================================
+
+use bdp_primitives::{
+    BdpError, BdpResult, BdpScope, CallOutcome, ChangeEvent, CreateBody, ExportRecord, Expr, Id,
+    ImportReport, ImportStrategy, JsonPatch, Kind, ListFilter, Page, PrimitiveCapabilities, RawJson,
+    Representation, Request, ResolvedRepresentation, ResourceId, Rev, Selector, Value as BdpValue,
+    Write,
+};
+
+/// A validating wrapper over a `BdpScope` that enforces one or more registered packs.
+pub struct PackRuntime<S: BdpScope> {
+    scope: S,
+    kinds: Vec<ResolvedKind>,
+}
+
+/// The error surface of the strict `*_checked` API. The transparent `BdpScope` decorator maps these
+/// onto `BdpError` instead (see [`PackError::into_bdp_error`]).
+#[derive(Clone, Debug)]
+pub enum PackError {
+    /// The bead's kind is not registered in this runtime (strict API only; the decorator passes through).
+    UnknownKind(String),
+    /// The properties failed validation against the resolved kind.
+    Invalid { kind: String, violations: Vec<Violation> },
+    /// The properties bytes were not valid JSON.
+    BadProperties(String),
+    /// The underlying scope rejected or failed the write.
+    Scope(BdpError),
+}
+
+impl PackError {
+    /// Collapse to a wire `BdpError` for when the runtime is served over the protocol.
+    pub fn into_bdp_error(self) -> BdpError {
+        match self {
+            PackError::Scope(e) => e,
+            PackError::UnknownKind(k) => {
+                BdpError::Unprocessable(format!("kind '{k}' is not registered in this pack"))
+            }
+            PackError::BadProperties(m) => {
+                BdpError::Unprocessable(format!("properties not valid JSON: {m}"))
+            }
+            PackError::Invalid { kind, violations } => violations_to_bdp_error(&kind, &violations),
+        }
+    }
+}
+
+/// Property-schema violations have no structured home in the §71 constraint-violation family (which
+/// is uniqueness/cycle/cardinality — RELATIONAL). Collapse to `Unprocessable` with a structured
+/// detail. FLAG (Lydia/Portia): a declared property-schema constraint (minLength / range / required
+/// / type / ref-ness) wants its OWN wire code, distinct from both `constraint-violation` and plain
+/// `Unprocessable` — this is the kinds-thrust Types-constraint vocabulary co-design with Donna.
+fn violations_to_bdp_error(kind: &str, violations: &[Violation]) -> BdpError {
+    let items: Vec<Value> = violations
+        .iter()
+        .map(|v| serde_json::json!({ "path": v.path, "violation": format!("{:?}", v.kind) }))
+        .collect();
+    let detail = Value::Array(items).to_string();
+    BdpError::Unprocessable(format!("pack kind '{kind}' validation failed: {detail}"))
+}
+
+impl<S: BdpScope> PackRuntime<S> {
+    pub fn new(scope: S) -> Self {
+        Self { scope, kinds: Vec::new() }
+    }
+
+    /// Register a pack's resolved kinds (builder form). Call once per pack; multiple packs stack.
+    pub fn with_pack(mut self, model: ResolvedModel) -> Self {
+        self.register(model);
+        self
+    }
+
+    pub fn register(&mut self, model: ResolvedModel) {
+        self.kinds.extend(model.kinds);
+    }
+
+    pub fn scope(&self) -> &S {
+        &self.scope
+    }
+
+    pub fn into_scope(self) -> S {
+        self.scope
+    }
+
+    /// The resolved kinds this runtime enforces — the dynamic-discovery surface.
+    pub fn registered_kinds(&self) -> &[ResolvedKind] {
+        &self.kinds
+    }
+
+    /// Match a bead's `Kind` to a registered resolved kind. Convention (PROVISIONAL, a §83
+    /// canonical-encoding item): a pack bead's `Kind` string is its kind-path joined by `/`, e.g.
+    /// `"bead/Issue"`, `"bead/Memory/Constraint/Policy"`.
+    pub fn kind_for(&self, kind: &Kind) -> Option<&ResolvedKind> {
+        let path: Vec<&str> = kind.0.split('/').collect();
+        self.kinds.iter().find(|k| {
+            k.kind_path.len() == path.len()
+                && k.kind_path.iter().zip(path.iter()).all(|(a, b)| a == b)
+        })
+    }
+
+    /// Validate + create, returning structured violations (the strict facade). An unregistered kind
+    /// is a `PackError::UnknownKind` here — use this API when you mean to assert the bead IS a pack bead.
+    pub async fn create_checked(
+        &self,
+        id: Option<Id>,
+        body: CreateBody,
+    ) -> Result<BdpResult<ResourceId>, PackError> {
+        self.validate_strict(&body.kind, &body.properties)?;
+        self.scope.create(id, body).await.map_err(PackError::Scope)
+    }
+
+    /// Validate + put (strict facade). See [`create_checked`](Self::create_checked).
+    pub async fn put_checked(
+        &self,
+        target: ResourceId,
+        body: CreateBody,
+    ) -> Result<BdpResult<ResourceId>, PackError> {
+        self.validate_strict(&body.kind, &body.properties)?;
+        self.scope.put(target, body).await.map_err(PackError::Scope)
+    }
+
+    /// Strict: unknown kind = error. Used by the `*_checked` API.
+    fn validate_strict(&self, kind: &Kind, properties: &RawJson) -> Result<(), PackError> {
+        let resolved = self
+            .kind_for(kind)
+            .ok_or_else(|| PackError::UnknownKind(kind.0.to_string()))?;
+        let value: Value = serde_json::from_slice(properties.0.as_ref())
+            .map_err(|e| PackError::BadProperties(e.to_string()))?;
+        let violations = validate_bead(resolved, &value);
+        if violations.is_empty() {
+            Ok(())
+        } else {
+            Err(PackError::Invalid { kind: kind.0.to_string(), violations })
+        }
+    }
+
+    /// Lenient: unknown kind = pass through unchecked. Used by the transparent `BdpScope` decorator.
+    fn check(&self, kind: &Kind, properties: &RawJson) -> Result<(), BdpError> {
+        let Some(resolved) = self.kind_for(kind) else {
+            return Ok(());
+        };
+        let value: Value = serde_json::from_slice(properties.0.as_ref())
+            .map_err(|e| BdpError::Unprocessable(format!("properties not valid JSON: {e}")))?;
+        let violations = validate_bead(resolved, &value);
+        if violations.is_empty() {
+            Ok(())
+        } else {
+            Err(violations_to_bdp_error(&kind.0, &violations))
+        }
+    }
+}
+
+/// PackRuntime<S> is itself a scope: a transparent validating decorator. Reads delegate untouched;
+/// writes validate the registered kinds first.
+impl<S: BdpScope> BdpScope for PackRuntime<S> {
+    fn capabilities(&self) -> Vec<PrimitiveCapabilities> {
+        self.scope.capabilities()
+    }
+
+    async fn get(
+        &self,
+        r: &ResourceId,
+        selector: Option<&Selector>,
+    ) -> Result<BdpResult<Representation>, BdpError> {
+        self.scope.get(r, selector).await
+    }
+
+    async fn resolve(
+        &self,
+        refs: &[ResourceId],
+        selector: Option<&Selector>,
+    ) -> Result<BdpResult<Vec<ResolvedRepresentation>>, BdpError> {
+        self.scope.resolve(refs, selector).await
+    }
+
+    async fn list(
+        &self,
+        filter: &ListFilter,
+        page: Page,
+    ) -> Result<BdpResult<Vec<ResourceId>>, BdpError> {
+        self.scope.list(filter, page).await
+    }
+
+    async fn resolve_alias(&self, name: &str) -> Result<BdpResult<ResourceId>, BdpError> {
+        self.scope.resolve_alias(name).await
+    }
+
+    async fn changes(
+        &self,
+        page: Page,
+        filter: Option<&ListFilter>,
+        selector: Option<&Selector>,
+    ) -> Result<BdpResult<Vec<ChangeEvent>>, BdpError> {
+        self.scope.changes(page, filter, selector).await
+    }
+
+    async fn pull(
+        &self,
+        channel: &ResourceId,
+        page: Page,
+        filter: Option<&ListFilter>,
+        selector: Option<&Selector>,
+    ) -> Result<BdpResult<Vec<RawJson>>, BdpError> {
+        self.scope.pull(channel, page, filter, selector).await
+    }
+
+    async fn export(
+        &self,
+        filter: &ListFilter,
+        selector: Option<&Selector>,
+        revisions: bool,
+        page: Page,
+    ) -> Result<BdpResult<Vec<ExportRecord>>, BdpError> {
+        self.scope.export(filter, selector, revisions, page).await
+    }
+
+    async fn create(
+        &self,
+        id: Option<Id>,
+        body: CreateBody,
+    ) -> Result<BdpResult<ResourceId>, BdpError> {
+        self.check(&body.kind, &body.properties)?;
+        self.scope.create(id, body).await
+    }
+
+    async fn put(
+        &self,
+        target: ResourceId,
+        body: CreateBody,
+    ) -> Result<BdpResult<ResourceId>, BdpError> {
+        self.check(&body.kind, &body.properties)?;
+        self.scope.put(target, body).await
+    }
+
+    async fn patch(
+        &self,
+        target: ResourceId,
+        patch: JsonPatch,
+        if_rev: Option<Rev>,
+    ) -> Result<BdpResult<ResourceId>, BdpError> {
+        // A patch is a DELTA; validating the resulting document needs a read-modify-validate pass —
+        // a follow-on. For now the delta passes through (the scope still enforces its structure).
+        self.scope.patch(target, patch, if_rev).await
+    }
+
+    async fn delete(
+        &self,
+        target: ResourceId,
+        if_rev: Option<Rev>,
+    ) -> Result<BdpResult<ResourceId>, BdpError> {
+        self.scope.delete(target, if_rev).await
+    }
+
+    async fn apply(&self, writes: &[Write]) -> Result<BdpResult<Vec<ResourceId>>, BdpError> {
+        // Pre-flight every full-state write; one invalid write refuses the whole atomic set before
+        // the scope is touched (patch deltas and deletes are not value-validated here — see `patch`).
+        for w in writes {
+            if let Write::Create { body, .. } | Write::Put { body, .. } = w {
+                self.check(&body.kind, &body.properties)?;
+            }
+        }
+        self.scope.apply(writes).await
+    }
+
+    async fn import(
+        &self,
+        records: &[ExportRecord],
+        strategy: ImportStrategy,
+    ) -> Result<BdpResult<ImportReport>, BdpError> {
+        self.scope.import(records, strategy).await
+    }
+
+    async fn evaluate(&self, expr: Expr<'_>) -> Result<BdpResult<BdpValue>, BdpError> {
+        self.scope.evaluate(expr).await
+    }
+
+    async fn call(
+        &self,
+        operation: &ResourceId,
+        request: Request,
+    ) -> Result<BdpResult<CallOutcome>, BdpError> {
+        self.scope.call(operation, request).await
+    }
+}
+
+// ============================================================================
+// The two forcing packs — memory.lumen + issue.lumen, hand-resolved into the §81 `ResolvedModel`
+// until Rachel's resolver (Inc2) feeds the real one. Faithful to bdp-spec-mat/specs/{issue,memory}.lumen.
+// ============================================================================
+
+pub mod packs {
+    use super::*;
+
+    // ---- type builders ----
+    fn scalar(n: &str) -> TypeDef {
+        TypeDef::bare(Node::Scalar(n.into()))
+    }
+    fn refined_scalar(n: &str, r: Refinement) -> TypeDef {
+        TypeDef::refined(Node::Scalar(n.into()), r)
+    }
+    fn nominal(name: &str, base: &str) -> TypeDef {
+        TypeDef::bare(Node::Nominal { name: name.into(), base: Some(Box::new(scalar(base))), external: false })
+    }
+    fn timestamp() -> TypeDef {
+        TypeDef::bare(Node::Nominal { name: "Timestamp".into(), base: None, external: true })
+    }
+    fn ref_to(path: &[&str]) -> TypeDef {
+        TypeDef::bare(Node::TypeRef { to: path.iter().map(|s| s.to_string()).collect(), external: false })
+    }
+    fn ref_external(name: &str) -> TypeDef {
+        TypeDef::bare(Node::TypeRef { to: vec![name.into()], external: true })
+    }
+    fn set_of(el: TypeDef) -> TypeDef {
+        TypeDef::bare(Node::Set { element: Box::new(el), on: None })
+    }
+    fn set_refined(el: TypeDef, r: Refinement) -> TypeDef {
+        TypeDef::refined(Node::Set { element: Box::new(el), on: None }, r)
+    }
+    fn ref_refined(path: &[&str], r: Refinement) -> TypeDef {
+        TypeDef::refined(Node::TypeRef { to: path.iter().map(|s| s.to_string()).collect(), external: false }, r)
+    }
+
+    // ---- refinement builders ----
+    fn kv(k: &str, v: &str) -> Refinement {
+        Refinement { kv: vec![(k.into(), v.into())], ..Default::default() }
+    }
+    fn min_length(n: u32) -> Refinement {
+        kv("minLength", &n.to_string())
+    }
+    fn max_length(n: u32) -> Refinement {
+        kv("maxLength", &n.to_string())
+    }
+    fn min_value(n: i64) -> Refinement {
+        kv("min", &n.to_string())
+    }
+    fn min_size(n: u32) -> Refinement {
+        kv("minSize", &n.to_string())
+    }
+    fn range(lo: &str, hi: &str) -> Refinement {
+        Refinement { range: Some((lo.into(), hi.into())), ..Default::default() }
+    }
+    fn acyclic() -> Refinement {
+        Refinement { flags: vec!["acyclic".into()], ..Default::default() }
+    }
+
+    fn prop(name: &str, optional: bool, ty: TypeDef, declared_on: &[&str]) -> ResolvedProp {
+        ResolvedProp {
+            name: name.into(),
+            optional,
+            ty,
+            declared_on: declared_on.iter().map(|s| s.to_string()).collect(),
+        }
+    }
+    fn path(p: &[&str]) -> Vec<String> {
+        p.iter().map(|s| s.to_string()).collect()
+    }
+
+    // ---- issue.lumen ----
+    fn issue_props() -> Vec<ResolvedProp> {
+        let on: &[&str] = &["bead", "Issue"];
+        vec![
+            prop("title", false, refined_scalar("string", min_length(1)), on),
+            prop("status", false, refined_scalar("string", min_length(1)), on),
+            prop("priority", false, TypeDef::refined(Node::Scalar("number".into()), range("0", "4")), on),
+            prop("description", true, nominal("text", "string"), on),
+            prop("acceptanceCriteria", true, nominal("text", "string"), on),
+            prop("design", true, nominal("text", "string"), on),
+            prop("notes", true, nominal("text", "string"), on),
+            prop("labels", true, set_of(refined_scalar("string", min_length(1))), on),
+            prop("owner", true, refined_scalar("string", max_length(255)), on),
+            prop("assignee", true, refined_scalar("string", max_length(255)), on),
+            prop("createdAt", true, timestamp(), on),
+            prop("updatedAt", true, timestamp(), on),
+            prop("closedAt", true, timestamp(), on),
+            prop("startedAt", true, timestamp(), on),
+            prop("deferUntil", true, timestamp(), on),
+            prop("dueAt", true, timestamp(), on),
+            prop("estimatedMinutes", true, TypeDef::refined(Node::Scalar("number".into()), min_value(0)), on),
+            prop("externalRef", true, scalar("string"), on),
+            prop("specId", true, nominal("text", "string"), on),
+            prop("closeReason", true, nominal("text", "string"), on),
+            prop("blocks", true, set_refined(ref_to(&["bead", "Issue"]), acyclic()), on),
+            prop("conditionalBlocks", true, set_of(ref_external("resource")), on),
+            prop("repliesTo", true, set_of(ref_external("resource")), on),
+        ]
+    }
+
+    /// The Issue pack: `Issue` (open) and `Spike` (a subkind by kind-path prefix, same props).
+    pub fn issue_pack() -> ResolvedModel {
+        let issue = ResolvedKind {
+            name: "Issue".into(),
+            region: Region::Bead,
+            kind_path: path(&["bead", "Issue"]),
+            props: issue_props(),
+            arms: vec![],
+        };
+        let spike = ResolvedKind {
+            name: "Spike".into(),
+            region: Region::Bead,
+            kind_path: path(&["bead", "Issue", "Spike"]),
+            props: issue_props(),
+            arms: vec![],
+        };
+        ResolvedModel { kinds: vec![issue, spike], nominals: vec![("text".into(), scalar("string"))] }
+    }
+
+    // ---- memory.lumen ----
+    fn memory_props() -> Vec<ResolvedProp> {
+        let on: &[&str] = &["bead", "Memory"];
+        vec![
+            prop("body", false, nominal("markdown", "string"), on),
+            prop("references", true, set_of(ref_external("resource")), on),
+            prop("supersededBy", true, ref_refined(&["bead", "Memory"], acyclic()), on),
+        ]
+    }
+
+    /// The Memory pack: `Memory` (open root), `Constraint` (sealed → Policy|Requirement|Scenario|
+    /// Specification), `Evaluation`, and `Conformance` (sealed → Addresses|Satisfies|Violates). The
+    /// sealed arms are materialised as leaf kinds inheriting their parent's composed props.
+    pub fn memory_pack() -> ResolvedModel {
+        let memory = ResolvedKind {
+            name: "Memory".into(),
+            region: Region::Bead,
+            kind_path: path(&["bead", "Memory"]),
+            props: memory_props(),
+            arms: vec![],
+        };
+
+        let mut constraint_props = memory_props();
+        let c_on: &[&str] = &["bead", "Memory", "Constraint"];
+        constraint_props.extend([
+            prop("requires", true, set_of(ref_to(&["bead", "Memory", "Constraint"])), c_on),
+            prop("definedBy", true, ref_to(&["bead", "Memory", "Constraint"]), c_on),
+            prop("appliesTo", true, set_of(ref_to(&["bead"])), c_on),
+        ]);
+        let constraint = ResolvedKind {
+            name: "Constraint".into(),
+            region: Region::Bead,
+            kind_path: path(c_on),
+            props: constraint_props.clone(),
+            arms: vec![
+                path(&["bead", "Memory", "Constraint", "Policy"]),
+                path(&["bead", "Memory", "Constraint", "Requirement"]),
+                path(&["bead", "Memory", "Constraint", "Scenario"]),
+                path(&["bead", "Memory", "Constraint", "Specification"]),
+            ],
+        };
+        let constraint_arm = |name: &str| ResolvedKind {
+            name: name.into(),
+            region: Region::Bead,
+            kind_path: path(&["bead", "Memory", "Constraint", name]),
+            props: constraint_props.clone(),
+            arms: vec![],
+        };
+
+        let mut eval_props = memory_props();
+        let e_on: &[&str] = &["bead", "Memory", "Evaluation"];
+        eval_props.push(prop("subjects", false, set_refined(ref_to(&["bead"]), min_size(1)), e_on));
+        let evaluation = ResolvedKind {
+            name: "Evaluation".into(),
+            region: Region::Bead,
+            kind_path: path(e_on),
+            props: eval_props,
+            arms: vec![],
+        };
+
+        let cf_on: &[&str] = &["bead", "Conformance"];
+        let conformance_props = vec![
+            prop("constraint", false, ref_to(&["bead", "Memory", "Constraint"]), cf_on),
+            prop("evaluation", false, ref_to(&["bead", "Memory", "Evaluation"]), cf_on),
+        ];
+        let conformance = ResolvedKind {
+            name: "Conformance".into(),
+            region: Region::Bead,
+            kind_path: path(cf_on),
+            props: conformance_props.clone(),
+            arms: vec![
+                path(&["bead", "Conformance", "Addresses"]),
+                path(&["bead", "Conformance", "Satisfies"]),
+                path(&["bead", "Conformance", "Violates"]),
+            ],
+        };
+        let conformance_arm = |name: &str| ResolvedKind {
+            name: name.into(),
+            region: Region::Bead,
+            kind_path: path(&["bead", "Conformance", name]),
+            props: conformance_props.clone(),
+            arms: vec![],
+        };
+
+        ResolvedModel {
+            kinds: vec![
+                memory,
+                constraint,
+                constraint_arm("Policy"),
+                constraint_arm("Requirement"),
+                constraint_arm("Scenario"),
+                constraint_arm("Specification"),
+                evaluation,
+                conformance,
+                conformance_arm("Addresses"),
+                conformance_arm("Satisfies"),
+                conformance_arm("Violates"),
+            ],
+            nominals: vec![("markdown".into(), scalar("string"))],
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -439,5 +956,173 @@ mod tests {
     fn native_string_owner_is_not_treated_as_ref() {
         let bead = json!({ "title": "x", "status": "open", "priority": 0, "owner": "a-human-name" });
         assert_eq!(validate_bead(&issue_kind(), &bead), vec![]);
+    }
+}
+
+#[cfg(test)]
+mod runtime_tests {
+    use super::packs::{issue_pack, memory_pack};
+    use super::*;
+    use bdp_primitives::{BdpResult, CreateBody, Id, Kind, Representation, ResourceId, Scope, Write};
+    use bytes::Bytes;
+    use std::sync::Mutex;
+
+    /// A minimal `BdpScope` that records the kinds written to it. Everything else defaults to
+    /// not-implemented — enough to prove the decorator validates then delegates.
+    #[derive(Default)]
+    struct MockScope {
+        created: Mutex<Vec<String>>,
+    }
+    impl BdpScope for MockScope {
+        fn capabilities(&self) -> Vec<bdp_primitives::PrimitiveCapabilities> {
+            vec![]
+        }
+        async fn get(
+            &self,
+            r: &ResourceId,
+            _s: Option<&bdp_primitives::Selector>,
+        ) -> Result<BdpResult<Representation>, BdpError> {
+            Err(BdpError::NotFound(r.clone()))
+        }
+        async fn create(
+            &self,
+            _id: Option<Id>,
+            body: CreateBody,
+        ) -> Result<BdpResult<ResourceId>, BdpError> {
+            self.created.lock().unwrap().push(body.kind.0.to_string());
+            Ok(BdpResult::ok(ResourceId::head(Scope::This, Id("new".into()))))
+        }
+        async fn put(
+            &self,
+            target: ResourceId,
+            body: CreateBody,
+        ) -> Result<BdpResult<ResourceId>, BdpError> {
+            self.created.lock().unwrap().push(body.kind.0.to_string());
+            Ok(BdpResult::ok(target))
+        }
+    }
+
+    fn body(kind: &str, props: serde_json::Value) -> CreateBody {
+        CreateBody {
+            kind: Kind(kind.into()),
+            r#type: ResourceId::head(Scope::This, Id("bead-type".into())),
+            properties: RawJson(Bytes::from(serde_json::to_vec(&props).unwrap())),
+            metadata: RawJson(Bytes::new()),
+        }
+    }
+
+    fn issue_runtime() -> PackRuntime<MockScope> {
+        PackRuntime::new(MockScope::default()).with_pack(issue_pack())
+    }
+
+    #[tokio::test]
+    async fn create_checked_valid_delegates() {
+        let rt = issue_runtime();
+        let b = body(
+            "bead/Issue",
+            serde_json::json!({"title":"Fix","status":"open","priority":1,"blocks":[{"id":"ISSUE-2"}]}),
+        );
+        assert!(rt.create_checked(None, b).await.is_ok());
+        assert_eq!(rt.scope().created.lock().unwrap().as_slice(), &["bead/Issue".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn create_checked_invalid_refused_before_scope() {
+        let rt = issue_runtime();
+        let b = body("bead/Issue", serde_json::json!({"title":"","status":"open","priority":9}));
+        match rt.create_checked(None, b).await.unwrap_err() {
+            PackError::Invalid { violations, .. } => {
+                assert!(violations
+                    .iter()
+                    .any(|v| v.path == "title" && matches!(v.kind, ViolationKind::TooShort { .. })));
+                assert!(violations
+                    .iter()
+                    .any(|v| v.path == "priority" && matches!(v.kind, ViolationKind::OutOfRange { .. })));
+            }
+            other => panic!("expected Invalid, got {other:?}"),
+        }
+        assert!(rt.scope().created.lock().unwrap().is_empty(), "scope must be untouched");
+    }
+
+    #[tokio::test]
+    async fn decorator_create_maps_violation_to_unprocessable() {
+        let rt = issue_runtime();
+        // a non-ref in blocks:set<ref<Issue>> is a declared ref-ness violation
+        let b = body(
+            "bead/Issue",
+            serde_json::json!({"title":"x","status":"open","priority":0,"blocks":["not-a-ref"]}),
+        );
+        let err = BdpScope::create(&rt, None, b).await.unwrap_err();
+        assert!(matches!(err, BdpError::Unprocessable(_)));
+        assert!(rt.scope().created.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn unknown_kind_passes_through_decorator_but_errors_in_checked() {
+        let rt = issue_runtime();
+        // transparent decorator: a kind the pack doesn't know passes through to the scope unchecked
+        let b1 = body("bead/Widget", serde_json::json!({"anything": true}));
+        assert!(BdpScope::create(&rt, None, b1).await.is_ok());
+        assert_eq!(rt.scope().created.lock().unwrap().len(), 1);
+        // strict facade: create_checked refuses an unregistered kind
+        let b2 = body("bead/Widget", serde_json::json!({"anything": true}));
+        assert!(matches!(rt.create_checked(None, b2).await, Err(PackError::UnknownKind(_))));
+    }
+
+    #[tokio::test]
+    async fn apply_refuses_the_whole_set_on_one_bad_write() {
+        let rt = issue_runtime();
+        let good = Write::Create {
+            id: None,
+            body: body("bead/Issue", serde_json::json!({"title":"a","status":"open","priority":0})),
+        };
+        let bad = Write::Create {
+            id: None,
+            body: body("bead/Issue", serde_json::json!({"title":"a","status":"open","priority":99})),
+        };
+        let err = BdpScope::apply(&rt, &[good, bad]).await.unwrap_err();
+        assert!(matches!(err, BdpError::Unprocessable(_)));
+    }
+
+    #[tokio::test]
+    async fn memory_pack_sealed_arms_and_refinements() {
+        let rt = PackRuntime::new(MockScope::default()).with_pack(memory_pack());
+        // a Policy (sealed arm of Constraint) inherits Memory + Constraint props
+        let policy = rt
+            .create_checked(
+                None,
+                body(
+                    "bead/Memory/Constraint/Policy",
+                    serde_json::json!({"body":"must do X","appliesTo":[{"id":"bead-1"}]}),
+                ),
+            )
+            .await;
+        assert!(policy.is_ok(), "{policy:?}");
+        // Evaluation.subjects is set<ref<bead>> {minSize:1} → an empty set fails
+        let empty_eval = rt
+            .create_checked(
+                None,
+                body("bead/Memory/Evaluation", serde_json::json!({"body":"assessment","subjects":[]})),
+            )
+            .await;
+        assert!(matches!(empty_eval, Err(PackError::Invalid { .. })));
+        // Memory.body is required
+        let no_body = rt
+            .create_checked(None, body("bead/Memory", serde_json::json!({})))
+            .await;
+        assert!(matches!(no_body, Err(PackError::Invalid { .. })));
+    }
+
+    #[test]
+    fn packs_register_every_declared_kind() {
+        let rt = PackRuntime::new(MockScope::default())
+            .with_pack(issue_pack())
+            .with_pack(memory_pack());
+        // issue: Issue, Spike. memory: Memory, Constraint + 4 arms, Evaluation, Conformance + 3 arms.
+        assert_eq!(rt.registered_kinds().len(), 2 + 11);
+        assert!(rt.kind_for(&Kind("bead/Issue".into())).is_some());
+        assert!(rt.kind_for(&Kind("bead/Memory/Constraint/Specification".into())).is_some());
+        assert!(rt.kind_for(&Kind("bead/Conformance/Violates".into())).is_some());
+        assert!(rt.kind_for(&Kind("bead/Nonsense".into())).is_none());
     }
 }
