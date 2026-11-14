@@ -325,6 +325,38 @@ fn changefeed_ordering<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outco
     })
 }
 
+/// apply is all-or-nothing, backend-AGNOSTICALLY: a write-set whose last write fails (a create of an
+/// already-existing client id) must roll back the earlier writes — nothing from the set lands and the
+/// pre-existing resource is untouched. Unlike `apply-all-or-nothing` (patch-triggered, fs-only), this
+/// runs anywhere `create`+`apply` are advertised — the real test of postgres's atomic
+/// log-append + edge-projection rollback (the ACID guarantee at the heart of the model).
+fn apply_atomic_rollback<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome> {
+    Box::pin(async move {
+        let existing = ctx.rid("exist");
+        let new = ctx.rid("newish");
+        tri!(need(s.create(Some(existing.id.clone()), ctx.body("issue", json!({"v": "orig"}), json!({}))).await, "pre-create"));
+
+        // put `new`, then CREATE a duplicate id → the create fails, the whole set must roll back.
+        let writes = vec![
+            Write::Put { target: new.clone(), body: ctx.body("issue", json!({"v": "x"}), json!({})) },
+            Write::Create { id: Some(existing.id.clone()), body: ctx.body("issue", json!({"v": "dupe"}), json!({})) },
+        ];
+        match s.apply(&writes).await {
+            Err(_) => {} // expected: the duplicate create fails the set
+            Ok(br) if br.not_implemented => return Outcome::Fail("apply advertised but returned not_implemented".into()),
+            Ok(_) => return Outcome::Fail("a write-set with a duplicate-id create unexpectedly committed".into()),
+        }
+        // The earlier Put must have rolled back: `new` must not exist.
+        if !matches!(s.get(&new, None).await, Err(BdpError::NotFound(_)) | Err(BdpError::Erased { .. })) {
+            return Outcome::Fail("`new` exists after a failed write-set — NOT atomic (rollback incomplete)".into());
+        }
+        // The pre-existing resource is untouched.
+        let rep = tri!(need(s.get(&existing, None).await, "get(existing)"));
+        tri!(eqp(&tri!(bead_props(&rep)), &json!({"v": "orig"}), "existing unchanged after rollback"));
+        Outcome::Pass
+    })
+}
+
 // ---- the suite slice ---------------------------------------------------------
 
 /// The core-primitive cases, each with its capability requirements.
@@ -343,6 +375,7 @@ pub fn cases() -> Vec<Case> {
         Case { id: "core/delete-idempotent", requires: r(&[Delete, Put]), run: delete_idempotent },
         Case { id: "core/apply-commits-all", requires: r(&[Apply, Get]), run: apply_commits_all },
         Case { id: "core/apply-all-or-nothing", requires: r(&[Apply, Patch, Put, Get]), run: apply_all_or_nothing },
+        Case { id: "core/apply-atomic-rollback", requires: r(&[Apply, Create, Get]), run: apply_atomic_rollback },
         Case { id: "core/resolve-batch", requires: r(&[Resolve, Put]), run: resolve_batch },
         Case { id: "core/changefeed-ordering", requires: r(&[Changes, Put, Delete]), run: changefeed_ordering },
     ]
