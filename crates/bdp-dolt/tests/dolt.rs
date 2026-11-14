@@ -2,7 +2,7 @@
 //! Mirrors the bdp-postgres suite so the Dolt backend is held to the same observable BDP semantics.
 //! Requires the `dolt` binary on PATH (or `DOLT_BIN` set).
 
-use bdp_dolt::DoltScope;
+use bdp_dolt::{Direction, DoltScope};
 use bdp_primitives::*;
 use bytes::Bytes;
 
@@ -18,6 +18,11 @@ fn body(kind: &str, props: &str) -> CreateBody {
         properties: RawJson(Bytes::from(props.to_string())),
         metadata: RawJson::default(),
     }
+}
+
+/// A bead with a single `dependsOn` ref property.
+fn dep(to: &str) -> CreateBody {
+    body("Task", &format!(r#"{{"dependsOn":{{"id":"{to}"}}}}"#))
 }
 
 #[tokio::test]
@@ -266,6 +271,78 @@ async fn changes_reads_native_history() {
     assert!(res.protocol.cursor.is_some() && res.protocol.head == Some(true));
     let resumed = s.changes(Page { after: res.protocol.cursor.clone(), ..Default::default() }, None, None).await.unwrap();
     assert!(resumed.value.unwrap().is_empty());
+}
+
+// ---- graph capability: edge derivation + acyclicity on write + walk ----
+
+#[tokio::test]
+async fn edges_derived_from_ref_property() {
+    let s = scope().await;
+    s.put(ResourceId::head(Scope::This, Id("A".into())), dep("B")).await.unwrap();
+    let edges = s.edges_from("A").await.unwrap();
+    assert_eq!(edges, vec![("dependsOn".to_string(), "B".to_string(), "dependsOn".to_string())]);
+}
+
+#[tokio::test]
+async fn self_loop_rejected_and_rolled_back() {
+    let s = scope().await;
+    let r = s.put(ResourceId::head(Scope::This, Id("X".into())), dep("X")).await;
+    assert!(matches!(r, Err(BdpError::Conflict(ConstraintViolation::Cycle { .. }))), "got {r:?}");
+    // the write rolled back (DOLT_RESET): X was never committed
+    let got = s.get(&ResourceId::head(Scope::This, Id("X".into())), None).await;
+    assert!(matches!(got, Err(BdpError::NotFound(_))), "got {got:?}");
+}
+
+#[tokio::test]
+async fn cycle_rejected_and_rolled_back() {
+    let s = scope().await;
+    s.put(ResourceId::head(Scope::This, Id("A".into())), dep("B")).await.unwrap();
+    s.put(ResourceId::head(Scope::This, Id("B".into())), dep("C")).await.unwrap();
+    s.put(ResourceId::head(Scope::This, Id("C".into())), body("Task", "{}")).await.unwrap();
+    // C -> A would close A -> B -> C -> A
+    let r = s.put(ResourceId::head(Scope::This, Id("C".into())), dep("A")).await;
+    assert!(matches!(r, Err(BdpError::Conflict(ConstraintViolation::Cycle { .. }))), "got {r:?}");
+    // C's failed write rolled back: no edge from C, and C's prior (edge-free) state stands
+    assert!(s.edges_from("C").await.unwrap().is_empty());
+    assert!(matches!(s.get(&ResourceId::head(Scope::This, Id("C".into())), None).await, Ok(_)));
+}
+
+#[tokio::test]
+async fn walk_forward_reverse_and_depth() {
+    let s = scope().await;
+    // chain a -> b -> c -> d (each dependsOn the next)
+    for (id, to) in [("a", "b"), ("b", "c"), ("c", "d")] {
+        s.put(ResourceId::head(Scope::This, Id(id.into())), dep(to)).await.unwrap();
+    }
+    s.put(ResourceId::head(Scope::This, Id("d".into())), body("Task", "{}")).await.unwrap();
+    let sorted = |mut v: Vec<ResourceId>| {
+        v.sort_by(|a, b| a.id.0.cmp(&b.id.0));
+        v.iter().map(|r| r.id.0.to_string()).collect::<Vec<_>>()
+    };
+    let a = ResourceId::head(Scope::This, Id("a".into()));
+    let d = ResourceId::head(Scope::This, Id("d".into()));
+    // forward transitive closure from a -> b, c, d
+    assert_eq!(sorted(s.walk(&a, Some("dependsOn"), None, Direction::Forward, None).await.unwrap()), vec!["b", "c", "d"]);
+    // forward depth 1 from a -> b only
+    assert_eq!(sorted(s.walk(&a, Some("dependsOn"), None, Direction::Forward, Some(1)).await.unwrap()), vec!["b"]);
+    // reverse from d (what leads to d) -> a, b, c
+    assert_eq!(sorted(s.walk(&d, Some("dependsOn"), None, Direction::Reverse, None).await.unwrap()), vec!["a", "b", "c"]);
+}
+
+#[tokio::test]
+async fn delete_drops_edges() {
+    let s = scope().await;
+    s.put(ResourceId::head(Scope::This, Id("A".into())), dep("B")).await.unwrap();
+    assert!(!s.edges_from("A").await.unwrap().is_empty());
+    s.delete(ResourceId::head(Scope::This, Id("A".into())), None).await.unwrap();
+    assert!(s.edges_from("A").await.unwrap().is_empty(), "tombstone drops the holder's edges");
+}
+
+#[tokio::test]
+async fn advertises_acyclicity() {
+    let s = scope().await;
+    let acyclic = s.capabilities().iter().any(|c| matches!(c, PrimitiveCapabilities::Apply(a) if a.acyclicity));
+    assert!(acyclic, "Apply{{acyclicity:true}} must be advertised now the check is real");
 }
 
 // ---- honesty: unadvertised primitives answer not_implemented ----
