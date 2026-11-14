@@ -108,6 +108,9 @@ impl DoltScope {
             )
             .await?;
         if exists.is_empty() {
+            // Two tables: the current-state `beads`, and `edges` — the derived projection of every
+            // ref-property, re-derived inside each `apply` commit (model §5) and the substrate for
+            // the acyclicity check (§6) + `walk`. Single repo ⇒ edges carry no `scope` column.
             self.sql_script(
                 "CREATE TABLE beads (\
                     id VARCHAR(255) PRIMARY KEY, \
@@ -117,7 +120,15 @@ impl DoltScope {
                     props JSON NOT NULL, \
                     metadata JSON NOT NULL, \
                     created_at VARCHAR(64) NOT NULL); \
-                 CALL DOLT_COMMIT('-A', '-m', 'bdp: init beads schema');",
+                 CREATE TABLE edges (\
+                    from_id VARCHAR(255) NOT NULL, \
+                    fromprop VARCHAR(255) NOT NULL, \
+                    to_scope VARCHAR(255) NULL, \
+                    to_id VARCHAR(255) NOT NULL, \
+                    idx INT NULL, \
+                    family VARCHAR(255) NOT NULL, \
+                    PRIMARY KEY (from_id, fromprop, to_id)); \
+                 CALL DOLT_COMMIT('-A', '-m', 'bdp: init beads + edges schema');",
             )
             .await?;
         }
@@ -236,23 +247,46 @@ impl DoltScope {
 
         let mut stmts: Vec<String> = Vec::new();
         let mut ids: Vec<(Scope, Id)> = Vec::with_capacity(writes.len());
+        // (holder, family) pairs to test for a cycle once the edges are staged.
+        let mut checks: Vec<(String, String)> = Vec::new();
         // Overlay of in-set effects, keyed by id string: Some(state) = present, None = deleted.
         let mut overlay: HashMap<String, Option<RowState>> = HashMap::new();
 
         for w in writes {
-            let (scope, id, stmt) = self.plan_write(w, &mut overlay).await?;
-            stmts.push(stmt);
-            ids.push((scope, id));
+            let planned = self.plan_write(w, &mut overlay).await?;
+            stmts.extend(planned.stmts);
+            checks.extend(planned.checks);
+            ids.push((planned.scope, planned.id));
         }
 
-        // One session: atomic working-set mutation, then snapshot it as one commit.
+        // Phase 1 — stage the bead mutations + re-derived edges into the WORKING SET (SQL-atomic,
+        // but NOT yet a dolt commit). Dolt's working-set/commit split is what lets us check the
+        // projection before sealing history. A failed statement aborts the whole invocation, leaving
+        // the tree clean (verified), so nothing is staged on error.
+        let stage = format!("START TRANSACTION;\n{}\nCOMMIT;", stmts.join("\n"));
+        self.sql_script(&stage).await?;
+
+        // Phase 2 — acyclicity on write (model §6): for each touched (holder, family), does the
+        // holder reach itself? A recursive CTE over the staged edges. If so, DISCARD the working set
+        // (`DOLT_RESET --hard`) and report the cycle — the whole write-set rolls back, no commit.
+        for (holder, family) in &checks {
+            if self.reaches_self(holder, family).await? {
+                let _ = self.sql_script("CALL DOLT_RESET('--hard');").await;
+                let node = ResourceId::head(Scope::This, Id(holder.clone().into()));
+                return Err(BdpError::Conflict(ConstraintViolation::Cycle {
+                    family: family.clone(),
+                    from: node.clone(),
+                    to: node,
+                }));
+            }
+        }
+
+        // Phase 3 — seal the staged working set as ONE dolt commit (= one changefeed transaction).
+        // `--allow-empty` so every apply mints a rev even when the diff is empty (an idempotent
+        // delete, an identical put) — matching pg's "every write is a new revision".
         let msg = format!("bdp: apply {} write(s)", writes.len());
-        let script = format!(
-            "START TRANSACTION;\n{}\nCOMMIT;\nCALL DOLT_COMMIT('-A', '-m', {});",
-            stmts.join("\n"),
-            sql_str(&msg)
-        );
-        self.sql_script(&script).await?;
+        self.sql_script(&format!("CALL DOLT_COMMIT('-A', '--allow-empty', '-m', {});", sql_str(&msg)))
+            .await?;
 
         let rev = self.head_hash().await?;
         Ok(ids
@@ -261,13 +295,91 @@ impl DoltScope {
             .collect())
     }
 
-    /// Validate one write and return (returned-scope, id, the SQL mutation statement for it),
-    /// updating the in-set overlay so subsequent writes in the same set see its effect.
+    /// Family-scoped reachability: can `holder` reach itself following `family` edges? (A cycle.)
+    /// One recursive CTE over the (staged) `edges` projection — the MySQL-8 port of pg's check.
+    async fn reaches_self(&self, holder: &str, family: &str) -> Result<bool, BdpError> {
+        let q = format!(
+            "WITH RECURSIVE reach(node) AS ( \
+                SELECT to_id FROM edges WHERE from_id = {h} AND family = {f} \
+                UNION \
+                SELECT e.to_id FROM edges e JOIN reach r ON e.from_id = r.node WHERE e.family = {f} \
+             ) SELECT 1 AS hit FROM reach WHERE node = {h} LIMIT 1",
+            h = sql_str(holder),
+            f = sql_str(family)
+        );
+        Ok(!self.sql_rows(&q).await?.is_empty())
+    }
+
+    /// walk — the edges-backed traversal (the BDPAst walk-op lowering target). From `from`, follow
+    /// the relationship (filtered by `prop` and/or `family`) in `direction`, up to `depth` hops
+    /// (None = full transitive closure), returning the reachable ids. One recursive CTE; forward
+    /// pivots from→to, reverse to→from. Mirrors pg's `walk` (single-repo ⇒ no scope filter).
+    pub async fn walk(
+        &self,
+        from: &ResourceId,
+        prop: Option<&str>,
+        family: Option<&str>,
+        direction: Direction,
+        depth: Option<u32>,
+    ) -> Result<Vec<ResourceId>, BdpError> {
+        if prop.is_none() && family.is_none() {
+            return Err(BdpError::Unprocessable("walk: prop or family required".into()));
+        }
+        let from_id = from.id.0.to_string();
+        let prop_s = prop.unwrap_or("");
+        let fam_s = family.unwrap_or("");
+        let (seed_key, seed_val, step_join, step_val) = match direction {
+            Direction::Forward => ("from_id", "to_id", "e.from_id = r.node", "e.to_id"),
+            Direction::Reverse => ("to_id", "from_id", "e.to_id = r.node", "e.from_id"),
+        };
+        // An empty prop/family literal disables that side of the filter; the recursive step re-applies
+        // the same relationship filter so a walk stays within one relationship family.
+        let (pf, ff) = (sql_str(prop_s), sql_str(fam_s));
+        let depth_clause = match depth {
+            Some(d) => format!(" AND r.d < {d}"),
+            None => String::new(),
+        };
+        let q = format!(
+            "WITH RECURSIVE reach(node, d) AS ( \
+                SELECT {seed_val}, 1 FROM edges \
+                  WHERE {seed_key} = {from} AND ({pf} = '' OR fromprop = {pf}) AND ({ff} = '' OR family = {ff}) \
+                UNION \
+                SELECT {step_val}, r.d + 1 FROM edges e JOIN reach r ON {step_join} \
+                  WHERE ({pf} = '' OR e.fromprop = {pf}) AND ({ff} = '' OR e.family = {ff}){depth_clause} \
+             ) SELECT DISTINCT node FROM reach",
+            from = sql_str(&from_id)
+        );
+        let rows = self.sql_rows(&q).await?;
+        Ok(rows
+            .iter()
+            .filter_map(|r| r.get("node").and_then(Value::as_str))
+            .map(|id| ResourceId::head(Scope::This, Id(id.into())))
+            .collect())
+    }
+
+    /// Test/inspection hook: the current derived edges for a holder as (fromprop, to_id, family).
+    #[doc(hidden)]
+    pub async fn edges_from(&self, id: &str) -> Result<Vec<(String, String, String)>, BdpError> {
+        let q = format!(
+            "SELECT fromprop, to_id, family FROM edges WHERE from_id = {} ORDER BY fromprop, to_id",
+            sql_str(id)
+        );
+        let rows = self.sql_rows(&q).await?;
+        Ok(rows
+            .iter()
+            .map(|r| (jget_str(r, "fromprop"), jget_str(r, "to_id"), jget_str(r, "family")))
+            .collect())
+    }
+
+    /// Validate one write and return its plan (returned-scope, id, the SQL statements, and the
+    /// (holder, family) cycle-checks its new edges imply), updating the in-set overlay so subsequent
+    /// writes in the same set see its effect. Create/put/patch re-derive the holder's edges; delete
+    /// drops them.
     async fn plan_write(
         &self,
         w: &Write,
         overlay: &mut HashMap<String, Option<RowState>>,
-    ) -> Result<(Scope, Id, String), BdpError> {
+    ) -> Result<Planned, BdpError> {
         match w {
             Write::Create { id, body } => {
                 let id_s = id.clone().map(|i| i.0.to_string()).unwrap_or_else(|| Uuid::new_v4().to_string());
@@ -276,9 +388,11 @@ impl DoltScope {
                 }
                 let created_at = now_rfc3339();
                 let st = RowState::from_body(body, &created_at);
-                let stmt = upsert_stmt(&id_s, &st);
+                let (estmts, checks) = edge_plan(&id_s, &st.props);
+                let mut stmts = vec![upsert_stmt(&id_s, &st)];
+                stmts.extend(estmts);
                 overlay.insert(id_s.clone(), Some(st));
-                Ok((Scope::This, Id(id_s.into()), stmt))
+                Ok(Planned { scope: Scope::This, id: Id(id_s.into()), stmts, checks })
             }
             Write::Put { target, body } => {
                 let id_s = target.id.0.to_string();
@@ -288,21 +402,25 @@ impl DoltScope {
                     None => now_rfc3339(),
                 };
                 let st = RowState::from_body(body, &created_at);
-                let stmt = upsert_stmt(&id_s, &st);
+                let (estmts, checks) = edge_plan(&id_s, &st.props);
+                let mut stmts = vec![upsert_stmt(&id_s, &st)];
+                stmts.extend(estmts);
                 overlay.insert(id_s.clone(), Some(st));
-                Ok((target.scope.clone(), target.id.clone(), stmt))
+                Ok(Planned { scope: target.scope.clone(), id: target.id.clone(), stmts, checks })
             }
             Write::Delete { target, if_rev } => {
                 let id_s = target.id.0.to_string();
                 if let Some(want) = if_rev {
                     self.check_if_rev(&id_s, want, overlay).await?;
                 }
-                // Idempotent tombstone: a plain DELETE (no-op if absent). `--allow-empty`-free: the
-                // id likely existed; if not, the row count is 0 and the apply still mints a rev
-                // (the commit captures whatever changed; an all-absent delete yields an empty diff).
-                let stmt = format!("DELETE FROM beads WHERE id = {};", sql_str(&id_s));
+                // Idempotent tombstone: drop the row (no-op if absent) and its edges. The apply still
+                // mints a rev via `--allow-empty` even when nothing changed.
+                let stmts = vec![
+                    format!("DELETE FROM beads WHERE id = {};", sql_str(&id_s)),
+                    format!("DELETE FROM edges WHERE from_id = {};", sql_str(&id_s)),
+                ];
                 overlay.insert(id_s, None);
-                Ok((target.scope.clone(), target.id.clone(), stmt))
+                Ok(Planned { scope: target.scope.clone(), id: target.id.clone(), stmts, checks: vec![] })
             }
             Write::Patch { target, patch, if_rev } => {
                 let id_s = target.id.0.to_string();
@@ -343,9 +461,11 @@ impl DoltScope {
                     metadata: meta_s,
                     created_at: cur.created_at,
                 };
-                let stmt = upsert_stmt(&id_s, &st);
+                let (estmts, checks) = edge_plan(&id_s, &st.props);
+                let mut stmts = vec![upsert_stmt(&id_s, &st)];
+                stmts.extend(estmts);
                 overlay.insert(id_s, Some(st));
-                Ok((target.scope.clone(), target.id.clone(), stmt))
+                Ok(Planned { scope: target.scope.clone(), id: target.id.clone(), stmts, checks })
             }
         }
     }
@@ -458,6 +578,95 @@ fn upsert_stmt(id: &str, st: &RowState) -> String {
         meta = sql_str(&st.metadata),
         ca = sql_str(&st.created_at),
     )
+}
+
+/// The plan for one write: where it lands, its SQL statements, and the (holder, family) cycle
+/// checks its re-derived edges imply.
+struct Planned {
+    scope: Scope,
+    id: Id,
+    stmts: Vec<String>,
+    checks: Vec<(String, String)>,
+}
+
+/// Traversal direction for `walk` — the SQL pivot: forward follows from→to, reverse to→from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Direction {
+    Forward,
+    Reverse,
+}
+
+/// A derived edge — the runtime form of one `edges` row.
+struct Edge {
+    fromprop: String,
+    to_scope: Option<String>,
+    to_id: String,
+    idx: Option<i32>,
+    family: String,
+}
+
+/// Build the edge-projection statements for a holder (delete-then-insert = the "current" projection)
+/// plus the distinct (holder, family) pairs to cycle-check. `props` is the holder's new properties.
+fn edge_plan(holder: &str, props: &str) -> (Vec<String>, Vec<(String, String)>) {
+    let edges = derive_edges(props);
+    let mut stmts = vec![format!("DELETE FROM edges WHERE from_id = {};", sql_str(holder))];
+    let mut families: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for e in &edges {
+        stmts.push(format!(
+            "INSERT INTO edges (from_id, fromprop, to_scope, to_id, idx, family) \
+             VALUES ({fi}, {fp}, {ts}, {ti}, {idx}, {fam});",
+            fi = sql_str(holder),
+            fp = sql_str(&e.fromprop),
+            ts = sql_opt(&e.to_scope),
+            ti = sql_str(&e.to_id),
+            idx = e.idx.map(|i| i.to_string()).unwrap_or_else(|| "NULL".to_string()),
+            fam = sql_str(&e.family),
+        ));
+        families.insert(e.family.clone());
+    }
+    let checks = families.into_iter().map(|f| (holder.to_string(), f)).collect();
+    (stmts, checks)
+}
+
+/// Re-derive a bead's ref-property edges from its `properties`. A ref is a natural-JSON object with
+/// a string `id` (optional `scope`). A top-level ref property → one edge; an array of refs → one
+/// edge per element (carrying `idx`). `family` defaults to the property name. Deduped on
+/// (fromprop, to_id). Mirrors pg's `derive_edges`.
+fn derive_edges(props: &str) -> Vec<Edge> {
+    let v: Value = serde_json::from_str(props).unwrap_or(Value::Null);
+    let mut out: Vec<Edge> = Vec::new();
+    let mut seen: std::collections::BTreeSet<(String, String)> = std::collections::BTreeSet::new();
+    if let Value::Object(map) = v {
+        for (k, val) in map {
+            match &val {
+                Value::Object(_) => {
+                    if let Some(e) = as_ref(&k, &val, None) {
+                        if seen.insert((e.fromprop.clone(), e.to_id.clone())) {
+                            out.push(e);
+                        }
+                    }
+                }
+                Value::Array(arr) => {
+                    for (i, el) in arr.iter().enumerate() {
+                        if let Some(e) = as_ref(&k, el, Some(i as i32)) {
+                            if seen.insert((e.fromprop.clone(), e.to_id.clone())) {
+                                out.push(e);
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+fn as_ref(prop: &str, val: &Value, idx: Option<i32>) -> Option<Edge> {
+    let obj = val.as_object()?;
+    let id = obj.get("id")?.as_str()?;
+    let to_scope = obj.get("scope").and_then(|s| s.as_str()).map(str::to_string);
+    Some(Edge { fromprop: prop.to_string(), to_scope, to_id: id.to_string(), idx, family: prop.to_string() })
 }
 
 // =============================================================================
@@ -640,8 +849,8 @@ fn civil_from_days(z: i64) -> (i64, i64, i64) {
 impl BdpScope for DoltScope {
     fn capabilities(&self) -> Vec<PrimitiveCapabilities> {
         // Versioned backend (NO Unversioned): native commit-hash revs, AS OF time-travel, and a
-        // history-derived changefeed. Acyclicity is advertised FALSE until the edges projection +
-        // recursive-CTE cycle check is ported from pg (honest per Donna's advertised⟹implemented).
+        // history-derived changefeed. Apply{acyclicity:true} — the `edges` projection is re-derived
+        // inside each apply commit and a recursive-CTE cycle check gates the write (model §5/§6).
         vec![
             PrimitiveCapabilities::Get(GetCaps { selector: false }),
             PrimitiveCapabilities::Resolve(ResolveCaps { selector: false, max_batch: None }),
@@ -649,7 +858,7 @@ impl BdpScope for DoltScope {
             PrimitiveCapabilities::Put(PutCaps {}),
             PrimitiveCapabilities::Patch(PatchCaps { if_match: true }),
             PrimitiveCapabilities::Delete(DeleteCaps { if_match: true }),
-            PrimitiveCapabilities::Apply(ApplyCaps { max_writes: None, acyclicity: false }),
+            PrimitiveCapabilities::Apply(ApplyCaps { max_writes: None, acyclicity: true }),
             PrimitiveCapabilities::List(ListCaps {
                 conditions: vec![
                     ConditionKind::Compare,
