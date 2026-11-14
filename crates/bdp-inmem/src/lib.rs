@@ -20,10 +20,12 @@
 //! set see earlier ones — pg's in-transaction visibility), and on any error truncates the log and
 //! restores the touched entries → all-or-nothing, O(touched) rollback.
 //!
-//! **Wired (non-ref core):** get/resolve, create/put/patch/delete/apply, list/changes,
-//! export/import. **Deferred until Donna pins the ref encoding:** edge derivation, acyclicity on
-//! write, walk (the ref-dependent graph bit). Until then `Apply{acyclicity:false}` is advertised
-//! and `walk` is not exposed. Ref detection, when it lands, is isolated in one function.
+//! **Wired:** get/resolve, create/put/patch/delete/apply, list/changes, export/import, and the
+//! GRAPH layer — edges derived from ref-properties, family-scoped acyclicity enforced on write
+//! (`Apply{acyclicity:true}`), and `walk`. Refs are **bare `ResourceId` `{scope?, id, rev?}`**
+//! (Donna §80), detected in the single isolated `as_ref` function — the one-spot change when §76's
+//! declared TypeDescriptor replaces structural sniffing (the Type, not the value shape, is the
+//! authority on ref-ness).
 
 use std::collections::HashMap;
 use std::sync::RwLock;
@@ -53,13 +55,34 @@ struct Row {
     committed_at: String,
 }
 
+/// Traversal direction — forward follows from→to, reverse to→from (pg's SQL pivot).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Direction {
+    Forward,
+    Reverse,
+}
+
+/// A derived edge — the runtime form of one ref-property. `family` groups edges for traversal +
+/// the acyclicity boundary (leaf == super for now; real family grouping arrives with Types).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Edge {
+    fromprop: String,
+    to_scope: String,
+    to_id: String,
+    idx: Option<i32>,
+    family: String,
+}
+
 /// The in-RAM store. `log` is the global append-only revision log (ordinal = index + 1) and is the
 /// changefeed; `by_id` maps (scope, id) to that resource's revision positions in `log`, ascending
-/// (so the head is the last one, and a pinned-rev read scans the id's few revisions).
+/// (so the head is the last one, and a pinned-rev read scans the id's few revisions). `edges` is
+/// the current derived projection of every holder's ref-properties — replaced on each write, dropped
+/// on delete (the traversal + acyclicity surface, mirroring pg's `edges` table).
 #[derive(Clone, Default)]
 struct Store {
     log: Vec<Row>,
     by_id: HashMap<(String, String), Vec<usize>>,
+    edges: HashMap<(String, String), Vec<Edge>>,
 }
 
 impl Store {
@@ -123,6 +146,56 @@ impl InMemScope {
         StorageClass::Ephemeral
     }
 
+    /// walk — the edges-backed traversal (the BDPAst walk-op lowering target). From `from`, follow
+    /// the relationship (filtered by `prop` and/or `family`) in `direction`, up to `depth` hops
+    /// (None = full transitive closure), returning the reachable ids. Forward pivots from→to,
+    /// reverse to→from. Mirrors pg's `walk`; a plain BFS over the in-RAM edge projection.
+    pub fn walk(
+        &self,
+        from: &ResourceId,
+        prop: Option<&str>,
+        family: Option<&str>,
+        direction: Direction,
+        depth: Option<u32>,
+    ) -> Result<Vec<ResourceId>, BdpError> {
+        if prop.is_none() && family.is_none() {
+            return Err(BdpError::Unprocessable("walk: prop or family required".into()));
+        }
+        let store = self.store.read().unwrap();
+        let scope = self.scope_str(&from.scope);
+        let start = from.id.0.to_string();
+
+        let mut reached: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        let mut frontier: Vec<String> = neighbors(&store, &scope, &start, prop, family, direction);
+        let mut d = 1u32;
+        while !frontier.is_empty() {
+            let mut next = Vec::new();
+            for node in frontier {
+                // newly reached, and still within the depth budget → expand its neighbors
+                if reached.insert(node.clone()) && depth.map(|max| d < max).unwrap_or(true) {
+                    next.extend(neighbors(&store, &scope, &node, prop, family, direction));
+                }
+            }
+            frontier = next;
+            d += 1;
+        }
+        let scope_du = Scope::Named(ScopeName(scope.into()));
+        Ok(reached.into_iter().map(|n| ResourceId::head(scope_du.clone(), Id(n.into()))).collect())
+    }
+
+    /// Test/inspection hook: a holder's current derived edges as (fromprop, to_id, family), sorted.
+    #[doc(hidden)]
+    pub fn edges_from(&self, id: &str) -> Vec<(String, String, String)> {
+        let store = self.store.read().unwrap();
+        let mut out: Vec<(String, String, String)> = store
+            .edges
+            .get(&(self.scope_name.clone(), id.to_string()))
+            .map(|es| es.iter().map(|e| (e.fromprop.clone(), e.to_id.clone(), e.family.clone())).collect())
+            .unwrap_or_default();
+        out.sort();
+        out
+    }
+
     fn scope_str(&self, s: &Scope) -> String {
         match s {
             Scope::This => self.scope_name.clone(),
@@ -138,29 +211,20 @@ impl InMemScope {
         let mut store = self.store.write().unwrap();
 
         let log_rollback = store.log.len();
-        // first time a (scope,id) is touched, remember its prior index vec so we can restore it.
-        let mut touched: HashMap<(String, String), Option<Vec<usize>>> = HashMap::new();
+        // undo journal: each key `apply_one` is about to mutate records its prior by_id + edges
+        // state HERE (keyed by the REAL resolved id, incl. a Create's freshly-allocated uuid), so
+        // rollback is exact. Replayed in reverse on error → all-or-nothing, O(touched).
+        let mut journal: Vec<Undo> = Vec::new();
         let mut out = Vec::with_capacity(writes.len());
 
         for w in writes {
-            // record the pre-state of the key this write targets (before any mutation).
-            let key = write_key(self, w);
-            touched.entry(key.clone()).or_insert_with(|| store.by_id.get(&key).cloned());
-
-            match apply_one(&mut store, &self.scope_name, w, &txn) {
+            match apply_one(&mut store, &self.scope_name, w, &txn, &mut journal) {
                 Ok(r) => out.push(r),
                 Err(e) => {
-                    // roll back: truncate the log and restore every touched index entry.
                     store.log.truncate(log_rollback);
-                    for (k, prior) in touched {
-                        match prior {
-                            Some(v) => {
-                                store.by_id.insert(k, v);
-                            }
-                            None => {
-                                store.by_id.remove(&k);
-                            }
-                        }
+                    for u in journal.into_iter().rev() {
+                        restore(&mut store.by_id, u.key.clone(), u.prior_by_id);
+                        restore(&mut store.edges, u.key, u.prior_edges);
                     }
                     return Err(e);
                 }
@@ -170,24 +234,37 @@ impl InMemScope {
     }
 }
 
-/// The (scope, id) a write targets — used to snapshot pre-state for rollback. A `Create` with no id
-/// allocates a fresh uuid at apply time, so it can't collide and needs no snapshot; we key it on the
-/// (fresh, unused) empty id, which `apply_one` will not touch under that key.
-fn write_key(scope: &InMemScope, w: &Write) -> (String, String) {
-    match w {
-        Write::Create { id, .. } => (
-            scope.scope_name.clone(),
-            id.clone().map(|i| i.0.to_string()).unwrap_or_default(),
-        ),
-        Write::Put { target, .. }
-        | Write::Patch { target, .. }
-        | Write::Delete { target, .. } => (scope.scope_str(&target.scope), target.id.0.to_string()),
+/// One journal entry: a key's by_id + edges state as it was BEFORE a write touched it.
+struct Undo {
+    key: (String, String),
+    prior_by_id: Option<Vec<usize>>,
+    prior_edges: Option<Vec<Edge>>,
+}
+
+/// Restore a map entry to its prior value (`Some` → reinsert, `None` → remove).
+fn restore<V>(map: &mut HashMap<(String, String), V>, key: (String, String), prior: Option<V>) {
+    match prior {
+        Some(v) => {
+            map.insert(key, v);
+        }
+        None => {
+            map.remove(&key);
+        }
     }
+}
+
+/// Record the prior state of `key` into the undo journal, right before `apply_one` mutates it.
+fn journal_touch(store: &Store, journal: &mut Vec<Undo>, key: &(String, String)) {
+    journal.push(Undo {
+        key: key.clone(),
+        prior_by_id: store.by_id.get(key).cloned(),
+        prior_edges: store.edges.get(key).cloned(),
+    });
 }
 
 /// Apply one write to the store in place (mutating real state so later writes in the same set see
 /// it — pg's in-transaction visibility). Any `Err` leaves `commit` to roll the whole set back.
-fn apply_one(store: &mut Store, scope_name: &str, w: &Write, txn: &str) -> Result<ResourceId, BdpError> {
+fn apply_one(store: &mut Store, scope_name: &str, w: &Write, txn: &str, journal: &mut Vec<Undo>) -> Result<ResourceId, BdpError> {
     match w {
         Write::Create { id, body } => {
             let scope = scope_name.to_string();
@@ -200,6 +277,7 @@ fn apply_one(store: &mut Store, scope_name: &str, w: &Write, txn: &str) -> Resul
                     Id(id_s.into()),
                 )));
             }
+            journal_touch(store, journal, &(scope.clone(), id_s.clone()));
             let rev = Uuid::new_v4().to_string();
             let now = now_rfc3339();
             let (ts, ti) = ref_parts(&body.r#type);
@@ -219,6 +297,7 @@ fn apply_one(store: &mut Store, scope_name: &str, w: &Write, txn: &str) -> Resul
                 created_at: now.clone(),
                 committed_at: now,
             });
+            rederive_edges(store, &scope, &id_s, &body.properties)?;
             Ok(ResourceId::pinned(Scope::Named(ScopeName(scope.into())), Id(id_s.into()), Rev(rev.into())))
         }
         Write::Put { target, body } => {
@@ -230,12 +309,13 @@ fn apply_one(store: &mut Store, scope_name: &str, w: &Write, txn: &str) -> Resul
                 Some(h) if h.op == "delete" => ("create", None, now_rfc3339()),
                 Some(h) => ("update", Some(h.rev.clone()), h.created_at.clone()),
             };
+            journal_touch(store, journal, &(scope.clone(), id_s.clone()));
             let rev = Uuid::new_v4().to_string();
             let (ts, ti) = ref_parts(&body.r#type);
             store.append(Row {
                 ordinal: (store.log.len() + 1) as u64,
-                scope,
-                id: id_s,
+                scope: scope.clone(),
+                id: id_s.clone(),
                 rev: rev.clone(),
                 kind: body.kind.0.to_string(),
                 type_scope: ts,
@@ -248,6 +328,7 @@ fn apply_one(store: &mut Store, scope_name: &str, w: &Write, txn: &str) -> Resul
                 created_at,
                 committed_at: now_rfc3339(),
             });
+            rederive_edges(store, &scope, &id_s, &body.properties)?;
             Ok(ResourceId::pinned(target.scope.clone(), target.id.clone(), Rev(rev.into())))
         }
         Write::Delete { target, if_rev } => {
@@ -263,14 +344,15 @@ fn apply_one(store: &mut Store, scope_name: &str, w: &Write, txn: &str) -> Resul
                     });
                 }
             }
+            journal_touch(store, journal, &(scope.clone(), id_s.clone()));
             let rev = Uuid::new_v4().to_string();
             let prev = head.as_ref().map(|h| h.rev.clone());
             let kind = head.as_ref().map(|h| h.kind.clone()).unwrap_or_default();
             let created_at = head.as_ref().map(|h| h.created_at.clone()).unwrap_or_else(now_rfc3339);
             store.append(Row {
                 ordinal: (store.log.len() + 1) as u64,
-                scope,
-                id: id_s,
+                scope: scope.clone(),
+                id: id_s.clone(),
                 rev: rev.clone(),
                 kind,
                 type_scope: None,
@@ -283,7 +365,8 @@ fn apply_one(store: &mut Store, scope_name: &str, w: &Write, txn: &str) -> Resul
                 created_at,
                 committed_at: now_rfc3339(),
             });
-            // (tombstone would drop the holder's edges — deferred with the graph increment.)
+            // tombstone drops the holder's edges (its ref-properties are gone).
+            store.edges.remove(&(scope, id_s));
             Ok(ResourceId::pinned(target.scope.clone(), target.id.clone(), Rev(rev.into())))
         }
         Write::Patch { target, patch, if_rev } => {
@@ -319,16 +402,17 @@ fn apply_one(store: &mut Store, scope_name: &str, w: &Write, txn: &str) -> Resul
             let meta_s = serde_json::to_string(doc.get("metadata").unwrap_or(&serde_json::Value::Null))
                 .map_err(|e| BdpError::Unprocessable(e.to_string()))?;
 
+            journal_touch(store, journal, &(scope.clone(), id_s.clone()));
             let rev = Uuid::new_v4().to_string();
             store.append(Row {
                 ordinal: (store.log.len() + 1) as u64,
-                scope,
-                id: id_s,
+                scope: scope.clone(),
+                id: id_s.clone(),
                 rev: rev.clone(),
                 kind: head.kind.clone(), // kind/type carry over (patch is a props+metadata delta)
                 type_scope: head.type_scope.clone(),
                 type_id: head.type_id.clone(),
-                properties: Some(props_s),
+                properties: Some(props_s.clone()),
                 metadata: Some(meta_s),
                 op: "update".into(),
                 prev_rev: Some(head.rev.clone()),
@@ -336,6 +420,7 @@ fn apply_one(store: &mut Store, scope_name: &str, w: &Write, txn: &str) -> Resul
                 created_at: head.created_at.clone(),
                 committed_at: now_rfc3339(),
             });
+            rederive_edges(store, &scope, &id_s, &RawJson(Bytes::from(props_s.into_bytes())))?;
             Ok(ResourceId::pinned(target.scope.clone(), target.id.clone(), Rev(rev.into())))
         }
     }
@@ -539,11 +624,139 @@ fn matches_condition(
     })
 }
 
-// Note on ref detection (DEFERRED): when the graph increment lands, ref-ness is read from a bead's
-// ref-properties. Per Shelly, the canonical encoding (bare `{"id":…}` vs `{"$ref":…}`) is being
-// pinned by Donna, and ref-ness is moving to a declared property schema (§76 TypeDescriptor). So
-// the single detection function (mirroring pg's `as_ref`, bare-`{"id"}`) is intentionally not
-// written yet — it will be the one-spot change when the encoding is pinned.
+// ---- graph: edge derivation + acyclicity on write + walk --------------------------------------
+
+/// Re-derive a holder's current edges from its `properties` and run the family-scoped acyclicity
+/// check — the SAME step as pg's `rederive_edges` (delete-then-insert = the current projection,
+/// then a reachability check per touched family). Runs inside `apply_one`, so a cycle `Err` rolls
+/// the whole write-set back. (Cross-holder uniqueness is deferred with the Types/constraint layer,
+/// exactly as in pg — within a holder, derivation dedups on (fromprop, to_id).)
+fn rederive_edges(store: &mut Store, scope: &str, id: &str, props: &RawJson) -> Result<(), BdpError> {
+    let edges = derive_edges(scope, props);
+    let families: std::collections::BTreeSet<String> = edges.iter().map(|e| e.family.clone()).collect();
+    let key = (scope.to_string(), id.to_string());
+    if edges.is_empty() {
+        store.edges.remove(&key);
+    } else {
+        store.edges.insert(key, edges);
+    }
+    for fam in &families {
+        if reaches_self(store, scope, id, fam) {
+            return Err(BdpError::Conflict(ConstraintViolation::Cycle {
+                family: fam.clone(),
+                from: ResourceId::head(Scope::Named(ScopeName(scope.into())), Id(id.into())),
+                to: ResourceId::head(Scope::Named(ScopeName(scope.into())), Id(id.into())),
+            }));
+        }
+    }
+    Ok(())
+}
+
+/// Family-scoped reachability: can `id` reach itself by following `family` edges? (A cycle.) The
+/// in-RAM analog of pg's recursive-CTE check — a forward BFS with a visited set.
+fn reaches_self(store: &Store, scope: &str, id: &str, family: &str) -> bool {
+    let mut stack: Vec<String> = store
+        .edges
+        .get(&(scope.to_string(), id.to_string()))
+        .map(|es| es.iter().filter(|e| e.family == family).map(|e| e.to_id.clone()).collect())
+        .unwrap_or_default();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    while let Some(node) = stack.pop() {
+        if node == id {
+            return true;
+        }
+        if !seen.insert(node.clone()) {
+            continue;
+        }
+        if let Some(es) = store.edges.get(&(scope.to_string(), node.clone())) {
+            for e in es.iter().filter(|e| e.family == family) {
+                stack.push(e.to_id.clone());
+            }
+        }
+    }
+    false
+}
+
+/// Derive a bead's ref-property edges from its `properties`. A ref is a **bare `ResourceId`**
+/// (Donna §80): a natural-JSON object with a string `id` (optional `scope`), NOT a `{"$ref":…}`
+/// wrapper — pg/dolt's convention, which fs/terminus converged onto. A top-level property that is a
+/// ref → one edge; an array of refs → one edge per element (carrying `idx`). `family` defaults to
+/// the property name. Deduped on (fromprop, to_id).
+///
+/// §80 principle (Lydia): the Type is the authority on ref-ness, not the value shape — a bare
+/// `{id}` is indistinguishable from a record-with-an-id without the Type, and that's by design.
+/// This structural detection is the KNOWN-AMBIGUOUS interim stopgap the pin authorizes; when §76's
+/// TypeDescriptor lands, `as_ref` swaps from shape-sniffing to reading the declared schema — the
+/// one-spot change this function is isolated to enable. No value-level marker is added to rescue
+/// standalone sniffing (deliberately).
+fn derive_edges(scope_name: &str, props: &RawJson) -> Vec<Edge> {
+    let v: serde_json::Value = serde_json::from_slice(&props.0).unwrap_or(serde_json::Value::Null);
+    let mut out: Vec<Edge> = Vec::new();
+    let mut seen: std::collections::BTreeSet<(String, String)> = std::collections::BTreeSet::new();
+    if let serde_json::Value::Object(map) = v {
+        for (k, val) in map {
+            match &val {
+                serde_json::Value::Object(_) => {
+                    if let Some(e) = as_ref(&k, &val, None, scope_name) {
+                        if seen.insert((e.fromprop.clone(), e.to_id.clone())) {
+                            out.push(e);
+                        }
+                    }
+                }
+                serde_json::Value::Array(arr) => {
+                    for (i, el) in arr.iter().enumerate() {
+                        if let Some(e) = as_ref(&k, el, Some(i as i32), scope_name) {
+                            if seen.insert((e.fromprop.clone(), e.to_id.clone())) {
+                                out.push(e);
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+/// The SINGLE ref-detection point (bare `{"id":str, "scope"?}`, §80). The one-spot change when §76's
+/// declared TypeDescriptor replaces structural sniffing.
+fn as_ref(prop: &str, val: &serde_json::Value, idx: Option<i32>, scope_name: &str) -> Option<Edge> {
+    let obj = val.as_object()?;
+    let id = obj.get("id")?.as_str()?;
+    let to_scope = obj.get("scope").and_then(|s| s.as_str()).unwrap_or(scope_name).to_string();
+    Some(Edge { fromprop: prop.to_string(), to_scope, to_id: id.to_string(), idx, family: prop.to_string() })
+}
+
+/// One hop from `node` within `scope`, filtered by `prop` (fromprop) and/or `family`. Forward =
+/// edges held BY `node` (direct lookup); reverse = edges POINTING TO `node` (a scan of the scope's
+/// holders). `None` prop/family disables that side of the filter. (Cross-scope targets return under
+/// this scope, as in pg.)
+fn neighbors(
+    store: &Store,
+    scope: &str,
+    node: &str,
+    prop: Option<&str>,
+    family: Option<&str>,
+    direction: Direction,
+) -> Vec<String> {
+    let want = |e: &Edge| prop.map(|p| e.fromprop == p).unwrap_or(true) && family.map(|f| e.family == f).unwrap_or(true);
+    match direction {
+        Direction::Forward => store
+            .edges
+            .get(&(scope.to_string(), node.to_string()))
+            .map(|es| es.iter().filter(|e| want(e)).map(|e| e.to_id.clone()).collect())
+            .unwrap_or_default(),
+        Direction::Reverse => store
+            .edges
+            .iter()
+            .filter(|((s, _), _)| s == scope)
+            .flat_map(|((_, from_id), es)| {
+                es.iter().filter(|e| e.to_id == node && want(e)).map(move |_| from_id.clone())
+            })
+            .collect(),
+    }
+}
 
 impl BdpScope for InMemScope {
     fn capabilities(&self) -> Vec<PrimitiveCapabilities> {
@@ -554,8 +767,8 @@ impl BdpScope for InMemScope {
             PrimitiveCapabilities::Put(PutCaps {}),
             PrimitiveCapabilities::Patch(PatchCaps { if_match: true }),
             PrimitiveCapabilities::Delete(DeleteCaps { if_match: true }),
-            // acyclicity DEFERRED until the ref-encoding pin (honest: advertised ⟹ implemented).
-            PrimitiveCapabilities::Apply(ApplyCaps { max_writes: None, acyclicity: false }),
+            // acyclicity ON: edges derived + family-scoped cycle check on write (§80 bare refs).
+            PrimitiveCapabilities::Apply(ApplyCaps { max_writes: None, acyclicity: true }),
             PrimitiveCapabilities::Export(ExportCaps { revisions: true }),
             PrimitiveCapabilities::Import(ImportCaps { history_restore: false }),
             PrimitiveCapabilities::Changes(ChangesCaps { sse: false, jsonl: false, filter: false, selector: false }),

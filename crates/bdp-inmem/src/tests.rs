@@ -393,6 +393,124 @@ async fn export_revisions_includes_history() {
     assert!(recs[0].contains("\"n\":1") || recs[0].contains("\"n\": 1"), "oldest first: {recs:?}");
 }
 
+// --- graph: edge derivation + acyclicity on write + walk (§80 bare refs) ---
+
+/// A bead with a single `dependsOn` bare ref property.
+fn dep(to: &str) -> CreateBody {
+    body("Task", &format!(r#"{{"dependsOn":{{"id":"{to}"}}}}"#))
+}
+
+#[tokio::test]
+async fn edges_derived_from_bare_ref_property() {
+    let s = scope();
+    s.put(ResourceId::head(Scope::This, Id("A".into())), dep("B")).await.unwrap();
+    assert_eq!(s.edges_from("A"), vec![("dependsOn".to_string(), "B".to_string(), "dependsOn".to_string())]);
+    // an array of refs → one edge per element, deduped on (fromprop,to_id)
+    s.put(ResourceId::head(Scope::This, Id("M".into())),
+        body("Task", r#"{"blockedBy":[{"id":"B"},{"id":"C"},{"id":"B"}]}"#)).await.unwrap();
+    let e = s.edges_from("M");
+    assert_eq!(e, vec![("blockedBy".to_string(), "B".to_string(), "blockedBy".to_string()),
+                       ("blockedBy".to_string(), "C".to_string(), "blockedBy".to_string())]);
+}
+
+#[tokio::test]
+async fn self_loop_rejected_and_rolled_back() {
+    let s = scope();
+    let r = s.put(ResourceId::head(Scope::This, Id("X".into())), dep("X")).await;
+    assert!(matches!(r, Err(BdpError::Conflict(ConstraintViolation::Cycle { .. }))), "got {r:?}");
+    // the write rolled back: X was never committed, and no edges / log row linger
+    assert!(matches!(s.get(&ResourceId::head(Scope::This, Id("X".into())), None).await, Err(BdpError::NotFound(_))));
+    assert!(s.edges_from("X").is_empty());
+    assert!(s.changes(Page::default(), None, None).await.unwrap().value.unwrap().is_empty(), "nothing in the changefeed");
+}
+
+#[tokio::test]
+async fn cycle_rejected_and_rolled_back() {
+    let s = scope();
+    s.put(ResourceId::head(Scope::This, Id("A".into())), dep("B")).await.unwrap();
+    s.put(ResourceId::head(Scope::This, Id("B".into())), dep("C")).await.unwrap();
+    s.put(ResourceId::head(Scope::This, Id("C".into())), body("Task", "{}")).await.unwrap();
+    // C -> A would close A -> B -> C -> A
+    let r = s.put(ResourceId::head(Scope::This, Id("C".into())), dep("A")).await;
+    assert!(matches!(r, Err(BdpError::Conflict(ConstraintViolation::Cycle { .. }))), "got {r:?}");
+    // C's failed write rolled back: no edge from C, and C's head is still the empty-props version
+    assert!(s.edges_from("C").is_empty());
+    match s.get(&ResourceId::head(Scope::This, Id("C".into())), None).await.unwrap().value.unwrap() {
+        Representation::Bead { properties, .. } => assert!(!String::from_utf8_lossy(&properties.0).contains("dependsOn")),
+        _ => panic!("expected a bead"),
+    }
+}
+
+#[tokio::test]
+async fn apply_rollback_restores_edges_and_allocated_ids() {
+    let s = scope();
+    // pre-existing holder A -> B with an edge
+    s.put(ResourceId::head(Scope::This, Id("A".into())), dep("B")).await.unwrap();
+    // a write-set: a server-allocated create (fresh uuid), then a self-loop that must fail.
+    let writes = vec![
+        Write::Create { id: None, body: body("Task", "{}") },
+        Write::Put { target: ResourceId::head(Scope::This, Id("A".into())), body: dep("A") }, // self-loop -> Cycle
+    ];
+    let r = s.apply(&writes).await;
+    assert!(matches!(r, Err(BdpError::Conflict(ConstraintViolation::Cycle { .. }))), "got {r:?}");
+    // FULL rollback: the allocated-id create is gone (no dangling index), A's edge is still A->B,
+    // and the changefeed holds only the original put.
+    assert_eq!(s.list(&ListFilter::default(), Page::default()).await.unwrap().value.unwrap().len(), 1, "only A survives");
+    assert_eq!(s.edges_from("A"), vec![("dependsOn".to_string(), "B".to_string(), "dependsOn".to_string())], "A's edge restored to A->B");
+    assert_eq!(s.changes(Page::default(), None, None).await.unwrap().value.unwrap().len(), 1, "only the original put in the log");
+}
+
+#[tokio::test]
+async fn delete_drops_edges() {
+    let s = scope();
+    s.put(ResourceId::head(Scope::This, Id("A".into())), dep("B")).await.unwrap();
+    assert!(!s.edges_from("A").is_empty());
+    s.delete(ResourceId::head(Scope::This, Id("A".into())), None).await.unwrap();
+    assert!(s.edges_from("A").is_empty(), "tombstone drops the holder's edges");
+}
+
+#[tokio::test]
+async fn patch_updates_edges() {
+    let s = scope();
+    s.put(ResourceId::head(Scope::This, Id("A".into())), dep("B")).await.unwrap();
+    // repoint A's dependsOn from B to C via patch → edge re-derived
+    let patch = JsonPatch(RawJson(Bytes::from(
+        r#"[{"op":"replace","path":"/properties/dependsOn","value":{"id":"C"}}]"#.as_bytes().to_vec())));
+    s.patch(ResourceId::head(Scope::This, Id("A".into())), patch, None).await.unwrap();
+    assert_eq!(s.edges_from("A"), vec![("dependsOn".to_string(), "C".to_string(), "dependsOn".to_string())]);
+}
+
+#[tokio::test]
+async fn walk_forward_reverse_and_depth() {
+    let s = scope();
+    for (id, to) in [("a", "b"), ("b", "c"), ("c", "d")] {
+        s.put(ResourceId::head(Scope::This, Id(id.into())), dep(to)).await.unwrap();
+    }
+    s.put(ResourceId::head(Scope::This, Id("d".into())), body("Task", "{}")).await.unwrap();
+    let a = ResourceId::head(Scope::This, Id("a".into()));
+    let d = ResourceId::head(Scope::This, Id("d".into()));
+    let names = |mut v: Vec<ResourceId>| { v.sort_by(|x, y| x.id.0.cmp(&y.id.0)); v.iter().map(|r| r.id.0.to_string()).collect::<Vec<_>>() };
+    // forward transitive closure from a -> b, c, d
+    assert_eq!(names(s.walk(&a, Some("dependsOn"), None, Direction::Forward, None).unwrap()), vec!["b", "c", "d"]);
+    // forward depth 1 from a -> b only
+    assert_eq!(names(s.walk(&a, Some("dependsOn"), None, Direction::Forward, Some(1)).unwrap()), vec!["b"]);
+    // forward depth 2 from a -> b, c
+    assert_eq!(names(s.walk(&a, Some("dependsOn"), None, Direction::Forward, Some(2)).unwrap()), vec!["b", "c"]);
+    // reverse from d (what leads to d) -> a, b, c
+    assert_eq!(names(s.walk(&d, Some("dependsOn"), None, Direction::Reverse, None).unwrap()), vec!["a", "b", "c"]);
+    // family filter works the same as prop here (family == prop name)
+    assert_eq!(names(s.walk(&a, None, Some("dependsOn"), Direction::Forward, None).unwrap()), vec!["b", "c", "d"]);
+    // neither prop nor family -> Unprocessable
+    assert!(matches!(s.walk(&a, None, None, Direction::Forward, None), Err(BdpError::Unprocessable(_))));
+}
+
+#[tokio::test]
+async fn acyclicity_advertised() {
+    let s = scope();
+    let has_acyclicity = s.capabilities().iter().any(|c| matches!(c, PrimitiveCapabilities::Apply(ApplyCaps { acyclicity: true, .. })));
+    assert!(has_acyclicity, "Apply advertises acyclicity:true now that the graph layer is wired");
+}
+
 #[tokio::test]
 async fn honest_unadvertised_ops_are_not_implemented() {
     let s = scope();
