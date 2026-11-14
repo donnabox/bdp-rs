@@ -439,6 +439,13 @@ pub enum PrimitiveCapabilities {
     Import(ImportCaps),
     Evaluate(EvaluateCaps),
     Call(CallCaps),
+    /// Scope-level revision model (the precision-principle relaxation). ABSENT ⇒ the scope is
+    /// versioned: write primitives return PINNED refs (`rev = Some`, the minted revision), and
+    /// conformance expects that. PRESENT ⇒ the scope does NOT mint revisions, so its write refs
+    /// (and reads) are UNPINNED (`rev = None`); a conformance check reads unpinned write refs as
+    /// conformant for such a scope. Advertised by e.g. a git-backed fs store where history is the
+    /// VCS's, not the scope's. Base signatures stay precise (`pinned`); THIS relaxes them.
+    Unversioned(UnversionedCaps),
 }
 
 #[derive(Clone, Debug, Default)]
@@ -496,6 +503,12 @@ pub struct EvaluateCaps {
 
 #[derive(Clone, Debug, Default)]
 pub struct CallCaps { pub async_supported: bool }
+
+/// Marker: presence in `capabilities()` means the scope is non-versioned — its write refs are
+/// unpinned (`rev = None`). Empty for now (presence is the signal); may grow (e.g. which ops
+/// relax) without breaking advertisers.
+#[derive(Clone, Debug, Default)]
+pub struct UnversionedCaps {}
 
 // =============================================================================
 // §9  Errors
