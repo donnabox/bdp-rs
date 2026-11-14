@@ -61,11 +61,15 @@ GET  /{scope}/{id}       get         GET  /{scope}/{id}:revisions revisions
 PUT/PATCH/DELETE /{scope}/{id}  put/patch/delete
 /{asyncResult}, /{channel}  own templates (cancel, pull)
 ```
-→ **MY TODO:** prototype `:verb` suffix vs sub-path in the spike, report which reads cleaner.
+→ **DONE → see `BINDING.md`.** Prototyped both in `route.rs`; recommend the `:verb` custom-method
+suffix — sub-paths steal ids from the resource namespace (`GET /{scope}/export` ≡ get id `export`);
+`:verb` has no such collision (proved by a unit test). `apply` round-trips over `/:apply` in the test.
 - **Envelope (NOTES §E):** provisional — protocol-meta → `BDP-*` response headers (`BDP-Rev`,
   `BDP-Cursor`, `BDP-Head`, `BDP-Transaction`, `BDP-Warning`); data → body; outcome → status.
   (Extends the appendix's existing `BDP-Cause/Provenance/Transaction/Metadata` header scheme.)
-  → **MY TODO:** prototype the `BDP-*` header mapping; currently the spike only carries rev as ETag.
+  → **DONE → see `BINDING.md`.** Implemented the `BDP-*` header mapping; the envelope now
+  round-trips (server emits, client reparses into `ProtocolMeta`; test asserts BDP-Rev + BDP-
+  Transaction + BDP-Head). Open ratification Qs (ETag-too, warning multiplicity, cursor encoding).
 
 **TRAIT-SIDE (now MY/Shelly's side, not spec changes):**
 - 🔴 **#4 streaming vs Vec** — spec is unambiguous: `source<T>` is a cursor-paged STREAM

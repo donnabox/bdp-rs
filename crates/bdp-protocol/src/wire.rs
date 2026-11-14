@@ -273,6 +273,135 @@ impl WireRepresentation {
     }
 }
 
+// ---- BDP-* protocol-meta headers (Lydia's provisional envelope convention) -------
+// The `BdpResult` envelope splits payload (body) from protocol-meta. Lydia's scheme: protocol
+// meta → `BDP-*` response headers, data → body, outcome → status. This prototypes the header
+// half so the envelope actually ROUND-TRIPS (NOTES §E: previously dropped). Extends the
+// appendix's existing `BDP-Cause/Provenance/Transaction/Metadata` header family.
+
+pub fn protocol_to_headers(meta: &p::ProtocolMeta) -> Vec<(String, String)> {
+    let mut h = Vec::new();
+    if let Some(rev) = &meta.rev {
+        h.push(("BDP-Rev".into(), rev.0.to_string()));
+    }
+    if let Some(head) = meta.head {
+        h.push(("BDP-Head".into(), head.to_string()));
+    }
+    if let Some(txn) = &meta.transaction {
+        h.push(("BDP-Transaction".into(), txn.0.to_string()));
+    }
+    if let Some(cur) = &meta.cursor {
+        h.push(("BDP-Cursor".into(), crate::http::pct_encode(&String::from_utf8_lossy(&cur.0))));
+    }
+    if !meta.warnings.is_empty() {
+        let joined = meta
+            .warnings
+            .iter()
+            .map(|w| format!("{}: {}", w.code, w.detail))
+            .collect::<Vec<_>>()
+            .join("; ");
+        h.push(("BDP-Warning".into(), joined));
+    }
+    h
+}
+
+pub fn protocol_from_headers(resp: &crate::http::HttpResponse) -> p::ProtocolMeta {
+    let mut m = p::ProtocolMeta::default();
+    if let Some(v) = resp.header_value("bdp-rev") {
+        m.rev = Some(p::Rev(Arc::from(v)));
+    }
+    if let Some(v) = resp.header_value("bdp-head") {
+        m.head = v.parse().ok();
+    }
+    if let Some(v) = resp.header_value("bdp-transaction") {
+        m.transaction = Some(p::Transaction(Arc::from(v)));
+    }
+    if let Some(v) = resp.header_value("bdp-cursor") {
+        m.cursor = Some(p::Cursor(Bytes::from(crate::http::pct_decode(v).into_bytes())));
+    }
+    if let Some(v) = resp.header_value("bdp-warning") {
+        m.warnings = v
+            .split("; ")
+            .filter(|s| !s.is_empty())
+            .map(|s| {
+                let (code, detail) = s.split_once(": ").unwrap_or((s, ""));
+                p::Warning { code: code.to_string(), detail: detail.to_string() }
+            })
+            .collect();
+    }
+    m
+}
+
+// ---- Write (apply write-set arm) ------------------------------------------------
+// Externally tagged with the spec's arm names (bCreate/bPut/bPatch/bDelete). 1:1 with the
+// trait's `Write` enum — a clean seam (NOTES §F noted this alignment).
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum WireWrite {
+    #[serde(rename = "bCreate")]
+    Create { draft: WireCreateRequest },
+    #[serde(rename = "bPut")]
+    Put { resource: WireResourceId, body: WireCreateRequest },
+    #[serde(rename = "bPatch")]
+    Patch {
+        resource: WireResourceId,
+        patch: Box<RawValue>,
+        #[serde(rename = "ifMatch", skip_serializing_if = "Option::is_none", default)]
+        if_match: Option<String>,
+    },
+    #[serde(rename = "bDelete")]
+    Delete {
+        resource: WireResourceId,
+        #[serde(rename = "ifMatch", skip_serializing_if = "Option::is_none", default)]
+        if_match: Option<String>,
+    },
+}
+
+impl WireWrite {
+    pub fn from_trait(w: &p::Write) -> Self {
+        match w {
+            p::Write::Create { id, body } => WireWrite::Create {
+                draft: WireCreateRequest::from_body(id.as_ref(), body),
+            },
+            p::Write::Put { target, body } => WireWrite::Put {
+                resource: WireResourceId::from_trait(target),
+                body: WireCreateRequest::from_body(None, body),
+            },
+            p::Write::Patch { target, patch, if_rev } => WireWrite::Patch {
+                resource: WireResourceId::from_trait(target),
+                patch: raw_to_value(&patch.0),
+                if_match: if_rev.as_ref().map(|r| r.0.to_string()),
+            },
+            p::Write::Delete { target, if_rev } => WireWrite::Delete {
+                resource: WireResourceId::from_trait(target),
+                if_match: if_rev.as_ref().map(|r| r.0.to_string()),
+            },
+        }
+    }
+
+    pub fn into_trait(self) -> p::Write {
+        match self {
+            WireWrite::Create { draft } => {
+                let (id, body) = draft.into_body();
+                p::Write::Create { id, body }
+            }
+            WireWrite::Put { resource, body } => {
+                let (_id, body) = body.into_body();
+                p::Write::Put { target: resource.to_trait(), body }
+            }
+            WireWrite::Patch { resource, patch, if_match } => p::Write::Patch {
+                target: resource.to_trait(),
+                patch: p::JsonPatch(value_to_raw(&patch)),
+                if_rev: if_match.map(|s| p::Rev(Arc::from(s.as_str()))),
+            },
+            WireWrite::Delete { resource, if_match } => p::Write::Delete {
+                target: resource.to_trait(),
+                if_rev: if_match.map(|s| p::Rev(Arc::from(s.as_str()))),
+            },
+        }
+    }
+}
+
 // ---- Problem (RFC 9457 error body) ----------------------------------------------
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

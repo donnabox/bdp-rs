@@ -110,6 +110,41 @@ impl BdpScope for StubScope {
         res.protocol.rev = Some(rev);
         Ok(res)
     }
+
+    async fn apply(
+        &self,
+        writes: &[p::Write],
+    ) -> Result<p::BdpResult<Vec<p::ResourceId>>, p::BdpError> {
+        let mut refs = Vec::new();
+        for w in writes {
+            let r = match w {
+                p::Write::Create { id, body } => {
+                    let id = id.clone().unwrap_or_else(|| {
+                        p::Id(Arc::from(format!("auto-{}", self.next_rev().0).as_str()))
+                    });
+                    self.write(id, body.clone()).await.value.unwrap()
+                }
+                p::Write::Put { target, body } => {
+                    self.write(target.id.clone(), body.clone()).await.value.unwrap()
+                }
+                p::Write::Patch { target, .. } => p::ResourceId {
+                    scope: p::Scope::This,
+                    id: target.id.clone(),
+                    rev: Some(self.next_rev()),
+                },
+                p::Write::Delete { target, .. } => {
+                    self.store.lock().await.remove(&target.id.0.to_string());
+                    p::ResourceId { scope: p::Scope::This, id: target.id.clone(), rev: Some(self.next_rev()) }
+                }
+            };
+            refs.push(r);
+        }
+        let mut res = p::BdpResult::ok(refs);
+        // Envelope fields to prove the BDP-* header round-trip carries more than rev.
+        res.protocol.transaction = Some(p::Transaction(Arc::from("txn-apply")));
+        res.protocol.head = Some(true);
+        Ok(res)
+    }
 }
 
 // ---- helpers --------------------------------------------------------------------
@@ -186,6 +221,27 @@ async fn put_then_get_roundtrips_over_http() {
         remote.delete(rid("note-1"), None).await.expect("delete ok");
         let after = remote.get(&rid("note-1"), None).await;
         assert!(matches!(after, Err(p::BdpError::NotFound(_))), "got {after:?}");
+
+        // 6) APPLY a write-set over the `:verb` custom-method route, and assert the BDP-*
+        //    envelope round-trips (transaction + head come back, not just rev).
+        let writes = vec![
+            p::Write::Create {
+                id: Some(p::Id(Arc::from("note-3"))),
+                body: body("task", r#"{"title":"third"}"#),
+            },
+            p::Write::Put { target: rid("note-4"), body: body("task", r#"{"title":"fourth"}"#) },
+        ];
+        let applied = remote.apply(&writes).await.expect("apply ok");
+        let refs = applied.value.as_ref().expect("apply returns refs");
+        assert_eq!(refs.len(), 2);
+        assert_eq!(refs[0].id.0.as_ref(), "note-3");
+        assert!(refs[0].rev.is_some(), "apply returns pinned refs");
+        // Envelope via BDP-Transaction / BDP-Head headers:
+        assert_eq!(applied.protocol.transaction.as_ref().unwrap().0.as_ref(), "txn-apply");
+        assert_eq!(applied.protocol.head, Some(true));
+        // The applied bead is really there.
+        let g3 = remote.get(&rid("note-3"), None).await.expect("get note-3");
+        assert!(g3.value.is_some());
     };
 
     tokio::select! {

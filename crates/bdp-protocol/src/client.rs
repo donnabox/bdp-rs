@@ -10,7 +10,7 @@ use bdp_primitives as p;
 use bdp_primitives::BdpScope;
 
 use crate::http::{pct_encode, send, Outgoing};
-use crate::wire::{WireCreateRequest, WireProblem, WireRepresentation, WireResourceId};
+use crate::wire::{WireCreateRequest, WireProblem, WireRepresentation, WireResourceId, WireWrite};
 
 pub struct RemoteScope {
     host: String, // "127.0.0.1:PORT"
@@ -68,13 +68,16 @@ fn error_from(status: u16, body: &[u8], rid: &p::ResourceId) -> p::BdpError {
 /// (RECONCILE §1): the write return is now just the pinned `ResourceId` (rev = minted revision),
 /// so `RemoteScope` reproduces it faithfully — no `created`/`op` synthesis. Create-vs-update is
 /// read from the changefeed (`ChangeEvent.op`) when a caller needs it.
-fn write_result(body: &[u8]) -> Result<p::BdpResult<p::ResourceId>, p::BdpError> {
-    let wref: WireResourceId = serde_json::from_slice(body)
+fn write_result(resp: &crate::http::HttpResponse) -> Result<p::BdpResult<p::ResourceId>, p::BdpError> {
+    let wref: WireResourceId = serde_json::from_slice(&resp.body)
         .map_err(|e| p::BdpError::Backend(format!("bad write response: {e}")))?;
     let reference = wref.to_trait();
-    let rev = reference.rev.clone();
     let mut res = p::BdpResult::ok(reference);
-    res.protocol.rev = rev;
+    // Envelope round-trips via BDP-* headers; fall back to the ref's own rev.
+    res.protocol = crate::wire::protocol_from_headers(resp);
+    if res.protocol.rev.is_none() {
+        res.protocol.rev = res.value.as_ref().and_then(|r| r.rev.clone());
+    }
     Ok(res)
 }
 
@@ -87,6 +90,7 @@ impl BdpScope for RemoteScope {
             PrimitiveCapabilities::Put(PutCaps {}),
             PrimitiveCapabilities::Patch(PatchCaps { if_match: true }),
             PrimitiveCapabilities::Delete(DeleteCaps { if_match: true }),
+            PrimitiveCapabilities::Apply(ApplyCaps { max_writes: None, acyclicity: false }),
         ]
     }
 
@@ -102,10 +106,36 @@ impl BdpScope for RemoteScope {
                 .map_err(|e| p::BdpError::Backend(format!("bad representation: {e}")))?;
             let rep = wire.to_trait();
             let mut res = p::BdpResult::ok(rep.clone());
-            res.protocol.rev = rep.id().rev.clone();
+            // Envelope round-trips via BDP-* headers; fall back to the representation's own rev.
+            res.protocol = crate::wire::protocol_from_headers(&resp);
+            if res.protocol.rev.is_none() {
+                res.protocol.rev = rep.id().rev.clone();
+            }
             Ok(res)
         } else {
             Err(error_from(resp.status, &resp.body, r))
+        }
+    }
+
+    async fn apply(
+        &self,
+        writes: &[p::Write],
+    ) -> Result<p::BdpResult<Vec<p::ResourceId>>, p::BdpError> {
+        let wwrites: Vec<WireWrite> = writes.iter().map(WireWrite::from_trait).collect();
+        let payload = serde_json::to_vec(&wwrites).unwrap();
+        let headers = vec![("content-type".into(), "application/json".into())];
+        // Recommended route: the custom-method form (unambiguous — see route.rs / BINDING.md).
+        let resp = self.request("POST", "/:apply", headers, payload).await?;
+        if resp.status == 200 {
+            let wrefs: Vec<WireResourceId> = serde_json::from_slice(&resp.body)
+                .map_err(|e| p::BdpError::Backend(format!("bad apply response: {e}")))?;
+            let refs = wrefs.into_iter().map(|w| w.to_trait()).collect();
+            let mut res = p::BdpResult::ok(refs);
+            res.protocol = crate::wire::protocol_from_headers(&resp);
+            Ok(res)
+        } else {
+            let rid = p::ResourceId::head(p::Scope::This, p::Id(Arc::from("")));
+            Err(error_from(resp.status, &resp.body, &rid))
         }
     }
 
@@ -119,7 +149,7 @@ impl BdpScope for RemoteScope {
         let headers = vec![("content-type".into(), "application/json".into())];
         let resp = self.request("POST", "/", headers, payload).await?;
         if resp.status == 201 {
-            write_result(&resp.body)
+            write_result(&resp)
         } else {
             let rid = p::ResourceId::head(p::Scope::This, id.unwrap_or(p::Id(Arc::from(""))));
             Err(error_from(resp.status, &resp.body, &rid))
@@ -137,7 +167,7 @@ impl BdpScope for RemoteScope {
         let t = target_for(&target.id, None);
         let resp = self.request("PUT", &t, headers, payload).await?;
         if resp.status == 200 {
-            write_result(&resp.body)
+            write_result(&resp)
         } else {
             Err(error_from(resp.status, &resp.body, &target))
         }
@@ -156,7 +186,7 @@ impl BdpScope for RemoteScope {
         let t = target_for(&target.id, None);
         let resp = self.request("PATCH", &t, headers, patch.0 .0.to_vec()).await?;
         if resp.status == 200 {
-            write_result(&resp.body)
+            write_result(&resp)
         } else {
             Err(error_from(resp.status, &resp.body, &target))
         }
@@ -174,7 +204,7 @@ impl BdpScope for RemoteScope {
         let t = target_for(&target.id, None);
         let resp = self.request("DELETE", &t, headers, vec![]).await?;
         if resp.status == 200 {
-            write_result(&resp.body)
+            write_result(&resp)
         } else {
             Err(error_from(resp.status, &resp.body, &target))
         }

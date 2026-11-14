@@ -12,7 +12,7 @@ use bdp_primitives as p;
 use bdp_primitives::BdpScope;
 
 use crate::http::{read_request, write_response, HttpRequest, HttpResponse};
-use crate::wire::{WireCreateRequest, WireProblem, WireRepresentation, WireResourceId};
+use crate::wire::{WireCreateRequest, WireProblem, WireRepresentation, WireResourceId, WireWrite};
 
 pub struct Server<S: BdpScope> {
     scope: S,
@@ -38,38 +38,71 @@ impl<S: BdpScope> Server<S> {
         }
     }
 
-    /// Route one request to a primitive and encode the outcome.
+    /// Route one request to a primitive and encode the outcome. Routing goes through
+    /// `route::parse`, which accepts BOTH the `:verb` custom-method and `/verb` sub-path
+    /// conventions (see `route.rs` / `BINDING.md`).
     pub async fn handle(&self, req: HttpRequest) -> HttpResponse {
-        let id_seg = req.path.trim_start_matches('/').to_string();
-        let is_root = id_seg.is_empty();
-
-        match (req.method.as_str(), is_root) {
-            ("GET", false) => self.do_get(&req, &id_seg).await,
-            ("POST", true) => self.do_create(&req).await,
-            ("PUT", false) => self.do_put(&req, &id_seg).await,
-            ("PATCH", false) => self.do_patch(&req, &id_seg).await,
-            ("DELETE", false) => self.do_delete(&req, &id_seg).await,
-            ("GET", true) => unmapped("list / export / discovery not mapped in the spike"),
-            ("POST", false) => unmapped("call on operation not mapped in the spike"),
-            _ => HttpResponse::json(400, problem_body(400, "bad-request", "Unroutable request")),
+        use crate::route::Route;
+        let (route, _style) = crate::route::parse(&req.method, &req.path);
+        match route {
+            Route::Get(id) => self.do_get(&req, &id).await,
+            Route::ScopeCreate => self.do_create(&req).await,
+            Route::Put(id) => self.do_put(&req, &id).await,
+            Route::Patch(id) => self.do_patch(&req, &id).await,
+            Route::Delete(id) => self.do_delete(&req, &id).await,
+            Route::ScopeApply => self.do_apply(&req).await,
+            Route::ScopeList => unmapped("list not mapped in the spike"),
+            Route::ScopeExport => unmapped("export not mapped in the spike"),
+            Route::ScopeEval => unmapped("eval not mapped in the spike"),
+            Route::ScopeImport => unmapped("import not mapped in the spike"),
+            Route::Revisions(_) => unmapped("revisions not mapped in the spike"),
+            Route::Unroutable => {
+                HttpResponse::json(400, problem_body(400, "bad-request", "Unroutable request"))
+            }
         }
     }
 
     async fn do_get(&self, req: &HttpRequest, id_seg: &str) -> HttpResponse {
         let rid = resource_id_from(id_seg, req.query.get("revision").map(|s| s.as_str()));
         match self.scope.get(&rid, None).await {
-            Ok(res) => match res.value {
-                Some(rep) => {
-                    let wire = WireRepresentation::from_trait(&rep);
-                    let body = serde_json::to_vec(&wire).unwrap();
-                    let mut r = HttpResponse::json(200, body);
-                    if let Some(rv) = rep_rev(&rep) {
-                        r = r.header("etag", &rv);
+            Ok(res) => {
+                let protocol = res.protocol.clone();
+                match res.value {
+                    Some(rep) => {
+                        let wire = WireRepresentation::from_trait(&rep);
+                        let body = serde_json::to_vec(&wire).unwrap();
+                        let mut r = attach(HttpResponse::json(200, body), &protocol);
+                        // Representation carries its own rev; surface it as BDP-Rev when the
+                        // envelope didn't already (keeps the read's rev on the wire).
+                        if protocol.rev.is_none() {
+                            if let Some(rv) = rep_rev(&rep) {
+                                r = r.header("BDP-Rev", &rv);
+                            }
+                        }
+                        r
                     }
-                    r
+                    None => unmapped("get not implemented by this scope"),
                 }
-                None => unmapped("get not implemented by this scope"),
-            },
+            }
+            Err(e) => problem_response(&e),
+        }
+    }
+
+    async fn do_apply(&self, req: &HttpRequest) -> HttpResponse {
+        let wwrites: Vec<WireWrite> = match serde_json::from_slice(&req.body) {
+            Ok(w) => w,
+            Err(e) => return HttpResponse::json(400, problem_body(400, "bad-request", &format!("bad write-set: {e}"))),
+        };
+        let writes: Vec<p::Write> = wwrites.into_iter().map(|w| w.into_trait()).collect();
+        match self.scope.apply(&writes).await {
+            Ok(res) if res.not_implemented => unmapped("apply not implemented by this scope"),
+            Ok(res) => {
+                let protocol = res.protocol.clone();
+                let refs = res.value.unwrap_or_default();
+                let wire: Vec<WireResourceId> = refs.iter().map(WireResourceId::from_trait).collect();
+                let body = serde_json::to_vec(&wire).unwrap();
+                attach(HttpResponse::json(200, body), &protocol)
+            }
             Err(e) => problem_response(&e),
         }
     }
@@ -85,7 +118,7 @@ impl<S: BdpScope> Server<S> {
             Ok(res) => {
                 let (wire, loc) = write_result_wire(&res);
                 let body = serde_json::to_vec(&wire).unwrap();
-                HttpResponse::json(201, body).header("location", &loc)
+                attach(HttpResponse::json(201, body).header("location", &loc), &res.protocol)
             }
             Err(e) => problem_response(&e),
         }
@@ -103,7 +136,7 @@ impl<S: BdpScope> Server<S> {
             Ok(res) => {
                 let (wire, _loc) = write_result_wire(&res);
                 let body = serde_json::to_vec(&wire).unwrap();
-                HttpResponse::json(200, body)
+                attach(HttpResponse::json(200, body), &res.protocol)
             }
             Err(e) => problem_response(&e),
         }
@@ -117,7 +150,7 @@ impl<S: BdpScope> Server<S> {
             Ok(res) if res.not_implemented => unmapped("patch not implemented by this scope"),
             Ok(res) => {
                 let (wire, _loc) = write_result_wire(&res);
-                HttpResponse::json(200, serde_json::to_vec(&wire).unwrap())
+                attach(HttpResponse::json(200, serde_json::to_vec(&wire).unwrap()), &res.protocol)
             }
             Err(e) => problem_response(&e),
         }
@@ -130,7 +163,7 @@ impl<S: BdpScope> Server<S> {
             Ok(res) if res.not_implemented => unmapped("delete not implemented by this scope"),
             Ok(res) => {
                 let (wire, _loc) = write_result_wire(&res);
-                HttpResponse::json(200, serde_json::to_vec(&wire).unwrap())
+                attach(HttpResponse::json(200, serde_json::to_vec(&wire).unwrap()), &res.protocol)
             }
             Err(e) => problem_response(&e),
         }
@@ -138,6 +171,14 @@ impl<S: BdpScope> Server<S> {
 }
 
 // ---- helpers --------------------------------------------------------------------
+
+/// Attach the `BdpResult` protocol-meta as `BDP-*` response headers (Lydia's envelope convention).
+fn attach(mut resp: HttpResponse, meta: &p::ProtocolMeta) -> HttpResponse {
+    for (k, v) in crate::wire::protocol_to_headers(meta) {
+        resp = resp.header(&k, &v);
+    }
+    resp
+}
 
 fn resource_id_from(id_seg: &str, revision: Option<&str>) -> p::ResourceId {
     p::ResourceId {
