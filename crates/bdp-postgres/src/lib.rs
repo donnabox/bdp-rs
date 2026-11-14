@@ -488,6 +488,7 @@ impl BdpScope for PgScope {
             PrimitiveCapabilities::Put(PutCaps {}),
             PrimitiveCapabilities::Delete(DeleteCaps { if_match: true }),
             PrimitiveCapabilities::Apply(ApplyCaps { max_writes: None, acyclicity: true }),
+            PrimitiveCapabilities::Changes(ChangesCaps { sse: false, jsonl: false, filter: false, selector: false }),
             PrimitiveCapabilities::List(ListCaps {
                 conditions: vec![
                     ConditionKind::Compare,
@@ -605,6 +606,100 @@ impl BdpScope for PgScope {
             })
             .collect();
         Ok(BdpResult::ok(out))
+    }
+
+    /// changes — the scope's changefeed: the `resources` append-log tailed by a cursor. Resume
+    /// `after` a cursor (exclusive) XOR `from` an ordinal (inclusive); `head` = caught up to the
+    /// live edge. Each log row is one committed change; create/update carry the full post-image,
+    /// delete carries top-level provenance (no body). (filter/select not yet wired.)
+    async fn changes(
+        &self,
+        page: Page,
+        _filter: Option<&ListFilter>,
+        _selector: Option<&Selector>,
+    ) -> Result<BdpResult<Vec<ChangeEvent>>, BdpError> {
+        let scope = self.scope_name.clone();
+        let after: i64 = match (&page.after, &page.from) {
+            (Some(c), _) => std::str::from_utf8(&c.0)
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .ok_or_else(|| BdpError::CursorExpired(c.clone()))?,
+            (None, Some(o)) => o.0 as i64 - 1,
+            (None, None) => 0,
+        };
+        let limit = page.limit.unwrap_or(100) as i64;
+        let rows = self
+            .client
+            .query(
+                "select ordinal, id, rev, op, kind, type_scope, type_id, properties::text, metadata::text, \
+                        created_at::text, committed_at::text, prev_rev, transaction \
+                 from resources where scope = $1 and ordinal > $2 order by ordinal limit $3",
+                &[&scope, &after, &limit],
+            )
+            .await
+            .map_err(be)?;
+        let mut last_ordinal = after;
+        let mut events = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let ordinal: i64 = row.get(0);
+            last_ordinal = ordinal;
+            let id: String = row.get(1);
+            let rev: String = row.get(2);
+            let op_s: String = row.get(3);
+            let kind: String = row.get(4);
+            let type_scope: Option<String> = row.get(5);
+            let type_id: Option<String> = row.get(6);
+            let properties: Option<String> = row.get(7);
+            let metadata: Option<String> = row.get(8);
+            let created_at: String = row.get(9);
+            let committed_at: String = row.get(10);
+            let prev: Option<String> = row.get(11);
+            let txn: String = row.get(12);
+
+            let subject = ResourceId::pinned(Scope::Named(ScopeName(scope.clone().into())), Id(id.into()), Rev(rev.into()));
+            let op = match op_s.as_str() {
+                "create" => ChangeOp::Create,
+                "delete" => ChangeOp::Delete,
+                _ => ChangeOp::Update,
+            };
+            let kind_k = Kind(kind.into());
+            let prov = Provenance {
+                principals: vec![],
+                inception: if op_s == "create" { Inception::Create } else { Inception::Unknown },
+                committed_at: Timestamp(committed_at.clone().into()),
+                message: None,
+                previous_revision: prev.map(|p| Rev(p.into())),
+            };
+            let (content, top_prov) = if op == ChangeOp::Delete {
+                (None, Some(prov)) // tombstone: provenance rides top-level (no post-image)
+            } else {
+                let rep = Representation::Bead {
+                    id: subject.clone(),
+                    kind: kind_k.clone(),
+                    r#type: ResourceId { scope: scope_from_opt(type_scope), id: Id(type_id.unwrap_or_default().into()), rev: None },
+                    created_at: Timestamp(created_at.into()),
+                    properties: RawJson(Bytes::from(properties.unwrap_or_default().into_bytes())),
+                    metadata: RawJson(Bytes::from(metadata.unwrap_or_default().into_bytes())),
+                    provenance: prov, // rides in the post-image
+                };
+                (Some(ChangeContent::Full { representation: rep }), None)
+            };
+            events.push(ChangeEvent {
+                ordinal: Ordinal(ordinal as u64),
+                at: Timestamp(committed_at.into()),
+                subject,
+                subject_kind: Some(kind_k),
+                op,
+                content,
+                transaction: Transaction(txn.into()),
+                cause: None,
+                caused_by: None,
+                provenance: top_prov,
+            });
+        }
+        let head = (rows.len() as i64) < limit;
+        let cursor = Cursor(Bytes::from(last_ordinal.to_string()));
+        Ok(BdpResult::ok(events).with_protocol(ProtocolMeta { cursor: Some(cursor), head: Some(head), ..Default::default() }))
     }
 }
 
@@ -820,5 +915,30 @@ mod tests {
         let elapsed = t.elapsed();
         assert_eq!(reached.len(), n, "closure over a {n}-deep chain reaches n1..n{n}");
         println!("walk: forward transitive closure over a {n}-deep chain = {} nodes in {elapsed:?}", reached.len());
+    }
+
+    // --- changes: the changefeed (the append-log tailed by a cursor) ---
+
+    #[tokio::test]
+    async fn changes_reads_the_append_log() {
+        let s = scope().await;
+        s.put(ResourceId::head(Scope::This, Id("x".into())), body("Task", r#"{"n":1}"#)).await.unwrap(); // create
+        s.put(ResourceId::head(Scope::This, Id("x".into())), body("Task", r#"{"n":2}"#)).await.unwrap(); // update
+        s.put(ResourceId::head(Scope::This, Id("y".into())), body("Task", "{}")).await.unwrap(); // create
+        s.delete(ResourceId::head(Scope::This, Id("y".into())), None).await.unwrap(); // delete
+
+        let res = s.changes(Page::default(), None, None).await.unwrap();
+        let events = res.value.unwrap();
+        assert_eq!(events.len(), 4);
+        let ops: Vec<ChangeOp> = events.iter().map(|e| e.op).collect();
+        assert_eq!(ops, vec![ChangeOp::Create, ChangeOp::Update, ChangeOp::Create, ChangeOp::Delete]);
+        // create carries a full post-image; delete carries top-level provenance, no body
+        assert!(matches!(events[0].content, Some(ChangeContent::Full { .. })));
+        let del = events.last().unwrap();
+        assert!(del.content.is_none() && del.provenance.is_some());
+        // cursor + head, and resuming after the cursor yields nothing new
+        assert!(res.protocol.cursor.is_some() && res.protocol.head == Some(true));
+        let resumed = s.changes(Page { after: res.protocol.cursor.clone(), ..Default::default() }, None, None).await.unwrap();
+        assert!(resumed.value.unwrap().is_empty());
     }
 }
