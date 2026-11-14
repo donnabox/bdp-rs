@@ -368,10 +368,11 @@ fn json_type(v: &Value) -> &'static str {
 
 use bdp_primitives::{
     BdpError, BdpResult, BdpScope, CallOutcome, ChangeEvent, CreateBody, ExportRecord, Expr, Id,
-    ImportReport, ImportStrategy, JsonPatch, Kind, ListFilter, Page, PrimitiveCapabilities, RawJson,
-    Representation, Request, ResolvedRepresentation, ResourceId, Rev, Selector, Value as BdpValue,
-    Write,
+    ImportReport, ImportStrategy, JsonPatch, Kind, ListFilter, LumenAst, Page, PrimitiveCapabilities,
+    RawJson, Reply, Representation, Request, ResolvedRepresentation, ResourceId, Rev, Scope,
+    ScopeName, Selector, Value as BdpValue, Write,
 };
+use bytes::Bytes;
 
 /// A validating wrapper over a `BdpScope` that enforces one or more registered packs.
 pub struct PackRuntime<S: BdpScope> {
@@ -638,13 +639,158 @@ impl<S: BdpScope> BdpScope for PackRuntime<S> {
         self.scope.evaluate(expr).await
     }
 
+    /// call — dispatch a **stored operation** (Donna's fn/command/formula model), proving operations
+    /// need no new primitive. The operation is a Bead whose kind-path leaf under `operation` is its
+    /// execution model and whose `properties.body` is its mounted AST: `fn` → the `evaluate`
+    /// primitive; `command` (limited) → the `apply` primitive; `formula` → deferred (the durable-run /
+    /// scheduler half). A bead that is not a recognised stored operation falls through to the
+    /// backend's own `call` (intrinsic, service-provided operations). Sync only here; async
+    /// (`AsyncResult` + reply channel) is the next layer. Parameter binding (`request` → the AST) is
+    /// a follow-on; v1 dispatches parameterless operations.
     async fn call(
         &self,
         operation: &ResourceId,
         request: Request,
     ) -> Result<BdpResult<CallOutcome>, BdpError> {
-        self.scope.call(operation, request).await
+        let rep = match self.scope.get(operation, None).await {
+            Ok(r) => r.value,
+            Err(_) => return self.scope.call(operation, request).await,
+        };
+        let Some(Representation::Bead { kind, properties, .. }) = rep else {
+            return self.scope.call(operation, request).await;
+        };
+        let exec = match operation_exec_kind(&kind) {
+            Some(e) => e,
+            None => return self.scope.call(operation, request).await,
+        };
+        let body = operation_body(&properties)
+            .ok_or_else(|| BdpError::Unprocessable("operation bead has no 'body'".into()))?;
+        let outcome = match exec {
+            OpExec::Fn => {
+                // fn = a named eval: run the mounted AST through the `evaluate` primitive.
+                let ast = serde_json::to_vec(&body).map_err(|e| BdpError::Backend(e.to_string()))?;
+                let res = self
+                    .scope
+                    .evaluate(Expr::LumenAst(LumenAst(RawJson(Bytes::from(ast)))))
+                    .await?;
+                CallOutcome::Reply(Reply(res.value.map(|v| v.0).unwrap_or_default()))
+            }
+            OpExec::Command => {
+                // command (limited) = a mounted apply: build the write-set and apply atomically.
+                let writes = parse_write_set(&body).map_err(BdpError::Unprocessable)?;
+                let res = self.scope.apply(&writes).await?;
+                let refs = res.value.unwrap_or_default();
+                let json = serde_json::to_vec(&refs_to_json(&refs))
+                    .map_err(|e| BdpError::Backend(e.to_string()))?;
+                CallOutcome::Reply(Reply(RawJson(Bytes::from(json))))
+            }
+            OpExec::Formula => return Ok(BdpResult::not_implemented()),
+        };
+        Ok(BdpResult::ok(outcome))
     }
+}
+
+// ============================================================================
+// Stored-operation dispatch (Donna's fn/command/formula, invoked through `call`).
+// fn → evaluate, command → apply, formula → deferred. No new primitive: operations ride the
+// existing surface. The execution model is the operation bead's kind-path leaf; the AST is
+// `properties.body`.
+// ============================================================================
+
+enum OpExec {
+    Fn,
+    Command,
+    Formula,
+}
+
+/// The execution model of an operation bead: the segment after `operation` in its kind-path
+/// (`bead/operation/fn` → `Fn`). `None` ⇒ not a stored operation this runtime dispatches.
+fn operation_exec_kind(kind: &Kind) -> Option<OpExec> {
+    let segs: Vec<&str> = kind.0.split('/').collect();
+    let i = segs.iter().position(|s| *s == "operation")?;
+    match segs.get(i + 1).copied() {
+        Some("fn") => Some(OpExec::Fn),
+        Some("command") => Some(OpExec::Command),
+        Some("formula") => Some(OpExec::Formula),
+        _ => None,
+    }
+}
+
+/// The mounted AST of a stored operation — `properties.body`.
+fn operation_body(properties: &RawJson) -> Option<Value> {
+    let v: Value = serde_json::from_slice(properties.0.as_ref()).ok()?;
+    v.as_object()?.get("body").cloned()
+}
+
+/// Parse a limited command's mounted write-set (`{ "writes": [ {create|put: {..}}, .. ] }`) into
+/// `apply` input. The full codec is bdp-protocol's apply-request parsing; this is the minimal
+/// Create/Put subset that proves `command → apply`.
+fn parse_write_set(body: &Value) -> Result<Vec<Write>, String> {
+    let writes = body
+        .get("writes")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "command body needs a 'writes' array".to_string())?;
+    writes.iter().map(parse_write).collect()
+}
+
+fn parse_write(v: &Value) -> Result<Write, String> {
+    let obj = v.as_object().ok_or_else(|| "write must be an object".to_string())?;
+    if let Some(c) = obj.get("create") {
+        let id = c.get("id").and_then(Value::as_str).map(|s| Id(s.into()));
+        Ok(Write::Create { id, body: parse_create_body(c)? })
+    } else if let Some(p) = obj.get("put") {
+        let target = parse_resource_id(p.get("target").ok_or_else(|| "put needs 'target'".to_string())?)?;
+        Ok(Write::Put { target, body: parse_create_body(p)? })
+    } else {
+        Err("write must be 'create' or 'put'".to_string())
+    }
+}
+
+fn parse_create_body(v: &Value) -> Result<CreateBody, String> {
+    let kind = v.get("kind").and_then(Value::as_str).ok_or_else(|| "write needs 'kind'".to_string())?;
+    let type_ref = parse_resource_id(v.get("type").ok_or_else(|| "write needs 'type'".to_string())?)?;
+    let properties = v.get("properties").cloned().unwrap_or_else(|| serde_json::json!({}));
+    let metadata = v.get("metadata").cloned().unwrap_or_else(|| serde_json::json!({}));
+    Ok(CreateBody {
+        kind: Kind(kind.into()),
+        r#type: type_ref,
+        properties: RawJson(Bytes::from(serde_json::to_vec(&properties).unwrap_or_default())),
+        metadata: RawJson(Bytes::from(serde_json::to_vec(&metadata).unwrap_or_default())),
+    })
+}
+
+fn parse_resource_id(v: &Value) -> Result<ResourceId, String> {
+    let obj = v.as_object().ok_or_else(|| "resourceId must be an object".to_string())?;
+    let id = obj.get("id").and_then(Value::as_str).ok_or_else(|| "resourceId needs 'id'".to_string())?;
+    let scope = match obj.get("scope").and_then(Value::as_str) {
+        None => Scope::This,
+        Some("web") => Scope::Web,
+        Some(s) => Scope::Named(ScopeName(s.into())),
+    };
+    let rev = obj.get("rev").and_then(Value::as_str).map(|s| Rev(s.into()));
+    Ok(ResourceId { scope, id: Id(id.into()), rev })
+}
+
+fn ref_to_json(r: &ResourceId) -> Value {
+    let mut o = serde_json::Map::new();
+    match &r.scope {
+        Scope::This => {}
+        Scope::Web => {
+            o.insert("scope".into(), Value::String("web".into()));
+        }
+        Scope::Named(n) => {
+            o.insert("scope".into(), Value::String(n.0.to_string()));
+        }
+    }
+    o.insert("id".into(), Value::String(r.id.0.to_string()));
+    if let Some(rev) = &r.rev {
+        o.insert("rev".into(), Value::String(rev.0.to_string()));
+    }
+    Value::Object(o)
+}
+
+fn refs_to_json(refs: &[ResourceId]) -> Value {
+    Value::Array(refs.iter().map(ref_to_json).collect())
 }
 
 // ============================================================================
@@ -1124,5 +1270,96 @@ mod runtime_tests {
         assert!(rt.kind_for(&Kind("bead/Memory/Constraint/Specification".into())).is_some());
         assert!(rt.kind_for(&Kind("bead/Conformance/Violates".into())).is_some());
         assert!(rt.kind_for(&Kind("bead/Nonsense".into())).is_none());
+    }
+}
+
+/// Stored operations, end-to-end over a REAL backend (inmem): a mounted `fn` runs through `call`
+/// via `evaluate`, a mounted `command` through `call` via `apply` — proving operations ride the
+/// existing primitives with zero trait changes.
+#[cfg(test)]
+mod operation_tests {
+    use super::PackRuntime;
+    use bdp_inmem::InMemScope;
+    use bdp_primitives::{
+        BdpScope, CallOutcome, CreateBody, Id, Kind, RawJson, Reply, Representation, Request,
+        ResourceId, Scope, ScopeName,
+    };
+    use bytes::Bytes;
+
+    fn raw(v: serde_json::Value) -> RawJson {
+        RawJson(Bytes::from(serde_json::to_vec(&v).unwrap()))
+    }
+    fn op_bead(kind: &str, props: serde_json::Value) -> CreateBody {
+        CreateBody {
+            kind: Kind(kind.into()),
+            r#type: ResourceId::head(Scope::Named(ScopeName("types".into())), Id(kind.into())),
+            properties: raw(props),
+            metadata: RawJson::default(),
+        }
+    }
+    fn here(id: &str) -> ResourceId {
+        ResourceId::head(Scope::This, Id(id.into()))
+    }
+
+    #[tokio::test]
+    async fn stored_fn_runs_through_call_via_evaluate() {
+        let inmem = InMemScope::new("ops");
+        inmem.put(here("i1"), op_bead("bead/issue", serde_json::json!({"status":"open"}))).await.unwrap();
+        inmem.put(here("i2"), op_bead("bead/issue", serde_json::json!({"status":"closed"}))).await.unwrap();
+        // mount a fn operation: body = `scan where status == "open"`
+        let op = op_bead(
+            "bead/operation/fn",
+            serde_json::json!({ "body": {
+                "where": {"source": {"scan": {}},
+                    "pred": {"compare": {"field":"status","op":"eq","value":{"lit":"open"}}}}
+            }}),
+        );
+        inmem.put(here("op-open"), op).await.unwrap();
+
+        let rt = PackRuntime::new(inmem);
+        let out = BdpScope::call(&rt, &here("op-open"), Request(RawJson::default())).await.unwrap();
+        match out.value.unwrap() {
+            CallOutcome::Reply(Reply(result)) => {
+                let ids: Vec<String> = serde_json::from_slice(result.0.as_ref()).unwrap();
+                assert_eq!(ids, vec!["i1".to_string()]);
+            }
+            _ => panic!("expected a sync Reply"),
+        }
+    }
+
+    #[tokio::test]
+    async fn stored_command_runs_through_call_via_apply() {
+        let inmem = InMemScope::new("ops");
+        // mount a command operation: body = a write-set that puts one bead
+        let op = op_bead(
+            "bead/operation/command",
+            serde_json::json!({ "body": { "writes": [
+                {"put": {"target": {"id":"seed-1"}, "kind":"bead/note",
+                         "type": {"scope":"types","id":"bead/note"},
+                         "properties": {"text":"hello from a command"}}}
+            ]}}),
+        );
+        inmem.put(here("op-seed"), op).await.unwrap();
+
+        let rt = PackRuntime::new(inmem);
+        let out = BdpScope::call(&rt, &here("op-seed"), Request(RawJson::default())).await.unwrap();
+        assert!(matches!(out.value, Some(CallOutcome::Reply(_))));
+        // the command's apply actually wrote the bead
+        match rt.scope().get(&here("seed-1"), None).await.unwrap().value.unwrap() {
+            Representation::Bead { kind, properties, .. } => {
+                assert_eq!(kind.0.as_ref(), "bead/note");
+                assert!(String::from_utf8_lossy(&properties.0).contains("hello from a command"));
+            }
+            _ => panic!("expected the bead the command created"),
+        }
+    }
+
+    #[tokio::test]
+    async fn non_operation_bead_falls_back_to_scope_call() {
+        let inmem = InMemScope::new("ops");
+        inmem.put(here("plain"), op_bead("bead/issue", serde_json::json!({"status":"open"}))).await.unwrap();
+        let rt = PackRuntime::new(inmem);
+        let out = BdpScope::call(&rt, &here("plain"), Request(RawJson::default())).await.unwrap();
+        assert!(out.not_implemented, "a non-operation bead → backend call → not_implemented");
     }
 }
