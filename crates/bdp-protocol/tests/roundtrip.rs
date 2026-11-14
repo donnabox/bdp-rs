@@ -94,10 +94,9 @@ impl BdpScope for StubScope {
     ) -> Result<p::BdpResult<p::ResourceId>, p::BdpError> {
         let id = id.unwrap_or_else(|| p::Id(Arc::from(format!("auto-{}", self.next_rev().0).as_str())));
         if self.store.lock().await.contains_key(&id.0.to_string()) {
-            return Err(p::BdpError::Conflict(p::ConstraintViolation::Uniqueness {
-                fromprop: "id".into(),
-                to: p::ResourceId::head(p::Scope::This, id),
-            }));
+            // create-fail-if-exists is an EXISTENCE conflict (Lydia §71), NOT a declared Types
+            // constraint — so AlreadyExists, not Conflict/constraint-violation.
+            return Err(p::BdpError::AlreadyExists(p::ResourceId::head(p::Scope::This, id)));
         }
         Ok(self.write(id, body).await)
     }
@@ -236,6 +235,11 @@ async fn put_then_get_roundtrips_over_http() {
         let c_ref = c.value.as_ref().unwrap();
         assert_eq!(c_ref.id.0.as_ref(), "note-2");
         assert!(c_ref.rev.is_some(), "create returns a pinned ref (minted rev)");
+
+        // 3b) CREATE the SAME id again → AlreadyExists (Lydia §71): an existence conflict with its
+        //     own code, NOT constraint-violation (which is for declared Types constraints only).
+        let dup = remote.create(Some(p::Id(Arc::from("note-2"))), body("task", "{}")).await;
+        assert!(matches!(dup, Err(p::BdpError::AlreadyExists(_))), "create-exists → AlreadyExists, got {dup:?}");
 
         // 4) GET a missing resource → NotFound maps back across the wire.
         let missing = remote.get(&rid("does-not-exist"), None).await;

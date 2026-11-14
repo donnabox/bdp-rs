@@ -154,6 +154,15 @@ advertised capability. Trait + spike binding landed:
   reuses the same kind-path column as `isType{exact:false}`), NOT this crate. Wire mapping landed in
   `wire.rs` (`from_error`) + `client.rs` (`error_from` reconstructs it); `uniqueness` code spelling
   to be confirmed against the spec's Problem-code list.
+- **§71 guardrails (landed):** `constraint-violation` covers ONLY declared-Types-constraint
+  violations (`Conflict`). Two NON-constraint conflicts keep their own codes, verified: (1)
+  `revision-mismatch` (412, optimistic concurrency) — a separate `BdpError` variant, never a
+  `Conflict`, so untouched. (2) create-fail-if-exists is an EXISTENCE conflict — new variant
+  `BdpError::AlreadyExists` → 409 `already-exists`, NOT `constraint-violation` (Lydia leaned this; I
+  agree: existence ≠ a declared constraint). pg currently returns `Unprocessable` for create-exists
+  (so nothing was mis-swept); it should move to `AlreadyExists` — Shelly owns that pg change. The
+  discriminator strings `cycle`/`cardinality` are PROVISIONAL (mirror the enum) until the Types
+  co-design finalizes the vocabulary + per-constraint field schemas.
 - **BOUNDARY (Lydia):** the full Types-schema REPRESENTATION of a property-uniqueness constraint (how
   `propertiesSchema`/`NamedDecl` declares `unique`, the general constraint vocabulary) is
   kinds-thrust + type-schema co-design WITH DONNA — not pinned, not here. Alias is its first user and

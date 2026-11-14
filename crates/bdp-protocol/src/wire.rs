@@ -438,6 +438,9 @@ impl WireProblem {
         let (status, code, title, detail) = match e {
             p::BdpError::NotFound(id) => (404, "not-found", "Resource not found", Some(format!("{:?}", id))),
             p::BdpError::Erased { id, at } => (410, "erased", "Resource erased", Some(format!("{:?} at {:?}", id, at))),
+            // Lydia §71: create-fail-if-exists is an EXISTENCE conflict, NOT a declared constraint —
+            // its own 409 code, never `constraint-violation`.
+            p::BdpError::AlreadyExists(id) => (409, "already-exists", "Resource already exists", Some(format!("{:?}", id))),
             p::BdpError::RevisionMismatch { expected, found, .. } => (
                 412,
                 "revision-mismatch",
@@ -749,6 +752,25 @@ mod tests {
         assert_eq!(card.code, "constraint-violation");
         assert_eq!(card.constraint.as_deref(), Some("cardinality"));
         assert!(card.conflicts_with.is_none());
+    }
+
+    #[test]
+    fn existence_and_concurrency_conflicts_keep_their_own_codes() {
+        use std::sync::Arc;
+        // Lydia §71 guardrails: these are NOT declared-constraint violations, so they must NOT
+        // fold into `constraint-violation`.
+        let (s1, exists) = WireProblem::from_error(&p::BdpError::AlreadyExists(
+            p::ResourceId::head(p::Scope::This, p::Id(Arc::from("note-2"))),
+        ));
+        assert_eq!((s1, exists.code.as_str()), (409, "already-exists"));
+        assert!(exists.constraint.is_none());
+
+        let (s2, rev) = WireProblem::from_error(&p::BdpError::RevisionMismatch {
+            id: p::ResourceId::head(p::Scope::This, p::Id(Arc::from("x"))),
+            expected: p::Rev(Arc::from("rev-1")),
+            found: None,
+        });
+        assert_eq!((s2, rev.code.as_str()), (412, "revision-mismatch"));
     }
 
     #[test]
