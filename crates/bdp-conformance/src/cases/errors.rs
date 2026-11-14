@@ -3,6 +3,10 @@
 //! - an op given an OVER-LIMIT request must answer its OWN code (`BdpError::LimitExceeded`, wire 422),
 //!   NOT `not_implemented`.
 //!
+//! It also pins the 409 taxonomy: an existence conflict (`create` of an already-existing id) must
+//! answer `BdpError::AlreadyExists` (409 `already-exists`, Lydia §71-72), DISTINCT from a declared
+//! `constraint-violation` (`Conflict`) and from `RevisionMismatch`.
+//!
 //! This module covers the revision-guard and tombstone error shapes, plus the limits-exceeded path:
 //! [`is_limits_exceeded`] matches the now-integrated `LimitExceeded` code (with a transitional
 //! `Unprocessable` arm until every backend emit-site is wired), kept DISTINCT from the
@@ -38,6 +42,27 @@ fn need<T>(
         Ok(br) => br.value.ok_or_else(|| Outcome::Fail(format!("{op}: ok but no value"))),
         Err(e) => Err(Outcome::Fail(format!("{op}: unexpected error {e:?}"))),
     }
+}
+
+// ---- existence conflict (409 taxonomy) ---------------------------------------
+
+/// `create` of an ALREADY-EXISTING id is an EXISTENCE conflict carrying its OWN code —
+/// `BdpError::AlreadyExists` (wire 409 `already-exists`, Lydia §71-72) — kept DISTINCT from a declared
+/// `constraint-violation` (`Conflict`) and from `RevisionMismatch` (optimistic concurrency). This is
+/// the stricter sibling of `core/create-duplicate-rejected` (which accepts any principled rejection):
+/// here the specific 409 code is asserted. Needs `create`; terminus (no create) self-gates out.
+fn create_already_exists<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome> {
+    Box::pin(async move {
+        let id = ctx.id("ae");
+        // a client-proposed id lands the first time
+        tri!(need(s.create(Some(id.clone()), ctx.body("note", json!({}), json!({}))).await, "create#1"));
+        // the SAME id again is an existence conflict → AlreadyExists specifically (not some other reject)
+        match s.create(Some(id.clone()), ctx.body("note", json!({}), json!({}))).await {
+            Err(BdpError::AlreadyExists(_)) => Outcome::Pass,
+            Err(e) => Outcome::Fail(format!("create-of-existing: expected AlreadyExists (409), got {e:?}")),
+            Ok(_) => Outcome::Fail("create of an existing id was accepted; expected AlreadyExists".into()),
+        }
+    })
 }
 
 // ---- revision guard ----------------------------------------------------------
@@ -156,6 +181,11 @@ fn list_over_limit_condition<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a,
 
 pub fn cases() -> Vec<Case> {
     vec![
+        Case {
+            id: "errors/create-already-exists",
+            requires: Requirements::new(&[Create, Get]),
+            run: create_already_exists,
+        },
         Case {
             id: "errors/delete-if-rev-mismatch",
             requires: Requirements::new(&[Delete, Put, Get]).versioned().delete_if_match(),

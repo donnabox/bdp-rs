@@ -152,14 +152,15 @@ fn create_client_id<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome>
 }
 
 /// creating the same client id twice is rejected (uniqueness on id) — a real error, not a silent
-/// overwrite. Accepts either `Unprocessable` or `Conflict` as the rejection.
+/// overwrite. This generic case accepts ANY principled rejection; `errors/create-already-exists`
+/// asserts the SPECIFIC code (`AlreadyExists`, 409) that pg/fs/dolt now emit for an existence conflict.
 fn create_duplicate_rejected<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome> {
     Box::pin(async move {
         let id = ctx.id("dup");
         tri!(need(s.create(Some(id.clone()), ctx.body("note", json!({}), json!({}))).await, "create#1"));
         match s.create(Some(id.clone()), ctx.body("note", json!({}), json!({}))).await {
-            Err(BdpError::Unprocessable(_)) | Err(BdpError::Conflict(_)) => Outcome::Pass,
-            Err(e) => Outcome::Fail(format!("expected Unprocessable/Conflict on duplicate create, got {e:?}")),
+            Err(BdpError::AlreadyExists(_)) | Err(BdpError::Unprocessable(_)) | Err(BdpError::Conflict(_)) => Outcome::Pass,
+            Err(e) => Outcome::Fail(format!("expected AlreadyExists/Unprocessable/Conflict on duplicate create, got {e:?}")),
             Ok(_) => Outcome::Fail("duplicate create was accepted (should be rejected)".into()),
         }
     })

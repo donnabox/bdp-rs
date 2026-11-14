@@ -226,6 +226,7 @@ export/import. Still local-only, nothing pushed.
 - **Limits-exceeded seam (Donna refinement):** ABSENT=`not_implemented`; OVER-LIMIT=its own (TBD) code,
   kept DISTINCT. `cases/errors.rs::is_limits_exceeded` is the seam (one TODO line); accepts the
   `Unprocessable` stand-in today. `errors/list-over-limit-condition` exercises it on pg.
-- **Error-shape family:** delete-if-rev-mismatch (RevisionMismatch), erased-on-versioned-delete,
-  notfound-on-unversioned-delete, list-over-limit-condition. Grid: 203/38/92 across 27 cases × 9
-  subjects; Direct all green. Full status in CONFORMANCE-REPORT.md.
+- **Error-shape family:** create-already-exists (AlreadyExists, 409 — Lydia §71-72), delete-if-rev-mismatch
+  (RevisionMismatch), erased-on-versioned-delete, notfound-on-unversioned-delete, list-over-limit-condition.
+  Grid now FULLY CLEAN: 313/0/143 across 28 cases × 12 subjects (4 backends × 3 transports), zero waivers.
+  Full status in CONFORMANCE-REPORT.md.

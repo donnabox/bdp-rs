@@ -2,7 +2,7 @@
 
 **From:** conformance workstream (session 69d6d7) · **Date:** 2026-11-13
 **Spec pin:** `gastownhall/bdp` spec/nolinks @ `b555931c` (resource-model.md §7-8)
-**Code:** `crates/bdp-conformance` on branch `cleanroom-conformance` (merged `cleanroom` 90209ee — all fixes in)
+**Code:** `crates/bdp-conformance` on branch `cleanroom-conformance` (merged `cleanroom` 451832a — all fixes + AlreadyExists in)
 **Scope:** local only — nothing pushed, nothing outward. Companion: `DESIGN.md` (same directory).
 **Run it:** `cargo test -p bdp-conformance --test conformance -- --nocapture`
 
@@ -33,28 +33,29 @@ driven through every transport, so the trait and the wire are checked to agree.
   *during* an advertised op is a **Fail** (the advertised ⟹ implemented rule); a `BdpError` is a
   semantic outcome a case asserts on.
 
-## 2. The grid (27 cases × 12 subjects — 4 backends × Direct/Protocol/Mixed)
+## 2. The grid (28 cases × 12 subjects — 4 backends × Direct/Protocol/Mixed)
 
-14 core + 6 query + 3 revision + 4 error-shape cases, plus a per-subject capability-check pass
+14 core + 6 query + 3 revision + 5 error-shape cases, plus a per-subject capability-check pass
 (advertised ⟹ implemented AND unadvertised ⟹ not_implemented — Donna's Q1/Q2, §6).
 
-FINAL grid — all fixes integrated (merged `cleanroom` 90209ee). **FULLY CLEAN, ZERO WAIVERS.**
+FINAL grid — all fixes integrated + the 409 existence-conflict code (`AlreadyExists`, Lydia §71-72)
+wired across pg/fs/dolt. **FULLY CLEAN, ZERO WAIVERS.**
 
 | subject | pass | fail | skip | reading |
 |---|---:|---:|---:|---|
-| **fs · direct** | 31 | 0 | 6 | clean; revision + versioned-only cases relaxed (Unversioned) |
-| fs · protocol | 23 | 0 | 14 | clean |
-| fs · mixed | 23 | 0 | 14 | clean |
-| **terminus · direct** | 17 | 0 | 20 | clean; 20 skips = ops terminus doesn't advertise |
-| terminus · protocol | 15 | 0 | 22 | clean (unsupported ops now read as not_implemented over the wire) |
-| terminus · mixed | 15 | 0 | 22 | clean |
-| **postgres · direct** | 36 | 0 | 1 | clean |
-| postgres · protocol | 27 | 0 | 10 | clean |
-| postgres · mixed | 27 | 0 | 10 | clean |
-| **dolt · direct** | 36 | 0 | 1 | clean — mirrors postgres exactly (versioned SQL + graph) |
-| dolt · protocol | 27 | 0 | 10 | clean |
-| dolt · mixed | 27 | 0 | 10 | clean |
-| **TOTAL** | **304** | **0** | **140** | — |
+| **fs · direct** | 32 | 0 | 6 | clean; revision + versioned-only cases relaxed (Unversioned) |
+| fs · protocol | 24 | 0 | 14 | clean |
+| fs · mixed | 24 | 0 | 14 | clean |
+| **terminus · direct** | 17 | 0 | 21 | clean; skips = ops terminus doesn't advertise (incl. create-already-exists) |
+| terminus · protocol | 15 | 0 | 23 | clean (unsupported ops now read as not_implemented over the wire) |
+| terminus · mixed | 15 | 0 | 23 | clean |
+| **postgres · direct** | 37 | 0 | 1 | clean |
+| postgres · protocol | 28 | 0 | 10 | clean |
+| postgres · mixed | 28 | 0 | 10 | clean |
+| **dolt · direct** | 37 | 0 | 1 | clean — mirrors postgres exactly (versioned SQL + graph) |
+| dolt · protocol | 28 | 0 | 10 | clean |
+| dolt · mixed | 28 | 0 | 10 | clean |
+| **TOTAL** | **313** | **0** | **143** | — |
 
 **Every column is clean — all four backends, trait and wire, homogeneous and mixed.** Zero failures,
 zero harness errors, zero waivers (asserted). The Skips are capability-gating working as designed (a
@@ -132,10 +133,20 @@ Both defined "conforms" at the **capability boundary**. Both are now settled; th
   first). `errors/list-over-limit-condition` exercises it (postgres/dolt: a `Contains` filter they don't
   advertise → the limits-exceeded path, asserted NOT to degrade to `not_implemented`).
 
-Error-shape cases are now built on this decided ground: `errors/delete-if-rev-mismatch` (RevisionMismatch
-on a bad `if_rev`), `errors/erased-on-versioned-delete` (tombstone = Erased on a versioned scope),
-`errors/notfound-on-unversioned-delete` (NotFound on fs), and the limits seam above. Conflict shapes
-(uniqueness/cycle, which need the edges/graph surface) remain for a later family.
+Error-shape cases are now built on this decided ground: `errors/create-already-exists`
+(`AlreadyExists`, 409 — see below), `errors/delete-if-rev-mismatch` (RevisionMismatch on a bad
+`if_rev`), `errors/erased-on-versioned-delete` (tombstone = Erased on a versioned scope),
+`errors/notfound-on-unversioned-delete` (NotFound on fs), and the limits seam above. Declared-constraint
+Conflict shapes (uniqueness/cycle, which need the edges/graph surface) remain for a later family.
+
+- **The 409 existence-conflict code — `AlreadyExists`, now INTEGRATED (Lydia §71-72).** `create` of an
+  already-existing id is an EXISTENCE conflict carrying its OWN code — `BdpError::AlreadyExists` (wire
+  409 `already-exists`) — kept DISTINCT from a declared `constraint-violation` (`Conflict`) and from
+  `RevisionMismatch`. All three write-capable backends (pg/fs/dolt) emit it. `errors/create-already-exists`
+  asserts the specific code (create a client id, create the SAME id again → `AlreadyExists`) across
+  Direct/Protocol/Mixed; terminus self-gates out (no `create`). `core/create-duplicate-rejected` stays
+  the looser sibling (any principled rejection). This closes the 409 taxonomy:
+  constraint-violation / revision-mismatch / already-exists.
 
 ## 7. For an outside BDP-service author
 
@@ -146,16 +157,17 @@ on a bad `if_rev`), `errors/erased-on-versioned-delete` (tombstone = Erased on a
   (Q2); a missing resource is `NotFound`; if you're versioned, pinned-rev `get` must time-travel; if you
   support `apply`, a failing write-set must roll back whole.
 - **How to point the tool at your service:** your endpoint fronted by a `RemoteScope` (or your own
-  `BdpScope` client) is just another *subject* — add it as a column and the same 27 cases run against
+  `BdpScope` client) is just another *subject* — add it as a column and the same 28 cases run against
   it over the wire. The four reference backends show the range: fs (near-full, Unversioned/git),
   terminus (minimal Get/Put/Changes, versioned), and postgres + dolt (full versioned SQL with a graph).
 
 ## 8. Status & next
 
-- **Done:** harness + transport matrix; core (14), query (6), revision (3), error-shape (4) case
+- **Done:** harness + transport matrix; core (14), query (6), revision (3), error-shape (5) case
   families; the capability checks both ways (Q1 advertised⟹implemented + Q2 unadvertised⟹not_implemented);
-  the limits-exceeded seam; 12-subject local runner (4 backends × 3 transports). **All findings 1-5 closed;
-  the grid is fully clean, zero waivers, and the acceptance asserts it.**
+  the limits-exceeded seam; the 409 existence-conflict code (`AlreadyExists`) across pg/fs/dolt; 12-subject
+  local runner (4 backends × 3 transports). **All findings 1-5 closed; the grid is fully clean (313/0/143),
+  zero waivers, and the acceptance asserts it.**
 - **Held (waiting on others):** the dedicated limits-exceeded code (Portia + Lydia — `is_limits_exceeded`
   seam is ready for it), eval (Rachel's typed LumenAst), export/import, a Conflict/edges family (now that
   pg + dolt both advertise acyclicity, uniqueness/cycle cases are a natural next slice).
