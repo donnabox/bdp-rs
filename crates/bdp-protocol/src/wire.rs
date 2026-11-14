@@ -411,24 +411,43 @@ pub struct WireProblem {
     pub retry: String,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub detail: Option<String>,
+    // RFC 9457 extension members — populated only for `limit-exceeded`, so a client can see WHICH
+    // advertised bound a request exceeded and adjust it (not just a prose `detail`).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub capability: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub limit: Option<String>,
 }
 
 impl WireProblem {
     /// Map a `BdpError` to (http status, Problem body).
     pub fn from_error(e: &p::BdpError) -> (u16, Self) {
-        let (status, code, title, detail) = match e {
-            p::BdpError::NotFound(id) => (404, "not-found", "Resource not found", Some(format!("{:?}", id))),
-            p::BdpError::Erased { id, at } => (410, "erased", "Resource erased", Some(format!("{:?} at {:?}", id, at))),
+        // (status, code, title, detail, capability, limit)
+        let (status, code, title, detail, capability, limit) = match e {
+            p::BdpError::NotFound(id) => (404, "not-found", "Resource not found", Some(format!("{:?}", id)), None, None),
+            p::BdpError::Erased { id, at } => (410, "erased", "Resource erased", Some(format!("{:?} at {:?}", id, at)), None, None),
             p::BdpError::RevisionMismatch { expected, found, .. } => (
                 412,
                 "revision-mismatch",
                 "Revision precondition failed",
                 Some(format!("expected {:?}, found {:?}", expected, found)),
+                None,
+                None,
             ),
-            p::BdpError::Conflict(c) => (409, "conflict", "Constraint violation", Some(format!("{:?}", c))),
-            p::BdpError::Unprocessable(m) => (422, "unprocessable", "Unprocessable request", Some(m.clone())),
-            p::BdpError::CursorExpired(_) => (410, "cursor-expired", "Cursor expired", None),
-            p::BdpError::Backend(m) => (500, "backend", "Backend error", Some(m.clone())),
+            p::BdpError::Conflict(c) => (409, "conflict", "Constraint violation", Some(format!("{:?}", c)), None, None),
+            p::BdpError::Unprocessable(m) => (422, "unprocessable", "Unprocessable request", Some(m.clone()), None, None),
+            // Donna-ruled: advertised op, request over its advertised limits → 422 `limit-exceeded`
+            // (NOT 501/not-implemented). Distinct from generic `unprocessable` by the problem code.
+            p::BdpError::LimitExceeded { capability, limit, detail } => (
+                422,
+                "limit-exceeded",
+                "Request exceeds advertised limits",
+                Some(detail.clone()),
+                Some(capability.clone()),
+                Some(limit.clone()),
+            ),
+            p::BdpError::CursorExpired(_) => (410, "cursor-expired", "Cursor expired", None, None, None),
+            p::BdpError::Backend(m) => (500, "backend", "Backend error", Some(m.clone()), None, None),
         };
         (
             status,
@@ -439,15 +458,230 @@ impl WireProblem {
                 code: code.to_string(),
                 retry: "never".to_string(),
                 detail,
+                capability,
+                limit,
             },
         )
     }
+}
+
+// ---- Capabilities (discovery: GET /:capabilities) -------------------------------
+// Externally tagged, lowercase op keys (`{"get":{"selector":false}}`, `{"unversioned":{}}`).
+// Mirrors `bdp_primitives::PrimitiveCapabilities` so the server can advertise its scope's REAL
+// `capabilities()` and a `RemoteScope` can PROXY them. Per Donna's advertised⟹implemented ruling,
+// the wire must faithfully carry the advertised set — INCLUDING the `Unversioned` flag, else an
+// unversioned scope's unpinned refs (`rev = None`) look pinned to the client (Connie finding #1).
+// `PrimitiveCapabilities` is `#[non_exhaustive]`: an unknown future variant has no wire arm and is
+// dropped (`from_trait` returns `None`) rather than silently mis-encoded.
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum WireCapability {
+    #[serde(rename = "get")]
+    Get { #[serde(default)] selector: bool },
+    #[serde(rename = "resolve")]
+    Resolve {
+        #[serde(default)] selector: bool,
+        #[serde(rename = "maxBatch", skip_serializing_if = "Option::is_none", default)] max_batch: Option<u32>,
+    },
+    #[serde(rename = "list")]
+    List {
+        #[serde(default)] conditions: Vec<String>,
+        #[serde(default)] selector: bool,
+        #[serde(default)] sort: bool,
+        #[serde(rename = "maxLimit", skip_serializing_if = "Option::is_none", default)] max_limit: Option<u32>,
+    },
+    #[serde(rename = "changes")]
+    Changes { #[serde(default)] sse: bool, #[serde(default)] jsonl: bool, #[serde(default)] filter: bool, #[serde(default)] selector: bool },
+    #[serde(rename = "pull")]
+    Pull { #[serde(default)] sse: bool, #[serde(default)] jsonl: bool, #[serde(default)] filter: bool, #[serde(default)] selector: bool },
+    #[serde(rename = "export")]
+    Export { #[serde(default)] revisions: bool },
+    #[serde(rename = "create")]
+    Create {
+        #[serde(rename = "serverAllocatesId", default)] server_allocates_id: bool,
+        #[serde(rename = "clientProposedId", default)] client_proposed_id: bool,
+    },
+    #[serde(rename = "put")]
+    Put {},
+    #[serde(rename = "patch")]
+    Patch { #[serde(rename = "ifMatch", default)] if_match: bool },
+    #[serde(rename = "delete")]
+    Delete { #[serde(rename = "ifMatch", default)] if_match: bool },
+    #[serde(rename = "apply")]
+    Apply {
+        #[serde(rename = "maxWrites", skip_serializing_if = "Option::is_none", default)] max_writes: Option<u32>,
+        #[serde(default)] acyclicity: bool,
+    },
+    #[serde(rename = "import")]
+    Import { #[serde(rename = "historyRestore", default)] history_restore: bool },
+    #[serde(rename = "evaluate")]
+    Evaluate {
+        #[serde(rename = "bdpAst", default)] bdp_ast: bool,
+        #[serde(rename = "bdpText", default)] bdp_text: bool,
+        #[serde(rename = "lumenAst", default)] lumen_ast: bool,
+        #[serde(rename = "lumenText", default)] lumen_text: bool,
+        #[serde(rename = "stgSpecific", default)] stg_specific: bool,
+    },
+    #[serde(rename = "call")]
+    Call { #[serde(rename = "asyncSupported", default)] async_supported: bool },
+    #[serde(rename = "unversioned")]
+    Unversioned {},
+}
+
+fn condition_to_str(c: &p::ConditionKind) -> &'static str {
+    use p::ConditionKind as K;
+    match c {
+        K::Compare => "compare",
+        K::Matches => "matches",
+        K::Has => "has",
+        K::Missing => "missing",
+        K::Contains => "contains",
+        K::ContainsAny => "containsAny",
+        K::Excludes => "excludes",
+        K::IsType => "isType",
+    }
+}
+
+fn condition_from_str(s: &str) -> Option<p::ConditionKind> {
+    use p::ConditionKind as K;
+    Some(match s {
+        "compare" => K::Compare,
+        "matches" => K::Matches,
+        "has" => K::Has,
+        "missing" => K::Missing,
+        "contains" => K::Contains,
+        "containsAny" => K::ContainsAny,
+        "excludes" => K::Excludes,
+        "isType" => K::IsType,
+        _ => return None, // unknown condition kind: drop it rather than invent one
+    })
+}
+
+impl WireCapability {
+    /// `None` for an unknown (`#[non_exhaustive]`) future variant this crate hasn't learned.
+    pub fn from_trait(c: &p::PrimitiveCapabilities) -> Option<Self> {
+        use p::PrimitiveCapabilities as C;
+        Some(match c {
+            C::Get(g) => WireCapability::Get { selector: g.selector },
+            C::Resolve(r) => WireCapability::Resolve { selector: r.selector, max_batch: r.max_batch },
+            C::List(l) => WireCapability::List {
+                conditions: l.conditions.iter().map(|k| condition_to_str(k).to_string()).collect(),
+                selector: l.selector,
+                sort: l.sort,
+                max_limit: l.max_limit,
+            },
+            C::Changes(x) => WireCapability::Changes { sse: x.sse, jsonl: x.jsonl, filter: x.filter, selector: x.selector },
+            C::Pull(x) => WireCapability::Pull { sse: x.sse, jsonl: x.jsonl, filter: x.filter, selector: x.selector },
+            C::Export(x) => WireCapability::Export { revisions: x.revisions },
+            C::Create(x) => WireCapability::Create { server_allocates_id: x.server_allocates_id, client_proposed_id: x.client_proposed_id },
+            C::Put(_) => WireCapability::Put {},
+            C::Patch(x) => WireCapability::Patch { if_match: x.if_match },
+            C::Delete(x) => WireCapability::Delete { if_match: x.if_match },
+            C::Apply(x) => WireCapability::Apply { max_writes: x.max_writes, acyclicity: x.acyclicity },
+            C::Import(x) => WireCapability::Import { history_restore: x.history_restore },
+            C::Evaluate(x) => WireCapability::Evaluate {
+                bdp_ast: x.bdp_ast, bdp_text: x.bdp_text, lumen_ast: x.lumen_ast, lumen_text: x.lumen_text, stg_specific: x.stg_specific,
+            },
+            C::Call(x) => WireCapability::Call { async_supported: x.async_supported },
+            C::Unversioned(_) => WireCapability::Unversioned {},
+            _ => return None,
+        })
+    }
+
+    pub fn into_trait(self) -> p::PrimitiveCapabilities {
+        use p::*;
+        match self {
+            WireCapability::Get { selector } => PrimitiveCapabilities::Get(GetCaps { selector }),
+            WireCapability::Resolve { selector, max_batch } => PrimitiveCapabilities::Resolve(ResolveCaps { selector, max_batch }),
+            WireCapability::List { conditions, selector, sort, max_limit } => PrimitiveCapabilities::List(ListCaps {
+                conditions: conditions.iter().filter_map(|s| condition_from_str(s)).collect(),
+                selector,
+                sort,
+                max_limit,
+            }),
+            WireCapability::Changes { sse, jsonl, filter, selector } => PrimitiveCapabilities::Changes(ChangesCaps { sse, jsonl, filter, selector }),
+            WireCapability::Pull { sse, jsonl, filter, selector } => PrimitiveCapabilities::Pull(PullCaps { sse, jsonl, filter, selector }),
+            WireCapability::Export { revisions } => PrimitiveCapabilities::Export(ExportCaps { revisions }),
+            WireCapability::Create { server_allocates_id, client_proposed_id } => PrimitiveCapabilities::Create(CreateCaps { server_allocates_id, client_proposed_id }),
+            WireCapability::Put {} => PrimitiveCapabilities::Put(PutCaps {}),
+            WireCapability::Patch { if_match } => PrimitiveCapabilities::Patch(PatchCaps { if_match }),
+            WireCapability::Delete { if_match } => PrimitiveCapabilities::Delete(DeleteCaps { if_match }),
+            WireCapability::Apply { max_writes, acyclicity } => PrimitiveCapabilities::Apply(ApplyCaps { max_writes, acyclicity }),
+            WireCapability::Import { history_restore } => PrimitiveCapabilities::Import(ImportCaps { history_restore }),
+            WireCapability::Evaluate { bdp_ast, bdp_text, lumen_ast, lumen_text, stg_specific } => PrimitiveCapabilities::Evaluate(EvaluateCaps {
+                bdp_ast, bdp_text, lumen_ast, lumen_text, stg_specific,
+            }),
+            WireCapability::Call { async_supported } => PrimitiveCapabilities::Call(CallCaps { async_supported }),
+            WireCapability::Unversioned {} => PrimitiveCapabilities::Unversioned(UnversionedCaps {}),
+        }
+    }
+}
+
+/// Encode a scope's advertised capabilities for the discovery response.
+pub fn caps_to_wire(caps: &[p::PrimitiveCapabilities]) -> Vec<WireCapability> {
+    caps.iter().filter_map(WireCapability::from_trait).collect()
+}
+
+/// Decode an advertised-capabilities response back to the trait form.
+pub fn caps_from_wire(wire: Vec<WireCapability>) -> Vec<p::PrimitiveCapabilities> {
+    wire.into_iter().map(WireCapability::into_trait).collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::http::HttpResponse;
+
+    #[test]
+    fn capabilities_roundtrip_through_wire_incl_unversioned_and_limits() {
+        use p::*;
+        let caps = vec![
+            PrimitiveCapabilities::Get(GetCaps { selector: true }),
+            PrimitiveCapabilities::Create(CreateCaps { server_allocates_id: true, client_proposed_id: false }),
+            PrimitiveCapabilities::Apply(ApplyCaps { max_writes: Some(100), acyclicity: true }),
+            PrimitiveCapabilities::List(ListCaps {
+                conditions: vec![ConditionKind::Compare, ConditionKind::IsType],
+                selector: false,
+                sort: true,
+                max_limit: Some(500),
+            }),
+            // The flag whose loss is Connie finding #1 — it MUST survive the wire.
+            PrimitiveCapabilities::Unversioned(UnversionedCaps {}),
+        ];
+        // Round-trip through the JSON wire form a server would send and a client would parse.
+        let bytes = serde_json::to_vec(&caps_to_wire(&caps)).unwrap();
+        let back = caps_from_wire(serde_json::from_slice(&bytes).unwrap());
+
+        assert!(back.iter().any(|c| matches!(c, PrimitiveCapabilities::Unversioned(_))), "Unversioned lost over the wire");
+        // limits preserved, not flattened to booleans
+        let apply = back.iter().find_map(|c| match c { PrimitiveCapabilities::Apply(a) => Some(a), _ => None }).unwrap();
+        assert_eq!(apply.max_writes, Some(100));
+        assert!(apply.acyclicity);
+        let list = back.iter().find_map(|c| match c { PrimitiveCapabilities::List(l) => Some(l), _ => None }).unwrap();
+        assert_eq!(list.conditions, vec![ConditionKind::Compare, ConditionKind::IsType]);
+        assert_eq!(list.max_limit, Some(500));
+        let get = back.iter().find_map(|c| match c { PrimitiveCapabilities::Get(g) => Some(g), _ => None }).unwrap();
+        assert!(get.selector);
+    }
+
+    #[test]
+    fn limit_exceeded_maps_to_422_with_code_and_extension_members() {
+        let e = p::BdpError::LimitExceeded {
+            capability: "list".into(),
+            limit: "conditions".into(),
+            detail: "condition kind `containsAny` not advertised".into(),
+        };
+        let (status, prob) = WireProblem::from_error(&e);
+        assert_eq!(status, 422);
+        assert_eq!(prob.code, "limit-exceeded");
+        assert_eq!(prob.capability.as_deref(), Some("list"));
+        assert_eq!(prob.limit.as_deref(), Some("conditions"));
+        // Distinct from generic unprocessable at the SAME status — keyed by the problem code.
+        let (gen_status, gen) = WireProblem::from_error(&p::BdpError::Unprocessable("bad".into()));
+        assert_eq!(gen_status, 422);
+        assert_eq!(gen.code, "unprocessable");
+        assert!(gen.capability.is_none() && gen.limit.is_none());
+    }
 
     #[test]
     fn protocol_envelope_roundtrips_through_headers() {

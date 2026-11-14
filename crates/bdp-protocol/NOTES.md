@@ -85,3 +85,41 @@ warnings, transaction and the scope bag. A wire convention for the envelope is m
 - `patch` is now `patch` (was `update`) — name matches the trait. ✅
 - `apply` is now `apply` (was `batch`; batch = sugar) — matches the trait. ✅
 - `eval` exists as the query primitive; trait `evaluate` aligns. ✅
+
+## H. Capability proxying — conformance fix for Donna's advertised⟹implemented ruling
+Donna ruled: a scope that **advertises** a capability MUST implement it (`not_implemented` is legal
+only when a request exceeds the advertised limits for that op), and an unsupported primitive must
+answer `not_implemented` specifically. That makes a client advertising a FIXED, guessed capability
+set non-conformant. Connie's findings 1 & 2 became HARD FAILS and are now fixed in the spike:
+
+- **(1) Unversioned lost over the wire.** `RemoteScope.capabilities()` omitted the scope's
+  `Unversioned` flag, so an fs scope's unpinned refs (`rev = None`) looked pinned to the client.
+  NB the wire already carried `rev = None` faithfully (the server emits `ETag` only when `rev` is
+  `Some`; it never synthesizes one) — the loss was purely the **advertisement**.
+- **(2) Over-advertising.** `RemoteScope` hardcoded `create/put/patch/delete/apply`, so over e.g.
+  a terminus scope (get/put only) it advertised ops the backend lacks → `501` on an advertised op.
+
+**Fix (implemented):** the server exposes the wrapped scope's real `capabilities()` at a discovery
+endpoint; `RemoteScope::connect` fetches it once and proxies it, so the wire faithfully represents
+the scope — including `Unversioned`. The proxied set is **intersected with the ops `RemoteScope`
+actually forwards** (get/create/put/patch/delete/apply + the `Unversioned` flag), so the client
+never advertises something it would itself answer `not_implemented` for — the same rule, applied to
+the client. A full `RemoteScope` that forwarded every op would proxy the set verbatim.
+- Wire: `WireCapability` (externally tagged, lowercase op keys, `{"unversioned":{}}`) mirrors
+  `PrimitiveCapabilities`; `#[non_exhaustive]`, so an unknown future variant is dropped, not
+  mis-encoded. Limits (e.g. `apply.maxWrites`, `list` condition kinds) ride as fields, not booleans.
+- Binding: `GET /{scope}:capabilities` (custom-method; recommendation in BINDING.md §4).
+- **For Lydia:** the spec needs (a) a normative capability-discovery endpoint + response schema, and
+  (b) wording that a client/proxy scope's advertised set must be faithful to the backing scope. The
+  `storageClass` synthesis in §D should likewise honor `Unversioned` (show `versioned:false`).
+
+## I. Distinguished over-limit error — PARKED, design owed to Donna/Lydia
+Donna wants `not_implemented` split into two cases a client reacts to differently: **absent** (op not
+advertised → fall back, don't retry) vs **limits-exceeded** (op advertised but this request exceeds
+its advertised limits, e.g. a batch past `max_batch`, a `List` condition kind not advertised, a
+selector when `selector:false` → the op exists, adjust the request). The latter needs its OWN
+`BdpError` variant + wire code, NOT `not_implemented`. Tightens the rule: a within-limits refusal of
+an advertised op is a hard FAIL; an over-limit refusal is legal but must carry the new code. Full
+design (variant + 422/`limit-exceeded` mapping + draft normative wording + coordination plan) is in
+`LIMIT-EXCEEDED.md`. Routed to Donna for the ruling; the coordinated `BdpError` change is held until
+she rules.

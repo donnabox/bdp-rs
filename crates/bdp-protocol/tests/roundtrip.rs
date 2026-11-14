@@ -60,7 +60,19 @@ impl StubScope {
 
 impl BdpScope for StubScope {
     fn capabilities(&self) -> Vec<p::PrimitiveCapabilities> {
-        vec![p::PrimitiveCapabilities::Get(p::GetCaps { selector: false })]
+        use p::*;
+        // What the stub actually implements below: get/create/put/delete/apply + list. NOT patch —
+        // so a faithful client must not advertise patch (the old hardcoded RemoteScope wrongly did).
+        vec![
+            PrimitiveCapabilities::Get(GetCaps { selector: false }),
+            PrimitiveCapabilities::Create(CreateCaps { server_allocates_id: true, client_proposed_id: true }),
+            PrimitiveCapabilities::Put(PutCaps {}),
+            PrimitiveCapabilities::Delete(DeleteCaps { if_match: false }),
+            PrimitiveCapabilities::Apply(ApplyCaps { max_writes: None, acyclicity: false }),
+            // An op the SERVER implements but RemoteScope does not forward — must be dropped by the
+            // client's intersection (it can't actually serve list over this spike's RemoteScope).
+            PrimitiveCapabilities::List(ListCaps::default()),
+        ]
     }
 
     async fn get(
@@ -109,6 +121,16 @@ impl BdpScope for StubScope {
         let mut res = p::BdpResult::ok(reference);
         res.protocol.rev = Some(rev);
         Ok(res)
+    }
+
+    async fn list(
+        &self,
+        _filter: &p::ListFilter,
+        _page: p::Page,
+    ) -> Result<p::BdpResult<Vec<p::ResourceId>>, p::BdpError> {
+        let store = self.store.lock().await;
+        let refs = store.values().map(|r| r.id().clone()).collect();
+        Ok(p::BdpResult::ok(refs))
     }
 
     async fn apply(
@@ -169,11 +191,13 @@ async fn put_then_get_roundtrips_over_http() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let server = Server::new(StubScope::default()).with_public_base(format!("http://{addr}"));
-    let remote = RemoteScope::new(addr.to_string());
 
     // Run the server loop and the client scenario concurrently on one task (no spawn → the
     // trait's non-Send async futures are fine); the scenario completes and drops the server.
     let scenario = async {
+        // 0) CONNECT: RemoteScope fetches + proxies the backing scope's capabilities.
+        let remote = RemoteScope::connect(addr.to_string()).await.expect("connect + proxy caps");
+
         // 1) PUT a bead, then GET it back — the core round-trip.
         let w = remote
             .put(rid("note-1"), body("task", r#"{"title":"hello","done":false}"#))
@@ -260,6 +284,202 @@ async fn put_then_get_roundtrips_over_http() {
         assert!(loc.starts_with("http://"), "absolute Location, got {loc}");
         assert!(raw.header_value("etag").is_some(), "ETag carries rev");
         assert!(raw.header_value("bdp-rev").is_none(), "BDP-Rev dropped (redundant with ETag)");
+
+        // 8) CAPABILITY PROXYING (Donna's advertised⟹implemented ruling). RemoteScope advertises
+        //    the backing scope's REAL caps, not a hardcoded guess.
+        let caps = remote.capabilities();
+        let has = |pred: fn(&p::PrimitiveCapabilities) -> bool| caps.iter().any(pred);
+        // forwarded ops the stub advertises come through:
+        assert!(has(|c| matches!(c, p::PrimitiveCapabilities::Get(_))), "caps: {caps:?}");
+        assert!(has(|c| matches!(c, p::PrimitiveCapabilities::Create(_))));
+        assert!(has(|c| matches!(c, p::PrimitiveCapabilities::Put(_))));
+        assert!(has(|c| matches!(c, p::PrimitiveCapabilities::Delete(_))));
+        assert!(has(|c| matches!(c, p::PrimitiveCapabilities::Apply(_))));
+        // Finding #2: the stub does NOT implement patch, so RemoteScope must NOT advertise it
+        // (the old hardcoded cap set wrongly claimed patch → 501 on an advertised op).
+        assert!(!has(|c| matches!(c, p::PrimitiveCapabilities::Patch(_))), "must not advertise unimplemented patch");
+        // The server advertises `list`, but RemoteScope does not forward it, so it must not
+        // re-advertise it — advertised⟹implemented applied to the client.
+        assert!(!has(|c| matches!(c, p::PrimitiveCapabilities::List(_))), "must not advertise an op it can't forward");
+    };
+
+    tokio::select! {
+        r = server.serve(listener) => { r.unwrap(); }
+        _ = scenario => {}
+    }
+}
+
+// ---- Finding #1: an UNVERSIONED scope's flag must survive to the client -----------
+
+#[derive(Default)]
+struct UnversionedStub {
+    store: Mutex<HashMap<String, p::Representation>>,
+}
+
+impl BdpScope for UnversionedStub {
+    fn capabilities(&self) -> Vec<p::PrimitiveCapabilities> {
+        use p::*;
+        // No revision identity: rev is None everywhere. The Unversioned flag is the only signal
+        // the client has that unpinned refs are EXPECTED (not a bug).
+        vec![
+            PrimitiveCapabilities::Get(GetCaps { selector: false }),
+            PrimitiveCapabilities::Put(PutCaps {}),
+            PrimitiveCapabilities::Unversioned(UnversionedCaps {}),
+        ]
+    }
+
+    async fn get(
+        &self,
+        r: &p::ResourceId,
+        _selector: Option<&p::Selector>,
+    ) -> Result<p::BdpResult<p::Representation>, p::BdpError> {
+        let store = self.store.lock().await;
+        match store.get(&r.id.0.to_string()) {
+            Some(rep) => Ok(p::BdpResult::ok(rep.clone())),
+            None => Err(p::BdpError::NotFound(r.clone())),
+        }
+    }
+
+    async fn put(
+        &self,
+        target: p::ResourceId,
+        body: p::CreateBody,
+    ) -> Result<p::BdpResult<p::ResourceId>, p::BdpError> {
+        // Unpinned (rev = None) everywhere — the defining property of an unversioned scope.
+        let rep = p::Representation::Bead {
+            id: p::ResourceId { scope: p::Scope::This, id: target.id.clone(), rev: None },
+            kind: body.kind.clone(),
+            r#type: body.r#type.clone(),
+            created_at: p::Timestamp(Arc::from("2026-11-13T00:00:00Z")),
+            properties: body.properties.clone(),
+            metadata: body.metadata.clone(),
+            provenance: p::Provenance {
+                principals: vec![],
+                inception: p::Inception::Create,
+                committed_at: p::Timestamp(Arc::from("2026-11-13T00:00:00Z")),
+                message: None,
+                previous_revision: None,
+            },
+        };
+        self.store.lock().await.insert(target.id.0.to_string(), rep);
+        Ok(p::BdpResult::ok(p::ResourceId { scope: p::Scope::This, id: target.id, rev: None }))
+    }
+}
+
+#[tokio::test]
+async fn unversioned_capability_proxies_over_http() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = Server::new(UnversionedStub::default());
+
+    let scenario = async {
+        let remote = RemoteScope::connect(addr.to_string()).await.expect("connect + proxy caps");
+
+        // Finding #1: the Unversioned flag survives server → wire → client.
+        let caps = remote.capabilities();
+        assert!(
+            caps.iter().any(|c| matches!(c, p::PrimitiveCapabilities::Unversioned(_))),
+            "Unversioned flag lost over the wire: {caps:?}"
+        );
+        assert!(caps.iter().any(|c| matches!(c, p::PrimitiveCapabilities::Get(_))));
+        assert!(caps.iter().any(|c| matches!(c, p::PrimitiveCapabilities::Put(_))));
+        // The stub has no create/patch/delete/apply → the client must not advertise them.
+        assert!(!caps.iter().any(|c| matches!(c, p::PrimitiveCapabilities::Create(_))));
+        assert!(!caps.iter().any(|c| matches!(c, p::PrimitiveCapabilities::Delete(_))));
+
+        // And the unpinned ref really comes back unpinned (rev = None), consistent with the flag.
+        let w = remote.put(rid("u-1"), body("task", r#"{"x":1}"#)).await.expect("put ok");
+        assert!(w.value.as_ref().unwrap().rev.is_none(), "unversioned write ref must be unpinned");
+        let got = remote.get(&rid("u-1"), None).await.expect("get ok");
+        match got.value.expect("value") {
+            p::Representation::Bead { id, .. } => assert!(id.rev.is_none(), "unversioned get ref must be unpinned"),
+            other => panic!("expected Bead, got {other:?}"),
+        }
+
+        // Finding 4/3: an op the backing scope does NOT support (this stub is get/put-only) returns
+        // the not_implemented SIGNAL over the wire — Ok(not_implemented), not Err(Backend). RemoteScope
+        // IS a BdpScope, so it mirrors the trait default rather than leaking a 501 as a transport error.
+        let c = remote.create(Some(p::Id(Arc::from("nope"))), body("task", "{}")).await;
+        assert!(matches!(c, Ok(ref r) if r.not_implemented), "unsupported create must decode to not_implemented, got {c:?}");
+        let ap = remote.apply(&[]).await;
+        assert!(matches!(ap, Ok(ref r) if r.not_implemented), "unsupported apply must decode to not_implemented, got {ap:?}");
+        let d = remote.delete(rid("u-1"), None).await;
+        assert!(matches!(d, Ok(ref r) if r.not_implemented), "unsupported delete must decode to not_implemented, got {d:?}");
+    };
+
+    tokio::select! {
+        r = server.serve(listener) => { r.unwrap(); }
+        _ = scenario => {}
+    }
+}
+
+// ---- Over-limit: an ADVERTISED op refusing an over-limit request → LimitExceeded ------
+
+#[derive(Default)]
+struct LimitStub;
+
+impl BdpScope for LimitStub {
+    fn capabilities(&self) -> Vec<p::PrimitiveCapabilities> {
+        use p::*;
+        // apply IS advertised, bounded at one write per call.
+        vec![
+            PrimitiveCapabilities::Get(GetCaps { selector: false }),
+            PrimitiveCapabilities::Apply(ApplyCaps { max_writes: Some(1), acyclicity: false }),
+        ]
+    }
+
+    async fn get(
+        &self,
+        r: &p::ResourceId,
+        _selector: Option<&p::Selector>,
+    ) -> Result<p::BdpResult<p::Representation>, p::BdpError> {
+        Err(p::BdpError::NotFound(r.clone()))
+    }
+
+    async fn apply(
+        &self,
+        writes: &[p::Write],
+    ) -> Result<p::BdpResult<Vec<p::ResourceId>>, p::BdpError> {
+        if writes.len() > 1 {
+            // Advertised op, request past advertised maxWrites → over-limit, NOT not_implemented.
+            return Err(p::BdpError::LimitExceeded {
+                capability: "apply".into(),
+                limit: "maxWrites".into(),
+                detail: format!("{} writes > advertised maxWrites 1", writes.len()),
+            });
+        }
+        Ok(p::BdpResult::ok(vec![]))
+    }
+}
+
+#[tokio::test]
+async fn over_limit_maps_to_limit_exceeded_over_http() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = Server::new(LimitStub::default());
+
+    let scenario = async {
+        let remote = RemoteScope::connect(addr.to_string()).await.expect("connect");
+
+        // apply is advertised (so NOT absent), but two writes exceed the advertised maxWrites=1 →
+        // server answers 422 limit-exceeded; the client decodes it to LimitExceeded with the
+        // structured bound, NOT to not_implemented (501) or a generic Backend error.
+        let writes = vec![
+            p::Write::Put { target: rid("a"), body: body("task", "{}") },
+            p::Write::Put { target: rid("b"), body: body("task", "{}") },
+        ];
+        match remote.apply(&writes).await {
+            Err(p::BdpError::LimitExceeded { capability, limit, detail }) => {
+                assert_eq!(capability, "apply");
+                assert_eq!(limit, "maxWrites");
+                assert!(detail.contains("maxWrites"), "structured detail carried through: {detail}");
+            }
+            other => panic!("expected LimitExceeded, got {other:?}"),
+        }
+
+        // A within-limit request (one write) is NOT refused — the op exists and the request fits.
+        let ok = remote.apply(&[p::Write::Put { target: rid("a"), body: body("task", "{}") }]).await;
+        assert!(ok.is_ok() && !ok.as_ref().unwrap().not_implemented, "within-limit apply must succeed: {ok:?}");
     };
 
     tokio::select! {

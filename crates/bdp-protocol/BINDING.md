@@ -76,3 +76,23 @@ kind-model `bdp.lumen` rev — Donna gates that cut; nothing here touches the pi
 
 All four are implemented and tested (`tests/roundtrip.rs` asserts ETag-carries-rev + absolute
 Location; `wire::tests` asserts the full header round-trip incl. repeated warnings + base64url cursor).
+
+## 4. Capability discovery: **recommend `GET /{scope}:capabilities`** (new, for the conformance ruling)
+
+Donna's advertised⟹implemented ruling requires the wire to faithfully represent a scope's capability
+set, so a client/proxy (`RemoteScope`) can advertise exactly what the backing scope does. The spike
+adds a discovery endpoint and proxies through it (route + server + client + tests all green).
+
+- **Route:** `GET /{scope}:capabilities` — the custom-method form, consistent with §1 (the `:verb`
+  recommendation). `route.rs` also resolves the sub-path `GET /{scope}/capabilities`, with the same
+  id-collision caveat as `export` (an id `capabilities` is unreachable under sub-path).
+- **Response:** `200` with a JSON array of capability objects — externally tagged, lowercase op keys:
+  `[{"get":{"selector":false}},{"apply":{"maxWrites":100,"acyclicity":true}},{"unversioned":{}}]`.
+  One object per advertised op; limits are fields (not flattened to booleans); `{"unversioned":{}}`
+  is the scope-level no-revision-identity flag whose loss was Connie finding #1.
+- **Client proxying:** `RemoteScope::connect` fetches this once and returns it from `capabilities()`,
+  **intersected with the ops it forwards**, so the client never advertises what it can't serve.
+
+**For Lydia:** this wants a normative endpoint + response schema in the binding, and spec wording
+that a proxy scope's advertised set must match the backing scope's (and that `storageClass` honor
+`Unversioned`). The `WireCapability` DTO in `wire.rs` is a concrete first cut of the schema.

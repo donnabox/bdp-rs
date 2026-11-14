@@ -1,8 +1,15 @@
 //! The CLIENT: `RemoteScope` IS a `BdpScope`, calling a `Server` over HTTP. The symmetry is the
-//! point — a remote scope substitutes for a local one at the same trait. It overrides only the
-//! primitives the spike maps (get/create/put/patch/delete); every other primitive inherits the
-//! trait's `not_implemented` default, so `capabilities()` advertises exactly the mapped set
-//! (à la carte, mirroring the spec floor).
+//! point — a remote scope substitutes for a local one at the same trait. It forwards only the
+//! primitives the spike maps (get/create/put/patch/delete/apply); every other primitive inherits
+//! the trait's `not_implemented` default.
+//!
+//! `capabilities()` PROXIES the backing scope's advertised set (fetched once at `connect`), so the
+//! wire faithfully represents the real scope — Donna's ruling makes advertised⟹implemented a
+//! conformance requirement, and a fixed, guessed cap set violates it two ways (Connie findings
+//! 1 & 2): it drops the `Unversioned` flag (unpinned refs look pinned) and advertises ops the
+//! backend lacks (501 on an advertised op). The proxied set is INTERSECTED with the ops this
+//! `RemoteScope` actually forwards, so it never advertises something it would itself answer
+//! `not_implemented` for (the same rule, applied to the client).
 
 use std::sync::Arc;
 
@@ -10,17 +17,39 @@ use bdp_primitives as p;
 use bdp_primitives::BdpScope;
 
 use crate::http::{pct_encode, send, Outgoing};
-use crate::wire::{WireCreateRequest, WireProblem, WireRepresentation, WireResourceId, WireWrite};
+use crate::wire::{WireCapability, WireCreateRequest, WireProblem, WireRepresentation, WireResourceId, WireWrite};
 
 pub struct RemoteScope {
     host: String, // "127.0.0.1:PORT"
+    /// The backing scope's advertised capabilities, fetched once at `connect`. `capabilities()`
+    /// returns these filtered to what this client forwards.
+    caps: Vec<p::PrimitiveCapabilities>,
+}
+
+/// The ops `RemoteScope` actually forwards over the wire, plus scope-level flags it passes through
+/// faithfully (`Unversioned`). Anything else the backend advertises is NOT re-advertised, because
+/// this client would answer `not_implemented` for it — advertised⟹implemented, applied to the client.
+fn remote_forwards(cap: &p::PrimitiveCapabilities) -> bool {
+    use p::PrimitiveCapabilities as C;
+    matches!(
+        cap,
+        C::Get(_) | C::Create(_) | C::Put(_) | C::Patch(_) | C::Delete(_) | C::Apply(_) | C::Unversioned(_)
+    )
 }
 
 impl RemoteScope {
-    /// `host` is "ip:port" of the `Server`. (A full impl would take the scope's base URL and
-    /// read `discovery`; the spike pins one scope == one server root.)
-    pub fn new(host: impl Into<String>) -> Self {
-        Self { host: host.into() }
+    /// Connect to a `Server` at `host` ("ip:port") and PROXY its scope's advertised capabilities,
+    /// so this `RemoteScope` faithfully represents the backing scope. (A full impl would take the
+    /// scope's base URL and read `discovery`; the spike pins one scope == one server root.)
+    pub async fn connect(host: impl Into<String>) -> Result<Self, p::BdpError> {
+        let host = host.into();
+        let caps = fetch_capabilities(&host).await?;
+        Ok(Self { host, caps })
+    }
+
+    /// Construct with a known capability set and no discovery round-trip (tests / embedding).
+    pub fn with_capabilities(host: impl Into<String>, caps: Vec<p::PrimitiveCapabilities>) -> Self {
+        Self { host: host.into(), caps }
     }
 
     async fn request(
@@ -36,6 +65,21 @@ impl RemoteScope {
     }
 }
 
+/// Fetch the server scope's advertised capabilities (`GET /:capabilities`), decoded to the trait
+/// form, so `RemoteScope` can proxy them. A free fn so `connect` can call it before `Self` exists.
+async fn fetch_capabilities(host: &str) -> Result<Vec<p::PrimitiveCapabilities>, p::BdpError> {
+    let resp = send(Outgoing { method: "GET", host, target: "/:capabilities", headers: vec![], body: vec![] })
+        .await
+        .map_err(|e| p::BdpError::Backend(format!("transport: {e}")))?;
+    if resp.status == 200 {
+        let wire: Vec<WireCapability> = serde_json::from_slice(&resp.body)
+            .map_err(|e| p::BdpError::Backend(format!("bad capabilities response: {e}")))?;
+        Ok(crate::wire::caps_from_wire(wire))
+    } else {
+        Err(p::BdpError::Backend(format!("capabilities discovery failed: http {}", resp.status)))
+    }
+}
+
 fn target_for(id: &p::Id, rev: Option<&p::Rev>) -> String {
     match rev {
         Some(r) => format!("/{}?revision={}", pct_encode(&id.0), pct_encode(&r.0)),
@@ -45,8 +89,9 @@ fn target_for(id: &p::Id, rev: Option<&p::Rev>) -> String {
 
 /// Decode a non-2xx response into a `BdpError`, using the Problem `code` when present.
 fn error_from(status: u16, body: &[u8], rid: &p::ResourceId) -> p::BdpError {
-    let code = serde_json::from_slice::<WireProblem>(body).ok().map(|pb| pb.code);
-    match (status, code.as_deref()) {
+    let prob = serde_json::from_slice::<WireProblem>(body).ok();
+    let code = prob.as_ref().map(|pb| pb.code.as_str());
+    match (status, code) {
         (404, _) => p::BdpError::NotFound(rid.clone()),
         (410, Some("cursor-expired")) => p::BdpError::CursorExpired(p::Cursor(bytes::Bytes::new())),
         (410, _) => p::BdpError::Erased { id: rid.clone(), at: rid.rev.clone().unwrap_or(p::Rev(Arc::from(""))) },
@@ -59,6 +104,16 @@ fn error_from(status: u16, body: &[u8], rid: &p::ResourceId) -> p::BdpError {
             fromprop: String::new(),
             detail: format!("server returned 409 {:?}", code),
         }),
+        // Donna-ruled over-limit: reconstruct the structured rejection from the Problem's extension
+        // members, so a caller sees WHICH advertised bound it exceeded (distinct from Unprocessable).
+        (422, Some("limit-exceeded")) => {
+            let pb = prob.as_ref().expect("code came from a parsed problem");
+            p::BdpError::LimitExceeded {
+                capability: pb.capability.clone().unwrap_or_default(),
+                limit: pb.limit.clone().unwrap_or_default(),
+                detail: pb.detail.clone().unwrap_or_default(),
+            }
+        }
         (422, _) => p::BdpError::Unprocessable(format!("server returned 422 {:?}", code)),
         (s, c) => p::BdpError::Backend(format!("http {s} {:?}", c)),
     }
@@ -83,15 +138,9 @@ fn write_result(resp: &crate::http::HttpResponse) -> Result<p::BdpResult<p::Reso
 
 impl BdpScope for RemoteScope {
     fn capabilities(&self) -> Vec<p::PrimitiveCapabilities> {
-        use p::*;
-        vec![
-            PrimitiveCapabilities::Get(GetCaps { selector: false }),
-            PrimitiveCapabilities::Create(CreateCaps { server_allocates_id: true, client_proposed_id: true }),
-            PrimitiveCapabilities::Put(PutCaps {}),
-            PrimitiveCapabilities::Patch(PatchCaps { if_match: true }),
-            PrimitiveCapabilities::Delete(DeleteCaps { if_match: true }),
-            PrimitiveCapabilities::Apply(ApplyCaps { max_writes: None, acyclicity: false }),
-        ]
+        // Proxy the backing scope's advertised caps (incl. the Unversioned flag), filtered to the
+        // ops this client forwards — never advertise what RemoteScope itself can't do.
+        self.caps.iter().filter(|c| remote_forwards(c)).cloned().collect()
     }
 
     async fn get(
@@ -112,6 +161,11 @@ impl BdpScope for RemoteScope {
                 res.protocol.rev = rep.id().rev.clone();
             }
             Ok(res)
+        } else if resp.status == 501 {
+            // The backing scope doesn't support this op. RemoteScope IS a BdpScope, so it answers
+            // with the not_implemented SIGNAL (Ok), not a transport error — mirroring the trait
+            // default (Connie finding 4; also stops 501→500 drift one hop out, finding 3).
+            Ok(p::BdpResult::not_implemented())
         } else {
             Err(error_from(resp.status, &resp.body, r))
         }
@@ -133,6 +187,8 @@ impl BdpScope for RemoteScope {
             let mut res = p::BdpResult::ok(refs);
             res.protocol = crate::wire::protocol_from_headers(&resp);
             Ok(res)
+        } else if resp.status == 501 {
+            Ok(p::BdpResult::not_implemented())
         } else {
             let rid = p::ResourceId::head(p::Scope::This, p::Id(Arc::from("")));
             Err(error_from(resp.status, &resp.body, &rid))
@@ -150,6 +206,8 @@ impl BdpScope for RemoteScope {
         let resp = self.request("POST", "/", headers, payload).await?;
         if resp.status == 201 {
             write_result(&resp)
+        } else if resp.status == 501 {
+            Ok(p::BdpResult::not_implemented())
         } else {
             let rid = p::ResourceId::head(p::Scope::This, id.unwrap_or(p::Id(Arc::from(""))));
             Err(error_from(resp.status, &resp.body, &rid))
@@ -168,6 +226,8 @@ impl BdpScope for RemoteScope {
         let resp = self.request("PUT", &t, headers, payload).await?;
         if resp.status == 200 {
             write_result(&resp)
+        } else if resp.status == 501 {
+            Ok(p::BdpResult::not_implemented())
         } else {
             Err(error_from(resp.status, &resp.body, &target))
         }
@@ -187,6 +247,8 @@ impl BdpScope for RemoteScope {
         let resp = self.request("PATCH", &t, headers, patch.0 .0.to_vec()).await?;
         if resp.status == 200 {
             write_result(&resp)
+        } else if resp.status == 501 {
+            Ok(p::BdpResult::not_implemented())
         } else {
             Err(error_from(resp.status, &resp.body, &target))
         }
@@ -205,6 +267,8 @@ impl BdpScope for RemoteScope {
         let resp = self.request("DELETE", &t, headers, vec![]).await?;
         if resp.status == 200 {
             write_result(&resp)
+        } else if resp.status == 501 {
+            Ok(p::BdpResult::not_implemented())
         } else {
             Err(error_from(resp.status, &resp.body, &target))
         }
