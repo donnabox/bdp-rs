@@ -297,15 +297,14 @@ pub enum Write {
     Delete { target: ResourceId, if_rev: Option<Rev> },
 }
 
-/// The result of one write: the (new / server-allocated) ref, whether it minted the resource, and
-/// the lifecycle op the changefeed will report. New rev rides in `BdpResult.protocol.rev`.
-#[derive(Clone, Debug)]
-pub struct WriteResult {
-    pub reference: ResourceId,
-    pub created: bool,
-    pub op: ChangeOp,
-}
-
+/// Write ops return the **pinned ref**: the written `ResourceId` whose `rev` is the minted
+/// revision (precision principle — base signatures return `pinned<resource>`; a non-versioned
+/// scope relaxes to `unpinned` via capability). The create-vs-update lifecycle is NOT on the
+/// write return — it is read from `ChangeEvent.op` on the changefeed, its canonical home.
+///
+/// (The former `WriteResult { reference, created, op }` was removed: the wire returns only the
+/// pinned ref, so `created`/`op` had no body home and a `RemoteScope` could not reproduce them —
+/// breaking the "RemoteScope IS a BdpScope" invariant. See `bdp-protocol/RECONCILE.md` §1.)
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChangeOp { Create, Update, Delete }
 
@@ -565,32 +564,32 @@ pub trait BdpScope: Send + Sync {
     // ---- OPTIONAL writes / state mutation ----
     /// create — first revision; `id = None` => the scope allocates the id.
     async fn create(&self, _id: Option<Id>, _body: CreateBody)
-        -> Result<BdpResult<WriteResult>, BdpError> {
+        -> Result<BdpResult<ResourceId>, BdpError> {
         Ok(BdpResult::not_implemented())
     }
 
     /// put — client-known-id upsert / idempotent FULL-STATE write.
     async fn put(&self, _target: ResourceId, _body: CreateBody)
-        -> Result<BdpResult<WriteResult>, BdpError> {
+        -> Result<BdpResult<ResourceId>, BdpError> {
         Ok(BdpResult::not_implemented())
     }
 
     /// patch — new revision via a JSON Patch DELTA over /properties + /metadata.
     async fn patch(&self, _target: ResourceId, _patch: JsonPatch, _if_rev: Option<Rev>)
-        -> Result<BdpResult<WriteResult>, BdpError> {
+        -> Result<BdpResult<ResourceId>, BdpError> {
         Ok(BdpResult::not_implemented())
     }
 
     /// delete — tombstone revision; idempotent.
     async fn delete(&self, _target: ResourceId, _if_rev: Option<Rev>)
-        -> Result<BdpResult<WriteResult>, BdpError> {
+        -> Result<BdpResult<ResourceId>, BdpError> {
         Ok(BdpResult::not_implemented())
     }
 
     /// apply — one ATOMIC write-set, one transaction (log-append + edge re-derive + acyclicity
     /// check + changefeed advance). `batch` is sugar over this.
     async fn apply(&self, _writes: &[Write])
-        -> Result<BdpResult<Vec<WriteResult>>, BdpError> {
+        -> Result<BdpResult<Vec<ResourceId>>, BdpError> {
         Ok(BdpResult::not_implemented())
     }
 

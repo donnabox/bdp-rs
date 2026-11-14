@@ -64,16 +64,16 @@ fn error_from(status: u16, body: &[u8], rid: &p::ResourceId) -> p::BdpError {
     }
 }
 
-/// Decode a write response (pinned ref body) into a `WriteResult`. FRICTION: `created`/`op` are
-/// NOT in the body — they are inferred from the HTTP status / caller's op. For `put` the status
-/// (200) can't distinguish create-vs-update, so `op` here is a best-effort synthesis: the local
-/// `WriteResult` is NOT faithfully reconstructable through the wire. (See NOTES.md.)
-fn write_result(body: &[u8], created: bool, op: p::ChangeOp) -> Result<p::BdpResult<p::WriteResult>, p::BdpError> {
+/// Decode a write response (the bare pinned ref body) into the trait's write return. RESOLVED
+/// (RECONCILE §1): the write return is now just the pinned `ResourceId` (rev = minted revision),
+/// so `RemoteScope` reproduces it faithfully — no `created`/`op` synthesis. Create-vs-update is
+/// read from the changefeed (`ChangeEvent.op`) when a caller needs it.
+fn write_result(body: &[u8]) -> Result<p::BdpResult<p::ResourceId>, p::BdpError> {
     let wref: WireResourceId = serde_json::from_slice(body)
         .map_err(|e| p::BdpError::Backend(format!("bad write response: {e}")))?;
-    let rev = wref.rev.clone().map(|s| p::Rev(Arc::from(s.as_str())));
     let reference = wref.to_trait();
-    let mut res = p::BdpResult::ok(p::WriteResult { reference, created, op });
+    let rev = reference.rev.clone();
+    let mut res = p::BdpResult::ok(reference);
     res.protocol.rev = rev;
     Ok(res)
 }
@@ -113,13 +113,13 @@ impl BdpScope for RemoteScope {
         &self,
         id: Option<p::Id>,
         body: p::CreateBody,
-    ) -> Result<p::BdpResult<p::WriteResult>, p::BdpError> {
+    ) -> Result<p::BdpResult<p::ResourceId>, p::BdpError> {
         let wreq = WireCreateRequest::from_body(id.as_ref(), &body);
         let payload = serde_json::to_vec(&wreq).unwrap();
         let headers = vec![("content-type".into(), "application/json".into())];
         let resp = self.request("POST", "/", headers, payload).await?;
         if resp.status == 201 {
-            write_result(&resp.body, true, p::ChangeOp::Create)
+            write_result(&resp.body)
         } else {
             let rid = p::ResourceId::head(p::Scope::This, id.unwrap_or(p::Id(Arc::from(""))));
             Err(error_from(resp.status, &resp.body, &rid))
@@ -130,15 +130,14 @@ impl BdpScope for RemoteScope {
         &self,
         target: p::ResourceId,
         body: p::CreateBody,
-    ) -> Result<p::BdpResult<p::WriteResult>, p::BdpError> {
+    ) -> Result<p::BdpResult<p::ResourceId>, p::BdpError> {
         let wreq = WireCreateRequest::from_body(None, &body);
         let payload = serde_json::to_vec(&wreq).unwrap();
         let headers = vec![("content-type".into(), "application/json".into())];
         let t = target_for(&target.id, None);
         let resp = self.request("PUT", &t, headers, payload).await?;
         if resp.status == 200 {
-            // op synthesized as Update (see write_result FRICTION note).
-            write_result(&resp.body, false, p::ChangeOp::Update)
+            write_result(&resp.body)
         } else {
             Err(error_from(resp.status, &resp.body, &target))
         }
@@ -149,7 +148,7 @@ impl BdpScope for RemoteScope {
         target: p::ResourceId,
         patch: p::JsonPatch,
         if_rev: Option<p::Rev>,
-    ) -> Result<p::BdpResult<p::WriteResult>, p::BdpError> {
+    ) -> Result<p::BdpResult<p::ResourceId>, p::BdpError> {
         let mut headers = vec![("content-type".into(), "application/json-patch+json".into())];
         if let Some(rev) = &if_rev {
             headers.push(("if-match".into(), rev.0.to_string()));
@@ -157,7 +156,7 @@ impl BdpScope for RemoteScope {
         let t = target_for(&target.id, None);
         let resp = self.request("PATCH", &t, headers, patch.0 .0.to_vec()).await?;
         if resp.status == 200 {
-            write_result(&resp.body, false, p::ChangeOp::Update)
+            write_result(&resp.body)
         } else {
             Err(error_from(resp.status, &resp.body, &target))
         }
@@ -167,7 +166,7 @@ impl BdpScope for RemoteScope {
         &self,
         target: p::ResourceId,
         if_rev: Option<p::Rev>,
-    ) -> Result<p::BdpResult<p::WriteResult>, p::BdpError> {
+    ) -> Result<p::BdpResult<p::ResourceId>, p::BdpError> {
         let mut headers = vec![];
         if let Some(rev) = &if_rev {
             headers.push(("if-match".into(), rev.0.to_string()));
@@ -175,7 +174,7 @@ impl BdpScope for RemoteScope {
         let t = target_for(&target.id, None);
         let resp = self.request("DELETE", &t, headers, vec![]).await?;
         if resp.status == 200 {
-            write_result(&resp.body, false, p::ChangeOp::Delete)
+            write_result(&resp.body)
         } else {
             Err(error_from(resp.status, &resp.body, &target))
         }

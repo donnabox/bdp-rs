@@ -46,16 +46,13 @@ impl StubScope {
         }
     }
 
-    async fn write(&self, id: p::Id, body: p::CreateBody, op: p::ChangeOp) -> p::BdpResult<p::WriteResult> {
+    async fn write(&self, id: p::Id, body: p::CreateBody) -> p::BdpResult<p::ResourceId> {
         let rev = self.next_rev();
         let rep = self.make_bead(&id, &body, rev.clone());
-        let mut store = self.store.lock().await;
-        let existed = store.insert(id.0.to_string(), rep).is_some();
-        let mut res = p::BdpResult::ok(p::WriteResult {
-            reference: p::ResourceId { scope: p::Scope::This, id, rev: Some(rev.clone()) },
-            created: !existed,
-            op,
-        });
+        self.store.lock().await.insert(id.0.to_string(), rep);
+        // Write return IS the pinned ref — rev = the minted revision.
+        let reference = p::ResourceId { scope: p::Scope::This, id, rev: Some(rev.clone()) };
+        let mut res = p::BdpResult::ok(reference);
         res.protocol.rev = Some(rev);
         res
     }
@@ -82,7 +79,7 @@ impl BdpScope for StubScope {
         &self,
         id: Option<p::Id>,
         body: p::CreateBody,
-    ) -> Result<p::BdpResult<p::WriteResult>, p::BdpError> {
+    ) -> Result<p::BdpResult<p::ResourceId>, p::BdpError> {
         let id = id.unwrap_or_else(|| p::Id(Arc::from(format!("auto-{}", self.next_rev().0).as_str())));
         if self.store.lock().await.contains_key(&id.0.to_string()) {
             return Err(p::BdpError::Conflict(p::ConstraintViolation::Uniqueness {
@@ -90,29 +87,26 @@ impl BdpScope for StubScope {
                 to: p::ResourceId::head(p::Scope::This, id),
             }));
         }
-        Ok(self.write(id, body, p::ChangeOp::Create).await)
+        Ok(self.write(id, body).await)
     }
 
     async fn put(
         &self,
         target: p::ResourceId,
         body: p::CreateBody,
-    ) -> Result<p::BdpResult<p::WriteResult>, p::BdpError> {
-        Ok(self.write(target.id, body, p::ChangeOp::Update).await)
+    ) -> Result<p::BdpResult<p::ResourceId>, p::BdpError> {
+        Ok(self.write(target.id, body).await)
     }
 
     async fn delete(
         &self,
         target: p::ResourceId,
         _if_rev: Option<p::Rev>,
-    ) -> Result<p::BdpResult<p::WriteResult>, p::BdpError> {
+    ) -> Result<p::BdpResult<p::ResourceId>, p::BdpError> {
         self.store.lock().await.remove(&target.id.0.to_string());
         let rev = self.next_rev();
-        let mut res = p::BdpResult::ok(p::WriteResult {
-            reference: p::ResourceId { scope: p::Scope::This, id: target.id, rev: Some(rev.clone()) },
-            created: false,
-            op: p::ChangeOp::Delete,
-        });
+        let reference = p::ResourceId { scope: p::Scope::This, id: target.id, rev: Some(rev.clone()) };
+        let mut res = p::BdpResult::ok(reference);
         res.protocol.rev = Some(rev);
         Ok(res)
     }
@@ -151,7 +145,10 @@ async fn put_then_get_roundtrips_over_http() {
             .await
             .expect("put ok");
         let put_rev = w.protocol.rev.clone().expect("put returns a rev");
-        assert_eq!(w.value.as_ref().unwrap().reference.id.0.as_ref(), "note-1");
+        // The write return IS the pinned ref: its id + minted rev, nothing more.
+        let put_ref = w.value.as_ref().unwrap();
+        assert_eq!(put_ref.id.0.as_ref(), "note-1");
+        assert_eq!(put_ref.rev.as_ref().unwrap().0.as_ref(), put_rev.0.as_ref());
 
         let got = remote.get(&rid("note-1"), None).await.expect("get ok");
         let rep = got.value.expect("get has a value");
@@ -177,7 +174,9 @@ async fn put_then_get_roundtrips_over_http() {
             .create(Some(p::Id(Arc::from("note-2"))), body("task", r#"{"title":"second"}"#))
             .await
             .expect("create ok");
-        assert!(c.value.as_ref().unwrap().created, "create mints the resource");
+        let c_ref = c.value.as_ref().unwrap();
+        assert_eq!(c_ref.id.0.as_ref(), "note-2");
+        assert!(c_ref.rev.is_some(), "create returns a pinned ref (minted rev)");
 
         // 4) GET a missing resource → NotFound maps back across the wire.
         let missing = remote.get(&rid("does-not-exist"), None).await;

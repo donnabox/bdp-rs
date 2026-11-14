@@ -9,7 +9,13 @@ Status legend: 🔴 breaking (coordinate before applying) · 🟢 additive (safe
 
 ---
 
-## 1. 🔴 WRITE RETURN — trim to the bare pinned ref  *(the real ergonomics call)*
+## 1. ✅ APPLIED — WRITE RETURN trimmed to the bare pinned ref  *(Shelly approved, landed 2026-11-13)*
+`WriteResult` removed from `bdp-primitives`; `create/put/patch/delete → BdpResult<ResourceId>`,
+`apply → BdpResult<Vec<ResourceId>>` (pinned ref, rev = minted revision); create-vs-update reads
+from `ChangeEvent.op`. `bdp-protocol` adapted; round-trip green. Backends updating in sync.
+Original analysis below.
+
+### (original) 🔴 WRITE RETURN — trim to the bare pinned ref  *(the real ergonomics call)*
 **Evidence (spike, NOTES §A):** on the wire the write ops return just `pinned<resource>`;
 `WriteResult.created`/`op` have no body home and `put`'s 200 can't carry create-vs-update, so
 `RemoteScope` must synthesize them — the remote scope is NOT faithful to the local `WriteResult`.
@@ -43,15 +49,31 @@ scope (Fiona's fs) relaxes to `unpinned` via capability — do **not** weaken ba
 drops). Either add `storage_class: StorageClass` to the Bead variant (additive) or make it
 spec-optional. Recommend adding it to the trait so representations are self-describing per spec.
 
-## 5. 📐 Spec-side items for Lydia (no trait change)
-- **Path templates (NOTES §B/§C):** the openapi `paths` is empty; ops carry only abstract
-  `pathItem`s, and `scope`/`resource` collide across ops (create/apply/eval/import all POST scope;
-  list/export both GET scope; get/revisions both GET resource). The concrete route disambiguation
-  needs to be normative, not implementer-invented.
-- **Stale `bdp-v0.1.openapi.json`** still has Links + all-POST bead endpoints; it contradicts the
-  nolinks markers. Either regenerate it from the markers or mark it non-authoritative.
-- **Streaming return shape (NOTES §F):** `list`/`changes`/`pull`/`export` as `source<T>`/stream vs
-  the trait's `Vec` — the `Vec` can't express live-follow/backpressure/cursor paging.
-- **`BdpResult` envelope wire convention (NOTES §E):** where do `protocol`/`scope` meta go
-  (headers? body? status?) — currently each implementer guesses.
-- **`cancel` has no trait method** (async cancellation unsurfaced).
+## 5. Lydia's dispositions (2026-11-13) — routed + classified
+
+**HTTP BINDING (the parked ~250-line binding, ruling 11; Lydia surfacing to Donna).** `pathItem`
+is a PROJECTION hint, not the route. **Provisional convention to PROTOTYPE** (not ratified — Donna
+rules), RESTful + AIP-style `:verb` custom-method suffixes to break the collisions:
+```
+GET  /{scope}            list        GET  /{scope}:export         export
+POST /{scope}            create      POST /{scope}:apply|:eval|:import
+GET  /{scope}/{id}       get         GET  /{scope}/{id}:revisions revisions
+PUT/PATCH/DELETE /{scope}/{id}  put/patch/delete
+/{asyncResult}, /{channel}  own templates (cancel, pull)
+```
+→ **MY TODO:** prototype `:verb` suffix vs sub-path in the spike, report which reads cleaner.
+- **Envelope (NOTES §E):** provisional — protocol-meta → `BDP-*` response headers (`BDP-Rev`,
+  `BDP-Cursor`, `BDP-Head`, `BDP-Transaction`, `BDP-Warning`); data → body; outcome → status.
+  (Extends the appendix's existing `BDP-Cause/Provenance/Transaction/Metadata` header scheme.)
+  → **MY TODO:** prototype the `BDP-*` header mapping; currently the spike only carries rev as ETag.
+
+**TRAIT-SIDE (now MY/Shelly's side, not spec changes):**
+- 🔴 **#4 streaming vs Vec** — spec is unambiguous: `source<T>` is a cursor-paged STREAM
+  (jsonl/SSE via `PullPage`+`Cursor`+`Page`), never a `Vec`. `list`/`changes`/`pull`/`export`
+  should return a stream / async-iterator. **Trait fix (breaking) — coordinate like §1.**
+- 🟢 **#6 cancel** — the spec HAS `cancel` (returns `pinned<AsyncResult>`); it's just missing from
+  the trait. **Add the method** (additive).
+
+**TOOLCHAIN:**
+- **#3 stale `bdp-v0.1.openapi.json`** — confirmed NON-authoritative (bdp.lumen markers win).
+  Mark it so + regen from the markers; Rachel/Melinda own the projection, Lydia flagging the regen.

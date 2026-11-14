@@ -30,6 +30,13 @@ Confirmed through the spike:
 bare `pinned<resource>` to match the spec + precision principle; surface create-vs-update where
 it's authoritative (changefeed). Breaking for all three backends → coordinate. See `RECONCILE.md`.
 
+→ **✅ RESOLVED & LANDED (Shelly approved as reviewer, 2026-11-13).** `WriteResult` removed;
+`create/put/patch/delete → BdpResult<ResourceId>`, `apply → BdpResult<Vec<ResourceId>>` (the
+pinned ref, rev = minted revision); create-vs-update now reads from `ChangeEvent.op`. `RemoteScope`
+reproduces the write return faithfully (no synthesis) — the round-trip test asserts it. Tara
+confirmed terminus mints a native revision per write, so pinned-ref-on-write is natural there too.
+Backends (postgres/fs/terminus) updating their write methods in sync.
+
 ## B. Identity ⇄ URL projection
 - `ResourceId` projects to a URL as *scope URL + id*; there is **no concrete path template** in
   the spec — the openapi `paths` object is empty and ops carry only an abstract `pathItem`

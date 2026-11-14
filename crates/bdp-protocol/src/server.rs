@@ -151,14 +151,17 @@ fn rep_rev(rep: &p::Representation) -> Option<String> {
     rep.id().rev.as_ref().map(|r| r.0.to_string())
 }
 
-/// Build the wire pinned ref the write ops return. FRICTION: the pinned ref is assembled from
-/// TWO places in the trait result — `WriteResult.reference` (scope+id) and `BdpResult.protocol.rev`
-/// (the new revision) — and `WriteResult.created`/`op` have NO body home (status/changefeed only).
-fn write_result_wire(res: &p::BdpResult<p::WriteResult>) -> (WireResourceId, String) {
-    let wr = res.value.as_ref().expect("write op returned no value");
-    let mut wire = WireResourceId::from_trait(&wr.reference);
-    if let Some(rev) = &res.protocol.rev {
-        wire.rev = Some(rev.0.to_string());
+/// Build the wire pinned ref the write ops return. RESOLVED (RECONCILE §1): the base write return
+/// is now the bare pinned `ResourceId` (rev = the minted revision), matching the wire contract.
+/// `created`/`op` are no longer on the return — create-vs-update lives on the changefeed
+/// (`ChangeEvent.op`), so a `RemoteScope` reproduces the write return faithfully.
+fn write_result_wire(res: &p::BdpResult<p::ResourceId>) -> (WireResourceId, String) {
+    let reference = res.value.as_ref().expect("write op returned no value");
+    let mut wire = WireResourceId::from_trait(reference);
+    if wire.rev.is_none() {
+        if let Some(rev) = &res.protocol.rev {
+            wire.rev = Some(rev.0.to_string());
+        }
     }
     let loc = format!("/{}", wire.id);
     (wire, loc)
