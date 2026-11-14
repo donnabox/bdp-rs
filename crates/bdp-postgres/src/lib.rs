@@ -492,9 +492,19 @@ fn list_condition_sql(cond: &ListCondition, params: &mut Vec<String>) -> Result<
             let (col, path) = pg_path(field);
             format!("({col} #> '{path}') is null")
         }
-        ListCondition::IsType { r#type, .. } => {
-            let n = push(r#type.0.clone());
-            format!("kind = ${n}")
+        ListCondition::IsType { r#type, exact } => {
+            let t = r#type.0.clone();
+            if *exact {
+                let n = push(t);
+                format!("kind = ${n}")
+            } else {
+                // Subtype test (exact:false) = the kind-PATH prefix: the type itself or any
+                // descendant `type/...`. An indexed range scan via resources_kind
+                // (text_pattern_ops) — no closure table, exactly the prefix-subtype model.
+                let n = push(t.clone());
+                let m = push(format!("{t}/%"));
+                format!("(kind = ${n} or kind like ${m})")
+            }
         }
         other => return Err(BdpError::Unprocessable(format!("list: unsupported condition {other:?}"))),
     })
@@ -1040,6 +1050,38 @@ mod tests {
         let recs: Vec<_> = hist.iter().filter_map(|r| if let ExportRecord::Record(Representation::Bead { properties, .. }) = r { Some(String::from_utf8_lossy(&properties.0).into_owned()) } else { None }).collect();
         assert_eq!(recs.len(), 2, "both revisions exported");
         assert!(recs[0].contains("\"n\": 1") || recs[0].contains("\"n\":1"), "oldest first: {:?}", recs);
+    }
+
+    #[tokio::test]
+    async fn istype_subtype_prefix_performs() {
+        let s = scope().await;
+        let n = 600usize;
+        // half bead/issue/bug (⊑ bead/issue), half bead/task (not) — path-kinds
+        let mut writes = Vec::with_capacity(n);
+        for i in 0..n {
+            let kind = if i % 2 == 0 { "bead/issue/bug" } else { "bead/task" };
+            writes.push(Write::Put {
+                target: ResourceId::head(Scope::This, Id(format!("k{i}").into())),
+                body: body(kind, "{}"),
+            });
+        }
+        s.apply(&writes).await.unwrap();
+
+        // isType(bead/issue, exact:false) = the kind-path PREFIX → every bead/issue/* (indexed range scan)
+        let sub = ListFilter(vec![ListCondition::IsType { r#type: RelativeId("bead/issue".into()), exact: false }]);
+        let t = std::time::Instant::now();
+        let got = s.list(&sub, Page::default()).await.unwrap().value.unwrap();
+        let dt = t.elapsed();
+        assert_eq!(got.len(), n / 2, "subtype prefix matched every bead/issue/* and no bead/task");
+
+        // exact:true on the leaf matches the leaves; exact:true on the interior path matches nothing stored
+        let leaf = ListFilter(vec![ListCondition::IsType { r#type: RelativeId("bead/issue/bug".into()), exact: true }]);
+        assert_eq!(s.list(&leaf, Page::default()).await.unwrap().value.unwrap().len(), n / 2, "exact leaf");
+        let interior = ListFilter(vec![ListCondition::IsType { r#type: RelativeId("bead/issue".into()), exact: true }]);
+        assert_eq!(s.list(&interior, Page::default()).await.unwrap().value.unwrap().len(), 0, "exact interior matches no stored bead");
+
+        println!("isType subtype-prefix over {n} beads: {dt:?}");
+        assert!(dt < std::time::Duration::from_millis(500), "indexed prefix scan should be quick; was {dt:?}");
     }
 
     // --- graph capability: edge derivation + acyclicity on write ---
