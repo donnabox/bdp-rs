@@ -195,6 +195,20 @@ impl Inner {
 
     /// Enumerate resources matching `filter`, ordered by id, paged. Returns head refs (rev = None).
     pub fn list(&self, filter: &ListFilter, page: &Page) -> Result<Vec<ResourceId>, BdpError> {
+        // A condition beyond the advertised limits (e.g. the Regex matcher fs doesn't advertise) is
+        // an OVER-LIMIT request → LimitExceeded, not Unprocessable or not_implemented (Donna's
+        // capability ruling). Decided up front so the verdict is independent of the stored data.
+        if let Some(detail) = crate::filter::over_limit(filter) {
+            return Err(BdpError::LimitExceeded {
+                capability: "list".into(),
+                // The exceeded dimension is fs's advertised MATCHER set (Substring + Glob, not
+                // Regex), not the condition-kind set (fs advertises all kinds). `limit` names which
+                // advertised limit the request exceeded, so "matches" — provisional until the full
+                // limit-field vocabulary finalizes with the caps/Types co-design.
+                limit: "matches".into(),
+                detail,
+            });
+        }
         let mut ids: Vec<&String> = self.beads.keys().collect();
         ids.sort();
 
