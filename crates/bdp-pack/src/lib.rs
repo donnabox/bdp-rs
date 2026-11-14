@@ -644,9 +644,10 @@ impl<S: BdpScope> BdpScope for PackRuntime<S> {
     /// execution model and whose `properties.body` is its mounted AST: `fn` → the `evaluate`
     /// primitive; `command` (limited) → the `apply` primitive; `formula` → deferred (the durable-run /
     /// scheduler half). A bead that is not a recognised stored operation falls through to the
-    /// backend's own `call` (intrinsic, service-provided operations). Sync only here; async
-    /// (`AsyncResult` + reply channel) is the next layer. Parameter binding (`request` → the AST) is
-    /// a follow-on; v1 dispatches parameterless operations.
+    /// backend's own `call` (intrinsic, service-provided operations). Sync returns the `Reply`;
+    /// `Request.async` settles into an `AsyncResult` bead (born settled for fn/command) and returns
+    /// its ref — the streaming reply CHANNEL (pull) is the next layer, for formula run events.
+    /// Parameter binding (`request` → the AST) is a follow-on; v1 dispatches parameterless operations.
     async fn call(
         &self,
         operation: &ResourceId,
@@ -665,7 +666,7 @@ impl<S: BdpScope> BdpScope for PackRuntime<S> {
         };
         let body = operation_body(&properties)
             .ok_or_else(|| BdpError::Unprocessable("operation bead has no 'body'".into()))?;
-        let outcome = match exec {
+        let reply = match exec {
             OpExec::Fn => {
                 // fn = a named eval: run the mounted AST through the `evaluate` primitive.
                 let ast = serde_json::to_vec(&body).map_err(|e| BdpError::Backend(e.to_string()))?;
@@ -673,20 +674,44 @@ impl<S: BdpScope> BdpScope for PackRuntime<S> {
                     .scope
                     .evaluate(Expr::LumenAst(LumenAst(RawJson(Bytes::from(ast)))))
                     .await?;
-                CallOutcome::Reply(Reply(res.value.map(|v| v.0).unwrap_or_default()))
+                res.value.map(|v| v.0).unwrap_or_default()
             }
             OpExec::Command => {
                 // command (limited) = a mounted apply: build the write-set and apply atomically.
                 let writes = parse_write_set(&body).map_err(BdpError::Unprocessable)?;
                 let res = self.scope.apply(&writes).await?;
                 let refs = res.value.unwrap_or_default();
-                let json = serde_json::to_vec(&refs_to_json(&refs))
-                    .map_err(|e| BdpError::Backend(e.to_string()))?;
-                CallOutcome::Reply(Reply(RawJson(Bytes::from(json))))
+                RawJson(Bytes::from(
+                    serde_json::to_vec(&refs_to_json(&refs)).map_err(|e| BdpError::Backend(e.to_string()))?,
+                ))
             }
             OpExec::Formula => return Ok(BdpResult::not_implemented()),
         };
-        Ok(BdpResult::ok(outcome))
+        // sync → the Reply; async (`Request.async`) → settle into an AsyncResult bead, hand back its
+        // ref. fn/command settle SYNCHRONOUSLY, so the AsyncResult is born settled (reply inline). The
+        // streaming reply CHANNEL (pull) is the next layer — it's what formula run-events need.
+        if request_is_async(&request) {
+            let record = serde_json::json!({
+                "operation": ref_to_json(operation),
+                "reply": serde_json::from_slice::<Value>(reply.0.as_ref()).unwrap_or(Value::Null),
+                "settled": true,
+            });
+            let body = CreateBody {
+                kind: Kind("bead/async-result".into()),
+                r#type: ResourceId::head(Scope::Named(ScopeName("types".into())), Id("bead/async-result".into())),
+                properties: RawJson(Bytes::from(serde_json::to_vec(&record).unwrap_or_default())),
+                metadata: RawJson::default(),
+            };
+            let ar = self
+                .scope
+                .create(None, body)
+                .await?
+                .value
+                .ok_or_else(|| BdpError::Backend("scope did not return the AsyncResult ref".into()))?;
+            Ok(BdpResult::ok(CallOutcome::Async(ar)))
+        } else {
+            Ok(BdpResult::ok(CallOutcome::Reply(Reply(reply))))
+        }
     }
 }
 
@@ -701,6 +726,19 @@ enum OpExec {
     Fn,
     Command,
     Formula,
+}
+
+/// Whether the caller asked for async delivery (`Request.async`), read from the request JSON.
+fn request_is_async(request: &Request) -> bool {
+    let Request(RawJson(bytes)) = request;
+    matches!(
+        serde_json::from_slice::<Value>(bytes.as_ref())
+            .ok()
+            .as_ref()
+            .and_then(|v| v.get("async"))
+            .and_then(Value::as_bool),
+        Some(true)
+    )
 }
 
 /// The execution model of an operation bead: the segment after `operation` in its kind-path
@@ -1361,5 +1399,38 @@ mod operation_tests {
         let rt = PackRuntime::new(inmem);
         let out = BdpScope::call(&rt, &here("plain"), Request(RawJson::default())).await.unwrap();
         assert!(out.not_implemented, "a non-operation bead → backend call → not_implemented");
+    }
+
+    #[tokio::test]
+    async fn async_call_settles_into_an_async_result_bead() {
+        let inmem = InMemScope::new("ops");
+        inmem.put(here("i1"), op_bead("bead/issue", serde_json::json!({"status":"open"}))).await.unwrap();
+        inmem.put(here("i2"), op_bead("bead/issue", serde_json::json!({"status":"closed"}))).await.unwrap();
+        let op = op_bead(
+            "bead/operation/fn",
+            serde_json::json!({ "body": {
+                "where": {"source": {"scan": {}},
+                    "pred": {"compare": {"field":"status","op":"eq","value":{"lit":"open"}}}}
+            }}),
+        );
+        inmem.put(here("op-open"), op).await.unwrap();
+        let rt = PackRuntime::new(inmem);
+
+        // async call → an AsyncResult ref (not a direct reply)
+        let out = BdpScope::call(&rt, &here("op-open"), Request(raw(serde_json::json!({"async": true})))).await.unwrap();
+        let ar_ref = match out.value.unwrap() {
+            CallOutcome::Async(r) => r,
+            other => panic!("expected an AsyncResult ref, got {other:?}"),
+        };
+        // the AsyncResult bead is born settled, carrying the result the fn computed
+        match rt.scope().get(&ar_ref, None).await.unwrap().value.unwrap() {
+            Representation::Bead { kind, properties, .. } => {
+                assert_eq!(kind.0.as_ref(), "bead/async-result");
+                let v: serde_json::Value = serde_json::from_slice(properties.0.as_ref()).unwrap();
+                assert_eq!(v["settled"], serde_json::json!(true));
+                assert_eq!(v["reply"], serde_json::json!(["i1"]));
+            }
+            other => panic!("expected the AsyncResult bead, got {other:?}"),
+        }
     }
 }
