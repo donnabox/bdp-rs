@@ -242,6 +242,21 @@ async fn list_has_missing_type_limit() {
     assert_eq!(limited.len(), 1);
 }
 
+#[tokio::test]
+async fn list_unadvertised_condition_is_limit_exceeded() {
+    let s = scope().await;
+    s.put(ResourceId::head(Scope::This, Id("a".into())), body("Task", r#"{"tags":["x"]}"#)).await.unwrap();
+    // dolt advertises Compare/Matches/Has/Missing/IsType — NOT Contains. A Contains condition is
+    // within the advertised `list` op but exceeds its advertised condition set -> over-limit
+    // (LimitExceeded), not not_implemented and not a generic Unprocessable. Mirrors pg.
+    let filter = ListFilter(vec![ListCondition::Contains {
+        field: FieldPath(vec!["properties".into(), "tags".into()]),
+        value: RawJson(Bytes::from(b"\"x\"".to_vec())),
+    }]);
+    let r = s.list(&filter, Page::default()).await;
+    assert!(matches!(r, Err(BdpError::LimitExceeded { .. })), "unadvertised condition kind -> LimitExceeded; got {r:?}");
+}
+
 // ---- changes: the changefeed, from native history ----
 
 #[tokio::test]

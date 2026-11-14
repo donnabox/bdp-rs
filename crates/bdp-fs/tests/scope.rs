@@ -471,3 +471,30 @@ fn edges_are_derived_on_write() {
     assert_eq!(edges[1].fromprop, "owner");
     assert_eq!(edges[1].to_id, "alice");
 }
+
+#[test]
+fn list_over_limit_condition_is_limit_exceeded() {
+    let dir = tmp();
+    let s = scope(&dir);
+    // A resource that WOULD match, to prove the verdict is up front and not data-dependent.
+    block_on(s.put(rid("n1"), body("note", json!({"text": "hello"}), json!({})))).unwrap();
+
+    // fs advertises `Matches` = Substring + Glob, NOT Regex. A Regex matcher is an over-limit
+    // request (advertised `list` op, beyond advertised condition limits) → LimitExceeded, not
+    // Unprocessable and not not_implemented (Donna's capability ruling; mirrors pg).
+    let f = ListFilter(vec![ListCondition::Matches {
+        field: FieldPath(vec!["properties".into(), "text".into()]),
+        pattern: "hel.o".into(),
+        using: MatchKind::Regex,
+    }]);
+    let r = block_on(s.list(&f, Page::default()));
+    match r {
+        Err(BdpError::LimitExceeded { capability, limit, .. }) => {
+            assert_eq!(capability, "list");
+            // fs's exceeded dimension is its matcher set (Substring+Glob, not Regex), not the
+            // condition-kind set it advertises in full — so the limit is "matches".
+            assert_eq!(limit, "matches");
+        }
+        other => panic!("regex matcher -> LimitExceeded; got {other:?}"),
+    }
+}
