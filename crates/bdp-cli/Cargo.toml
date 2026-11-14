@@ -1,0 +1,26 @@
+[package]
+name = "bdp-cli"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+# `lumen` — a hand-driving CLI facade over the shared BdpScope trait, sibling to the HTTP
+# facade (bdp-protocol). Consumes bdp-primitives + the three backends; a --store flag picks
+# which backend to drive. Output is the JSON wire rep (reusing bdp-protocol's wire DTOs), so
+# results are testable and identical to the HTTP facade's.
+[[bin]]
+name = "lumen"
+path = "src/main.rs"
+
+[dependencies]
+bdp-primitives = { path = "../bdp-primitives" }
+bdp-protocol = { path = "../bdp-protocol" }
+bdp-fs = { path = "../bdp-fs" }
+bdp-postgres = { path = "../bdp-postgres" }
+bdp-terminus = { path = "../bdp-terminus" }
+clap = { version = "4", features = ["derive"] }
+serde = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+serde_json = { version = "1", features = ["raw_value"] }
+bytes = "1"
+anyhow = "1"
