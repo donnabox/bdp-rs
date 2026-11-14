@@ -414,11 +414,14 @@ pub struct WireProblem {
     // RFC 9457 extension members. Populated per problem type so a client can branch on the general
     // `code` yet still see the specifics (not just a prose `detail`):
     //   - `limit-exceeded`: which advertised bound (`capability`/`limit`);
-    //   - `uniqueness`: which property and the existing holder (`property`/`conflicts_with`).
+    //   - `constraint-violation`: which constraint (`constraint` discriminator, e.g. "uniqueness"),
+    //     plus `property` and the existing holder (`conflicts_with`) for uniqueness (Lydia §70).
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub capability: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub limit: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub constraint: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub property: Option<String>,
     #[serde(rename = "conflictsWith", skip_serializing_if = "Option::is_none", default)]
@@ -430,7 +433,8 @@ impl WireProblem {
     /// (`capability`/`limit`, `property`/`conflicts_with`) are set per problem type — one `code`
     /// for the mechanism, precision in the fields (Lydia §69).
     pub fn from_error(e: &p::BdpError) -> (u16, Self) {
-        let (mut capability, mut limit, mut property, mut conflicts_with) = (None, None, None, None);
+        let (mut capability, mut limit, mut constraint, mut property, mut conflicts_with) =
+            (None, None, None, None, None);
         let (status, code, title, detail) = match e {
             p::BdpError::NotFound(id) => (404, "not-found", "Resource not found", Some(format!("{:?}", id))),
             p::BdpError::Erased { id, at } => (410, "erased", "Resource erased", Some(format!("{:?} at {:?}", id, at))),
@@ -440,17 +444,32 @@ impl WireProblem {
                 "Revision precondition failed",
                 Some(format!("expected {:?}, found {:?}", expected, found)),
             ),
-            // Lydia §69: a uniqueness violation is the GENERAL uniqueness constraint (reusing the
-            // existing ConstraintViolation::Uniqueness), 409, distinct from the generic `conflict`
-            // code. The specific property + existing holder ride as structured fields, so a client
-            // branches on "uniqueness" yet still sees it was e.g. the alias name.
-            p::BdpError::Conflict(p::ConstraintViolation::Uniqueness { fromprop, to }) => {
-                property = Some(fromprop.clone());
-                conflicts_with = Some(to.id.0.to_string());
-                (409, "uniqueness", "Uniqueness constraint violated",
-                 Some(format!("property '{fromprop}' value already held by {}", to.id.0)))
+            // Lydia §70: the whole ConstraintViolation family shares ONE problem code
+            // `constraint-violation` (409, the kebab of the enum category); the specific constraint
+            // is a structured discriminator field, so new constraint types ride the same code
+            // instead of proliferating codes. Uniqueness carries the blessed `property`/`conflictsWith`
+            // (branch point for a client); cycle/cardinality carry the discriminator + detail (their
+            // richer structured fields await the Types co-design with Donna).
+            p::BdpError::Conflict(c) => {
+                let msg = match c {
+                    p::ConstraintViolation::Uniqueness { fromprop, to } => {
+                        constraint = Some("uniqueness".to_string());
+                        property = Some(fromprop.clone());
+                        conflicts_with = Some(to.id.0.to_string());
+                        format!("property '{fromprop}' value already held by {}", to.id.0)
+                    }
+                    p::ConstraintViolation::Cycle { family, from, to } => {
+                        constraint = Some("cycle".to_string());
+                        format!("cycle in '{family}': {} -> {}", from.id.0, to.id.0)
+                    }
+                    p::ConstraintViolation::Cardinality { fromprop, detail } => {
+                        constraint = Some("cardinality".to_string());
+                        property = Some(fromprop.clone());
+                        format!("{fromprop}: {detail}")
+                    }
+                };
+                (409, "constraint-violation", "Constraint violation", Some(msg))
             }
-            p::BdpError::Conflict(c) => (409, "conflict", "Constraint violation", Some(format!("{:?}", c))),
             p::BdpError::Unprocessable(m) => (422, "unprocessable", "Unprocessable request", Some(m.clone())),
             // Donna-ruled: advertised op, request over its advertised limits → 422 `limit-exceeded`
             // (NOT 501/not-implemented). Distinct from generic `unprocessable` by the problem code.
@@ -473,6 +492,7 @@ impl WireProblem {
                 detail,
                 capability,
                 limit,
+                constraint,
                 property,
                 conflicts_with,
             },
@@ -707,7 +727,7 @@ mod tests {
     }
 
     #[test]
-    fn uniqueness_conflict_maps_to_409_general_code_with_structured_fields() {
+    fn uniqueness_conflict_maps_to_constraint_violation_with_discriminator() {
         use std::sync::Arc;
         let e = p::BdpError::Conflict(p::ConstraintViolation::Uniqueness {
             fromprop: "name".into(),
@@ -715,18 +735,20 @@ mod tests {
         });
         let (status, prob) = WireProblem::from_error(&e);
         assert_eq!(status, 409);
-        // GENERAL uniqueness code (reuses the mechanism), NOT an alias-specific "name-conflict".
-        assert_eq!(prob.code, "uniqueness");
-        // Precision in the structured fields: which property, and the existing holder.
+        // Lydia §70: ONE code for the constraint family; the constraint is a structured discriminator.
+        assert_eq!(prob.code, "constraint-violation");
+        assert_eq!(prob.constraint.as_deref(), Some("uniqueness"));
         assert_eq!(prob.property.as_deref(), Some("name"));
         assert_eq!(prob.conflicts_with.as_deref(), Some("alias-doc-1"));
-        // A non-uniqueness conflict keeps the generic `conflict` code and sets no uniqueness fields.
-        let (_, gen) = WireProblem::from_error(&p::BdpError::Conflict(p::ConstraintViolation::Cardinality {
-            fromprop: "x".into(),
-            detail: "d".into(),
+        // Another constraint in the family rides the SAME code, discriminated by `constraint`
+        // (no separate `conflict` code) — uniqueness-only fields stay unset.
+        let (_, card) = WireProblem::from_error(&p::BdpError::Conflict(p::ConstraintViolation::Cardinality {
+            fromprop: "owner".into(),
+            detail: "too many".into(),
         }));
-        assert_eq!(gen.code, "conflict");
-        assert!(gen.property.is_none() && gen.conflicts_with.is_none());
+        assert_eq!(card.code, "constraint-violation");
+        assert_eq!(card.constraint.as_deref(), Some("cardinality"));
+        assert!(card.conflicts_with.is_none());
     }
 
     #[test]
