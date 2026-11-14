@@ -821,7 +821,14 @@ fn list_condition_sql(cond: &ListCondition) -> Result<String, BdpError> {
             format!("({col}->>{path}) IS NULL", path = sql_str(&path))
         }
         ListCondition::IsType { r#type, .. } => format!("kind = {}", sql_str(&r#type.0)),
-        other => return Err(BdpError::Unprocessable(format!("list: unsupported condition {other:?}"))),
+        // An advertised `list` op given a condition KIND beyond its advertised set
+        // (dolt advertises Compare/Matches/Has/Missing/IsType) is an OVER-LIMIT request, not a
+        // generic payload error and not not_implemented (Donna's capability ruling). Mirrors pg.
+        other => return Err(BdpError::LimitExceeded {
+            capability: "list".into(),
+            limit: "conditions".into(),
+            detail: format!("condition kind not in the advertised set: {other:?}"),
+        }),
     })
 }
 
