@@ -76,11 +76,16 @@ pub struct TerminusScope {
 }
 
 impl TerminusScope {
-    /// Open (or create) a store rooted at `path`. The directory is created by
-    /// terminus-store if missing.
+    /// Open (or create) a store rooted at `path`. `open_directory_store` expects the
+    /// directory to already exist and fails on the first write otherwise (surfaced by
+    /// the `lumen` CLI with `--store terminus:/fresh/path`), so ensure it up front.
+    /// Best-effort: a genuine failure (e.g. a permission error) still surfaces on the
+    /// first store operation as a `Backend` error.
     pub fn open(path: impl Into<PathBuf>) -> Self {
+        let path = path.into();
+        let _ = std::fs::create_dir_all(&path);
         Self {
-            store: open_directory_store(path.into()),
+            store: open_directory_store(path),
             graph_label: DEFAULT_GRAPH.to_string(),
             write_lock: Mutex::new(()),
         }

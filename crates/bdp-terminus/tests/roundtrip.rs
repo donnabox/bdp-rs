@@ -214,6 +214,28 @@ async fn changefeed_replays_the_layer_chain_in_commit_order() {
     assert_eq!(&*rest[0].subject.id.0, "y");
 }
 
+#[tokio::test]
+async fn opens_at_a_nonexistent_path() {
+    // Regression (surfaced via the lumen CLI, `--store terminus:/fresh/path`): opening
+    // a store at a path whose parent dirs don't yet exist must work out of the box, not
+    // fail on the first write with a "No such file or directory" backend error.
+    let dir = tempfile::tempdir().unwrap();
+    let fresh = dir.path().join("does/not/exist/yet");
+    assert!(!fresh.exists());
+
+    let scope = TerminusScope::open(&fresh);
+    scope
+        .put(rid("a"), cb("note", "BeadType:note", r#"{"ok":true}"#, "{}"))
+        .await
+        .expect("put at a fresh path should succeed");
+    let got = scope.get(&rid("a"), None).await.unwrap().value.unwrap();
+    if let Representation::Bead { properties, .. } = got {
+        assert_eq!(properties.0, Bytes_of(r#"{"ok":true}"#));
+    } else {
+        panic!("expected bead");
+    }
+}
+
 #[allow(non_snake_case)]
 fn Bytes_of(s: &str) -> bytes::Bytes {
     bytes::Bytes::from(s.as_bytes().to_vec())
