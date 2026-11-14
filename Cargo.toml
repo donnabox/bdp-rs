@@ -9,6 +9,7 @@ members = [
     "crates/bdp-dolt",
     "crates/bdp-cli",
     "crates/bdp-jsonpatch",
+    "crates/bdp-conformance",
 ]
 
 [workspace.package]

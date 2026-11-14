@@ -1,0 +1,185 @@
+# BDP Conformance — Status Report
+
+**From:** conformance workstream (session 69d6d7) · **Date:** 2026-11-13
+**Spec pin:** `gastownhall/bdp` spec/nolinks @ `b555931c` (resource-model.md §7-8)
+**Code:** `crates/bdp-conformance` on branch `cleanroom-conformance` (merged `cleanroom` 0a3cabb — all fixes + AlreadyExists + LimitExceeded emit-wave in)
+**Scope:** local only — nothing pushed, nothing outward. Companion: `DESIGN.md` (same directory).
+**Run it:** `cargo test -p bdp-conformance --test conformance -- --nocapture`
+
+Three readers in mind: **Portia** (the findings — all yours to fix, §4/§5), **Lydia** (what the two
+open spec questions gate, §6), and **an outside BDP-service author** (the grid + what "conformant"
+looks like, §2/§7).
+
+---
+
+## 1. What this is
+
+One framework that is both the **suite** (shared cases + harness) and the **tool** (point it at a
+scope, it runs the checks and reports). A case is authored **once** against the `BdpScope` trait and
+driven through every transport, so the trait and the wire are checked to agree.
+
+**Design in brief** (full rationale in the design note):
+- **`BdpScope` IS the conformance surface.** A *subject under test* is a `BdpScope`; a *transport* is
+  a `BdpScope → BdpScope` decorator: **Direct** (the backend itself), **Protocol**
+  (`RemoteScope( Server::new(backend) )` over real HTTP), **Mixed** (protocol-over-protocol). The same
+  case runs on each because `RemoteScope` is itself a `BdpScope`.
+- **`Subject`** — an object-safe mirror of `BdpScope` (async-fn-in-trait isn't dyn-safe), so the
+  matrix is runtime data. Futures are non-`Send`; everything is driven on a single task (no spawn).
+- **Capability-gating** — read `capabilities()`; a case runs only if the subject advertises what it
+  needs, else it is **Skipped** (reported, never a failure). `Unversioned` relaxes revision
+  expectations scope-wide.
+- **`not_implemented` vs a real failure** — the three-way `Ok(value)` / `Ok(not_implemented)` /
+  `Err(BdpError)`. **Skip** is decided *before* a case runs, by capabilities; a `not_implemented` seen
+  *during* an advertised op is a **Fail** (the advertised ⟹ implemented rule); a `BdpError` is a
+  semantic outcome a case asserts on.
+
+## 2. The grid (28 cases × 12 subjects — 4 backends × Direct/Protocol/Mixed)
+
+14 core + 6 query + 3 revision + 5 error-shape cases, plus a per-subject capability-check pass
+(advertised ⟹ implemented AND unadvertised ⟹ not_implemented — Donna's Q1/Q2, §6).
+
+FINAL grid — all fixes integrated + the 409 existence-conflict code (`AlreadyExists`, Lydia §71-72)
+and the over-limit code (`LimitExceeded{capability:"list"}`) wired across pg/fs/dolt, with the
+transitional `Unprocessable` stand-in retired. **FULLY CLEAN, ZERO WAIVERS, ZERO TRANSITIONAL ARMS.**
+
+| subject | pass | fail | skip | reading |
+|---|---:|---:|---:|---|
+| **fs · direct** | 33 | 0 | 5 | clean; revision + versioned-only cases relaxed (Unversioned) |
+| fs · protocol | 24 | 0 | 14 | clean |
+| fs · mixed | 24 | 0 | 14 | clean |
+| **terminus · direct** | 17 | 0 | 21 | clean; skips = ops terminus doesn't advertise (incl. create-already-exists) |
+| terminus · protocol | 15 | 0 | 23 | clean (unsupported ops now read as not_implemented over the wire) |
+| terminus · mixed | 15 | 0 | 23 | clean |
+| **postgres · direct** | 37 | 0 | 1 | clean |
+| postgres · protocol | 28 | 0 | 10 | clean |
+| postgres · mixed | 28 | 0 | 10 | clean |
+| **dolt · direct** | 37 | 0 | 1 | clean — mirrors postgres exactly (versioned SQL + graph) |
+| dolt · protocol | 28 | 0 | 10 | clean |
+| dolt · mixed | 28 | 0 | 10 | clean |
+| **TOTAL** | **314** | **0** | **142** | — |
+
+**Every column is clean — all four backends, trait and wire, homogeneous and mixed.** Zero failures,
+zero harness errors, zero waivers (asserted). The Skips are capability-gating working as designed (a
+scope is tested only on what it advertises). dolt mirrors postgres cell-for-cell (both versioned SQL
+with a graph surface).
+
+**The conformance loop closed end to end:** the harness found findings 1-5 → Donna ruled on the
+capability-boundary semantics → Portia and the backend authors fixed them → this suite re-ran and
+verifies the grid clean, with no waiver left standing.
+
+## 3. What the backends proved on the trait (independently verified)
+
+- **postgres — ACID write-set rollback holds.** `apply-atomic-rollback`: a write-set
+  `[Put{new}, Create{duplicate-id}]` fails on the duplicate create; pg's `BEGIN…ROLLBACK` discards
+  the **whole** set — `new` never lands and the pre-existing resource is untouched (no stray
+  revision). PASS. (Also passes on fs.)
+- **postgres + terminus — revision/history + time-travel.** Both return pinned write refs, mint a new
+  rev per write, and honour a **get pinned at an old rev** (reads the old state after an overwrite).
+  terminus does it via native layer time-travel, pg via its append-only log. PASS on both.
+- **capability-gating works as designed.** terminus advertises only Get/Put/Changes → 20 cases
+  **Skip** (Create/Patch/Delete/Apply/Resolve/List + their error-shapes), only its real surface is
+  exercised, 0 false failures. fs advertises `Unversioned` → the revision + versioned-only error cases
+  **relax out**. (Post-merge, pg now advertises Patch/Resolve, so it skips almost nothing.) The skip
+  column is *designed behaviour*, not gaps.
+
+## 4. Findings — all CLOSED (the loop, run five times)
+
+Each finding followed the same arc: the harness surfaced it, Donna ruled where semantics were at stake,
+the owning author fixed it, and a re-run verified. All five are now closed; the grid is clean.
+
+1. **Unversioned lost over the wire** (protocol — Portia). `RemoteScope` advertised a fixed cap set, so
+   fs-over-protocol looked versioned and returned unpinned refs. **Fixed** (186f843): a
+   `GET /{scope}:capabilities` discovery endpoint; `RemoteScope::connect` proxies the backend's real caps.
+2. **`RemoteScope` over-advertised ops the backend lacks** (protocol — Portia). Same root cause; **fixed**
+   by the same caps-proxying change — terminus/pg over-protocol no longer claim ops they can't do.
+3. **not-implemented status drift under composition** (protocol — Portia). `501` single hop vs `500`
+   double hop; folded into finding 4 (the status-mapping issue) and **fixed** with it.
+4. **Unsupported op over the wire returned a `Backend` error, not `not_implemented`** (protocol — Portia).
+   Surfaced *by* the fix for 1 & 2: with caps proxied honestly, the Q2 negative check ran for real over
+   the wire and caught that `RemoteScope` decoded a `501` as an error. Per Donna's Q2 a `RemoteScope`
+   (which IS a `BdpScope`) must answer `not_implemented` for an unsupported op. **Fixed** (6f2d7b2): the
+   client now decodes `501 → Ok(not_implemented)`, mirroring the trait default. terminus·protocol/mixed
+   went 11/4 → 15/0.
+5. **dolt's `delete` was not idempotent** (backend — dolt). Surfaced the moment dolt was added as a
+   subject (at d302658): a second delete of an already-gone resource errored `nothing to commit` instead
+   of a no-op success (the BDP trait requires idempotent delete; fs/pg honour it). **Fixed** in the dolt
+   graph increment (90209ee) — dolt·direct went 35/1 → 36/0 and now mirrors postgres cell-for-cell.
+
+## 5. Acceptance — ZERO WAIVERS
+
+With all five findings closed, the acceptance gate asserts the end state: **every column — all four
+backends × {Direct, Protocol, Mixed} — is perfectly clean, no Fail and no Errored, anywhere.** No
+tracked exceptions remain. A capability-gated Skip is expected and reported (a scope is tested only on
+what it advertises); only Fail/Errored count against the gate. Any regression — a backend breaking a
+primitive, or a transport diverging from the trait — turns the suite red.
+
+## 6. The two spec questions — RULED (Donna, 2026-11-13)
+
+Both defined "conforms" at the **capability boundary**. Both are now settled; the harness encodes them.
+
+- **Q1 — advertised ⟹ implemented: YES, a REQUIREMENT.** A scope that lists a capability must honour
+  it. **Nuance:** `not_implemented` is legal *only* when the request EXCEEDS the op's advertised limits
+  (e.g. a batch past `max_batch`, a List condition not advertised). So an advertised op given an
+  **in-limits** request that returns `not_implemented` = **hard FAIL** → findings 1 & 2 are now hard
+  fails. The harness's capability probes are in-limits, so they correctly fail on `not_implemented`.
+- **Q2 — unsupported ⟹ not_implemented: YES, specifically.** An unsupported primitive MUST answer
+  `not_implemented`, not some other rejection. The harness now runs a **negative check** per subject
+  (every unadvertised primitive is probed and must answer `not_implemented`) — all three backends pass
+  it (e.g. terminus's create/patch/delete/apply/resolve/list all answer `not_implemented`).
+- **Refinement (Donna) — a DISTINGUISHED "limits exceeded" code, now FULLY INTEGRATED, no stand-in.**
+  ABSENT (op unsupported) → `not_implemented`; LIMITS-EXCEEDED (op advertised, request over its limits)
+  → its OWN code, *not* `not_implemented`. Shipped as `BdpError::LimitExceeded { capability, limit,
+  detail }` (wire 422). `errors/list-over-limit-condition` asserts the variant + `capability == "list"`
+  SPECIFICALLY — the transitional `Unprocessable` stand-in is retired. The probe is **per-backend**,
+  because each backend's over-limit boundary is where ITS advertised list caps end: pg + dolt advertise a
+  SUBSET of condition kinds → probed with an unadvertised kind (`Contains`, `limit:"conditions"`); fs
+  advertises all eight kinds → probed with a Regex `Matches` (fs does Substring+Glob, not Regex,
+  `limit:"matches"`). All three emit up-front/data-independent. The `limit` string is backend-specific
+  and provisional (finalized by the caps/Types co-design), so the suite asserts the variant + capability,
+  not the string. Over the wire, `list` isn't advertised by `RemoteScope`, so the over-limit assertion
+  runs on the Direct column of each backend (see §8 observation).
+
+Error-shape cases are now built on this decided ground: `errors/create-already-exists`
+(`AlreadyExists`, 409 — see below), `errors/delete-if-rev-mismatch` (RevisionMismatch on a bad
+`if_rev`), `errors/erased-on-versioned-delete` (tombstone = Erased on a versioned scope),
+`errors/notfound-on-unversioned-delete` (NotFound on fs), and the limits seam above. Declared-constraint
+Conflict shapes (uniqueness/cycle, which need the edges/graph surface) remain for a later family.
+
+- **The 409 existence-conflict code — `AlreadyExists`, now INTEGRATED (Lydia §71-72).** `create` of an
+  already-existing id is an EXISTENCE conflict carrying its OWN code — `BdpError::AlreadyExists` (wire
+  409 `already-exists`) — kept DISTINCT from a declared `constraint-violation` (`Conflict`) and from
+  `RevisionMismatch`. All three write-capable backends (pg/fs/dolt) emit it. `errors/create-already-exists`
+  asserts the specific code (create a client id, create the SAME id again → `AlreadyExists`) across
+  Direct/Protocol/Mixed; terminus self-gates out (no `create`). `core/create-duplicate-rejected` stays
+  the looser sibling (any principled rejection). This closes the 409 taxonomy:
+  constraint-violation / revision-mismatch / already-exists.
+
+## 7. For an outside BDP-service author
+
+- **What "conformant" looks like here:** pick the primitives you support, advertise them truthfully in
+  `capabilities()`, and the only universal floor is `get`. Everything the tool runs against you is
+  gated on what you advertise — you are never failed for an op you don't claim. If you DO advertise it
+  you must honour it in-limits (Donna's Q1), and an op you DON'T support must answer `not_implemented`
+  (Q2); a missing resource is `NotFound`; if you're versioned, pinned-rev `get` must time-travel; if you
+  support `apply`, a failing write-set must roll back whole.
+- **How to point the tool at your service:** your endpoint fronted by a `RemoteScope` (or your own
+  `BdpScope` client) is just another *subject* — add it as a column and the same 28 cases run against
+  it over the wire. The four reference backends show the range: fs (near-full, Unversioned/git),
+  terminus (minimal Get/Put/Changes, versioned), and postgres + dolt (full versioned SQL with a graph).
+
+## 8. Status & next
+
+- **Done:** harness + transport matrix; core (14), query (6), revision (3), error-shape (5) case
+  families; the capability checks both ways (Q1 advertised⟹implemented + Q2 unadvertised⟹not_implemented);
+  the 409 existence-conflict code (`AlreadyExists`) and the over-limit code (`LimitExceeded`, per-backend
+  probe) across pg/fs/dolt — **no transitional arms left**; 12-subject local runner (4 backends × 3
+  transports). **All findings 1-5 closed; the grid is fully clean (314/0/142), zero waivers, zero
+  transitional arms, and the acceptance asserts it. The capability-boundary story — absent / over-limit /
+  the 409 family — is now closed across the whole grid.**
+- **Observation (not a finding, pre-existing):** `RemoteScope` does not advertise `list` over the wire, so
+  every `list`/`query` case (incl. `list-over-limit-condition`) runs only on each backend's Direct column
+  and Skips on Protocol/Mixed. Wire coverage of `list` would need the caps-proxy to carry `ListCaps`; a
+  natural slice once the caps/Types co-design settles the condition/mode vocabulary.
+- **Held (waiting on others):** eval (Rachel's typed LumenAst), export/import, a Conflict/edges family (now
+  that pg + dolt both advertise acyclicity, uniqueness/cycle cases are a natural next slice).
+- Local only. Nothing pushed, nothing outward, pending Donna's word via Shelly.
