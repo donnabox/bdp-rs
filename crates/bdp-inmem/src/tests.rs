@@ -521,3 +521,24 @@ async fn honest_unadvertised_ops_are_not_implemented() {
     // history-restore import is advertised false and answers not_implemented
     assert!(s.import(&[], ImportStrategy::HistoryRestore).await.unwrap().not_implemented);
 }
+
+#[tokio::test]
+async fn current_state_accessors_feed_the_evaluator() {
+    // The sync current-state seam for bdp-eval's EvalSource: scan() sees live heads only, and
+    // resource() hands back the /-split kind-path + parsed properties — latest-rev, tombstone-aware.
+    let s = scope();
+    s.put(ResourceId::head(Scope::This, Id("a".into())), body("bead/issue", r#"{"status":"open"}"#)).await.unwrap();
+    s.put(ResourceId::head(Scope::This, Id("a".into())), body("bead/issue", r#"{"status":"closed","p":3}"#)).await.unwrap(); // update → latest wins
+    s.put(ResourceId::head(Scope::This, Id("b".into())), body("bead/task", "{}")).await.unwrap();
+    s.put(ResourceId::head(Scope::This, Id("c".into())), body("bead/issue", "{}")).await.unwrap();
+    s.delete(ResourceId::head(Scope::This, Id("c".into())), None).await.unwrap(); // tombstoned → excluded
+
+    assert_eq!(s.current_ids(), vec!["a".to_string(), "b".to_string()], "live heads only, sorted; deleted excluded");
+
+    let (kind_path, props) = s.current_resource("a").unwrap();
+    assert_eq!(kind_path, vec!["bead".to_string(), "issue".to_string()], "kind splits to a path for prefix predicates");
+    assert_eq!(props["status"], serde_json::json!("closed"), "latest revision's properties");
+    assert_eq!(props["p"], serde_json::json!(3));
+    assert!(s.current_resource("c").is_none(), "tombstone → None");
+    assert!(s.current_resource("missing").is_none(), "absent → None");
+}
