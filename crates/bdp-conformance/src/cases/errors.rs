@@ -1,10 +1,11 @@
 //! Error-shape conformance cases, built on Donna's Q1/Q2 rulings (2026-11-13):
 //! - an UNSUPPORTED op answers `not_implemented` (= ABSENT) — asserted by the runner's negative check;
-//! - an op given an OVER-LIMIT request must answer its OWN (forthcoming) code, NOT `not_implemented`.
+//! - an op given an OVER-LIMIT request must answer its OWN code (`BdpError::LimitExceeded`, wire 422),
+//!   NOT `not_implemented`.
 //!
-//! This module covers the revision-guard and tombstone error shapes, plus a SEAM for the
-//! limits-exceeded code that Portia/Lydia are still designing: [`is_limits_exceeded`] is where that
-//! code slots in — today it accepts the `Unprocessable` stand-in, and is kept DISTINCT from the
+//! This module covers the revision-guard and tombstone error shapes, plus the limits-exceeded path:
+//! [`is_limits_exceeded`] matches the now-integrated `LimitExceeded` code (with a transitional
+//! `Unprocessable` arm until every backend emit-site is wired), kept DISTINCT from the
 //! `not_implemented`/absent bucket so an over-limit refusal is never silently folded into "absent".
 
 use bdp_primitives::{
@@ -97,13 +98,15 @@ fn notfound_on_unversioned_delete<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFu
 
 // ---- limits-exceeded SEAM ----------------------------------------------------
 
-/// The seam for Donna's forthcoming "limits exceeded" code. An ADVERTISED op given a request that
-/// exceeds its advertised limits must reject with its OWN code — distinct from `not_implemented`
-/// (absent) and from a silent wrong answer. The dedicated code is still being designed (Portia +
-/// Lydia); until it lands we accept the `Unprocessable` stand-in. SLOT THE REAL CODE IN HERE.
+/// Donna's "limits exceeded" code, now integrated (`BdpError::LimitExceeded`, wire 422). An ADVERTISED
+/// op given a request that exceeds its advertised limits must reject with THIS code — distinct from
+/// `not_implemented` (absent) and from a silent wrong answer.
 fn is_limits_exceeded(e: &BdpError) -> bool {
-    matches!(e, BdpError::Unprocessable(_))
-    // || matches!(e, BdpError::LimitsExceeded { .. })   // <-- add when the code lands
+    matches!(e, BdpError::LimitExceeded { .. })
+        // TRANSITIONAL: backends not yet wired to emit LimitExceeded still reject an over-limit request
+        // with `Unprocessable` (pg's unadvertised-List-condition is the first emit-site, landing in a
+        // follow-on integration). Drop this arm once every emit-site is wired.
+        || matches!(e, BdpError::Unprocessable(_))
 }
 
 /// list given a condition kind it does NOT advertise = an over-limit request. It must reject via the

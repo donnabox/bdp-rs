@@ -124,12 +124,12 @@ Both defined "conforms" at the **capability boundary**. Both are now settled; th
   `not_implemented`, not some other rejection. The harness now runs a **negative check** per subject
   (every unadvertised primitive is probed and must answer `not_implemented`) — all three backends pass
   it (e.g. terminus's create/patch/delete/apply/resolve/list all answer `not_implemented`).
-- **Refinement (Donna) — a DISTINGUISHED "limits exceeded" code.** ABSENT (op unsupported) →
-  `not_implemented`; LIMITS-EXCEEDED (op advertised, request over its limits) → its OWN code, *not*
-  `not_implemented`. That code is still being designed (Portia + Lydia). The harness keeps a **seam**
-  for it: `cases/errors.rs::is_limits_exceeded` — over-limit refusals are modelled as a DISTINCT outcome
-  from absent, today accepting the `Unprocessable` stand-in, with one `TODO` line where the real code
-  slots in. `errors/list-over-limit-condition` exercises it (postgres: a `Contains` filter it doesn't
+- **Refinement (Donna) — a DISTINGUISHED "limits exceeded" code, now INTEGRATED.** ABSENT (op
+  unsupported) → `not_implemented`; LIMITS-EXCEEDED (op advertised, request over its limits) → its OWN
+  code, *not* `not_implemented`. That code shipped as `BdpError::LimitExceeded { capability, limit,
+  detail }` (wire 422). `cases/errors.rs::is_limits_exceeded` now matches it (with a transitional
+  `Unprocessable` arm until each backend emit-site is wired — pg's unadvertised-List-condition is the
+  first). `errors/list-over-limit-condition` exercises it (postgres/dolt: a `Contains` filter they don't
   advertise → the limits-exceeded path, asserted NOT to degrade to `not_implemented`).
 
 Error-shape cases are now built on this decided ground: `errors/delete-if-rev-mismatch` (RevisionMismatch
