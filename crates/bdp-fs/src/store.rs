@@ -130,7 +130,7 @@ impl Inner {
                         BdpError::Backend(format!("resource {} corrupt: {e}", path.display()))
                     })?;
                     let id = bead.id.clone();
-                    edges.insert(id.clone(), derive_edges(&bead));
+                    edges.insert(id.clone(), derive_edges(&bead, &key));
                     formats.insert(id.clone(), Format::Json);
                     beads.insert(id, bead);
                 }
@@ -147,7 +147,7 @@ impl Inner {
                 continue; // json wins
             }
             let bead = md_bead(&path, &id, &opts.markdown_kind)?;
-            edges.insert(id.clone(), derive_edges(&bead));
+            edges.insert(id.clone(), derive_edges(&bead, &key));
             formats.insert(id.clone(), Format::Markdown);
             beads.insert(id, bead);
         }
@@ -290,7 +290,7 @@ impl Inner {
             match state {
                 Some(bead) => {
                     let fmt = self.formats.get(&id).copied().unwrap_or_else(|| self.default_format());
-                    self.edges.insert(id.clone(), derive_edges(&bead));
+                    self.edges.insert(id.clone(), derive_edges(&bead, &scope_key(&self.scope)));
                     self.formats.insert(id.clone(), fmt);
                     self.beads.insert(id, bead);
                 }
@@ -926,19 +926,19 @@ fn query_doc(bead: &StoredBead) -> Value {
 }
 
 /// Derive edge rows from a bead's ref-shaped properties (bare-ref convention, §80 — see [`as_ref`]).
-fn derive_edges(bead: &StoredBead) -> Vec<EdgeRow> {
+fn derive_edges(bead: &StoredBead, holder_scope: &str) -> Vec<EdgeRow> {
     let mut out = Vec::new();
     let Value::Object(map) = raw_to_value(&bead.properties) else { return out };
     for (prop, val) in map {
         match &val {
             Value::Object(_) => {
-                if let Some((scope, id)) = as_ref(&val) {
+                if let Some((scope, id)) = as_ref(&val, holder_scope) {
                     out.push(EdgeRow { fromprop: prop.clone(), to_scope: scope, to_id: id, idx: None, family: prop });
                 }
             }
             Value::Array(items) => {
                 for (i, item) in items.iter().enumerate() {
-                    if let Some((scope, id)) = as_ref(item) {
+                    if let Some((scope, id)) = as_ref(item, holder_scope) {
                         out.push(EdgeRow { fromprop: prop.clone(), to_scope: scope, to_id: id, idx: Some(i as u32), family: prop.clone() });
                     }
                 }
@@ -958,10 +958,19 @@ fn derive_edges(bead: &StoredBead) -> Vec<EdgeRow> {
 /// TypeDescriptor (first-class `Ref{to}`) lands, this one function swaps to consulting the declared
 /// property schema instead of sniffing the value — a one-spot change. Do NOT add a value-level
 /// marker to make standalone sniffing exact; that value-shape-sniffing is precisely what §80 kills.
-fn as_ref(v: &Value) -> Option<(String, String)> {
+///
+/// §82 (Lydia, declared RULE — not a mere default): a STORED ref (an owned edge in a bead's
+/// properties, which is what this derivation handles) that omits `scope` is INTRA-scope and
+/// resolves to the HOLDER bead's scope (`holder_scope`), never `""`. It must be the holder's scope,
+/// not the reader's/current scope, so identical stored bytes resolve to the SAME target for every
+/// reader and survive export / changefeed / cross-backend — the portability guarantee. (`""` was
+/// the bug: an edge pointing at scope "".) Do NOT confuse this with the distinct "scope absent =
+/// operating scope" rule, which governs transient operation-argument refs in a request — a
+/// different, request-handling path, not stored-edge derivation.
+fn as_ref(v: &Value, holder_scope: &str) -> Option<(String, String)> {
     let obj = v.as_object()?;
     let id = obj.get("id")?.as_str()?.to_string();
-    let scope = obj.get("scope").and_then(|s| s.as_str()).unwrap_or("").to_string();
+    let scope = obj.get("scope").and_then(|s| s.as_str()).unwrap_or(holder_scope).to_string();
     Some((scope, id))
 }
 

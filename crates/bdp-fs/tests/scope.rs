@@ -523,3 +523,20 @@ fn bare_refs_detected_old_wrapper_is_not() {
     assert_eq!(edges[0].to_scope, "people", "bare ref carries its scope");
     assert_eq!(edges[0].to_id, "ada");
 }
+
+#[test]
+fn unscoped_bare_ref_defaults_to_holder_scope() {
+    let dir = tmp();
+    // A NAMED-scope store. A bare ref that omits `scope` is intra-scope → its derived edge resolves
+    // to the HOLDER's scope ("team"), not "" (Shelly's ruling; matches pg/dolt).
+    let s = FsScope::open(dir.0.clone(), Scope::Named(ScopeName("team".into()))).unwrap();
+    block_on(s.put(
+        rid("mgr"), // rid is Scope::This, which is in-scope for any store
+        body("person", json!({"reports_to": {"id": "boss"}}), json!({})),
+    ))
+    .unwrap();
+    let edges = s.edges_for("mgr");
+    assert_eq!(edges.len(), 1);
+    assert_eq!(edges[0].to_id, "boss");
+    assert_eq!(edges[0].to_scope, "team", "unscoped bare ref -> holder scope, not empty");
+}
