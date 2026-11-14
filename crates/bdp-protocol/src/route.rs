@@ -22,6 +22,7 @@ pub enum Route {
     ScopeImport,            // POST /:import  | POST /import
     ScopeExport,            // GET  /:export  | GET  /export
     ScopeCapabilities,      // GET  /:capabilities | GET /capabilities  (discovery)
+    ScopeResolveAlias,      // GET  /:resolve-alias?name=NAME  (aliases capability)
     Get(String),            // GET /{id}
     Revisions(String),      // GET /{id}:revisions | GET /{id}/revisions
     Put(String),            // PUT /{id}
@@ -82,6 +83,7 @@ fn parse_custom(method: &str, base: &str, verb: &str) -> (Route, Style) {
             ("POST", "import") => (Route::ScopeImport, Style::CustomMethod),
             ("GET", "export") => (Route::ScopeExport, Style::CustomMethod),
             ("GET", "capabilities") => (Route::ScopeCapabilities, Style::CustomMethod),
+            ("GET", "resolve-alias") => (Route::ScopeResolveAlias, Style::CustomMethod),
             _ => (Route::Unroutable, Style::None),
         };
     }
@@ -130,6 +132,10 @@ mod tests {
         // capabilities discovery resolves under both conventions too.
         assert_eq!(parse("GET", "/:capabilities").0, Route::ScopeCapabilities);
         assert_eq!(parse("GET", "/capabilities").0, Route::ScopeCapabilities);
+        // alias resolution (custom-method; name rides as ?name=). An id `resolve-alias` stays
+        // reachable via get (`GET /resolve-alias` → Get), since the verb is only the `:` suffix form.
+        assert_eq!(parse("GET", "/:resolve-alias").0, Route::ScopeResolveAlias);
+        assert_eq!(parse("GET", "/resolve-alias").0, Route::Get("resolve-alias".into()));
     }
 
     #[test]
