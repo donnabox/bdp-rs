@@ -119,5 +119,7 @@ advertised → fall back, don't retry) vs **limits-exceeded** (op advertised but
 its advertised limits, e.g. a batch past `max_batch`, a `List` condition kind not advertised, a
 selector when `selector:false` → the op exists, adjust the request). The latter needs its OWN
 `BdpError` variant + wire code, NOT `not_implemented`. Tightens the rule: a within-limits refusal of
-an advertised op is a hard FAIL; an over-limit refusal is legal but must carry the new code. Design
-shape (variant + status mapping + spec wording) owed next — see the reply to Shelly.
+an advertised op is a hard FAIL; an over-limit refusal is legal but must carry the new code. Full
+design (variant + 422/`limit-exceeded` mapping + draft normative wording + coordination plan) is in
+`LIMIT-EXCEEDED.md`. Routed to Donna for the ruling; the coordinated `BdpError` change is held until
+she rules.
