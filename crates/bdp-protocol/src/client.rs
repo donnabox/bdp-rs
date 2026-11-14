@@ -119,6 +119,9 @@ fn error_from(status: u16, body: &[u8], rid: &p::ResourceId) -> p::BdpError {
                 }),
             }
         }
+        // Lydia §71: create-fail-if-exists is an existence conflict with its own code, distinct from
+        // a declared constraint.
+        (409, Some("already-exists")) => p::BdpError::AlreadyExists(rid.clone()),
         (409, _) => p::BdpError::Conflict(p::ConstraintViolation::Cardinality {
             fromprop: String::new(),
             detail: format!("server returned 409 {:?}", code),
