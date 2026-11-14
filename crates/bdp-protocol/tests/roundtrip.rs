@@ -69,9 +69,11 @@ impl BdpScope for StubScope {
             PrimitiveCapabilities::Put(PutCaps {}),
             PrimitiveCapabilities::Delete(DeleteCaps { if_match: false }),
             PrimitiveCapabilities::Apply(ApplyCaps { max_writes: None, acyclicity: false }),
-            // An op the SERVER implements but RemoteScope does not forward — must be dropped by the
-            // client's intersection (it can't actually serve list over this spike's RemoteScope).
+            // list is now forwarded over the wire, so RemoteScope re-advertises it.
             PrimitiveCapabilities::List(ListCaps::default()),
+            // An op the SERVER implements but RemoteScope does NOT forward — must be dropped by the
+            // client's intersection (proving RemoteScope advertises only what it can serve).
+            PrimitiveCapabilities::Changes(ChangesCaps::default()),
         ]
     }
 
@@ -130,6 +132,17 @@ impl BdpScope for StubScope {
         let store = self.store.lock().await;
         let refs = store.values().map(|r| r.id().clone()).collect();
         Ok(p::BdpResult::ok(refs))
+    }
+
+    // Implemented (an empty feed is a valid changefeed) so advertising Changes stays honest — it is
+    // the op RemoteScope does NOT forward, used to prove the client drops non-forwarded caps.
+    async fn changes(
+        &self,
+        _page: p::Page,
+        _filter: Option<&p::ListFilter>,
+        _selector: Option<&p::Selector>,
+    ) -> Result<p::BdpResult<Vec<p::ChangeEvent>>, p::BdpError> {
+        Ok(p::BdpResult::ok(vec![]))
     }
 
     async fn apply(
@@ -299,12 +312,23 @@ async fn put_then_get_roundtrips_over_http() {
         assert!(has(|c| matches!(c, p::PrimitiveCapabilities::Put(_))));
         assert!(has(|c| matches!(c, p::PrimitiveCapabilities::Delete(_))));
         assert!(has(|c| matches!(c, p::PrimitiveCapabilities::Apply(_))));
+        // list is now forwarded over the wire, so it IS re-advertised.
+        assert!(has(|c| matches!(c, p::PrimitiveCapabilities::List(_))), "list is forwarded, so advertised");
         // Finding #2: the stub does NOT implement patch, so RemoteScope must NOT advertise it
         // (the old hardcoded cap set wrongly claimed patch → 501 on an advertised op).
         assert!(!has(|c| matches!(c, p::PrimitiveCapabilities::Patch(_))), "must not advertise unimplemented patch");
-        // The server advertises `list`, but RemoteScope does not forward it, so it must not
+        // The server advertises `changes`, but RemoteScope does not forward it, so it must not
         // re-advertise it — advertised⟹implemented applied to the client.
-        assert!(!has(|c| matches!(c, p::PrimitiveCapabilities::List(_))), "must not advertise an op it can't forward");
+        assert!(!has(|c| matches!(c, p::PrimitiveCapabilities::Changes(_))), "must not advertise an op it can't forward");
+
+        // 9) LIST over the wire — the transport-coverage gap Connie flagged. The stub returns its
+        //    stored resources; the refs round-trip through RemoteScope::list.
+        let listed = remote.list(&p::ListFilter::default(), p::Page::default()).await.expect("list ok");
+        let ids: std::collections::HashSet<String> =
+            listed.value.unwrap_or_default().iter().map(|r| r.id.0.to_string()).collect();
+        // note-3/note-4 were created via apply earlier and not deleted; note-1 was deleted.
+        assert!(ids.contains("note-3") && ids.contains("note-4"), "list returned {ids:?}");
+        assert!(!ids.contains("note-1"), "deleted note-1 absent from list: {ids:?}");
     };
 
     tokio::select! {
@@ -425,10 +449,11 @@ struct LimitStub;
 impl BdpScope for LimitStub {
     fn capabilities(&self) -> Vec<p::PrimitiveCapabilities> {
         use p::*;
-        // apply IS advertised, bounded at one write per call.
+        // apply + list are advertised, each bounded (maxWrites=1 / maxLimit=1).
         vec![
             PrimitiveCapabilities::Get(GetCaps { selector: false }),
             PrimitiveCapabilities::Apply(ApplyCaps { max_writes: Some(1), acyclicity: false }),
+            PrimitiveCapabilities::List(ListCaps { max_limit: Some(1), ..Default::default() }),
         ]
     }
 
@@ -438,6 +463,22 @@ impl BdpScope for LimitStub {
         _selector: Option<&p::Selector>,
     ) -> Result<p::BdpResult<p::Representation>, p::BdpError> {
         Err(p::BdpError::NotFound(r.clone()))
+    }
+
+    async fn list(
+        &self,
+        _filter: &p::ListFilter,
+        page: p::Page,
+    ) -> Result<p::BdpResult<Vec<p::ResourceId>>, p::BdpError> {
+        if page.limit.unwrap_or(0) > 1 {
+            // Advertised op, request past advertised maxLimit → over-limit (Connie's list case).
+            return Err(p::BdpError::LimitExceeded {
+                capability: "list".into(),
+                limit: "maxLimit".into(),
+                detail: format!("limit {} > advertised maxLimit 1", page.limit.unwrap()),
+            });
+        }
+        Ok(p::BdpResult::ok(vec![]))
     }
 
     async fn apply(
@@ -484,6 +525,20 @@ async fn over_limit_maps_to_limit_exceeded_over_http() {
         // A within-limit request (one write) is NOT refused — the op exists and the request fits.
         let ok = remote.apply(&[p::Write::Put { target: rid("a"), body: body("task", "{}") }]).await;
         assert!(ok.is_ok() && !ok.as_ref().unwrap().not_implemented, "within-limit apply must succeed: {ok:?}");
+
+        // LIST over-limit over the wire (Connie's case): a limit past the advertised maxLimit on an
+        // advertised op → limit-exceeded, now exercisable on the Protocol column, not just Direct.
+        let over = remote.list(&p::ListFilter::default(), p::Page { limit: Some(2), ..Default::default() }).await;
+        match over {
+            Err(p::BdpError::LimitExceeded { capability, limit, .. }) => {
+                assert_eq!(capability, "list");
+                assert_eq!(limit, "maxLimit");
+            }
+            other => panic!("expected list LimitExceeded, got {other:?}"),
+        }
+        // Within maxLimit succeeds.
+        let okl = remote.list(&p::ListFilter::default(), p::Page { limit: Some(1), ..Default::default() }).await;
+        assert!(okl.is_ok() && !okl.as_ref().unwrap().not_implemented, "within-limit list must succeed: {okl:?}");
     };
 
     tokio::select! {

@@ -1,6 +1,6 @@
 //! The CLIENT: `RemoteScope` IS a `BdpScope`, calling a `Server` over HTTP. The symmetry is the
 //! point — a remote scope substitutes for a local one at the same trait. It forwards only the
-//! primitives the spike maps (get/create/put/patch/delete/apply + resolve_alias); every other
+//! primitives the spike maps (get/list/create/put/patch/delete/apply + resolve_alias); every other
 //! primitive inherits the trait's `not_implemented` default.
 //!
 //! `capabilities()` PROXIES the backing scope's advertised set (fetched once at `connect`), so the
@@ -33,7 +33,7 @@ fn remote_forwards(cap: &p::PrimitiveCapabilities) -> bool {
     use p::PrimitiveCapabilities as C;
     matches!(
         cap,
-        C::Get(_) | C::Create(_) | C::Put(_) | C::Patch(_) | C::Delete(_) | C::Apply(_) | C::Aliases(_) | C::Unversioned(_)
+        C::Get(_) | C::List(_) | C::Create(_) | C::Put(_) | C::Patch(_) | C::Delete(_) | C::Apply(_) | C::Aliases(_) | C::Unversioned(_)
     )
 }
 
@@ -190,6 +190,43 @@ impl BdpScope for RemoteScope {
             Ok(p::BdpResult::not_implemented())
         } else {
             Err(error_from(resp.status, &resp.body, r))
+        }
+    }
+
+    async fn list(
+        &self,
+        filter: &p::ListFilter,
+        page: p::Page,
+    ) -> Result<p::BdpResult<Vec<p::ResourceId>>, p::BdpError> {
+        // GET /?filter=<pct JSON>&limit=&after=&from=. Empty filter → no param, so bare `GET /`.
+        let mut q: Vec<String> = Vec::new();
+        if !filter.0.is_empty() {
+            let json = serde_json::to_string(&crate::wire::filter_to_wire(filter)).unwrap();
+            q.push(format!("filter={}", pct_encode(&json)));
+        }
+        if let Some(limit) = page.limit {
+            q.push(format!("limit={limit}"));
+        }
+        if let Some(from) = &page.from {
+            q.push(format!("from={}", from.0));
+        }
+        if let Some(after) = &page.after {
+            q.push(format!("after={}", crate::http::b64url_encode(&after.0)));
+        }
+        let target = if q.is_empty() { "/".to_string() } else { format!("/?{}", q.join("&")) };
+        let resp = self.request("GET", &target, vec![], vec![]).await?;
+        if resp.status == 200 {
+            let wrefs: Vec<WireResourceId> = serde_json::from_slice(&resp.body)
+                .map_err(|e| p::BdpError::Backend(format!("bad list response: {e}")))?;
+            let refs = wrefs.into_iter().map(|w| w.to_trait()).collect();
+            let mut res = p::BdpResult::ok(refs);
+            res.protocol = crate::wire::protocol_from_headers(&resp);
+            Ok(res)
+        } else if resp.status == 501 {
+            Ok(p::BdpResult::not_implemented())
+        } else {
+            let rid = p::ResourceId::head(p::Scope::This, p::Id(Arc::from("")));
+            Err(error_from(resp.status, &resp.body, &rid))
         }
     }
 

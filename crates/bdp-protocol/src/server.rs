@@ -62,7 +62,7 @@ impl<S: BdpScope> Server<S> {
             Route::ScopeApply => self.do_apply(&req).await,
             Route::ScopeCapabilities => self.do_capabilities(),
             Route::ScopeResolveAlias => self.do_resolve_alias(&req).await,
-            Route::ScopeList => unmapped("list not mapped in the spike"),
+            Route::ScopeList => self.do_list(&req).await,
             Route::ScopeExport => unmapped("export not mapped in the spike"),
             Route::ScopeEval => unmapped("eval not mapped in the spike"),
             Route::ScopeImport => unmapped("import not mapped in the spike"),
@@ -97,6 +97,35 @@ impl<S: BdpScope> Server<S> {
                 }
                 None => unmapped("resolve_alias not implemented by this scope"),
             },
+            Err(e) => problem_response(&e),
+        }
+    }
+
+    /// list — the scope's current resources under a flat filter + paging. `GET /{scope}` with the
+    /// filter as a `?filter=` JSON param and `?limit=`/`?after=`/`?from=` paging. An over-limit
+    /// request (a condition kind or `limit` past the advertised `ListCaps`) surfaces as the backend's
+    /// `LimitExceeded` → 422 `limit-exceeded`, now exercisable over the wire.
+    async fn do_list(&self, req: &HttpRequest) -> HttpResponse {
+        let filter = match req.query.get("filter") {
+            Some(f) => match serde_json::from_str::<Vec<crate::wire::WireListCondition>>(f) {
+                Ok(w) => crate::wire::filter_from_wire(w),
+                Err(e) => return HttpResponse::json(400, problem_body(400, "bad-request", &format!("bad filter: {e}"))),
+            },
+            None => p::ListFilter::default(),
+        };
+        let page = p::Page {
+            after: req.query.get("after").map(|c| p::Cursor(bytes::Bytes::from(crate::http::b64url_decode(c)))),
+            from: req.query.get("from").and_then(|s| s.parse::<u64>().ok()).map(p::Ordinal),
+            limit: req.query.get("limit").and_then(|s| s.parse::<u32>().ok()),
+        };
+        match self.scope.list(&filter, page).await {
+            Ok(res) if res.not_implemented => unmapped("list not implemented by this scope"),
+            Ok(res) => {
+                let protocol = res.protocol.clone();
+                let refs = res.value.unwrap_or_default();
+                let wire: Vec<WireResourceId> = refs.iter().map(WireResourceId::from_trait).collect();
+                attach(HttpResponse::json(200, serde_json::to_vec(&wire).unwrap()), &protocol)
+            }
             Err(e) => problem_response(&e),
         }
     }

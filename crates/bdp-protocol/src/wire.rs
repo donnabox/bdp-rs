@@ -400,6 +400,91 @@ impl WireWrite {
     }
 }
 
+// ---- ListFilter (the flat conjunction `list` takes) -----------------------------
+// Externally tagged, lowercase op keys. Mirrors `bdp_primitives::ListCondition` so a filter rides
+// `list`'s query (`GET /{scope}?filter=<pct-encoded JSON array>`). The condition KINDS must flow so
+// a backend can reject an over-limit request (a kind not in the advertised `conditions`, or a
+// `limit` past `maxLimit`) with `limit-exceeded` over the wire. `ListCondition` is NOT
+// `#[non_exhaustive]`, so this match is total (a new variant is a compile error here — intended).
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum WireListCondition {
+    #[serde(rename = "compare")]
+    Compare { field: Vec<String>, op: String, value: Box<RawValue> },
+    #[serde(rename = "matches")]
+    Matches { field: Vec<String>, pattern: String, using: String },
+    #[serde(rename = "has")]
+    Has { field: Vec<String> },
+    #[serde(rename = "missing")]
+    Missing { field: Vec<String> },
+    #[serde(rename = "contains")]
+    Contains { field: Vec<String>, value: Box<RawValue> },
+    #[serde(rename = "containsAny")]
+    ContainsAny { field: Vec<String>, values: Vec<Box<RawValue>> },
+    #[serde(rename = "excludes")]
+    Excludes { field: Vec<String>, value: Box<RawValue> },
+    #[serde(rename = "isType")]
+    IsType { #[serde(rename = "type")] type_: String, exact: bool },
+}
+
+fn compare_op_to_str(o: p::CompareOp) -> &'static str {
+    use p::CompareOp as O;
+    match o { O::Eq => "eq", O::Ne => "ne", O::Lt => "lt", O::Le => "le", O::Gt => "gt", O::Ge => "ge", O::In => "in" }
+}
+fn compare_op_from_str(s: &str) -> p::CompareOp {
+    use p::CompareOp as O;
+    match s { "ne" => O::Ne, "lt" => O::Lt, "le" => O::Le, "gt" => O::Gt, "ge" => O::Ge, "in" => O::In, _ => O::Eq }
+}
+fn match_kind_to_str(k: p::MatchKind) -> &'static str {
+    use p::MatchKind as M;
+    match k { M::Substring => "substring", M::Glob => "glob", M::Regex => "regex" }
+}
+fn match_kind_from_str(s: &str) -> p::MatchKind {
+    use p::MatchKind as M;
+    match s { "glob" => M::Glob, "regex" => M::Regex, _ => M::Substring }
+}
+
+impl WireListCondition {
+    pub fn from_trait(c: &p::ListCondition) -> Self {
+        use p::ListCondition as C;
+        let fp = |f: &p::FieldPath| f.0.clone();
+        match c {
+            C::Compare { field, op, value } => WireListCondition::Compare { field: fp(field), op: compare_op_to_str(*op).into(), value: raw_to_value(value) },
+            C::Matches { field, pattern, using } => WireListCondition::Matches { field: fp(field), pattern: pattern.clone(), using: match_kind_to_str(*using).into() },
+            C::Has { field } => WireListCondition::Has { field: fp(field) },
+            C::Missing { field } => WireListCondition::Missing { field: fp(field) },
+            C::Contains { field, value } => WireListCondition::Contains { field: fp(field), value: raw_to_value(value) },
+            C::ContainsAny { field, values } => WireListCondition::ContainsAny { field: fp(field), values: values.iter().map(raw_to_value).collect() },
+            C::Excludes { field, value } => WireListCondition::Excludes { field: fp(field), value: raw_to_value(value) },
+            C::IsType { r#type, exact } => WireListCondition::IsType { type_: r#type.0.clone(), exact: *exact },
+        }
+    }
+
+    pub fn into_trait(self) -> p::ListCondition {
+        use p::ListCondition as C;
+        let fp = p::FieldPath;
+        match self {
+            WireListCondition::Compare { field, op, value } => C::Compare { field: fp(field), op: compare_op_from_str(&op), value: value_to_raw(&value) },
+            WireListCondition::Matches { field, pattern, using } => C::Matches { field: fp(field), pattern, using: match_kind_from_str(&using) },
+            WireListCondition::Has { field } => C::Has { field: fp(field) },
+            WireListCondition::Missing { field } => C::Missing { field: fp(field) },
+            WireListCondition::Contains { field, value } => C::Contains { field: fp(field), value: value_to_raw(&value) },
+            WireListCondition::ContainsAny { field, values } => C::ContainsAny { field: fp(field), values: values.iter().map(|v| value_to_raw(v)).collect() },
+            WireListCondition::Excludes { field, value } => C::Excludes { field: fp(field), value: value_to_raw(&value) },
+            WireListCondition::IsType { type_, exact } => C::IsType { r#type: p::RelativeId(type_), exact },
+        }
+    }
+}
+
+/// Encode a `ListFilter` for `list`'s `?filter=` query param.
+pub fn filter_to_wire(f: &p::ListFilter) -> Vec<WireListCondition> {
+    f.0.iter().map(WireListCondition::from_trait).collect()
+}
+/// Decode the `?filter=` query param back to a `ListFilter`.
+pub fn filter_from_wire(w: Vec<WireListCondition>) -> p::ListFilter {
+    p::ListFilter(w.into_iter().map(WireListCondition::into_trait).collect())
+}
+
 // ---- Problem (RFC 9457 error body) ----------------------------------------------
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -752,6 +837,38 @@ mod tests {
         assert_eq!(card.code, "constraint-violation");
         assert_eq!(card.constraint.as_deref(), Some("cardinality"));
         assert!(card.conflicts_with.is_none());
+    }
+
+    #[test]
+    fn list_filter_roundtrips_through_the_query_json() {
+        use bytes::Bytes;
+        let filter = p::ListFilter(vec![
+            p::ListCondition::Compare {
+                field: p::FieldPath(vec!["properties".into(), "status".into()]),
+                op: p::CompareOp::Ne,
+                value: p::RawJson(Bytes::from_static(b"\"done\"")),
+            },
+            p::ListCondition::IsType { r#type: p::RelativeId("BeadType/task".into()), exact: false },
+        ]);
+        // Encode exactly as `list`'s `?filter=` param would, then decode.
+        let json = serde_json::to_string(&filter_to_wire(&filter)).unwrap();
+        let back = filter_from_wire(serde_json::from_str(&json).unwrap());
+        assert_eq!(back.0.len(), 2);
+        match &back.0[0] {
+            p::ListCondition::Compare { field, op, value } => {
+                assert_eq!(field.0, vec!["properties", "status"]);
+                assert_eq!(*op, p::CompareOp::Ne);
+                assert_eq!(std::str::from_utf8(&value.0).unwrap(), "\"done\"");
+            }
+            other => panic!("expected Compare, got {other:?}"),
+        }
+        match &back.0[1] {
+            p::ListCondition::IsType { r#type, exact } => {
+                assert_eq!(r#type.0, "BeadType/task");
+                assert!(!exact);
+            }
+            other => panic!("expected IsType, got {other:?}"),
+        }
     }
 
     #[test]

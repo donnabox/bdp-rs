@@ -167,3 +167,18 @@ advertised capability. Trait + spike binding landed:
   `propertiesSchema`/`NamedDecl` declares `unique`, the general constraint vocabulary) is
   kinds-thrust + type-schema co-design WITH DONNA — not pinned, not here. Alias is its first user and
   rides whatever that lands; for now the machinery is reused and enforced generically.
+
+## K. list forwarded over the wire — closes the transport-coverage gap (Connie §8)
+RemoteScope didn't forward `list`, so list/query conformance cases (incl. the over-limit ones) ran
+only on each backend's Direct column and SKIPPED Protocol/Mixed. Fixed:
+- **Binding:** `GET /{scope}?filter=<pct JSON>&limit=&after=<b64url>&from=<ordinal>` → a ref list
+  (`Vec<WireResourceId>`, 200), `501`→`not_implemented`. The filter is a `WireListCondition` array
+  (externally tagged, mirrors `ListCondition`'s 8 arms) so the condition KINDS reach the backend —
+  an over-limit request (a kind not in advertised `conditions`, or `limit` past `maxLimit`) now
+  surfaces as `LimitExceeded`→422 `limit-exceeded` over the wire, not just on Direct.
+- `list` added to `RemoteScope`'s forwarded set, so the caps-proxy carries `ListCaps` and the client
+  advertises list like the other ops.
+- Tested: list refs round-trip over HTTP; a list `limit` past `maxLimit` → `limit-exceeded`; filter
+  round-trips through the query JSON; the caps drop-test moved to `changes` (still non-forwarded).
+- `list` has no `selector` param, so the "selector when selector:false" over-limit case lives on
+  `get`/other ops, not here.
