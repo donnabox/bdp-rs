@@ -1,0 +1,196 @@
+//! Spike acceptance: stand a `Server` over an in-memory stub `BdpScope` and round-trip
+//! `put` → `get` (plus `create`, a pinned `get`, a missing `get`, and `delete`) through
+//! `RemoteScope` over REAL HTTP on localhost. If a remote scope is drop-in for a local one,
+//! these calls read exactly like local trait calls.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+
+use bytes::Bytes;
+use tokio::sync::Mutex;
+
+use bdp_primitives as p;
+use bdp_primitives::BdpScope;
+use bdp_protocol::{RemoteScope, Server};
+
+// ---- an in-memory stub scope: get / create / put / delete -----------------------
+
+#[derive(Default)]
+struct StubScope {
+    store: Mutex<HashMap<String, p::Representation>>,
+    seq: AtomicU64,
+}
+
+impl StubScope {
+    fn next_rev(&self) -> p::Rev {
+        let n = self.seq.fetch_add(1, Ordering::SeqCst) + 1;
+        p::Rev(Arc::from(format!("rev-{n}").as_str()))
+    }
+
+    fn make_bead(&self, id: &p::Id, body: &p::CreateBody, rev: p::Rev) -> p::Representation {
+        p::Representation::Bead {
+            id: p::ResourceId { scope: p::Scope::This, id: id.clone(), rev: Some(rev) },
+            kind: body.kind.clone(),
+            r#type: body.r#type.clone(),
+            created_at: p::Timestamp(Arc::from("2026-11-13T00:00:00Z")),
+            properties: body.properties.clone(),
+            metadata: body.metadata.clone(),
+            provenance: p::Provenance {
+                principals: vec![],
+                inception: p::Inception::Create,
+                committed_at: p::Timestamp(Arc::from("2026-11-13T00:00:00Z")),
+                message: None,
+                previous_revision: None,
+            },
+        }
+    }
+
+    async fn write(&self, id: p::Id, body: p::CreateBody, op: p::ChangeOp) -> p::BdpResult<p::WriteResult> {
+        let rev = self.next_rev();
+        let rep = self.make_bead(&id, &body, rev.clone());
+        let mut store = self.store.lock().await;
+        let existed = store.insert(id.0.to_string(), rep).is_some();
+        let mut res = p::BdpResult::ok(p::WriteResult {
+            reference: p::ResourceId { scope: p::Scope::This, id, rev: Some(rev.clone()) },
+            created: !existed,
+            op,
+        });
+        res.protocol.rev = Some(rev);
+        res
+    }
+}
+
+impl BdpScope for StubScope {
+    fn capabilities(&self) -> Vec<p::PrimitiveCapabilities> {
+        vec![p::PrimitiveCapabilities::Get(p::GetCaps { selector: false })]
+    }
+
+    async fn get(
+        &self,
+        r: &p::ResourceId,
+        _selector: Option<&p::Selector>,
+    ) -> Result<p::BdpResult<p::Representation>, p::BdpError> {
+        let store = self.store.lock().await;
+        match store.get(&r.id.0.to_string()) {
+            Some(rep) => Ok(p::BdpResult::ok(rep.clone())),
+            None => Err(p::BdpError::NotFound(r.clone())),
+        }
+    }
+
+    async fn create(
+        &self,
+        id: Option<p::Id>,
+        body: p::CreateBody,
+    ) -> Result<p::BdpResult<p::WriteResult>, p::BdpError> {
+        let id = id.unwrap_or_else(|| p::Id(Arc::from(format!("auto-{}", self.next_rev().0).as_str())));
+        if self.store.lock().await.contains_key(&id.0.to_string()) {
+            return Err(p::BdpError::Conflict(p::ConstraintViolation::Uniqueness {
+                fromprop: "id".into(),
+                to: p::ResourceId::head(p::Scope::This, id),
+            }));
+        }
+        Ok(self.write(id, body, p::ChangeOp::Create).await)
+    }
+
+    async fn put(
+        &self,
+        target: p::ResourceId,
+        body: p::CreateBody,
+    ) -> Result<p::BdpResult<p::WriteResult>, p::BdpError> {
+        Ok(self.write(target.id, body, p::ChangeOp::Update).await)
+    }
+
+    async fn delete(
+        &self,
+        target: p::ResourceId,
+        _if_rev: Option<p::Rev>,
+    ) -> Result<p::BdpResult<p::WriteResult>, p::BdpError> {
+        self.store.lock().await.remove(&target.id.0.to_string());
+        let rev = self.next_rev();
+        let mut res = p::BdpResult::ok(p::WriteResult {
+            reference: p::ResourceId { scope: p::Scope::This, id: target.id, rev: Some(rev.clone()) },
+            created: false,
+            op: p::ChangeOp::Delete,
+        });
+        res.protocol.rev = Some(rev);
+        Ok(res)
+    }
+}
+
+// ---- helpers --------------------------------------------------------------------
+
+fn body(kind: &str, props: &str) -> p::CreateBody {
+    p::CreateBody {
+        kind: p::Kind(Arc::from(kind)),
+        r#type: p::ResourceId::head(p::Scope::This, p::Id(Arc::from("BeadType/task"))),
+        properties: p::RawJson(Bytes::copy_from_slice(props.as_bytes())),
+        metadata: p::RawJson(Bytes::new()),
+    }
+}
+
+fn rid(id: &str) -> p::ResourceId {
+    p::ResourceId::head(p::Scope::This, p::Id(Arc::from(id)))
+}
+
+// ---- the acceptance test --------------------------------------------------------
+
+#[tokio::test]
+async fn put_then_get_roundtrips_over_http() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = Server::new(StubScope::default());
+    let remote = RemoteScope::new(addr.to_string());
+
+    // Run the server loop and the client scenario concurrently on one task (no spawn → the
+    // trait's non-Send async futures are fine); the scenario completes and drops the server.
+    let scenario = async {
+        // 1) PUT a bead, then GET it back — the core round-trip.
+        let w = remote
+            .put(rid("note-1"), body("task", r#"{"title":"hello","done":false}"#))
+            .await
+            .expect("put ok");
+        let put_rev = w.protocol.rev.clone().expect("put returns a rev");
+        assert_eq!(w.value.as_ref().unwrap().reference.id.0.as_ref(), "note-1");
+
+        let got = remote.get(&rid("note-1"), None).await.expect("get ok");
+        let rep = got.value.expect("get has a value");
+        match &rep {
+            p::Representation::Bead { id, kind, properties, .. } => {
+                assert_eq!(id.id.0.as_ref(), "note-1");
+                assert_eq!(id.rev.as_ref().unwrap().0.as_ref(), put_rev.0.as_ref());
+                assert_eq!(kind.0.as_ref(), "task");
+                let v: serde_json::Value = serde_json::from_slice(&properties.0).unwrap();
+                assert_eq!(v["title"], "hello");
+                assert_eq!(v["done"], false);
+            }
+            other => panic!("expected a Bead, got {other:?}"),
+        }
+
+        // 2) Pinned GET at that exact revision still resolves.
+        let pinned = p::ResourceId::pinned(p::Scope::This, p::Id(Arc::from("note-1")), put_rev.clone());
+        let got2 = remote.get(&pinned, None).await.expect("pinned get ok");
+        assert!(got2.value.is_some());
+
+        // 3) CREATE a fresh bead (server allocates nothing here; client proposes the id).
+        let c = remote
+            .create(Some(p::Id(Arc::from("note-2"))), body("task", r#"{"title":"second"}"#))
+            .await
+            .expect("create ok");
+        assert!(c.value.as_ref().unwrap().created, "create mints the resource");
+
+        // 4) GET a missing resource → NotFound maps back across the wire.
+        let missing = remote.get(&rid("does-not-exist"), None).await;
+        assert!(matches!(missing, Err(p::BdpError::NotFound(_))), "got {missing:?}");
+
+        // 5) DELETE then GET → gone.
+        remote.delete(rid("note-1"), None).await.expect("delete ok");
+        let after = remote.get(&rid("note-1"), None).await;
+        assert!(matches!(after, Err(p::BdpError::NotFound(_))), "got {after:?}");
+    };
+
+    tokio::select! {
+        r = server.serve(listener) => { r.unwrap(); }
+        _ = scenario => {}
+    }
+}
