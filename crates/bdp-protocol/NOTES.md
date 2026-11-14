@@ -140,11 +140,16 @@ advertised capability. Trait + spike binding landed:
   Tested: pinned alias → `doc-1@rev-7`, unpinned → latest, missing name → 404; cap proxies.
 - **Backends (Shelly's wave):** advertise + implement per ability — pg/dolt indexed via the name
   index, fs index-or-scan, terminus as able.
-- **Uniqueness — Lydia ruled (§69), wire code LANDED:** (1) a uniqueness violation → `409` with the
-  GENERAL `uniqueness` problem code (reusing `ConstraintViolation::Uniqueness`), distinct from the
-  generic `conflict`; the specific property + existing holder ride as STRUCTURED fields
-  (`property`/`conflictsWith`) so a client branches on `uniqueness` yet still sees it was the alias
-  name. (2) Enforcement is the general mechanism, scoped to **kind ⊑ alias by kind-path PREFIX**
+- **Uniqueness — Lydia ruled (§69→§70), wire code LANDED:** (1) the whole `ConstraintViolation`
+  family shares ONE problem code **`constraint-violation`** (`409`, the kebab of the enum category);
+  the specific constraint is a STRUCTURED discriminator field `constraint` (e.g. `"uniqueness"`), so
+  new constraint types ride the same code instead of proliferating codes. Uniqueness carries the
+  blessed `property`/`conflictsWith` (the client branch point); cycle/cardinality ride the same code
+  with the `constraint` discriminator + detail (richer fields await the Types co-design). NB I
+  unified ALL `Conflict` variants under this code (not just uniqueness), since leaving cycle/
+  cardinality on `conflict` would be the code proliferation §70 forbids — flagged to Shelly/Lydia to
+  confirm the cycle/cardinality discriminator names. (2) Enforcement is the general mechanism, scoped
+  to **kind ⊑ alias by kind-path PREFIX**
   (families are dead, §30) — that's backend + kind-path storage (Shelly's query-performs work, which
   reuses the same kind-path column as `isType{exact:false}`), NOT this crate. Wire mapping landed in
   `wire.rs` (`from_error`) + `client.rs` (`error_from` reconstructs it); `uniqueness` code spelling
