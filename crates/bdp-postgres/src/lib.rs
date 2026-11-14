@@ -484,6 +484,7 @@ impl BdpScope for PgScope {
     fn capabilities(&self) -> Vec<PrimitiveCapabilities> {
         vec![
             PrimitiveCapabilities::Get(GetCaps { selector: false }),
+            PrimitiveCapabilities::Resolve(ResolveCaps { selector: false, max_batch: None }),
             PrimitiveCapabilities::Create(CreateCaps { server_allocates_id: true, client_proposed_id: true }),
             PrimitiveCapabilities::Put(PutCaps {}),
             PrimitiveCapabilities::Delete(DeleteCaps { if_match: true }),
@@ -552,6 +553,28 @@ impl BdpScope for PgScope {
             },
         };
         Ok(BdpResult::ok(rep).with_protocol(ProtocolMeta { rev: Some(Rev(rev.into())), ..Default::default() }))
+    }
+
+    /// resolve — batch read. Each ref maps to Present / Absent (unknown id) / Erased (tombstoned),
+    /// reusing `get`'s single-ref semantics so the Present/Absent/Erased decision lives in one place.
+    /// (A batched `id = any($1)` query is a later optimization; per-ref is correct and keeps parity
+    /// with `get`.)
+    async fn resolve(&self, refs: &[ResourceId], selector: Option<&Selector>)
+        -> Result<BdpResult<Vec<ResolvedRepresentation>>, BdpError> {
+        let mut out = Vec::with_capacity(refs.len());
+        for r in refs {
+            let resolved = match self.get(r, selector).await {
+                Ok(res) => match res.value {
+                    Some(rep) => ResolvedRepresentation::Present(rep),
+                    None => ResolvedRepresentation::Absent,
+                },
+                Err(BdpError::NotFound(_)) => ResolvedRepresentation::Absent,
+                Err(BdpError::Erased { at, .. }) => ResolvedRepresentation::Erased(at),
+                Err(e) => return Err(e),
+            };
+            out.push(resolved);
+        }
+        Ok(BdpResult::ok(out))
     }
 
     async fn create(&self, id: Option<Id>, body: CreateBody) -> Result<BdpResult<ResourceId>, BdpError> {
@@ -757,6 +780,27 @@ mod tests {
         s.delete(ResourceId::head(Scope::This, id.clone()), None).await.unwrap();
         let got = s.get(&ResourceId::head(Scope::This, id.clone()), None).await;
         assert!(matches!(got, Err(BdpError::Erased { .. })), "got {got:?}");
+    }
+
+    #[tokio::test]
+    async fn resolve_batch_present_absent_erased() {
+        let s = scope().await;
+        let present = Id("r-present".into());
+        let erased = Id("r-erased".into());
+        s.put(ResourceId::head(Scope::This, present.clone()), body("Task", r#"{"status":"open"}"#)).await.unwrap();
+        s.put(ResourceId::head(Scope::This, erased.clone()), body("Task", "{}")).await.unwrap();
+        s.delete(ResourceId::head(Scope::This, erased.clone()), None).await.unwrap();
+        // order is preserved; a never-created id resolves Absent (not an error)
+        let refs = vec![
+            ResourceId::head(Scope::This, present.clone()),
+            ResourceId::head(Scope::This, Id("r-missing".into())),
+            ResourceId::head(Scope::This, erased.clone()),
+        ];
+        let v = s.resolve(&refs, None).await.unwrap().value.unwrap();
+        assert_eq!(v.len(), 3);
+        assert!(matches!(v[0], ResolvedRepresentation::Present(Representation::Bead { .. })), "present; got {:?}", v[0]);
+        assert!(matches!(v[1], ResolvedRepresentation::Absent), "absent; got {:?}", v[1]);
+        assert!(matches!(v[2], ResolvedRepresentation::Erased(_)), "erased; got {:?}", v[2]);
     }
 
     #[tokio::test]
