@@ -196,6 +196,41 @@ impl InMemScope {
         out
     }
 
+    /// Current-state ids for a native evaluator (Lumen / `bdp-eval`'s `EvalSource::scan`): every
+    /// resource in THIS scope whose latest revision is live (head `op != "delete"`), sorted by id.
+    /// The same latest-rev-per-id, tombstone-excluding projection `list` filters over — lifted to a
+    /// sync, trait-free accessor so the eval adapter needs no async bridge and never reaches into the
+    /// private `Store` (nor has to re-derive the head/tombstone subtlety).
+    pub fn current_ids(&self) -> Vec<String> {
+        let store = self.store.read().unwrap();
+        let mut ids: Vec<String> = store
+            .by_id
+            .iter()
+            .filter(|((scope, _), _)| scope == &self.scope_name)
+            .filter_map(|(_, positions)| positions.last().map(|&pos| &store.log[pos]))
+            .filter(|row| row.op != "delete")
+            .map(|row| row.id.clone())
+            .collect();
+        ids.sort();
+        ids
+    }
+
+    /// Current-state of one resource for the evaluator (`EvalSource::resource`): its kind as a path
+    /// (the `/`-split `kind`, e.g. `"bead/Issue"` → `["bead","Issue"]`, so kind-prefix predicates
+    /// work) and its properties as a JSON value, read from the latest live revision. `None` if the id
+    /// is absent or its head is a tombstone — matching what `current_ids`/`list` would omit.
+    pub fn current_resource(&self, id: &str) -> Option<(Vec<String>, serde_json::Value)> {
+        let store = self.store.read().unwrap();
+        let head = store.head(&self.scope_name, id)?;
+        if head.op == "delete" {
+            return None;
+        }
+        let kind_path = head.kind.split('/').map(str::to_string).collect();
+        let props = serde_json::from_str(head.properties.as_deref().unwrap_or("{}"))
+            .unwrap_or_else(|_| serde_json::Value::Object(Default::default()));
+        Some((kind_path, props))
+    }
+
     fn scope_str(&self, s: &Scope) -> String {
         match s {
             Scope::This => self.scope_name.clone(),
