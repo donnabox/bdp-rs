@@ -26,6 +26,13 @@ pub struct PgScope {
     scope_name: String,
 }
 
+/// Traversal direction — the SQL pivot: forward follows from->to, reverse to->from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Direction {
+    Forward,
+    Reverse,
+}
+
 struct Head {
     rev: String,
     op: String,
@@ -124,6 +131,56 @@ impl PgScope {
             .await
             .map_err(be)?;
         Ok(row.is_some())
+    }
+
+    /// walk — the edges-backed traversal (the BDPAst walk-op lowering target). From `from`, follow
+    /// the relationship (filtered by `prop` and/or `family`) in `direction`, up to `depth` hops
+    /// (None = full transitive closure), returning the reachable ids. One recursive CTE; forward
+    /// pivots from->to, reverse to->from. (Cross-scope targets return under this scope for now.)
+    pub async fn walk(
+        &self,
+        from: &ResourceId,
+        prop: Option<&str>,
+        family: Option<&str>,
+        direction: Direction,
+        depth: Option<u32>,
+    ) -> Result<Vec<ResourceId>, BdpError> {
+        if prop.is_none() && family.is_none() {
+            return Err(BdpError::Unprocessable("walk: prop or family required".into()));
+        }
+        let scope = self.scope_str(&from.scope);
+        let from_id = from.id.0.to_string();
+        let prop_s = prop.unwrap_or("").to_string();
+        let fam_s = family.unwrap_or("").to_string();
+        let depth_i = depth.map(|d| d as i32);
+        let (seed_key, seed_val, step_join, step_val) = match direction {
+            Direction::Forward => ("from_id", "to_id", "e.from_id = r.node", "e.to_id"),
+            Direction::Reverse => ("to_id", "from_id", "e.to_id = r.node", "e.from_id"),
+        };
+        let depth_clause = if depth_i.is_some() { " and r.d < $5" } else { "" };
+        // $3/$4 filter on prop/family; an empty string disables that side. The recursive step
+        // re-applies the same relationship filter, so a walk stays within one relationship family.
+        let sql = format!(
+            "with recursive reach(node, d) as ( \
+                select {seed_val}, 1 from edges \
+                  where scope = $1 and {seed_key} = $2 \
+                    and ($3 = '' or fromprop = $3) and ($4 = '' or family = $4) \
+                union \
+                select {step_val}, r.d + 1 from edges e join reach r on {step_join} \
+                  where e.scope = $1 \
+                    and ($3 = '' or e.fromprop = $3) and ($4 = '' or e.family = $4){depth_clause} \
+             ) select distinct node from reach"
+        );
+        let mut params: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> =
+            vec![&scope, &from_id, &prop_s, &fam_s];
+        if let Some(d) = &depth_i {
+            params.push(d);
+        }
+        let rows = self.client.query(&sql, &params).await.map_err(be)?;
+        Ok(rows
+            .iter()
+            .map(|r| ResourceId::head(Scope::Named(ScopeName(scope.clone().into())), Id(r.get::<_, String>(0).into())))
+            .collect())
     }
 
     /// Test/inspection hook: the current derived edges for a holder as (fromprop, to_id, family).
@@ -715,5 +772,53 @@ mod tests {
         assert_eq!(ids(s.list(&is_bug, Page::default()).await.unwrap().value.unwrap()), vec!["y".to_string()]);
         let limited = s.list(&ListFilter::default(), Page { limit: Some(1), ..Default::default() }).await.unwrap().value.unwrap();
         assert_eq!(limited.len(), 1);
+    }
+
+    // --- walk: edges-backed traversal (forward/reverse/transitive) ---
+
+    fn sorted_ids(mut v: Vec<ResourceId>) -> Vec<String> {
+        v.sort_by(|a, b| a.id.0.cmp(&b.id.0));
+        v.iter().map(|r| r.id.0.to_string()).collect()
+    }
+
+    #[tokio::test]
+    async fn walk_forward_reverse_and_depth() {
+        let s = scope().await;
+        // chain a -> b -> c -> d (each dependsOn the next)
+        for (id, to) in [("a", "b"), ("b", "c"), ("c", "d")] {
+            s.put(ResourceId::head(Scope::This, Id(id.into())), dep(to)).await.unwrap();
+        }
+        s.put(ResourceId::head(Scope::This, Id("d".into())), body("Task", "{}")).await.unwrap();
+        let a = ResourceId::head(Scope::This, Id("a".into()));
+        let d = ResourceId::head(Scope::This, Id("d".into()));
+        // forward transitive closure from a -> b, c, d
+        let f = s.walk(&a, Some("dependsOn"), None, Direction::Forward, None).await.unwrap();
+        assert_eq!(sorted_ids(f), vec!["b", "c", "d"]);
+        // forward depth 1 from a -> b only
+        let f1 = s.walk(&a, Some("dependsOn"), None, Direction::Forward, Some(1)).await.unwrap();
+        assert_eq!(sorted_ids(f1), vec!["b"]);
+        // reverse from d (what leads to d) -> a, b, c
+        let r = s.walk(&d, Some("dependsOn"), None, Direction::Reverse, None).await.unwrap();
+        assert_eq!(sorted_ids(r), vec!["a", "b", "c"]);
+    }
+
+    #[tokio::test]
+    async fn walk_cost_on_a_long_chain() {
+        let s = scope().await;
+        let n = 500usize;
+        for i in 0..n {
+            s.put(ResourceId::head(Scope::This, Id(format!("n{i}").into())), dep(&format!("n{}", i + 1)))
+                .await
+                .unwrap();
+        }
+        s.put(ResourceId::head(Scope::This, Id(format!("n{n}").into())), body("Task", "{}")).await.unwrap();
+        let t = std::time::Instant::now();
+        let reached = s
+            .walk(&ResourceId::head(Scope::This, Id("n0".into())), Some("dependsOn"), None, Direction::Forward, None)
+            .await
+            .unwrap();
+        let elapsed = t.elapsed();
+        assert_eq!(reached.len(), n, "closure over a {n}-deep chain reaches n1..n{n}");
+        println!("walk: forward transitive closure over a {n}-deep chain = {} nodes in {elapsed:?}", reached.len());
     }
 }
