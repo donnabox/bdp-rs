@@ -793,6 +793,36 @@ fn neighbors(
     }
 }
 
+/// Map a bdp-eval failure onto the scope's error surface.
+fn eval_err_to_bdp(e: bdp_eval::EvalError) -> BdpError {
+    use bdp_eval::EvalError;
+    match e {
+        EvalError::NotImplemented(op) => {
+            BdpError::Unprocessable(format!("eval: operator not yet supported: {op}"))
+        }
+        EvalError::Parse(m) => BdpError::Unprocessable(format!("eval: malformed query: {m}")),
+        EvalError::BadField(f) => BdpError::Unprocessable(format!("eval: bad field: {f}")),
+        EvalError::TypeError(m) => BdpError::Unprocessable(format!("eval: type error: {m}")),
+    }
+}
+
+/// The evaluator's native view of this scope: its current-state projection, lifted to bdp-eval's
+/// backend-independent `EvalSource` via the sync accessors (no async bridge, no reach into `Store`).
+impl bdp_eval::EvalSource for InMemScope {
+    fn scan(&self) -> Vec<bdp_eval::ResId> {
+        self.current_ids()
+    }
+    fn resource(&self, id: &bdp_eval::ResId) -> Option<bdp_eval::Resource> {
+        self.current_resource(id).map(|(kind_path, properties)| bdp_eval::Resource {
+            id: id.clone(),
+            kind_path,
+            properties,
+        })
+    }
+    // outbound/inbound default to empty: graph traversal is deferred in bdp-eval. When it lands,
+    // inmem already has walk/edges (outbound = walk Forward depth 1, inbound = Reverse) to feed it.
+}
+
 impl BdpScope for InMemScope {
     fn capabilities(&self) -> Vec<PrimitiveCapabilities> {
         vec![
@@ -819,7 +849,29 @@ impl BdpScope for InMemScope {
                 sort: false,
                 max_limit: None,
             }),
+            // evaluate — native Lumen query evaluation (bdp-eval) over this scope's current state.
+            PrimitiveCapabilities::Evaluate(EvaluateCaps { lumen_ast: true, ..Default::default() }),
         ]
+    }
+
+    /// evaluate — run a native Lumen query (bdp-eval) over this scope's CURRENT state, returning the
+    /// matching resource ids as a JSON array. **The first native Lumen evaluation on a live scope:**
+    /// the wire `LumenAst` parses to bdp-eval's internal AST (provisional until Rachel's §66/67 pin),
+    /// then runs over the `EvalSource` this scope implements natively via its sync accessors (no
+    /// block_on). Non-`LumenAst` expression forms are not implemented. Pure/read-only.
+    async fn evaluate(&self, expr: Expr<'_>) -> Result<BdpResult<Value>, BdpError> {
+        let raw = match expr {
+            Expr::LumenAst(LumenAst(raw)) => raw,
+            _ => return Ok(BdpResult::not_implemented()),
+        };
+        let ast: serde_json::Value = serde_json::from_slice(raw.0.as_ref())
+            .map_err(|e| BdpError::Unprocessable(format!("eval: LumenAst not valid JSON: {e}")))?;
+        let query = bdp_eval::parse_query(&ast).map_err(eval_err_to_bdp)?;
+        let ids = bdp_eval::eval_query(&query, self).map_err(eval_err_to_bdp)?;
+        let result =
+            serde_json::Value::Array(ids.into_iter().map(serde_json::Value::String).collect());
+        let bytes = serde_json::to_vec(&result).map_err(|e| BdpError::Backend(e.to_string()))?;
+        Ok(BdpResult::ok(Value(RawJson(Bytes::from(bytes)))))
     }
 
     async fn get(&self, r: &ResourceId, _selector: Option<&Selector>) -> Result<BdpResult<Representation>, BdpError> {

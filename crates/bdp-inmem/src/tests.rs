@@ -542,3 +542,39 @@ async fn current_state_accessors_feed_the_evaluator() {
     assert!(s.current_resource("c").is_none(), "tombstone → None");
     assert!(s.current_resource("missing").is_none(), "absent → None");
 }
+
+#[tokio::test]
+async fn evaluate_runs_native_lumen_query_over_live_scope() {
+    // The first native Lumen evaluation on a LIVE scope: author a wire LumenAst, hand it to
+    // evaluate(), get the matching ids back — parse→eval over inmem's own current state.
+    let s = scope();
+    s.put(ResourceId::head(Scope::This, Id("i1".into())), body("bead/issue", r#"{"status":"open","priority":0}"#)).await.unwrap();
+    s.put(ResourceId::head(Scope::This, Id("i2".into())), body("bead/issue", r#"{"status":"closed","priority":3}"#)).await.unwrap();
+    s.put(ResourceId::head(Scope::This, Id("i3".into())), body("bead/issue", r#"{"status":"open","priority":2}"#)).await.unwrap();
+    s.put(ResourceId::head(Scope::This, Id("m1".into())), body("bead/memory", r#"{"body":"a note","status":"open"}"#)).await.unwrap();
+
+    // `scan where isKind(bead/issue) AND status == "open"` → i1, i3 (m1 is open but not an issue).
+    let wire = serde_json::json!({
+        "where": {
+            "source": {"scan": {}},
+            "pred": {"and": [
+                {"isKind": {"kind": "bead/issue", "exact": false}},
+                {"compare": {"field": "status", "op": "eq", "value": {"lit": "open"}}}
+            ]}
+        }
+    });
+    let expr = Expr::LumenAst(LumenAst(RawJson(Bytes::from(serde_json::to_vec(&wire).unwrap()))));
+    let out = s.evaluate(expr).await.unwrap();
+    assert!(!out.not_implemented, "evaluate is advertised and wired");
+    let Value(RawJson(bytes)) = out.value.expect("a result set");
+    let mut got: Vec<String> = serde_json::from_slice(bytes.as_ref()).unwrap();
+    got.sort();
+    assert_eq!(got, vec!["i1".to_string(), "i3".to_string()]);
+}
+
+#[tokio::test]
+async fn evaluate_rejects_malformed_lumen_ast() {
+    let s = scope();
+    let bad = Expr::LumenAst(LumenAst(RawJson(Bytes::from_static(b"{\"frobnicate\":{}}"))));
+    assert!(matches!(s.evaluate(bad).await, Err(BdpError::Unprocessable(_))));
+}
