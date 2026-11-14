@@ -8,13 +8,14 @@
 //! `constraint-violation` (`Conflict`) and from `RevisionMismatch`.
 //!
 //! This module covers the revision-guard and tombstone error shapes, plus the limits-exceeded path:
-//! [`is_limits_exceeded`] matches the now-integrated `LimitExceeded` code (with a transitional
-//! `Unprocessable` arm until every backend emit-site is wired), kept DISTINCT from the
-//! `not_implemented`/absent bucket so an over-limit refusal is never silently folded into "absent".
+//! [`list_over_limit_condition`] asserts the `LimitExceeded` code SPECIFICALLY (wire 422) with
+//! `capability == "list"`, kept DISTINCT from the `not_implemented`/absent bucket so an over-limit
+//! refusal is never silently folded into "absent". The probe is PER-BACKEND (each subject's over-limit
+//! boundary is where ITS advertised list caps end) and the transitional `Unprocessable` stand-in is gone.
 
 use bdp_primitives::{
-    BdpError, ConditionKind, FieldPath, ListCondition, ListFilter, Page, PrimitiveCapabilities,
-    RawJson, Rev,
+    BdpError, ConditionKind, FieldPath, ListCondition, ListFilter, MatchKind, Page,
+    PrimitiveCapabilities, RawJson, Rev,
 };
 use bytes::Bytes;
 use serde_json::json;
@@ -121,26 +122,26 @@ fn notfound_on_unversioned_delete<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFu
     })
 }
 
-// ---- limits-exceeded SEAM ----------------------------------------------------
+// ---- limits-exceeded (Donna's capability-boundary code) ----------------------
 
-/// Donna's "limits exceeded" code, now integrated (`BdpError::LimitExceeded`, wire 422). An ADVERTISED
-/// op given a request that exceeds its advertised limits must reject with THIS code — distinct from
-/// `not_implemented` (absent) and from a silent wrong answer.
-fn is_limits_exceeded(e: &BdpError) -> bool {
-    matches!(e, BdpError::LimitExceeded { .. })
-        // TRANSITIONAL: backends not yet wired to emit LimitExceeded still reject an over-limit request
-        // with `Unprocessable` (pg's unadvertised-List-condition is the first emit-site, landing in a
-        // follow-on integration). Drop this arm once every emit-site is wired.
-        || matches!(e, BdpError::Unprocessable(_))
-}
-
-/// list given a condition kind it does NOT advertise = an over-limit request. It must reject via the
-/// limits-exceeded path (NOT `not_implemented`/absent, which is only legal for an unsupported OP),
-/// or honour it (a scope may support more than it advertises). Self-gates: skipped where the subject
-/// advertises every condition (nothing to exceed).
+/// A `list` request that exceeds the subject's advertised list caps must reject with the DISTINCT
+/// `BdpError::LimitExceeded { capability: "list", .. }` (wire 422) — NOT `not_implemented`/absent
+/// (only legal for an unsupported OP), NOT a generic `Unprocessable` — or honour it (a scope may
+/// support more than it advertises).
+///
+/// The over-limit probe is PER-BACKEND, because each backend's boundary is where ITS advertised caps
+/// end (Shelly / caps co-design):
+///  - a subject advertising a SUBSET of condition KINDS (pg, dolt) → probe an UNADVERTISED kind
+///    (`Contains`); its boundary surfaces as `limit: "conditions"`;
+///  - a subject advertising ALL kinds (fs) has no unadvertised-kind case → probe a mode inside a kind
+///    it DOES advertise but cannot honour: a Regex `Matches` (fs does Substring+Glob, not Regex); its
+///    boundary surfaces as `limit: "matches"`.
+/// The match-MODE sub-capability isn't in `ListCaps` yet (future caps/Types co-design), so the Regex
+/// probe isn't cap-gated; a backend that actually honours Regex simply returns `Ok` (also acceptable).
+/// The `limit` STRING is backend-specific and provisional, so it is NOT asserted — only the variant
+/// and `capability == "list"` are.
 fn list_over_limit_condition<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome> {
     Box::pin(async move {
-        // Find a condition kind this subject's `list` does NOT advertise.
         let advertised: Vec<ConditionKind> = s
             .capabilities()
             .into_iter()
@@ -149,30 +150,43 @@ fn list_over_limit_condition<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a,
                 _ => None,
             })
             .unwrap_or_default();
-        let candidates = [ConditionKind::Contains, ConditionKind::ContainsAny, ConditionKind::Excludes];
-        let unsupported = candidates.into_iter().find(|c| !advertised.contains(c));
-        let Some(_kind) = unsupported else {
-            return Outcome::Skip("list advertises every candidate condition — nothing to exceed".into());
+
+        let rid = ctx.rid("ol");
+        tri!(need(s.put(rid.clone(), ctx.body("issue", json!({"tags": ["x"], "title": "xx"}), json!({}))).await, "put"));
+
+        // Pick THIS subject's actual over-limit request.
+        let kind_candidates = [ConditionKind::Contains, ConditionKind::ContainsAny, ConditionKind::Excludes];
+        let filter = match kind_candidates.into_iter().find(|c| !advertised.contains(c)) {
+            // advertises a subset of kinds → an unadvertised kind is over-limit
+            Some(_) => ListFilter(vec![ListCondition::Contains {
+                field: FieldPath(vec!["properties".into(), "tags".into()]),
+                value: RawJson(Bytes::from(serde_json::to_vec(&json!("x")).unwrap())),
+            }]),
+            // advertises every kind → an over-limit MODE within an advertised kind: a Regex `Matches`
+            None => ListFilter(vec![ListCondition::Matches {
+                field: FieldPath(vec!["properties".into(), "title".into()]),
+                pattern: "x.*".into(),
+                using: MatchKind::Regex,
+            }]),
         };
 
-        // Put a bead, then filter with the unadvertised `Contains` condition (an over-limit request).
-        let rid = ctx.rid("ol");
-        tri!(need(s.put(rid.clone(), ctx.body("issue", json!({"tags": ["x"]}), json!({}))).await, "put"));
-        let filter = ListFilter(vec![ListCondition::Contains {
-            field: FieldPath(vec!["properties".into(), "tags".into()]),
-            value: RawJson(Bytes::from(serde_json::to_vec(&json!("x")).unwrap())),
-        }]);
-
         match s.list(&filter, Page::default()).await {
-            // The limits-exceeded path (its own code; today the Unprocessable stand-in).
-            Err(ref e) if is_limits_exceeded(e) => Outcome::Pass,
+            // The limits-exceeded path: its own variant + capability:"list". The `limit` string
+            // ("conditions" for a kind, "matches" for a mode) is backend-specific/provisional and the
+            // caps/Types co-design finalizes its vocabulary, so it is deliberately NOT asserted here.
+            Err(BdpError::LimitExceeded { ref capability, .. }) if capability == "list" => Outcome::Pass,
+            Err(BdpError::LimitExceeded { capability, limit, .. }) => Outcome::Fail(format!(
+                "over-limit list → LimitExceeded but capability={capability:?} (expected \"list\"), limit={limit:?}"
+            )),
             // Absent is WRONG here: list IS advertised; over-limit must not degrade to not_implemented.
-            Ok(br) if br.not_implemented => {
-                Outcome::Fail("over-limit list answered not_implemented (absent); Donna's ruling needs a distinct limits-exceeded code".into())
-            }
-            // A scope may support more than it advertises — honouring it is acceptable.
+            Ok(br) if br.not_implemented => Outcome::Fail(
+                "over-limit list answered not_implemented (absent); over-limit needs the distinct LimitExceeded code".into(),
+            ),
+            // A scope may actually support the probed kind/mode — honouring it is acceptable.
             Ok(_) => Outcome::Pass,
-            Err(e) => Outcome::Fail(format!("over-limit list rejected as {e:?}, expected the limits-exceeded code (or Unprocessable stand-in)")),
+            Err(e) => Outcome::Fail(format!(
+                "over-limit list rejected as {e:?}, expected BdpError::LimitExceeded{{capability:\"list\"}} (422)"
+            )),
         }
     })
 }

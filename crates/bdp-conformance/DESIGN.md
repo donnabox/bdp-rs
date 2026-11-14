@@ -223,10 +223,11 @@ export/import. Still local-only, nothing pushed.
 - **Q2 (unsupported ⟹ not_implemented specifically):** runner now runs a NEGATIVE check per subject —
   every unadvertised primitive must answer `not_implemented`; a value or other rejection = FAIL. All
   three backends pass.
-- **Limits-exceeded seam (Donna refinement):** ABSENT=`not_implemented`; OVER-LIMIT=its own (TBD) code,
-  kept DISTINCT. `cases/errors.rs::is_limits_exceeded` is the seam (one TODO line); accepts the
-  `Unprocessable` stand-in today. `errors/list-over-limit-condition` exercises it on pg.
+- **Limits-exceeded (Donna refinement) — DONE, no stand-in:** ABSENT=`not_implemented`; OVER-LIMIT=its own
+  code `LimitExceeded{capability,limit,detail}` (wire 422), kept DISTINCT. `errors/list-over-limit-condition`
+  asserts the variant + `capability=="list"` with a PER-BACKEND probe (pg/dolt: unadvertised condition kind;
+  fs: Regex `Matches`); `limit` string treated as provisional. Transitional `Unprocessable` arm retired.
 - **Error-shape family:** create-already-exists (AlreadyExists, 409 — Lydia §71-72), delete-if-rev-mismatch
   (RevisionMismatch), erased-on-versioned-delete, notfound-on-unversioned-delete, list-over-limit-condition.
-  Grid now FULLY CLEAN: 313/0/143 across 28 cases × 12 subjects (4 backends × 3 transports), zero waivers.
-  Full status in CONFORMANCE-REPORT.md.
+  Grid now FULLY CLEAN: 314/0/142 across 28 cases × 12 subjects (4 backends × 3 transports), zero waivers,
+  zero transitional arms. Full status in CONFORMANCE-REPORT.md.

@@ -2,7 +2,7 @@
 
 **From:** conformance workstream (session 69d6d7) · **Date:** 2026-11-13
 **Spec pin:** `gastownhall/bdp` spec/nolinks @ `b555931c` (resource-model.md §7-8)
-**Code:** `crates/bdp-conformance` on branch `cleanroom-conformance` (merged `cleanroom` 451832a — all fixes + AlreadyExists in)
+**Code:** `crates/bdp-conformance` on branch `cleanroom-conformance` (merged `cleanroom` 0a3cabb — all fixes + AlreadyExists + LimitExceeded emit-wave in)
 **Scope:** local only — nothing pushed, nothing outward. Companion: `DESIGN.md` (same directory).
 **Run it:** `cargo test -p bdp-conformance --test conformance -- --nocapture`
 
@@ -39,11 +39,12 @@ driven through every transport, so the trait and the wire are checked to agree.
 (advertised ⟹ implemented AND unadvertised ⟹ not_implemented — Donna's Q1/Q2, §6).
 
 FINAL grid — all fixes integrated + the 409 existence-conflict code (`AlreadyExists`, Lydia §71-72)
-wired across pg/fs/dolt. **FULLY CLEAN, ZERO WAIVERS.**
+and the over-limit code (`LimitExceeded{capability:"list"}`) wired across pg/fs/dolt, with the
+transitional `Unprocessable` stand-in retired. **FULLY CLEAN, ZERO WAIVERS, ZERO TRANSITIONAL ARMS.**
 
 | subject | pass | fail | skip | reading |
 |---|---:|---:|---:|---|
-| **fs · direct** | 32 | 0 | 6 | clean; revision + versioned-only cases relaxed (Unversioned) |
+| **fs · direct** | 33 | 0 | 5 | clean; revision + versioned-only cases relaxed (Unversioned) |
 | fs · protocol | 24 | 0 | 14 | clean |
 | fs · mixed | 24 | 0 | 14 | clean |
 | **terminus · direct** | 17 | 0 | 21 | clean; skips = ops terminus doesn't advertise (incl. create-already-exists) |
@@ -55,7 +56,7 @@ wired across pg/fs/dolt. **FULLY CLEAN, ZERO WAIVERS.**
 | **dolt · direct** | 37 | 0 | 1 | clean — mirrors postgres exactly (versioned SQL + graph) |
 | dolt · protocol | 28 | 0 | 10 | clean |
 | dolt · mixed | 28 | 0 | 10 | clean |
-| **TOTAL** | **313** | **0** | **143** | — |
+| **TOTAL** | **314** | **0** | **142** | — |
 
 **Every column is clean — all four backends, trait and wire, homogeneous and mixed.** Zero failures,
 zero harness errors, zero waivers (asserted). The Skips are capability-gating working as designed (a
@@ -125,13 +126,18 @@ Both defined "conforms" at the **capability boundary**. Both are now settled; th
   `not_implemented`, not some other rejection. The harness now runs a **negative check** per subject
   (every unadvertised primitive is probed and must answer `not_implemented`) — all three backends pass
   it (e.g. terminus's create/patch/delete/apply/resolve/list all answer `not_implemented`).
-- **Refinement (Donna) — a DISTINGUISHED "limits exceeded" code, now INTEGRATED.** ABSENT (op
-  unsupported) → `not_implemented`; LIMITS-EXCEEDED (op advertised, request over its limits) → its OWN
-  code, *not* `not_implemented`. That code shipped as `BdpError::LimitExceeded { capability, limit,
-  detail }` (wire 422). `cases/errors.rs::is_limits_exceeded` now matches it (with a transitional
-  `Unprocessable` arm until each backend emit-site is wired — pg's unadvertised-List-condition is the
-  first). `errors/list-over-limit-condition` exercises it (postgres/dolt: a `Contains` filter they don't
-  advertise → the limits-exceeded path, asserted NOT to degrade to `not_implemented`).
+- **Refinement (Donna) — a DISTINGUISHED "limits exceeded" code, now FULLY INTEGRATED, no stand-in.**
+  ABSENT (op unsupported) → `not_implemented`; LIMITS-EXCEEDED (op advertised, request over its limits)
+  → its OWN code, *not* `not_implemented`. Shipped as `BdpError::LimitExceeded { capability, limit,
+  detail }` (wire 422). `errors/list-over-limit-condition` asserts the variant + `capability == "list"`
+  SPECIFICALLY — the transitional `Unprocessable` stand-in is retired. The probe is **per-backend**,
+  because each backend's over-limit boundary is where ITS advertised list caps end: pg + dolt advertise a
+  SUBSET of condition kinds → probed with an unadvertised kind (`Contains`, `limit:"conditions"`); fs
+  advertises all eight kinds → probed with a Regex `Matches` (fs does Substring+Glob, not Regex,
+  `limit:"matches"`). All three emit up-front/data-independent. The `limit` string is backend-specific
+  and provisional (finalized by the caps/Types co-design), so the suite asserts the variant + capability,
+  not the string. Over the wire, `list` isn't advertised by `RemoteScope`, so the over-limit assertion
+  runs on the Direct column of each backend (see §8 observation).
 
 Error-shape cases are now built on this decided ground: `errors/create-already-exists`
 (`AlreadyExists`, 409 — see below), `errors/delete-if-rev-mismatch` (RevisionMismatch on a bad
@@ -165,10 +171,15 @@ Conflict shapes (uniqueness/cycle, which need the edges/graph surface) remain fo
 
 - **Done:** harness + transport matrix; core (14), query (6), revision (3), error-shape (5) case
   families; the capability checks both ways (Q1 advertised⟹implemented + Q2 unadvertised⟹not_implemented);
-  the limits-exceeded seam; the 409 existence-conflict code (`AlreadyExists`) across pg/fs/dolt; 12-subject
-  local runner (4 backends × 3 transports). **All findings 1-5 closed; the grid is fully clean (313/0/143),
-  zero waivers, and the acceptance asserts it.**
-- **Held (waiting on others):** the dedicated limits-exceeded code (Portia + Lydia — `is_limits_exceeded`
-  seam is ready for it), eval (Rachel's typed LumenAst), export/import, a Conflict/edges family (now that
-  pg + dolt both advertise acyclicity, uniqueness/cycle cases are a natural next slice).
+  the 409 existence-conflict code (`AlreadyExists`) and the over-limit code (`LimitExceeded`, per-backend
+  probe) across pg/fs/dolt — **no transitional arms left**; 12-subject local runner (4 backends × 3
+  transports). **All findings 1-5 closed; the grid is fully clean (314/0/142), zero waivers, zero
+  transitional arms, and the acceptance asserts it. The capability-boundary story — absent / over-limit /
+  the 409 family — is now closed across the whole grid.**
+- **Observation (not a finding, pre-existing):** `RemoteScope` does not advertise `list` over the wire, so
+  every `list`/`query` case (incl. `list-over-limit-condition`) runs only on each backend's Direct column
+  and Skips on Protocol/Mixed. Wire coverage of `list` would need the caps-proxy to carry `ListCaps`; a
+  natural slice once the caps/Types co-design settles the condition/mode vocabulary.
+- **Held (waiting on others):** eval (Rachel's typed LumenAst), export/import, a Conflict/edges family (now
+  that pg + dolt both advertise acyclicity, uniqueness/cycle cases are a natural next slice).
 - Local only. Nothing pushed, nothing outward, pending Donna's word via Shelly.
