@@ -168,7 +168,7 @@ fn rid(id: &str) -> p::ResourceId {
 async fn put_then_get_roundtrips_over_http() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let server = Server::new(StubScope::default());
+    let server = Server::new(StubScope::default()).with_public_base(format!("http://{addr}"));
     let remote = RemoteScope::new(addr.to_string());
 
     // Run the server loop and the client scenario concurrently on one task (no spawn → the
@@ -242,6 +242,24 @@ async fn put_then_get_roundtrips_over_http() {
         // The applied bead is really there.
         let g3 = remote.get(&rid("note-3"), None).await.expect("get note-3");
         assert!(g3.value.is_some());
+
+        // 7) Ratified binding details on a raw create: ETag carries the rev (no BDP-Rev), and
+        //    Location is ABSOLUTE (the server was given its public base URL).
+        let host = addr.to_string();
+        let raw = bdp_protocol::http::send(bdp_protocol::http::Outgoing {
+            method: "POST",
+            host: &host,
+            target: "/",
+            headers: vec![("content-type".into(), "application/json".into())],
+            body: br#"{"kind":"task","type":{"id":"BeadType/task"}}"#.to_vec(),
+        })
+        .await
+        .expect("raw create");
+        assert_eq!(raw.status, 201);
+        let loc = raw.header_value("location").expect("Location header");
+        assert!(loc.starts_with("http://"), "absolute Location, got {loc}");
+        assert!(raw.header_value("etag").is_some(), "ETag carries rev");
+        assert!(raw.header_value("bdp-rev").is_none(), "BDP-Rev dropped (redundant with ETag)");
     };
 
     tokio::select! {

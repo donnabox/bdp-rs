@@ -16,11 +16,20 @@ use crate::wire::{WireCreateRequest, WireProblem, WireRepresentation, WireResour
 
 pub struct Server<S: BdpScope> {
     scope: S,
+    /// The scope's public base URL (e.g. "http://127.0.0.1:PORT"). When set, `create` emits an
+    /// ABSOLUTE `Location` (the ratified form); absent, it falls back to the relative spike form.
+    public_base: Option<String>,
 }
 
 impl<S: BdpScope> Server<S> {
     pub fn new(scope: S) -> Self {
-        Self { scope }
+        Self { scope, public_base: None }
+    }
+
+    /// Set the scope's public base URL so `create` can emit an absolute `Location`.
+    pub fn with_public_base(mut self, base: impl Into<String>) -> Self {
+        self.public_base = Some(base.into());
+        self
     }
 
     /// Accept-and-handle loop. Sequential by design (spike); each connection is one
@@ -72,11 +81,11 @@ impl<S: BdpScope> Server<S> {
                         let wire = WireRepresentation::from_trait(&rep);
                         let body = serde_json::to_vec(&wire).unwrap();
                         let mut r = attach(HttpResponse::json(200, body), &protocol);
-                        // Representation carries its own rev; surface it as BDP-Rev when the
-                        // envelope didn't already (keeps the read's rev on the wire).
+                        // Representation carries its own rev; surface it as the ETag when the
+                        // envelope didn't already (the read's validator).
                         if protocol.rev.is_none() {
                             if let Some(rv) = rep_rev(&rep) {
-                                r = r.header("BDP-Rev", &rv);
+                                r = r.header("ETag", &format!("\"{}\"", rv));
                             }
                         }
                         r
@@ -117,8 +126,12 @@ impl<S: BdpScope> Server<S> {
             Ok(res) if res.not_implemented => unmapped("create not implemented by this scope"),
             Ok(res) => {
                 let (wire, loc) = write_result_wire(&res);
+                let location = match &self.public_base {
+                    Some(base) => format!("{base}{loc}"), // absolute (ratified)
+                    None => loc,                           // relative (spike fallback)
+                };
                 let body = serde_json::to_vec(&wire).unwrap();
-                attach(HttpResponse::json(201, body).header("location", &loc), &res.protocol)
+                attach(HttpResponse::json(201, body).header("location", &location), &res.protocol)
             }
             Err(e) => problem_response(&e),
         }

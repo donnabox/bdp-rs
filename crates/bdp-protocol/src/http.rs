@@ -61,6 +61,64 @@ impl HttpResponse {
             .find(|(k, _)| k.eq_ignore_ascii_case(name))
             .map(|(_, v)| v.as_str())
     }
+    /// ALL values for a header name (for multi-valued headers like `BDP-Warning`, one line each).
+    pub fn header_values(&self, name: &str) -> Vec<&str> {
+        self.headers
+            .iter()
+            .filter(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+            .collect()
+    }
+}
+
+// ---- base64url (no padding) — the ratified opaque-cursor encoding (RFC 4648 §5) ----
+
+const B64URL: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
+pub fn b64url_encode(data: &[u8]) -> String {
+    let mut out = String::with_capacity((data.len() * 4 + 2) / 3);
+    for chunk in data.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = *chunk.get(1).unwrap_or(&0) as u32;
+        let b2 = *chunk.get(2).unwrap_or(&0) as u32;
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(B64URL[((n >> 18) & 63) as usize] as char);
+        out.push(B64URL[((n >> 12) & 63) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(B64URL[((n >> 6) & 63) as usize] as char);
+        }
+        if chunk.len() > 2 {
+            out.push(B64URL[(n & 63) as usize] as char);
+        }
+    }
+    out
+}
+
+pub fn b64url_decode(s: &str) -> Vec<u8> {
+    let mut rev = [255u8; 256];
+    for (i, &c) in B64URL.iter().enumerate() {
+        rev[c as usize] = i as u8;
+    }
+    let vals: Vec<u8> = s.bytes().filter_map(|c| {
+        let v = rev[c as usize];
+        if v == 255 { None } else { Some(v) }
+    }).collect();
+    let mut out = Vec::with_capacity(vals.len() * 3 / 4);
+    let mut i = 0;
+    while i < vals.len() {
+        let n = vals.len() - i;
+        if n >= 2 {
+            out.push((vals[i] << 2) | (vals[i + 1] >> 4));
+        }
+        if n >= 3 {
+            out.push((vals[i + 1] << 4) | (vals[i + 2] >> 2));
+        }
+        if n >= 4 {
+            out.push((vals[i + 2] << 6) | vals[i + 3]);
+        }
+        i += 4;
+    }
+    out
 }
 
 pub type HttpError = std::io::Error;
@@ -265,6 +323,21 @@ pub async fn send(req: Outgoing<'_>) -> Result<HttpResponse, HttpError> {
         body
     };
     Ok(HttpResponse { status, headers, body })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn base64url_roundtrips() {
+        for sample in [&b""[..], b"A", b"AB", b"ABC", b"ABCD", b"\x00\xff\x10opaque-cursor\x7f"] {
+            assert_eq!(b64url_decode(&b64url_encode(sample)), sample, "roundtrip {sample:?}");
+        }
+        // URL-safe alphabet: no '+', '/', or '=' padding.
+        let enc = b64url_encode(b"\xfb\xff\xfe");
+        assert!(!enc.contains('+') && !enc.contains('/') && !enc.contains('='), "got {enc}");
+    }
 }
 
 fn reason_phrase(status: u16) -> &'static str {

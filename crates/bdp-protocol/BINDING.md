@@ -46,25 +46,33 @@ protocol-meta → `BDP-*` headers, data → body, outcome → status — and the
 (server emits, client reparses into `ProtocolMeta`; `tests/roundtrip.rs` asserts `BDP-Rev` on
 writes/gets and `BDP-Transaction` + `BDP-Head` on `apply`).
 
-| ProtocolMeta field | header            | encoding                                  |
-|--------------------|-------------------|-------------------------------------------|
-| `rev`              | `BDP-Rev`         | the opaque token verbatim                  |
-| `cursor`           | `BDP-Cursor`      | percent-encoded (opaque bytes) — see Q3    |
-| `head`             | `BDP-Head`        | `true`/`false`                            |
-| `transaction`      | `BDP-Transaction` | verbatim                                   |
-| `warnings[]`       | `BDP-Warning`     | `code: detail` joined by `; ` — see Q2     |
+| ProtocolMeta field | header            | encoding                                        |
+|--------------------|-------------------|-------------------------------------------------|
+| `rev`              | `ETag` (quoted)   | the opaque token = the entity validator (RATIFIED) |
+| `cursor`           | `BDP-Cursor`      | base64url, no padding (RATIFIED)                 |
+| `head`             | `BDP-Head`        | `true`/`false`                                  |
+| `transaction`      | `BDP-Transaction` | verbatim                                         |
+| `warnings[]`       | `BDP-Warning`     | one header line per warning, `code: detail` (RATIFIED) |
 
 Extends the appendix's existing `BDP-Cause/Provenance/Transaction/Metadata` family (consistent).
+`BDP-Rev` was dropped as redundant with `ETag`. All of the above round-trip
+(`wire::tests::protocol_envelope_roundtrips_through_headers`).
 
-## 3. Open questions for ratification (Donna/Lydia)
-1. **`rev` also as `ETag`?** HTTP caching/`If-None-Match` wants the rev in `ETag`; the spike uses
-   `BDP-Rev` only. Recommend emitting BOTH (ETag for HTTP machinery, BDP-Rev as the canonical BDP field).
-2. **Multi-valued `BDP-Warning`:** repeated header lines (HTTP-idiomatic) vs one joined value
-   (spike's choice). Repeated lines are cleaner; pick one normatively.
-3. **`BDP-Cursor` encoding:** cursor is opaque bytes — percent-encoding (spike) vs base64url. base64url
-   is the safer default for arbitrary bytes in a header.
-4. **`Location` on create:** spec wants an absolute `AbsoluteHttpUrl`; the spike emits a relative
-   `/{id}` because the scope doesn't carry its own base URL. The server needs its public scope URL
-   (discovery?) to emit an absolute Location.
-5. **Custom-method grammar:** confirm `:verb` (AIP style) over `/{resource}:verb` edge cases
-   (e.g. a `:` inside an id must be percent-encoded).
+## 3. Ratified by Lydia (2026-11-13) — folded into the prototype
+
+All four open questions ruled; the spike now matches the ratified form (banked for the eventual
+kind-model `bdp.lumen` rev — Donna gates that cut; nothing here touches the pin/spec now).
+
+1. **`rev` → `ETag`: YES.** rev is an ETag by construction (opaque, equality-only, = content hash),
+   so emit it as the entity `ETag` → standard HTTP caching + conditional requests, and `--if-revision`
+   becomes native `If-Match`/`If-None-Match`. **`BDP-Rev` dropped** as redundant. (Edge case to watch:
+   a rev that is NOT the response entity's own — e.g. a multi-subject `apply` — keeps its rev in the
+   body, not an ETag; the spike does exactly this.)
+2. **`BDP-Warning`: repeated header lines**, one per warning (HTTP multi-value; no comma-ambiguity).
+3. **`BDP-Cursor`: base64url, no padding** — URL-safe, so the SAME encoding serves the header and
+   the `?after=` query param.
+4. **`Location`: ABSOLUTE** — `scope-base-URL + "/" + id`. Scopes are URL-identified so the base is
+   known; the spike takes it via `Server::with_public_base`. Relative `/{id}` was the shortcut.
+
+All four are implemented and tested (`tests/roundtrip.rs` asserts ETag-carries-rev + absolute
+Location; `wire::tests` asserts the full header round-trip incl. repeated warnings + base64url cursor).

@@ -281,8 +281,12 @@ impl WireRepresentation {
 
 pub fn protocol_to_headers(meta: &p::ProtocolMeta) -> Vec<(String, String)> {
     let mut h = Vec::new();
+    // (a) RATIFIED: rev rides as the entity `ETag` (quoted) — rev IS an ETag by construction
+    // (opaque, equality-only, = content hash), so standard HTTP caching / If-Match just works.
+    // BDP-Rev is dropped as redundant. (A rev that is NOT the response entity's own would need a
+    // distinct header — not hit in this spike; flagged in BINDING.md.)
     if let Some(rev) = &meta.rev {
-        h.push(("BDP-Rev".into(), rev.0.to_string()));
+        h.push(("ETag".into(), format!("\"{}\"", rev.0)));
     }
     if let Some(head) = meta.head {
         h.push(("BDP-Head".into(), head.to_string()));
@@ -290,25 +294,21 @@ pub fn protocol_to_headers(meta: &p::ProtocolMeta) -> Vec<(String, String)> {
     if let Some(txn) = &meta.transaction {
         h.push(("BDP-Transaction".into(), txn.0.to_string()));
     }
+    // (c) RATIFIED: base64url (no padding) — same encoding works in the header and in `?after=`.
     if let Some(cur) = &meta.cursor {
-        h.push(("BDP-Cursor".into(), crate::http::pct_encode(&String::from_utf8_lossy(&cur.0))));
+        h.push(("BDP-Cursor".into(), crate::http::b64url_encode(&cur.0)));
     }
-    if !meta.warnings.is_empty() {
-        let joined = meta
-            .warnings
-            .iter()
-            .map(|w| format!("{}: {}", w.code, w.detail))
-            .collect::<Vec<_>>()
-            .join("; ");
-        h.push(("BDP-Warning".into(), joined));
+    // (b) RATIFIED: one `BDP-Warning` header line per warning (HTTP multi-value; no comma-ambiguity).
+    for w in &meta.warnings {
+        h.push(("BDP-Warning".into(), format!("{}: {}", w.code, w.detail)));
     }
     h
 }
 
 pub fn protocol_from_headers(resp: &crate::http::HttpResponse) -> p::ProtocolMeta {
     let mut m = p::ProtocolMeta::default();
-    if let Some(v) = resp.header_value("bdp-rev") {
-        m.rev = Some(p::Rev(Arc::from(v)));
+    if let Some(v) = resp.header_value("etag") {
+        m.rev = Some(p::Rev(Arc::from(v.trim_matches('"'))));
     }
     if let Some(v) = resp.header_value("bdp-head") {
         m.head = v.parse().ok();
@@ -317,18 +317,16 @@ pub fn protocol_from_headers(resp: &crate::http::HttpResponse) -> p::ProtocolMet
         m.transaction = Some(p::Transaction(Arc::from(v)));
     }
     if let Some(v) = resp.header_value("bdp-cursor") {
-        m.cursor = Some(p::Cursor(Bytes::from(crate::http::pct_decode(v).into_bytes())));
+        m.cursor = Some(p::Cursor(Bytes::from(crate::http::b64url_decode(v))));
     }
-    if let Some(v) = resp.header_value("bdp-warning") {
-        m.warnings = v
-            .split("; ")
-            .filter(|s| !s.is_empty())
-            .map(|s| {
-                let (code, detail) = s.split_once(": ").unwrap_or((s, ""));
-                p::Warning { code: code.to_string(), detail: detail.to_string() }
-            })
-            .collect();
-    }
+    m.warnings = resp
+        .header_values("bdp-warning")
+        .into_iter()
+        .map(|s| {
+            let (code, detail) = s.split_once(": ").unwrap_or((s, ""));
+            p::Warning { code: code.to_string(), detail: detail.to_string() }
+        })
+        .collect();
     m
 }
 
@@ -443,5 +441,40 @@ impl WireProblem {
                 detail,
             },
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::http::HttpResponse;
+
+    #[test]
+    fn protocol_envelope_roundtrips_through_headers() {
+        let meta = p::ProtocolMeta {
+            rev: Some(p::Rev(Arc::from("rev-9"))),
+            head: Some(true),
+            transaction: Some(p::Transaction(Arc::from("txn-1"))),
+            cursor: Some(p::Cursor(Bytes::from_static(b"\x00\xffcur"))),
+            warnings: vec![
+                p::Warning { code: "a".into(), detail: "one".into() },
+                p::Warning { code: "b".into(), detail: "two".into() },
+            ],
+        };
+        let headers = protocol_to_headers(&meta);
+        // (a) rev → ETag (quoted), no BDP-Rev; (b) one BDP-Warning line per warning.
+        assert!(headers.iter().any(|(k, v)| k == "ETag" && v == "\"rev-9\""));
+        assert!(!headers.iter().any(|(k, _)| k == "BDP-Rev"));
+        assert_eq!(headers.iter().filter(|(k, _)| k == "BDP-Warning").count(), 2);
+
+        let resp = HttpResponse { status: 200, headers, body: vec![] };
+        let back = protocol_from_headers(&resp);
+        assert_eq!(back.rev.unwrap().0.as_ref(), "rev-9");
+        assert_eq!(back.head, Some(true));
+        assert_eq!(back.transaction.unwrap().0.as_ref(), "txn-1");
+        assert_eq!(back.cursor.unwrap().0.as_ref(), b"\x00\xffcur"); // (c) base64url round-trips
+        assert_eq!(back.warnings.len(), 2);
+        assert_eq!(back.warnings[0].code, "a");
+        assert_eq!(back.warnings[1].detail, "two");
     }
 }
