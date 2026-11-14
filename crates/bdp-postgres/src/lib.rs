@@ -509,7 +509,14 @@ fn list_condition_sql(cond: &ListCondition, params: &mut Vec<String>) -> Result<
                 format!("(kind = ${n} or kind like ${m})")
             }
         }
-        other => return Err(BdpError::Unprocessable(format!("list: unsupported condition {other:?}"))),
+        // An advertised `list` op given a condition KIND beyond its advertised set
+        // (pg advertises Compare/Matches/Has/Missing/IsType) is an OVER-LIMIT request, not a
+        // generic payload error and not not_implemented (Donna's capability ruling).
+        other => return Err(BdpError::LimitExceeded {
+            capability: "list".into(),
+            limit: "conditions".into(),
+            detail: format!("condition kind not in the advertised set: {other:?}"),
+        }),
     })
 }
 
@@ -1096,6 +1103,21 @@ mod tests {
 
         println!("isType subtype-prefix over {n} beads: {dt:?}");
         assert!(dt < std::time::Duration::from_millis(500), "indexed prefix scan should be quick; was {dt:?}");
+    }
+
+    #[tokio::test]
+    async fn list_unadvertised_condition_is_limit_exceeded() {
+        let s = scope().await;
+        s.put(ResourceId::head(Scope::This, Id("a".into())), body("Task", r#"{"tags":["x"]}"#)).await.unwrap();
+        // pg advertises Compare/Matches/Has/Missing/IsType — NOT Contains. A Contains condition is
+        // within the advertised `list` op but exceeds its advertised condition set → over-limit
+        // (LimitExceeded), not not_implemented and not a generic Unprocessable.
+        let filter = ListFilter(vec![ListCondition::Contains {
+            field: FieldPath(vec!["properties".into(), "tags".into()]),
+            value: RawJson(Bytes::from(b"\"x\"".to_vec())),
+        }]);
+        let r = s.list(&filter, Page::default()).await;
+        assert!(matches!(r, Err(BdpError::LimitExceeded { .. })), "unadvertised condition kind -> LimitExceeded; got {r:?}");
     }
 
     // --- graph capability: edge derivation + acyclicity on write ---
