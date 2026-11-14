@@ -252,7 +252,10 @@ impl PgScope {
                 let scope = self.scope_name.clone();
                 let id_s = id.clone().map(|i| i.0.to_string()).unwrap_or_else(|| Uuid::new_v4().to_string());
                 if id.is_some() && self.head(&scope, &id_s).await?.is_some() {
-                    return Err(BdpError::Unprocessable(format!("create: id '{id_s}' already exists")));
+                    return Err(BdpError::AlreadyExists(ResourceId::head(
+                        Scope::Named(ScopeName(scope.clone().into())),
+                        Id(id_s.clone().into()),
+                    )));
                 }
                 let rev = Uuid::new_v4().to_string();
                 let (ts, ti) = ref_parts(&body.r#type);
@@ -386,6 +389,37 @@ fn scope_from_opt(s: Option<String>) -> Scope {
     }
 }
 
+/// A non-delete `resources` row → a `Representation::Bead`. Shared by `get` (one row) and `export`
+/// (every revision). Column order: rev, op, kind, type_scope, type_id, properties, metadata,
+/// created_at, committed_at, prev_rev. Callers handle the op=="delete" tombstone case themselves.
+fn bead_from_row(scope: &Scope, id: &Id, row: &tokio_postgres::Row) -> Representation {
+    let rev: String = row.get(0);
+    let op: String = row.get(1);
+    let kind: String = row.get(2);
+    let type_scope: Option<String> = row.get(3);
+    let type_id: Option<String> = row.get(4);
+    let properties: String = row.get(5);
+    let metadata: String = row.get(6);
+    let created_at: String = row.get(7);
+    let committed_at: String = row.get(8);
+    let prev: Option<String> = row.get(9);
+    Representation::Bead {
+        id: ResourceId::pinned(scope.clone(), id.clone(), Rev(rev.into())),
+        kind: Kind(kind.into()),
+        r#type: ResourceId { scope: scope_from_opt(type_scope), id: Id(type_id.unwrap_or_default().into()), rev: None },
+        created_at: Timestamp(created_at.into()),
+        properties: RawJson(Bytes::from(properties.into_bytes())),
+        metadata: RawJson(Bytes::from(metadata.into_bytes())),
+        provenance: Provenance {
+            principals: vec![],
+            inception: if op == "create" { Inception::Create } else { Inception::Unknown },
+            committed_at: Timestamp(committed_at.into()),
+            message: None,
+            previous_revision: prev.map(|p| Rev(p.into())),
+        },
+    }
+}
+
 fn json_str(r: &RawJson) -> String {
     if r.0.is_empty() {
         "{}".to_string()
@@ -461,9 +495,19 @@ fn list_condition_sql(cond: &ListCondition, params: &mut Vec<String>) -> Result<
             let (col, path) = pg_path(field);
             format!("({col} #> '{path}') is null")
         }
-        ListCondition::IsType { r#type, .. } => {
-            let n = push(r#type.0.clone());
-            format!("kind = ${n}")
+        ListCondition::IsType { r#type, exact } => {
+            let t = r#type.0.clone();
+            if *exact {
+                let n = push(t);
+                format!("kind = ${n}")
+            } else {
+                // Subtype test (exact:false) = the kind-PATH prefix: the type itself or any
+                // descendant `type/...`. An indexed range scan via resources_kind
+                // (text_pattern_ops) — no closure table, exactly the prefix-subtype model.
+                let n = push(t.clone());
+                let m = push(format!("{t}/%"));
+                format!("(kind = ${n} or kind like ${m})")
+            }
         }
         other => return Err(BdpError::Unprocessable(format!("list: unsupported condition {other:?}"))),
     })
@@ -546,6 +590,8 @@ impl BdpScope for PgScope {
             PrimitiveCapabilities::Patch(PatchCaps { if_match: true }),
             PrimitiveCapabilities::Delete(DeleteCaps { if_match: true }),
             PrimitiveCapabilities::Apply(ApplyCaps { max_writes: None, acyclicity: true }),
+            PrimitiveCapabilities::Export(ExportCaps { revisions: true }),
+            PrimitiveCapabilities::Import(ImportCaps { history_restore: false }),
             PrimitiveCapabilities::Changes(ChangesCaps { sse: false, jsonl: false, filter: false, selector: false }),
             PrimitiveCapabilities::List(ListCaps {
                 conditions: vec![
@@ -586,29 +632,7 @@ impl BdpScope for PgScope {
         if op == "delete" {
             return Err(BdpError::Erased { id: r.clone(), at: Rev(rev.into()) });
         }
-        let kind: String = row.get(2);
-        let type_scope: Option<String> = row.get(3);
-        let type_id: Option<String> = row.get(4);
-        let properties: String = row.get(5);
-        let metadata: String = row.get(6);
-        let created_at: String = row.get(7);
-        let committed_at: String = row.get(8);
-        let prev: Option<String> = row.get(9);
-        let rep = Representation::Bead {
-            id: ResourceId::pinned(r.scope.clone(), r.id.clone(), Rev(rev.clone().into())),
-            kind: Kind(kind.into()),
-            r#type: ResourceId { scope: scope_from_opt(type_scope), id: Id(type_id.unwrap_or_default().into()), rev: None },
-            created_at: Timestamp(created_at.into()),
-            properties: RawJson(Bytes::from(properties.into_bytes())),
-            metadata: RawJson(Bytes::from(metadata.into_bytes())),
-            provenance: Provenance {
-                principals: vec![],
-                inception: if op == "create" { Inception::Create } else { Inception::Unknown },
-                committed_at: Timestamp(committed_at.into()),
-                message: None,
-                previous_revision: prev.map(|p| Rev(p.into())),
-            },
-        };
+        let rep = bead_from_row(&r.scope, &r.id, &row);
         Ok(BdpResult::ok(rep).with_protocol(ProtocolMeta { rev: Some(Rev(rev.into())), ..Default::default() }))
     }
 
@@ -652,6 +676,82 @@ impl BdpScope for PgScope {
     async fn patch(&self, target: ResourceId, patch: JsonPatch, if_rev: Option<Rev>) -> Result<BdpResult<ResourceId>, BdpError> {
         let r = self.commit(&[Write::Patch { target, patch, if_rev }]).await?.pop().unwrap();
         Ok(one(r))
+    }
+
+    /// export — a self-describing stream: Begin(cursor) · Record(Representation)* · End(count).
+    /// The cursor is the scope's current max ordinal (the snapshot's consistency point). Covers
+    /// resources matching `filter` (current-state): `revisions=false` emits each one's current
+    /// representation; `revisions=true` emits every non-tombstone revision oldest-first. (A fully
+    /// deleted resource isn't exported — a true full-history backup is a later pass.)
+    async fn export(&self, filter: &ListFilter, selector: Option<&Selector>, revisions: bool, page: Page)
+        -> Result<BdpResult<Vec<ExportRecord>>, BdpError> {
+        let scope = self.scope_name.clone();
+        let cur_ord: i64 = self.client
+            .query_one("select coalesce(max(ordinal),0) from resources where scope=$1", &[&scope])
+            .await.map_err(be)?.get(0);
+        let mut out = vec![ExportRecord::Begin(ExportBegin {
+            cursor: Cursor(Bytes::from(cur_ord.to_string().into_bytes())),
+        })];
+        let ids = self.list(filter, page).await?.value.unwrap_or_default();
+        let scope_du = Scope::Named(ScopeName(scope.clone().into()));
+        let mut count = 0u64;
+        for rid in &ids {
+            if revisions {
+                let rows = self.client.query(
+                    "select rev, op, kind, type_scope, type_id, properties::text, metadata::text, \
+                     created_at::text, committed_at::text, prev_rev \
+                     from resources where scope=$1 and id=$2 order by ordinal asc",
+                    &[&scope, &rid.id.0.to_string()]).await.map_err(be)?;
+                for row in &rows {
+                    let op: String = row.get(1);
+                    if op == "delete" { continue; }
+                    out.push(ExportRecord::Record(bead_from_row(&scope_du, &rid.id, row)));
+                    count += 1;
+                }
+            } else {
+                let rep = self.get(rid, selector).await?.value.expect("get yields a representation");
+                out.push(ExportRecord::Record(rep));
+                count += 1;
+            }
+        }
+        out.push(ExportRecord::End(ExportEnd { count }));
+        Ok(BdpResult::ok(out))
+    }
+
+    /// import — replay a record stream into THIS scope. `SetCurrent` writes each record as current
+    /// state in one atomic apply (a revision-stream collapses to its final state, minting fresh
+    /// history — that is SetCurrent). `HistoryRestore` (rebuild the original rev chain) isn't wired
+    /// yet, so the Import capability advertises `history_restore: false`.
+    async fn import(&self, records: &[ExportRecord], strategy: ImportStrategy)
+        -> Result<BdpResult<ImportReport>, BdpError> {
+        match strategy {
+            ImportStrategy::SetCurrent => {
+                let mut writes = Vec::new();
+                for rec in records {
+                    if let ExportRecord::Record(Representation::Bead { id, kind, r#type, properties, metadata, .. }) = rec {
+                        let target = ResourceId::head(
+                            Scope::Named(ScopeName(self.scope_name.clone().into())),
+                            id.id.clone(),
+                        );
+                        writes.push(Write::Put {
+                            target,
+                            body: CreateBody {
+                                kind: kind.clone(),
+                                r#type: r#type.clone(),
+                                properties: properties.clone(),
+                                metadata: metadata.clone(),
+                            },
+                        });
+                    }
+                    // Begin/End markers carry no state; a generic Resource record is out of scope (Bead-only).
+                }
+                let imported = writes.len() as u64;
+                self.commit(&writes).await?;
+                let report = format!(r#"{{"strategy":"set-current","imported":{imported}}}"#);
+                Ok(BdpResult::ok(ImportReport(RawJson(Bytes::from(report.into_bytes())))))
+            }
+            ImportStrategy::HistoryRestore => Ok(BdpResult::not_implemented()),
+        }
     }
 
     async fn apply(&self, writes: &[Write]) -> Result<BdpResult<Vec<ResourceId>>, BdpError> {
@@ -835,6 +935,17 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn create_existing_id_is_already_exists() {
+        let s = scope().await;
+        let id = Id("dup".into());
+        s.create(Some(id.clone()), body("Task", "{}")).await.unwrap();
+        // re-creating a client-proposed id that already exists is an EXISTENCE conflict (409),
+        // not a payload error and not a declared-constraint violation.
+        let again = s.create(Some(id.clone()), body("Task", "{}")).await;
+        assert!(matches!(again, Err(BdpError::AlreadyExists(_))), "re-create same id -> AlreadyExists; got {again:?}");
+    }
+
+    #[tokio::test]
     async fn delete_then_erased() {
         let s = scope().await;
         let id = Id("d1".into());
@@ -912,6 +1023,79 @@ mod tests {
         let patch = JsonPatch(RawJson(Bytes::from(r#"[{"op":"replace","path":"/properties/n","value":2}]"#.as_bytes().to_vec())));
         let r = s.patch(ResourceId::head(Scope::This, id.clone()), patch, Some(Rev("stale-rev".into()))).await;
         assert!(matches!(r, Err(BdpError::RevisionMismatch { .. })), "stale if_rev must be rejected; got {r:?}");
+    }
+
+    #[tokio::test]
+    async fn export_import_roundtrip_set_current() {
+        let a = scope().await;
+        a.put(ResourceId::head(Scope::This, Id("x".into())), body("Task", r#"{"status":"open"}"#)).await.unwrap();
+        a.put(ResourceId::head(Scope::This, Id("y".into())), body("Note", r#"{"text":"hi"}"#)).await.unwrap();
+
+        // export current state: Begin · Record · Record · End(count=2)
+        let exp = a.export(&ListFilter::default(), None, false, Page::default()).await.unwrap().value.unwrap();
+        assert!(matches!(exp.first(), Some(ExportRecord::Begin(_))), "starts with Begin");
+        assert!(matches!(exp.last(), Some(ExportRecord::End(ExportEnd { count })) if *count == 2), "ends with End(2)");
+        assert_eq!(exp.iter().filter(|r| matches!(r, ExportRecord::Record(_))).count(), 2);
+
+        // import into a FRESH scope and verify the round-trip
+        let b = scope().await;
+        let rep = b.import(&exp, ImportStrategy::SetCurrent).await.unwrap();
+        assert!(rep.value.is_some() && !rep.not_implemented, "import reported");
+        assert_eq!(b.list(&ListFilter::default(), Page::default()).await.unwrap().value.unwrap().len(), 2, "both beads imported");
+        match b.get(&ResourceId::head(Scope::This, Id("x".into())), None).await.unwrap().value.unwrap() {
+            Representation::Bead { kind, properties, .. } => {
+                assert_eq!(kind.0.as_ref(), "Task", "kind survived the round-trip");
+                assert!(String::from_utf8_lossy(&properties.0).contains("open"), "properties survived");
+            }
+            _ => panic!("expected a bead"),
+        }
+    }
+
+    #[tokio::test]
+    async fn export_revisions_includes_history() {
+        let s = scope().await;
+        let id = ResourceId::head(Scope::This, Id("h".into()));
+        s.put(id.clone(), body("Task", r#"{"n":1}"#)).await.unwrap();
+        s.put(id.clone(), body("Task", r#"{"n":2}"#)).await.unwrap();
+        // current-state export: one record; revisions export: both revisions oldest-first
+        let cur = s.export(&ListFilter::default(), None, false, Page::default()).await.unwrap().value.unwrap();
+        assert_eq!(cur.iter().filter(|r| matches!(r, ExportRecord::Record(_))).count(), 1);
+        let hist = s.export(&ListFilter::default(), None, true, Page::default()).await.unwrap().value.unwrap();
+        let recs: Vec<_> = hist.iter().filter_map(|r| if let ExportRecord::Record(Representation::Bead { properties, .. }) = r { Some(String::from_utf8_lossy(&properties.0).into_owned()) } else { None }).collect();
+        assert_eq!(recs.len(), 2, "both revisions exported");
+        assert!(recs[0].contains("\"n\": 1") || recs[0].contains("\"n\":1"), "oldest first: {:?}", recs);
+    }
+
+    #[tokio::test]
+    async fn istype_subtype_prefix_performs() {
+        let s = scope().await;
+        let n = 600usize;
+        // half bead/issue/bug (⊑ bead/issue), half bead/task (not) — path-kinds
+        let mut writes = Vec::with_capacity(n);
+        for i in 0..n {
+            let kind = if i % 2 == 0 { "bead/issue/bug" } else { "bead/task" };
+            writes.push(Write::Put {
+                target: ResourceId::head(Scope::This, Id(format!("k{i}").into())),
+                body: body(kind, "{}"),
+            });
+        }
+        s.apply(&writes).await.unwrap();
+
+        // isType(bead/issue, exact:false) = the kind-path PREFIX → every bead/issue/* (indexed range scan)
+        let sub = ListFilter(vec![ListCondition::IsType { r#type: RelativeId("bead/issue".into()), exact: false }]);
+        let t = std::time::Instant::now();
+        let got = s.list(&sub, Page::default()).await.unwrap().value.unwrap();
+        let dt = t.elapsed();
+        assert_eq!(got.len(), n / 2, "subtype prefix matched every bead/issue/* and no bead/task");
+
+        // exact:true on the leaf matches the leaves; exact:true on the interior path matches nothing stored
+        let leaf = ListFilter(vec![ListCondition::IsType { r#type: RelativeId("bead/issue/bug".into()), exact: true }]);
+        assert_eq!(s.list(&leaf, Page::default()).await.unwrap().value.unwrap().len(), n / 2, "exact leaf");
+        let interior = ListFilter(vec![ListCondition::IsType { r#type: RelativeId("bead/issue".into()), exact: true }]);
+        assert_eq!(s.list(&interior, Page::default()).await.unwrap().value.unwrap().len(), 0, "exact interior matches no stored bead");
+
+        println!("isType subtype-prefix over {n} beads: {dt:?}");
+        assert!(dt < std::time::Duration::from_millis(500), "indexed prefix scan should be quick; was {dt:?}");
     }
 
     // --- graph capability: edge derivation + acyclicity on write ---

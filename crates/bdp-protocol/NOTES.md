@@ -123,3 +123,47 @@ an advertised op is a hard FAIL; an over-limit refusal is legal but must carry t
 design (variant + 422/`limit-exceeded` mapping + draft normative wording + coordination plan) is in
 `LIMIT-EXCEEDED.md`. Routed to Donna for the ruling; the coordinated `BdpError` change is held until
 she rules.
+
+## J. Aliases capability — landed (resource-model.md §65)
+Lydia ruled alias as: STORAGE = alias-as-bead (kind `alias`, content `{name, target: ref}`, name
+unique in scope — reuses create/put/patch/delete, NO new write primitive); RESOLUTION = a new
+advertised capability. Trait + spike binding landed:
+- **Trait (`bdp-primitives`):** `resolve_alias(&self, name: &str) -> BdpResult<ResourceId>`
+  (default `not_implemented`) + `PrimitiveCapabilities::Aliases(AliasesCaps { indexed })`. Returns
+  the STORED target ref honoring its own pinning (pinned → `target@rev`, unpinned → latest). The
+  `get` floor is untouched — get-by-alias is NOT adopted. Non-breaking: a defaulted method + an
+  additive capability, so every backend + the CLI still compile.
+- **Binding (`bdp-protocol`):** `GET /{scope}:resolve-alias?name=<pct>` → a bare target ref (200),
+  or `501` when not advertised (client decodes to `not_implemented`, so a caller drops to the
+  universal above-trait fallback `list` kind=alias,name==N + `get`). `aliases` added to
+  `WireCapability` (`indexed` hint) and to `RemoteScope`'s forwarded set, so it proxies honestly.
+  Tested: pinned alias → `doc-1@rev-7`, unpinned → latest, missing name → 404; cap proxies.
+- **Backends (Shelly's wave):** advertise + implement per ability — pg/dolt indexed via the name
+  index, fs index-or-scan, terminus as able.
+- **Uniqueness — Lydia ruled (§69→§70), wire code LANDED:** (1) the whole `ConstraintViolation`
+  family shares ONE problem code **`constraint-violation`** (`409`, the kebab of the enum category);
+  the specific constraint is a STRUCTURED discriminator field `constraint` (e.g. `"uniqueness"`), so
+  new constraint types ride the same code instead of proliferating codes. Uniqueness carries the
+  blessed `property`/`conflictsWith` (the client branch point); cycle/cardinality ride the same code
+  with the `constraint` discriminator + detail (richer fields await the Types co-design). NB I
+  unified ALL `Conflict` variants under this code (not just uniqueness), since leaving cycle/
+  cardinality on `conflict` would be the code proliferation §70 forbids — flagged to Shelly/Lydia to
+  confirm the cycle/cardinality discriminator names. (2) Enforcement is the general mechanism, scoped
+  to **kind ⊑ alias by kind-path PREFIX**
+  (families are dead, §30) — that's backend + kind-path storage (Shelly's query-performs work, which
+  reuses the same kind-path column as `isType{exact:false}`), NOT this crate. Wire mapping landed in
+  `wire.rs` (`from_error`) + `client.rs` (`error_from` reconstructs it); `uniqueness` code spelling
+  to be confirmed against the spec's Problem-code list.
+- **§71 guardrails (landed):** `constraint-violation` covers ONLY declared-Types-constraint
+  violations (`Conflict`). Two NON-constraint conflicts keep their own codes, verified: (1)
+  `revision-mismatch` (412, optimistic concurrency) — a separate `BdpError` variant, never a
+  `Conflict`, so untouched. (2) create-fail-if-exists is an EXISTENCE conflict — new variant
+  `BdpError::AlreadyExists` → 409 `already-exists`, NOT `constraint-violation` (Lydia leaned this; I
+  agree: existence ≠ a declared constraint). pg currently returns `Unprocessable` for create-exists
+  (so nothing was mis-swept); it should move to `AlreadyExists` — Shelly owns that pg change. The
+  discriminator strings `cycle`/`cardinality` are PROVISIONAL (mirror the enum) until the Types
+  co-design finalizes the vocabulary + per-constraint field schemas.
+- **BOUNDARY (Lydia):** the full Types-schema REPRESENTATION of a property-uniqueness constraint (how
+  `propertiesSchema`/`NamedDecl` declares `unique`, the general constraint vocabulary) is
+  kinds-thrust + type-schema co-design WITH DONNA — not pinned, not here. Alias is its first user and
+  rides whatever that lands; for now the machinery is reused and enforced generically.

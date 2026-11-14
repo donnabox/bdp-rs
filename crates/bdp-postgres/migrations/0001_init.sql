@@ -33,6 +33,7 @@ create table if not exists resources (
 -- materialized once the write path is wired, if the ordinal scan proves hot.)
 create index if not exists resources_head       on resources (scope, id, ordinal desc);
 create index if not exists resources_changefeed on resources (scope, ordinal);
+create index if not exists resources_kind       on resources (kind text_pattern_ops);  -- isType{exact:false} subtype prefix range scan
 
 create table if not exists edges (
     scope     text    not null,
