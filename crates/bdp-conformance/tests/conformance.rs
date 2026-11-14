@@ -1,11 +1,12 @@
-//! The LOCAL conformance runner — wires the three in-tree backends as subjects and drives the
-//! shared suite across the transport matrix (Direct / Protocol / Mixed).
+//! The LOCAL conformance runner — wires the in-tree backends as subjects and drives the shared suite
+//! across the transport matrix (Direct / Protocol / Mixed).
 //!
 //! This doubles as the conformance TOOL entry point:
 //!
 //!     cargo test -p bdp-conformance --test conformance -- --nocapture
 //!
-//! Prints the full `subjects × checks` grid (4 backends × Direct/Protocol/Mixed = 12 columns).
+//! Prints the full `subjects × checks` grid: fs/terminus/postgres/dolt × Direct/Protocol/Mixed plus
+//! inmem Direct-only (no protocol server wired yet) = 13 columns across 5 backends.
 //! Acceptance (asserted), ZERO WAIVERS: every column — trait and wire, homogeneous and mixed — is
 //! perfectly clean (no Fail, no Errored). The conformance loop closed end to end: the harness found
 //! findings 1-5, Donna ruled, Portia/the backend authors fixed, and this suite now verifies the grid
@@ -18,6 +19,7 @@ use bdp_conformance::transport::{run_direct, run_mixed, run_protocol};
 use bdp_conformance::{cases, Subject};
 use bdp_dolt::DoltScope;
 use bdp_fs::FsScope;
+use bdp_inmem::InMemScope;
 use bdp_primitives::Scope;
 use bdp_terminus::TerminusScope;
 
@@ -60,6 +62,15 @@ async fn conformance_matrix() {
         let (_g, p) = fresh_dir("fs-mixed");
         let s = FsScope::open(p, Scope::This).unwrap();
         report.subjects.push(run_mixed("fs · mixed(proto∘proto)", s, &suite).await);
+    }
+
+    // ---- inmem (in-memory Ephemeral substrate; versioned, non-graph). DIRECT ONLY: no protocol
+    //      server wired yet (Portia follow-on), so no Protocol/Mixed column. Advertises
+    //      Apply{acyclicity:false} + no walk → graph/traversal cases skip by advertisement, not fail. ----
+    {
+        let nonce = std::process::id();
+        let s = InMemScope::new(format!("conf-inmem-{nonce}"));
+        report.subjects.push(run_direct("inmem · direct", &s as &dyn Subject, &suite).await);
     }
 
     // ---- terminus (Get/Put/Changes only) ----

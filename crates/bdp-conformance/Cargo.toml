@@ -28,6 +28,7 @@ bdp-fs = { path = "../bdp-fs" }
 bdp-terminus = { path = "../bdp-terminus" }
 bdp-postgres = { path = "../bdp-postgres" }
 bdp-dolt = { path = "../bdp-dolt" }
+bdp-inmem = { path = "../bdp-inmem" }
 tempfile = "3"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync"] }
 # Only to apply the (idempotent) pg migration before the pg columns run.
