@@ -100,6 +100,18 @@ fn error_from(status: u16, body: &[u8], rid: &p::ResourceId) -> p::BdpError {
             expected: rid.rev.clone().unwrap_or(p::Rev(Arc::from(""))),
             found: None,
         },
+        // Lydia §69: a uniqueness 409 reconstructs the general Uniqueness violation from the
+        // structured fields (which property, which existing holder) — distinct from other conflicts.
+        (409, Some("uniqueness")) => {
+            let pb = prob.as_ref().expect("code came from a parsed problem");
+            p::BdpError::Conflict(p::ConstraintViolation::Uniqueness {
+                fromprop: pb.property.clone().unwrap_or_default(),
+                to: p::ResourceId::head(
+                    p::Scope::This,
+                    p::Id(Arc::from(pb.conflicts_with.clone().unwrap_or_default().as_str())),
+                ),
+            })
+        }
         (409, _) => p::BdpError::Conflict(p::ConstraintViolation::Cardinality {
             fromprop: String::new(),
             detail: format!("server returned 409 {:?}", code),

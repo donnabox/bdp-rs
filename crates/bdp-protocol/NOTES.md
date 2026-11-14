@@ -140,10 +140,16 @@ advertised capability. Trait + spike binding landed:
   Tested: pinned alias → `doc-1@rev-7`, unpinned → latest, missing name → 404; cap proxies.
 - **Backends (Shelly's wave):** advertise + implement per ability — pg/dolt indexed via the name
   index, fs index-or-scan, terminus as able.
-- **Open for Lydia (spec wording):** (1) name-uniqueness violation → `409` with a distinct problem
-  code (`name-conflict` or `uniqueness`), distinct from the generic `conflict` — I lean a dedicated
-  `name-conflict` code so a client can tell "alias name taken" from other conflicts. (2) Whether
-  name-uniqueness is a general Types property-constraint or an alias-kind store invariant — I lean
-  **general Types property-constraint** (`name` unique within the alias family): it reuses the
-  existing `ConstraintViolation::Uniqueness` machinery (which already yields the 409) rather than a
-  one-off invariant, and keeps uniqueness one concept across kinds. Flagged to Shelly for Lydia.
+- **Uniqueness — Lydia ruled (§69), wire code LANDED:** (1) a uniqueness violation → `409` with the
+  GENERAL `uniqueness` problem code (reusing `ConstraintViolation::Uniqueness`), distinct from the
+  generic `conflict`; the specific property + existing holder ride as STRUCTURED fields
+  (`property`/`conflictsWith`) so a client branches on `uniqueness` yet still sees it was the alias
+  name. (2) Enforcement is the general mechanism, scoped to **kind ⊑ alias by kind-path PREFIX**
+  (families are dead, §30) — that's backend + kind-path storage (Shelly's query-performs work, which
+  reuses the same kind-path column as `isType{exact:false}`), NOT this crate. Wire mapping landed in
+  `wire.rs` (`from_error`) + `client.rs` (`error_from` reconstructs it); `uniqueness` code spelling
+  to be confirmed against the spec's Problem-code list.
+- **BOUNDARY (Lydia):** the full Types-schema REPRESENTATION of a property-uniqueness constraint (how
+  `propertiesSchema`/`NamedDecl` declares `unique`, the general constraint vocabulary) is
+  kinds-thrust + type-schema co-design WITH DONNA — not pinned, not here. Alias is its first user and
+  rides whatever that lands; for now the machinery is reused and enforced generically.
