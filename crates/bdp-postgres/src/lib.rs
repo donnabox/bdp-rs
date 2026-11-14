@@ -281,6 +281,81 @@ fn json_str(r: &RawJson) -> String {
     }
 }
 
+/// A `FieldPath` -> (jsonb column, postgres text-array path literal). First segment selects the
+/// column (`properties`/`metadata`); the rest is the jsonb path for `#>>`/`#>`.
+fn pg_path(field: &FieldPath) -> (&'static str, String) {
+    let segs = &field.0;
+    let (col, rest): (&'static str, &[String]) = match segs.first().map(String::as_str) {
+        Some("metadata") => ("metadata", &segs[1..]),
+        Some("properties") => ("properties", &segs[1..]),
+        _ => ("properties", &segs[..]),
+    };
+    // cleanroom: path segments are structural identifiers from a trusted filter DU; a production
+    // impl would pass the path as a `$n::text[]` param rather than interpolate.
+    (col, format!("{{{}}}", rest.join(",")))
+}
+
+/// A JSON value -> the text form `#>>` returns (a string field yields the unquoted string).
+fn json_scalar_text(v: &RawJson) -> String {
+    match serde_json::from_slice::<serde_json::Value>(&v.0) {
+        Ok(serde_json::Value::String(s)) => s,
+        Ok(serde_json::Value::Null) => String::new(),
+        Ok(other) => other.to_string(),
+        Err(_) => String::from_utf8_lossy(&v.0).to_string(),
+    }
+}
+
+/// Lower one `ListCondition` to a SQL predicate, appending its value params (positional $n).
+fn list_condition_sql(cond: &ListCondition, params: &mut Vec<String>) -> Result<String, BdpError> {
+    let mut push = |v: String| -> usize {
+        params.push(v);
+        params.len()
+    };
+    Ok(match cond {
+        ListCondition::Compare { field, op, value } => {
+            let (col, path) = pg_path(field);
+            let sqlop = match op {
+                CompareOp::Eq => "=",
+                CompareOp::Ne => "<>",
+                CompareOp::Lt => "<",
+                CompareOp::Le => "<=",
+                CompareOp::Gt => ">",
+                CompareOp::Ge => ">=",
+                CompareOp::In => return Err(BdpError::Unprocessable("list: `in` not wired".into())),
+            };
+            let n = push(json_scalar_text(value));
+            format!("({col} #>> '{path}') {sqlop} ${n}")
+        }
+        ListCondition::Matches { field, pattern, using } => {
+            let (col, path) = pg_path(field);
+            match using {
+                MatchKind::Substring => {
+                    let n = push(format!("%{pattern}%"));
+                    format!("({col} #>> '{path}') ilike ${n}")
+                }
+                MatchKind::Regex => {
+                    let n = push(pattern.clone());
+                    format!("({col} #>> '{path}') ~ ${n}")
+                }
+                MatchKind::Glob => return Err(BdpError::Unprocessable("list: glob match not wired".into())),
+            }
+        }
+        ListCondition::Has { field } => {
+            let (col, path) = pg_path(field);
+            format!("({col} #> '{path}') is not null and ({col} #>> '{path}') <> ''")
+        }
+        ListCondition::Missing { field } => {
+            let (col, path) = pg_path(field);
+            format!("({col} #> '{path}') is null")
+        }
+        ListCondition::IsType { r#type, .. } => {
+            let n = push(r#type.0.clone());
+            format!("kind = ${n}")
+        }
+        other => return Err(BdpError::Unprocessable(format!("list: unsupported condition {other:?}"))),
+    })
+}
+
 fn prov_json(inception: &str, prev: Option<&str>) -> String {
     serde_json::json!({ "principals": [], "inception": inception, "previousRevision": prev }).to_string()
 }
@@ -356,6 +431,18 @@ impl BdpScope for PgScope {
             PrimitiveCapabilities::Put(PutCaps {}),
             PrimitiveCapabilities::Delete(DeleteCaps { if_match: true }),
             PrimitiveCapabilities::Apply(ApplyCaps { max_writes: None, acyclicity: true }),
+            PrimitiveCapabilities::List(ListCaps {
+                conditions: vec![
+                    ConditionKind::Compare,
+                    ConditionKind::Matches,
+                    ConditionKind::Has,
+                    ConditionKind::Missing,
+                    ConditionKind::IsType,
+                ],
+                selector: false,
+                sort: false,
+                max_limit: None,
+            }),
         ]
     }
 
@@ -427,6 +514,40 @@ impl BdpScope for PgScope {
     async fn apply(&self, writes: &[Write]) -> Result<BdpResult<Vec<ResourceId>>, BdpError> {
         let rs = self.commit(writes).await?;
         Ok(BdpResult::ok(rs))
+    }
+
+    /// list — current resources in this scope (latest-rev-per-id, not deleted) matching a flat
+    /// `ListFilter`, as pinned refs. The filter lowers to one SQL `WHERE` over the current-state
+    /// CTE; `distinct on (id) ... order by ordinal desc` is the latest-rev projection.
+    async fn list(&self, filter: &ListFilter, page: Page) -> Result<BdpResult<Vec<ResourceId>>, BdpError> {
+        let scope = self.scope_name.clone();
+        let mut params: Vec<String> = vec![scope.clone()]; // $1 = scope; conditions append $2..
+        let mut where_sql = String::new();
+        for cond in &filter.0 {
+            where_sql.push_str(" and ");
+            where_sql.push_str(&list_condition_sql(cond, &mut params)?);
+        }
+        let limit_sql = page.limit.map(|n| format!(" limit {n}")).unwrap_or_default();
+        let sql = format!(
+            "with current as ( \
+                select distinct on (id) id, rev, op, properties, metadata, kind \
+                from resources where scope = $1 order by id, ordinal desc \
+             ) select id, rev from current where op <> 'delete'{where_sql} order by id{limit_sql}"
+        );
+        let refs: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> =
+            params.iter().map(|s| s as &(dyn tokio_postgres::types::ToSql + Sync)).collect();
+        let rows = self.client.query(&sql, &refs).await.map_err(be)?;
+        let out = rows
+            .iter()
+            .map(|r| {
+                ResourceId::pinned(
+                    Scope::Named(ScopeName(scope.clone().into())),
+                    Id(r.get::<_, String>(0).into()),
+                    Rev(r.get::<_, String>(1).into()),
+                )
+            })
+            .collect();
+        Ok(BdpResult::ok(out))
     }
 }
 
@@ -555,5 +676,44 @@ mod tests {
         let elapsed = t.elapsed();
         assert!(matches!(r, Err(BdpError::Conflict(ConstraintViolation::Cycle { .. }))), "got {r:?}");
         println!("acyclicity: a back-edge over a {n}-deep chain was rejected in {elapsed:?}");
+    }
+
+    // --- list: flat-filter discovery over current state ---
+
+    #[tokio::test]
+    async fn list_empty_and_compare() {
+        let s = scope().await;
+        s.put(ResourceId::head(Scope::This, Id("a".into())), body("Task", r#"{"status":"open"}"#)).await.unwrap();
+        s.put(ResourceId::head(Scope::This, Id("b".into())), body("Task", r#"{"status":"closed"}"#)).await.unwrap();
+        s.put(ResourceId::head(Scope::This, Id("c".into())), body("Task", r#"{"status":"open"}"#)).await.unwrap();
+        // empty filter -> all current
+        let all = s.list(&ListFilter::default(), Page::default()).await.unwrap().value.unwrap();
+        assert_eq!(all.len(), 3);
+        assert!(all.iter().all(|r| r.rev.is_some()), "list returns pinned refs");
+        // status == "open" -> a, c (ordered by id)
+        let f = ListFilter(vec![ListCondition::Compare {
+            field: FieldPath(vec!["properties".into(), "status".into()]),
+            op: CompareOp::Eq,
+            value: RawJson(Bytes::from(r#""open""#.to_string())),
+        }]);
+        let open: Vec<String> = s.list(&f, Page::default()).await.unwrap().value.unwrap()
+            .iter().map(|r| r.id.0.to_string()).collect();
+        assert_eq!(open, vec!["a".to_string(), "c".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn list_has_missing_type_limit() {
+        let s = scope().await;
+        s.put(ResourceId::head(Scope::This, Id("x".into())), body("Task", r#"{"assignee":"kai"}"#)).await.unwrap();
+        s.put(ResourceId::head(Scope::This, Id("y".into())), body("Bug", "{}")).await.unwrap();
+        let ids = |v: Vec<ResourceId>| v.iter().map(|r| r.id.0.to_string()).collect::<Vec<_>>();
+        let has = ListFilter(vec![ListCondition::Has { field: FieldPath(vec!["properties".into(), "assignee".into()]) }]);
+        assert_eq!(ids(s.list(&has, Page::default()).await.unwrap().value.unwrap()), vec!["x".to_string()]);
+        let missing = ListFilter(vec![ListCondition::Missing { field: FieldPath(vec!["properties".into(), "assignee".into()]) }]);
+        assert_eq!(ids(s.list(&missing, Page::default()).await.unwrap().value.unwrap()), vec!["y".to_string()]);
+        let is_bug = ListFilter(vec![ListCondition::IsType { r#type: RelativeId("Bug".into()), exact: false }]);
+        assert_eq!(ids(s.list(&is_bug, Page::default()).await.unwrap().value.unwrap()), vec!["y".to_string()]);
+        let limited = s.list(&ListFilter::default(), Page { limit: Some(1), ..Default::default() }).await.unwrap().value.unwrap();
+        assert_eq!(limited.len(), 1);
     }
 }
