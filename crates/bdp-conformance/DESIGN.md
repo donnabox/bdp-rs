@@ -187,3 +187,29 @@ Direct columns prove the backends themselves conform on the core primitives.
 **Next:** revision/history cases (versioned-only), a backend-agnostic apply-atomicity trigger (current
 one needs Patch, so pg/terminus skip it), list/changes/resolve case families, and feeding findings
 1–3 to Portia (protocol) via Shelly.
+
+## 11. Query-family slice (2026-11-13, commit c7992ce)
+
+Per active-Shelly's ruling (gate Protocol AS-IS; keep findings 1-3 reported-not-hard-fail pending
+Donna/Lydia; extend TRAIT coverage, query families first). Added 6 cases (cases/query.rs):
+list-returns-matching-ids, list-conjunction-filter, list-paging-limit, changes-records-put,
+changes-ordinals-monotonic, resolve-matches-get. Each isolates on a shared store via a unique
+`marker` property. ALL pass on Direct: fs 29/0, postgres 22/0/5skip, terminus 8pass/15skip
+(changes pass; list/resolve skipped by gating). Direct acceptance still green. No new findings.
+NEXT (Shelly's order): backend-agnostic apply-atomicity trigger (current one needs Patch → pg/terminus
+skip it), then revision/history (versioned-only).
+
+## 12. Apply-atomicity + revision/history (2026-11-13, commits c7b0783, a298fbb)
+
+- **apply-atomic-rollback** (core.rs, backend-agnostic): trigger = pre-create an id, then
+  apply [Put{new}, Create{dup-id}]. Both fs and pg reject the dup; asserts the set errors, `new`
+  rolled back, pre-existing resource untouched. PASS fs·direct + postgres·direct (**pg rolls back
+  cleanly** — the ACID evidence Shelly wanted); skip on terminus (no Apply).
+- **revision/** (new module, needs_versioned): write-returns-pinned-ref, rev-changes-on-write,
+  pinned-get-time-travel. SKIP on fs (Unversioned relaxation), PASS on postgres + terminus (both
+  versioned w/ history + native time-travel). Over protocol they re-surface finding 1.
+
+State: 169 pass / 30 fail (all pre-existing protocol caps-proxying findings) / 72 skip / 0 err across
+9 subjects. Every TRAIT (Direct) column green; acceptance asserted. All three of Shelly's ordered
+priorities (query / apply-atomicity / revision) done. Remaining families: error-shape, eval,
+export/import. Still local-only, nothing pushed.
