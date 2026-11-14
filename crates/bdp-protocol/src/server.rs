@@ -243,6 +243,8 @@ fn problem_body(status: u16, code: &str, detail: &str) -> Vec<u8> {
         code: code.to_string(),
         retry: "never".to_string(),
         detail: Some(detail.to_string()),
+        capability: None,
+        limit: None,
     };
     serde_json::to_vec(&prob).unwrap()
 }
