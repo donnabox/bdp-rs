@@ -383,8 +383,14 @@ impl DoltScope {
         match w {
             Write::Create { id, body } => {
                 let id_s = id.clone().map(|i| i.0.to_string()).unwrap_or_else(|| Uuid::new_v4().to_string());
-                if self.state_in(&id_s, overlay).await?.is_some() {
-                    return Err(BdpError::Unprocessable(format!("create: id '{id_s}' already exists")));
+                // Create-of-an-existing-id is an EXISTENCE conflict (Lydia §72): a distinct 409
+                // `already-exists`, NOT a payload error and NOT a declared-constraint violation.
+                // Only a caller-supplied id can collide — a generated uuid is fresh (mirrors pg).
+                if id.is_some() && self.state_in(&id_s, overlay).await?.is_some() {
+                    return Err(BdpError::AlreadyExists(ResourceId::head(
+                        Scope::This,
+                        Id(id_s.clone().into()),
+                    )));
                 }
                 let created_at = now_rfc3339();
                 let st = RowState::from_body(body, &created_at);

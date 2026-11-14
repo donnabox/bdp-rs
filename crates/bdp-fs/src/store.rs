@@ -314,9 +314,11 @@ impl Inner {
                 let id = match id {
                     Some(given) => {
                         if self.effective(staged, &given.0).is_some() {
-                            return Err(BdpError::Unprocessable(format!(
-                                "create: id \"{}\" already exists (use put/patch)",
-                                given.0
+                            // Create-of-existing is an existence conflict (Lydia §72): 409
+                            // already-exists, distinct from a payload error — matches pg/terminus.
+                            return Err(BdpError::AlreadyExists(ResourceId::head(
+                                self.scope.clone(),
+                                given.clone(),
                             )));
                         }
                         given.0.to_string()
