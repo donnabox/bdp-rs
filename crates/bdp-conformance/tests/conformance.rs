@@ -98,30 +98,37 @@ async fn conformance_matrix() {
     // ---- render + acceptance ----
     eprintln!("\n{}", report.render());
 
-    // Acceptance, post-Donna-ruling (Q1/Q2):
-    //  (a) Every TRAIT (Direct) column must be perfectly clean — no Fail, no Errored. The backends
-    //      themselves conform on everything they advertise.
-    //  (b) No subject may produce an Errored outcome — that would be a harness/transport defect, not a
-    //      conformance finding.
-    // The Protocol/Mixed columns DO fail (findings 1 & 2, now HARD fails per Donna): the wire does not
-    // proxy the backend's capabilities(). Those are real non-conformances owned by Portia; until that
-    // fix lands they are a tracked waiver here (allowed to fail) rather than silently green. When Portia
-    // proxies caps, the wire columns go clean and this waiver tightens to "all columns clean".
-    let fail = |s: &bdp_conformance::report::SubjectReport| -> Vec<String> {
-        s.cap_checks
-            .iter()
-            .chain(s.cases.iter())
-            .filter(|(_, o)| o.is_fail())
-            .map(|(c, o)| format!("{} :: {} — {}", s.name, c, o.detail()))
-            .collect()
-    };
+    // Acceptance, after Portia's capability-proxying fix (which closed findings 1 & 2):
+    //  (a) Every TRAIT (Direct) column must be perfectly clean.
+    //  (b) No subject may produce an Errored outcome — that would be a harness/transport defect.
+    //  (c) Every remaining failure must be the tracked FINDING 4: over the wire, an op a scope genuinely
+    //      doesn't support is probed by the Q2 negative check and comes back as `501 not-implemented`
+    //      (a Backend error) instead of the `not_implemented` signal — the protocol doesn't map a 501
+    //      back to not_implemented. Owned by Portia; waived here until fixed. Any OTHER failure
+    //      (a Direct failure, or any wire failure that isn't finding 4) turns this red.
+    fn is_finding4(name: &str, check: &str, detail: &str) -> bool {
+        let wire = name.contains("protocol") || name.contains("mixed");
+        wire
+            && check.contains("unadvertised ⟹ not_implemented")
+            && (detail.contains("not-implemented") || detail.contains("http 501") || detail.contains("http 500"))
+    }
 
-    let direct_failures: Vec<String> =
-        report.subjects.iter().filter(|s| s.name.contains("direct")).flat_map(fail).collect();
+    let unexpected: Vec<String> = report
+        .subjects
+        .iter()
+        .flat_map(|s| {
+            s.cap_checks
+                .iter()
+                .chain(s.cases.iter())
+                .filter(|(_, o)| o.is_fail())
+                .filter(move |(c, o)| !is_finding4(&s.name, c, o.detail()))
+                .map(move |(c, o)| format!("{} :: {} — {}", s.name, c, o.detail()))
+        })
+        .collect();
     assert!(
-        direct_failures.is_empty(),
-        "TRAIT-transport conformance failures (must be clean):\n{}",
-        direct_failures.join("\n")
+        unexpected.is_empty(),
+        "unexpected conformance failures (not the tracked finding 4):\n{}",
+        unexpected.join("\n")
     );
 
     let harness_errors: Vec<String> = report
