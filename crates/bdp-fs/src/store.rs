@@ -350,7 +350,7 @@ impl Inner {
                 doc["metadata"] = raw_to_value(&cur.metadata);
                 let patch_val: Value = serde_json::from_slice(patch.0 .0.as_ref())
                     .map_err(|e| BdpError::Unprocessable(format!("patch is not valid JSON: {e}")))?;
-                crate::jsonptr::apply_patch(&mut doc, &patch_val).map_err(BdpError::Unprocessable)?;
+                bdp_jsonpatch::apply_patch(&mut doc, &patch_val).map_err(BdpError::Unprocessable)?;
 
                 let bead = StoredBead {
                     id: id.clone(),
