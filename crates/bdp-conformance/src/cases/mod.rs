@@ -2,13 +2,15 @@
 
 pub mod core;
 pub mod query;
+pub mod revision;
 
 use crate::case::Case;
 
-/// Every conformance case, in suite order. (Core primitives + query families. Apply-atomicity
-/// cross-backend / revision-history / error-shape / eval / export-import families follow.)
+/// Every conformance case, in suite order. (Core primitives + query families + revision/history.
+/// Error-shape / eval / export-import families follow.)
 pub fn all() -> Vec<Case> {
     let mut v = core::cases();
     v.extend(query::cases());
+    v.extend(revision::cases());
     v
 }
