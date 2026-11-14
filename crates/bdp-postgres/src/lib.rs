@@ -252,7 +252,10 @@ impl PgScope {
                 let scope = self.scope_name.clone();
                 let id_s = id.clone().map(|i| i.0.to_string()).unwrap_or_else(|| Uuid::new_v4().to_string());
                 if id.is_some() && self.head(&scope, &id_s).await?.is_some() {
-                    return Err(BdpError::Unprocessable(format!("create: id '{id_s}' already exists")));
+                    return Err(BdpError::AlreadyExists(ResourceId::head(
+                        Scope::Named(ScopeName(scope.clone().into())),
+                        Id(id_s.clone().into()),
+                    )));
                 }
                 let rev = Uuid::new_v4().to_string();
                 let (ts, ti) = ref_parts(&body.r#type);
@@ -929,6 +932,17 @@ mod tests {
         assert!(!reference.id.0.is_empty());
         let got = s.get(&ResourceId::head(Scope::This, reference.id.clone()), None).await.unwrap();
         assert!(matches!(got.value, Some(Representation::Bead { .. })));
+    }
+
+    #[tokio::test]
+    async fn create_existing_id_is_already_exists() {
+        let s = scope().await;
+        let id = Id("dup".into());
+        s.create(Some(id.clone()), body("Task", "{}")).await.unwrap();
+        // re-creating a client-proposed id that already exists is an EXISTENCE conflict (409),
+        // not a payload error and not a declared-constraint violation.
+        let again = s.create(Some(id.clone()), body("Task", "{}")).await;
+        assert!(matches!(again, Err(BdpError::AlreadyExists(_))), "re-create same id -> AlreadyExists; got {again:?}");
     }
 
     #[tokio::test]
