@@ -43,8 +43,10 @@ use terminus_store::structure::TypedDictEntry;
 use terminus_store::{open_directory_store, Layer, ObjectType, ValueTriple};
 
 use bdp_primitives::{
-    BdpError, BdpResult, BdpScope, CreateBody, GetCaps, Id, Inception, Kind, PrimitiveCapabilities,
-    Provenance, PutCaps, RawJson, Representation, ResourceId, Rev, Scope, Selector, Timestamp,
+    BdpError, BdpResult, BdpScope, ChangeContent, ChangeEvent, ChangeOp, ChangesCaps, CreateBody,
+    Cursor, GetCaps, Id, Inception, Kind, ListFilter, Ordinal, Page, PrimitiveCapabilities,
+    ProtocolMeta, Provenance, PutCaps, RawJson, Representation, ResourceId, Rev, Scope, Selector,
+    Timestamp, Transaction,
 };
 
 // ---- Predicate vocabulary -------------------------------------------------------
@@ -110,6 +112,8 @@ impl BdpScope for TerminusScope {
         vec![
             PrimitiveCapabilities::Get(GetCaps { selector: false }),
             PrimitiveCapabilities::Put(PutCaps {}),
+            // The changefeed is the layer chain walked in commit order.
+            PrimitiveCapabilities::Changes(ChangesCaps::default()),
         ]
     }
 
@@ -213,6 +217,152 @@ impl BdpScope for TerminusScope {
         out.protocol.rev = Some(rev);
         Ok(out)
     }
+
+    /// changes — the changefeed. **The immutable layer chain IS the commit history**, so
+    /// this walks `head -> parent -> ... -> base`, reverses to commit order, and turns each
+    /// layer's per-commit delta (`triple_additions` / `triple_removals`) into `ChangeEvent`s.
+    /// Create/update carry the post-image `Representation`; a delete carries top-level
+    /// provenance and no body. The cursor is the layer name — the same value `put` returns
+    /// as the minted `Rev`. (See `NOTES.md` Q2: this is the "changefeed for free" test.)
+    async fn changes(
+        &self,
+        page: Page,
+        _filter: Option<&ListFilter>,
+        _selector: Option<&Selector>,
+    ) -> Result<BdpResult<Vec<ChangeEvent>>, BdpError> {
+        let graph = match self.open_graph().await? {
+            Some(g) => g,
+            None => return Ok(empty_changes()),
+        };
+        let head = match graph.head().await.map_err(be)? {
+            Some(h) => h,
+            None => return Ok(empty_changes()),
+        };
+
+        // head -> root, then reverse into commit (oldest-first) order.
+        let mut chain = vec![head];
+        while let Some(parent) = chain.last().unwrap().parent().await.map_err(be)? {
+            chain.push(parent);
+        }
+        chain.reverse();
+
+        // Each layer's delta -> one ChangeEvent per subject it touched.
+        let mut events: Vec<ChangeEvent> = Vec::new();
+        let mut cursors: Vec<String> = Vec::new(); // parallel: each event's layer name
+        let mut ordinal: u64 = 0;
+
+        for i in 0..chain.len() {
+            let layer = &chain[i];
+            let parent = if i > 0 { Some(&chain[i - 1]) } else { None };
+            let name = layer_name_to_rev(layer.name());
+
+            // Subjects touched: additions catch create/update; removals catch delete.
+            let mut touched = std::collections::BTreeSet::new();
+            for t in layer.triple_additions().await.map_err(be)? {
+                if let Some(s) = layer.id_subject(t.subject) {
+                    touched.insert(s);
+                }
+            }
+            for t in layer.triple_removals().await.map_err(be)? {
+                if let Some(s) = layer.id_subject(t.subject) {
+                    touched.insert(s);
+                }
+            }
+
+            for subj in touched {
+                let id = Id(Arc::from(subj.as_str()));
+                let before = parent.map(|p| subject_present(p, &id)).unwrap_or(false);
+                let after = subject_present(layer, &id);
+                let op = match (before, after) {
+                    (false, true) => ChangeOp::Create,
+                    (true, true) => ChangeOp::Update,
+                    (true, false) => ChangeOp::Delete,
+                    (false, false) => continue, // touched but net-absent: nothing to report
+                };
+
+                ordinal += 1;
+                let rev = Rev(Arc::from(name.as_str()));
+                let subject = ResourceId::pinned(Scope::This, id.clone(), rev);
+                let (content, top_prov, subject_kind) = if op == ChangeOp::Delete {
+                    // Tombstone: provenance rides top-level, no post-image.
+                    (None, Some(synth_provenance()), None)
+                } else {
+                    let rep = read_bead(layer, &id, &Scope::This)?
+                        .ok_or_else(|| BdpError::Backend("changefeed post-image vanished".into()))?;
+                    let kind = match &rep {
+                        Representation::Bead { kind, .. } => Some(kind.clone()),
+                        _ => None,
+                    };
+                    (Some(ChangeContent::Full { representation: rep }), None, kind)
+                };
+
+                events.push(ChangeEvent {
+                    ordinal: Ordinal(ordinal),
+                    // Embedded terminus-store layers carry no commit timestamp; the server
+                    // adds one. Left empty here (NOTES.md Q2: revisions free, provenance not).
+                    at: Timestamp(Arc::from("")),
+                    subject,
+                    subject_kind,
+                    op,
+                    content,
+                    transaction: Transaction(Arc::from(name.as_str())), // one layer = one txn
+                    cause: None,
+                    caused_by: None,
+                    provenance: top_prov,
+                });
+                cursors.push(name.clone());
+            }
+        }
+
+        // ---- windowing: resume `after` a layer cursor, or `from` an ordinal, with `limit` ----
+        let total = events.len();
+        let start = match (&page.after, &page.from) {
+            (Some(c), _) => {
+                let want = std::str::from_utf8(&c.0).map_err(|_| BdpError::CursorExpired(c.clone()))?;
+                match cursors.iter().rposition(|n| n == want) {
+                    Some(pos) => pos + 1, // resume just past that layer's last event
+                    None => return Err(BdpError::CursorExpired(c.clone())),
+                }
+            }
+            (None, Some(o)) => events.iter().position(|e| e.ordinal.0 >= o.0).unwrap_or(total),
+            (None, None) => 0,
+        };
+        let limit = page.limit.unwrap_or(100) as usize;
+        let end = start.saturating_add(limit).min(total);
+        let windowed = events[start..end].to_vec();
+        let reached_head = end == total;
+
+        // Resume token: last emitted layer name; if nothing emitted, echo the incoming
+        // cursor (or the live head) so a re-resume is stable and yields nothing new.
+        let last_cursor = if end > start {
+            cursors[end - 1].clone()
+        } else if let Some(c) = &page.after {
+            std::str::from_utf8(&c.0).unwrap_or_default().to_string()
+        } else {
+            cursors.last().cloned().unwrap_or_default()
+        };
+
+        Ok(BdpResult::ok(windowed).with_protocol(ProtocolMeta {
+            cursor: Some(Cursor(Bytes::from(last_cursor.into_bytes()))),
+            head: Some(reached_head),
+            ..Default::default()
+        }))
+    }
+}
+
+/// True iff `layer`'s materialized view has any triple for `id` (subject present).
+fn subject_present(layer: &StoreLayer, id: &Id) -> bool {
+    match layer.subject_id(&id.0) {
+        Some(sid) => layer.triples_s(sid).next().is_some(),
+        None => false,
+    }
+}
+
+fn empty_changes() -> BdpResult<Vec<ChangeEvent>> {
+    BdpResult::ok(Vec::new()).with_protocol(ProtocolMeta {
+        head: Some(true),
+        ..Default::default()
+    })
 }
 
 // =================================================================================

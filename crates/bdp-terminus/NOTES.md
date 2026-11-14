@@ -1,10 +1,12 @@
 # bdp-terminus — TerminusDB backend feasibility spike
 
-Status: **embedded path worked, no pivot needed.** `get` + `put` implemented with a
-verified round-trip; **4 tests pass** (`cargo test -p bdp-terminus`), including native
-time-travel. Crate: `crates/bdp-terminus/`, on branch `cleanroom` (shared checkout,
-not pushed). Only `crates/bdp-terminus/*` + the `members` line of the root `Cargo.toml`
-were touched.
+Status: **embedded path worked, no pivot needed.** `get` + `put` + `changes` (the
+changefeed, walking the layer chain) implemented with verified round-trips; **5 tests
+pass** (`cargo test -p bdp-terminus`), including native time-travel and changefeed
+replay. Crate: `crates/bdp-terminus/`, on branch `cleanroom` (shared checkout, not
+pushed). Only `crates/bdp-terminus/*` + the `members` line of the root `Cargo.toml` were
+touched. (Write return adopts the trimmed pinned-ref trait, commit a328ff3; `changes()`
+added per Donna's cross-store changefeed comparison — see the Q2 update below.)
 
 This is the THIRD `BdpScope` backend after postgres (Shelly) and filesystem+git (Lydia).
 Its job is to test two things: (a) is `BdpScope` genuinely substrate-agnostic across very
@@ -219,14 +221,54 @@ engine is the part you'd reach for the server to get, and storage/history is fre
    Fine as-is, just noting it's the one part of the revision model that is *not* free in a
    native-versioning store.
 
-## Natural next cuts (not done — spike timeboxed at get/put)
+## Update — `changes()` implemented: the changefeed finding (Donna's ask)
 
-`changes()` from the layer stack (additions/removals per layer → `ChangeEvent`s; this is
-the cheap, high-value one that proves the changefeed hypothesis end-to-end) → `create`
-(server-allocated id) / `patch` / `delete` (tombstone = a removal layer; native
-`Erased`) → `apply` (one layer commit = one atomic write-set, with the acyclicity check
-run before `set_head`) → `evaluate` of the bounded walk-op over `triples_*` → typed
-literals (map JSON scalars to TDB datatypes for indexed WOQL comparisons).
+`changes()` now walks the layer chain (`head → parent → … → base`, reversed to commit
+order) and turns each layer's per-commit delta into `ChangeEvent`s. `Changes` capability
+advertised; test `changefeed_replays_the_layer_chain_in_commit_order` passes (replay
+order + ops + cursor/`head`/`limit` windowing + a cross-check that each event's rev
+pins to the post-image a `get`-at-that-rev returns). 5 tests total.
+
+**The finding — is the changefeed "free"? Half yes, and the half that's free is the
+half that matters.**
+
+- **The log substrate is free.** Postgres's changefeed *query* is shorter than mine (one
+  `SELECT … WHERE ordinal > $cursor ORDER BY ordinal`). **But that brevity is bought
+  up-front:** postgres had to *design and maintain an explicit append-log* — the
+  `resources` table with an `ordinal bigserial` spine, an `op` column written on every
+  mutation, and the `resources_changefeed` index — and every write must keep it correct.
+  Terminus maintains **none** of that. The immutable layer chain **is** the log; there is
+  no append-log table to build, index, or keep consistent with current state. That whole
+  slice of the postgres schema simply doesn't exist here, and it's the slice most prone
+  to log/projection drift.
+- **The semantic read costs a bit more, not less.** Postgres stores *intent* (`op =
+  'create'|'update'|'delete'`) on each row, so the read is a column lookup. Terminus
+  stores *what triples changed*, not "this was a create of bead X" — so `changes()` must
+  **derive** the op from the layer delta (additions/removals) plus a subject-presence
+  diff against the parent layer. That's ~15 lines of classification my impl pays that
+  postgres doesn't. Fair trade for not maintaining the log.
+- **Net (the honest headline for Q2):** "changefeed for free" is **true for the hard,
+  expensive part** — the durable, ordered, immutable history that postgres hand-rolls —
+  and **false for the easy part** (op classification is a little *more* code here). In a
+  system where writes dominate changefeed reads, paying a few lines at read time to avoid
+  maintaining an append-log on every write is the better bargain. And terminus throws in
+  **free post-image-at-any-revision** (the event's rev pins to a real layer; `get` at
+  that rev reconstructs the state) — postgres gets this too, but by storing a full row
+  per revision; terminus gets it from the layers it already keeps.
+- **What's still not free** (unchanged from the main Q2 answer): **commit metadata.** A
+  bare terminus-store layer carries no timestamp/author/message, so `ChangeEvent.at` is
+  empty and provenance is synthesized. That's the server's job (it adds commit metadata),
+  or a side-channel triple. Revisions free, provenance not.
+
+## Natural next cuts
+
+`create` (server-allocated id) / `patch` / `delete` (tombstone = a removal layer making
+the subject net-absent → the changefeed already classifies that as `Delete`; pairs with
+native `Erased`) → `apply` (one layer commit = one atomic write-set, acyclicity checked
+before `set_head`) → `evaluate` of the bounded walk-op over `triples_*` → typed literals
+(map JSON scalars to TDB datatypes for indexed WOQL comparisons) → per-subject changefeed
+cursors (today the cursor is layer-granular — fine while one put = one layer = one
+subject; multi-subject `apply` layers would want a sub-layer cursor).
 
 ## Build / run
 

@@ -2,7 +2,10 @@
 
 use std::sync::Arc;
 
-use bdp_primitives::{BdpScope, CreateBody, Id, Kind, RawJson, Representation, ResourceId, Scope};
+use bdp_primitives::{
+    BdpScope, ChangeContent, ChangeOp, CreateBody, Id, Kind, Page, RawJson, Representation,
+    ResourceId, Scope,
+};
 use bdp_terminus::TerminusScope;
 
 fn cb(kind: &str, type_id: &str, props: &str, meta: &str) -> CreateBody {
@@ -138,6 +141,77 @@ async fn persists_across_reopen() {
     } else {
         panic!("expected bead");
     }
+}
+
+#[tokio::test]
+async fn changefeed_replays_the_layer_chain_in_commit_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let scope = TerminusScope::open(dir.path());
+
+    // Three puts = three layers in the chain.
+    scope.put(rid("x"), cb("task", "BeadType:task", r#"{"n":1}"#, "{}")).await.unwrap(); // create x
+    scope.put(rid("x"), cb("task", "BeadType:task", r#"{"n":2}"#, "{}")).await.unwrap(); // update x
+    scope.put(rid("y"), cb("task", "BeadType:task", "{}", "{}")).await.unwrap(); // create y
+
+    let res = scope.changes(Page::default(), None, None).await.unwrap();
+    let events = res.value.unwrap();
+
+    // The layer chain replays in commit order, one event per layer.
+    assert_eq!(events.len(), 3);
+    let ops: Vec<ChangeOp> = events.iter().map(|e| e.op).collect();
+    assert_eq!(ops, vec![ChangeOp::Create, ChangeOp::Update, ChangeOp::Create]);
+    let subjects: Vec<&str> = events.iter().map(|e| &*e.subject.id.0).collect();
+    assert_eq!(subjects, vec!["x", "x", "y"]);
+    assert!(
+        events[0].ordinal.0 < events[1].ordinal.0 && events[1].ordinal.0 < events[2].ordinal.0,
+        "ordinals strictly increasing"
+    );
+
+    // create/update carry the post-image AT that revision; the event's subject.rev is the
+    // layer that committed it, and a pinned get at that rev returns the same state.
+    match &events[1].content {
+        Some(ChangeContent::Full {
+            representation: Representation::Bead { properties, .. },
+        }) => assert_eq!(properties.0, Bytes_of(r#"{"n":2}"#), "update carries its post-image"),
+        _ => panic!("expected Full post-image on the update event"),
+    }
+    let rev = events[1].subject.rev.clone().unwrap();
+    let at_rev = scope
+        .get(&ResourceId::pinned(Scope::This, Id(Arc::from("x")), rev), None)
+        .await
+        .unwrap()
+        .value
+        .unwrap();
+    if let Representation::Bead { properties, .. } = at_rev {
+        assert_eq!(properties.0, Bytes_of(r#"{"n":2}"#));
+    } else {
+        panic!("expected bead");
+    }
+
+    // Cursor + head at the live edge; resuming past it yields nothing new.
+    assert!(res.protocol.cursor.is_some());
+    assert_eq!(res.protocol.head, Some(true));
+    let resumed = scope
+        .changes(Page { after: res.protocol.cursor.clone(), ..Default::default() }, None, None)
+        .await
+        .unwrap();
+    assert!(resumed.value.unwrap().is_empty(), "resume after head is empty");
+    assert_eq!(resumed.protocol.head, Some(true));
+
+    // `limit` windows the feed; resuming after the window returns the remainder.
+    let win = scope
+        .changes(Page { limit: Some(2), ..Default::default() }, None, None)
+        .await
+        .unwrap();
+    assert_eq!(win.value.unwrap().len(), 2);
+    assert_eq!(win.protocol.head, Some(false), "a truncated window hasn't reached head");
+    let rest = scope
+        .changes(Page { after: win.protocol.cursor.clone(), ..Default::default() }, None, None)
+        .await
+        .unwrap();
+    let rest = rest.value.unwrap();
+    assert_eq!(rest.len(), 1);
+    assert_eq!(&*rest[0].subject.id.0, "y");
 }
 
 #[allow(non_snake_case)]
