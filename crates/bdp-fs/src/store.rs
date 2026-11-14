@@ -51,8 +51,9 @@ pub struct StoredProvenance {
     pub message: Option<String>,
 }
 
-/// A derived edge row (the traversal + constraint surface). Prototype convention: a ref is a
-/// property value shaped `{"$ref": {"scope"?: null|string, "id": string}}`; the relationship
+/// A derived edge row (the traversal + constraint surface). A ref is a property value shaped as a
+/// bare `ResourceId` — `{"scope"?: string, "id": string, "rev"?: string}`, no `{$ref}` wrapper
+/// (§80, Donna's call: refs are bare). Detection lives solely in [`as_ref`]. The relationship
 /// `family` is the property's leaf name until the Type layer supplies super-families. Rebuilt from
 /// a bead's properties on every write (kept in memory; git-free, revision-free).
 #[derive(Clone, Debug, PartialEq)]
@@ -924,7 +925,7 @@ fn query_doc(bead: &StoredBead) -> Value {
     })
 }
 
-/// Derive edge rows from a bead's ref-shaped properties (prototype `$ref` convention).
+/// Derive edge rows from a bead's ref-shaped properties (bare-ref convention, §80 — see [`as_ref`]).
 fn derive_edges(bead: &StoredBead) -> Vec<EdgeRow> {
     let mut out = Vec::new();
     let Value::Object(map) = raw_to_value(&bead.properties) else { return out };
@@ -948,10 +949,19 @@ fn derive_edges(bead: &StoredBead) -> Vec<EdgeRow> {
     out
 }
 
+/// The SINGLE spot that decides whether a property value is a ref — keep it here and nowhere else.
+///
+/// Interim (pre-§76) rule: structural detection of a bare `ResourceId` — a JSON object carrying an
+/// `id` string (optional `scope`/`rev`), per §80 (refs are bare, no `{$ref}` wrapper). By §80's
+/// design a bare `{id}` is indistinguishable from a plain record-with-an-id WITHOUT the Type, and
+/// that is intended: the Type is the authority on ref-ness, not the value shape. When §76's
+/// TypeDescriptor (first-class `Ref{to}`) lands, this one function swaps to consulting the declared
+/// property schema instead of sniffing the value — a one-spot change. Do NOT add a value-level
+/// marker to make standalone sniffing exact; that value-shape-sniffing is precisely what §80 kills.
 fn as_ref(v: &Value) -> Option<(String, String)> {
-    let inner = v.get("$ref")?;
-    let id = inner.get("id")?.as_str()?.to_string();
-    let scope = inner.get("scope").and_then(|s| s.as_str()).unwrap_or("").to_string();
+    let obj = v.as_object()?;
+    let id = obj.get("id")?.as_str()?.to_string();
+    let scope = obj.get("scope").and_then(|s| s.as_str()).unwrap_or("").to_string();
     Some((scope, id))
 }
 
