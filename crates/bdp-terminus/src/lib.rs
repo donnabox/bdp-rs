@@ -43,9 +43,8 @@ use terminus_store::structure::TypedDictEntry;
 use terminus_store::{open_directory_store, Layer, ObjectType, ValueTriple};
 
 use bdp_primitives::{
-    BdpError, BdpResult, BdpScope, ChangeOp, CreateBody, GetCaps, Id, Inception, Kind,
-    PrimitiveCapabilities, Provenance, PutCaps, RawJson, Representation, ResourceId, Rev, Scope,
-    Selector, Timestamp, WriteResult,
+    BdpError, BdpResult, BdpScope, CreateBody, GetCaps, Id, Inception, Kind, PrimitiveCapabilities,
+    Provenance, PutCaps, RawJson, Representation, ResourceId, Rev, Scope, Selector, Timestamp,
 };
 
 // ---- Predicate vocabulary -------------------------------------------------------
@@ -158,7 +157,7 @@ impl BdpScope for TerminusScope {
         &self,
         target: ResourceId,
         body: CreateBody,
-    ) -> Result<BdpResult<WriteResult>, BdpError> {
+    ) -> Result<BdpResult<ResourceId>, BdpError> {
         Self::require_this(&target.scope)?;
         let _guard = self.write_lock.lock().await;
 
@@ -204,13 +203,13 @@ impl BdpScope for TerminusScope {
             ));
         }
 
+        // The write return is the **pinned ref**: the target id with `rev` = the minted
+        // revision (here, the content-addressed name of the layer this put committed).
+        // create-vs-update now lives on `ChangeEvent.op` in the changefeed, not here —
+        // `existed` above only governs created_at preservation.
         let rev = Rev(Arc::from(layer_name_to_rev(layer.name())));
         let reference = ResourceId::pinned(target.scope, target.id, rev.clone());
-        let mut out = BdpResult::ok(WriteResult {
-            reference,
-            created: !existed,
-            op: if existed { ChangeOp::Update } else { ChangeOp::Create },
-        });
+        let mut out = BdpResult::ok(reference);
         out.protocol.rev = Some(rev);
         Ok(out)
     }

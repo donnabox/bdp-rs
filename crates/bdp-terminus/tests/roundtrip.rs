@@ -2,9 +2,7 @@
 
 use std::sync::Arc;
 
-use bdp_primitives::{
-    BdpScope, ChangeOp, CreateBody, Id, Kind, RawJson, Representation, ResourceId, Scope,
-};
+use bdp_primitives::{BdpScope, CreateBody, Id, Kind, RawJson, Representation, ResourceId, Scope};
 use bdp_terminus::TerminusScope;
 
 fn cb(kind: &str, type_id: &str, props: &str, meta: &str) -> CreateBody {
@@ -31,11 +29,11 @@ async fn put_then_get_roundtrips() {
         r#"{"status":"open","prio":3,"owner":{"$ref":{"id":"person:ada"}}}"#,
         r#"{"author":"ada"}"#,
     );
-    let w = scope.put(rid("issue:1"), body.clone()).await.unwrap();
-    let wr = w.value.unwrap();
-    assert!(wr.created, "first put mints the bead");
-    assert_eq!(wr.op, ChangeOp::Create);
-    assert!(wr.reference.rev.is_some(), "put returns a minted rev");
+    // Write return is now the pinned ref (rev = minted revision); create-vs-update
+    // moved to ChangeEvent.op on the changefeed.
+    let wref = scope.put(rid("issue:1"), body.clone()).await.unwrap().value.unwrap();
+    assert_eq!(&*wref.id.0, "issue:1");
+    assert!(wref.rev.is_some(), "put returns the pinned ref with a minted rev");
 
     let got = scope.get(&rid("issue:1"), None).await.unwrap();
     match got.value.unwrap() {
@@ -68,7 +66,7 @@ async fn put_is_full_state_upsert_and_bumps_rev() {
         .unwrap()
         .value
         .unwrap();
-    let rev1 = r1.reference.rev.clone().unwrap();
+    let rev1 = r1.rev.clone().unwrap();
 
     let r2 = scope
         .put(rid("issue:2"), cb("issue", "BeadType:issue", r#"{"status":"closed"}"#, "{}"))
@@ -76,9 +74,7 @@ async fn put_is_full_state_upsert_and_bumps_rev() {
         .unwrap()
         .value
         .unwrap();
-    assert!(!r2.created, "second put is an update, not a create");
-    assert_eq!(r2.op, ChangeOp::Update);
-    let rev2 = r2.reference.rev.clone().unwrap();
+    let rev2 = r2.rev.clone().unwrap();
     assert_ne!(rev1, rev2, "each put commits a new layer => new rev");
 
     // Head reflects the latest state.
