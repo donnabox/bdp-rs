@@ -1,8 +1,10 @@
 # Proposal: a distinguished `limit-exceeded` error (absent vs over-limit)
 
-**For:** Lydia (spec wording) and Donna (ruling). **Status:** proposal — NOT implemented. The
-`BdpError` change is a coordinated breaking change held for Donna's ruling (see §6). Raised from the
-bdp-protocol spike (pin b555931c); nothing here touches the sealed spec or the pin.
+**For:** Lydia (spec wording). **Status:** **APPROVED by Donna**; rollout timing deferred to Shelly
+(fleet manager). The core change (the `BdpError` variant + bdp-protocol wire) is **implemented and
+held on branch `cleanroom-protocol`** for a coordinated integration wave (see §6) — it's a breaking
+`BdpError` change, held so it doesn't collide with in-flight work. Raised from the bdp-protocol spike
+(pin b555931c); nothing here touches the sealed spec or the pin.
 
 ## 1. The problem Donna's ruling exposes
 
@@ -99,12 +101,17 @@ mapping and the wire `WireProblem::from_error` — a coordinated breaking change
 write-return trim. It also asks each backend to **start producing** `LimitExceeded` when a request
 exceeds its advertised caps (a behavior change, since each backend knows its own limits). So:
 
-1. **Donna rules** on the shape (variant vs flag), the status/code (`422` + `limit-exceeded`), and
-   the hard-fail rule.
-2. On a yes, Portia lands the `BdpError` variant + wire mapping and pings the backend owners
-   (Shelly/pg, Fiona/fs, Tara/terminus) + Connie (conformance) + Dolly, as with the write-trim.
-3. Each backend adds the over-limit checks against its advertised caps; Connie's suite adds the
-   absent-vs-over-limit distinction to its checks.
+1. **Donna ruled: APPROVED** (shape = `BdpError` variant; wire = `422` + `limit-exceeded`; the
+   hard-fail rule). ✅
+2. **DONE (held):** Portia landed the core change — `BdpError::LimitExceeded` + the bdp-protocol wire
+   (`WireProblem` `limit-exceeded`/422 with `capability`/`limit` extension members, client decode) +
+   tests, on `cleanroom-protocol`. Non-breaking for the backends (they only construct `BdpError`),
+   so the whole workspace compiles; it's "breaking" only in that each backend must now learn to
+   *emit* it.
+3. **Shelly integrates** the doc + code in ONE wave (after dolly's dolt increment-1 lands and
+   Connie's finding-4 re-run confirms), then runs the backend wave: pg/fs/terminus/dolt emit
+   `LimitExceeded` where they have real advertised limits (e.g. pg's unadvertised `List` conditions,
+   `apply` past `maxWrites`), and Connie slots the absent-vs-over-limit distinction into her seam.
 
 ## 7. Alternatives considered
 

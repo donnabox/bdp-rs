@@ -412,3 +412,78 @@ async fn unversioned_capability_proxies_over_http() {
         _ = scenario => {}
     }
 }
+
+// ---- Over-limit: an ADVERTISED op refusing an over-limit request → LimitExceeded ------
+
+#[derive(Default)]
+struct LimitStub;
+
+impl BdpScope for LimitStub {
+    fn capabilities(&self) -> Vec<p::PrimitiveCapabilities> {
+        use p::*;
+        // apply IS advertised, bounded at one write per call.
+        vec![
+            PrimitiveCapabilities::Get(GetCaps { selector: false }),
+            PrimitiveCapabilities::Apply(ApplyCaps { max_writes: Some(1), acyclicity: false }),
+        ]
+    }
+
+    async fn get(
+        &self,
+        r: &p::ResourceId,
+        _selector: Option<&p::Selector>,
+    ) -> Result<p::BdpResult<p::Representation>, p::BdpError> {
+        Err(p::BdpError::NotFound(r.clone()))
+    }
+
+    async fn apply(
+        &self,
+        writes: &[p::Write],
+    ) -> Result<p::BdpResult<Vec<p::ResourceId>>, p::BdpError> {
+        if writes.len() > 1 {
+            // Advertised op, request past advertised maxWrites → over-limit, NOT not_implemented.
+            return Err(p::BdpError::LimitExceeded {
+                capability: "apply".into(),
+                limit: "maxWrites".into(),
+                detail: format!("{} writes > advertised maxWrites 1", writes.len()),
+            });
+        }
+        Ok(p::BdpResult::ok(vec![]))
+    }
+}
+
+#[tokio::test]
+async fn over_limit_maps_to_limit_exceeded_over_http() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = Server::new(LimitStub::default());
+
+    let scenario = async {
+        let remote = RemoteScope::connect(addr.to_string()).await.expect("connect");
+
+        // apply is advertised (so NOT absent), but two writes exceed the advertised maxWrites=1 →
+        // server answers 422 limit-exceeded; the client decodes it to LimitExceeded with the
+        // structured bound, NOT to not_implemented (501) or a generic Backend error.
+        let writes = vec![
+            p::Write::Put { target: rid("a"), body: body("task", "{}") },
+            p::Write::Put { target: rid("b"), body: body("task", "{}") },
+        ];
+        match remote.apply(&writes).await {
+            Err(p::BdpError::LimitExceeded { capability, limit, detail }) => {
+                assert_eq!(capability, "apply");
+                assert_eq!(limit, "maxWrites");
+                assert!(detail.contains("maxWrites"), "structured detail carried through: {detail}");
+            }
+            other => panic!("expected LimitExceeded, got {other:?}"),
+        }
+
+        // A within-limit request (one write) is NOT refused — the op exists and the request fits.
+        let ok = remote.apply(&[p::Write::Put { target: rid("a"), body: body("task", "{}") }]).await;
+        assert!(ok.is_ok() && !ok.as_ref().unwrap().not_implemented, "within-limit apply must succeed: {ok:?}");
+    };
+
+    tokio::select! {
+        r = server.serve(listener) => { r.unwrap(); }
+        _ = scenario => {}
+    }
+}
