@@ -395,6 +395,16 @@ async fn unversioned_capability_proxies_over_http() {
             p::Representation::Bead { id, .. } => assert!(id.rev.is_none(), "unversioned get ref must be unpinned"),
             other => panic!("expected Bead, got {other:?}"),
         }
+
+        // Finding 4/3: an op the backing scope does NOT support (this stub is get/put-only) returns
+        // the not_implemented SIGNAL over the wire — Ok(not_implemented), not Err(Backend). RemoteScope
+        // IS a BdpScope, so it mirrors the trait default rather than leaking a 501 as a transport error.
+        let c = remote.create(Some(p::Id(Arc::from("nope"))), body("task", "{}")).await;
+        assert!(matches!(c, Ok(ref r) if r.not_implemented), "unsupported create must decode to not_implemented, got {c:?}");
+        let ap = remote.apply(&[]).await;
+        assert!(matches!(ap, Ok(ref r) if r.not_implemented), "unsupported apply must decode to not_implemented, got {ap:?}");
+        let d = remote.delete(rid("u-1"), None).await;
+        assert!(matches!(d, Ok(ref r) if r.not_implemented), "unsupported delete must decode to not_implemented, got {d:?}");
     };
 
     tokio::select! {
