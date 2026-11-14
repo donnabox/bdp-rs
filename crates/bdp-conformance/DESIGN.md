@@ -229,5 +229,5 @@ export/import. Still local-only, nothing pushed.
   fs: Regex `Matches`); `limit` string treated as provisional. Transitional `Unprocessable` arm retired.
 - **Error-shape family:** create-already-exists (AlreadyExists, 409 — Lydia §71-72), delete-if-rev-mismatch
   (RevisionMismatch), erased-on-versioned-delete, notfound-on-unversioned-delete, list-over-limit-condition.
-  Grid now FULLY CLEAN: 314/0/142 across 28 cases × 12 subjects (4 backends × 3 transports), zero waivers,
-  zero transitional arms. Full status in CONFORMANCE-REPORT.md.
+  Grid now FULLY CLEAN: 351/0/143 across 28 cases × 13 subjects (5 backends — pg/fs/dolt/terminus × transports,
+  inmem Direct-only), zero waivers, zero transitional arms. Full status in CONFORMANCE-REPORT.md.
