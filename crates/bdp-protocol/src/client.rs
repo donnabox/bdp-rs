@@ -150,6 +150,11 @@ impl BdpScope for RemoteScope {
                 res.protocol.rev = rep.id().rev.clone();
             }
             Ok(res)
+        } else if resp.status == 501 {
+            // The backing scope doesn't support this op. RemoteScope IS a BdpScope, so it answers
+            // with the not_implemented SIGNAL (Ok), not a transport error — mirroring the trait
+            // default (Connie finding 4; also stops 501→500 drift one hop out, finding 3).
+            Ok(p::BdpResult::not_implemented())
         } else {
             Err(error_from(resp.status, &resp.body, r))
         }
@@ -171,6 +176,8 @@ impl BdpScope for RemoteScope {
             let mut res = p::BdpResult::ok(refs);
             res.protocol = crate::wire::protocol_from_headers(&resp);
             Ok(res)
+        } else if resp.status == 501 {
+            Ok(p::BdpResult::not_implemented())
         } else {
             let rid = p::ResourceId::head(p::Scope::This, p::Id(Arc::from("")));
             Err(error_from(resp.status, &resp.body, &rid))
@@ -188,6 +195,8 @@ impl BdpScope for RemoteScope {
         let resp = self.request("POST", "/", headers, payload).await?;
         if resp.status == 201 {
             write_result(&resp)
+        } else if resp.status == 501 {
+            Ok(p::BdpResult::not_implemented())
         } else {
             let rid = p::ResourceId::head(p::Scope::This, id.unwrap_or(p::Id(Arc::from(""))));
             Err(error_from(resp.status, &resp.body, &rid))
@@ -206,6 +215,8 @@ impl BdpScope for RemoteScope {
         let resp = self.request("PUT", &t, headers, payload).await?;
         if resp.status == 200 {
             write_result(&resp)
+        } else if resp.status == 501 {
+            Ok(p::BdpResult::not_implemented())
         } else {
             Err(error_from(resp.status, &resp.body, &target))
         }
@@ -225,6 +236,8 @@ impl BdpScope for RemoteScope {
         let resp = self.request("PATCH", &t, headers, patch.0 .0.to_vec()).await?;
         if resp.status == 200 {
             write_result(&resp)
+        } else if resp.status == 501 {
+            Ok(p::BdpResult::not_implemented())
         } else {
             Err(error_from(resp.status, &resp.body, &target))
         }
@@ -243,6 +256,8 @@ impl BdpScope for RemoteScope {
         let resp = self.request("DELETE", &t, headers, vec![]).await?;
         if resp.status == 200 {
             write_result(&resp)
+        } else if resp.status == 501 {
+            Ok(p::BdpResult::not_implemented())
         } else {
             Err(error_from(resp.status, &resp.body, &target))
         }
