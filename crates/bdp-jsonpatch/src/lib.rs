@@ -1,6 +1,12 @@
-//! A compact, dependency-free RFC 6902 (JSON Patch) applier over `serde_json::Value`, with the
-//! RFC 6901 (JSON Pointer) resolution it needs. Supports `add`, `remove`, `replace`, `move`,
-//! `copy`, and `test`. `patch` at this layer is a delta over `{ "properties": .., "metadata": .. }`.
+//! The single shared RFC 6902 (JSON Patch) applier for the cleanroom, over `serde_json::Value`,
+//! with the RFC 6901 (JSON Pointer) resolution it needs. Supports `add`, `remove`, `replace`,
+//! `move`, `copy`, and `test`. `patch` at the BDP layer is a delta over
+//! `{ "properties": .., "metadata": .. }`.
+//!
+//! Lifted verbatim from `bdp-fs/src/jsonptr.rs` (Fiona) so that fs/pg/terminus share ONE applier
+//! with identical semantics — divergent per-backend patch behavior is precisely what Connie's
+//! conformance suite flags. Keep this the only copy; backends depend on it rather than reimplement.
+//! Change semantics here deliberately, since every backend inherits the change at once.
 
 use serde_json::Value;
 

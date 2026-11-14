@@ -21,6 +21,7 @@ pub enum Route {
     ScopeEval,              // POST /:eval    | POST /eval
     ScopeImport,            // POST /:import  | POST /import
     ScopeExport,            // GET  /:export  | GET  /export
+    ScopeCapabilities,      // GET  /:capabilities | GET /capabilities  (discovery)
     Get(String),            // GET /{id}
     Revisions(String),      // GET /{id}:revisions | GET /{id}/revisions
     Put(String),            // PUT /{id}
@@ -80,6 +81,7 @@ fn parse_custom(method: &str, base: &str, verb: &str) -> (Route, Style) {
             ("POST", "eval") => (Route::ScopeEval, Style::CustomMethod),
             ("POST", "import") => (Route::ScopeImport, Style::CustomMethod),
             ("GET", "export") => (Route::ScopeExport, Style::CustomMethod),
+            ("GET", "capabilities") => (Route::ScopeCapabilities, Style::CustomMethod),
             _ => (Route::Unroutable, Style::None),
         };
     }
@@ -105,6 +107,7 @@ fn parse_plain(method: &str, seg: &str) -> (Route, Style) {
             (r, Style::SubPath)
         }
         "GET" if seg == "export" => (Route::ScopeExport, Style::SubPath), // collides with Get("export")
+        "GET" if seg == "capabilities" => (Route::ScopeCapabilities, Style::SubPath), // collides with Get("capabilities")
         "GET" => (Route::Get(seg.to_string()), Style::Restful),
         "PUT" => (Route::Put(seg.to_string()), Style::Restful),
         "PATCH" => (Route::Patch(seg.to_string()), Style::Restful),
@@ -124,6 +127,9 @@ mod tests {
         assert_eq!(parse("GET", "/note-1:revisions").0, Route::Revisions("note-1".into()));
         assert_eq!(parse("GET", "/note-1/revisions").0, Route::Revisions("note-1".into()));
         assert_eq!(parse("GET", "/:export").0, Route::ScopeExport);
+        // capabilities discovery resolves under both conventions too.
+        assert_eq!(parse("GET", "/:capabilities").0, Route::ScopeCapabilities);
+        assert_eq!(parse("GET", "/capabilities").0, Route::ScopeCapabilities);
     }
 
     #[test]

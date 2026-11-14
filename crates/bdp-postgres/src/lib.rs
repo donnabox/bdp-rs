@@ -308,7 +308,63 @@ impl PgScope {
                     .map_err(be)?;
                 Ok(ResourceId::pinned(target.scope.clone(), target.id.clone(), Rev(rev.into())))
             }
-            Write::Patch { .. } => Err(BdpError::Unprocessable("patch not wired yet".into())),
+            Write::Patch { target, patch, if_rev } => {
+                let scope = self.scope_str(&target.scope);
+                let id_s = target.id.0.to_string();
+                // Read the current head in-transaction (its full state, not just head()'s summary).
+                let row = self.client
+                    .query_opt(
+                        "select rev, op, kind, type_scope, type_id, properties::text, metadata::text, created_at::text \
+                         from resources where scope=$1 and id=$2 order by ordinal desc limit 1",
+                        &[&scope, &id_s],
+                    )
+                    .await
+                    .map_err(be)?
+                    .ok_or_else(|| BdpError::NotFound(target.clone()))?;
+                let cur_rev: String = row.get(0);
+                let op0: String = row.get(1);
+                if op0 == "delete" {
+                    return Err(BdpError::Erased { id: target.clone(), at: Rev(cur_rev.into()) });
+                }
+                if let Some(want) = if_rev {
+                    if want.0.as_ref() != cur_rev {
+                        return Err(BdpError::RevisionMismatch {
+                            id: target.clone(),
+                            expected: want.clone(),
+                            found: Some(Rev(cur_rev.clone().into())),
+                        });
+                    }
+                }
+                let kind: String = row.get(2);
+                let type_scope: Option<String> = row.get(3);
+                let type_id: Option<String> = row.get(4);
+                let cur_props: String = row.get(5);
+                let cur_meta: String = row.get(6);
+                let created_at: String = row.get(7);
+
+                // Apply the RFC 6902 delta over a {properties, metadata} doc — the SAME shape and the
+                // SAME shared applier the fs backend uses, so patch semantics can't diverge by backend.
+                let props_v: serde_json::Value = serde_json::from_str(&cur_props)
+                    .map_err(|e| BdpError::Unprocessable(format!("patch: current properties not json: {e}")))?;
+                let meta_v: serde_json::Value = serde_json::from_str(&cur_meta)
+                    .map_err(|e| BdpError::Unprocessable(format!("patch: current metadata not json: {e}")))?;
+                let mut doc = serde_json::json!({ "properties": props_v, "metadata": meta_v });
+                let patch_v: serde_json::Value = serde_json::from_slice(patch.0.0.as_ref())
+                    .map_err(|e| BdpError::Unprocessable(format!("patch: patch document not json: {e}")))?;
+                bdp_jsonpatch::apply_patch(&mut doc, &patch_v).map_err(BdpError::Unprocessable)?;
+                let props_s = serde_json::to_string(doc.get("properties").unwrap_or(&serde_json::Value::Null))
+                    .map_err(|e| BdpError::Unprocessable(e.to_string()))?;
+                let meta_s = serde_json::to_string(doc.get("metadata").unwrap_or(&serde_json::Value::Null))
+                    .map_err(|e| BdpError::Unprocessable(e.to_string()))?;
+
+                // New "update" revision; kind/type carry over (patch is a delta over props+metadata only).
+                let rev = Uuid::new_v4().to_string();
+                let prov = prov_json("update", Some(&cur_rev));
+                self.insert(&scope, &id_s, &rev, &kind, type_scope.as_deref(), type_id.as_deref(),
+                    Some(&props_s), Some(&meta_s), "update", &prov, Some(&cur_rev), txn, Some(&created_at)).await?;
+                self.rederive_edges(&scope, &id_s, &RawJson(Bytes::from(props_s.into_bytes())), &rev).await?;
+                Ok(ResourceId::pinned(target.scope.clone(), target.id.clone(), Rev(rev.into())))
+            }
         }
     }
 }
@@ -484,8 +540,10 @@ impl BdpScope for PgScope {
     fn capabilities(&self) -> Vec<PrimitiveCapabilities> {
         vec![
             PrimitiveCapabilities::Get(GetCaps { selector: false }),
+            PrimitiveCapabilities::Resolve(ResolveCaps { selector: false, max_batch: None }),
             PrimitiveCapabilities::Create(CreateCaps { server_allocates_id: true, client_proposed_id: true }),
             PrimitiveCapabilities::Put(PutCaps {}),
+            PrimitiveCapabilities::Patch(PatchCaps { if_match: true }),
             PrimitiveCapabilities::Delete(DeleteCaps { if_match: true }),
             PrimitiveCapabilities::Apply(ApplyCaps { max_writes: None, acyclicity: true }),
             PrimitiveCapabilities::Changes(ChangesCaps { sse: false, jsonl: false, filter: false, selector: false }),
@@ -554,6 +612,28 @@ impl BdpScope for PgScope {
         Ok(BdpResult::ok(rep).with_protocol(ProtocolMeta { rev: Some(Rev(rev.into())), ..Default::default() }))
     }
 
+    /// resolve — batch read. Each ref maps to Present / Absent (unknown id) / Erased (tombstoned),
+    /// reusing `get`'s single-ref semantics so the Present/Absent/Erased decision lives in one place.
+    /// (A batched `id = any($1)` query is a later optimization; per-ref is correct and keeps parity
+    /// with `get`.)
+    async fn resolve(&self, refs: &[ResourceId], selector: Option<&Selector>)
+        -> Result<BdpResult<Vec<ResolvedRepresentation>>, BdpError> {
+        let mut out = Vec::with_capacity(refs.len());
+        for r in refs {
+            let resolved = match self.get(r, selector).await {
+                Ok(res) => match res.value {
+                    Some(rep) => ResolvedRepresentation::Present(rep),
+                    None => ResolvedRepresentation::Absent,
+                },
+                Err(BdpError::NotFound(_)) => ResolvedRepresentation::Absent,
+                Err(BdpError::Erased { at, .. }) => ResolvedRepresentation::Erased(at),
+                Err(e) => return Err(e),
+            };
+            out.push(resolved);
+        }
+        Ok(BdpResult::ok(out))
+    }
+
     async fn create(&self, id: Option<Id>, body: CreateBody) -> Result<BdpResult<ResourceId>, BdpError> {
         let r = self.commit(&[Write::Create { id, body }]).await?.pop().unwrap();
         Ok(one(r))
@@ -566,6 +646,11 @@ impl BdpScope for PgScope {
 
     async fn delete(&self, target: ResourceId, if_rev: Option<Rev>) -> Result<BdpResult<ResourceId>, BdpError> {
         let r = self.commit(&[Write::Delete { target, if_rev }]).await?.pop().unwrap();
+        Ok(one(r))
+    }
+
+    async fn patch(&self, target: ResourceId, patch: JsonPatch, if_rev: Option<Rev>) -> Result<BdpResult<ResourceId>, BdpError> {
+        let r = self.commit(&[Write::Patch { target, patch, if_rev }]).await?.pop().unwrap();
         Ok(one(r))
     }
 
@@ -760,18 +845,73 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn resolve_batch_present_absent_erased() {
+        let s = scope().await;
+        let present = Id("r-present".into());
+        let erased = Id("r-erased".into());
+        s.put(ResourceId::head(Scope::This, present.clone()), body("Task", r#"{"status":"open"}"#)).await.unwrap();
+        s.put(ResourceId::head(Scope::This, erased.clone()), body("Task", "{}")).await.unwrap();
+        s.delete(ResourceId::head(Scope::This, erased.clone()), None).await.unwrap();
+        // order is preserved; a never-created id resolves Absent (not an error)
+        let refs = vec![
+            ResourceId::head(Scope::This, present.clone()),
+            ResourceId::head(Scope::This, Id("r-missing".into())),
+            ResourceId::head(Scope::This, erased.clone()),
+        ];
+        let v = s.resolve(&refs, None).await.unwrap().value.unwrap();
+        assert_eq!(v.len(), 3);
+        assert!(matches!(v[0], ResolvedRepresentation::Present(Representation::Bead { .. })), "present; got {:?}", v[0]);
+        assert!(matches!(v[1], ResolvedRepresentation::Absent), "absent; got {:?}", v[1]);
+        assert!(matches!(v[2], ResolvedRepresentation::Erased(_)), "erased; got {:?}", v[2]);
+    }
+
+    #[tokio::test]
     async fn apply_is_atomic() {
         let s = scope().await;
         let good = Id("a-good".into());
-        // a write-set whose second write fails (patch unwired) must leave the first unwritten
+        let dup = Id("a-dup".into());
+        // pre-create the id the second write will collide on
+        s.put(ResourceId::head(Scope::This, dup.clone()), body("Task", "{}")).await.unwrap();
+        // a write-set whose SECOND write fails (create of an existing id) must leave the first unwritten
         let writes = vec![
             Write::Put { target: ResourceId::head(Scope::This, good.clone()), body: body("Task", "{}") },
-            Write::Patch { target: ResourceId::head(Scope::This, Id("a-bad".into())), patch: JsonPatch(RawJson::default()), if_rev: None },
+            Write::Create { id: Some(dup.clone()), body: body("Task", "{}") },
         ];
         let r = s.apply(&writes).await;
-        assert!(r.is_err(), "apply should fail");
+        assert!(r.is_err(), "apply should fail on the duplicate create");
         let got = s.get(&ResourceId::head(Scope::This, good.clone()), None).await;
         assert!(matches!(got, Err(BdpError::NotFound(_))), "rolled back; got {got:?}");
+    }
+
+    #[tokio::test]
+    async fn patch_applies_delta_bumps_rev_keeps_kind() {
+        let s = scope().await;
+        let id = Id("p1".into());
+        let r0 = s.put(ResourceId::head(Scope::This, id.clone()), body("Task", r#"{"status":"open","n":1}"#)).await.unwrap().value.unwrap();
+        let rev0 = r0.rev.clone().unwrap();
+        let patch = JsonPatch(RawJson(Bytes::from(
+            r#"[{"op":"replace","path":"/properties/status","value":"closed"},{"op":"add","path":"/properties/assignee","value":"ada"}]"#.as_bytes().to_vec(),
+        )));
+        let r1 = s.patch(ResourceId::head(Scope::This, id.clone()), patch, None).await.unwrap().value.unwrap();
+        assert_ne!(r1.rev.unwrap().0.as_ref(), rev0.0.as_ref(), "patch mints a new rev");
+        match s.get(&ResourceId::head(Scope::This, id.clone()), None).await.unwrap().value.unwrap() {
+            Representation::Bead { kind, properties, .. } => {
+                assert_eq!(kind.0.as_ref(), "Task", "kind carries over");
+                let p = String::from_utf8_lossy(&properties.0);
+                assert!(p.contains("closed") && p.contains("ada") && p.contains(r#""n""#), "delta applied, untouched field kept: {p}");
+            }
+            _ => panic!("expected a bead"),
+        }
+    }
+
+    #[tokio::test]
+    async fn patch_if_rev_guards() {
+        let s = scope().await;
+        let id = Id("p2".into());
+        s.put(ResourceId::head(Scope::This, id.clone()), body("Task", r#"{"n":1}"#)).await.unwrap();
+        let patch = JsonPatch(RawJson(Bytes::from(r#"[{"op":"replace","path":"/properties/n","value":2}]"#.as_bytes().to_vec())));
+        let r = s.patch(ResourceId::head(Scope::This, id.clone()), patch, Some(Rev("stale-rev".into()))).await;
+        assert!(matches!(r, Err(BdpError::RevisionMismatch { .. })), "stale if_rev must be rejected; got {r:?}");
     }
 
     // --- graph capability: edge derivation + acyclicity on write ---

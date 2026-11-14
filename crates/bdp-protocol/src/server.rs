@@ -60,6 +60,7 @@ impl<S: BdpScope> Server<S> {
             Route::Patch(id) => self.do_patch(&req, &id).await,
             Route::Delete(id) => self.do_delete(&req, &id).await,
             Route::ScopeApply => self.do_apply(&req).await,
+            Route::ScopeCapabilities => self.do_capabilities(),
             Route::ScopeList => unmapped("list not mapped in the spike"),
             Route::ScopeExport => unmapped("export not mapped in the spike"),
             Route::ScopeEval => unmapped("eval not mapped in the spike"),
@@ -69,6 +70,14 @@ impl<S: BdpScope> Server<S> {
                 HttpResponse::json(400, problem_body(400, "bad-request", "Unroutable request"))
             }
         }
+    }
+
+    /// Capability discovery: advertise the wrapped scope's REAL `capabilities()` so a client (e.g.
+    /// `RemoteScope`) can proxy them instead of guessing. Per Donna's advertised⟹implemented ruling
+    /// the wire representation of the scope must be faithful — this is what makes that possible.
+    fn do_capabilities(&self) -> HttpResponse {
+        let wire = crate::wire::caps_to_wire(&self.scope.capabilities());
+        HttpResponse::json(200, serde_json::to_vec(&wire).unwrap())
     }
 
     async fn do_get(&self, req: &HttpRequest, id_seg: &str) -> HttpResponse {
