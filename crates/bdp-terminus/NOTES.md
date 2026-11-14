@@ -25,7 +25,8 @@ Short answer to (b): **partly, and more cheaply than postgres, but not literally
   - `S bdp:category "bead"`, `S bdp:kind "<kind>"`, `S bdp:createdAt "<rfc3339>"` (values)
   - `S bdp:type <typeId>` — a **node** edge to the bead's BeadType
   - `S bdp:properties "<raw json>"`, `S bdp:metadata "<raw json>"` (values — lossless blobs)
-  - every top-level ref-property `k:{"$ref":{"id":T}}` ⇒ `S prop:k T` — a **node** edge
+  - every top-level ref-property `k:{scope?,"id":T,rev?}` (a **bare** ResourceId, BDP §80 —
+    no `{$ref}` wrapper) ⇒ `S prop:k T` — a **node** edge
 - **Revisions from layers:** each `put` commits a new immutable layer (child of the
   current head) and advances the graph head. A layer is content-addressed by a `[u32;5]`
   name; we hex-encode that 40-char string as the BDP `Rev`. A pinned-rev `get` resolves
@@ -61,11 +62,15 @@ system, which overlaps/collides with BDP's own Type layer — a design question,
 storage one.
 
 Frictions found:
-- **Ref vs scalar detection.** The spike guesses a ref by the `{"$ref":{"id":...}}`
-  shape and takes `family` = the property's leaf name — the *same guess the fs backend
-  had to make*. This belongs to the Type layer, and both non-postgres backends
-  independently hit it. **Worth a shared ruling** (raise with Shelly/Lydia): the trait
-  gives a backend no way to know which property values are refs without the Type.
+- **Ref vs scalar detection** — *ruled (§80 + §76).* A ref on the wire is a **bare**
+  ResourceId `{scope?, id, rev?}` (§80, Donna: no `{$ref}` wrapper — pg/dolt's bare form is
+  canonical; terminus + fs dropped the wrapper). The deeper rule (§76): **the Type, not the
+  value shape, is the authority on ref-ness** — a bare `{id}` is indistinguishable from a
+  record-with-an-id without the declared schema, and that's fine by design. The spike now
+  detects refs with an *interim* structural proxy (object with a string `id`, keys ⊆
+  {scope,id,rev}) isolated in one function (`as_bare_ref`), to be swapped for a schema lookup
+  post-§76 — a one-place change. This closes the divergence that drove §76 (fs hit the same
+  wall independently); the lesson is to **not** re-add a value-level marker to rescue sniffing.
 - **Literal typing.** terminus-store has a typed dictionary (`xsd:string`, integer,
   decimal, dateTime, …). The spike stores everything as `xsd:string` (incl. the JSON
   blobs). A real backend would map JSON numbers/bools/dates to native TDB datatypes,
@@ -212,10 +217,11 @@ engine is the part you'd reach for the server to get, and storage/history is fre
    changefeed and `if_rev` guards read like they assume per-bead. A one-line clarification
    in the trait doc would settle how all three backends mint revs. (fs punts to `None`;
    postgres is per-bead; terminus is naturally per-store.)
-2. **Ref/family detection without the Type layer.** Both fs and terminus independently had
-   to *guess* that `{"$ref":{"id":...}}` is a ref and that `family` = leaf property name.
-   The trait gives a backend no typed way to know. Either bless that convention or state
-   that edge derivation is Type-layer-only and backends shouldn't guess.
+2. **Ref/family detection without the Type layer** — *ruled.* §80 pins the wire encoding to a
+   bare ResourceId `{scope?, id, rev?}` (no `{$ref}`); §76 declares the **Type** the authority
+   on ref-ness, not the value shape. Terminus converged: bare detection in one isolated
+   function, structural interim → declared-schema lookup post-§76. (Was: both fs and terminus
+   independently guessed the `{$ref}` shape — the divergence that drove the ruling.)
 3. **Provenance home.** `Provenance` has no natural slot in a bare versioned store; it's
    either side-channel triples/rows or you adopt a server that carries commit metadata.
    Fine as-is, just noting it's the one part of the revision model that is *not* free in a
