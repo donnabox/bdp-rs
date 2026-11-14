@@ -310,7 +310,7 @@ impl Inner {
                     None => self.alloc_id(staged),
                 };
                 let bead = self.make_bead(&id, body, now, now, "create")?;
-                let result = CommittedWrite::minted(&bead, &self.scope, true, ChangeOp::Create);
+                let result = CommittedWrite::minted(&bead, &self.scope);
                 Ok(Planned::Upsert { bead, result })
             }
             Write::Put { target, body } => {
@@ -320,9 +320,8 @@ impl Inner {
                 let created = existing.is_none();
                 let birth = existing.map(|b| b.created_at.clone()).unwrap_or_else(|| now.to_string());
                 let inception = if created { "create" } else { "unknown" };
-                let op = if created { ChangeOp::Create } else { ChangeOp::Update };
                 let bead = self.make_bead(&id, body, &birth, now, inception)?;
-                let result = CommittedWrite::minted(&bead, &self.scope, created, op);
+                let result = CommittedWrite::minted(&bead, &self.scope);
                 Ok(Planned::Upsert { bead, result })
             }
             Write::Patch { target, patch, if_rev: _ } => {
@@ -356,14 +355,14 @@ impl Inner {
                         message: None,
                     },
                 };
-                let result = CommittedWrite::minted(&bead, &self.scope, false, ChangeOp::Update);
+                let result = CommittedWrite::minted(&bead, &self.scope);
                 Ok(Planned::Upsert { bead, result })
             }
             Write::Delete { target, if_rev: _ } => {
                 self.require_scope(target)?;
                 let id = target.id.0.to_string();
                 let reference = ResourceId::head(self.scope.clone(), Id(id.as_str().into()));
-                let result = CommittedWrite { reference, created: false, op: ChangeOp::Delete, rev: None };
+                let result = CommittedWrite { reference, rev: None };
                 if self.effective(staged, &id).is_some() {
                     Ok(Planned::Delete { id, result })
                 } else {
@@ -593,17 +592,13 @@ enum Planned {
 /// cut mints no revision tokens (git owns history).
 pub struct CommittedWrite {
     pub reference: ResourceId,
-    pub created: bool,
-    pub op: ChangeOp,
     pub rev: Option<Rev>,
 }
 
 impl CommittedWrite {
-    fn minted(bead: &StoredBead, scope: &Scope, created: bool, op: ChangeOp) -> Self {
+    fn minted(bead: &StoredBead, scope: &Scope) -> Self {
         CommittedWrite {
             reference: ResourceId::head(scope.clone(), Id(bead.id.as_str().into())),
-            created,
-            op,
             rev: None,
         }
     }

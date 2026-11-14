@@ -83,16 +83,17 @@ fn put_then_get() {
     let s = scope(&dir);
     let b = body("issue", json!({"status": "open", "prio": 3}), json!({"source": "test"}));
     let w = block_on(s.put(rid("issue-1"), b)).unwrap();
-    assert!(w.value.as_ref().unwrap().created, "first put creates");
+    assert_eq!(w.value.unwrap(), rid("issue-1"), "put returns the written ref (unpinned for fs)");
 
     let got = block_on(s.get(&rid("issue-1"), None)).unwrap();
     let rep = got.value.unwrap();
     assert_eq!(kind_of(&rep), "issue");
     assert_eq!(props(&rep), json!({"status": "open", "prio": 3}));
 
-    // put again = full-state replace, not created.
+    // put again = full-state replace. (create-vs-update now lives on the changefeed's ChangeEvent.op,
+    // not the write return, so it is verified by the state below, not a flag on the result.)
     let w2 = block_on(s.put(rid("issue-1"), body("issue", json!({"status": "closed"}), json!({})))).unwrap();
-    assert!(!w2.value.as_ref().unwrap().created);
+    assert_eq!(w2.value.unwrap(), rid("issue-1"), "replace returns the same ref");
     let rep2 = block_on(s.get(&rid("issue-1"), None)).unwrap().value.unwrap();
     assert_eq!(props(&rep2), json!({"status": "closed"}));
 }
@@ -102,9 +103,9 @@ fn create_allocates_id_and_resolve_batch() {
     let dir = tmp();
     let s = scope(&dir);
     let w = block_on(s.create(None, body("note", json!({"text": "hi"}), json!({})))).unwrap();
-    let wr = w.value.unwrap();
-    assert!(wr.created);
-    let allocated = wr.reference.clone();
+    let allocated = w.value.unwrap();
+    assert!(allocated.rev.is_none(), "fs returns an unpinned ref");
+    assert_eq!(allocated.scope, Scope::This);
 
     // client-proposed id too
     block_on(s.create(Some(Id("note-x".into())), body("note", json!({"text": "x"}), json!({})))).unwrap();
@@ -203,7 +204,7 @@ fn apply_commits_all_writes() {
         Write::Create { id: Some(Id("c".into())), body: body("issue", json!({"n": 3}), json!({})) },
     ];
     let res = block_on(s.apply(&writes)).unwrap().value.unwrap();
-    assert_eq!(res.len(), 3);
+    assert_eq!(res, vec![rid("a"), rid("b"), rid("c")], "apply returns the written refs, in order");
     for id in ["a", "b", "c"] {
         assert!(block_on(s.get(&rid(id), None)).is_ok(), "{id} should exist");
     }

@@ -62,12 +62,12 @@ impl FsScope {
         self.lock().edges_for(id)
     }
 
-    /// Map a single committed write to a `WriteResult`, carrying its (absent) rev into protocol.
-    fn single(cw: CommittedWrite) -> BdpResult<WriteResult> {
-        let rev = cw.rev.clone();
-        let wr = WriteResult { reference: cw.reference, created: cw.created, op: cw.op };
-        let mut out = BdpResult::ok(wr);
-        out.protocol.rev = rev;
+    /// Map a single committed write to its pinned ref. fs mints no revisions (git owns history), so
+    /// the returned `ResourceId` is unpinned (`rev: None`) — the precision principle's sanctioned
+    /// relaxation for a non-versioned scope; the base signature still returns a full ref.
+    fn single(cw: CommittedWrite) -> BdpResult<ResourceId> {
+        let mut out = BdpResult::ok(cw.reference);
+        out.protocol.rev = cw.rev;
         out
     }
 }
@@ -125,7 +125,7 @@ impl BdpScope for FsScope {
         &self,
         id: Option<Id>,
         body: CreateBody,
-    ) -> Result<BdpResult<WriteResult>, BdpError> {
+    ) -> Result<BdpResult<ResourceId>, BdpError> {
         let mut inner = self.lock();
         let mut results = inner.commit(&[Write::Create { id, body }])?;
         Ok(Self::single(results.remove(0)))
@@ -135,7 +135,7 @@ impl BdpScope for FsScope {
         &self,
         target: ResourceId,
         body: CreateBody,
-    ) -> Result<BdpResult<WriteResult>, BdpError> {
+    ) -> Result<BdpResult<ResourceId>, BdpError> {
         let mut inner = self.lock();
         let mut results = inner.commit(&[Write::Put { target, body }])?;
         Ok(Self::single(results.remove(0)))
@@ -146,7 +146,7 @@ impl BdpScope for FsScope {
         target: ResourceId,
         patch: JsonPatch,
         if_rev: Option<Rev>,
-    ) -> Result<BdpResult<WriteResult>, BdpError> {
+    ) -> Result<BdpResult<ResourceId>, BdpError> {
         let mut inner = self.lock();
         let mut results = inner.commit(&[Write::Patch { target, patch, if_rev }])?;
         Ok(Self::single(results.remove(0)))
@@ -156,19 +156,16 @@ impl BdpScope for FsScope {
         &self,
         target: ResourceId,
         if_rev: Option<Rev>,
-    ) -> Result<BdpResult<WriteResult>, BdpError> {
+    ) -> Result<BdpResult<ResourceId>, BdpError> {
         let mut inner = self.lock();
         let mut results = inner.commit(&[Write::Delete { target, if_rev }])?;
         Ok(Self::single(results.remove(0)))
     }
 
-    async fn apply(&self, writes: &[Write]) -> Result<BdpResult<Vec<WriteResult>>, BdpError> {
+    async fn apply(&self, writes: &[Write]) -> Result<BdpResult<Vec<ResourceId>>, BdpError> {
         let mut inner = self.lock();
         let committed = inner.commit(writes)?;
-        let results = committed
-            .into_iter()
-            .map(|cw| WriteResult { reference: cw.reference, created: cw.created, op: cw.op })
-            .collect();
+        let results = committed.into_iter().map(|cw| cw.reference).collect();
         Ok(BdpResult::ok(results))
     }
 }

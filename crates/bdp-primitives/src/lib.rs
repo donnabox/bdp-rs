@@ -441,10 +441,13 @@ pub enum PrimitiveCapabilities {
     Call(CallCaps),
     /// Scope-level revision model (the precision-principle relaxation). ABSENT ⇒ the scope is
     /// versioned: write primitives return PINNED refs (`rev = Some`, the minted revision), and
-    /// conformance expects that. PRESENT ⇒ the scope does NOT mint revisions, so its write refs
-    /// (and reads) are UNPINNED (`rev = None`); a conformance check reads unpinned write refs as
-    /// conformant for such a scope. Advertised by e.g. a git-backed fs store where history is the
-    /// VCS's, not the scope's. Base signatures stay precise (`pinned`); THIS relaxes them.
+    /// conformance expects that. PRESENT ⇒ the scope has **no revision identity** at all — it
+    /// mints no revisions, so `rev` is `None` EVERYWHERE: write refs are unpinned, and (per
+    /// Shelly, conformance owner) a conformance suite must relax EVERY revision-dependent behavior
+    /// for such a scope, not just the write return — pinned-`rev` `get` (time-travel) and a
+    /// revision-bearing changefeed are likewise not honored. Advertised by e.g. a git-backed fs
+    /// store where history is the VCS's, not the scope's. Base signatures stay precise (`pinned`);
+    /// THIS relaxes them scope-wide.
     Unversioned(UnversionedCaps),
 }
 
