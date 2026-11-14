@@ -6,6 +6,7 @@ members = [
     "crates/bdp-fs",
     "crates/bdp-protocol",
     "crates/bdp-terminus",
+    "crates/bdp-dolt",
     "crates/bdp-cli",
     "crates/bdp-jsonpatch",
 ]
