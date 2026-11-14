@@ -172,7 +172,7 @@ impl PgScope {
 
     /// Atomic write-set: BEGIN, apply each write (re-deriving head/op), COMMIT. Any error rolls
     /// the whole set back. (`batch`/`apply` boundary; single writes go through here as one-elem.)
-    async fn commit(&self, writes: &[Write]) -> Result<Vec<WriteResult>, BdpError> {
+    async fn commit(&self, writes: &[Write]) -> Result<Vec<ResourceId>, BdpError> {
         let txn = Uuid::new_v4().to_string();
         self.client.batch_execute("BEGIN").await.map_err(be)?;
         let mut out = Vec::with_capacity(writes.len());
@@ -189,7 +189,7 @@ impl PgScope {
         Ok(out)
     }
 
-    async fn apply_one(&self, w: &Write, txn: &str) -> Result<WriteResult, BdpError> {
+    async fn apply_one(&self, w: &Write, txn: &str) -> Result<ResourceId, BdpError> {
         match w {
             Write::Create { id, body } => {
                 let scope = self.scope_name.clone();
@@ -204,20 +204,16 @@ impl PgScope {
                 self.insert(&scope, &id_s, &rev, body.kind.0.as_ref(), ts.as_deref(), ti.as_deref(),
                     Some(&props), Some(&meta), "create", &prov, None, txn, None).await?;
                 self.rederive_edges(&scope, &id_s, &body.properties, &rev).await?;
-                Ok(WriteResult {
-                    reference: ResourceId::pinned(Scope::Named(ScopeName(scope.into())), Id(id_s.into()), Rev(rev.into())),
-                    created: true,
-                    op: ChangeOp::Create,
-                })
+                Ok(ResourceId::pinned(Scope::Named(ScopeName(scope.into())), Id(id_s.into()), Rev(rev.into())))
             }
             Write::Put { target, body } => {
                 let scope = self.scope_str(&target.scope);
                 let id_s = target.id.0.to_string();
                 let head = self.head(&scope, &id_s).await?;
-                let (op, created, prev, created_at) = match &head {
-                    None => ("create", true, None, None),
-                    Some(h) if h.op == "delete" => ("create", true, None, None),
-                    Some(h) => ("update", false, Some(h.rev.clone()), Some(h.created_at.clone())),
+                let (op, prev, created_at) = match &head {
+                    None => ("create", None, None),
+                    Some(h) if h.op == "delete" => ("create", None, None),
+                    Some(h) => ("update", Some(h.rev.clone()), Some(h.created_at.clone())),
                 };
                 let rev = Uuid::new_v4().to_string();
                 let (ts, ti) = ref_parts(&body.r#type);
@@ -226,11 +222,7 @@ impl PgScope {
                 self.insert(&scope, &id_s, &rev, body.kind.0.as_ref(), ts.as_deref(), ti.as_deref(),
                     Some(&props), Some(&meta), op, &prov, prev.as_deref(), txn, created_at.as_deref()).await?;
                 self.rederive_edges(&scope, &id_s, &body.properties, &rev).await?;
-                Ok(WriteResult {
-                    reference: ResourceId::pinned(target.scope.clone(), target.id.clone(), Rev(rev.into())),
-                    created,
-                    op: if created { ChangeOp::Create } else { ChangeOp::Update },
-                })
+                Ok(ResourceId::pinned(target.scope.clone(), target.id.clone(), Rev(rev.into())))
             }
             Write::Delete { target, if_rev } => {
                 let scope = self.scope_str(&target.scope);
@@ -257,11 +249,7 @@ impl PgScope {
                     .execute("delete from edges where scope=$1 and from_id=$2", &[&scope, &id_s])
                     .await
                     .map_err(be)?;
-                Ok(WriteResult {
-                    reference: ResourceId::pinned(target.scope.clone(), target.id.clone(), Rev(rev.into())),
-                    created: false,
-                    op: ChangeOp::Delete,
-                })
+                Ok(ResourceId::pinned(target.scope.clone(), target.id.clone(), Rev(rev.into())))
             }
             Write::Patch { .. } => Err(BdpError::Unprocessable("patch not wired yet".into())),
         }
@@ -355,8 +343,8 @@ fn scope_from_str(s: &str) -> Scope {
     }
 }
 
-fn one(r: WriteResult) -> BdpResult<WriteResult> {
-    let rev = r.reference.rev.clone();
+fn one(r: ResourceId) -> BdpResult<ResourceId> {
+    let rev = r.rev.clone();
     BdpResult::ok(r).with_protocol(ProtocolMeta { rev, ..Default::default() })
 }
 
@@ -421,22 +409,22 @@ impl BdpScope for PgScope {
         Ok(BdpResult::ok(rep).with_protocol(ProtocolMeta { rev: Some(Rev(rev.into())), ..Default::default() }))
     }
 
-    async fn create(&self, id: Option<Id>, body: CreateBody) -> Result<BdpResult<WriteResult>, BdpError> {
+    async fn create(&self, id: Option<Id>, body: CreateBody) -> Result<BdpResult<ResourceId>, BdpError> {
         let r = self.commit(&[Write::Create { id, body }]).await?.pop().unwrap();
         Ok(one(r))
     }
 
-    async fn put(&self, target: ResourceId, body: CreateBody) -> Result<BdpResult<WriteResult>, BdpError> {
+    async fn put(&self, target: ResourceId, body: CreateBody) -> Result<BdpResult<ResourceId>, BdpError> {
         let r = self.commit(&[Write::Put { target, body }]).await?.pop().unwrap();
         Ok(one(r))
     }
 
-    async fn delete(&self, target: ResourceId, if_rev: Option<Rev>) -> Result<BdpResult<WriteResult>, BdpError> {
+    async fn delete(&self, target: ResourceId, if_rev: Option<Rev>) -> Result<BdpResult<ResourceId>, BdpError> {
         let r = self.commit(&[Write::Delete { target, if_rev }]).await?.pop().unwrap();
         Ok(one(r))
     }
 
-    async fn apply(&self, writes: &[Write]) -> Result<BdpResult<Vec<WriteResult>>, BdpError> {
+    async fn apply(&self, writes: &[Write]) -> Result<BdpResult<Vec<ResourceId>>, BdpError> {
         let rs = self.commit(writes).await?;
         Ok(BdpResult::ok(rs))
     }
@@ -481,7 +469,7 @@ mod tests {
     async fn create_allocates_id_then_resolves() {
         let s = scope().await;
         let w = s.create(None, body("Task", "{}")).await.unwrap();
-        let reference = w.value.unwrap().reference;
+        let reference = w.value.unwrap();
         // server allocated a non-empty id
         assert!(!reference.id.0.is_empty());
         let got = s.get(&ResourceId::head(Scope::This, reference.id.clone()), None).await.unwrap();
