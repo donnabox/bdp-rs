@@ -160,6 +160,10 @@ pub enum EvalError {
     BadField(String),
     /// A type mismatch (incomparable operands, `contains` on a non-array, `matches` on a non-string).
     TypeError(String),
+    /// The wire `LumenAst` JSON did not parse into the internal AST. (The ratified `LumenAst` wire
+    /// form is Rachel's §66/67 lock-pass pin; until then [`parse_query`] reads a canonical internal
+    /// JSON encoding — this is a malformed such encoding.)
+    Parse(String),
 }
 
 // ============================================================================
@@ -341,6 +345,298 @@ fn kind_matches(subject: &[String], kind: &[String], exact: bool) -> bool {
     }
 }
 
+// ============================================================================
+// Parse seam — wire `LumenAst` JSON → internal AST.
+//
+// PROVISIONAL. The ratified `LumenAst` wire form is Rachel's §66/67 lock-pass pin; it is not
+// frozen yet. Until it lands, [`parse_query`] reads a **canonical internal JSON** encoding of the
+// AST above — self-describing, exactly one tag key per node — so eval runs end-to-end NOW. When
+// the frozen node set arrives, only THIS function changes; the AST, the evaluator, and every
+// `EvalSource` stay put.
+//
+// A backend's `evaluate(LumenAst)` delegates here:
+//   let ast: serde_json::Value = serde_json::from_slice(&lumen_ast.0.0)?;  // RawJson bytes
+//   let q = bdp_eval::parse_query(&ast)?;
+//   let ids = bdp_eval::eval_query(&q, &self /* : EvalSource */)?;
+//
+// Encoding (one tag per object):
+//   Query  = {"scan":{}} | {"where":{"source":Q,"pred":P}}
+//          | {"union":[Q,Q]} | {"intersect":[Q,Q]} | {"difference":[Q,Q]}
+//          | {"traverse":{"source":Q,"edge":E}}
+//   Pred   = {"and":[P,P]} | {"or":[P,P]} | {"not":P}
+//          | {"compare":{"field":F,"op":OP,"value":V}} | {"in":{"field":F,"set":[V,..]}}
+//          | {"present":F} | {"missing":F}
+//          | {"matches":{"field":F,"pattern":"..","mode":"substring"?}}
+//          | {"contains":{"field":F,"value":V}} | {"containsAny":{"field":F,"values":[V,..]}}
+//          | {"excludes":{"field":F,"value":V}} | {"isKind":{"kind":K,"exact":bool?}}
+//          | {"any":{"source":Q,"pred":P}} | {"all":{"source":Q,"pred":P}}
+//   V      = {"lit":<any json>} | {"field":F}
+//   F      = "a.b.c" (dotted) | ["a","b","c"]        K = "bead/issue" | ["bead","issue"]
+//   OP     = "eq"|"ne"|"lt"|"le"|"gt"|"ge"
+//   E      = {"edges":["blocks",..],"direction":"outbound"|"inbound","depth":D}
+//   D      = {"exactly":n} | {"range":[lo, hi|null]}
+// ============================================================================
+
+use serde_json::Map;
+
+/// Parse the (decoded) wire `LumenAst` JSON into the internal [`Query`]. See the module note above:
+/// PROVISIONAL canonical-internal encoding until Rachel's §66/67 wire pin; swap only this body then.
+pub fn parse_query(v: &Json) -> Result<Query, EvalError> {
+    let m = as_obj(v, "query")?;
+    let (tag, body) = single_entry(m, "query")?;
+    Ok(match tag.as_str() {
+        "scan" => Query::Scan,
+        "where" => {
+            let b = as_obj(body, "where")?;
+            Query::Where {
+                source: Box::new(parse_query(field(b, "source", "where")?)?),
+                pred: parse_pred(field(b, "pred", "where")?)?,
+            }
+        }
+        "union" => {
+            let (a, b) = parse_query_pair(body, "union")?;
+            Query::Union(Box::new(a), Box::new(b))
+        }
+        "intersect" => {
+            let (a, b) = parse_query_pair(body, "intersect")?;
+            Query::Intersect(Box::new(a), Box::new(b))
+        }
+        "difference" => {
+            let (a, b) = parse_query_pair(body, "difference")?;
+            Query::Difference(Box::new(a), Box::new(b))
+        }
+        "traverse" => {
+            let b = as_obj(body, "traverse")?;
+            Query::Traverse {
+                source: Box::new(parse_query(field(b, "source", "traverse")?)?),
+                edge: parse_edge(field(b, "edge", "traverse")?)?,
+            }
+        }
+        other => return Err(EvalError::Parse(format!("unknown query node '{other}'"))),
+    })
+}
+
+fn parse_pred(v: &Json) -> Result<Pred, EvalError> {
+    let m = as_obj(v, "pred")?;
+    let (tag, body) = single_entry(m, "pred")?;
+    Ok(match tag.as_str() {
+        "and" => {
+            let (a, b) = parse_pred_pair(body, "and")?;
+            Pred::And(Box::new(a), Box::new(b))
+        }
+        "or" => {
+            let (a, b) = parse_pred_pair(body, "or")?;
+            Pred::Or(Box::new(a), Box::new(b))
+        }
+        "not" => Pred::Not(Box::new(parse_pred(body)?)),
+        "compare" => {
+            let b = as_obj(body, "compare")?;
+            Pred::Compare {
+                field: parse_field_path(field(b, "field", "compare")?)?,
+                op: parse_op(field(b, "op", "compare")?)?,
+                value: parse_value(field(b, "value", "compare")?)?,
+            }
+        }
+        "in" => {
+            let b = as_obj(body, "in")?;
+            Pred::In {
+                field: parse_field_path(field(b, "field", "in")?)?,
+                set: parse_value_list(field(b, "set", "in")?)?,
+            }
+        }
+        "present" => Pred::Present(parse_field_path(body)?),
+        "missing" => Pred::Missing(parse_field_path(body)?),
+        "matches" => {
+            let b = as_obj(body, "matches")?;
+            Pred::Matches {
+                field: parse_field_path(field(b, "field", "matches")?)?,
+                pattern: as_string(field(b, "pattern", "matches")?, "matches.pattern")?,
+                mode: parse_mode(b.get("mode"))?,
+            }
+        }
+        "contains" => {
+            let b = as_obj(body, "contains")?;
+            Pred::Contains {
+                field: parse_field_path(field(b, "field", "contains")?)?,
+                value: parse_value(field(b, "value", "contains")?)?,
+            }
+        }
+        "containsAny" => {
+            let b = as_obj(body, "containsAny")?;
+            Pred::ContainsAny {
+                field: parse_field_path(field(b, "field", "containsAny")?)?,
+                values: parse_value_list(field(b, "values", "containsAny")?)?,
+            }
+        }
+        "excludes" => {
+            let b = as_obj(body, "excludes")?;
+            Pred::Excludes {
+                field: parse_field_path(field(b, "field", "excludes")?)?,
+                value: parse_value(field(b, "value", "excludes")?)?,
+            }
+        }
+        "isKind" => {
+            let b = as_obj(body, "isKind")?;
+            Pred::IsKind {
+                kind: parse_kind_path(field(b, "kind", "isKind")?)?,
+                exact: b.get("exact").and_then(Json::as_bool).unwrap_or(false),
+            }
+        }
+        "any" => {
+            let b = as_obj(body, "any")?;
+            Pred::Any {
+                source: Box::new(parse_query(field(b, "source", "any")?)?),
+                pred: Box::new(parse_pred(field(b, "pred", "any")?)?),
+            }
+        }
+        "all" => {
+            let b = as_obj(body, "all")?;
+            Pred::All {
+                source: Box::new(parse_query(field(b, "source", "all")?)?),
+                pred: Box::new(parse_pred(field(b, "pred", "all")?)?),
+            }
+        }
+        other => return Err(EvalError::Parse(format!("unknown pred node '{other}'"))),
+    })
+}
+
+fn parse_value(v: &Json) -> Result<ValueExpr, EvalError> {
+    let m = as_obj(v, "value")?;
+    let (tag, body) = single_entry(m, "value")?;
+    Ok(match tag.as_str() {
+        "lit" => ValueExpr::Lit(body.clone()),
+        "field" => ValueExpr::Field(parse_field_path(body)?),
+        other => return Err(EvalError::Parse(format!("value: unknown '{other}'"))),
+    })
+}
+
+fn parse_value_list(v: &Json) -> Result<Vec<ValueExpr>, EvalError> {
+    v.as_array()
+        .ok_or_else(|| EvalError::Parse("expected an array of values".into()))?
+        .iter()
+        .map(parse_value)
+        .collect()
+}
+
+fn parse_query_pair(v: &Json, what: &str) -> Result<(Query, Query), EvalError> {
+    let a = v.as_array().ok_or_else(|| EvalError::Parse(format!("{what}: expected [left, right]")))?;
+    if a.len() != 2 {
+        return Err(EvalError::Parse(format!("{what}: expected 2 elements")));
+    }
+    Ok((parse_query(&a[0])?, parse_query(&a[1])?))
+}
+
+fn parse_pred_pair(v: &Json, what: &str) -> Result<(Pred, Pred), EvalError> {
+    let a = v.as_array().ok_or_else(|| EvalError::Parse(format!("{what}: expected [a, b]")))?;
+    if a.len() != 2 {
+        return Err(EvalError::Parse(format!("{what}: expected 2 elements")));
+    }
+    Ok((parse_pred(&a[0])?, parse_pred(&a[1])?))
+}
+
+fn parse_field_path(v: &Json) -> Result<FieldPath, EvalError> {
+    Ok(FieldPath(parse_path(v, '.', "field")?))
+}
+
+fn parse_kind_path(v: &Json) -> Result<KindPath, EvalError> {
+    Ok(KindPath(parse_path(v, '/', "kind")?))
+}
+
+/// A path is a `sep`-joined string or an array of string segments.
+fn parse_path(v: &Json, sep: char, what: &str) -> Result<Vec<String>, EvalError> {
+    if let Some(s) = v.as_str() {
+        return Ok(s.split(sep).map(str::to_string).collect());
+    }
+    if let Some(a) = v.as_array() {
+        return a.iter().map(|e| as_string(e, what)).collect();
+    }
+    Err(EvalError::Parse(format!("{what}: expected a string or array")))
+}
+
+fn parse_op(v: &Json) -> Result<CompareOp, EvalError> {
+    Ok(match as_string(v, "op")?.as_str() {
+        "eq" => CompareOp::Eq,
+        "ne" => CompareOp::Ne,
+        "lt" => CompareOp::Lt,
+        "le" => CompareOp::Le,
+        "gt" => CompareOp::Gt,
+        "ge" => CompareOp::Ge,
+        other => return Err(EvalError::Parse(format!("unknown op '{other}'"))),
+    })
+}
+
+fn parse_mode(v: Option<&Json>) -> Result<MatchMode, EvalError> {
+    match v {
+        None => Ok(MatchMode::Substring),
+        Some(j) => Ok(match as_string(j, "mode")?.as_str() {
+            "substring" => MatchMode::Substring,
+            "glob" => MatchMode::Glob,
+            "regex" => MatchMode::Regex,
+            other => return Err(EvalError::Parse(format!("unknown match mode '{other}'"))),
+        }),
+    }
+}
+
+fn parse_edge(v: &Json) -> Result<EdgeStep, EvalError> {
+    let m = as_obj(v, "edge")?;
+    let edges = field(m, "edges", "edge")?
+        .as_array()
+        .ok_or_else(|| EvalError::Parse("edge.edges: expected an array".into()))?
+        .iter()
+        .map(|e| as_string(e, "edge.edges[]"))
+        .collect::<Result<Vec<_>, _>>()?;
+    let direction = match as_string(field(m, "direction", "edge")?, "edge.direction")?.as_str() {
+        "outbound" => Direction::Outbound,
+        "inbound" => Direction::Inbound,
+        other => return Err(EvalError::Parse(format!("edge.direction '{other}'"))),
+    };
+    let dm = as_obj(field(m, "depth", "edge")?, "edge.depth")?;
+    let (dtag, dbody) = single_entry(dm, "edge.depth")?;
+    let depth = match dtag.as_str() {
+        "exactly" => Depth::Exactly(as_u32(dbody, "depth.exactly")?),
+        "range" => {
+            let a = dbody
+                .as_array()
+                .ok_or_else(|| EvalError::Parse("depth.range: expected [lo, hi|null]".into()))?;
+            if a.len() != 2 {
+                return Err(EvalError::Parse("depth.range: expected 2 elements".into()));
+            }
+            let lo = as_u32(&a[0], "depth.range.lo")?;
+            let hi = if a[1].is_null() { None } else { Some(as_u32(&a[1], "depth.range.hi")?) };
+            Depth::Range(lo, hi)
+        }
+        other => return Err(EvalError::Parse(format!("depth '{other}'"))),
+    };
+    Ok(EdgeStep { edges, direction, depth })
+}
+
+// ---- small decode helpers ----
+
+fn as_obj<'a>(v: &'a Json, what: &str) -> Result<&'a Map<String, Json>, EvalError> {
+    v.as_object().ok_or_else(|| EvalError::Parse(format!("{what}: expected an object")))
+}
+
+fn single_entry<'a>(m: &'a Map<String, Json>, what: &str) -> Result<(&'a String, &'a Json), EvalError> {
+    if m.len() != 1 {
+        return Err(EvalError::Parse(format!("{what}: expected exactly one tag, got {}", m.len())));
+    }
+    Ok(m.iter().next().unwrap())
+}
+
+fn field<'a>(m: &'a Map<String, Json>, key: &str, what: &str) -> Result<&'a Json, EvalError> {
+    m.get(key).ok_or_else(|| EvalError::Parse(format!("{what}: missing '{key}'")))
+}
+
+fn as_string(v: &Json, what: &str) -> Result<String, EvalError> {
+    v.as_str().map(str::to_string).ok_or_else(|| EvalError::Parse(format!("{what}: expected a string")))
+}
+
+fn as_u32(v: &Json, what: &str) -> Result<u32, EvalError> {
+    v.as_u64()
+        .and_then(|n| u32::try_from(n).ok())
+        .ok_or_else(|| EvalError::Parse(format!("{what}: expected a u32")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -495,5 +791,93 @@ mod tests {
             edge: EdgeStep { edges: vec!["blocks".into()], direction: Direction::Outbound, depth: Depth::Exactly(1) },
         };
         assert_eq!(eval_query(&traverse, &s), Err(EvalError::NotImplemented("graph traversal")));
+    }
+
+    // ---- parse seam (provisional canonical-internal wire) ----
+
+    #[test]
+    fn parse_then_eval_end_to_end() {
+        // The wire form a backend's `evaluate(LumenAst)` would receive, parsed then run.
+        let wire = json!({
+            "where": {
+                "source": {"scan": {}},
+                "pred": {"compare": {"field": "status", "op": "eq", "value": {"lit": "open"}}}
+            }
+        });
+        let q = parse_query(&wire).unwrap();
+        let mut got = eval_query(&q, &sample()).unwrap();
+        got.sort();
+        assert_eq!(got, vec!["i1", "i3"]);
+    }
+
+    #[test]
+    fn parse_nested_boolean_kind_and_quantifier() {
+        // isKind(prefix) AND (priority <= 2 OR NOT present owner), over dotted + array paths.
+        let wire = json!({
+            "where": {
+                "source": {"scan": {}},
+                "pred": {"and": [
+                    {"isKind": {"kind": "bead/issue", "exact": false}},
+                    {"or": [
+                        {"compare": {"field": ["priority"], "op": "le", "value": {"lit": 2}}},
+                        {"not": {"present": "owner"}}
+                    ]}
+                ]}
+            }
+        });
+        let q = parse_query(&wire).unwrap();
+        let mut got = eval_query(&q, &sample()).unwrap();
+        got.sort();
+        // i1 (prio 0), i2 is bug⊑issue but prio 3 and no owner → matches via NOT present owner,
+        // i3 (prio 2). m1 is not an issue.
+        assert_eq!(got, vec!["i1", "i2", "i3"]);
+    }
+
+    #[test]
+    fn parse_contains_and_in() {
+        let contains = parse_query(&json!({
+            "where": {"source": {"scan": {}},
+                      "pred": {"contains": {"field": "labels", "value": {"lit": "bug"}}}}
+        }))
+        .unwrap();
+        let mut got = eval_query(&contains, &sample()).unwrap();
+        got.sort();
+        assert_eq!(got, vec!["i1", "i2"]);
+
+        let in_set = parse_query(&json!({
+            "where": {"source": {"scan": {}},
+                      "pred": {"in": {"field": "status", "set": [{"lit": "closed"}]}}}
+        }))
+        .unwrap();
+        assert_eq!(eval_query(&in_set, &sample()).unwrap(), vec!["i2"]);
+    }
+
+    #[test]
+    fn parse_rejects_malformed() {
+        assert!(matches!(parse_query(&json!("scan")), Err(EvalError::Parse(_))));
+        assert!(matches!(parse_query(&json!({})), Err(EvalError::Parse(_))));
+        assert!(matches!(
+            parse_query(&json!({"scan": {}, "where": {}})),
+            Err(EvalError::Parse(_))
+        ));
+        assert!(matches!(parse_query(&json!({"frobnicate": {}})), Err(EvalError::Parse(_))));
+        assert!(matches!(
+            parse_query(&json!({"where": {"source": {"scan": {}},
+                "pred": {"compare": {"field": "x", "op": "WAT", "value": {"lit": 1}}}}})),
+            Err(EvalError::Parse(_))
+        ));
+    }
+
+    #[test]
+    fn parse_graph_traverse_shape() {
+        // The deferred graph node still parses (so it reaches eval's NotImplemented, not a parse error).
+        let q = parse_query(&json!({
+            "traverse": {
+                "source": {"scan": {}},
+                "edge": {"edges": ["blocks"], "direction": "outbound", "depth": {"range": [1, null]}}
+            }
+        }))
+        .unwrap();
+        assert_eq!(eval_query(&q, &sample()), Err(EvalError::NotImplemented("graph traversal")));
     }
 }
