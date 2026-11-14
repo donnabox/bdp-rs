@@ -9,7 +9,8 @@
 //!
 //! Supported primitives (reflected in [`FsScope::capabilities`]): `get`, `resolve`, `list`,
 //! `create`, `put`, `patch`, `delete`, `apply`. Everything else keeps the trait's not-implemented
-//! default. `changes`/`pull`/`export`/`import`/`evaluate`/`call` are future cuts.
+//! default. `changes`/`pull`/`export`/`import`/`evaluate`/`call` are future cuts. fs also advertises
+//! `Unversioned` (write refs are unpinned; revision-dependent behavior is relaxed — git owns history).
 
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -91,6 +92,10 @@ impl BdpScope for FsScope {
             PrimitiveCapabilities::Patch(PatchCaps { if_match: false }),
             PrimitiveCapabilities::Delete(DeleteCaps { if_match: false }),
             PrimitiveCapabilities::Apply(ApplyCaps { max_writes: None, acyclicity: false }),
+            // Non-versioned scope: git owns history, so every write ref is unpinned (rev: None) and
+            // all revision-dependent behavior (pinned-rev get, a revision-bearing changefeed) is
+            // relaxed scope-wide. This is the marker that sanctions the unpinned write refs above.
+            PrimitiveCapabilities::Unversioned(UnversionedCaps {}),
         ]
     }
 

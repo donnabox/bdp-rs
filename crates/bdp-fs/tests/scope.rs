@@ -99,6 +99,18 @@ fn put_then_get() {
 }
 
 #[test]
+fn advertises_unversioned_capability() {
+    let dir = tmp();
+    let s = scope(&dir);
+    // fs is a non-versioned scope (git owns history): it must advertise Unversioned, which is what
+    // sanctions returning unpinned (rev: None) write refs from the pinned base signatures.
+    assert!(
+        s.capabilities().iter().any(|c| matches!(c, PrimitiveCapabilities::Unversioned(_))),
+        "fs must advertise the Unversioned capability",
+    );
+}
+
+#[test]
 fn create_allocates_id_and_resolve_batch() {
     let dir = tmp();
     let s = scope(&dir);
