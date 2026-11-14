@@ -7,6 +7,7 @@ members = [
     "crates/bdp-protocol",
     "crates/bdp-terminus",
     "crates/bdp-cli",
+    "crates/bdp-conformance",
 ]
 
 [workspace.package]
