@@ -532,6 +532,11 @@ pub struct UnversionedCaps {}
 pub enum BdpError {
     NotFound(ResourceId),
     Erased { id: ResourceId, at: Rev },
+    /// `create` with fail-if-exists hit an existing id. An EXISTENCE conflict, NOT a declared Types
+    /// constraint — so it carries its OWN code, never `constraint-violation` (Lydia §71). Distinct
+    /// from `RevisionMismatch` (optimistic concurrency) and from a declared uniqueness constraint.
+    /// Wire: 409 `already-exists`.
+    AlreadyExists(ResourceId),
     RevisionMismatch { id: ResourceId, expected: Rev, found: Option<Rev> },
     Conflict(ConstraintViolation),
     Unprocessable(String),
