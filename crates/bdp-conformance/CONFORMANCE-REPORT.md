@@ -2,7 +2,7 @@
 
 **From:** conformance workstream (session 69d6d7) · **Date:** 2026-11-13
 **Spec pin:** `gastownhall/bdp` spec/nolinks @ `b555931c` (resource-model.md §7-8)
-**Code:** `crates/bdp-conformance` on branch `cleanroom-conformance` (merged `cleanroom` 186f843 — Portia's caps fix)
+**Code:** `crates/bdp-conformance` on branch `cleanroom-conformance` (merged `cleanroom` 90209ee — all fixes in)
 **Scope:** local only — nothing pushed, nothing outward. Companion: `DESIGN.md` (same directory).
 **Run it:** `cargo test -p bdp-conformance --test conformance -- --nocapture`
 
@@ -33,30 +33,37 @@ driven through every transport, so the trait and the wire are checked to agree.
   *during* an advertised op is a **Fail** (the advertised ⟹ implemented rule); a `BdpError` is a
   semantic outcome a case asserts on.
 
-## 2. The grid (27 cases × 9 subjects)
+## 2. The grid (27 cases × 12 subjects — 4 backends × Direct/Protocol/Mixed)
 
 14 core + 6 query + 3 revision + 4 error-shape cases, plus a per-subject capability-check pass
 (advertised ⟹ implemented AND unadvertised ⟹ not_implemented — Donna's Q1/Q2, §6).
 
-Grid AFTER Portia's capability-proxying fix (merged `cleanroom` 186f843 → `cleanroom-conformance`):
+FINAL grid — all fixes integrated (merged `cleanroom` 90209ee). **FULLY CLEAN, ZERO WAIVERS.**
 
 | subject | pass | fail | skip | reading |
 |---|---:|---:|---:|---|
-| **fs · direct** | 31 | 0 | 6 | clean; revision + versioned-only error cases relaxed (Unversioned) |
-| fs · protocol | 23 | 0 | 14 | **clean** — Unversioned now carried over the wire (finding 1 closed) |
-| fs · mixed | 23 | 0 | 14 | **clean** |
+| **fs · direct** | 31 | 0 | 6 | clean; revision + versioned-only cases relaxed (Unversioned) |
+| fs · protocol | 23 | 0 | 14 | clean |
+| fs · mixed | 23 | 0 | 14 | clean |
 | **terminus · direct** | 17 | 0 | 20 | clean; 20 skips = ops terminus doesn't advertise |
-| terminus · protocol | 11 | 4 | 22 | **finding 4** (Q2: unsupported op over wire → 501, not not_implemented) |
-| terminus · mixed | 11 | 4 | 22 | finding 4 (500 on the double hop) |
-| **postgres · direct** | 36 | 0 | 1 | clean; backend now advertises Patch/Resolve (merged) |
-| postgres · protocol | 27 | 0 | 10 | **clean** — caps proxied, no over-advertising (finding 2 closed) |
-| postgres · mixed | 27 | 0 | 10 | **clean** |
-| **TOTAL** | **206** | **8** | **119** | — |
+| terminus · protocol | 15 | 0 | 22 | clean (unsupported ops now read as not_implemented over the wire) |
+| terminus · mixed | 15 | 0 | 22 | clean |
+| **postgres · direct** | 36 | 0 | 1 | clean |
+| postgres · protocol | 27 | 0 | 10 | clean |
+| postgres · mixed | 27 | 0 | 10 | clean |
+| **dolt · direct** | 36 | 0 | 1 | clean — mirrors postgres exactly (versioned SQL + graph) |
+| dolt · protocol | 27 | 0 | 10 | clean |
+| dolt · mixed | 27 | 0 | 10 | clean |
+| **TOTAL** | **304** | **0** | **140** | — |
 
-**Findings 1 & 2 are CLOSED and verified** — fs and postgres wire columns are now clean. Every Direct
-column is clean. The 8 remaining failures are all the **new finding 4** (terminus wire only). Zero
-harness errors anywhere (asserted). The loop closed: *harness found 1 & 2 → Donna ruled → Portia fixed
-→ conformance re-run confirms, and surfaces the next one.*
+**Every column is clean — all four backends, trait and wire, homogeneous and mixed.** Zero failures,
+zero harness errors, zero waivers (asserted). The Skips are capability-gating working as designed (a
+scope is tested only on what it advertises). dolt mirrors postgres cell-for-cell (both versioned SQL
+with a graph surface).
+
+**The conformance loop closed end to end:** the harness found findings 1-5 → Donna ruled on the
+capability-boundary semantics → Portia and the backend authors fixed them → this suite re-ran and
+verifies the grid clean, with no waiver left standing.
 
 ## 3. What the backends proved on the trait (independently verified)
 
@@ -73,38 +80,36 @@ harness errors anywhere (asserted). The loop closed: *harness found 1 & 2 → Do
   **relax out**. (Post-merge, pg now advertises Patch/Resolve, so it skips almost nothing.) The skip
   column is *designed behaviour*, not gaps.
 
-## 4. Findings (Portia — protocol)
+## 4. Findings — all CLOSED (the loop, run five times)
 
-**Findings 1 & 2 — CLOSED (verified by re-run).** Root cause was: the wire did not proxy the backend's
-`capabilities()` to the client (`RemoteScope` advertised a fixed set regardless of backend). Portia's fix
-(`cleanroom` 186f843) added a `GET /{scope}:capabilities` discovery endpoint; `RemoteScope::connect`
-fetches it once and advertises the backend's real caps (intersected with what it forwards). Re-running
-the suite confirms: fs·protocol/mixed and postgres·protocol/mixed are now **clean**. `Unversioned` rides
-the wire (fs correctly looks unversioned → revision cases skip); `RemoteScope` no longer over-advertises.
-*Finding 3 (501→500 status drift) folds into finding 4 — the underlying issue is the status mapping, now
-exercised honestly.*
+Each finding followed the same arc: the harness surfaced it, Donna ruled where semantics were at stake,
+the owning author fixed it, and a re-run verified. All five are now closed; the grid is clean.
 
-**Finding 4 — NEW, surfaced by the fix (Portia — protocol).** With caps now proxied correctly, the Q2
-negative check (an unsupported op must answer `not_implemented`) is exercised honestly over the wire and
-catches a gap: for an op a scope genuinely doesn't support, the server returns HTTP `501 not-implemented`
-and `RemoteScope` decodes that as a `Backend` **error**, NOT as the `not_implemented` signal. Per Donna's
-Q2 a `RemoteScope` (which IS a `BdpScope`) must answer `not_implemented` for an unsupported op, not an
-error. 8 fails: terminus·protocol/mixed × {create, patch, delete, apply} (terminus genuinely lacks those;
-fs/pg advertise enough that the negative check doesn't probe a 501 path).
+1. **Unversioned lost over the wire** (protocol — Portia). `RemoteScope` advertised a fixed cap set, so
+   fs-over-protocol looked versioned and returned unpinned refs. **Fixed** (186f843): a
+   `GET /{scope}:capabilities` discovery endpoint; `RemoteScope::connect` proxies the backend's real caps.
+2. **`RemoteScope` over-advertised ops the backend lacks** (protocol — Portia). Same root cause; **fixed**
+   by the same caps-proxying change — terminus/pg over-protocol no longer claim ops they can't do.
+3. **not-implemented status drift under composition** (protocol — Portia). `501` single hop vs `500`
+   double hop; folded into finding 4 (the status-mapping issue) and **fixed** with it.
+4. **Unsupported op over the wire returned a `Backend` error, not `not_implemented`** (protocol — Portia).
+   Surfaced *by* the fix for 1 & 2: with caps proxied honestly, the Q2 negative check ran for real over
+   the wire and caught that `RemoteScope` decoded a `501` as an error. Per Donna's Q2 a `RemoteScope`
+   (which IS a `BdpScope`) must answer `not_implemented` for an unsupported op. **Fixed** (6f2d7b2): the
+   client now decodes `501 → Ok(not_implemented)`, mirroring the trait default. terminus·protocol/mixed
+   went 11/4 → 15/0.
+5. **dolt's `delete` was not idempotent** (backend — dolt). Surfaced the moment dolt was added as a
+   subject (at d302658): a second delete of an already-gone resource errored `nothing to commit` instead
+   of a no-op success (the BDP trait requires idempotent delete; fs/pg honour it). **Fixed** in the dolt
+   graph increment (90209ee) — dolt·direct went 35/1 → 36/0 and now mirrors postgres cell-for-cell.
 
-**Fix direction (Portia's call):** map a `501`/`not-implemented` response back to `Ok(not_implemented)` in
-the client (or short-circuit: `RemoteScope` returns `not_implemented` for an op not in its proxied caps,
-mirroring the trait default). The double-hop `500` is the same gap one layer out. **Not a harness bug** —
-the tool gates on what the wire presents, which is now the backend's real caps.
+## 5. Acceptance — ZERO WAIVERS
 
-## 5. How findings are classified (current)
-
-Findings 1 & 2 are **closed**; the acceptance gate tightened accordingly. It now asserts: every **Direct**
-column is perfectly clean, **no subject** produces an Errored outcome, AND every remaining failure is the
-tracked **finding 4** (a terminus-wire Q2 negative check returning `501` instead of `not_implemented`).
-Any other failure — a Direct failure, or any wire failure that isn't finding 4 — turns the suite red. So
-fs and postgres wire columns are now held strictly clean; only finding 4 is waived, pending Portia. When
-Portia maps `501 → not_implemented`, the waiver drops and the whole grid is clean.
+With all five findings closed, the acceptance gate asserts the end state: **every column — all four
+backends × {Direct, Protocol, Mixed} — is perfectly clean, no Fail and no Errored, anywhere.** No
+tracked exceptions remain. A capability-gated Skip is expected and reported (a scope is tested only on
+what it advertises); only Fail/Errored count against the gate. Any regression — a backend breaking a
+primitive, or a transport diverging from the trait — turns the suite red.
 
 ## 6. The two spec questions — RULED (Donna, 2026-11-13)
 
@@ -136,22 +141,22 @@ on a bad `if_rev`), `errors/erased-on-versioned-delete` (tombstone = Erased on a
 
 - **What "conformant" looks like here:** pick the primitives you support, advertise them truthfully in
   `capabilities()`, and the only universal floor is `get`. Everything the tool runs against you is
-  gated on what you advertise — you are never failed for an op you don't claim. If you advertise it,
-  you must honour it (pending Q1) and a missing resource must be `NotFound`; if you're versioned,
-  pinned-rev `get` must time-travel; if you support `apply`, a failing write-set must roll back whole.
+  gated on what you advertise — you are never failed for an op you don't claim. If you DO advertise it
+  you must honour it in-limits (Donna's Q1), and an op you DON'T support must answer `not_implemented`
+  (Q2); a missing resource is `NotFound`; if you're versioned, pinned-rev `get` must time-travel; if you
+  support `apply`, a failing write-set must roll back whole.
 - **How to point the tool at your service:** your endpoint fronted by a `RemoteScope` (or your own
-  `BdpScope` client) is just another *subject* — add it as a column and the same 23 cases run against
-  it over the wire. The three reference backends (fs/terminus/postgres) show the range: a near-full
-  scope, a minimal Get/Put/Changes scope, and a versioned SQL scope.
+  `BdpScope` client) is just another *subject* — add it as a column and the same 27 cases run against
+  it over the wire. The four reference backends show the range: fs (near-full, Unversioned/git),
+  terminus (minimal Get/Put/Changes, versioned), and postgres + dolt (full versioned SQL with a graph).
 
 ## 8. Status & next
 
 - **Done:** harness + transport matrix; core (14), query (6), revision (3), error-shape (4) case
   families; the capability checks both ways (Q1 advertised⟹implemented + Q2 unadvertised⟹not_implemented);
-  the limits-exceeded seam; 9-subject local runner. Every Direct column green and asserted.
-- **Held (waiting on others):** the dedicated limits-exceeded code (Portia + Lydia — seam is ready),
-  eval (Rachel's typed LumenAst), export/import, Conflict/edges family.
-- **For Portia:** findings 1 & 2 are **closed** (caps-proxying fix verified); **finding 4** (§4) is open —
-  map a `501`/not-implemented wire response back to the `not_implemented` signal. Plus the limits-exceeded
-  code (seam ready).
+  the limits-exceeded seam; 12-subject local runner (4 backends × 3 transports). **All findings 1-5 closed;
+  the grid is fully clean, zero waivers, and the acceptance asserts it.**
+- **Held (waiting on others):** the dedicated limits-exceeded code (Portia + Lydia — `is_limits_exceeded`
+  seam is ready for it), eval (Rachel's typed LumenAst), export/import, a Conflict/edges family (now that
+  pg + dolt both advertise acyclicity, uniqueness/cycle cases are a natural next slice).
 - Local only. Nothing pushed, nothing outward, pending Donna's word via Shelly.

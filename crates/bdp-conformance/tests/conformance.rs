@@ -5,16 +5,18 @@
 //!
 //!     cargo test -p bdp-conformance --test conformance -- --nocapture
 //!
-//! Prints the full `subjects × checks` grid. Acceptance (asserted): the **Direct (trait)** columns
-//! for every available backend have zero Fail/Err — that is deliverable 2 (core primitives on the
-//! trait transport). The Protocol / Mixed columns are printed and exercised but NOT yet asserted
-//! clean: they intentionally surface the known capability-proxying findings (see DESIGN.md §7).
+//! Prints the full `subjects × checks` grid (4 backends × Direct/Protocol/Mixed = 12 columns).
+//! Acceptance (asserted), ZERO WAIVERS: every column — trait and wire, homogeneous and mixed — is
+//! perfectly clean (no Fail, no Errored). The conformance loop closed end to end: the harness found
+//! findings 1-5, Donna ruled, Portia/the backend authors fixed, and this suite now verifies the grid
+//! clean. Capability-gated Skips are expected and reported (not failures). See CONFORMANCE-REPORT.md.
 
 use std::path::PathBuf;
 
 use bdp_conformance::report::Report;
 use bdp_conformance::transport::{run_direct, run_mixed, run_protocol};
 use bdp_conformance::{cases, Subject};
+use bdp_dolt::DoltScope;
 use bdp_fs::FsScope;
 use bdp_primitives::Scope;
 use bdp_terminus::TerminusScope;
@@ -95,25 +97,39 @@ async fn conformance_matrix() {
         report.unavailable.push("postgres: not reachable on localhost:5433 (docker down?)".into());
     }
 
+    // ---- dolt (4th subject; versioned SQL with native commit-hash revs + AS OF time-travel; needs
+    //      the `dolt` binary on PATH). Advertises Apply{acyclicity:false} — no acyclicity case yet, so
+    //      nothing to relax. Wire columns show the same finding-4 pattern as terminus (501 decode). ----
+    {
+        let nonce = std::process::id();
+        for transport in ["direct", "protocol", "mixed"] {
+            let (_g, p) = fresh_dir(&format!("dolt-{transport}"));
+            match DoltScope::open(p, format!("conf-dolt-{transport}-{nonce}")).await {
+                Ok(d) => {
+                    let name = format!("dolt · {transport}");
+                    let rep = match transport {
+                        "direct" => run_direct(name, &d as &dyn Subject, &suite).await,
+                        "protocol" => run_protocol(name, d, &suite).await,
+                        _ => run_mixed(name, d, &suite).await,
+                    };
+                    report.subjects.push(rep);
+                }
+                Err(e) => {
+                    report.unavailable.push(format!("dolt · {transport}: not available ({e:?})"));
+                    break; // binary missing / init failed — skip the rest
+                }
+            }
+        }
+    }
+
     // ---- render + acceptance ----
     eprintln!("\n{}", report.render());
 
-    // Acceptance, after Portia's capability-proxying fix (which closed findings 1 & 2):
-    //  (a) Every TRAIT (Direct) column must be perfectly clean.
-    //  (b) No subject may produce an Errored outcome — that would be a harness/transport defect.
-    //  (c) Every remaining failure must be the tracked FINDING 4: over the wire, an op a scope genuinely
-    //      doesn't support is probed by the Q2 negative check and comes back as `501 not-implemented`
-    //      (a Backend error) instead of the `not_implemented` signal — the protocol doesn't map a 501
-    //      back to not_implemented. Owned by Portia; waived here until fixed. Any OTHER failure
-    //      (a Direct failure, or any wire failure that isn't finding 4) turns this red.
-    fn is_finding4(name: &str, check: &str, detail: &str) -> bool {
-        let wire = name.contains("protocol") || name.contains("mixed");
-        wire
-            && check.contains("unadvertised ⟹ not_implemented")
-            && (detail.contains("not-implemented") || detail.contains("http 501") || detail.contains("http 500"))
-    }
-
-    let unexpected: Vec<String> = report
+    // Acceptance — ZERO WAIVERS. Findings 1-5 are all closed (caps-proxying + 501-decode fixes verified;
+    // dolt's delete idempotency resolved in the graph increment). Every column — Direct, Protocol, Mixed,
+    // across all four backends — must be perfectly clean: no Fail, no Errored, anywhere. The loop is
+    // closed end to end. (A capability-gated Skip is expected and fine; only Fail/Errored are failures.)
+    let failures: Vec<String> = report
         .subjects
         .iter()
         .flat_map(|s| {
@@ -121,14 +137,13 @@ async fn conformance_matrix() {
                 .iter()
                 .chain(s.cases.iter())
                 .filter(|(_, o)| o.is_fail())
-                .filter(move |(c, o)| !is_finding4(&s.name, c, o.detail()))
                 .map(move |(c, o)| format!("{} :: {} — {}", s.name, c, o.detail()))
         })
         .collect();
     assert!(
-        unexpected.is_empty(),
-        "unexpected conformance failures (not the tracked finding 4):\n{}",
-        unexpected.join("\n")
+        failures.is_empty(),
+        "conformance failures (the grid must be fully clean — zero waivers):\n{}",
+        failures.join("\n")
     );
 
     let harness_errors: Vec<String> = report
