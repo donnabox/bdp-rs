@@ -439,6 +439,11 @@ pub enum PrimitiveCapabilities {
     Import(ImportCaps),
     Evaluate(EvaluateCaps),
     Call(CallCaps),
+    /// `aliases` — the scope resolves a scope-unique alias NAME to the stored target ref
+    /// (`resolve_alias`, resource-model.md §65). Advertised per ability; ABSENT ⇒ callers use the
+    /// universal above-trait fallback (`list` kind=alias + `get`). Storage is alias-as-bead via the
+    /// normal writes, so this is a READ capability only; the `get` floor is untouched.
+    Aliases(AliasesCaps),
     /// Scope-level revision model (the precision-principle relaxation). ABSENT ⇒ the scope is
     /// versioned: write primitives return PINNED refs (`rev = Some`, the minted revision), and
     /// conformance expects that. PRESENT ⇒ the scope has **no revision identity** at all — it
@@ -507,6 +512,12 @@ pub struct EvaluateCaps {
 #[derive(Clone, Debug, Default)]
 pub struct CallCaps { pub async_supported: bool }
 
+/// `aliases` resolution. Presence ⇒ the scope implements `resolve_alias`. `indexed` advertises a
+/// name-index backing (pg/dolt) vs an index-or-scan (fs), so a caller can prefer the advertised
+/// resolve over the above-trait list+get fallback. (The marker may grow without breaking advertisers.)
+#[derive(Clone, Debug, Default)]
+pub struct AliasesCaps { pub indexed: bool }
+
 /// Marker: presence in `capabilities()` means the scope is non-versioned — its write refs are
 /// unpinned (`rev = None`). Empty for now (presence is the signal); may grow (e.g. which ops
 /// relax) without breaking advertisers.
@@ -563,6 +574,17 @@ pub trait BdpScope: Send + Sync {
 
     async fn list(&self, _filter: &ListFilter, _page: Page)
         -> Result<BdpResult<Vec<ResourceId>>, BdpError> {
+        Ok(BdpResult::not_implemented())
+    }
+
+    /// resolve_alias — the `aliases` capability (resource-model.md §65). Resolve a scope-unique
+    /// alias NAME to the STORED target ref, honoring the stored ref's own pinning (pinned →
+    /// `target@rev`, unpinned → latest). Storage is alias-as-bead (kind `alias`, `{name, target}`)
+    /// via the normal writes; THIS is only the read side. The floor is untouched — `get` stays a
+    /// pure ref→representation primitive and get-by-alias is NOT adopted. Default (not advertised) ⇒
+    /// callers use the universal above-trait fallback: `list` for kind=alias with name==N, then `get`.
+    async fn resolve_alias(&self, _name: &str)
+        -> Result<BdpResult<ResourceId>, BdpError> {
         Ok(BdpResult::not_implemented())
     }
 

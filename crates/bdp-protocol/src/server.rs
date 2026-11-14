@@ -61,6 +61,7 @@ impl<S: BdpScope> Server<S> {
             Route::Delete(id) => self.do_delete(&req, &id).await,
             Route::ScopeApply => self.do_apply(&req).await,
             Route::ScopeCapabilities => self.do_capabilities(),
+            Route::ScopeResolveAlias => self.do_resolve_alias(&req).await,
             Route::ScopeList => unmapped("list not mapped in the spike"),
             Route::ScopeExport => unmapped("export not mapped in the spike"),
             Route::ScopeEval => unmapped("eval not mapped in the spike"),
@@ -78,6 +79,26 @@ impl<S: BdpScope> Server<S> {
     fn do_capabilities(&self) -> HttpResponse {
         let wire = crate::wire::caps_to_wire(&self.scope.capabilities());
         HttpResponse::json(200, serde_json::to_vec(&wire).unwrap())
+    }
+
+    /// aliases capability: resolve `?name=` to the stored target ref (resource-model.md §65). The
+    /// body is a bare ref (the stored target, with its own pinning); not advertised ⇒ 501, so a
+    /// caller falls back to list(kind=alias)+get.
+    async fn do_resolve_alias(&self, req: &HttpRequest) -> HttpResponse {
+        let Some(name) = req.query.get("name") else {
+            return HttpResponse::json(400, problem_body(400, "bad-request", "resolve-alias requires a ?name= parameter"));
+        };
+        match self.scope.resolve_alias(name).await {
+            Ok(res) if res.not_implemented => unmapped("resolve_alias not implemented by this scope"),
+            Ok(res) => match res.value {
+                Some(reference) => {
+                    let wire = WireResourceId::from_trait(&reference);
+                    attach(HttpResponse::json(200, serde_json::to_vec(&wire).unwrap()), &res.protocol)
+                }
+                None => unmapped("resolve_alias not implemented by this scope"),
+            },
+            Err(e) => problem_response(&e),
+        }
     }
 
     async fn do_get(&self, req: &HttpRequest, id_seg: &str) -> HttpResponse {

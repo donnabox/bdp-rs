@@ -123,3 +123,27 @@ an advertised op is a hard FAIL; an over-limit refusal is legal but must carry t
 design (variant + 422/`limit-exceeded` mapping + draft normative wording + coordination plan) is in
 `LIMIT-EXCEEDED.md`. Routed to Donna for the ruling; the coordinated `BdpError` change is held until
 she rules.
+
+## J. Aliases capability — landed (resource-model.md §65)
+Lydia ruled alias as: STORAGE = alias-as-bead (kind `alias`, content `{name, target: ref}`, name
+unique in scope — reuses create/put/patch/delete, NO new write primitive); RESOLUTION = a new
+advertised capability. Trait + spike binding landed:
+- **Trait (`bdp-primitives`):** `resolve_alias(&self, name: &str) -> BdpResult<ResourceId>`
+  (default `not_implemented`) + `PrimitiveCapabilities::Aliases(AliasesCaps { indexed })`. Returns
+  the STORED target ref honoring its own pinning (pinned → `target@rev`, unpinned → latest). The
+  `get` floor is untouched — get-by-alias is NOT adopted. Non-breaking: a defaulted method + an
+  additive capability, so every backend + the CLI still compile.
+- **Binding (`bdp-protocol`):** `GET /{scope}:resolve-alias?name=<pct>` → a bare target ref (200),
+  or `501` when not advertised (client decodes to `not_implemented`, so a caller drops to the
+  universal above-trait fallback `list` kind=alias,name==N + `get`). `aliases` added to
+  `WireCapability` (`indexed` hint) and to `RemoteScope`'s forwarded set, so it proxies honestly.
+  Tested: pinned alias → `doc-1@rev-7`, unpinned → latest, missing name → 404; cap proxies.
+- **Backends (Shelly's wave):** advertise + implement per ability — pg/dolt indexed via the name
+  index, fs index-or-scan, terminus as able.
+- **Open for Lydia (spec wording):** (1) name-uniqueness violation → `409` with a distinct problem
+  code (`name-conflict` or `uniqueness`), distinct from the generic `conflict` — I lean a dedicated
+  `name-conflict` code so a client can tell "alias name taken" from other conflicts. (2) Whether
+  name-uniqueness is a general Types property-constraint or an alias-kind store invariant — I lean
+  **general Types property-constraint** (`name` unique within the alias family): it reuses the
+  existing `ConstraintViolation::Uniqueness` machinery (which already yields the 409) rather than a
+  one-off invariant, and keeps uniqueness one concept across kinds. Flagged to Shelly for Lydia.

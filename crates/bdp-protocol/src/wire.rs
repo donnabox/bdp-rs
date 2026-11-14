@@ -524,6 +524,8 @@ pub enum WireCapability {
     },
     #[serde(rename = "call")]
     Call { #[serde(rename = "asyncSupported", default)] async_supported: bool },
+    #[serde(rename = "aliases")]
+    Aliases { #[serde(default)] indexed: bool },
     #[serde(rename = "unversioned")]
     Unversioned {},
 }
@@ -583,6 +585,7 @@ impl WireCapability {
                 bdp_ast: x.bdp_ast, bdp_text: x.bdp_text, lumen_ast: x.lumen_ast, lumen_text: x.lumen_text, stg_specific: x.stg_specific,
             },
             C::Call(x) => WireCapability::Call { async_supported: x.async_supported },
+            C::Aliases(a) => WireCapability::Aliases { indexed: a.indexed },
             C::Unversioned(_) => WireCapability::Unversioned {},
             _ => return None,
         })
@@ -612,6 +615,7 @@ impl WireCapability {
                 bdp_ast, bdp_text, lumen_ast, lumen_text, stg_specific,
             }),
             WireCapability::Call { async_supported } => PrimitiveCapabilities::Call(CallCaps { async_supported }),
+            WireCapability::Aliases { indexed } => PrimitiveCapabilities::Aliases(AliasesCaps { indexed }),
             WireCapability::Unversioned {} => PrimitiveCapabilities::Unversioned(UnversionedCaps {}),
         }
     }
@@ -647,6 +651,8 @@ mod tests {
             }),
             // The flag whose loss is Connie finding #1 — it MUST survive the wire.
             PrimitiveCapabilities::Unversioned(UnversionedCaps {}),
+            // aliases capability (resource-model.md §65), with its `indexed` perf hint.
+            PrimitiveCapabilities::Aliases(AliasesCaps { indexed: true }),
         ];
         // Round-trip through the JSON wire form a server would send and a client would parse.
         let bytes = serde_json::to_vec(&caps_to_wire(&caps)).unwrap();
@@ -662,6 +668,8 @@ mod tests {
         assert_eq!(list.max_limit, Some(500));
         let get = back.iter().find_map(|c| match c { PrimitiveCapabilities::Get(g) => Some(g), _ => None }).unwrap();
         assert!(get.selector);
+        let aliases = back.iter().find_map(|c| match c { PrimitiveCapabilities::Aliases(a) => Some(a), _ => None }).unwrap();
+        assert!(aliases.indexed, "aliases.indexed lost over the wire");
     }
 
     #[test]

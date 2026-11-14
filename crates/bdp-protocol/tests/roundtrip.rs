@@ -487,3 +487,86 @@ async fn over_limit_maps_to_limit_exceeded_over_http() {
         _ = scenario => {}
     }
 }
+
+// ---- aliases capability: resolve a name → the stored target ref (resource-model.md §65) --------
+
+struct AliasStub {
+    aliases: HashMap<String, p::ResourceId>,
+}
+
+impl AliasStub {
+    fn new() -> Self {
+        let mut aliases = HashMap::new();
+        // A stored target that is PINNED (its own pinning must be honored → target@rev) ...
+        aliases.insert(
+            "current".to_string(),
+            p::ResourceId::pinned(p::Scope::This, p::Id(Arc::from("doc-1")), p::Rev(Arc::from("rev-7"))),
+        );
+        // ... and one that is UNPINNED (→ latest, rev None).
+        aliases.insert("head".to_string(), p::ResourceId::head(p::Scope::This, p::Id(Arc::from("doc-1"))));
+        Self { aliases }
+    }
+}
+
+impl BdpScope for AliasStub {
+    fn capabilities(&self) -> Vec<p::PrimitiveCapabilities> {
+        use p::*;
+        vec![
+            PrimitiveCapabilities::Get(GetCaps { selector: false }),
+            PrimitiveCapabilities::Aliases(AliasesCaps { indexed: true }),
+        ]
+    }
+
+    async fn get(
+        &self,
+        r: &p::ResourceId,
+        _selector: Option<&p::Selector>,
+    ) -> Result<p::BdpResult<p::Representation>, p::BdpError> {
+        Err(p::BdpError::NotFound(r.clone())) // get is not the focus here
+    }
+
+    async fn resolve_alias(&self, name: &str) -> Result<p::BdpResult<p::ResourceId>, p::BdpError> {
+        match self.aliases.get(name) {
+            Some(target) => Ok(p::BdpResult::ok(target.clone())), // stored ref, pinning intact
+            None => Err(p::BdpError::NotFound(p::ResourceId::head(p::Scope::This, p::Id(Arc::from(name))))),
+        }
+    }
+}
+
+#[tokio::test]
+async fn resolve_alias_over_http() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = Server::new(AliasStub::new());
+
+    let scenario = async {
+        let remote = RemoteScope::connect(addr.to_string()).await.expect("connect");
+
+        // The aliases capability is proxied (with its indexed hint).
+        let caps = remote.capabilities();
+        let aliases = caps.iter().find_map(|c| match c {
+            p::PrimitiveCapabilities::Aliases(a) => Some(a),
+            _ => None,
+        });
+        assert!(matches!(aliases, Some(a) if a.indexed), "aliases cap must proxy: {caps:?}");
+
+        // A PINNED stored target resolves to target@rev — the stored ref's own pinning is honored.
+        let r = remote.resolve_alias("current").await.expect("resolve ok");
+        let t = r.value.expect("a target ref");
+        assert_eq!(t.id.0.as_ref(), "doc-1");
+        assert_eq!(t.rev.as_ref().expect("pinned target keeps its rev").0.as_ref(), "rev-7");
+
+        // An UNPINNED stored target resolves to latest (rev None).
+        let h = remote.resolve_alias("head").await.expect("resolve ok");
+        assert!(h.value.unwrap().rev.is_none(), "unpinned target stays unpinned");
+
+        // A missing name → NotFound maps back across the wire (the op IS advertised, name absent).
+        let m = remote.resolve_alias("nope").await;
+        assert!(matches!(m, Err(p::BdpError::NotFound(_))), "got {m:?}");
+    };
+
+    tokio::select! {
+        r = server.serve(listener) => { r.unwrap(); }
+        _ = scenario => {}
+    }
+}

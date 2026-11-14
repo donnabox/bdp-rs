@@ -1,7 +1,7 @@
 //! The CLIENT: `RemoteScope` IS a `BdpScope`, calling a `Server` over HTTP. The symmetry is the
 //! point — a remote scope substitutes for a local one at the same trait. It forwards only the
-//! primitives the spike maps (get/create/put/patch/delete/apply); every other primitive inherits
-//! the trait's `not_implemented` default.
+//! primitives the spike maps (get/create/put/patch/delete/apply + resolve_alias); every other
+//! primitive inherits the trait's `not_implemented` default.
 //!
 //! `capabilities()` PROXIES the backing scope's advertised set (fetched once at `connect`), so the
 //! wire faithfully represents the real scope — Donna's ruling makes advertised⟹implemented a
@@ -33,7 +33,7 @@ fn remote_forwards(cap: &p::PrimitiveCapabilities) -> bool {
     use p::PrimitiveCapabilities as C;
     matches!(
         cap,
-        C::Get(_) | C::Create(_) | C::Put(_) | C::Patch(_) | C::Delete(_) | C::Apply(_) | C::Unversioned(_)
+        C::Get(_) | C::Create(_) | C::Put(_) | C::Patch(_) | C::Delete(_) | C::Apply(_) | C::Aliases(_) | C::Unversioned(_)
     )
 }
 
@@ -168,6 +168,28 @@ impl BdpScope for RemoteScope {
             Ok(p::BdpResult::not_implemented())
         } else {
             Err(error_from(resp.status, &resp.body, r))
+        }
+    }
+
+    async fn resolve_alias(
+        &self,
+        name: &str,
+    ) -> Result<p::BdpResult<p::ResourceId>, p::BdpError> {
+        // aliases capability: GET /:resolve-alias?name=<pct>. The body is the stored target ref
+        // (with its own pinning). A 501 means the scope doesn't advertise it → not_implemented.
+        let target = format!("/:resolve-alias?name={}", pct_encode(name));
+        let resp = self.request("GET", &target, vec![], vec![]).await?;
+        if resp.status == 200 {
+            let wref: WireResourceId = serde_json::from_slice(&resp.body)
+                .map_err(|e| p::BdpError::Backend(format!("bad resolve-alias response: {e}")))?;
+            let mut res = p::BdpResult::ok(wref.to_trait());
+            res.protocol = crate::wire::protocol_from_headers(&resp);
+            Ok(res)
+        } else if resp.status == 501 {
+            Ok(p::BdpResult::not_implemented())
+        } else {
+            let rid = p::ResourceId::head(p::Scope::This, p::Id(Arc::from(name)));
+            Err(error_from(resp.status, &resp.body, &rid))
         }
     }
 
