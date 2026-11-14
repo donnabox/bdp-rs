@@ -213,3 +213,19 @@ State: 169 pass / 30 fail (all pre-existing protocol caps-proxying findings) / 7
 9 subjects. Every TRAIT (Direct) column green; acceptance asserted. All three of Shelly's ordered
 priorities (query / apply-atomicity / revision) done. Remaining families: error-shape, eval,
 export/import. Still local-only, nothing pushed.
+
+## 13. Donna Q1/Q2 ruling encoded + error-shape family (2026-11-13)
+
+- **Q1 (advertised ⟹ implemented = REQUIREMENT, in-limits):** the capability probes are in-limits, so
+  `not_implemented` on an advertised op = hard FAIL. Findings 1 & 2 promoted to hard fails (tracked
+  waiver on the wire columns pending Portia's caps-proxying fix). Acceptance now: Direct strictly clean
+  + no Errored anywhere.
+- **Q2 (unsupported ⟹ not_implemented specifically):** runner now runs a NEGATIVE check per subject —
+  every unadvertised primitive must answer `not_implemented`; a value or other rejection = FAIL. All
+  three backends pass.
+- **Limits-exceeded seam (Donna refinement):** ABSENT=`not_implemented`; OVER-LIMIT=its own (TBD) code,
+  kept DISTINCT. `cases/errors.rs::is_limits_exceeded` is the seam (one TODO line); accepts the
+  `Unprocessable` stand-in today. `errors/list-over-limit-condition` exercises it on pg.
+- **Error-shape family:** delete-if-rev-mismatch (RevisionMismatch), erased-on-versioned-delete,
+  notfound-on-unversioned-delete, list-over-limit-condition. Grid: 203/38/92 across 27 cases × 9
+  subjects; Direct all green. Full status in CONFORMANCE-REPORT.md.

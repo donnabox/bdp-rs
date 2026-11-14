@@ -33,25 +33,26 @@ driven through every transport, so the trait and the wire are checked to agree.
   *during* an advertised op is a **Fail** (the advertised ⟹ implemented rule); a `BdpError` is a
   semantic outcome a case asserts on.
 
-## 2. The grid (23 cases × 9 subjects)
+## 2. The grid (27 cases × 9 subjects)
 
-14 core + 6 query + 3 revision cases, plus a per-subject "advertised ⟹ implemented" check pass.
+14 core + 6 query + 3 revision + 4 error-shape cases, plus a per-subject capability-check pass
+(advertised ⟹ implemented AND unadvertised ⟹ not_implemented — Donna's Q1/Q2, §6).
 
 | subject | pass | fail | skip | reading |
 |---|---:|---:|---:|---|
-| **fs · direct** | 30 | 0 | 3 | clean; 3 revision cases relaxed (Unversioned) |
-| fs · protocol | 18 | 4 | 8 | findings 1 (×4: put-get + 3 revision, Unversioned lost) |
-| fs · mixed | 18 | 4 | 8 | same as protocol |
-| **terminus · direct** | 11 | 0 | 16 | clean; 16 skips = ops terminus doesn't advertise |
-| terminus · protocol | 13 | 9 | 8 | finding 2 (create/patch/delete/apply it lacks → 501) |
-| terminus · mixed | 13 | 9 | 8 | finding 2 + finding 3 (500 not 501 on the double hop) |
-| **postgres · direct** | 26 | 0 | 5 | clean; 5 skips = Patch/Resolve not advertised |
-| postgres · protocol | 20 | 2 | 8 | finding 2 (×2: patch it lacks → 501) |
-| postgres · mixed | 20 | 2 | 8 | finding 2 + finding 3 (500 on the double hop) |
-| **TOTAL** | **169** | **30** | **72** | — |
+| **fs · direct** | 31 | 0 | 6 | clean; revision + versioned-only error cases relaxed (Unversioned) |
+| fs · protocol | 21 | 6 | 10 | finding 1 (Unversioned lost → unpinned/NotFound-not-Erased) |
+| fs · mixed | 21 | 6 | 10 | same as protocol |
+| **terminus · direct** | 17 | 0 | 20 | clean; 20 skips = ops terminus doesn't advertise |
+| terminus · protocol | 16 | 11 | 10 | finding 2 (create/patch/delete/apply it lacks → 501) |
+| terminus · mixed | 16 | 11 | 10 | finding 2 + finding 3 (500 not 501 on the double hop) |
+| **postgres · direct** | 31 | 0 | 6 | clean; 6 skips = Patch/Resolve/unversioned-only |
+| postgres · protocol | 25 | 2 | 10 | finding 2 (×2: patch it lacks → 501) |
+| postgres · mixed | 25 | 2 | 10 | finding 2 + finding 3 (500 on the double hop) |
+| **TOTAL** | **203** | **38** | **92** | — |
 
-**Every Direct (trait) column is clean and asserted.** All 30 failures are on the Protocol/Mixed
-columns and trace to one root cause (§4). Zero harness errors.
+**Every Direct (trait) column is clean and asserted.** All 38 failures are on the Protocol/Mixed
+columns and trace to one root cause (§4). Zero harness errors anywhere (also asserted).
 
 ## 3. What the backends proved on the trait (independently verified)
 
@@ -87,29 +88,41 @@ Protocol/Mixed failure follows from this:
 tool intentionally gates the Protocol subject on what the *wire* presents, not the backend — so it
 will keep flagging these until the wire proxies caps. **Do not treat them as harness bugs.**
 
-## 5. How findings are classified (per lane-lead ruling)
+## 5. How findings are classified (post-ruling)
 
-Pending the spec ruling in §6, findings 1–3 are **reported, not promoted to a hard failure and not
-dropped**. The acceptance gate asserts only the **Direct** columns are clean; the Protocol/Mixed
-failures are surfaced for Portia but do not fail CI. Whichever way §6 resolves, surfacing them is
-correct.
+Per Donna's Q1 ruling (§6), findings 1 & 2 are **HARD conformance FAILs** (promoted from advisory) and
+routed to Portia. The acceptance gate now asserts: every **Direct** column is perfectly clean (no Fail,
+no Errored) AND **no subject** produces an Errored outcome (a harness/transport defect, distinct from a
+finding). The Protocol/Mixed failures (findings 1 & 2) are real non-conformances under a **tracked
+waiver** until Portia proxies capabilities() over the wire — surfaced as FAILs in the grid, allowed to
+fail the wire columns only, and the waiver tightens to "all columns clean" once the fix lands. Finding 3
+(501→500 status drift) stays reported.
 
-## 6. What the two open spec questions gate (Lydia / Donna)
+## 6. The two spec questions — RULED (Donna, 2026-11-13)
 
-Both define "conforms" at the **capability boundary**. Until ruled, the harness reports findings 1-2
-rather than hard-failing them.
+Both defined "conforms" at the **capability boundary**. Both are now settled; the harness encodes them.
 
-- **Q1 — Is `advertised ⟹ implemented` a conformance REQUIREMENT?** i.e. must a scope that lists a
-  capability in `capabilities()` honour it? If **yes**, findings 1-2 become hard FAILs (the protocol
-  subject genuinely violates the contract by advertising ops it can't do). If **advisory**, they stay
-  reported findings. The harness already has the check; the ruling only sets its severity.
-- **Q2 — Must a non-advertised primitive answer `not_implemented` specifically?** Or may a scope
-  reject differently (a plain error)? This decides whether the negative check ("unadvertised ⟹
-  not_implemented") is a FAIL or advisory, and it also bears on finding 3 (what a not-implemented op
-  should return over the wire).
+- **Q1 — advertised ⟹ implemented: YES, a REQUIREMENT.** A scope that lists a capability must honour
+  it. **Nuance:** `not_implemented` is legal *only* when the request EXCEEDS the op's advertised limits
+  (e.g. a batch past `max_batch`, a List condition not advertised). So an advertised op given an
+  **in-limits** request that returns `not_implemented` = **hard FAIL** → findings 1 & 2 are now hard
+  fails. The harness's capability probes are in-limits, so they correctly fail on `not_implemented`.
+- **Q2 — unsupported ⟹ not_implemented: YES, specifically.** An unsupported primitive MUST answer
+  `not_implemented`, not some other rejection. The harness now runs a **negative check** per subject
+  (every unadvertised primitive is probed and must answer `not_implemented`) — all three backends pass
+  it (e.g. terminus's create/patch/delete/apply/resolve/list all answer `not_implemented`).
+- **Refinement (Donna) — a DISTINGUISHED "limits exceeded" code.** ABSENT (op unsupported) →
+  `not_implemented`; LIMITS-EXCEEDED (op advertised, request over its limits) → its OWN code, *not*
+  `not_implemented`. That code is still being designed (Portia + Lydia). The harness keeps a **seam**
+  for it: `cases/errors.rs::is_limits_exceeded` — over-limit refusals are modelled as a DISTINCT outcome
+  from absent, today accepting the `Unprocessable` stand-in, with one `TODO` line where the real code
+  slots in. `errors/list-over-limit-condition` exercises it (postgres: a `Contains` filter it doesn't
+  advertise → the limits-exceeded path, asserted NOT to degrade to `not_implemented`).
 
-Error-shape cases (RevisionMismatch on `if_rev`, Conflict shapes, Erased-vs-NotFound discipline) are
-**held** until these land, so they're built on decided ground rather than guesses.
+Error-shape cases are now built on this decided ground: `errors/delete-if-rev-mismatch` (RevisionMismatch
+on a bad `if_rev`), `errors/erased-on-versioned-delete` (tombstone = Erased on a versioned scope),
+`errors/notfound-on-unversioned-delete` (NotFound on fs), and the limits seam above. Conflict shapes
+(uniqueness/cycle, which need the edges/graph surface) remain for a later family.
 
 ## 7. For an outside BDP-service author
 
@@ -125,9 +138,11 @@ Error-shape cases (RevisionMismatch on `if_rev`, Conflict shapes, Erased-vs-NotF
 
 ## 8. Status & next
 
-- **Done:** harness + transport matrix; core (14), query (6), revision (3) case families; the two
-  capability checks; 9-subject local runner. Every Direct column green.
-- **Held (waiting on others):** error-shape cases (Q1/Q2 above), eval (Rachel's typed LumenAst),
-  export/import.
-- **For Portia:** findings 1-3 (§4) — the caps-proxying gap.
+- **Done:** harness + transport matrix; core (14), query (6), revision (3), error-shape (4) case
+  families; the capability checks both ways (Q1 advertised⟹implemented + Q2 unadvertised⟹not_implemented);
+  the limits-exceeded seam; 9-subject local runner. Every Direct column green and asserted.
+- **Held (waiting on others):** the dedicated limits-exceeded code (Portia + Lydia — seam is ready),
+  eval (Rachel's typed LumenAst), export/import, Conflict/edges family.
+- **For Portia:** findings 1-3 (§4) — the caps-proxying gap (now HARD fails per Q1) and the
+  limits-exceeded code.
 - Local only. Nothing pushed, nothing outward, pending Donna's word via Shelly.

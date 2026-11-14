@@ -40,46 +40,76 @@ fn implemented<T>(r: &Result<BdpResult<T>, BdpError>) -> Outcome {
     }
 }
 
-/// One benign probe per advertised primitive, checking it does not answer `not_implemented`.
+/// Q2 (Donna): an UNSUPPORTED primitive must answer `not_implemented` specifically — a value or a
+/// different rejection is itself non-conformant. (The probe uses an in-limits request, so the only
+/// legal `not_implemented` here is the "absent" signal, never "limits exceeded" — that distinction
+/// gets its own code, see `cases/errors.rs`.)
+fn absent<T>(r: &Result<BdpResult<T>, BdpError>) -> Outcome {
+    match r {
+        Ok(br) if br.not_implemented => Outcome::Pass,
+        Ok(_) => Outcome::Fail("unsupported op answered with a value instead of not_implemented".into()),
+        Err(e) => Outcome::Fail(format!("unsupported op rejected as {e:?}, not not_implemented (absent)")),
+    }
+}
+
+/// Classify a probe by whether the op is advertised: advertised ⟹ must be implemented (Q1);
+/// unadvertised ⟹ must answer not_implemented (Q2).
+fn pick<T>(advertised: bool, r: &Result<BdpResult<T>, BdpError>) -> Outcome {
+    if advertised {
+        implemented(r)
+    } else {
+        absent(r)
+    }
+}
+
+/// Per primitive: a benign IN-LIMITS probe, checked both ways — advertised ops must honour it (Q1),
+/// unadvertised ops must answer not_implemented (Q2). `get` is the floor (always advertised).
 async fn capability_checks(s: &dyn Subject, caps: &CapSet, ctx: &Ctx) -> Vec<(String, Outcome)> {
+    use CapKind::*;
     let mut out = Vec::new();
-    for k in caps.advertised() {
-        let label = format!("advertised ⟹ implemented: {k:?}");
+
+    // get — the universal floor; positive check only.
+    {
+        let rid = ctx.rid("p");
+        out.push(("advertised ⟹ implemented: Get".into(), implemented(&s.get(&rid, None).await)));
+    }
+
+    for k in [Resolve, List, Changes, Create, Put, Patch, Delete, Apply] {
+        let adv = caps.has(k);
+        let label = if adv {
+            format!("advertised ⟹ implemented: {k:?}")
+        } else {
+            format!("unadvertised ⟹ not_implemented: {k:?}")
+        };
         let outcome = match k {
-            CapKind::Get => {
+            Resolve => {
                 let rid = ctx.rid("p");
-                // Missing id: NotFound (implemented) is fine; only not_implemented is a breach.
-                implemented(&s.get(&rid, None).await)
+                pick(adv, &s.resolve(std::slice::from_ref(&rid), None).await)
             }
-            CapKind::Resolve => {
-                let rid = ctx.rid("p");
-                implemented(&s.resolve(std::slice::from_ref(&rid), None).await)
-            }
-            CapKind::List => implemented(&s.list(&ListFilter::default(), Page::default()).await),
-            CapKind::Changes => implemented(&s.changes(Page::default(), None, None).await),
-            CapKind::Create => {
+            List => pick(adv, &s.list(&ListFilter::default(), Page::default()).await),
+            Changes => pick(adv, &s.changes(Page::default(), None, None).await),
+            Create => {
                 let id = if caps.create_server_id { None } else { Some(ctx.id("p")) };
-                implemented(&s.create(id, body("pc")).await)
+                pick(adv, &s.create(id, body("pc")).await)
             }
-            CapKind::Put => {
+            Put => {
                 let rid = ctx.rid("p");
-                implemented(&s.put(rid, body("pp")).await)
+                pick(adv, &s.put(rid, body("pp")).await)
             }
-            CapKind::Patch => {
+            Patch => {
                 let rid = ctx.rid("p");
                 let empty = bdp_primitives::JsonPatch(RawJson(Bytes::from_static(b"[]")));
-                implemented(&s.patch(rid, empty, None).await)
+                pick(adv, &s.patch(rid, empty, None).await)
             }
-            CapKind::Delete => {
+            Delete => {
                 let rid = ctx.rid("p");
-                implemented(&s.delete(rid, None).await)
+                pick(adv, &s.delete(rid, None).await)
             }
-            CapKind::Apply => {
+            Apply => {
                 let rid = ctx.rid("p");
                 let w = vec![Write::Put { target: rid, body: body("pa") }];
-                implemented(&s.apply(&w).await)
+                pick(adv, &s.apply(&w).await)
             }
-            // Families without a dedicated probe here are not capability-checked (yet).
             _ => continue,
         };
         out.push((label, outcome));

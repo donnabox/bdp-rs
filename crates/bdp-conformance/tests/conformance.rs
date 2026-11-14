@@ -98,23 +98,46 @@ async fn conformance_matrix() {
     // ---- render + acceptance ----
     eprintln!("\n{}", report.render());
 
-    // Deliverable-2 acceptance: the trait (Direct) columns must be clean.
-    let direct_failures: Vec<String> = report
+    // Acceptance, post-Donna-ruling (Q1/Q2):
+    //  (a) Every TRAIT (Direct) column must be perfectly clean — no Fail, no Errored. The backends
+    //      themselves conform on everything they advertise.
+    //  (b) No subject may produce an Errored outcome — that would be a harness/transport defect, not a
+    //      conformance finding.
+    // The Protocol/Mixed columns DO fail (findings 1 & 2, now HARD fails per Donna): the wire does not
+    // proxy the backend's capabilities(). Those are real non-conformances owned by Portia; until that
+    // fix lands they are a tracked waiver here (allowed to fail) rather than silently green. When Portia
+    // proxies caps, the wire columns go clean and this waiver tightens to "all columns clean".
+    let fail = |s: &bdp_conformance::report::SubjectReport| -> Vec<String> {
+        s.cap_checks
+            .iter()
+            .chain(s.cases.iter())
+            .filter(|(_, o)| o.is_fail())
+            .map(|(c, o)| format!("{} :: {} — {}", s.name, c, o.detail()))
+            .collect()
+    };
+
+    let direct_failures: Vec<String> =
+        report.subjects.iter().filter(|s| s.name.contains("direct")).flat_map(fail).collect();
+    assert!(
+        direct_failures.is_empty(),
+        "TRAIT-transport conformance failures (must be clean):\n{}",
+        direct_failures.join("\n")
+    );
+
+    let harness_errors: Vec<String> = report
         .subjects
         .iter()
-        .filter(|s| s.name.contains("direct"))
         .flat_map(|s| {
             s.cap_checks
                 .iter()
                 .chain(s.cases.iter())
-                .filter(|(_, o)| o.is_fail())
+                .filter(|(_, o)| matches!(o, bdp_conformance::Outcome::Errored(_)))
                 .map(move |(c, o)| format!("{} :: {} — {}", s.name, c, o.detail()))
         })
         .collect();
-
     assert!(
-        direct_failures.is_empty(),
-        "trait-transport conformance failures:\n{}",
-        direct_failures.join("\n")
+        harness_errors.is_empty(),
+        "harness/transport errors (not conformance findings):\n{}",
+        harness_errors.join("\n")
     );
 }

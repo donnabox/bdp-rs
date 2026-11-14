@@ -96,6 +96,8 @@ pub struct Requirements {
     pub needs_versioned: bool,
     /// Case needs an `Unversioned` scope specifically (tests the relaxation itself).
     pub needs_unversioned: bool,
+    /// Case needs `delete` to advertise the `if_match` revision guard.
+    pub needs_delete_if_match: bool,
 }
 
 impl Requirements {
@@ -108,6 +110,10 @@ impl Requirements {
     }
     pub fn unversioned(mut self) -> Self {
         self.needs_unversioned = true;
+        self
+    }
+    pub fn delete_if_match(mut self) -> Self {
+        self.needs_delete_if_match = true;
         self
     }
 }
@@ -124,6 +130,9 @@ pub fn gate(req: &Requirements, caps: &CapSet) -> Option<String> {
     }
     if req.needs_unversioned && !caps.unversioned {
         return Some("n/a: scope is versioned".to_string());
+    }
+    if req.needs_delete_if_match && !caps.delete_if_match {
+        return Some("unsupported: delete does not advertise if_match".to_string());
     }
     None
 }
