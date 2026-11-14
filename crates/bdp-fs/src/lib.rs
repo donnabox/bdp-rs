@@ -8,9 +8,10 @@
 //! surface questions with Shelly rather than editing it.
 //!
 //! Supported primitives (reflected in [`FsScope::capabilities`]): `get`, `resolve`, `list`,
-//! `create`, `put`, `patch`, `delete`, `apply`. Everything else keeps the trait's not-implemented
-//! default. `changes`/`pull`/`export`/`import`/`evaluate`/`call` are future cuts. fs also advertises
-//! `Unversioned` (write refs are unpinned; revision-dependent behavior is relaxed — git owns history).
+//! `create`, `put`, `patch`, `delete`, `apply`, `changes` (the changefeed = `git log` over the
+//! store repo, one commit per `apply`). Everything else keeps the trait's not-implemented default;
+//! `pull`/`export`/`import`/`evaluate`/`call` are future cuts. fs also advertises `Unversioned`
+//! (write refs are unpinned; revision-dependent behavior is relaxed — git owns history).
 
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -96,6 +97,9 @@ impl BdpScope for FsScope {
             // all revision-dependent behavior (pinned-rev get, a revision-bearing changefeed) is
             // relaxed scope-wide. This is the marker that sanctions the unpinned write refs above.
             PrimitiveCapabilities::Unversioned(UnversionedCaps {}),
+            // Changefeed = `git log` over the store repo (one commit = one transaction). Windowed
+            // vec, no streaming (sse/jsonl) and no filter/selector in this cut.
+            PrimitiveCapabilities::Changes(ChangesCaps { sse: false, jsonl: false, filter: false, selector: false }),
         ]
     }
 
@@ -172,5 +176,18 @@ impl BdpScope for FsScope {
         let committed = inner.commit(writes)?;
         let results = committed.into_iter().map(|cw| cw.reference).collect();
         Ok(BdpResult::ok(results))
+    }
+
+    async fn changes(
+        &self,
+        page: Page,
+        _filter: Option<&ListFilter>,
+        _selector: Option<&Selector>,
+    ) -> Result<BdpResult<Vec<ChangeEvent>>, BdpError> {
+        let (events, cursor, head) = self.lock().changes(&page)?;
+        let mut out = BdpResult::ok(events);
+        out.protocol.cursor = cursor;
+        out.protocol.head = Some(head);
+        Ok(out)
     }
 }

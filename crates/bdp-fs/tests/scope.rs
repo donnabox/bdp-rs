@@ -75,6 +75,10 @@ fn kind_of(rep: &Representation) -> String {
     }
 }
 
+fn sid(r: &ResourceId) -> String {
+    r.id.0.to_string()
+}
+
 // ---- round-trips -------------------------------------------------------------
 
 #[test]
@@ -108,6 +112,76 @@ fn advertises_unversioned_capability() {
         s.capabilities().iter().any(|c| matches!(c, PrimitiveCapabilities::Unversioned(_))),
         "fs must advertise the Unversioned capability",
     );
+}
+
+#[test]
+fn changefeed_replays_writes_in_order() {
+    let dir = tmp();
+    let s = scope(&dir);
+    // Four applies -> four git commits -> four change events.
+    block_on(s.put(rid("alpha"), body("issue", json!({"n": 1}), json!({})))).unwrap();
+    block_on(s.put(rid("beta"), body("note", json!({"n": 2}), json!({})))).unwrap();
+    block_on(s.patch(
+        rid("alpha"),
+        JsonPatch(RawJson(Bytes::from_static(br#"[{"op":"replace","path":"/properties/n","value":9}]"#))),
+        None,
+    ))
+    .unwrap();
+    block_on(s.delete(rid("beta"), None)).unwrap();
+
+    let feed = block_on(s.changes(Page::default(), None, None)).unwrap();
+    let evs = feed.value.unwrap();
+
+    // create alpha, create beta, update alpha, delete beta — in commit order.
+    let shape: Vec<(ChangeOp, String)> = evs.iter().map(|e| (e.op, sid(&e.subject))).collect();
+    assert_eq!(
+        shape,
+        vec![
+            (ChangeOp::Create, "alpha".into()),
+            (ChangeOp::Create, "beta".into()),
+            (ChangeOp::Update, "alpha".into()),
+            (ChangeOp::Delete, "beta".into()),
+        ],
+    );
+
+    // Ordinals are strictly increasing, and every subject ref is unpinned (Unversioned store).
+    assert!(evs.windows(2).all(|w| w[0].ordinal < w[1].ordinal));
+    assert!(evs.iter().all(|e| e.subject.rev.is_none()));
+
+    // create/update carry a Full post-image; the update reflects the patched value.
+    match &evs[2].content {
+        Some(ChangeContent::Full { representation }) => assert_eq!(props(representation), json!({"n": 9})),
+        other => panic!("update should carry a Full post-image, got {other:?}"),
+    }
+    // delete carries top-level provenance and no body.
+    assert!(evs[3].content.is_none(), "delete has no post-image");
+    assert!(evs[3].provenance.is_some(), "delete carries provenance");
+
+    // Each event's transaction is its commit; at the live edge head=true and a cursor is returned.
+    assert!(feed.protocol.cursor.is_some());
+    assert_eq!(feed.protocol.head, Some(true));
+}
+
+#[test]
+fn changefeed_paging_resumes_after_cursor() {
+    let dir = tmp();
+    let s = scope(&dir);
+    for i in 0..3 {
+        block_on(s.put(rid(&format!("r{i}")), body("note", json!({"i": i}), json!({})))).unwrap();
+    }
+
+    // Page 1: one commit's worth of events; not yet at the live edge.
+    let p1 = block_on(s.changes(Page { after: None, from: None, limit: Some(1) }, None, None)).unwrap();
+    let e1 = p1.value.unwrap();
+    assert_eq!(e1.iter().map(|e| sid(&e.subject)).collect::<Vec<_>>(), vec!["r0"]);
+    assert_eq!(p1.protocol.head, Some(false));
+
+    // Page 2: resume after the sha cursor -> the remaining events, then head=true.
+    let cursor = p1.protocol.cursor.clone().expect("cursor");
+    let p2 = block_on(s.changes(Page { after: Some(cursor), from: None, limit: Some(100) }, None, None)).unwrap();
+    let e2 = p2.value.unwrap();
+    assert_eq!(e2.iter().map(|e| sid(&e.subject)).collect::<Vec<_>>(), vec!["r1", "r2"]);
+    assert_eq!(p2.protocol.head, Some(true));
 }
 
 #[test]

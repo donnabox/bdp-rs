@@ -1,6 +1,7 @@
 //! The on-disk store behind `FsScope` — a plain 1:1 resource-per-path model. NO invented
 //! revisioning: each resource is exactly one file holding its current full state, and history is
-//! git's job (a later cut commits each `apply` as one git commit; `changes()` will read `git log`).
+//! git's job — the store root is a git repo, each `apply` is one git commit, and `changes()` reads
+//! that history straight back out of `git log`.
 //!
 //! Layout (per opened scope, under `root/<scope-dir>/`):
 //! ```text
@@ -90,6 +91,9 @@ enum Format {
 
 pub struct Inner {
     scope: Scope,
+    root: PathBuf,    // the store's git repo root (holds every scope-dir)
+    rel: String,      // this scope's resources dir, repo-relative: "<scope-dir>/resources"
+    git: bool,        // is the store git-backed? (false => writes still work; changes() unavailable)
     res_dir: PathBuf, // root/<scope-dir>/resources
     beads: HashMap<String, StoredBead>,
     edges: HashMap<String, Vec<EdgeRow>>,
@@ -105,8 +109,11 @@ impl Inner {
     pub fn open(root: &Path, scope: Scope, opts: Options) -> Result<Inner, BdpError> {
         let key = scope_key(&scope);
         let sub = if key.is_empty() { "_this".to_string() } else { sanitize(&key) };
-        let res_dir = root.join(sub).join("resources");
+        let res_dir = root.join(&sub).join("resources");
         fs::create_dir_all(&res_dir).map_err(io("create resources dir"))?;
+        // History is git's: make the store root a git repo (idempotent) and commit each apply.
+        let git = init_git(root);
+        let rel = format!("{sub}/resources");
 
         let mut beads = HashMap::new();
         let mut edges = HashMap::new();
@@ -144,7 +151,7 @@ impl Inner {
             beads.insert(id, bead);
         }
 
-        Ok(Inner { scope, res_dir, beads, edges, formats, alloc_counter: 0, opts })
+        Ok(Inner { scope, root: root.to_path_buf(), rel, git, res_dir, beads, edges, formats, alloc_counter: 0, opts })
     }
 
     fn default_format(&self) -> Format {
@@ -263,6 +270,7 @@ impl Inner {
         }
 
         // Advance in-memory state only after disk succeeds.
+        let committed_ids: Vec<String> = staged.keys().cloned().collect();
         for (id, state) in staged {
             match state {
                 Some(bead) => {
@@ -277,6 +285,12 @@ impl Inner {
                     self.formats.remove(&id);
                 }
             }
+        }
+
+        // Record this whole write-set as ONE git commit (one transaction = one commit). History is
+        // git's; `changes()` reads it back. A write-set that changed nothing on disk makes no commit.
+        if self.git {
+            self.git_commit(&committed_ids)?;
         }
         Ok(results)
     }
@@ -451,6 +465,246 @@ impl Inner {
             Err(e) => Err(BdpError::Backend(format!("remove resource: {e}"))),
         }
     }
+
+    // --- git-backed history (one commit = one transaction; changes() = git log) --------------
+
+    /// Commit the just-persisted write-set as ONE git commit, scoped to this scope's `resources/`
+    /// pathspec (so scopes sharing a root don't sweep each other's staged files — the same lesson
+    /// as the cleanroom checkout). A write-set that changed nothing on disk makes no commit.
+    fn git_commit(&self, ids: &[String]) -> Result<(), BdpError> {
+        let rel = self.rel.as_str();
+        git_capture(&self.root, &["add", "-A", "--", rel])?;
+        // Nothing staged under our scope dir => the apply didn't change disk => no commit.
+        if git_succeeds(&self.root, &["diff", "--cached", "--quiet", "--", rel]) {
+            return Ok(());
+        }
+        let mut msg = String::from("apply:");
+        for id in ids {
+            msg.push(' ');
+            msg.push_str(id);
+        }
+        if ids.is_empty() {
+            msg.push_str(" (write-set)");
+        }
+        let unborn = !git_succeeds(&self.root, &["rev-parse", "--verify", "--quiet", "HEAD"]);
+        let mut args: Vec<&str> = vec![
+            "-c", "user.email=bdp@localhost",
+            "-c", "user.name=BDP fs store",
+            "-c", "commit.gpgsign=false",
+            "commit", "-q", "-m", msg.as_str(),
+        ];
+        if !unborn {
+            args.push("--");
+            args.push(rel);
+        }
+        git_capture(&self.root, &args)?;
+        Ok(())
+    }
+
+    /// The changefeed, read straight from `git log` over this scope's `resources/`. One commit = one
+    /// transaction; each file changed in a commit = one `ChangeEvent`, its op from the file's git
+    /// status (A=create, M=update, D=delete). The create/update post-image is the file's content AT
+    /// THAT COMMIT (git gives us historical post-images for free); a delete carries top-level
+    /// provenance, no body. Unversioned, so the cursor IS the commit sha (commit-aligned paging) and
+    /// subject refs stay unpinned.
+    pub fn changes(&self, page: &Page) -> Result<(Vec<ChangeEvent>, Option<Cursor>, bool), BdpError> {
+        if !self.git {
+            return Err(BdpError::Backend(
+                "changes() needs a git-backed store, but git is unavailable here".into(),
+            ));
+        }
+        let rel = self.rel.as_str();
+        let log = git_capture(&self.root, &["log", "--reverse", "--format=%H%x1f%cI", "--", rel])?;
+        let log = String::from_utf8_lossy(&log);
+        let commits: Vec<(String, String)> = log
+            .lines()
+            .filter_map(|l| {
+                let mut it = l.splitn(2, '\u{1f}');
+                let sha = it.next()?.trim();
+                if sha.is_empty() {
+                    return None;
+                }
+                Some((sha.to_string(), it.next().unwrap_or("").trim().to_string()))
+            })
+            .collect();
+
+        // Full chronological event list with running ordinals; remember each commit's first ordinal
+        // so a sha cursor can resume at a commit boundary.
+        let mut all: Vec<ChangeEvent> = Vec::new();
+        let mut commit_start: Vec<(String, usize)> = Vec::new();
+        for (sha, at) in &commits {
+            commit_start.push((sha.clone(), all.len()));
+            let ns = git_capture(&self.root, &["show", "--name-status", "--format=", sha, "--", rel])?;
+            let ns = String::from_utf8_lossy(&ns);
+            for line in ns.lines() {
+                let line = line.trim_end();
+                if line.is_empty() {
+                    continue;
+                }
+                let mut parts = line.splitn(2, '\t');
+                let status = parts.next().unwrap_or("");
+                let path = match parts.next() {
+                    Some(p) => p,
+                    None => continue,
+                };
+                let op = match status.chars().next() {
+                    Some('A') => ChangeOp::Create,
+                    Some('D') => ChangeOp::Delete,
+                    _ => ChangeOp::Update, // M/T/R/C: the new path's content is an update
+                };
+                let Some((id, is_md)) = id_from_path(path) else { continue };
+                let ord = all.len() as u64;
+                all.push(self.build_event(sha, at, path, &id, op, is_md, ord)?);
+            }
+        }
+
+        let total = all.len();
+        let start = match (&page.after, &page.from) {
+            (Some(c), _) => {
+                let sha = std::str::from_utf8(&c.0).map_err(|_| BdpError::CursorExpired(c.clone()))?;
+                let pos = commits
+                    .iter()
+                    .position(|(s, _)| s == sha)
+                    .ok_or_else(|| BdpError::CursorExpired(c.clone()))?;
+                match commits.get(pos + 1) {
+                    Some((next_sha, _)) => commit_start
+                        .iter()
+                        .find(|(s, _)| s == next_sha)
+                        .map(|(_, o)| *o)
+                        .unwrap_or(total),
+                    None => total,
+                }
+            }
+            (None, Some(o)) => (o.0 as usize).min(total),
+            (None, None) => 0,
+        };
+
+        let limit = page.limit.unwrap_or(100) as usize;
+        let mut end = start.saturating_add(limit).min(total);
+        // Never split a transaction across a page: extend to the end of the last commit included.
+        if end > start && end < total {
+            let boundary = all[end - 1].transaction.0.clone();
+            while end < total && all[end].transaction.0 == boundary {
+                end += 1;
+            }
+        }
+
+        let window: Vec<ChangeEvent> = all[start..end].to_vec();
+        let cursor = window
+            .last()
+            .map(|e| Cursor(Bytes::from(e.transaction.0.as_bytes().to_vec())))
+            .or_else(|| page.after.clone());
+        let head = end >= total;
+        Ok((window, cursor, head))
+    }
+
+    fn build_event(
+        &self,
+        sha: &str,
+        at: &str,
+        path: &str,
+        id: &str,
+        op: ChangeOp,
+        is_md: bool,
+        ord: u64,
+    ) -> Result<ChangeEvent, BdpError> {
+        let subject = ResourceId::head(self.scope.clone(), Id(id.into()));
+        let at_ts = Timestamp(at.into());
+        if op == ChangeOp::Delete {
+            // Tombstone: provenance rides top-level, no post-image (the file is gone in this commit).
+            let prov = Provenance {
+                principals: vec![],
+                inception: Inception::Unknown,
+                committed_at: at_ts.clone(),
+                message: None,
+                previous_revision: None,
+            };
+            return Ok(ChangeEvent {
+                ordinal: Ordinal(ord),
+                at: at_ts,
+                subject,
+                subject_kind: None,
+                op,
+                content: None,
+                transaction: Transaction(sha.into()),
+                cause: None,
+                caused_by: None,
+                provenance: Some(prov),
+            });
+        }
+        // Post-image = the file's content as of this commit, projected the same way the live store does.
+        let bytes = git_capture(&self.root, &["show", &format!("{sha}:{path}")])?;
+        let bead = if is_md {
+            let content = String::from_utf8_lossy(&bytes).into_owned();
+            md_bead_from_str(&content, id, &self.opts.markdown_kind, at)
+        } else {
+            serde_json::from_slice::<StoredBead>(&bytes)
+                .map_err(|e| BdpError::Backend(format!("post-image {id} corrupt at {sha}: {e}")))?
+        };
+        let kind = Kind(bead.kind.as_str().into());
+        Ok(ChangeEvent {
+            ordinal: Ordinal(ord),
+            at: at_ts,
+            subject,
+            subject_kind: Some(kind),
+            op,
+            content: Some(ChangeContent::Full { representation: representation(&bead, &self.scope) }),
+            transaction: Transaction(sha.into()),
+            cause: None,
+            caused_by: None,
+            provenance: None,
+        })
+    }
+}
+
+/// Run a git command in `root`, returning stdout bytes; a non-zero exit is a `Backend` error.
+fn git_capture(root: &Path, args: &[&str]) -> Result<Vec<u8>, BdpError> {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(args)
+        .output()
+        .map_err(|e| BdpError::Backend(format!("git spawn failed: {e}")))?;
+    if !out.status.success() {
+        return Err(BdpError::Backend(format!(
+            "git {} failed: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&out.stderr).trim()
+        )));
+    }
+    Ok(out.stdout)
+}
+
+/// True iff the git command exits 0 — for boolean checks (`diff --cached --quiet`, `rev-parse`).
+fn git_succeeds(root: &Path, args: &[&str]) -> bool {
+    std::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(args)
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+}
+
+/// Ensure `root` is ITSELF a git repo (never a parent's), initializing if needed. Returns whether
+/// git is usable; if false the store still reads/writes but `changes()` is unavailable.
+fn init_git(root: &Path) -> bool {
+    if root.join(".git").exists() {
+        return true;
+    }
+    git_succeeds(root, &["init", "-q"])
+}
+
+/// Recover `(id, is_markdown)` from a repo-relative resource path `<scope-dir>/resources/<enc>.ext`.
+fn id_from_path(path: &str) -> Option<(String, bool)> {
+    let file = path.rsplit('/').next()?;
+    let (stem, ext) = file.rsplit_once('.')?;
+    let is_md = match ext {
+        "md" => true,
+        "json" => false,
+        _ => return None,
+    };
+    Some((decode_id(stem), is_md))
 }
 
 /// Build a bead by projecting a markdown file: front matter -> `properties`, body -> `properties.body`.
@@ -460,24 +714,31 @@ impl Inner {
 /// default, timestamps from the file's mtime, inception `import`).
 fn md_bead(path: &Path, id: &str, default_kind: &str) -> Result<StoredBead, BdpError> {
     let content = fs::read_to_string(path).map_err(io("read markdown file"))?;
-    let (front, body) = crate::markdown::parse(&content);
+    // A hand-authored file with no `bdp:` key falls back to the file's mtime for timestamps.
+    let mtime = fs::metadata(path)
+        .and_then(|m| m.modified())
+        .map(rfc3339_from_system)
+        .unwrap_or_else(|_| now_rfc3339());
+    Ok(md_bead_from_str(&content, id, default_kind, &mtime))
+}
+
+/// The projection core, over raw markdown text with a `fallback_ts` for timestamps absent from a
+/// `bdp:` key. Reused by [`md_bead`] (fallback = file mtime) and by `changes()` (fallback = the
+/// commit date) so a historical post-image projects exactly like the live file.
+fn md_bead_from_str(content: &str, id: &str, default_kind: &str, fallback_ts: &str) -> StoredBead {
+    let (front, body) = crate::markdown::parse(content);
     let mut props = match front {
         Value::Object(m) => m,
         _ => serde_json::Map::new(),
     };
     let structural = props.remove("bdp");
 
-    let mtime = fs::metadata(path)
-        .and_then(|m| m.modified())
-        .map(rfc3339_from_system)
-        .unwrap_or_else(|_| now_rfc3339());
-
     let (kind, type_scope, type_id, type_rev, created_at, updated_at, metadata, provenance) =
         match structural {
             Some(Value::Object(s)) => {
                 let kind = s.get("kind").and_then(Value::as_str).unwrap_or(default_kind).to_string();
                 let (ts_c, ti, tr) = parse_type(s.get("type"));
-                let created = s.get("created_at").and_then(Value::as_str).unwrap_or(&mtime).to_string();
+                let created = s.get("created_at").and_then(Value::as_str).unwrap_or(fallback_ts).to_string();
                 let updated = s.get("updated_at").and_then(Value::as_str).unwrap_or(&created).to_string();
                 let metadata = value_to_raw(s.get("metadata").cloned().unwrap_or_else(|| Value::Object(serde_json::Map::new())));
                 let provenance = parse_prov(s.get("provenance"), &created);
@@ -488,10 +749,10 @@ fn md_bead(path: &Path, id: &str, default_kind: &str) -> Result<StoredBead, BdpE
                 None,
                 None,
                 None,
-                mtime.clone(),
-                mtime.clone(),
+                fallback_ts.to_string(),
+                fallback_ts.to_string(),
                 value_to_raw(Value::Object(serde_json::Map::new())),
-                StoredProvenance { principals: vec![], inception: "import".into(), committed_at: mtime.clone(), message: None },
+                StoredProvenance { principals: vec![], inception: "import".into(), committed_at: fallback_ts.to_string(), message: None },
             ),
         };
 
@@ -499,7 +760,7 @@ fn md_bead(path: &Path, id: &str, default_kind: &str) -> Result<StoredBead, BdpE
         props.insert("body".to_string(), Value::String(body));
     }
 
-    Ok(StoredBead {
+    StoredBead {
         id: id.to_string(),
         kind,
         type_scope,
@@ -510,7 +771,7 @@ fn md_bead(path: &Path, id: &str, default_kind: &str) -> Result<StoredBead, BdpE
         properties: value_to_raw(Value::Object(props)),
         metadata,
         provenance,
-    })
+    }
 }
 
 /// Serialize a bead to a markdown front-matter object + body: user properties stay top-level, the
