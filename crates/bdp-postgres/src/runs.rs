@@ -17,12 +17,38 @@
 //! `ChangeEvent` (Q3, increment 2); the `reply` jsonb is the §5 non-kind DU `{"Ok":_}`/`{"Err":_}`
 //! with verbatim tags (Q4); `ephemerable` = never-touch-disk, no row (Q5).
 
+use bytes::Bytes;
 use tokio_postgres::Row;
 
-use bdp_primitives::BdpError;
+use bdp_primitives::{BdpError, CreateBody, Id, Kind, RawJson, ResourceId, Scope, ScopeName, Write};
 use uuid::Uuid;
 
 use crate::{be, PgScope};
+
+/// Kind of a run-bead resource. PROVISIONAL label: Lydia names the run-bead "AsyncHandle (subkind
+/// of AsyncResult)"; the exact kind-PATH spelling (async-result ⊳ async-handle) isn't pinned yet, so
+/// this leaf string is a one-line change once she pins it. Cosmetic — the handle FIELD shape is the
+/// pinned part (Q1).
+const RUN_BEAD_KIND: &str = "async-handle";
+
+/// The run's events-channel ref. Wired onto `resources` as `RunEvent` beads in a later increment
+/// (needs the pinned `RunEvent` shape); a path string for now.
+fn events_ref(scope: &str, run_id: &str) -> String {
+    format!("{scope}/{run_id}/sys/events")
+}
+
+/// Build a run-bead's properties `{status, events, reply?}` — the stored representation `get` returns.
+fn handle_props(status: RunStatus, events: &str, reply: Option<&RunReply>) -> RawJson {
+    let mut obj = serde_json::Map::with_capacity(3);
+    obj.insert("status".to_string(), serde_json::Value::String(status.as_str().to_string()));
+    obj.insert("events".to_string(), serde_json::Value::String(events.to_string()));
+    if let Some(r) = reply {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&r.to_envelope()) {
+            obj.insert("reply".to_string(), v);
+        }
+    }
+    RawJson(Bytes::from(serde_json::Value::Object(obj).to_string()))
+}
 
 /// Storage class of a formula DECLARATION — the `ephemerable`/`durable` floor that gates persistence.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,6 +83,14 @@ pub enum RunStatus {
 }
 
 impl RunStatus {
+    fn as_str(self) -> &'static str {
+        match self {
+            RunStatus::Pending => "pending",
+            RunStatus::Running => "running",
+            RunStatus::Settled => "settled",
+            RunStatus::Failed => "failed",
+        }
+    }
     fn parse(s: &str) -> Option<Self> {
         match s {
             "pending" => Some(RunStatus::Pending),
@@ -144,14 +178,63 @@ pub struct AsyncHandle {
     pub reply: Option<RunReply>,
 }
 
+impl AsyncHandle {
+    /// Parse a run-bead's stored properties `{status, events, reply?}` back into a handle — the
+    /// reader side of `get`-dispatch once a run-bead comes off the `resources` log.
+    pub fn from_properties(props: &RawJson) -> Option<Self> {
+        let v: serde_json::Value = serde_json::from_slice(&props.0).ok()?;
+        let obj = v.as_object()?;
+        let status = RunStatus::parse(obj.get("status")?.as_str()?)?;
+        let events = obj.get("events")?.as_str()?.to_string();
+        let reply = match obj.get("reply") {
+            Some(r) if !r.is_null() => Some(RunReply::from_envelope(&r.to_string())?),
+            _ => None,
+        };
+        Some(AsyncHandle { status, events, reply })
+    }
+}
+
 impl PgScope {
     /// Begin a run. `Durable` ⇒ journals a `runs` row (status `running`, cursor 0). `Ephemerable` ⇒
     /// never-touch-disk (Q5): no row is written; the fresh run id is returned for live tracking only.
     pub async fn begin_run(&self, declaration: &str, class: StorageClass) -> Result<String, BdpError> {
         let run_id = Uuid::new_v4().to_string();
         if class == StorageClass::Ephemerable {
+            // Q5: never-touch-disk — no journal row AND no `resources` materialization.
             return Ok(run_id);
         }
+        let events = events_ref(&self.scope_name, &run_id);
+        let body = CreateBody {
+            kind: Kind(RUN_BEAD_KIND.into()),
+            r#type: ResourceId::head(Scope::Named(ScopeName("types".into())), Id(RUN_BEAD_KIND.into())),
+            properties: handle_props(RunStatus::Running, &events, None),
+            metadata: RawJson::default(),
+        };
+        // The run-bead (a `resources` revision) and its journal row are ONE atomic write.
+        let txn = Uuid::new_v4().to_string();
+        self.client.batch_execute("BEGIN").await.map_err(be)?;
+        match self.begin_run_txn(&run_id, declaration, class, body, &txn).await {
+            Ok(()) => {
+                self.client.batch_execute("COMMIT").await.map_err(be)?;
+                Ok(run_id)
+            }
+            Err(e) => {
+                let _ = self.client.batch_execute("ROLLBACK").await;
+                Err(e)
+            }
+        }
+    }
+
+    async fn begin_run_txn(
+        &self,
+        run_id: &str,
+        declaration: &str,
+        class: StorageClass,
+        body: CreateBody,
+        txn: &str,
+    ) -> Result<(), BdpError> {
+        // run-bead as a `resources` revision (reuses the write path: insert + edge re-derive).
+        self.apply_one(&Write::Create { id: Some(Id(run_id.into())), body }, txn).await?;
         self.client
             .execute(
                 "insert into runs (scope, run_id, declaration, storage_class, status, step_cursor) \
@@ -160,7 +243,7 @@ impl PgScope {
             )
             .await
             .map_err(be)?;
-        Ok(run_id)
+        Ok(())
     }
 
     /// Checkpoint at an effect boundary (Q2): advance the step cursor and store the continuation.
@@ -186,16 +269,53 @@ impl PgScope {
     /// Settle a run terminally with its `Reply`. `Ok` ⇒ `settled`, `Err` ⇒ `failed`; the reply is
     /// stored as the §5 Result DU. A no-op for an unjournaled (ephemerable) run.
     pub async fn settle_run(&self, run_id: &str, reply: &RunReply) -> Result<(), BdpError> {
+        // A durable run has a journal row; an ephemerable (never-materialized) run has none — settle
+        // is then a no-op (nothing on disk to settle).
+        if self.get_run(run_id).await?.is_none() {
+            return Ok(());
+        }
         let status = match reply {
-            RunReply::Ok(_) => "settled",
-            RunReply::Err(_) => "failed",
+            RunReply::Ok(_) => RunStatus::Settled,
+            RunReply::Err(_) => RunStatus::Failed,
+        };
+        let events = events_ref(&self.scope_name, run_id);
+        let body = CreateBody {
+            kind: Kind(RUN_BEAD_KIND.into()),
+            r#type: ResourceId::head(Scope::Named(ScopeName("types".into())), Id(RUN_BEAD_KIND.into())),
+            properties: handle_props(status, &events, Some(reply)),
+            metadata: RawJson::default(),
         };
         let envelope = reply.to_envelope();
+        // Terminal revision of the run-bead + the journal update, atomically.
+        let txn = Uuid::new_v4().to_string();
+        self.client.batch_execute("BEGIN").await.map_err(be)?;
+        match self.settle_run_txn(run_id, status.as_str(), &envelope, body, &txn).await {
+            Ok(()) => {
+                self.client.batch_execute("COMMIT").await.map_err(be)?;
+                Ok(())
+            }
+            Err(e) => {
+                let _ = self.client.batch_execute("ROLLBACK").await;
+                Err(e)
+            }
+        }
+    }
+
+    async fn settle_run_txn(
+        &self,
+        run_id: &str,
+        status_s: &str,
+        envelope: &str,
+        body: CreateBody,
+        txn: &str,
+    ) -> Result<(), BdpError> {
+        self.apply_one(&Write::Put { target: ResourceId::head(Scope::This, Id(run_id.into())), body }, txn)
+            .await?;
         self.client
             .execute(
                 "update runs set status=$3, reply=$4::text::jsonb, updated_at=now() \
                  where scope=$1 and run_id=$2",
-                &[&self.scope_name, &run_id, &status, &envelope],
+                &[&self.scope_name, &run_id, &status_s, &envelope],
             )
             .await
             .map_err(be)?;
@@ -266,6 +386,7 @@ impl PgScope {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bdp_primitives::BdpScope; // `get` is a trait method
 
     const CONN: &str = "host=localhost port=5433 user=postgres password=bdp dbname=bdp";
 
@@ -355,5 +476,55 @@ mod tests {
         let ids: Vec<&str> = resumable.iter().map(|r| r.run_id.as_str()).collect();
         assert!(ids.contains(&running.as_str()), "the in-flight run resumes");
         assert!(!ids.contains(&done.as_str()), "the settled run does not resume");
+    }
+
+    #[tokio::test]
+    async fn get_returns_live_handle_for_run_bead() {
+        use bdp_primitives::Representation;
+        let s = journal().await;
+        let run = s.begin_run("formulas/reindex", StorageClass::Durable).await.unwrap();
+
+        // `get` on the run-bead id returns the AsyncHandle representation (running, no reply yet).
+        let rep = s
+            .get(&ResourceId::head(Scope::This, Id(run.as_str().into())), None)
+            .await
+            .unwrap()
+            .value
+            .unwrap();
+        let props = match rep {
+            Representation::Bead { kind, properties, .. } => {
+                assert_eq!(kind.0.as_ref(), RUN_BEAD_KIND);
+                properties
+            }
+            _ => panic!("run-bead should be a bead"),
+        };
+        let h = AsyncHandle::from_properties(&props).expect("handle parses");
+        assert_eq!(h.status, RunStatus::Running);
+        assert!(h.reply.is_none());
+
+        // settle ⇒ the run-bead's terminal revision carries status + reply.
+        s.settle_run(&run, &RunReply::Ok(r#"{"indexed":7}"#.to_string())).await.unwrap();
+        let rep = s
+            .get(&ResourceId::head(Scope::This, Id(run.as_str().into())), None)
+            .await
+            .unwrap()
+            .value
+            .unwrap();
+        let props = match rep {
+            Representation::Bead { properties, .. } => properties,
+            _ => panic!("still a bead"),
+        };
+        let h = AsyncHandle::from_properties(&props).unwrap();
+        assert_eq!(h.status, RunStatus::Settled);
+        assert_eq!(h.reply, Some(RunReply::Ok(r#"{"indexed":7}"#.to_string())));
+    }
+
+    #[tokio::test]
+    async fn ephemerable_run_bead_absent_from_resources() {
+        let s = journal().await;
+        let run = s.begin_run("formulas/tick", StorageClass::Ephemerable).await.unwrap();
+        // never-touch-disk: not journaled AND not materialized in `resources`.
+        let got = s.get(&ResourceId::head(Scope::This, Id(run.as_str().into())), None).await;
+        assert!(matches!(got, Err(BdpError::NotFound(_))), "ephemeral run-bead must not materialize; got {got:?}");
     }
 }
