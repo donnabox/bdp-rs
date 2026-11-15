@@ -247,8 +247,15 @@ fn validate_node(node: &Node, v: &Value, path: &str, out: &mut Vec<Violation>) {
                 out.push(Violation::at(path, ViolationKind::NotARef));
             }
         }
-        // DU payloads are discriminated at the kind level (ResolvedKind.arms); a prop typed as a
-        // bare DU, plus Opaque, are headroom the packs don't exercise — accept any shape for now.
+        // DU-typed properties and Opaque are headroom the current packs don't exercise: the sealed
+        // subtype unions (Constraint, Conformance) materialize as leaf KINDS via ResolvedKind.arms,
+        // not as Node::DU props. DU wire discrimination IS ruled (Donna, via Lydia): a KIND-DU value
+        // is `{ "kind": "<kind-path>", .. }` discriminated on the lowercased `kind` field — case-fold
+        // REJECT (a non-lowercased tag is rejected, not normalized); a NON-KIND DU (bare-string /
+        // plain-schema union) uses the verbatim, case-SENSITIVE string tag, external form retained
+        // (§95). Implement per that rule when a pack first types a prop as a DU; the non-kind
+        // envelope still needs Rachel's du() canonical form pinned so the validator stays congruent
+        // with the encoder by construction.
         Node::DU { .. } | Node::Opaque { .. } => {}
     }
 }
