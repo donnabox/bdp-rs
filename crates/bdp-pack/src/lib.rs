@@ -249,13 +249,15 @@ fn validate_node(node: &Node, v: &Value, path: &str, out: &mut Vec<Violation>) {
         }
         // DU-typed properties and Opaque are headroom the current packs don't exercise: the sealed
         // subtype unions (Constraint, Conformance) materialize as leaf KINDS via ResolvedKind.arms,
-        // not as Node::DU props. DU wire discrimination IS ruled (Donna, via Lydia): a KIND-DU value
-        // is `{ "kind": "<kind-path>", .. }` discriminated on the lowercased `kind` field — case-fold
-        // REJECT (a non-lowercased tag is rejected, not normalized); a NON-KIND DU (bare-string /
-        // plain-schema union) uses the verbatim, case-SENSITIVE string tag, external form retained
-        // (§95). Implement per that rule when a pack first types a prop as a DU; the non-kind
-        // envelope still needs Rachel's du() canonical form pinned so the validator stays congruent
-        // with the encoder by construction.
+        // not as Node::DU props. The DU wire form is spec-pinned:
+        //   - KIND-DU value: `{ "kind": "<kind-path>", .. }`, discriminated on the lowercased `kind`
+        //     field — case-fold REJECT (a non-lowercased tag is rejected, not normalized).
+        //   - NON-KIND DU (lumen-core §5): payload-absent arm = the bare verbatim string tag
+        //     (e.g. "Abc"); payload-present arm = single-key object `{ "<tag>": payload }`; tag is
+        //     case-preserving, string-equality (verbatim).
+        // Congruence is by SPEC (lumen-core §5), not by mirroring Rachel's du() encoder. The only
+        // remaining gate is a real consumer: implement per the above the first time a pack types a
+        // property as a DU.
         Node::DU { .. } | Node::Opaque { .. } => {}
     }
 }
