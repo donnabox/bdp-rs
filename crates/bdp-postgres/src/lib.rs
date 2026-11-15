@@ -16,6 +16,9 @@ use tokio_postgres::error::SqlState;
 use tokio_postgres::{Client, NoTls};
 use uuid::Uuid;
 
+mod runs;
+pub use runs::{AsyncHandle, RunReply, RunRecord, RunStatus, StorageClass};
+
 fn be<E: std::fmt::Display>(e: E) -> BdpError {
     BdpError::Backend(e.to_string())
 }
