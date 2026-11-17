@@ -22,7 +22,11 @@ law = Lydia; acceptance bar = Donna.
 4. **Read paging** (`ReadRequest` input ≠ `Page` output) — RESOLVED (Lydia law #3).
 5. **Param-name abbreviations** (`r`/`target`/`if_rev` → `resource`/`if_revision`) — adopt canonical (Lydia + Shelly agree); execute in the alignment sweep.
 6. **Receiver** (`Scope` → `&self`) — RESOLVED (R1); `get` keeps `resource` as first arg (scope implicit in the ref); pending `self:` to make explicit.
-7. **capabilities()** — UNBLOCKED: the Capabilities SET is now **FROZEN** (Shelly, this session) — 14 op/read caps incl. Push + Aliases, Unversioned as a scope-flag, Call/Evaluate held for a 2nd pass; `PushCaps{maxBatch?, window?}`. Lydia is authoring the GAP-4 discovery/Capabilities form. `capabilities()` becomes regenerable once the form + the physical `Push(PushCaps)` arm land (at seal).
+7. **capabilities()** — regenerated at seal. Structure (Donna, 2026-11-17) = **{per-op caps + Push(PushCaps)} + {top-level ScopeCapabilities}**:
+   - Per-op caps: 14 op/read caps incl. Push + Aliases; Call/Evaluate held for a 2nd pass; `PushCaps{maxBatch?, window?}`.
+   - **NEW `ScopeCapabilities` bucket** (scope-wide, not op/pack-tied): `{ storageClasses: set<StorageClass> (durable/ephemerable), revisionModel: versioned|unversioned, +room }`. **`Unversioned` MOVES here**, OUT of the per-op arms — the projection drops Unversioned from op-caps and picks it up in the bucket.
+   - **Possible per-cap pack-tag** (Donna deciding): partition op caps by pack (core primitives under `core`). Build so `capabilities()` can carry an optional per-cap pack tag either way (flat-or-grouped is a render choice from one dataset — Shelly's lean).
+   - Lydia authoring the GAP-4 form; Shelly to send the frozen `ScopeCapabilities` shape before seal. Regenerable once the form + the physical `Push(PushCaps)` arm land.
 8. **Type map** — RESOLVED (Lydia law #4): `{ ...: any }` → `Body`; `IdRoot | Id` → `RequestedId`.
 
 ## create/put body split (Shelly AGREE, execute at freeze)
