@@ -1,0 +1,19 @@
+[package]
+name = "bdp-ffi-codegen"
+version = "0.0.0"
+edition = "2021"
+license = "UNLICENSED"
+publish = false
+
+# Standalone (NOT a workspace member yet) so the cleanroom workspace stays green
+# while this is in progress. Added to [workspace].members once it compiles + regens.
+
+[[bin]]
+name = "bdp-ffi-codegen"
+path = "src/main.rs"
+
+[dependencies]
+
+# This crate is its own workspace root, so it builds standalone inside the
+# cleanroom repo tree (not a member of the big workspace until it regens green).
+[workspace]
