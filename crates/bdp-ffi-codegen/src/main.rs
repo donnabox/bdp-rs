@@ -59,6 +59,7 @@ fn main() {
 
     let model = project::project(&ops);
     print!("{}", emit::emit(&model));
+    print!("{}", emit::emit_dispatch(&model));
     eprintln!(
         "bdp-ffi-codegen: emitted trait {} with {} Core-subset ops (+ capabilities)",
         model.trait_name,

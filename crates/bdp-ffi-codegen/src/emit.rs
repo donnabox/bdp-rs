@@ -52,3 +52,21 @@ pub fn emit(m: &TraitModel) -> String {
     s.push_str("}\n");
     s
 }
+
+/// Emit the dispatch table: the `{bead-id → trait member}` name binding (ffi.md). It decouples
+/// pack movement from the service's dispatch surface — the generated artifact is keyed on stable
+/// member names, and the harvested `ffi.*` map re-binds bead-ids to them (empty for Core, so each
+/// bead-id binds to its canonically-named method; an `ffi.rust.name` hint overrides when present).
+pub fn emit_dispatch(m: &TraitModel) -> String {
+    let mut s = String::new();
+    s.push_str("\n/// Dispatch table {bead-id → trait member} for `");
+    s.push_str(&m.trait_name);
+    s.push_str("` (Core profile — canonical names; `ffi.rust.name` overrides apply when authored).\n");
+    s.push_str("pub const BDP_SCOPE_DISPATCH: &[(&str, &str)] = &[\n");
+    for op in &m.ops {
+        let member = op.rust_name.as_deref().unwrap_or(&op.name);
+        s.push_str(&format!("    ({:?}, {:?}),\n", op.primitive, member));
+    }
+    s.push_str("];\n");
+    s
+}
