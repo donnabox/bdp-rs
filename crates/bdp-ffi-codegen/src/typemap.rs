@@ -24,11 +24,12 @@ pub fn map_type(lumen: &str, borrow: bool) -> String {
     if t.starts_with('{') {
         return borrowed("Body", borrow); // TODO: confirm the serde-free open-record Rust type.
     }
-    // Union `A | B` — Core's only case is `IdRoot | Id`; project to the narrower `Id` for now.
-    if let Some((a, _b)) = t.split_once('|') {
-        // TODO: real union projection; `IdRoot | Id` → `Id`.
-        let _ = a;
-        return borrowed("Id", borrow);
+    // Union `A | B` → a named 2-arm SUM type (Lydia ruling 2026-11-17): project BOTH arms,
+    // never flatten (flattening `IdRoot | Id` to `Id` would drop the IdRoot prefix-mint arm).
+    // Core's only case: `IdRoot | Id` → `RequestedId`.
+    if t.contains('|') {
+        // TODO: generalize union naming + emit `enum RequestedId { IdRoot(..), Id(..) }`.
+        return borrowed("RequestedId", borrow);
     }
     borrowed(map_scalar(t), borrow)
 }
