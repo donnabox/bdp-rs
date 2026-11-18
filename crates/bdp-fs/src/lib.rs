@@ -19,7 +19,6 @@ use std::sync::Mutex;
 use bdp_primitives::*;
 
 mod filter;
-mod jsonptr;
 mod markdown;
 mod store;
 mod util;

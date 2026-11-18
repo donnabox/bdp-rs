@@ -1,0 +1,35 @@
+[package]
+name = "bdp-conformance"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+# The BDP conformance suite + tool.
+#
+#   LIBRARY  (this crate)  = the backend-AGNOSTIC harness + shared cases + the `Subject`/transport
+#                            machinery. Depends only on `bdp-primitives` (the trait under test) and
+#                            `bdp-protocol` (the wire transport). An outside BDP service uses this
+#                            library + a `RemoteScope` at its URL as the subject.
+#   RUNNER   (example/test) = wires the three LOCAL backends as subjects. They are DEV-deps, so the
+#                            runner is `examples/local_matrix.rs` + `tests/conformance.rs` (both may
+#                            use dev-deps), not a bin (a bin cannot).
+#
+# In-tree deps only. Pin: gastownhall/bdp spec/nolinks @ b555931c (resource-model.md §7-8). See DESIGN.md.
+[dependencies]
+bdp-primitives = { path = "../bdp-primitives" }
+bdp-protocol = { path = "../bdp-protocol" }
+bytes = "1"
+serde_json = { version = "1", features = ["raw_value"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync"] }
+
+[dev-dependencies]
+# Backends exercised as the first conformance SUBJECTS (local runner only).
+bdp-fs = { path = "../bdp-fs" }
+bdp-terminus = { path = "../bdp-terminus" }
+bdp-postgres = { path = "../bdp-postgres" }
+bdp-dolt = { path = "../bdp-dolt" }
+bdp-inmem = { path = "../bdp-inmem" }
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync"] }
+# Only to apply the (idempotent) pg migration before the pg columns run.
+tokio-postgres = "0.7"

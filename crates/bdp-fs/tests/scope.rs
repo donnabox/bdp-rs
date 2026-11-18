@@ -205,9 +205,13 @@ fn create_allocates_id_and_resolve_batch() {
     assert!(matches!(resolved[1], ResolvedRepresentation::Present(_)));
     assert!(matches!(resolved[2], ResolvedRepresentation::Absent));
 
-    // creating the same client id again is rejected
+    // creating the same client id again is an existence conflict → AlreadyExists (Lydia §72:
+    // 409 already-exists, distinct from a payload error), carrying the conflicting id.
     let dup = block_on(s.create(Some(Id("note-x".into())), body("note", json!({}), json!({}))));
-    assert!(matches!(dup, Err(BdpError::Unprocessable(_))));
+    match dup {
+        Err(BdpError::AlreadyExists(r)) => assert_eq!(r.id.0.to_string(), "note-x"),
+        other => panic!("re-create same id -> AlreadyExists; got {other:?}"),
+    }
 }
 
 #[test]
@@ -448,7 +452,7 @@ fn json_wins_over_markdown_for_same_id() {
     assert_eq!(props(&rep), json!({"src": "json"}), "json authoritative over md");
 }
 
-// ---- derived edge index (prototype $ref convention) --------------------------
+// ---- derived edge index (bare-ref convention, §80) ---------------------------
 
 #[test]
 fn edges_are_derived_on_write() {
@@ -456,7 +460,7 @@ fn edges_are_derived_on_write() {
     let s = scope(&dir);
     block_on(s.put(
         rid("task-1"),
-        body("task", json!({"blocks": {"$ref": {"id": "task-2"}}, "owner": {"$ref": {"id": "alice"}}}), json!({})),
+        body("task", json!({"blocks": {"id": "task-2"}, "owner": {"id": "alice"}}), json!({})),
     ))
     .unwrap();
     let mut edges = s.edges_for("task-1");
@@ -466,4 +470,73 @@ fn edges_are_derived_on_write() {
     assert_eq!(edges[0].to_id, "task-2");
     assert_eq!(edges[1].fromprop, "owner");
     assert_eq!(edges[1].to_id, "alice");
+}
+
+#[test]
+fn list_over_limit_condition_is_limit_exceeded() {
+    let dir = tmp();
+    let s = scope(&dir);
+    // A resource that WOULD match, to prove the verdict is up front and not data-dependent.
+    block_on(s.put(rid("n1"), body("note", json!({"text": "hello"}), json!({})))).unwrap();
+
+    // fs advertises `Matches` = Substring + Glob, NOT Regex. A Regex matcher is an over-limit
+    // request (advertised `list` op, beyond advertised condition limits) → LimitExceeded, not
+    // Unprocessable and not not_implemented (Donna's capability ruling; mirrors pg).
+    let f = ListFilter(vec![ListCondition::Matches {
+        field: FieldPath(vec!["properties".into(), "text".into()]),
+        pattern: "hel.o".into(),
+        using: MatchKind::Regex,
+    }]);
+    let r = block_on(s.list(&f, Page::default()));
+    match r {
+        Err(BdpError::LimitExceeded { capability, limit, .. }) => {
+            assert_eq!(capability, "list");
+            // fs's exceeded dimension is its matcher set (Substring+Glob, not Regex), not the
+            // condition-kind set it advertises in full — so the limit is "matches".
+            assert_eq!(limit, "matches");
+        }
+        other => panic!("regex matcher -> LimitExceeded; got {other:?}"),
+    }
+}
+
+#[test]
+fn bare_refs_detected_old_wrapper_is_not() {
+    let dir = tmp();
+    let s = scope(&dir);
+    block_on(s.put(
+        rid("holder"),
+        body(
+            "task",
+            json!({
+                // §80: a bare ResourceId (scope optional) is a ref -> an edge.
+                "assignee": {"scope": "people", "id": "ada"},
+                // the dropped prototype `{$ref}` wrapper is just a plain record now -> NOT a ref.
+                "legacy": {"$ref": {"id": "task-2"}},
+            }),
+            json!({}),
+        ),
+    ))
+    .unwrap();
+    let edges = s.edges_for("holder");
+    assert_eq!(edges.len(), 1, "only the bare ref is an edge; the old $ref wrapper is not");
+    assert_eq!(edges[0].fromprop, "assignee");
+    assert_eq!(edges[0].to_scope, "people", "bare ref carries its scope");
+    assert_eq!(edges[0].to_id, "ada");
+}
+
+#[test]
+fn unscoped_bare_ref_defaults_to_holder_scope() {
+    let dir = tmp();
+    // A NAMED-scope store. A bare ref that omits `scope` is intra-scope → its derived edge resolves
+    // to the HOLDER's scope ("team"), not "" (Shelly's ruling; matches pg/dolt).
+    let s = FsScope::open(dir.0.clone(), Scope::Named(ScopeName("team".into()))).unwrap();
+    block_on(s.put(
+        rid("mgr"), // rid is Scope::This, which is in-scope for any store
+        body("person", json!({"reports_to": {"id": "boss"}}), json!({})),
+    ))
+    .unwrap();
+    let edges = s.edges_for("mgr");
+    assert_eq!(edges.len(), 1);
+    assert_eq!(edges[0].to_id, "boss");
+    assert_eq!(edges[0].to_scope, "team", "unscoped bare ref -> holder scope, not empty");
 }
