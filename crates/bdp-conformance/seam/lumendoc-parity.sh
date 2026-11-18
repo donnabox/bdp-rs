@@ -10,7 +10,9 @@
 # `scripts/lumen-to-markdown.py`. When `lumendoc --to markdown-reference` (the Rust tool)
 # lands in-repo, RE-POINT the oracle to it and drop this note; the assertion is unchanged.
 #
-# Pin: gastownhall/bdp @ main 665fd50e (= v0.2.1). Re-pin to the v0.2.1 tag once Lydia tags it.
+# Pin: gastownhall/bdp @ main 665fd50e (= v0.2.1), now tagged `bdp-0.2.1` (annotated → 665fd50e).
+#   The SHA stays the anchor; `bdp-0.2.1` is just a legible handle (`git checkout bdp-0.2.1`).
+#   Tag is `bdp-<ver>`, NOT `v*` — gastownhall freezes `refs/tags/v*` org-wide (that namespace is lumen's).
 # Anchors the seam surface in TWO-SUITE-DESIGN.md §3 (seam/lumendoc-byte-parity).
 #
 # Usage:  lumendoc-parity.sh [BDP_REPO] [REF]
