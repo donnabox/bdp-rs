@@ -55,13 +55,37 @@ reference *violates* the obligation? A suite that fails against a deliberately-b
 its assertions bite. Expensive, so: start with presence-coverage (floor), add negative cases on the
 highest-value obligations over time.
 
-## 5. Gating tiers (tighten over time; start shippable)
+**Negative-testing priority — the spec's teeth (Lydia, 2026-11-18).** These are where a reference can
+*silently* violate the spec and only a red-on-violation case catches it, so they get mutation cases
+first:
+- **UNSAFE-op classification** — a safe op leaves no `CallEnter`/`CallLeave` frame; an unsafe op emits
+  both *even when it changes nothing*. (Mutation: a reference that skips frames on an unsafe no-op, or
+  emits them for a read, must go red.)
+- **Fault model** — a type/validation refusal surfaces as a **fault** (a Problem), never as a domain
+  `Outcome` failure. (Mutation: a reference that returns a domain failure where the spec says fault.)
+- **Computed revision-transparency** — a computed-only change mints **no Rev**, emits **no ChangeEvent**,
+  and is **excluded from the content hash**. (Mutation: a reference that advances the rev / emits an
+  event / hashes a computed field.)
+- **Referential integrity by reference kind** — a structural `source`/`target` cascades or restricts an
+  endpoint's retirement; a soft reference tolerates a retired target and dangles to its tombstone.
+  (Mutation: a relationship that outlives a structurally-retired endpoint, or a soft ref that hard-fails.)
+- **`transaction` always present on the envelope** — including a read's frame (the OCC snapshot).
+  (Mutation: a reference that omits it.)
+
+## 5. Gating tiers (APPROVED — Lydia, 2026-11-18)
 1. **Primitives + declared fault statuses** — every `op/*` and `op/*/fault/*` has ≥1 case. Stable names,
-   cheap denominator, gate on this NOW.
-2. **Normative points** — every `/// normative:` has ≥1 covering case (needs §1's stable ids). The real
-   target.
+   no new authoring → **this is the first green gate; ship it now.**
+2. **Normative points** — every `/// normative:` has ≥1 covering case. **Adopt stable IDs, but ALIGN
+   the scheme with Lumen `form-id`s** (do not invent a divergent one) — settle the exact scheme with
+   Britt/Rachel when tier-2 is built. Key by `(decl, ordinal)` only as a stopgap if tier-2 lands before
+   the IDs. Do NOT block tier-1 on this.
 3. **Wire shapes/fields** — every wire type round-trips; every field exercised. Finest; later.
 Gate tier 1 now, report tiers 2–3, promote as the inventory is trusted.
+
+> **Rulings (Lydia, 2026-11-18):** coverage design APPROVED; `lumendoc --to surfaces` APPROVED (Lydia
+> scopes Rachel directly; connie coordinates the surface list with Rachel); stable-IDs as above. Routing:
+> standup + cross-repo blockers → **Shelly** (execution desk); spec/design → **Lydia**; surface list →
+> **Rachel**. Shelly owns bringing `bdp-ts`'s in-mem server up to spec as the parallel subject.
 
 ---
 
