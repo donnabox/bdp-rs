@@ -1,10 +1,12 @@
 # Conformance — two-suite design note (connie)
 
-> **⚠️ BDP anchors SUPERSEDED (2026-11-18) — re-anchor on the merge pin.** The v0.2.2 model
-> (draft PRs #400 relationships-as-resources + #401 CallId change-event frames — the merge pin; #402
-> Issue pack is a separate PR — plus the core scrub) replaces the BDP surfaces this note mapped:
-> `Bead<T>`, `rep<T>`, nominal `Relationship`, `ElementRef`, `bodySchema`/`namedDeclarations`, and the
-> flat changefeed envelope are gone. See [[MODEL-DELTA-v0.2.2-DRAFT.md]] for the full delta. The **structure** below (two suites, one seam
+> **⚠️ BDP anchor map SUPERSEDED by v0.2.2 — rebuild against the LOCKED pin `ca298b04`.** The v0.2.2
+> model (merged: #400 relationships-as-resources + core scrub, #401 CallId change-event frames; #402
+> Issue pack is a separate PR) replaces the BDP surfaces this note mapped: `Bead<T>`, `rep<T>`, nominal
+> `Relationship`, `ElementRef`, `bodySchema`/`namedDeclarations`, and the flat changefeed envelope are
+> gone. The pin is now **`gastownhall/bdp` main @`ca298b04`** (verified faithful). The §1 BDP anchor
+> map still needs rebuilding against the new model (surface work); structure + Lumen/seam sections hold.
+> See [[MODEL-DELTA-v0.2.2-DRAFT.md]] for the full delta, and the Home & gate decision section below. The **structure** below (two suites, one seam
 > owner, implementation-neutral cases, transport decorator) still holds; the **BDP anchor map (§1)**
 > is stale pending re-anchor to the MERGED commit Lydia posts. The **Lumen suite** and **seam**
 > sections are unaffected by the BDP PRs.
@@ -107,3 +109,18 @@ On Lydia's clear, in order:
 **HELD until Lydia clears:** everything in §1–§3 beyond the handful of exemplars named here. No mass case production. Nothing pushed until Donna's calls on registering connie + the suite's repo home land (this note is COMMITTED locally for durability — commit ≠ push).
 
 Repo-home proposal (for Donna's "name the repo" call): the suites span `gastownhall/bdp` + `donnabox/lumen` + the seam, so a **dedicated conformance home** (its own repo, or a `conformance/` area with the BDP suite near the spec and the Lumen suite near the grammar) reads cleaner than nesting a cross-repo suite inside either. Deferred to Donna. (This note currently lives provisionally in the `cleanroom-conformance` worktree beside the existing `bdp-conformance` crate docs.)
+
+---
+
+## Home & gate decision (Donna + Lydia, 2026-11-18) — SUPERSEDES the "dedicated home" proposal above
+
+Donna + Lydia settled the home as a **lockstep merge gate inside `gastownhall/bdp`** (not a dedicated/neutral repo): **if a spec PR changes a wire shape with no conformance case, the gate fails and it cannot merge.** Decided:
+
+- **BDP conformance + the seam → `gastownhall/bdp`.** Cases are **wire-level** (black-box over HTTP), authored lockstep with `core.lumen`. The seam (core.lumen → generated parity, lumendoc fidelity) belongs here too — it's about the spec's own authoring.
+- **Lumen grammar conformance → `donnabox/lumen`** (next to `syntax.lumen`). One owner (connie) across both repos.
+- **Runner = a native Rust harness** (Donna endorsed Rust over TS — easier for downstream CI). It already exists: the `bdp-conformance` library + `bdp-protocol::RemoteScope` drive any subject over HTTP.
+- **Gate reference endpoint = `bdp-inmem` over HTTP** — `bdp-protocol::Server` (framework-free, tokio-only) + `InMemScope`, all mainstream deps → the whole gate is one `cargo build`. `bdp-ts` stays a **parallel subject** (same wire cases, proves the spec in a 2nd language), NOT the canonical gate endpoint. *(Caveat: `Server` is currently a single-resource-core spike — list/streaming/call answer 501; its wire mapping grows with the cases under fail-if-no-coverage.)*
+- **lumendoc VENDORED + PINNED into the repo** (pure serde Rust, `donnabox/lumen` crate `lumen-grammar` @`05f7622`) — git **subtree** preferred (self-contained, no network, no submodule-init). Same mechanism vendors the Rust gate stack. Bar: fresh clone + `cargo build` runs the gate + reference regen with nothing else installed.
+- **Cleanroom in-process 5-backend grid = demoted to a dev driver** over the SAME wire cases (earlier/deeper bug-catching), **not the gate**.
+
+**Pin:** `gastownhall/bdp` main @`ca298b04` (v0.2.2). **Open (Donna/Lydia):** (1) Donna's flag — Rust in-mem as the canonical gate endpoint vs her earlier "you win on TS" (Lydia's read: that was the design-velocity reference impl, a different role); (2) vendor the existing cleanroom crates as the reference vs author a purpose-built minimal reference; (3) the cleanroom monorepo has **no git remote yet** — that, not any hold, is what blocks pushing. **Detailed layout + gate CI: see [[BDP-REPO-GATE-LAYOUT.md]].**

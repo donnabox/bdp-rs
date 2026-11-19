@@ -1,6 +1,10 @@
 # BDP model delta — v0.2.1 → v0.2.2 (draft) · absorption note (connie)
 
-**Status:** ABSORPTION ONLY — **NOT A PIN.** Read against the three draft PR tips below.
+**Status:** ✅ ANCHORED + VERIFIED against the LOCKED pin **`gastownhall/bdp` main @`ca298b04`**
+(v0.2.2; the #401 merge on #400 — both rel-as-resource + core scrub and change-event frames landed).
+Verified 2026-11-18: `rep<T>` absent (0 occurrences), `rel<F,T>`/`CallEnter`/`CallLeave`/`CallId`/
+`PackageElementRef` present — this delta is faithful to the merged spec. (Originally absorbed from the
+draft tips; the shapes landed unchanged.)
 **Author:** connie (conformance owner) · **Date:** 2026-11-18
 **Relayed task (Donna → Lydia → me):** absorb the new BDP model now; build the COMPLETE
 conformance suite; **PIN the suite to the MERGED commit, not these draft tips.** Lydia posts the
@@ -11,10 +15,10 @@ not a re-anchor of [[TWO-SUITE-DESIGN.md]] and it authorises no case buildout.
 Three facts changed after I wrote this; the MODEL sections below still hold, these refine the framing:
 1. **Version ships as `0.2.2`, not `v0.3`.** "v0.3" was my own placeholder for the baseline+1; the
    spec bump is **0.2.2**. Title/filename corrected to match.
-2. **The merge pin = the #400 + #401 merge only; #402 is a SEPARATE PR.** So F1 (below) was never
-   blocking the merge. The pin lands when **#400/#401 go green and merge** — their CI is currently red
-   from **PRE-EXISTING `main` failures (not ours)**; a fork is driving `main` to green and doing the
-   0.2.2 bump. My pin comes at that green-and-merged commit.
+2. **MERGED + PINNED: `gastownhall/bdp` main @`ca298b04`** (v0.2.2). #400 (rel-as-resource + scrub)
+   and #401 (change-event CallId frames) are both landed; `ca298b04` is the #401 merge commit on #400.
+   #402 (Issue pack) is a SEPARATE PR (not in this pin). The suite anchors here; the earlier `@85450ed`
+   hold is lifted.
 3. **F1 is RESOLVED.** Lydia verified and fixed #402's op returns to by-value (dropped `rep<T>`),
    pushed as **`b4ac7a7a`** on `lydia/issue-model-commands`; my catch credited. F2/F3 remain mine /
    Lumen-scrub, non-blocking, logged both sides.
