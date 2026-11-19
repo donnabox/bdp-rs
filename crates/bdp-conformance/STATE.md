@@ -45,6 +45,13 @@ role — onboarding held on Donna. This is the durable state meanwhile.)
 - `seam/lumendoc-parity.sh` — provisional seam byte-parity (re-point oracle to vendored lumendoc).
 - Commits through `2326762` (+ this STATE). Attribution: `Co-Authored-By: Claude Opus 4.8`.
 
+## SHIPPED (2026-11-19) — first PR up
+**gastownhall/bdp#404** `connie/conformance-scaffold`: the pin-agnostic gate scaffold (reference endpoint
++ liveness test), the 4 reference crates vendored under `conformance/vendor/`, green locally (build + 1
+test, 0 warnings), CI running. **Go-to-push GRANTED by Donna ("Yes, push it").** Vendor-vs-purpose-built
+flagged in the PR body for review. Remaining gate for CASES: (b) Rachel's `--to surfaces` emitter.
+PR worktree: `scratchpad/bdp-pr` (added off bdp-spec-mat's gitdir; `git worktree remove` it when done).
+
 ## Branch / remote (SETTLED with Lydia, 2026-11-19)
 Donna: "your work goes into the bdp repo; work with Lydia on the branch/remote system. Simpler is better."
 - Home = `gastownhall/bdp` (locked). My work targets it DIRECTLY — the local cleanroom monorepo demotes to
