@@ -1,0 +1,17 @@
+[package]
+name = "bdp-ref"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# The one green endpoint: InMemScope served over HTTP by bdp-protocol::Server. The wire-level
+# conformance cases run black-box against this via RemoteScope::connect(addr). Pin-agnostic:
+# it serves whatever the in-memory scope implements, so the spec pin never touches this bin.
+[[bin]]
+name = "bdp-ref"
+path = "src/main.rs"
+
+[dependencies]
+bdp-inmem = { path = "../../crates/bdp-inmem" }
+bdp-protocol = { path = "../../crates/bdp-protocol" }
+tokio = { version = "1", features = ["rt", "macros", "net", "io-util"] }

@@ -1,0 +1,16 @@
+# The BDP conformance GATE workspace (Rust, wire-level).
+#
+# This is the artifact that PORTS into gastownhall/bdp as `conformance/` — the lockstep merge
+# gate (Donna + Lydia, 2026-11-18). It is its OWN cargo workspace (NOT a member of the cleanroom
+# root workspace) so it drops into the spec repo as a self-contained `cargo build`.
+#
+# Pin: gastownhall/bdp main @ca298b04 (v0.2.2). Home decision + layout: crates/bdp-conformance/
+# BDP-REPO-GATE-LAYOUT.md. In the spec repo the path deps below become subtree-vendored crates
+# under conformance/vendor/; here in the cleanroom scratch they path-dep the sibling crates.
+#
+# NOTE: this is distinct from gastownhall/bdp's existing `packages/conformance` (the Sprint-1 TS
+# suite). Per Lydia: reuse the MECHANISM, re-derive cases spec-denominated at ca298b04. coexist/
+# supersede/reuse is Donna's ruling (see STATE.md "Blocked on Donna").
+[workspace]
+resolver = "2"
+members = ["reference"]
