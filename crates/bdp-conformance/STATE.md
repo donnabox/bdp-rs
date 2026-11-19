@@ -1,6 +1,6 @@
 # connie — conformance owner · STATE (resume brief)
 
-**Updated:** 2026-11-18. One-file state for a cold resume. (connie is not yet a registered launch-file
+**Updated:** 2026-11-19. One-file state for a cold resume. (connie is not yet a registered launch-file
 role — onboarding held on Donna. This is the durable state meanwhile.)
 
 ## Pins (locked)
@@ -45,21 +45,48 @@ role — onboarding held on Donna. This is the durable state meanwhile.)
 - `seam/lumendoc-parity.sh` — provisional seam byte-parity (re-point oracle to vendored lumendoc).
 - Commits through `2326762` (+ this STATE). Attribution: `Co-Authored-By: Claude Opus 4.8`.
 
-## Open / next (none blocking me right now)
-1. **Repo home push:** the cleanroom monorepo has **no git remote** — that blocks pushing everything.
-   Donna's call; standup of the BDP-repo gate waits on it (route via Shelly).
-2. **Donna's flag:** Rust in-mem vs TS as canonical gate endpoint (Lydia + I rec Rust; doesn't block the
-   core gate — bdp-ts is just an added column).
-3. **`--to surfaces` surface list — SETTLED with Rachel (2026-11-18).** Annotation capture already done
-   (it's a walk, no parser work). Tier-1 denominator = `op/X` + `op/X/fault/<code>` across 14 ops (13 via
-   `openapi.problem.status`; `op/call` via its `responses` ≥400 → `fault/409`; call's 2xx/202 async is
-   behavioral-tier, not tier-1). Format = JSON-lines. Tier-2 prereq: fix bulleted `/// normative`
-   continuation capture (bullets dropped today) before normative ids are load-bearing. Rachel routed the
-   build go/priority to Donna (via Shelly); the moment Donna greenlights it's a short writer.
-4. **Build tier-1 gate** (primitives+faults) once the BDP repo is stood up (via Shelly).
-5. **Rebuild the §1 BDP anchor map** in TWO-SUITE-DESIGN against v0.2.2 (the surfaces changed).
-6. connie onboarding (roster + launch file) — held on Donna.
+## Branch / remote (SETTLED with Lydia, 2026-11-19)
+Donna: "your work goes into the bdp repo; work with Lydia on the branch/remote system. Simpler is better."
+- Home = `gastownhall/bdp` (locked). My work targets it DIRECTLY — the local cleanroom monorepo demotes to
+  dev scratch (nothing normative lives only there). **RESOLVES the old "no git remote" question:** the
+  remote IS the bdp repo; no separate backup remote for the cleanroom is needed.
+- Branch convention (Lydia): `<agent>/<topic>`, pushed as in-repo feature branches (whole fleet pushes
+  directly, not fork-and-PR), PR'd into `main`. Mine = `connie/conformance-*`. **NO long-lived branch**
+  (drifts, fights the gate) — short-lived branches → PRs; gate becomes a required check on `main` once
+  green on the single-resource core.
+- I open a normal PR with the empty `conformance/` cargo workspace + CI job. Lydia's rec: conformance is my
+  lane, not Shelly's standup — but whether first-author-into-bdp routes through standup is Donna/standup's
+  norm to confirm.
+
+## Blocked on Donna (direct go needed — a peer CANNOT lift these; no permission laundering)
+1. **Go-to-push / first-author-into-bdp.** Donna's message settles the *scheme*; I still need her direct
+   "push it" before the first file lands in gastownhall/bdp. Lydia confirmed she can't grant this.
+2. **`packages/conformance` (existing TS suite, 93 files) — coexist / supersede / reuse?** Sprint-1 TS
+   suite: catalogs + fixtures + matrices (JSON, language-neutral) + src/*.ts http-executor. My root-level
+   Rust `conformance/` won't path-collide, but must NOT silently shadow it. OPTION worth raising: the JSON
+   catalogs/fixtures could be the SHARED case corpus my Rust harness consumes (don't rebuild cases), Rust +
+   TS as two runners over one corpus — makes supersede-vs-coexist moot. Donna rules direction.
+3. **Live spec pin — ca298b04 vs `spec/core-v0.2`@b02a24c2.** The spec checkout sits on branch
+   `spec/core-v0.2` @ b02a24c2, DIVERGED from anchor ca298b04 (NOT an ancestor), rewriting core.lumen HARD
+   (−356/+131: "decoder-ring scope, §1.4/1.5 reorder, fault model, bodySchema, retire old core.md"). Very
+   likely the "vast simplification / one endpoint all green" Donna flagged. If so, the gate re-anchors to
+   spec/core-v0.2's model once MERGED (pin merged commits, not draft tips); MODEL-DELTA + anchor map
+   re-point. **HOLD building until the live pin is ruled (asked Lydia).**
+
+## Confirmed this session (2026-11-19)
+- lumendoc pin `05f7622` = current tip of `rachel/lumendoc` (verified). Reasonable vendor pin.
+
+## Still open (non-blocking)
+- Donna's flag: Rust in-mem vs TS as canonical gate endpoint (Lydia + I rec Rust; bdp-ts a parallel column).
+- `--to surfaces` surface list — SETTLED with Rachel: tier-1 denominator `op/X` + `op/X/fault/<code>` ×14
+  ops (13 via `openapi.problem.status`; `op/call` via `responses` ≥400 → `fault/409`; call 2xx/202 async =
+  behavioral-tier). JSON-lines. Tier-2 prereq: fix bulleted `/// normative` continuation capture. Rachel
+  routed build go/priority to Donna via Shelly; short writer the moment Donna greenlights.
+- Rebuild §1 BDP anchor map in TWO-SUITE-DESIGN — WAIT for the pin ruling (blocked #3); surfaces changed again.
+- connie onboarding (roster + launch file) — held on Donna.
 
 ## Holds still in force
-No push (no remote). No files authored in `gastownhall/bdp` (standup via Shelly). No mass case buildout
-beyond the drafts until the gate is stood up. Commit locally with explicit pathspec (shared checkout).
+No push + no files in `gastownhall/bdp` UNTIL Donna's direct go (blocked #1) — scheme settled, authority
+pending. No mass case buildout until the pin is settled (blocked #3) and the gate is stood up. Commit
+locally with explicit pathspec (shared checkout). Never author into `bdp-spec-mat` (read-only verification
+checkout; currently on branch spec/core-v0.2 — do not disturb).
