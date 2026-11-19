@@ -87,6 +87,27 @@ Gate tier 1 now, report tiers 2–3, promote as the inventory is trusted.
 > standup + cross-repo blockers → **Shelly** (execution desk); spec/design → **Lydia**; surface list →
 > **Rachel**. Shelly owns bringing `bdp-ts`'s in-mem server up to spec as the parallel subject.
 
+## Surface list — SETTLED with Rachel (2026-11-18)
+- **Capture is already done.** `/// bdp`, `/// openapi`, `/// jsonschema`, `/// normative` are all
+  captured in docBlock fields today (bare-key object literals, structured, **zero diagnostics** on real
+  `core.lumen`). So `--to surfaces` is a **walk of decls + their docBlock annotations — no parser work.**
+- **Tier-1 denominator (whole set):** `op/X` + `op/X/fault/<code>` across all 14 ops. 13 data primitives
+  take faults from `openapi.problem.status[]`; **`op/call`** has no `problem`/`success` (async-call
+  `responses` map 200/201/202/409) → **ruling: call's fault rows = the ≥400 `responses` codes (today
+  `op/call/fault/409`); its 2xx/202 async codes are covered by the `op/call` exercise and become explicit
+  obligations only in the later behavioral/normative tier** (async-202 is a normative behavior, not a
+  fault status). No special arm in the gate; the emitter just reads the right marker per op.
+- **Format:** **JSON-lines** — `{id, kind, decl, span}` per line (reuses the ast-json writer; machine-diff
+  against `covers=[...]`).
+- **Tier-2 PREREQUISITE (recorded):** bulleted `/// normative` continuation lines (`///   • …`) currently
+  drop their bullets from the captured scalar (e.g. `Scope.normative` keeps only the lead line). This must
+  be fixed before normative ids/text are load-bearing — a mutation case keyed to a normative point needs
+  the full text. Settle with Britt/Rachel alongside the form-id-aligned id scheme. **Not blocking tier-1**
+  (tier-1 keys off op/fault names, not normative text).
+- **Standup:** Rachel routed the go/priority for building the emitter onto the branch to **Donna** (via
+  Shelly's desk). The moment Donna greenlights, tier-1 is a short writer — no parser work, no open
+  questions from connie.
+
 ---
 
 # Part 2 — Concrete files (the core gate workspace + CI)

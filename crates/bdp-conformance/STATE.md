@@ -50,8 +50,13 @@ role — onboarding held on Donna. This is the durable state meanwhile.)
    Donna's call; standup of the BDP-repo gate waits on it (route via Shelly).
 2. **Donna's flag:** Rust in-mem vs TS as canonical gate endpoint (Lydia + I rec Rust; doesn't block the
    core gate — bdp-ts is just an added column).
-3. **Coordinate `--to surfaces` surface list with Rachel** (in flight).
-4. **Build tier-1 gate** (primitives+faults) once the BDP repo is stood up.
+3. **`--to surfaces` surface list — SETTLED with Rachel (2026-11-18).** Annotation capture already done
+   (it's a walk, no parser work). Tier-1 denominator = `op/X` + `op/X/fault/<code>` across 14 ops (13 via
+   `openapi.problem.status`; `op/call` via its `responses` ≥400 → `fault/409`; call's 2xx/202 async is
+   behavioral-tier, not tier-1). Format = JSON-lines. Tier-2 prereq: fix bulleted `/// normative`
+   continuation capture (bullets dropped today) before normative ids are load-bearing. Rachel routed the
+   build go/priority to Donna (via Shelly); the moment Donna greenlights it's a short writer.
+4. **Build tier-1 gate** (primitives+faults) once the BDP repo is stood up (via Shelly).
 5. **Rebuild the §1 BDP anchor map** in TWO-SUITE-DESIGN against v0.2.2 (the surfaces changed).
 6. connie onboarding (roster + launch file) — held on Donna.
 
