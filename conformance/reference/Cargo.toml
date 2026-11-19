@@ -15,3 +15,9 @@ path = "src/main.rs"
 bdp-inmem = { path = "../../crates/bdp-inmem" }
 bdp-protocol = { path = "../../crates/bdp-protocol" }
 tokio = { version = "1", features = ["rt", "macros", "net", "io-util"] }
+
+[dev-dependencies]
+# For the end-to-end liveness test (tests/liveness.rs): build a CreateBody and drive the trait.
+bdp-primitives = { path = "../../crates/bdp-primitives" }
+bytes = "1"
+serde_json = "1"

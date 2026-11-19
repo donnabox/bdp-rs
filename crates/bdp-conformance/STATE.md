@@ -78,9 +78,9 @@ Donna: "your work goes into the bdp repo; work with Lydia on the branch/remote s
 - **Pin ruling (Lydia, remote-verified) = `ca298b04`.** `b02a24c2`/`spec/core-v0.2` is ORPHANED local
   WIP in the bdp-spec-mat checkout — NOT on the remote (branch 404, commit 422; predates the merged pin,
   never merged while 4 later PRs did). The "divergence" I flagged was a stale local checkout, not a
-  repo-level rewrite. Caveat Lydia is carrying to Donna: confirm no FURTHER core simplification is queued
-  that'd move the pin (its content overlaps the "vast simplification"). Until then build against ca298b04;
-  re-point on a later version bump — not a reason to wait.
+  repo-level rewrite. Caveat CLEARED (Donna via Lydia, 2026-11-19): pin is STABLE, no rewrite, no further core
+  simplification queued. Case content now gated ONLY on (b) Rachel's `--to surfaces` emitter greenlight;
+  push into bdp still gated on Donna's direct go.
 - **Scaffold BUILT + PROVEN (pin-agnostic, LOCAL scratch, NOT pushed):** `conformance/` gate workspace
   (its own cargo workspace, not a cleanroom root member) → `reference/` = `bdp-ref` bin. Compiles clean
   (0 warnings, 5.7s), serves `InMemScope` over HTTP; `GET /:capabilities` → HTTP 200 (the endpoint
@@ -89,6 +89,12 @@ Donna: "your work goes into the bdp repo; work with Lydia on the branch/remote s
   BdpScope) is in `crates/bdp-protocol/src/client.rs`; `Server`/`InMemScope` as designed. The existing
   `crates/bdp-conformance` is ALREADY the library/runner split — but pinned to an OLD spec (`b555931c`,
   pre-0.2.2); reuse its mechanism, re-derive cases at ca298b04.
+- **End-to-end liveness test PASSES** (`conformance/reference/tests/liveness.rs`): RemoteScope ⇄ Server
+  over loopback HTTP, create→get round-trip, 1 passed. KEY FINDING: the gate's harness wiring ALREADY
+  exists as `bdp-conformance::transport::run_protocol` (spins a `Server`, connects a `RemoteScope`, runs
+  cases over HTTP) — so the Rust gate = `run_protocol` over RE-DERIVED cases, runnable IN-PROCESS via
+  `cargo test` (simpler than a separate bdp-ref process; "simpler is better"). The standalone `bdp-ref`
+  bin keeps the cross-language / manual-process role (and the bdp-ts subject). Skeleton is green + mergeable.
 
 ## Lessons / gotchas
 - **cargo is NOT on PATH** in the non-interactive shell (`~/.cargo/bin` empty). Toolchains are at
