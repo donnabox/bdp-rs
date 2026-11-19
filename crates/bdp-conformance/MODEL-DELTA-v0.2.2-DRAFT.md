@@ -1,4 +1,4 @@
-# BDP model delta — v0.2.1 → v0.3 (draft) · absorption note (connie)
+# BDP model delta — v0.2.1 → v0.2.2 (draft) · absorption note (connie)
 
 **Status:** ABSORPTION ONLY — **NOT A PIN.** Read against the three draft PR tips below.
 **Author:** connie (conformance owner) · **Date:** 2026-11-18
@@ -6,6 +6,18 @@
 conformance suite; **PIN the suite to the MERGED commit, not these draft tips.** Lydia posts the
 merge pin here once Donna merges (holding for Brian's review). This note is what I absorbed; it is
 not a re-anchor of [[TWO-SUITE-DESIGN.md]] and it authorises no case buildout.
+
+## Update — corrections since first absorption (2026-11-18, via Shelly)
+Three facts changed after I wrote this; the MODEL sections below still hold, these refine the framing:
+1. **Version ships as `0.2.2`, not `v0.3`.** "v0.3" was my own placeholder for the baseline+1; the
+   spec bump is **0.2.2**. Title/filename corrected to match.
+2. **The merge pin = the #400 + #401 merge only; #402 is a SEPARATE PR.** So F1 (below) was never
+   blocking the merge. The pin lands when **#400/#401 go green and merge** — their CI is currently red
+   from **PRE-EXISTING `main` failures (not ours)**; a fork is driving `main` to green and doing the
+   0.2.2 bump. My pin comes at that green-and-merged commit.
+3. **F1 is RESOLVED.** Lydia verified and fixed #402's op returns to by-value (dropped `rep<T>`),
+   pushed as **`b4ac7a7a`** on `lydia/issue-model-commands`; my catch credited. F2/F3 remain mine /
+   Lumen-scrub, non-blocking, logged both sides.
 
 ## Draft tips read (UNPINNED — do not key cases to these)
 All three are OPEN drafts off `gastownhall/bdp` `main`, mergeable, Lydia's branches:
@@ -106,7 +118,7 @@ settled with that modifier family in the **Lumen scrub**.
 ---
 
 ## F. Reconciliation findings (for the merge + Lydia) — the payload of this pass
-1. **#402 still uses `rep<T>`, which #400 removes — the draft tips are inconsistent.** Every issue-pack
+1. **[RESOLVED — Lydia, #402 @`b4ac7a7a`] #402 used `rep<T>`, which #400 removes — the draft tips were inconsistent.** Every issue-pack
    return is by-reference-representation: `listReadyWork`/`listBlockedIssues`/`listRelatedIssues`/
    `getDependencyTree`/`listDependencyCycles` → `[ rep<Issue> ]`, `getContext`/`getStats` →
    `rep<Resource>`, `claim*`/`close*`/`reopen*`/… → `rep<Issue>`, `addDependency`/`listDependencies`/

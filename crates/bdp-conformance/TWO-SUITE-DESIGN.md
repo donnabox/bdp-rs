@@ -1,10 +1,10 @@
 # Conformance — two-suite design note (connie)
 
-> **⚠️ BDP anchors SUPERSEDED (2026-11-18) — re-anchor on the merge pin.** The v0.3 model
-> (draft PRs #400 relationships-as-resources, #401 CallId change-event frames, #402 Issue pack +
-> core scrub) replaces the BDP surfaces this note mapped: `Bead<T>`, `rep<T>`, nominal `Relationship`,
-> `ElementRef`, `bodySchema`/`namedDeclarations`, and the flat changefeed envelope are gone. See
-> [[MODEL-DELTA-v0.3-DRAFT.md]] for the full delta. The **structure** below (two suites, one seam
+> **⚠️ BDP anchors SUPERSEDED (2026-11-18) — re-anchor on the merge pin.** The v0.2.2 model
+> (draft PRs #400 relationships-as-resources + #401 CallId change-event frames — the merge pin; #402
+> Issue pack is a separate PR — plus the core scrub) replaces the BDP surfaces this note mapped:
+> `Bead<T>`, `rep<T>`, nominal `Relationship`, `ElementRef`, `bodySchema`/`namedDeclarations`, and the
+> flat changefeed envelope are gone. See [[MODEL-DELTA-v0.2.2-DRAFT.md]] for the full delta. The **structure** below (two suites, one seam
 > owner, implementation-neutral cases, transport decorator) still holds; the **BDP anchor map (§1)**
 > is stale pending re-anchor to the MERGED commit Lydia posts. The **Lumen suite** and **seam**
 > sections are unaffected by the BDP PRs.
