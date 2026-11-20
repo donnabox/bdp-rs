@@ -128,6 +128,15 @@ Donna: "your work goes into the bdp repo; work with Lydia on the branch/remote s
   gap. Row shape / `-o` sink are trivial if the gate wants them (Rachel). Tier-2 prereq: fix bulleted
   `/// normative` continuation capture. Clear to regen + build the tier-1 gate.
 - Rebuild §1 BDP anchor map in TWO-SUITE-DESIGN — WAIT for the pin ruling (blocked #3); surfaces changed again.
+- **DEV-driver grid home — DECIDE post-tier-1 (my call, from Shelly 2026-11-20).** v0.2.2 backend bring-up
+  (inmem+pg green @ca298b04) couldn't compile the integrated `bdp-conformance` after the primitives scrub:
+  it never wired inmem and hard-wires fs/terminus/dolt + the Direct/Protocol/Mixed wire columns. Backend
+  session's bounded/reversible unblock: made protocol/fs/terminus/dolt optional behind a new `full-grid`
+  feature (default OFF) + added `tests/inmem_pg.rs` (Direct). OPEN (mine, as conformance owner): is that
+  feature-gate the right long-term home, or re-wire the suite (add an inmem column; make fleet backends
+  optional there)? NOTE: inmem/pg Protocol+Mixed wire columns can't be proven until `bdp-protocol` is
+  scrubbed to 0.2.2 (part of the fleet-wide scrub Shelly is raising with Donna). No action now — this is the
+  demoted DEV driver, not the gate.
 - connie onboarding (roster + launch file) — held on Donna.
 
 ## Holds still in force
