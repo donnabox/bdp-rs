@@ -389,10 +389,11 @@ fn scope_from_opt(s: Option<String>) -> Scope {
     }
 }
 
-/// A non-delete `resources` row → a `Representation::Bead`. Shared by `get` (one row) and `export`
-/// (every revision). Column order: rev, op, kind, type_scope, type_id, properties, metadata,
-/// created_at, committed_at, prev_rev. Callers handle the op=="delete" tombstone case themselves.
-fn bead_from_row(scope: &Scope, id: &Id, row: &tokio_postgres::Row) -> Representation {
+/// A non-delete `resources` row → the unified `Resource` (v0.2.2). Shared by `get` (one row) and
+/// `export` (every revision). Column order: rev, op, kind, type_scope, type_id, properties, metadata,
+/// created_at, committed_at, prev_rev. `type_id`→`authority` (absent ⇒ ad-hoc), `properties`→`body`;
+/// a postgres scope is `Durable`. Callers handle the op=="delete" tombstone case themselves.
+fn resource_from_row(scope: &Scope, id: &Id, row: &tokio_postgres::Row) -> Resource {
     let rev: String = row.get(0);
     let op: String = row.get(1);
     let kind: String = row.get(2);
@@ -403,12 +404,14 @@ fn bead_from_row(scope: &Scope, id: &Id, row: &tokio_postgres::Row) -> Represent
     let created_at: String = row.get(7);
     let committed_at: String = row.get(8);
     let prev: Option<String> = row.get(9);
-    Representation::Bead {
+    let authority = type_id
+        .filter(|t| !t.is_empty())
+        .map(|tid| ResourceId { scope: scope_from_opt(type_scope), id: Id(tid.into()), rev: None });
+    Resource {
         id: ResourceId::pinned(scope.clone(), id.clone(), Rev(rev.into())),
-        kind: Kind(kind.into()),
-        r#type: ResourceId { scope: scope_from_opt(type_scope), id: Id(type_id.unwrap_or_default().into()), rev: None },
-        created_at: Timestamp(created_at.into()),
-        properties: RawJson(Bytes::from(properties.into_bytes())),
+        authority,
+        r#type: Kind(kind.into()),
+        body: RawJson(Bytes::from(properties.into_bytes())),
         metadata: RawJson(Bytes::from(metadata.into_bytes())),
         provenance: Provenance {
             principals: vec![],
@@ -417,6 +420,8 @@ fn bead_from_row(scope: &Scope, id: &Id, row: &tokio_postgres::Row) -> Represent
             message: None,
             previous_revision: prev.map(|p| Rev(p.into())),
         },
+        created_at: Timestamp(created_at.into()),
+        storage_class: Some(StorageClass::Durable),
     }
 }
 
@@ -615,7 +620,7 @@ impl BdpScope for PgScope {
         ]
     }
 
-    async fn get(&self, r: &ResourceId, _selector: Option<&Selector>) -> Result<BdpResult<Representation>, BdpError> {
+    async fn get(&self, r: &ResourceId, _selector: Option<&Selector>) -> Result<BdpResult<Resource>, BdpError> {
         let scope = self.scope_str(&r.scope);
         let id = r.id.0.to_string();
         let cols = "rev, op, kind, type_scope, type_id, properties::text, metadata::text, created_at::text, committed_at::text, prev_rev";
@@ -639,7 +644,7 @@ impl BdpScope for PgScope {
         if op == "delete" {
             return Err(BdpError::Erased { id: r.clone(), at: Rev(rev.into()) });
         }
-        let rep = bead_from_row(&r.scope, &r.id, &row);
+        let rep = resource_from_row(&r.scope, &r.id, &row);
         Ok(BdpResult::ok(rep).with_protocol(ProtocolMeta { rev: Some(Rev(rev.into())), ..Default::default() }))
     }
 
@@ -648,16 +653,16 @@ impl BdpScope for PgScope {
     /// (A batched `id = any($1)` query is a later optimization; per-ref is correct and keeps parity
     /// with `get`.)
     async fn resolve(&self, refs: &[ResourceId], selector: Option<&Selector>)
-        -> Result<BdpResult<Vec<ResolvedRepresentation>>, BdpError> {
+        -> Result<BdpResult<Vec<ResolvedResource>>, BdpError> {
         let mut out = Vec::with_capacity(refs.len());
         for r in refs {
             let resolved = match self.get(r, selector).await {
                 Ok(res) => match res.value {
-                    Some(rep) => ResolvedRepresentation::Present(rep),
-                    None => ResolvedRepresentation::Absent,
+                    Some(rep) => ResolvedResource::Present(rep),
+                    None => ResolvedResource::Absent,
                 },
-                Err(BdpError::NotFound(_)) => ResolvedRepresentation::Absent,
-                Err(BdpError::Erased { at, .. }) => ResolvedRepresentation::Erased(at),
+                Err(BdpError::NotFound(_)) => ResolvedResource::Absent,
+                Err(BdpError::Erased { at, .. }) => ResolvedResource::Erased(at),
                 Err(e) => return Err(e),
             };
             out.push(resolved);
@@ -685,7 +690,7 @@ impl BdpScope for PgScope {
         Ok(one(r))
     }
 
-    /// export — a self-describing stream: Begin(cursor) · Record(Representation)* · End(count).
+    /// export — a self-describing stream: Begin(cursor) · Record(Resource)* · End(count).
     /// The cursor is the scope's current max ordinal (the snapshot's consistency point). Covers
     /// resources matching `filter` (current-state): `revisions=false` emits each one's current
     /// representation; `revisions=true` emits every non-tombstone revision oldest-first. (A fully
@@ -712,7 +717,7 @@ impl BdpScope for PgScope {
                 for row in &rows {
                     let op: String = row.get(1);
                     if op == "delete" { continue; }
-                    out.push(ExportRecord::Record(bead_from_row(&scope_du, &rid.id, row)));
+                    out.push(ExportRecord::Record(resource_from_row(&scope_du, &rid.id, row)));
                     count += 1;
                 }
             } else {
@@ -735,22 +740,27 @@ impl BdpScope for PgScope {
             ImportStrategy::SetCurrent => {
                 let mut writes = Vec::new();
                 for rec in records {
-                    if let ExportRecord::Record(Representation::Bead { id, kind, r#type, properties, metadata, .. }) = rec {
+                    if let ExportRecord::Record(res) = rec {
                         let target = ResourceId::head(
                             Scope::Named(ScopeName(self.scope_name.clone().into())),
-                            id.id.clone(),
+                            res.id.id.clone(),
                         );
+                        // authority→CreateBody.r#type; absent ⇒ an empty ref (round-trips to ad-hoc).
+                        let type_ref = res
+                            .authority
+                            .clone()
+                            .unwrap_or_else(|| ResourceId::head(Scope::This, Id("".into())));
                         writes.push(Write::Put {
                             target,
                             body: CreateBody {
-                                kind: kind.clone(),
-                                r#type: r#type.clone(),
-                                properties: properties.clone(),
-                                metadata: metadata.clone(),
+                                kind: res.r#type.clone(),
+                                r#type: type_ref,
+                                properties: res.body.clone(),
+                                metadata: res.metadata.clone(),
                             },
                         });
                     }
-                    // Begin/End markers carry no state; a generic Resource record is out of scope (Bead-only).
+                    // Begin/End markers carry no state.
                 }
                 let imported = writes.len() as u64;
                 self.commit(&writes).await?;
@@ -865,14 +875,18 @@ impl BdpScope for PgScope {
             let (content, top_prov) = if op == ChangeOp::Delete {
                 (None, Some(prov)) // tombstone: provenance rides top-level (no post-image)
             } else {
-                let rep = Representation::Bead {
+                let authority = type_id
+                    .filter(|t| !t.is_empty())
+                    .map(|tid| ResourceId { scope: scope_from_opt(type_scope), id: Id(tid.into()), rev: None });
+                let rep = Resource {
                     id: subject.clone(),
-                    kind: kind_k.clone(),
-                    r#type: ResourceId { scope: scope_from_opt(type_scope), id: Id(type_id.unwrap_or_default().into()), rev: None },
-                    created_at: Timestamp(created_at.into()),
-                    properties: RawJson(Bytes::from(properties.unwrap_or_default().into_bytes())),
+                    authority,
+                    r#type: kind_k.clone(),
+                    body: RawJson(Bytes::from(properties.unwrap_or_default().into_bytes())),
                     metadata: RawJson(Bytes::from(metadata.unwrap_or_default().into_bytes())),
                     provenance: prov, // rides in the post-image
+                    created_at: Timestamp(created_at.into()),
+                    storage_class: Some(StorageClass::Durable),
                 };
                 (Some(ChangeContent::Full { representation: rep }), None)
             };
@@ -922,11 +936,10 @@ mod tests {
         assert!(w.value.is_some() && !w.not_implemented);
         let got = s.get(&ResourceId::head(Scope::This, id.clone()), None).await.unwrap();
         match got.value.unwrap() {
-            Representation::Bead { kind, properties, .. } => {
+            Resource { r#type: kind, body: properties, .. } => {
                 assert_eq!(kind.0.as_ref(), "Task");
                 assert!(String::from_utf8_lossy(&properties.0).contains("open"));
             }
-            _ => panic!("expected a bead"),
         }
     }
 
@@ -938,7 +951,7 @@ mod tests {
         // server allocated a non-empty id
         assert!(!reference.id.0.is_empty());
         let got = s.get(&ResourceId::head(Scope::This, reference.id.clone()), None).await.unwrap();
-        assert!(matches!(got.value, Some(Representation::Bead { .. })));
+        assert!(matches!(got.value, Some(Resource { .. })));
     }
 
     #[tokio::test]
@@ -978,9 +991,9 @@ mod tests {
         ];
         let v = s.resolve(&refs, None).await.unwrap().value.unwrap();
         assert_eq!(v.len(), 3);
-        assert!(matches!(v[0], ResolvedRepresentation::Present(Representation::Bead { .. })), "present; got {:?}", v[0]);
-        assert!(matches!(v[1], ResolvedRepresentation::Absent), "absent; got {:?}", v[1]);
-        assert!(matches!(v[2], ResolvedRepresentation::Erased(_)), "erased; got {:?}", v[2]);
+        assert!(matches!(v[0], ResolvedResource::Present(Resource { .. })), "present; got {:?}", v[0]);
+        assert!(matches!(v[1], ResolvedResource::Absent), "absent; got {:?}", v[1]);
+        assert!(matches!(v[2], ResolvedResource::Erased(_)), "erased; got {:?}", v[2]);
     }
 
     #[tokio::test]
@@ -1013,12 +1026,11 @@ mod tests {
         let r1 = s.patch(ResourceId::head(Scope::This, id.clone()), patch, None).await.unwrap().value.unwrap();
         assert_ne!(r1.rev.unwrap().0.as_ref(), rev0.0.as_ref(), "patch mints a new rev");
         match s.get(&ResourceId::head(Scope::This, id.clone()), None).await.unwrap().value.unwrap() {
-            Representation::Bead { kind, properties, .. } => {
+            Resource { r#type: kind, body: properties, .. } => {
                 assert_eq!(kind.0.as_ref(), "Task", "kind carries over");
                 let p = String::from_utf8_lossy(&properties.0);
                 assert!(p.contains("closed") && p.contains("ada") && p.contains(r#""n""#), "delta applied, untouched field kept: {p}");
             }
-            _ => panic!("expected a bead"),
         }
     }
 
@@ -1050,11 +1062,10 @@ mod tests {
         assert!(rep.value.is_some() && !rep.not_implemented, "import reported");
         assert_eq!(b.list(&ListFilter::default(), Page::default()).await.unwrap().value.unwrap().len(), 2, "both beads imported");
         match b.get(&ResourceId::head(Scope::This, Id("x".into())), None).await.unwrap().value.unwrap() {
-            Representation::Bead { kind, properties, .. } => {
+            Resource { r#type: kind, body: properties, .. } => {
                 assert_eq!(kind.0.as_ref(), "Task", "kind survived the round-trip");
                 assert!(String::from_utf8_lossy(&properties.0).contains("open"), "properties survived");
             }
-            _ => panic!("expected a bead"),
         }
     }
 
@@ -1068,7 +1079,7 @@ mod tests {
         let cur = s.export(&ListFilter::default(), None, false, Page::default()).await.unwrap().value.unwrap();
         assert_eq!(cur.iter().filter(|r| matches!(r, ExportRecord::Record(_))).count(), 1);
         let hist = s.export(&ListFilter::default(), None, true, Page::default()).await.unwrap().value.unwrap();
-        let recs: Vec<_> = hist.iter().filter_map(|r| if let ExportRecord::Record(Representation::Bead { properties, .. }) = r { Some(String::from_utf8_lossy(&properties.0).into_owned()) } else { None }).collect();
+        let recs: Vec<_> = hist.iter().filter_map(|r| if let ExportRecord::Record(Resource { body: properties, .. }) = r { Some(String::from_utf8_lossy(&properties.0).into_owned()) } else { None }).collect();
         assert_eq!(recs.len(), 2, "both revisions exported");
         assert!(recs[0].contains("\"n\": 1") || recs[0].contains("\"n\":1"), "oldest first: {:?}", recs);
     }
