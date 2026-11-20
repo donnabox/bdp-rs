@@ -59,8 +59,12 @@ build tier-1 directly into this worktree (new `connie/conformance-*` branch → 
 ## Branch / remote (SETTLED with Lydia, 2026-11-19)
 Donna: "your work goes into the bdp repo; work with Lydia on the branch/remote system. Simpler is better."
 - Home = `gastownhall/bdp` (locked). My work targets it DIRECTLY — the local cleanroom monorepo demotes to
-  dev scratch (nothing normative lives only there). **RESOLVES the old "no git remote" question:** the
-  remote IS the bdp repo; no separate backup remote for the cleanroom is needed.
+  dev scratch (nothing normative lives only there).
+- **Backup remote (Donna greenlit, 2026-11-20):** the shared cleanroom now has `origin` →
+  `donnabox/bdp-rs` (PRIVATE — the Rust impl / cleanroom backup + dev-driver home; Shelly created it and
+  pushed all cleanroom branches). Top up with `git push origin cleanroom-conformance`. BACKUP/dev ONLY —
+  the canonical tier-1 gate still targets `gastownhall/bdp`; the two are fully decoupled. HEAD is already
+  backed up through this session's STATE commits.
 - Branch convention (Lydia): `<agent>/<topic>`, pushed as in-repo feature branches (whole fleet pushes
   directly, not fork-and-PR), PR'd into `main`. Mine = `connie/conformance-*`. **NO long-lived branch**
   (drifts, fights the gate) — short-lived branches → PRs; gate becomes a required check on `main` once
