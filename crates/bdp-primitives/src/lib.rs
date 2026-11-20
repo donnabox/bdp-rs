@@ -13,8 +13,9 @@
 //! `capabilities()` advertises the supported set; its per-op limit records are Shelly's draft,
 //! Lydia BDP-ifies them into the spec.
 //!
-//! A `Representation` is an OPEN enum: a `Bead` (the typed graph node) or a generic `Resource`
-//! (opaque content by media type) — both versioned and provenanced. More variants may come.
+//! v0.2.2 model: a read returns a single unified `Resource` BY VALUE (the `rep<T>` removal). The
+//! former `Representation` sum (Bead | Resource) is collapsed — "bead" is now a documented
+//! CONVENTION (a `Resource` whose `authority` is a package), NOT a variant. core.lumen §1.4.
 
 #![allow(async_fn_in_trait)]
 
@@ -82,69 +83,64 @@ impl<T> Ref<T> {
     }
 }
 
-/// Marker for `ref<Bead>` where a typed ref is wanted above the surface.
-#[derive(Clone, Debug)]
-pub enum Bead {}
-
 // =============================================================================
-// §2  Representations — the resource read back (OPEN enum: bead or generic resource)
+// §2  Resource — the unified by-value read (v0.2.2: the `rep<T>` removal)
 // =============================================================================
 
 /// Raw JSON held zero-copy from the backend (postgres `jsonb`/`bytea`, a file's bytes).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RawJson(pub Bytes);
 
-/// An IANA media type, e.g. "application/json", "text/html", "image/png".
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct MediaType(pub Arc<str>);
-
-/// A generic resource body — text or binary.
+/// The universal shape of a versioned resource — core.lumen §1.4. v0.2.2 collapses the former
+/// `Representation` sum (Bead | Resource) into this ONE by-value shape: a read returns a `Resource`.
+/// A "bead" is a CONVENTION, not a variant — a `Resource` whose `authority` is a package, with the
+/// package-defined schema under `body` (the firewall `Resource { fields } ≡ Resource<XBody>`);
+/// a content resource has a media-type `type` and a raw `body`. Only `id`, `type` and `body` are
+/// always meaningful; the rest is optional. Every resource is versioned (`rev` in `id`) and provenanced.
 #[derive(Clone, Debug)]
-pub enum Body {
-    Text(String),
-    Binary(Bytes),
+pub struct Resource {
+    /// The resource's identity (carries the pinned `rev`).
+    pub id: ResourceId,
+    /// Who names `type` — a package (bead) or a registry like IANA (content). `None` ⇒ ad-hoc /
+    /// duck-typed. `Authority = ResourceRef`, erased to a `ResourceId` here.
+    pub authority: Option<ResourceId>,
+    /// The type path (`PathString`) — "issue/task" for a bead kind, "text/plain" for content.
+    pub r#type: Kind,
+    /// The body (`any`) — the narrowed properties schema for a bead (the firewall), or raw bytes
+    /// for a content resource. Held zero-copy.
+    pub body: RawJson,
+    /// Opaque per-resource sidecar the protocol does not interpret.
+    pub metadata: RawJson,
+    /// Who caused this revision, how its period began, and when.
+    pub provenance: Provenance,
+    /// The resource's birth time, denormalized onto every revision.
+    pub created_at: Timestamp,
+    /// How the resource is kept — durable, ephemeral, or intrinsic. `None` ⇒ unspecified here.
+    pub storage_class: Option<StorageClass>,
 }
 
-/// A self-describing representation. OPEN (`#[non_exhaustive]`): more resource categories may be
-/// added. Every variant is versioned (`rev` in `id`) and provenanced.
-#[derive(Clone, Debug)]
-#[non_exhaustive]
-pub enum Representation {
-    /// A bead — the typed graph node a BDP Type governs.
-    Bead {
-        id: ResourceId,
-        kind: Kind,
-        r#type: ResourceId, // ref<BeadType>, erased
-        created_at: Timestamp,
-        properties: RawJson,
-        metadata: RawJson,
-        provenance: Provenance,
-    },
-    /// A generic (non-bead) resource: opaque content addressed by media type. Still revisioned and
-    /// provenanced; the store treats it like any other resource. (Donna: anticipate non-beads.)
-    Resource {
-        id: ResourceId,
-        content_type: MediaType,
-        body: Body,
-        provenance: Provenance,
-    },
-}
-
-impl Representation {
-    /// The identity (and pinned rev) of whichever variant this is.
+impl Resource {
+    /// The identity (and pinned rev) of this resource.
     pub fn id(&self) -> &ResourceId {
-        match self {
-            Representation::Bead { id, .. } => id,
-            Representation::Resource { id, .. } => id,
-        }
+        &self.id
     }
+}
+
+/// How a Resource is kept — core.lumen §1.6. Orthogonal to the scope's revision model; says only
+/// whether a resource is persisted. Durable is replicated and exported; ephemeral is local and
+/// never exported; intrinsic is computed by the service, not stored.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StorageClass {
+    Durable,
+    Ephemeral,
+    Intrinsic,
 }
 
 /// One slot of a batch `resolve`: present, absent (404), or erased (410, tombstone rev). A single
 /// `get` returns `NotFound`/`Erased` as a `BdpError` instead (one ref).
 #[derive(Clone, Debug)]
-pub enum ResolvedRepresentation {
-    Present(Representation),
+pub enum ResolvedResource {
+    Present(Resource),
     Absent,
     Erased(Rev),
 }
@@ -339,9 +335,11 @@ pub struct ChangeEvent {
     pub provenance: Option<Provenance>,
 }
 
+/// The change payload for an `Updated` event — the encoding axis (orthogonal to lifecycle).
+/// core.lumen `ChangeContent`: `full` carries a post-image (the unified `Resource`); `patch` a delta.
 #[derive(Clone, Debug)]
 pub enum ChangeContent {
-    Full { representation: Representation },
+    Full { representation: Resource },
     Patch { patch: JsonPatch },
 }
 
@@ -393,7 +391,7 @@ pub struct Reply(pub RawJson);
 #[derive(Clone, Debug)]
 pub enum ExportRecord {
     Begin(ExportBegin),
-    Record(Representation),
+    Record(Resource),
     End(ExportEnd),
 }
 
@@ -569,11 +567,11 @@ pub trait BdpScope: Send + Sync {
 
     // ---- MANDATORY ----
     async fn get(&self, r: &ResourceId, selector: Option<&Selector>)
-        -> Result<BdpResult<Representation>, BdpError>;
+        -> Result<BdpResult<Resource>, BdpError>;
 
     // ---- OPTIONAL reads ----
     async fn resolve(&self, _refs: &[ResourceId], _selector: Option<&Selector>)
-        -> Result<BdpResult<Vec<ResolvedRepresentation>>, BdpError> {
+        -> Result<BdpResult<Vec<ResolvedResource>>, BdpError> {
         Ok(BdpResult::not_implemented())
     }
 

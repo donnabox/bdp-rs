@@ -30,11 +30,10 @@ async fn put_get_roundtrip() {
     assert!(w.value.unwrap().rev.is_some(), "write returns a pinned ref (minted rev)");
     let got = s.get(&ResourceId::head(Scope::This, id.clone()), None).await.unwrap();
     match got.value.unwrap() {
-        Representation::Bead { kind, properties, .. } => {
+        Resource { r#type: kind, body: properties, .. } => {
             assert_eq!(kind.0.as_ref(), "Task");
             assert!(String::from_utf8_lossy(&properties.0).contains("open"));
         }
-        _ => panic!("expected a bead"),
     }
 }
 
@@ -45,7 +44,7 @@ async fn create_allocates_id_then_resolves() {
     let reference = w.value.unwrap();
     assert!(!reference.id.0.is_empty(), "server allocated a non-empty id");
     let got = s.get(&ResourceId::head(Scope::This, reference.id.clone()), None).await.unwrap();
-    assert!(matches!(got.value, Some(Representation::Bead { .. })));
+    assert!(matches!(got.value, Some(Resource { .. })));
 }
 
 #[tokio::test]
@@ -77,8 +76,7 @@ async fn put_after_delete_revives_as_create() {
     s.put(ResourceId::head(Scope::This, id.clone()), body("Task", r#"{"n":2}"#)).await.unwrap();
     let got = s.get(&ResourceId::head(Scope::This, id.clone()), None).await.unwrap().value.unwrap();
     match got {
-        Representation::Bead { properties, .. } => assert!(String::from_utf8_lossy(&properties.0).contains("2")),
-        _ => panic!("expected a bead"),
+        Resource { body: properties, .. } => assert!(String::from_utf8_lossy(&properties.0).contains("2")),
     }
 }
 
@@ -97,9 +95,9 @@ async fn resolve_batch_present_absent_erased() {
     ];
     let v = s.resolve(&refs, None).await.unwrap().value.unwrap();
     assert_eq!(v.len(), 3);
-    assert!(matches!(v[0], ResolvedRepresentation::Present(Representation::Bead { .. })), "present; got {:?}", v[0]);
-    assert!(matches!(v[1], ResolvedRepresentation::Absent), "absent; got {:?}", v[1]);
-    assert!(matches!(v[2], ResolvedRepresentation::Erased(_)), "erased; got {:?}", v[2]);
+    assert!(matches!(v[0], ResolvedResource::Present(Resource { .. })), "present; got {:?}", v[0]);
+    assert!(matches!(v[1], ResolvedResource::Absent), "absent; got {:?}", v[1]);
+    assert!(matches!(v[2], ResolvedResource::Erased(_)), "erased; got {:?}", v[2]);
 }
 
 #[tokio::test]
@@ -147,12 +145,11 @@ async fn patch_applies_delta_bumps_rev_keeps_kind() {
     let r1 = s.patch(ResourceId::head(Scope::This, id.clone()), patch, None).await.unwrap().value.unwrap();
     assert_ne!(r1.rev.unwrap().0.as_ref(), rev0.0.as_ref(), "patch mints a new rev");
     match s.get(&ResourceId::head(Scope::This, id.clone()), None).await.unwrap().value.unwrap() {
-        Representation::Bead { kind, properties, .. } => {
+        Resource { r#type: kind, body: properties, .. } => {
             assert_eq!(kind.0.as_ref(), "Task", "kind carries over");
             let p = String::from_utf8_lossy(&properties.0);
             assert!(p.contains("closed") && p.contains("ada") && p.contains(r#""n""#), "delta applied, untouched field kept: {p}");
         }
-        _ => panic!("expected a bead"),
     }
 }
 
@@ -194,10 +191,10 @@ async fn pinned_rev_get_is_time_travel() {
     s.put(ResourceId::head(Scope::This, id.clone()), body("Task", r#"{"n":2}"#)).await.unwrap();
     // head reads the latest
     let head = s.get(&ResourceId::head(Scope::This, id.clone()), None).await.unwrap().value.unwrap();
-    match head { Representation::Bead { properties, .. } => assert!(String::from_utf8_lossy(&properties.0).contains("2")), _ => panic!() }
+    match head { Resource { body: properties, .. } => assert!(String::from_utf8_lossy(&properties.0).contains("2")) }
     // pinned to rev0 reads the OLD state
     let old = s.get(&ResourceId::pinned(Scope::This, id.clone(), rev0), None).await.unwrap().value.unwrap();
-    match old { Representation::Bead { properties, .. } => assert!(String::from_utf8_lossy(&properties.0).contains('1') && !String::from_utf8_lossy(&properties.0).contains('2')), _ => panic!() }
+    match old { Resource { body: properties, .. } => assert!(String::from_utf8_lossy(&properties.0).contains('1') && !String::from_utf8_lossy(&properties.0).contains('2')) }
 }
 
 #[tokio::test]
@@ -369,11 +366,10 @@ async fn export_import_roundtrip_set_current() {
     assert!(rep.value.is_some() && !rep.not_implemented, "import reported");
     assert_eq!(b.list(&ListFilter::default(), Page::default()).await.unwrap().value.unwrap().len(), 2, "both beads imported");
     match b.get(&ResourceId::head(Scope::This, Id("x".into())), None).await.unwrap().value.unwrap() {
-        Representation::Bead { kind, properties, .. } => {
+        Resource { r#type: kind, body: properties, .. } => {
             assert_eq!(kind.0.as_ref(), "Task", "kind survived the round-trip");
             assert!(String::from_utf8_lossy(&properties.0).contains("open"), "properties survived");
         }
-        _ => panic!("expected a bead"),
     }
 }
 
@@ -386,7 +382,7 @@ async fn export_revisions_includes_history() {
     let cur = s.export(&ListFilter::default(), None, false, Page::default()).await.unwrap().value.unwrap();
     assert_eq!(cur.iter().filter(|r| matches!(r, ExportRecord::Record(_))).count(), 1, "current-state: one record");
     let hist = s.export(&ListFilter::default(), None, true, Page::default()).await.unwrap().value.unwrap();
-    let recs: Vec<String> = hist.iter().filter_map(|r| if let ExportRecord::Record(Representation::Bead { properties, .. }) = r {
+    let recs: Vec<String> = hist.iter().filter_map(|r| if let ExportRecord::Record(Resource { body: properties, .. }) = r {
         Some(String::from_utf8_lossy(&properties.0).into_owned())
     } else { None }).collect();
     assert_eq!(recs.len(), 2, "both revisions exported");
@@ -436,8 +432,7 @@ async fn cycle_rejected_and_rolled_back() {
     // C's failed write rolled back: no edge from C, and C's head is still the empty-props version
     assert!(s.edges_from("C").is_empty());
     match s.get(&ResourceId::head(Scope::This, Id("C".into())), None).await.unwrap().value.unwrap() {
-        Representation::Bead { properties, .. } => assert!(!String::from_utf8_lossy(&properties.0).contains("dependsOn")),
-        _ => panic!("expected a bead"),
+        Resource { body: properties, .. } => assert!(!String::from_utf8_lossy(&properties.0).contains("dependsOn")),
     }
 }
 

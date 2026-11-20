@@ -496,20 +496,24 @@ fn json_str(r: &RawJson) -> String {
     }
 }
 
-/// A non-delete row → a `Representation::Bead`. Shared by `get`, `changes` and `export`.
-fn bead_from_row(scope: &Scope, id: &Id, row: &Row) -> Representation {
-    Representation::Bead {
+/// A non-delete row → the unified `Resource` (v0.2.2). Shared by `get`, `changes` and `export`.
+/// `type_id`→`authority` (absent ⇒ ad-hoc), `properties`→`body`; this scope is `Ephemeral`.
+fn resource_from_row(scope: &Scope, id: &Id, row: &Row) -> Resource {
+    let authority = row.type_id.clone().filter(|t| !t.is_empty()).map(|tid| ResourceId {
+        scope: scope_from_opt(row.type_scope.clone()),
+        id: Id(tid.into()),
+        rev: None,
+    });
+    Resource {
         id: ResourceId::pinned(scope.clone(), id.clone(), Rev(row.rev.clone().into())),
-        kind: Kind(row.kind.clone().into()),
-        r#type: ResourceId {
-            scope: scope_from_opt(row.type_scope.clone()),
-            id: Id(row.type_id.clone().unwrap_or_default().into()),
-            rev: None,
-        },
-        created_at: Timestamp(row.created_at.clone().into()),
-        properties: RawJson(Bytes::from(row.properties.clone().unwrap_or_default().into_bytes())),
+        authority,
+        r#type: Kind(row.kind.clone().into()),
+        body: RawJson(Bytes::from(row.properties.clone().unwrap_or_default().into_bytes())),
         metadata: RawJson(Bytes::from(row.metadata.clone().unwrap_or_default().into_bytes())),
         provenance: provenance_of(row),
+        created_at: Timestamp(row.created_at.clone().into()),
+        // per-resource StorageClass (spec §1.6), distinct from the scope-discovery enum above.
+        storage_class: Some(bdp_primitives::StorageClass::Ephemeral),
     }
 }
 
@@ -822,7 +826,7 @@ impl BdpScope for InMemScope {
         ]
     }
 
-    async fn get(&self, r: &ResourceId, _selector: Option<&Selector>) -> Result<BdpResult<Representation>, BdpError> {
+    async fn get(&self, r: &ResourceId, _selector: Option<&Selector>) -> Result<BdpResult<Resource>, BdpError> {
         let store = self.store.read().unwrap();
         let scope = self.scope_str(&r.scope);
         let id = r.id.0.to_string();
@@ -835,22 +839,22 @@ impl BdpScope for InMemScope {
             return Err(BdpError::Erased { id: r.clone(), at: Rev(row.rev.clone().into()) });
         }
         let rev = row.rev.clone();
-        let rep = bead_from_row(&r.scope, &r.id, row);
+        let rep = resource_from_row(&r.scope, &r.id, row);
         Ok(BdpResult::ok(rep).with_protocol(ProtocolMeta { rev: Some(Rev(rev.into())), ..Default::default() }))
     }
 
     /// resolve — batch read, reusing `get`'s Present/Absent/Erased decision so it lives in one place.
     async fn resolve(&self, refs: &[ResourceId], selector: Option<&Selector>)
-        -> Result<BdpResult<Vec<ResolvedRepresentation>>, BdpError> {
+        -> Result<BdpResult<Vec<ResolvedResource>>, BdpError> {
         let mut out = Vec::with_capacity(refs.len());
         for r in refs {
             let resolved = match self.get(r, selector).await {
                 Ok(res) => match res.value {
-                    Some(rep) => ResolvedRepresentation::Present(rep),
-                    None => ResolvedRepresentation::Absent,
+                    Some(rep) => ResolvedResource::Present(rep),
+                    None => ResolvedResource::Absent,
                 },
-                Err(BdpError::NotFound(_)) => ResolvedRepresentation::Absent,
-                Err(BdpError::Erased { at, .. }) => ResolvedRepresentation::Erased(at),
+                Err(BdpError::NotFound(_)) => ResolvedResource::Absent,
+                Err(BdpError::Erased { at, .. }) => ResolvedResource::Erased(at),
                 Err(e) => return Err(e),
             };
             out.push(resolved);
@@ -958,7 +962,7 @@ impl BdpScope for InMemScope {
             let (content, top_prov) = if op == ChangeOp::Delete {
                 (None, Some(provenance_of(row))) // tombstone: provenance rides top-level
             } else {
-                (Some(ChangeContent::Full { representation: bead_from_row(&scope_du, &Id(row.id.clone().into()), row) }), None)
+                (Some(ChangeContent::Full { representation: resource_from_row(&scope_du, &Id(row.id.clone().into()), row) }), None)
             };
             events.push(ChangeEvent {
                 ordinal: Ordinal(row.ordinal),
@@ -983,7 +987,7 @@ impl BdpScope for InMemScope {
         Ok(BdpResult::ok(events).with_protocol(ProtocolMeta { cursor: Some(cursor), head: Some(head), ..Default::default() }))
     }
 
-    /// export — a self-describing stream: Begin(cursor) · Record(Representation)* · End(count).
+    /// export — a self-describing stream: Begin(cursor) · Record(Resource)* · End(count).
     /// `revisions=false` emits each current representation; `revisions=true` emits every non-tombstone
     /// revision oldest-first. Mirrors pg. (EPHEMERAL "never exported" reading routed to Lydia; here
     /// export = a RAM snapshot, useful to seed a cache / hybrid substrate.)
@@ -1008,7 +1012,7 @@ impl BdpScope for InMemScope {
                         if row.op == "delete" {
                             continue;
                         }
-                        out.push(ExportRecord::Record(bead_from_row(&scope_du, &rid.id, row)));
+                        out.push(ExportRecord::Record(resource_from_row(&scope_du, &rid.id, row)));
                         count += 1;
                     }
                 }
@@ -1031,18 +1035,23 @@ impl BdpScope for InMemScope {
             ImportStrategy::SetCurrent => {
                 let mut writes = Vec::new();
                 for rec in records {
-                    if let ExportRecord::Record(Representation::Bead { id, kind, r#type, properties, metadata, .. }) = rec {
+                    if let ExportRecord::Record(res) = rec {
                         let target = ResourceId::head(
                             Scope::Named(ScopeName(self.scope_name.clone().into())),
-                            id.id.clone(),
+                            res.id.id.clone(),
                         );
+                        // authority→CreateBody.r#type; absent ⇒ an empty ref (round-trips to ad-hoc).
+                        let type_ref = res
+                            .authority
+                            .clone()
+                            .unwrap_or_else(|| ResourceId::head(Scope::This, Id("".into())));
                         writes.push(Write::Put {
                             target,
                             body: CreateBody {
-                                kind: kind.clone(),
-                                r#type: r#type.clone(),
-                                properties: properties.clone(),
-                                metadata: metadata.clone(),
+                                kind: res.r#type.clone(),
+                                r#type: type_ref,
+                                properties: res.body.clone(),
+                                metadata: res.metadata.clone(),
                             },
                         });
                     }
