@@ -49,8 +49,12 @@ role — onboarding held on Donna. This is the durable state meanwhile.)
 **gastownhall/bdp#404** `connie/conformance-scaffold`: the pin-agnostic gate scaffold (reference endpoint
 + liveness test), the 4 reference crates vendored under `conformance/vendor/`, green locally (build + 1
 test, 0 warnings), CI running. **Go-to-push GRANTED by Donna ("Yes, push it").** Vendor-vs-purpose-built
-flagged in the PR body for review. Remaining gate for CASES: (b) Rachel's `--to surfaces` emitter.
-PR worktree: `scratchpad/bdp-pr` (added off bdp-spec-mat's gitdir; `git worktree remove` it when done).
+flagged in the PR body for review. CI 10/10 green, MERGEABLE/CLEAN.
+**Session rooting SETTLED (Donna, 2026-11-20): native bdp worktree.** Durable worktree now at
+`/Users/dbox/repos/bdp-conformance` (branch `connie/conformance-scaffold`, origin gastownhall/bdp) — moved
+out of scratchpad via `git worktree move`, off bdp-spec-mat's gitdir, added as a session folder. **Auto-fix
+ON for #404.** CASES gate (b) now CLEARED — emitter built @1254a70, denominator confirmed =13. Clear to
+build tier-1 directly into this worktree (new `connie/conformance-*` branch → PR into main).
 
 ## Branch / remote (SETTLED with Lydia, 2026-11-19)
 Donna: "your work goes into the bdp repo; work with Lydia on the branch/remote system. Simpler is better."
