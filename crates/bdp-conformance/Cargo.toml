@@ -17,17 +17,25 @@ publish = false
 # In-tree deps only. Pin: gastownhall/bdp spec/nolinks @ b555931c (resource-model.md §7-8). See DESIGN.md.
 [dependencies]
 bdp-primitives = { path = "../bdp-primitives" }
-bdp-protocol = { path = "../bdp-protocol" }
+# The wire transport + the sibling-lane backends are OPTIONAL, gated by `full-grid`. They have not
+# yet been scrubbed to the v0.2.2 unified `Resource`, so the DEFAULT build (inmem + postgres over
+# Direct) must not pull them in. Flip `full-grid` on once bdp-protocol/fs/terminus/dolt are scrubbed.
+bdp-protocol = { path = "../bdp-protocol", optional = true }
+bdp-fs = { path = "../bdp-fs", optional = true }
+bdp-terminus = { path = "../bdp-terminus", optional = true }
+bdp-dolt = { path = "../bdp-dolt", optional = true }
 bytes = "1"
 serde_json = { version = "1", features = ["raw_value"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync"] }
 
+[features]
+# The full 4-backend × 3-transport grid (bdp-protocol wire + fs/terminus/dolt subjects).
+full-grid = ["dep:bdp-protocol", "dep:bdp-fs", "dep:bdp-terminus", "dep:bdp-dolt"]
+
 [dev-dependencies]
-# Backends exercised as the first conformance SUBJECTS (local runner only).
-bdp-fs = { path = "../bdp-fs" }
-bdp-terminus = { path = "../bdp-terminus" }
+# The v0.2.2-scrubbed backends exercised as Direct subjects (default run).
+bdp-inmem = { path = "../bdp-inmem" }
 bdp-postgres = { path = "../bdp-postgres" }
-bdp-dolt = { path = "../bdp-dolt" }
 tempfile = "3"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync"] }
 # Only to apply the (idempotent) pg migration before the pg columns run.

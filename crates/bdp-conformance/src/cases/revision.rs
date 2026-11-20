@@ -3,7 +3,7 @@
 //! versioned store (postgres, terminus) must honour: pinned write refs, a changing rev per write, and
 //! pinned-rev `get` time-travel to a past revision.
 
-use bdp_primitives::{Representation, ResourceId, Scope};
+use bdp_primitives::{Resource, ResourceId, Scope};
 use serde_json::{json, Value};
 
 use crate::caps::{CapKind::*, Requirements};
@@ -31,13 +31,8 @@ fn need<T>(
     }
 }
 
-fn props(rep: &Representation) -> Result<Value, Outcome> {
-    match rep {
-        Representation::Bead { properties, .. } => {
-            serde_json::from_slice(properties.0.as_ref()).map_err(|e| Outcome::Fail(format!("bad json: {e}")))
-        }
-        _ => Err(Outcome::Fail("expected a Bead".into())),
-    }
+fn props(rep: &Resource) -> Result<Value, Outcome> {
+    serde_json::from_slice(rep.body.0.as_ref()).map_err(|e| Outcome::Fail(format!("bad json: {e}")))
 }
 
 /// A versioned scope returns a PINNED write ref (rev = the minted revision).

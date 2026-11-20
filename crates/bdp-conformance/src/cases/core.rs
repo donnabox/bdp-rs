@@ -3,7 +3,7 @@
 //! a subject that advertises them (otherwise the harness records a Skip).
 
 use bdp_primitives::{
-    BdpError, BdpResult, ChangeOp, JsonPatch, RawJson, Representation, ResolvedRepresentation,
+    BdpError, BdpResult, ChangeOp, JsonPatch, RawJson, ResolvedResource, Resource,
     ResourceId, Scope, Write,
 };
 use bytes::Bytes;
@@ -30,19 +30,13 @@ fn need<T>(r: Result<BdpResult<T>, BdpError>, op: &str) -> Result<T, Outcome> {
     }
 }
 
-fn bead_props(rep: &Representation) -> Result<Value, Outcome> {
-    match rep {
-        Representation::Bead { properties, .. } => serde_json::from_slice(properties.0.as_ref())
-            .map_err(|e| Outcome::Fail(format!("bad properties json: {e}"))),
-        _ => Err(Outcome::Fail("expected a Bead representation".into())),
-    }
+fn bead_props(rep: &Resource) -> Result<Value, Outcome> {
+    serde_json::from_slice(rep.body.0.as_ref())
+        .map_err(|e| Outcome::Fail(format!("bad body json: {e}")))
 }
 
-fn bead_kind(rep: &Representation) -> Result<String, Outcome> {
-    match rep {
-        Representation::Bead { kind, .. } => Ok(kind.0.to_string()),
-        _ => Err(Outcome::Fail("expected a Bead representation".into())),
-    }
+fn bead_kind(rep: &Resource) -> Result<String, Outcome> {
+    Ok(rep.r#type.0.to_string())
 }
 
 fn eqp(got: &Value, want: &Value, what: &str) -> Result<(), Outcome> {
@@ -284,9 +278,9 @@ fn resolve_batch<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome> {
         if resolved.len() != 3 {
             return Outcome::Fail(format!("resolve returned {} slots, expected 3", resolved.len()));
         }
-        let ok = matches!(resolved[0], ResolvedRepresentation::Present(_))
-            && matches!(resolved[1], ResolvedRepresentation::Present(_))
-            && matches!(resolved[2], ResolvedRepresentation::Absent);
+        let ok = matches!(resolved[0], ResolvedResource::Present(_))
+            && matches!(resolved[1], ResolvedResource::Present(_))
+            && matches!(resolved[2], ResolvedResource::Absent);
         if ok {
             Outcome::Pass
         } else {

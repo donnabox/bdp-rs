@@ -1,3 +1,4 @@
+#![cfg(feature = "full-grid")]
 //! The LOCAL conformance runner — wires the three in-tree backends as subjects and drives the
 //! shared suite across the transport matrix (Direct / Protocol / Mixed).
 //!

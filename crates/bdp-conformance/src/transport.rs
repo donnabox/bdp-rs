@@ -8,15 +8,26 @@
 //! with the server loop (its discovery GET needs the server already serving). We do the connect
 //! inside the suite arm of the `select!`, so both make progress on the one task.
 
-use bdp_primitives::BdpScope;
-use bdp_protocol::{RemoteScope, Server};
-use tokio::net::TcpListener;
-
-use crate::case::{Case, Outcome};
+use crate::case::Case;
 use crate::report::SubjectReport;
 use crate::runner::run_subject;
 use crate::subject::Subject;
 
+// The wire transports (Protocol / Mixed) are gated behind `full-grid` because they pull in
+// `bdp-protocol` and the fleet backends. v0.2.2 model scrub (Shelly's lane): inmem + postgres are
+// exercised via Direct here; the wire columns light up once bdp-protocol is scrubbed to the unified
+// Resource too (cross-lane). Direct transport needs no wire and compiles against bdp-primitives alone.
+#[cfg(feature = "full-grid")]
+use bdp_primitives::BdpScope;
+#[cfg(feature = "full-grid")]
+use bdp_protocol::{RemoteScope, Server};
+#[cfg(feature = "full-grid")]
+use tokio::net::TcpListener;
+
+#[cfg(feature = "full-grid")]
+use crate::case::Outcome;
+
+#[cfg(feature = "full-grid")]
 fn errored(name: &str, detail: String) -> SubjectReport {
     SubjectReport { name: name.to_string(), cap_checks: vec![("transport".into(), Outcome::Errored(detail))], cases: vec![] }
 }
@@ -26,6 +37,7 @@ pub async fn run_direct(name: impl Into<String>, backend: &dyn Subject, cases: &
     run_subject(name, backend, cases).await
 }
 
+#[cfg(feature = "full-grid")]
 /// **Homogeneous protocol.** Stand a `Server` over the backend on loopback and drive the suite
 /// through a `RemoteScope` (which proxies the backend's real capabilities on connect) — the same
 /// case assertions, now over real HTTP.
@@ -51,6 +63,7 @@ where
     report.expect("protocol suite completed")
 }
 
+#[cfg(feature = "full-grid")]
 /// **Mixed — protocol over protocol.** An outer server fronts a `RemoteScope` that fronts an inner
 /// server over the backend; the subject is a `RemoteScope` on the outer. The boundary is crossed
 /// twice over real sockets. The inner `RemoteScope` is built with `with_capabilities` (the backend's

@@ -4,7 +4,7 @@
 
 use bdp_primitives::{
     BdpError, BdpResult, BdpScope, ChangeEvent, CreateBody, Id, JsonPatch, ListFilter, Page,
-    PrimitiveCapabilities, Representation, ResolvedRepresentation, ResourceId, Rev, Selector, Write,
+    PrimitiveCapabilities, Resource, ResolvedResource, ResourceId, Rev, Selector, Write,
 };
 
 use crate::BoxFut;
@@ -17,10 +17,10 @@ pub trait Subject: Send + Sync {
     fn capabilities(&self) -> Vec<PrimitiveCapabilities>;
 
     fn get<'a>(&'a self, r: &'a ResourceId, sel: Option<&'a Selector>)
-        -> BoxFut<'a, R<Representation>>;
+        -> BoxFut<'a, R<Resource>>;
 
     fn resolve<'a>(&'a self, refs: &'a [ResourceId], sel: Option<&'a Selector>)
-        -> BoxFut<'a, R<Vec<ResolvedRepresentation>>>;
+        -> BoxFut<'a, R<Vec<ResolvedResource>>>;
 
     fn list<'a>(&'a self, filter: &'a ListFilter, page: Page) -> BoxFut<'a, R<Vec<ResourceId>>>;
 
@@ -44,11 +44,11 @@ impl<S: BdpScope + ?Sized> Subject for S {
         BdpScope::capabilities(self)
     }
 
-    fn get<'a>(&'a self, r: &'a ResourceId, sel: Option<&'a Selector>) -> BoxFut<'a, R<Representation>> {
+    fn get<'a>(&'a self, r: &'a ResourceId, sel: Option<&'a Selector>) -> BoxFut<'a, R<Resource>> {
         Box::pin(BdpScope::get(self, r, sel))
     }
 
-    fn resolve<'a>(&'a self, refs: &'a [ResourceId], sel: Option<&'a Selector>) -> BoxFut<'a, R<Vec<ResolvedRepresentation>>> {
+    fn resolve<'a>(&'a self, refs: &'a [ResourceId], sel: Option<&'a Selector>) -> BoxFut<'a, R<Vec<ResolvedResource>>> {
         Box::pin(BdpScope::resolve(self, refs, sel))
     }
 

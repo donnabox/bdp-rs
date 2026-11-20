@@ -1,0 +1,79 @@
+//! v0.2.2 conformance runner for the two scrubbed backends: in-memory + postgres, DIRECT transport.
+//!
+//! This is the DEFAULT conformance run while the fleet (bdp-protocol wire, fs/terminus/dolt) is
+//! still on the pre-scrub model — those are gated behind the `full-grid` feature (see
+//! `tests/conformance.rs`). It drives the canonical shared case suite (`cases::all()`) against
+//! `InMemScope` and `PgScope` as `&dyn Subject` over the Direct transport, and asserts every
+//! column is clean (zero waivers; capability-gated Skips are expected, only Fail/Errored fail).
+//!
+//!     cargo test -p bdp-conformance --test inmem_pg -- --nocapture
+//!
+//! Postgres is best-effort: if :5433 is unreachable the pg columns are reported unavailable (not a
+//! failure), exactly like the full grid.
+
+use bdp_conformance::report::Report;
+use bdp_conformance::transport::run_direct;
+use bdp_conformance::{cases, Subject};
+use bdp_inmem::InMemScope;
+use bdp_primitives::Scope;
+
+const PG_CONN: &str = "host=localhost port=5433 dbname=bdp user=postgres password=bdp";
+const PG_MIGRATION: &str = include_str!("../../bdp-postgres/migrations/0001_init.sql");
+
+async fn pg_available() -> bool {
+    let (client, connection) = match tokio_postgres::connect(PG_CONN, tokio_postgres::NoTls).await {
+        Ok(c) => c,
+        Err(_) => return false,
+    };
+    tokio::spawn(async move { let _ = connection.await; });
+    client.batch_execute(PG_MIGRATION).await.is_ok()
+}
+
+#[tokio::test]
+async fn conformance_inmem_pg_direct() {
+    let suite = cases::all();
+    let mut report = Report::default();
+
+    // ---- in-memory (versioned; Ephemeral storage class) ----
+    {
+        let s = InMemScope::new(format!("conf-inmem-{}", std::process::id()));
+        report.subjects.push(run_direct("inmem · direct", &s as &dyn Subject, &suite).await);
+    }
+
+    // ---- postgres (versioned; Durable; needs docker on :5433) ----
+    if pg_available().await {
+        let scope_name = format!("conf-pg-direct-{}", std::process::id());
+        let pg = bdp_postgres::PgScope::connect(PG_CONN, scope_name).await.unwrap();
+        report.subjects.push(run_direct("postgres · direct", &pg as &dyn Subject, &suite).await);
+    } else {
+        report.unavailable.push("postgres: not reachable on localhost:5433 (docker down?)".into());
+    }
+
+    eprintln!("\n{}", report.render());
+
+    let failures: Vec<String> = report
+        .subjects
+        .iter()
+        .flat_map(|s| {
+            s.cap_checks
+                .iter()
+                .chain(s.cases.iter())
+                .filter(|(_, o)| o.is_fail())
+                .map(move |(c, o)| format!("{} :: {} — {}", s.name, c, o.detail()))
+        })
+        .collect();
+    assert!(failures.is_empty(), "v0.2.2 conformance failures (inmem/pg, Direct):\n{}", failures.join("\n"));
+
+    let harness_errors: Vec<String> = report
+        .subjects
+        .iter()
+        .flat_map(|s| {
+            s.cap_checks
+                .iter()
+                .chain(s.cases.iter())
+                .filter(|(_, o)| matches!(o, bdp_conformance::Outcome::Errored(_)))
+                .map(move |(c, o)| format!("{} :: {} — {}", s.name, c, o.detail()))
+        })
+        .collect();
+    assert!(harness_errors.is_empty(), "harness/transport errors:\n{}", harness_errors.join("\n"));
+}

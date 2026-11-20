@@ -5,8 +5,8 @@
 //! from every other case's without needing a private scope.
 
 use bdp_primitives::{
-    ChangeOp, CompareOp, FieldPath, ListCondition, ListFilter, Page, RawJson, ResolvedRepresentation,
-    Representation,
+    ChangeOp, CompareOp, FieldPath, ListCondition, ListFilter, Page, RawJson, ResolvedResource,
+    Resource,
 };
 use bytes::Bytes;
 use serde_json::{json, Value};
@@ -174,7 +174,7 @@ fn resolve_matches_get<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outco
         tri!(need(s.put(x.clone(), ctx.body("note", json!({"n": 7}), json!({}))).await, "put"));
         let resolved = tri!(need(s.resolve(std::slice::from_ref(&x), None).await, "resolve"));
         let rep = match resolved.as_slice() {
-            [ResolvedRepresentation::Present(rep)] => rep.clone(),
+            [ResolvedResource::Present(rep)] => rep.clone(),
             other => return Outcome::Fail(format!("resolve returned {other:?}, expected [Present]")),
         };
         let direct = tri!(need(s.get(&x, None).await, "get"));
@@ -186,12 +186,9 @@ fn resolve_matches_get<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outco
     })
 }
 
-fn props_eq(a: &Representation, b: &Representation) -> bool {
-    fn p(r: &Representation) -> Option<Value> {
-        match r {
-            Representation::Bead { properties, .. } => serde_json::from_slice(properties.0.as_ref()).ok(),
-            _ => None,
-        }
+fn props_eq(a: &Resource, b: &Resource) -> bool {
+    fn p(r: &Resource) -> Option<Value> {
+        serde_json::from_slice(r.body.0.as_ref()).ok()
     }
     a.id().id == b.id().id && p(a) == p(b)
 }
