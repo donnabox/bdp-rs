@@ -115,10 +115,18 @@ Donna: "your work goes into the bdp repo; work with Lydia on the branch/remote s
 
 ## Still open (non-blocking)
 - Donna's flag: Rust in-mem vs TS as canonical gate endpoint (Lydia + I rec Rust; bdp-ts a parallel column).
-- `--to surfaces` surface list — SETTLED with Rachel: tier-1 denominator `op/X` + `op/X/fault/<code>` ×14
-  ops (13 via `openapi.problem.status`; `op/call` via `responses` ≥400 → `fault/409`; call 2xx/202 async =
-  behavioral-tier). JSON-lines. Tier-2 prereq: fix bulleted `/// normative` continuation capture. Rachel
-  routed build go/priority to Donna via Shelly; short writer the moment Donna greenlights.
+- `--to surfaces` emitter — BUILT & PUSHED by Rachel (`rachel/lumendoc` @`1254a70`, donnabox/lumen). Regen
+  (CI-friendly, reads FROM spec): `lumendoc specs/src/core/core.lumen --to surfaces`. Rows = JSON-lines, one
+  `{id,kind,decl,span}` each. Rachel: 51 rows across 13 ops @ca298b04, byte-identical to an independent
+  Python oracle. DENOMINATOR = **13** ops (tier-1 kinds 1 `op` + 2 `op-fault`), CONFIRMED against the pin by
+  me (2026-11-20): `git show ca298b04:specs/src/core/core.lumen | grep 'kind = "primitive"'` = 13 real `## op`
+  anchors — get, pull, push, call, cancel, create, put, patch, delete, list, revisions, export, import (the
+  other 2 `kind="primitive"` lines, 1455/1505, are `//` comment examples, not anchors). Faults = ≥400 from
+  `openapi.problem.status[]` ∪ `openapi.responses[].status` (200/201/202 excluded): 12 ops via problem.status +
+  `op/call` via responses → `fault/409`; call 2xx/202 async = behavioral-tier. **My earlier "×14" was a
+  DOUBLE-COUNT of `call`** (it's one of the 13, just fault-via-responses) — `covers=[…]` = these 13, no spec
+  gap. Row shape / `-o` sink are trivial if the gate wants them (Rachel). Tier-2 prereq: fix bulleted
+  `/// normative` continuation capture. Clear to regen + build the tier-1 gate.
 - Rebuild §1 BDP anchor map in TWO-SUITE-DESIGN — WAIT for the pin ruling (blocked #3); surfaces changed again.
 - connie onboarding (roster + launch file) — held on Donna.
 
