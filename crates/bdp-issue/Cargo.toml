@@ -21,7 +21,7 @@ bdp-inmem = { path = "../bdp-inmem" }
 bdp-protocol = { path = "../bdp-protocol" }
 bytes = "1"
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["raw_value", "preserve_order"] }
+serde_json = { version = "1", features = ["raw_value"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync"] }
 uuid = { version = "1", features = ["v4"] }
 

@@ -122,6 +122,8 @@ fn emit_create_structs(out: &mut String, pack: &Value) {
                 }
             }
         }
+        // computed (derived, read-only) members are not create-settable — never codegen them as fields.
+        merged.retain(|p| !p.get("computed").and_then(|v| v.as_bool()).unwrap_or(false));
         let fields = collect_fields(&merged);
         let lt = if fields.iter().any(|f| f.is_ref || f.is_str) { "<'a>" } else { "" };
         emit_struct(out, "    ", &struct_name, lt, &fields);

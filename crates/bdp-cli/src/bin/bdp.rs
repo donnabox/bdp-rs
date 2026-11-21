@@ -111,6 +111,9 @@ struct PropDesc {
     r#type: String,
     #[serde(default)]
     required: bool,
+    /// A derived/computed member (read-only) — never a create/update flag; used for output shaping.
+    #[serde(default, skip_serializing_if = "is_false")]
+    computed: bool,
     #[serde(default, skip_serializing_if = "CliHints::is_empty")]
     cli: CliHints,
 }
@@ -349,7 +352,7 @@ fn create_cmd(base: Option<(&Pack, &TypeDesc)>) -> Command {
         .arg(Arg::new("id").long("id").help("Exact caller-proposed id"))
         .arg(Arg::new("metadata").long("metadata").help("Metadata JSON"));
     if let Some((_, base)) = base {
-        for p in &base.properties {
+        for p in base.properties.iter().filter(|p| !p.computed) {
             c = c.arg(prop_arg(p));
         }
         // cli.edge sugar — a repeatable flag per edge descriptor (e.g. --blocks, --blocked-by).
@@ -374,7 +377,7 @@ fn update_cmd(base: Option<(&Pack, &TypeDesc)>) -> Command {
         .arg(Arg::new("set-metadata").long("set-metadata").action(ArgAction::Append).value_name("K=V").help("Set /metadata/<k>"))
         .arg(Arg::new("patch").long("patch").help("Raw JSON-Patch array (exclusive with the typed/property flags)"));
     if let Some((_, base)) = base {
-        for p in &base.properties {
+        for p in base.properties.iter().filter(|p| !p.computed) {
             c = c.arg(prop_arg_optional(p));
         }
     }
@@ -478,9 +481,9 @@ async fn dispatch(m: &ArgMatches, packs: &[Pack], scope_default: Option<&str>, s
                 let mut q = selector_qs(leaf);
                 if let Some(rev) = leaf.get_one::<String>("revision") { q.push(format!("revision={}", enc(rev))); }
                 let p = if q.is_empty() { format!("/{}", enc(r)) } else { format!("/{}?{}", enc(r), q.join("&")) };
-                return finish_read(get(&server, &p).await?, leaf, selector_cap, pretty);
+                return finish_read(get(&server, &p).await?, packs, leaf, selector_cap, pretty);
             }
-            "list" => return finish_read(get(&server, &list_path(leaf)?).await?, leaf, selector_cap, pretty),
+            "list" => return finish_read(get(&server, &list_path(leaf)?).await?, packs, leaf, selector_cap, pretty),
             "update" => return do_update(&server, pretty, root_pack_base(packs), leaf).await,
             "delete" => {
                 let r = leaf.get_one::<String>("reference").unwrap();
@@ -517,7 +520,7 @@ async fn dispatch(m: &ArgMatches, packs: &[Pack], scope_default: Option<&str>, s
                 // `:revisions` verb, NOT `/revisions` — ids contain slashes (32/N route fix).
                 q.extend(selector_qs(leaf));
                 let path = if q.is_empty() { format!("/{}:revisions", enc(r)) } else { format!("/{}:revisions?{}", enc(r), q.join("&")) };
-                return finish_read(get(&server, &path).await?, leaf, selector_cap, pretty);
+                return finish_read(get(&server, &path).await?, packs, leaf, selector_cap, pretty);
             }
             "pull" => {
                 let channel = leaf.get_one::<String>("channel").map(String::as_str).unwrap_or("sys/changes");
@@ -584,10 +587,8 @@ async fn dispatch(m: &ArgMatches, packs: &[Pack], scope_default: Option<&str>, s
     bail!("unknown command: {}", path.join(" "))
 }
 
-/// alias (§8) — a human name bound to a resource ref. The alias-registry ROUTE is not yet pinned in
-/// the route table (§8 defers the mechanism to the addressing design), so this uses a PROVISIONAL
-/// `/sys/aliases/<name>` scheme (a system resource): set=PUT, unset=DELETE, resolve/isalias=GET.
-/// ⚑ One-line change if the pinned route differs.
+/// alias (§8, route pinned 38/N) — a human name bound to a resource ref at the well-known system
+/// resource `/sys/aliases/<name>`: set=PUT, unset=DELETE, resolve/isalias=GET (existence).
 async fn do_alias(server: &str, pretty: bool, path: &[String], leaf: &ArgMatches) -> Result<()> {
     let name = leaf.get_one::<String>("name").unwrap();
     let route = format!("/sys/aliases/{}", enc(name));
@@ -745,7 +746,7 @@ async fn do_create(server: &str, pretty: bool, base: Option<(&Pack, &TypeDesc)>,
             bail!("create requires a type: pass --type <path> or --kind <leaf> (creatable: {}).", creatable.join(", "));
         };
         let mut body = serde_json::Map::new();
-        for p in &base.properties {
+        for p in base.properties.iter().filter(|p| !p.computed) {
             if let Some(v) = leaf.get_one::<String>(&p.name) {
                 body.insert(p.name.clone(), coerce(v, &p.r#type));
             }
@@ -870,7 +871,7 @@ fn finish(resp: http::HttpResponse, pretty: bool) -> Result<()> {
 
 /// Finish a READ (show/list/revisions): apply the client-side projection (§5) + default shaping to
 /// the received rep(s), then emit. `--expand` is gated on server-side selector support (not faked).
-fn finish_read(resp: http::HttpResponse, leaf: &ArgMatches, selector_cap: bool, pretty: bool) -> Result<()> {
+fn finish_read(resp: http::HttpResponse, packs: &[Pack], leaf: &ArgMatches, selector_cap: bool, pretty: bool) -> Result<()> {
     if !collect(leaf, "expand").is_empty() && !selector_cap {
         eprintln!("bdp: --expand requires server-side selector support, which this scope does not advertise");
         std::process::exit(3);
@@ -881,29 +882,33 @@ fn finish_read(resp: http::HttpResponse, leaf: &ArgMatches, selector_cap: bool, 
     }
     let (include, omit) = (collect(leaf, "include"), collect(leaf, "omit"));
     match serde_json::from_slice::<Value>(&resp.body) {
-        Ok(v) => emit(&serde_json::to_vec(&shape_read(v, &include, &omit))?, pretty),
+        Ok(v) => emit(&serde_json::to_vec(&shape_read(v, packs, &include, &omit))?, pretty),
         Err(_) => emit(&resp.body, pretty), // non-JSON (JSONL etc.) — pass through
     }
 }
 
 /// Client-side read shaping. For a `Page {items,…}`, shape each item; for a single rep, shape it.
-fn shape_read(mut v: Value, include: &[String], omit: &[String]) -> Value {
+fn shape_read(mut v: Value, packs: &[Pack], include: &[String], omit: &[String]) -> Value {
     if v.get("items").map(Value::is_array).unwrap_or(false) {
         if let Some(items) = v.get_mut("items").and_then(Value::as_array_mut) {
             for it in items.iter_mut() {
-                *it = shape_one(std::mem::take(it), include, omit);
+                *it = shape_one(std::mem::take(it), packs, include, omit);
             }
         }
         return v;
     }
-    shape_one(v, include, omit)
+    shape_one(v, packs, include, omit)
 }
 
-fn shape_one(rep: Value, include: &[String], omit: &[String]) -> Value {
+fn shape_one(rep: Value, packs: &[Pack], include: &[String], omit: &[String]) -> Value {
     if !rep.is_object() { return rep; }
     let mut out = if include.is_empty() {
         let mut r = rep;
-        drop_empty_collections(&mut r); // default shaping: omit empty computed collections
+        // default shaping: omit EMPTY computed members (by the discovery `computed` marker, 38/N).
+        if let Some(t) = r.get("type").and_then(Value::as_str) {
+            let computed = computed_props(packs, t);
+            if !computed.is_empty() { drop_empty_computed(&mut r, &computed); }
+        }
         r
     } else {
         project_include(&rep, include) // keep only id/type + the included pointers
@@ -912,12 +917,43 @@ fn shape_one(rep: Value, include: &[String], omit: &[String]) -> Value {
     reorder_rep(out)
 }
 
-/// Drop `body` fields that are EMPTY ARRAYS (labels/comments/dependencies: []) — the default
-/// shaping's "omit empty computed collections". (Zero-count scalars are left: a generic client can't
-/// tell a computed zero from a real one without discovery marking computed fields — routed to Lydia.)
-fn drop_empty_collections(rep: &mut Value) {
+/// The computed (derived, read-only) member names for a type — walking its `extends` chain across
+/// the advertised packs. The shaper omits an EMPTY value of one of these by default.
+fn computed_props(packs: &[Pack], type_path: &str) -> std::collections::HashSet<String> {
+    let all: Vec<&TypeDesc> = packs.iter().flat_map(|p| p.types.iter()).collect();
+    let mut out = std::collections::HashSet::new();
+    let mut cur = Some(type_path.to_string());
+    let mut seen = std::collections::HashSet::new();
+    while let Some(tp) = cur {
+        if !seen.insert(tp.clone()) { break; }
+        match all.iter().find(|t| t.r#type == tp) {
+            Some(t) => {
+                for p in t.properties.iter().filter(|p| p.computed) { out.insert(p.name.clone()); }
+                cur = t.extends.clone();
+            }
+            None => break,
+        }
+    }
+    out
+}
+
+/// Drop `body` members named in `computed` whose value is EMPTY — an empty array/object, 0, false,
+/// null, or "". (The `computed` marker makes this safe: a real zero/empty on a non-computed field is
+/// never touched.)
+fn drop_empty_computed(rep: &mut Value, computed: &std::collections::HashSet<String>) {
     if let Some(Value::Object(body)) = rep.get_mut("body") {
-        body.retain(|_, v| !v.as_array().map(|a| a.is_empty()).unwrap_or(false));
+        body.retain(|k, v| !(computed.contains(k) && is_empty_value(v)));
+    }
+}
+
+fn is_empty_value(v: &Value) -> bool {
+    match v {
+        Value::Null => true,
+        Value::Bool(b) => !b,
+        Value::Number(n) => n.as_f64() == Some(0.0),
+        Value::String(s) => s.is_empty(),
+        Value::Array(a) => a.is_empty(),
+        Value::Object(o) => o.is_empty(),
     }
 }
 
@@ -1005,6 +1041,10 @@ fn collect(sub: &ArgMatches, id: &str) -> Vec<String> {
     sub.get_many::<String>(id).map(|v| v.cloned().collect()).unwrap_or_default()
 }
 
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
 /// Lower `{argName: value}` to the wire Request's `[{name, value}]` list.
 fn lower_arguments(obj: &Value) -> Result<Value> {
     let map = obj.as_object().ok_or_else(|| anyhow!("arguments must be a JSON object {{name: value}}"))?;
@@ -1021,7 +1061,7 @@ async fn do_update(server: &str, pretty: bool, base: Option<(&Pack, &TypeDesc)>,
     let mut ops: Vec<Value> = Vec::new();
 
     if let Some((_, b)) = base {
-        for p in &b.properties {
+        for p in b.properties.iter().filter(|p| !p.computed) {
             if let Some(v) = leaf.get_one::<String>(&p.name) {
                 ops.push(json!({ "op": "add", "path": format!("/body/{}", p.name), "value": coerce(v, &p.r#type) }));
             }
@@ -1216,20 +1256,33 @@ mod tests {
     }
 
     #[test]
-    fn shape_omits_empty_collections_and_orders() {
-        let rep = json!({ "storageClass": {}, "body": { "title": "t", "labels": [], "blockedByCount": 0 }, "type": "issue/bug", "id": { "id": "x" } });
-        let shaped = shape_one(rep, &[], &[]);
+    fn shape_omits_empty_computed_and_orders() {
+        // bootstrap_packs() carries the issue type's `computed` markers (isBlocked/labels/…).
+        let packs = bootstrap_packs();
+        let rep = json!({ "storageClass": {}, "body": { "title": "t", "labels": [], "blockedByCount": 0, "isBlocked": false }, "type": "issue/bug", "id": { "id": "x" } });
+        let shaped = shape_one(rep, &packs, &[], &[]);
         let keys: Vec<&str> = shaped.as_object().unwrap().keys().map(String::as_str).collect();
         assert_eq!(&keys[..3], &["id", "type", "body"], "id/type/body ordered first");
         let body = shaped["body"].as_object().unwrap();
-        assert!(!body.contains_key("labels"), "empty collection omitted");
-        assert!(body.contains_key("blockedByCount"), "zero scalar kept (generic client)");
+        assert!(!body.contains_key("labels"), "empty computed collection omitted");
+        assert!(!body.contains_key("blockedByCount") && !body.contains_key("isBlocked"), "zero/false computed scalars omitted");
+        assert_eq!(body["title"], "t", "a real field is kept");
+    }
+
+    #[test]
+    fn shape_keeps_nonempty_computed() {
+        let packs = bootstrap_packs();
+        let rep = json!({ "id": { "id": "x" }, "type": "issue/bug", "body": { "title": "t", "blockedByCount": 2, "labels": [{ "id": "l1" }] } });
+        let shaped = shape_one(rep, &packs, &[], &[]);
+        let body = shaped["body"].as_object().unwrap();
+        assert_eq!(body["blockedByCount"], 2, "non-zero computed count kept");
+        assert!(body.contains_key("labels"), "non-empty computed collection kept");
     }
 
     #[test]
     fn shape_include_keeps_only_listed() {
         let rep = json!({ "id": { "id": "x" }, "type": "issue/bug", "body": { "title": "t", "status": "open" }, "metadata": { "a": 1 } });
-        let shaped = shape_one(rep, &["/body/title".into()], &[]);
+        let shaped = shape_one(rep, &[], &["/body/title".into()], &[]);
         assert_eq!(shaped, json!({ "id": { "id": "x" }, "type": "issue/bug", "body": { "title": "t" } }));
     }
 

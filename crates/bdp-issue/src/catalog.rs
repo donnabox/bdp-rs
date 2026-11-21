@@ -76,8 +76,16 @@ pub struct PropDesc {
     pub name: String,
     pub r#type: String,
     pub required: bool,
+    /// A DERIVED/computed member (read-only; materialized on read, ignored on write). Discovery marks
+    /// it so a client omits an EMPTY computed value by default (bdp-cli.md §5, spec 38/N).
+    #[serde(skip_serializing_if = "is_false", default)]
+    pub computed: bool,
     #[serde(skip_serializing_if = "CliHints::is_empty")]
     pub cli: CliHints,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 #[derive(Serialize, Default)]
@@ -134,8 +142,14 @@ fn prop(name: &str, ty: &str, required: bool, alias: Option<&str>, positional: O
         name: name.into(),
         r#type: ty.into(),
         required,
+        computed: false,
         cli: CliHints { alias: alias.map(String::from), positional, default },
     }
+}
+
+/// A computed (derived, read-only) member — materialized on read, not create-settable.
+fn computed_prop(name: &str, ty: &str) -> PropDesc {
+    PropDesc { name: name.into(), r#type: ty.into(), required: false, computed: true, cli: CliHints::default() }
 }
 
 fn param(name: &str, ty: &str, required: bool, positional: Option<u32>) -> ParamDesc {
@@ -267,6 +281,16 @@ pub fn issue_pack() -> Pack {
             prop("dueAt", "Timestamp", false, None, None, None),
             prop("deferUntil", "Timestamp", false, None, None, None),
             prop("pinned", "bool", false, None, None, None),
+            // computed (derived, read-only) members — materialized on read, marked `computed` so the
+            // CLI omits an EMPTY one by default (§5). Projections are ref arrays; counts are integers.
+            computed_prop("isBlocked", "bool"),
+            computed_prop("blockedByCount", "integer"),
+            computed_prop("labels", "[ref<IssueLabel>]"),
+            computed_prop("comments", "[ref<IssueComment>]"),
+            computed_prop("dependencies", "[ref<Dependency>]"),
+            computed_prop("totalChildren", "integer"),
+            computed_prop("closedChildren", "integer"),
+            computed_prop("closeable", "bool"),
         ],
     };
 

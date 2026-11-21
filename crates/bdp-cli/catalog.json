@@ -446,6 +446,54 @@
        "name": "pinned",
        "required": false,
        "type": "bool"
+      },
+      {
+       "computed": true,
+       "name": "isBlocked",
+       "required": false,
+       "type": "bool"
+      },
+      {
+       "computed": true,
+       "name": "blockedByCount",
+       "required": false,
+       "type": "integer"
+      },
+      {
+       "computed": true,
+       "name": "labels",
+       "required": false,
+       "type": "[ref<IssueLabel>]"
+      },
+      {
+       "computed": true,
+       "name": "comments",
+       "required": false,
+       "type": "[ref<IssueComment>]"
+      },
+      {
+       "computed": true,
+       "name": "dependencies",
+       "required": false,
+       "type": "[ref<Dependency>]"
+      },
+      {
+       "computed": true,
+       "name": "totalChildren",
+       "required": false,
+       "type": "integer"
+      },
+      {
+       "computed": true,
+       "name": "closedChildren",
+       "required": false,
+       "type": "integer"
+      },
+      {
+       "computed": true,
+       "name": "closeable",
+       "required": false,
+       "type": "bool"
       }
      ],
      "summary": "A unit of work.",
