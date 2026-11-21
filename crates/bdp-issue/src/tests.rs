@@ -154,7 +154,7 @@ async fn dep_add_blocks_and_ready_reflects_it() {
     let ready = body_json(&s.handle(req("POST", "/issue/ready:call", json!({ "arguments": [] }))).await);
     assert_eq!(ready["outcome"]["value"].as_array().unwrap().len(), 2);
 
-    // a Blocks b  (a is blocked by b: source=a blocked while target b is open)
+    // a Blocks b  — "source blocks target": a is the BLOCKER, b is BLOCKED (b waits for a).
     let r = s.handle(req("POST", "/issue/dep/add:call", json!({
         "arguments": [
             { "name": "source", "value": { "id": "a" } },
@@ -165,24 +165,26 @@ async fn dep_add_blocks_and_ready_reflects_it() {
     assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
     assert_eq!(body_json(&r)["outcome"]["value"]["type"], "dependency/ready-affecting/hard-blocking/blocks");
 
-    // a now blocked
-    let a = body_json(&s.handle(req("GET", "/a", Value::Null)).await);
-    assert_eq!(a["body"]["isBlocked"], json!(true));
-    assert_eq!(a["body"]["blockedByCount"], json!(1));
-
-    // ready now only b
-    let ready = body_json(&s.handle(req("POST", "/issue/ready:call", json!({ "arguments": [] }))).await);
-    let ids: Vec<&str> = ready["outcome"]["value"].as_array().unwrap().iter().map(|r| r["id"]["id"].as_str().unwrap()).collect();
-    assert_eq!(ids, vec!["b"]);
-
-    // blocked list shows a
-    let blocked = body_json(&s.handle(req("POST", "/issue/blocked:call", json!({ "arguments": [] }))).await);
-    assert_eq!(blocked["outcome"]["value"][0]["id"]["id"], "a");
-
-    // close b → a unblocked again
-    s.handle(req("POST", "/issue/close:call", json!({ "arguments": [{ "name": "issue", "value": { "id": "b" } }] }))).await;
+    // b is now blocked (by its unclosed blocker a); a (the blocker) is NOT blocked.
+    let b = body_json(&s.handle(req("GET", "/b", Value::Null)).await);
+    assert_eq!(b["body"]["isBlocked"], json!(true));
+    assert_eq!(b["body"]["blockedByCount"], json!(1));
     let a = body_json(&s.handle(req("GET", "/a", Value::Null)).await);
     assert_eq!(a["body"]["isBlocked"], json!(false));
+
+    // ready now only a (the blocker); b is held back
+    let ready = body_json(&s.handle(req("POST", "/issue/ready:call", json!({ "arguments": [] }))).await);
+    let ids: Vec<&str> = ready["outcome"]["value"].as_array().unwrap().iter().map(|r| r["id"]["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, vec!["a"]);
+
+    // blocked list shows b
+    let blocked = body_json(&s.handle(req("POST", "/issue/blocked:call", json!({ "arguments": [] }))).await);
+    assert_eq!(blocked["outcome"]["value"][0]["id"]["id"], "b");
+
+    // close a (the blocker) → b unblocked again
+    s.handle(req("POST", "/issue/close:call", json!({ "arguments": [{ "name": "issue", "value": { "id": "a" } }] }))).await;
+    let b = body_json(&s.handle(req("GET", "/b", Value::Null)).await);
+    assert_eq!(b["body"]["isBlocked"], json!(false));
 }
 
 #[tokio::test]

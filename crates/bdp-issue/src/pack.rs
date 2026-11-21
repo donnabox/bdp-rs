@@ -456,13 +456,17 @@ impl Graph {
         self.issues.iter().find(|i| i.id == id).map(|i| i.closed).unwrap_or(false)
     }
 
-    /// Blocked ⇔ an open HardBlocking dep (source == id) targets an UNCLOSED issue.
+    /// Blocked ⇔ `id` is the TARGET of an open HardBlocking edge whose SOURCE (the blocker) is
+    /// UNCLOSED. Direction: `Blocks(source, target)` = "source blocks target" (issue.lumen §1.2
+    /// L282) — so the TARGET is blocked and the source is the blocker, matching native beads
+    /// (`bd ready` = open beads with no open blockers; `blocks:<id>` ⇒ `<id>` depends on the
+    /// holder). (The §1.1 `isBlocked`/HardBlocking prose reads this backwards — flagged to Lydia.)
     fn is_blocked(&self, id: &str) -> bool {
         self.block_count(id) > 0
     }
     fn block_count(&self, id: &str) -> usize {
         self.deps.iter()
-            .filter(|d| d.source == id && kind_matches(&d.kind, HARD_BLOCKING_PREFIX) && !self.closed(&d.target))
+            .filter(|d| d.target == id && kind_matches(&d.kind, HARD_BLOCKING_PREFIX) && !self.closed(&d.source))
             .count()
     }
 
