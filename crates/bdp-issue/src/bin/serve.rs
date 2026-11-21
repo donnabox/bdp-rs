@@ -13,11 +13,15 @@ async fn main() -> std::io::Result<()> {
     let mut primary: u16 = 7777;
     let mut scope_name = "inmem".to_string();
     let mut only = false;
+    // DEV deployment default (decision B): the scope advertises this so `bd create "x"` → issue/task.
+    let mut default_type = Some("issue/task".to_string());
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
             "--port" => primary = args.next().and_then(|s| s.parse().ok()).unwrap_or(primary),
             "--scope" => scope_name = args.next().unwrap_or(scope_name),
+            "--default-type" => default_type = args.next().filter(|s| !s.is_empty()),
+            "--no-default-type" => default_type = None,
             "--only" => only = true,
             "-h" | "--help" => {
                 eprintln!("bdp-issue-serve [--port <p>] [--scope <name>] [--only]");
@@ -34,7 +38,10 @@ async fn main() -> std::io::Result<()> {
 
     // The public base names the primary port.
     let base = format!("http://127.0.0.1:{primary}");
-    let server = IssueServer::named(InMemScope::new(&scope_name), base.clone(), &scope_name);
+    let mut server = IssueServer::named(InMemScope::new(&scope_name), base.clone(), &scope_name);
+    if let Some(dt) = default_type {
+        server = server.with_default_type(dt);
+    }
 
     let mut listeners = Vec::new();
     for p in &ports {

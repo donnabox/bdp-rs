@@ -38,6 +38,10 @@ mod generated {
 struct Discovery {
     #[serde(default)]
     packs: Vec<Pack>,
+    /// Scope-level deployment default create type (decision B) — a runtime fact from discovery, not
+    /// a pack hint. Absent offline (the static catalog carries only `packs`).
+    #[serde(rename = "defaultType", default)]
+    default_type: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -178,12 +182,12 @@ async fn main() {
     // Resolve the server from argv/$BDP_SERVER/saved-default BEFORE building the tree, so the
     // discovered pack commands appear in `--help` too.
     let server = preresolve_server(&argv);
-    let packs = fetch_packs(&server).await; // best-effort; empty when the backend is unreachable
+    let (packs, scope_default) = fetch_catalog(&server).await; // best-effort; static fallback offline
 
     let cmd = build_cli(&packs);
     let matches = cmd.get_matches_from(&argv);
 
-    if let Err(e) = dispatch(&matches, &packs).await {
+    if let Err(e) = dispatch(&matches, &packs, scope_default.as_deref()).await {
         eprintln!("bdp: {e:#}");
         std::process::exit(1);
     }
@@ -345,7 +349,7 @@ fn op_leaf_cmd(name: &str, op: &OpDesc) -> Command {
 // dispatch
 // =============================================================================
 
-async fn dispatch(m: &ArgMatches, packs: &[Pack]) -> Result<()> {
+async fn dispatch(m: &ArgMatches, packs: &[Pack], scope_default: Option<&str>) -> Result<()> {
     let server = resolve_server(m)?;
     let pretty = !m.get_flag("raw");
     let (path, leaf) = matched_path(m);
@@ -387,14 +391,14 @@ async fn dispatch(m: &ArgMatches, packs: &[Pack]) -> Result<()> {
                 let args = parse_json(leaf.get_one::<String>("arguments").unwrap(), "--arguments")?;
                 return finish(do_call(&server, name, lower_arguments(&args)?, leaf.get_one::<String>("principal").map(String::as_str), leaf.get_flag("async")).await?, pretty);
             }
-            "create" => return do_create(&server, pretty, root_pack_base(packs), leaf).await,
+            "create" => return do_create(&server, pretty, root_pack_base(packs), scope_default, leaf).await,
             _ => {}
         }
     }
 
     // a pack-prefixed `create`, or a mounted pack operation
     if let Some(base) = find_create(packs, &path) {
-        return do_create(&server, pretty, Some(base), leaf).await;
+        return do_create(&server, pretty, Some(base), scope_default, leaf).await;
     }
     if let Some((_, op)) = find_op(packs, &path) {
         return dispatch_op(&server, pretty, op, leaf).await;
@@ -447,18 +451,20 @@ fn find_create<'a>(packs: &'a [Pack], path: &[String]) -> Option<(&'a Pack, &'a 
 /// create — the type is REQUIRED (no catalog default): `--type <path>` (+ raw `--body`), or the
 /// typed base via `--kind <leaf>` (+ typed flags), or a deployment `$BDP_DEFAULT_TYPE`. A bare
 /// `create` with none faults, listing the creatable types. `cli.edge` flags add relationships after.
-async fn do_create(server: &str, pretty: bool, base: Option<(&Pack, &TypeDesc)>, leaf: &ArgMatches) -> Result<()> {
+async fn do_create(server: &str, pretty: bool, base: Option<(&Pack, &TypeDesc)>, scope_default: Option<&str>, leaf: &ArgMatches) -> Result<()> {
     let edges: &[EdgeDesc] = base.map(|(_, b)| b.edges.as_slice()).unwrap_or(&[]);
     let mut req = if let Some(ty) = leaf.get_one::<String>("type") {
         let body = parse_json(leaf.get_one::<String>("body").map(String::as_str).unwrap_or("{}"), "--body")?;
         json!({ "type": ty, "body": strip_ro(body) })
     } else if let Some((pack, base)) = base {
-        // precedence: --type > --kind > $BDP_DEFAULT_TYPE (deployment) > cli.defaultType (relaxed
-        // catalog hint) > fault listing the creatable types.
+        // precedence (decision B): --type/--kind (explicit) > $BDP_DEFAULT_TYPE (client override) >
+        // scope `defaultType` (deployment, from discovery) > catalog cli.defaultType (held off) > fault.
         let ty = if let Some(k) = leaf.get_one::<String>("kind") {
             format!("{}/{}", pack.name, k)
         } else if let Some(d) = deployment_default_type() {
             d
+        } else if let Some(d) = scope_default {
+            d.to_string()
         } else if let Some(d) = &base.cli.default_type {
             d.clone()
         } else {
@@ -702,15 +708,15 @@ fn resolve_server(m: &ArgMatches) -> Result<String> {
     Ok(load_default().unwrap_or_else(|| DEFAULT_SERVER.to_string()))
 }
 
-/// The connected service's packs — live discovery when reachable, else the bundled STATIC catalog
-/// (bootstrap: the CLI renders typed commands even when it can't reach a live endpoint; this static
-/// catalog is also what enables build-time codegen of typed commands).
-async fn fetch_packs(server: &str) -> Vec<Pack> {
+/// The connected service's packs + scope default-type — live discovery when reachable, else the
+/// bundled STATIC catalog (packs only; the scope `defaultType` is a runtime fact, absent offline).
+async fn fetch_catalog(server: &str) -> (Vec<Pack>, Option<String>) {
     match get(server, "/sys/capabilities").await {
-        Ok(resp) if resp.status == 200 => {
-            serde_json::from_slice::<Discovery>(&resp.body).map(|d| d.packs).unwrap_or_else(|_| bootstrap_packs())
-        }
-        _ => bootstrap_packs(),
+        Ok(resp) if resp.status == 200 => match serde_json::from_slice::<Discovery>(&resp.body) {
+            Ok(d) => (d.packs, d.default_type),
+            Err(_) => (bootstrap_packs(), None),
+        },
+        _ => (bootstrap_packs(), None),
     }
 }
 

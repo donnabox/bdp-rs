@@ -198,11 +198,12 @@ pub fn issue_pack() -> Pack {
         r#type: "issue".into(),
         extends: None,
         bead: true,
-        is_abstract: true, // instantiate a concrete subtype (relaxed default: cli.defaultType)
+        is_abstract: true, // instantiate a concrete subtype; the create default is a SCOPE fact (discovery)
         summary: Some("A unit of work.".into()),
-        // cli.defaultType (RELAXED form): `bdp create "<title>"` → issue/task, overridable by
-        // --kind / --type / $BDP_DEFAULT_TYPE. (Donna's Open: keep as a catalog hint vs deployment-only.)
-        cli: TypeCli { default_type: Some("issue/task".into()) },
+        // No catalog `cli.defaultType` — decision B (spec-pure): the create default is a scope-level
+        // deployment fact advertised in discovery (`defaultType`), not a pack/catalog hint. The
+        // TypeCli hook stays in the schema, held OFF, for a future portable pack-shipped default.
+        cli: TypeCli::default(),
         // cli.edge sugar: --blocks/--blocked-by add a Blocks dependency after create (Camp B:
         // source blocks target). --blocks TARGET → this issue blocks TARGET (TARGET gets blocked).
         edges: vec![

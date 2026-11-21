@@ -324,9 +324,6 @@
         {
           "abstract": true,
           "bead": true,
-          "cli": {
-            "defaultType": "issue/task"
-          },
           "edges": [
             {
               "args": {

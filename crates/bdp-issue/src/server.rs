@@ -27,6 +27,9 @@ pub struct IssueServer {
     scope: InMemScope,
     base: String,
     scope_name: String,
+    /// Scope-level deployment default create type (decision B) — advertised in discovery as
+    /// `defaultType`, read by the CLI for a bare `create`. A per-scope RUNTIME fact, not a pack hint.
+    default_type: Option<String>,
 }
 
 impl IssueServer {
@@ -35,7 +38,13 @@ impl IssueServer {
     }
 
     pub fn named(scope: InMemScope, base: impl Into<String>, scope_name: impl Into<String>) -> Self {
-        Self { scope, base: base.into(), scope_name: scope_name.into() }
+        Self { scope, base: base.into(), scope_name: scope_name.into(), default_type: None }
+    }
+
+    /// Set the scope-level deployment default create type (the DEV deployment advertises issue/task).
+    pub fn with_default_type(mut self, t: impl Into<String>) -> Self {
+        self.default_type = Some(t.into());
+        self
     }
 
     pub async fn serve(&self, listener: tokio::net::TcpListener) -> std::io::Result<()> {
@@ -76,7 +85,7 @@ impl IssueServer {
         let mut caps = bdp_protocol::wire::caps_to_wire(&self.scope.capabilities());
         // the HTTP server also serves `call` (sync) over the pack ops — advertise it.
         caps.push(bdp_protocol::wire::WireCapability::Call { async_supported: false });
-        let doc = json!({
+        let mut doc = json!({
             "scope": self.scope_name,
             "base": self.base,
             "repModel": "rep<T>",              // v0.2.3 shape (body/type/authority), not the old spike
@@ -84,6 +93,10 @@ impl IssueServer {
             "operations": pack::OPERATIONS,    // bare op-path catalog (back-compat); `packs` has signatures
             "packs": crate::catalog::catalog().packs,
         });
+        // scope-level deployment default create type (decision B) — a runtime fact, not in `packs`.
+        if let Some(dt) = &self.default_type {
+            doc["defaultType"] = json!(dt);
+        }
         json_resp(200, &doc)
     }
 
