@@ -303,19 +303,32 @@ struct DepEdge {
     kind: String,
 }
 
+/// An annotation edge (IssueLabel / IssueComment): its own id + the issue it points AT.
+struct AnnEdge {
+    id: String,
+    issue: String,
+}
+
 struct Graph {
     issues: Vec<IssueNode>,
     deps: Vec<DepEdge>,
+    labels: Vec<AnnEdge>,
+    comments: Vec<AnnEdge>,
 }
 
 impl Graph {
     fn load(scope: &InMemScope) -> Self {
         let mut issues = Vec::new();
         let mut deps = Vec::new();
+        let mut labels = Vec::new();
+        let mut comments = Vec::new();
         for id in scope.current_ids() {
             if let Some((kind_path, props)) = scope.current_resource(&id) {
                 let kind = kind_path.join("/");
+                let target_issue = || props.get("issue").and_then(|v| v.get("id")).and_then(|v| v.as_str()).unwrap_or_default().to_string();
                 match kind_path.first().map(String::as_str) {
+                    // a real issue's first kind segment is exactly "issue" (subtypes are "issue/<x>");
+                    // "issuecomment"/"issuelabel" are their OWN first segments, so this never confuses them.
                     Some("issue") => issues.push(IssueNode {
                         id,
                         kind,
@@ -328,11 +341,22 @@ impl Graph {
                         let target = props.get("target").and_then(|v| v.get("id")).and_then(|v| v.as_str()).unwrap_or_default().to_string();
                         deps.push(DepEdge { id, source, target, kind });
                     }
+                    Some("issuelabel") => labels.push(AnnEdge { issue: target_issue(), id }),
+                    Some("issuecomment") => comments.push(AnnEdge { issue: target_issue(), id }),
                     _ => {}
                 }
             }
         }
-        Graph { issues, deps }
+        Graph { issues, deps, labels, comments }
+    }
+
+    /// The reverse-lookup projections for an issue (⚑Q6, materialize-all for play): the ids of the
+    /// labels / comments pointing AT it and the dependency edges sourced FROM it.
+    fn projections(&self, issue_id: &str) -> (Vec<String>, Vec<String>, Vec<String>) {
+        let labels = self.labels.iter().filter(|a| a.issue == issue_id).map(|a| a.id.clone()).collect();
+        let comments = self.comments.iter().filter(|a| a.issue == issue_id).map(|a| a.id.clone()).collect();
+        let deps = self.deps.iter().filter(|d| d.source == issue_id).map(|d| d.id.clone()).collect();
+        (labels, comments, deps)
     }
 
     fn closed(&self, id: &str) -> bool {
@@ -489,22 +513,38 @@ async fn rep_of(scope: &InMemScope, id: &str, _sel: Option<()>) -> Result<WireRe
     Ok(materialize(scope, &rep))
 }
 
-/// Fold computed fields into an issue's body on read; pass non-issues through unchanged.
+/// Fold computed fields into an issue's body on read (⚑Q6: materialize-all, READ-ONLY); pass
+/// non-issues (incl. `issuecomment`/`issuelabel`/`dependency`) through unchanged.
 pub fn materialize(scope: &InMemScope, rep: &p::Representation) -> WireRep {
     if let p::Representation::Bead { id, kind, properties, .. } = rep {
-        if kind.0.starts_with("issue") {
+        if is_issue_kind(&kind.0) {
             let mut body: serde_json::Value = serde_json::from_slice(&properties.0).unwrap_or_else(|_| json!({}));
             if let serde_json::Value::Object(map) = &mut body {
                 let g = Graph::load(scope);
                 let n = g.block_count(&id.id.0);
                 map.insert("isBlocked".to_string(), json!(n > 0));
                 map.insert("blockedByCount".to_string(), json!(n));
+                let (labels, comments, deps) = g.projections(&id.id.0);
+                map.insert("labels".to_string(), ref_array(&labels));
+                map.insert("comments".to_string(), ref_array(&comments));
+                map.insert("dependencies".to_string(), ref_array(&deps));
             }
             let raw = RawValue::from_string(body.to_string()).unwrap();
             return WireRep::from_bead(rep, Some(raw));
         }
     }
     WireRep::from_bead(rep, None)
+}
+
+/// A kind path names an Issue (and not `issuecomment`/`issuelabel`) iff it is exactly `issue` or a
+/// subtype path `issue/<x>`.
+fn is_issue_kind(kind: &str) -> bool {
+    kind == "issue" || kind.starts_with("issue/")
+}
+
+/// Render a list of resource ids as an array of bare refs `[{"id":"…"}, …]`.
+fn ref_array(ids: &[String]) -> serde_json::Value {
+    serde_json::Value::Array(ids.iter().map(|id| json!({ "id": id })).collect())
 }
 
 async fn reps_outcome(scope: &InMemScope, ids: &[String]) -> Result<WireOutcome, PreDispatch> {

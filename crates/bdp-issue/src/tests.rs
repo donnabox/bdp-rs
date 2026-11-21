@@ -223,6 +223,37 @@ async fn comment_is_rev_neutral_on_the_issue() {
 }
 
 #[tokio::test]
+async fn computed_projections_materialize_into_body() {
+    let s = srv();
+    create_issue(&s, "i", "issue/task", json!({ "title": "x", "status": "open", "priority": 2 })).await;
+    create_issue(&s, "dep-target", "issue/task", json!({ "title": "d", "status": "open", "priority": 2 })).await;
+
+    // a comment (via the op) and a label (via generic create sugar) pointing at `i`
+    s.handle(req("POST", "/issue/comment:call", json!({
+        "arguments": [{ "name": "issue", "value": { "id": "i" } }, { "name": "body", "value": "hi" }]
+    }))).await;
+    s.handle(req("POST", "/", json!({
+        "requestedId": { "id": "lbl-urgent" }, "type": "issuelabel",
+        "body": { "issue": { "id": "i" }, "name": "urgent" }
+    }))).await;
+    // a dependency sourced from `i`
+    s.handle(req("POST", "/issue/dep/add:call", json!({
+        "arguments": [{ "name": "source", "value": { "id": "i" } }, { "name": "target", "value": { "id": "dep-target" } }, { "name": "type", "value": "Related" }]
+    }))).await;
+
+    let rep = body_json(&s.handle(req("GET", "/i", Value::Null)).await);
+    let b = &rep["body"];
+    assert_eq!(b["comments"].as_array().unwrap().len(), 1, "comments projection");
+    assert_eq!(b["labels"][0]["id"], "lbl-urgent", "labels projection is a ref array");
+    assert_eq!(b["dependencies"].as_array().unwrap().len(), 1, "dependencies projection");
+
+    // a comment/label resource itself must NOT get issue computed fields folded in
+    let lbl = body_json(&s.handle(req("GET", "/lbl-urgent", Value::Null)).await);
+    assert!(lbl["body"].get("isBlocked").is_none(), "issuelabel must not be treated as an Issue");
+    assert_eq!(lbl["type"], "issuelabel");
+}
+
+#[tokio::test]
 async fn put_then_patch_roundtrip() {
     let s = srv();
     s.handle(req("PUT", "/p1", json!({ "type": "issue/task", "body": { "title": "v1", "status": "open", "priority": 2 } }))).await;
