@@ -58,6 +58,18 @@ Positional args, `-s/-p/-d/-a` aliases, and defaults (`status`→open, `priority
 the service's `cli` hints; the operations and their domain-error sets come from the op signatures.
 Point `bdp` at a different service with different packs and the command surface changes to match.
 
+**Placement & naming** honor the catalog's `cli` hints: a pack with `cli.mount: "/"` mounts its
+commands **flat** at the top level, so the Issue pack gives `bdp ready`, `bdp claim <ref>`,
+`bdp create "<title>"` directly (no `bdp issue …` prefix). Each op's `cli.name` is its command name
+(spaces nest: `issue/dep/add` → `bdp dep add`). `cli.defaultType` sets what `bdp create "<title>"`
+makes (issue/task) when `--kind`/`--type` are omitted; `--type <path>` creates any type with a raw
+`--body`.
+
+**Static bootstrap:** the catalog (`crates/bdp-cli/catalog.json`, same shape as `/sys/capabilities`)
+is bundled at build time. When a live endpoint is unreachable, `bdp` renders its typed commands from
+this static catalog — so `bdp ready --help` works offline, and it's the basis for build-time codegen
+of statically-checked commands.
+
 Pair it with the reference backend in this workspace:
 `bdp-issue-serve --port 8787` (crate `bdp-issue`), then `bdp scope-inspect`.
 

@@ -36,16 +36,35 @@ struct Discovery {
 struct Pack {
     name: String,
     #[serde(default)]
+    cli: PackCli,
+    #[serde(default)]
     types: Vec<TypeDesc>,
     #[serde(default)]
     operations: Vec<OpDesc>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
+struct PackCli {
+    /// Where the pack's commands mount: "/" = top-level (flat), else a prefix (default = pack name).
+    mount: Option<String>,
+}
+impl Default for PackCli {
+    fn default() -> Self { PackCli { mount: None } }
+}
+
+#[derive(Debug, Clone, Deserialize)]
 struct TypeDesc {
     r#type: String,
     #[serde(default)]
+    cli: TypeCli,
+    #[serde(default)]
     properties: Vec<PropDesc>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+struct TypeCli {
+    #[serde(rename = "defaultType")]
+    default_type: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -70,9 +89,39 @@ struct CliHints {
 struct OpDesc {
     path: String,
     #[serde(default)]
+    cli: OpCli,
+    #[serde(default)]
     summary: String,
     #[serde(default)]
     parameters: Vec<ParamDesc>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+struct OpCli {
+    /// The command name; spaces nest (`"dep add"` → `bdp dep add`). Default: path minus pack prefix.
+    name: Option<String>,
+}
+
+impl Pack {
+    /// The command path prefix this pack mounts under: [] for "/", else the mount/pack-name split.
+    fn mount_prefix(&self) -> Vec<String> {
+        match self.cli.mount.as_deref() {
+            Some("/") => vec![],
+            Some(m) => m.split('/').filter(|s| !s.is_empty()).map(String::from).collect(),
+            None => vec![self.name.clone()],
+        }
+    }
+}
+
+impl OpDesc {
+    /// The command-path segments for this op (its `cli.name` split on spaces, or the path minus the
+    /// first segment).
+    fn verb_segments(&self) -> Vec<String> {
+        match &self.cli.name {
+            Some(n) => n.split(' ').filter(|s| !s.is_empty()).map(String::from).collect(),
+            None => self.path.split('/').skip(1).map(String::from).collect(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -123,18 +172,13 @@ fn build_cli(packs: &[Pack]) -> Command {
         .arg(Arg::new("raw").long("raw").global(true).action(ArgAction::SetTrue).help("Emit raw (not pretty) JSON"))
         .arg(Arg::new("principal").long("principal").global(true).help("Acting principal id (rides in a call's provenance)"));
 
-    // ---- generic verbs (the core BDP primitives) ----
+    // ---- generic verbs (the universal BDP primitives; create is unified below) ----
     cmd = cmd
         .subcommand(Command::new("connect").about("Save a default backend after reading its discovery")
             .arg(Arg::new("url").help("Backend base URL to save (omit to show current)"))
             .arg(Arg::new("clear").long("clear").action(ArgAction::SetTrue).help("Forget the saved default")))
         .subcommand(Command::new("scope-inspect").visible_alias("inspect").visible_alias("discover")
             .about("Read the backend's discovery document (capabilities + packs)"))
-        .subcommand(Command::new("create").about("create — admit a new resource (generic)")
-            .arg(Arg::new("type").long("type").required(true).help("Resource type path, e.g. issue/task"))
-            .arg(Arg::new("id").long("id").help("Exact caller-proposed id"))
-            .arg(Arg::new("body").long("body").default_value("{}").help("Body JSON"))
-            .arg(Arg::new("metadata").long("metadata").help("Metadata JSON")))
         .subcommand(Command::new("show").about("show — read a resource (GET /<id>)")
             .arg(Arg::new("reference").required(true))
             .arg(Arg::new("revision").long("revision")))
@@ -158,70 +202,62 @@ fn build_cli(packs: &[Pack]) -> Command {
             .arg(Arg::new("arguments").long("arguments").default_value("{}").help("One JSON object {name: value}"))
             .arg(Arg::new("async").long("async").action(ArgAction::SetTrue)));
 
-    // ---- typed pack commands (generated from discovery) ----
+    // unified `create` — typed from the "/"-mounted pack's base type (if any), else generic.
+    cmd = cmd.subcommand(create_cmd(root_pack_base(packs)));
+
+    // ---- typed pack commands, placed per `cli.mount` ----
     for pack in packs {
-        cmd = cmd.subcommand(build_pack_cmd(pack));
+        let prefix = pack.mount_prefix();
+        let nodes = pack_op_nodes(pack);
+        if prefix.is_empty() {
+            for n in nodes { cmd = cmd.subcommand(n); } // flat (mount "/")
+        } else {
+            // nest under the prefix (one level — e.g. mount "issue")
+            let mut group = Command::new(leak(prefix.join(" "))).about(leak(format!("The '{}' pack", pack.name)))
+                .subcommand_required(true).arg_required_else_help(true);
+            if let Some(base) = pack.types.iter().find(|t| t.r#type == pack.name) {
+                group = group.subcommand(create_cmd(Some((pack, base))));
+            }
+            for n in nodes { group = group.subcommand(n); }
+            cmd = cmd.subcommand(group);
+        }
     }
     cmd
 }
 
-/// Build the `bdp <pack>` subcommand: a typed `create` (from the base type's property hints) plus a
-/// subcommand per operation (nested one level for `pack/<group>/<verb>` paths like `issue/dep/add`).
-fn build_pack_cmd(pack: &Pack) -> Command {
-    let mut c = Command::new(leak(pack.name.clone()))
-        .about(leak(format!("The '{}' pack (discovered)", pack.name)))
-        .subcommand_required(true)
-        .arg_required_else_help(true);
+/// The "/"-mounted pack and its base type, if a pack mounts flat (so `create` is typed at root).
+fn root_pack_base(packs: &[Pack]) -> Option<(&Pack, &TypeDesc)> {
+    packs.iter().filter(|p| p.mount_prefix().is_empty())
+        .find_map(|p| p.types.iter().find(|t| t.r#type == p.name).map(|t| (p, t)))
+}
 
-    // typed `create` from the base (pack-named) type's properties
-    if let Some(base) = pack.types.iter().find(|t| t.r#type == pack.name) {
-        let mut create = Command::new("create").about(leak(format!("Create a '{}' (typed from the pack schema)", pack.name)))
-            .arg(Arg::new("kind").long("kind").help(leak(format!("Concrete subtype leaf (default task), e.g. bug → {}/bug", pack.name))))
-            .arg(Arg::new("id").long("id").help("Exact caller-proposed id"))
-            .arg(Arg::new("metadata").long("metadata").help("Metadata JSON"));
+/// The `create` command: when `base` is some, it carries that type's typed property flags + --kind;
+/// it always also accepts --type (arbitrary type override) + --body/--id/--metadata.
+fn create_cmd(base: Option<(&Pack, &TypeDesc)>) -> Command {
+    let mut c = Command::new("create").about("create — admit a new resource")
+        .arg(Arg::new("type").long("type").help("Explicit resource type path (overrides the typed default)"))
+        .arg(Arg::new("kind").long("kind").help("Concrete subtype leaf (e.g. bug)"))
+        .arg(Arg::new("body").long("body").help("Raw body JSON (used with --type)"))
+        .arg(Arg::new("id").long("id").help("Exact caller-proposed id"))
+        .arg(Arg::new("metadata").long("metadata").help("Metadata JSON"));
+    if let Some((_, base)) = base {
         for p in &base.properties {
-            create = create.arg(prop_arg(p));
+            c = c.arg(prop_arg(p));
         }
-        c = c.subcommand(create);
-    }
-
-    // operations: group by the segment after the pack name
-    use std::collections::BTreeMap;
-    let mut groups: BTreeMap<String, Vec<&OpDesc>> = BTreeMap::new();
-    let mut direct: Vec<&OpDesc> = Vec::new();
-    for op in &pack.operations {
-        let rest: Vec<&str> = op.path.split('/').skip(1).collect(); // after the pack name
-        match rest.as_slice() {
-            [_verb] => direct.push(op),
-            [group, _verb] => groups.entry(group.to_string()).or_default().push(op),
-            _ => direct.push(op), // deeper paths: fall back to a flat verb (joined)
-        }
-    }
-    for op in direct {
-        c = c.subcommand(op_cmd(op));
-    }
-    for (group, ops) in groups {
-        let mut g = Command::new(leak(group.clone())).about(leak(format!("'{group}' operations"))).subcommand_required(true).arg_required_else_help(true);
-        for op in ops {
-            g = g.subcommand(op_cmd(op));
-        }
-        c = c.subcommand(g);
     }
     c
 }
 
 /// A clap Arg for a type property, honoring cli hints (positional index / alias letter / default).
 fn prop_arg(p: &PropDesc) -> Arg {
-    let name: &'static str = Box::leak(p.name.clone().into_boxed_str());
+    let name: &'static str = leak(p.name.clone());
     let mut a = Arg::new(name);
     if let Some(pos) = p.cli.positional {
         a = a.index((pos + 1) as usize).required(p.required);
     } else {
         a = a.long(name);
         if let Some(al) = &p.cli.alias {
-            if let Some(ch) = al.chars().next() {
-                a = a.short(ch);
-            }
+            if let Some(ch) = al.chars().next() { a = a.short(ch); }
         }
     }
     if let Some(d) = &p.cli.default {
@@ -230,17 +266,43 @@ fn prop_arg(p: &PropDesc) -> Arg {
     a.help(leak(format!("{} ({})", p.name, p.r#type)))
 }
 
-/// The leaf command for one operation: positional params by cli.positional, the rest as flags.
-fn op_cmd(op: &OpDesc) -> Command {
-    let verb = op.path.rsplit('/').next().unwrap_or(&op.path).to_string();
-    let mut c = Command::new(leak(verb)).about(leak(op.summary.clone()));
+/// The top-level op command nodes for a pack, keyed by `cli.name` (first segment groups; the rest
+/// nests one level). Returns the leaf/group commands to mount (flat or under the pack prefix).
+fn pack_op_nodes(pack: &Pack) -> Vec<Command> {
+    use std::collections::BTreeMap;
+    let mut direct: Vec<Command> = Vec::new();
+    let mut groups: BTreeMap<String, Vec<(String, &OpDesc)>> = BTreeMap::new();
+    for op in &pack.operations {
+        let segs = op.verb_segments();
+        match segs.len() {
+            0 => {}
+            1 => direct.push(op_leaf_cmd(&segs[0], op)),
+            _ => groups.entry(segs[0].clone()).or_default().push((segs[1..].join(" "), op)),
+        }
+    }
+    let mut out = direct;
+    for (group, leaves) in groups {
+        let mut g = Command::new(leak(group.clone())).about(leak(format!("'{group}' operations")))
+            .subcommand_required(true).arg_required_else_help(true);
+        for (leaf_name, op) in leaves {
+            g = g.subcommand(op_leaf_cmd(&leaf_name, op));
+        }
+        out.push(g);
+    }
+    out
+}
+
+/// A leaf command for one operation with an explicit name: positional params by cli.positional,
+/// the rest as flags.
+fn op_leaf_cmd(name: &str, op: &OpDesc) -> Command {
+    let mut c = Command::new(leak(name.to_string())).about(leak(op.summary.clone()));
     for p in &op.parameters {
-        let name: &'static str = leak(p.name.clone());
-        let mut a = Arg::new(name);
+        let pname: &'static str = leak(p.name.clone());
+        let mut a = Arg::new(pname);
         if let Some(pos) = p.cli.positional {
             a = a.index((pos + 1) as usize).required(p.required);
         } else {
-            a = a.long(name);
+            a = a.long(pname);
         }
         c = c.arg(a.help(leak(format!("{} ({})", p.name, p.r#type))));
     }
@@ -254,101 +316,139 @@ fn op_cmd(op: &OpDesc) -> Command {
 async fn dispatch(m: &ArgMatches, packs: &[Pack]) -> Result<()> {
     let server = resolve_server(m)?;
     let pretty = !m.get_flag("raw");
-    let (name, sub) = m.subcommand().ok_or_else(|| anyhow!("no subcommand"))?;
+    let (path, leaf) = matched_path(m);
+    let head = path.first().map(String::as_str).unwrap_or("");
 
-    // a discovered pack?
-    if let Some(pack) = packs.iter().find(|p| p.name == name) {
-        return dispatch_pack(&server, pretty, pack, sub).await;
-    }
-
-    match name {
-        "connect" => cmd_connect(m, sub, pretty).await,
-        "scope-inspect" => finish(get(&server, "/sys/capabilities").await?, pretty),
-        "create" => {
-            let body = parse_json(sub.get_one::<String>("body").unwrap(), "--body")?;
-            let mut req = json!({ "type": sub.get_one::<String>("type").unwrap(), "body": strip_ro(body) });
-            if let Some(id) = sub.get_one::<String>("id") { req["requestedId"] = json!({ "id": id }); }
-            if let Some(md) = sub.get_one::<String>("metadata") { req["metadata"] = parse_json(md, "--metadata")?; }
-            finish(post(&server, "/", &req, vec![]).await?, pretty)
-        }
-        "show" => {
-            let r = sub.get_one::<String>("reference").unwrap();
-            let path = match sub.get_one::<String>("revision") {
-                Some(rev) => format!("/{}?revision={}", enc(r), enc(rev)),
-                None => format!("/{}", enc(r)),
-            };
-            finish(get(&server, &path).await?, pretty)
-        }
-        "list" => finish(get(&server, &list_path(sub)?).await?, pretty),
-        "update" => {
-            let r = sub.get_one::<String>("reference").unwrap();
-            let set: Vec<String> = collect(sub, "set-property");
-            let unset: Vec<String> = collect(sub, "unset-property");
-            let patch_doc = build_patch(&set, &unset, sub.get_one::<String>("patch").map(String::as_str))?;
-            let mut headers = vec![("content-type".into(), "application/json-patch+json".into())];
-            if let Some(rev) = sub.get_one::<String>("if-revision") { headers.push(("if-match".into(), format!("\"{rev}\""))); }
-            finish(send(&server, "PATCH", &format!("/{}", enc(r)), serde_json::to_vec(&patch_doc)?, headers).await?, pretty)
-        }
-        "delete" => {
-            let r = sub.get_one::<String>("reference").unwrap();
-            if !sub.get_flag("force") {
-                println!("{}", json!({ "preview": "delete", "reference": r, "note": "nothing deleted — re-run with --force" }));
-                return Ok(());
+    // generic verbs (single-segment; `create` is unified with the root pack's typed create)
+    if path.len() == 1 {
+        match head {
+            "connect" => return cmd_connect(m, leaf, pretty).await,
+            "scope-inspect" => return finish(get(&server, "/sys/capabilities").await?, pretty),
+            "show" => {
+                let r = leaf.get_one::<String>("reference").unwrap();
+                let p = match leaf.get_one::<String>("revision") {
+                    Some(rev) => format!("/{}?revision={}", enc(r), enc(rev)),
+                    None => format!("/{}", enc(r)),
+                };
+                return finish(get(&server, &p).await?, pretty);
             }
-            let mut headers = vec![];
-            if let Some(rev) = sub.get_one::<String>("if-revision") { headers.push(("if-match".into(), format!("\"{rev}\""))); }
-            finish(send(&server, "DELETE", &format!("/{}", enc(r)), vec![], headers).await?, pretty)
+            "list" => return finish(get(&server, &list_path(leaf)?).await?, pretty),
+            "update" => {
+                let r = leaf.get_one::<String>("reference").unwrap();
+                let patch_doc = build_patch(&collect(leaf, "set-property"), &collect(leaf, "unset-property"), leaf.get_one::<String>("patch").map(String::as_str))?;
+                let mut headers = vec![("content-type".into(), "application/json-patch+json".into())];
+                if let Some(rev) = leaf.get_one::<String>("if-revision") { headers.push(("if-match".into(), format!("\"{rev}\""))); }
+                return finish(send(&server, "PATCH", &format!("/{}", enc(r)), serde_json::to_vec(&patch_doc)?, headers).await?, pretty);
+            }
+            "delete" => {
+                let r = leaf.get_one::<String>("reference").unwrap();
+                if !leaf.get_flag("force") {
+                    println!("{}", json!({ "preview": "delete", "reference": r, "note": "nothing deleted — re-run with --force" }));
+                    return Ok(());
+                }
+                let mut headers = vec![];
+                if let Some(rev) = leaf.get_one::<String>("if-revision") { headers.push(("if-match".into(), format!("\"{rev}\""))); }
+                return finish(send(&server, "DELETE", &format!("/{}", enc(r)), vec![], headers).await?, pretty);
+            }
+            "call" => {
+                let name = leaf.get_one::<String>("name").unwrap();
+                let args = parse_json(leaf.get_one::<String>("arguments").unwrap(), "--arguments")?;
+                return finish(do_call(&server, name, lower_arguments(&args)?, leaf.get_one::<String>("principal").map(String::as_str), leaf.get_flag("async")).await?, pretty);
+            }
+            "create" => return do_create(&server, pretty, root_pack_base(packs), leaf).await,
+            _ => {}
         }
-        "call" => {
-            let name = sub.get_one::<String>("name").unwrap();
-            let args = parse_json(sub.get_one::<String>("arguments").unwrap(), "--arguments")?;
-            finish(do_call(&server, name, lower_arguments(&args)?, sub.get_one::<String>("principal").map(String::as_str), sub.get_flag("async")).await?, pretty)
-        }
-        other => bail!("unknown command '{other}'"),
     }
+
+    // a pack-prefixed `create`, or a mounted pack operation
+    if let Some(base) = find_create(packs, &path) {
+        return do_create(&server, pretty, Some(base), leaf).await;
+    }
+    if let Some((_, op)) = find_op(packs, &path) {
+        return dispatch_op(&server, pretty, op, leaf).await;
+    }
+    bail!("unknown command: {}", path.join(" "))
 }
 
-/// Dispatch a discovered pack subcommand: `create` → POST /, an op → POST /<path>:call.
-async fn dispatch_pack(server: &str, pretty: bool, pack: &Pack, sub: &ArgMatches) -> Result<()> {
-    let (verb, leaf) = sub.subcommand().ok_or_else(|| anyhow!("'{}' needs a subcommand", pack.name))?;
+/// Walk the matched subcommand chain to the leaf, returning its command path + the leaf matches.
+fn matched_path(m: &ArgMatches) -> (Vec<String>, &ArgMatches) {
+    let mut path = Vec::new();
+    let mut cur = m;
+    while let Some((name, sub)) = cur.subcommand() {
+        path.push(name.to_string());
+        cur = sub;
+    }
+    (path, cur)
+}
 
-    if verb == "create" {
-        let base = pack.types.iter().find(|t| t.r#type == pack.name)
-            .ok_or_else(|| anyhow!("pack '{}' has no base type", pack.name))?;
-        let kind = leaf.get_one::<String>("kind").cloned().unwrap_or_else(|| "task".to_string());
-        let ty = format!("{}/{}", pack.name, kind);
+/// Find the operation a matched command path names (`mount_prefix` + `cli.name` segments).
+fn find_op<'a>(packs: &'a [Pack], path: &[String]) -> Option<(&'a Pack, &'a OpDesc)> {
+    for pack in packs {
+        let prefix = pack.mount_prefix();
+        for op in &pack.operations {
+            let mut full = prefix.clone();
+            full.extend(op.verb_segments());
+            if full == path {
+                return Some((pack, op));
+            }
+        }
+    }
+    None
+}
+
+/// Find a pack-prefixed `create` (for packs mounted under a prefix, not flat at root).
+fn find_create<'a>(packs: &'a [Pack], path: &[String]) -> Option<(&'a Pack, &'a TypeDesc)> {
+    for pack in packs {
+        let prefix = pack.mount_prefix();
+        if prefix.is_empty() { continue; }
+        let mut full = prefix.clone();
+        full.push("create".into());
+        if full == path {
+            if let Some(base) = pack.types.iter().find(|t| t.r#type == pack.name) {
+                return Some((pack, base));
+            }
+        }
+    }
+    None
+}
+
+/// create — explicit --type + raw --body, else the typed base (cli.defaultType or --kind + flags).
+async fn do_create(server: &str, pretty: bool, base: Option<(&Pack, &TypeDesc)>, leaf: &ArgMatches) -> Result<()> {
+    let mut req = if let Some(ty) = leaf.get_one::<String>("type") {
+        let body = parse_json(leaf.get_one::<String>("body").map(String::as_str).unwrap_or("{}"), "--body")?;
+        json!({ "type": ty, "body": strip_ro(body) })
+    } else if let Some((pack, base)) = base {
+        let ty = match leaf.get_one::<String>("kind") {
+            Some(k) => format!("{}/{}", pack.name, k),
+            None => base.cli.default_type.clone().unwrap_or_else(|| format!("{}/task", pack.name)),
+        };
         let mut body = serde_json::Map::new();
         for p in &base.properties {
             if let Some(v) = leaf.get_one::<String>(&p.name) {
                 body.insert(p.name.clone(), coerce(v, &p.r#type));
             }
         }
-        let mut req = json!({ "type": ty, "body": Value::Object(body) });
-        if let Some(id) = leaf.get_one::<String>("id") { req["requestedId"] = json!({ "id": id }); }
-        if let Some(md) = leaf.get_one::<String>("metadata") { req["metadata"] = parse_json(md, "--metadata")?; }
-        return finish(post(server, "/", &req, vec![]).await?, pretty);
-    }
-
-    // an operation: reconstruct its path and find it in the pack
-    let (op_path, op_leaf) = match leaf.subcommand() {
-        Some((inner_verb, inner)) => (format!("{}/{}/{}", pack.name, verb, inner_verb), inner),
-        None => (format!("{}/{}", pack.name, verb), leaf),
+        json!({ "type": ty, "body": Value::Object(body) })
+    } else {
+        bail!("create needs --type (no typed pack is mounted here)");
     };
-    let op = pack.operations.iter().find(|o| o.path == op_path)
-        .ok_or_else(|| anyhow!("no operation '{op_path}'"))?;
+    if let Some(id) = leaf.get_one::<String>("id") { req["requestedId"] = json!({ "id": id }); }
+    if let Some(md) = leaf.get_one::<String>("metadata") { req["metadata"] = parse_json(md, "--metadata")?; }
+    finish(post(server, "/", &req, vec![]).await?, pretty)
+}
 
-    // build the arguments object from the op's declared parameters
+/// Invoke a discovered operation: map declared params to the arguments object, POST /<path>:call.
+async fn dispatch_op(server: &str, pretty: bool, op: &OpDesc, leaf: &ArgMatches) -> Result<()> {
     let mut args = serde_json::Map::new();
     for p in &op.parameters {
-        if let Some(v) = op_leaf.get_one::<String>(&p.name) {
-            // ref-typed params → {"id": v}; scalars coerced by declared type
+        if let Some(v) = leaf.get_one::<String>(&p.name) {
             let val = if p.r#type.starts_with("ref<") { json!({ "id": v }) } else { coerce(v, &p.r#type) };
             args.insert(p.name.clone(), val);
         }
     }
     let arguments = lower_arguments(&Value::Object(args))?;
-    let principal = op_leaf.get_one::<String>("principal").map(String::as_str);
-    finish(do_call(server, &op_path, arguments, principal, false).await?, pretty)
+    let principal = leaf.get_one::<String>("principal").map(String::as_str);
+    finish(do_call(server, &op.path, arguments, principal, false).await?, pretty)
 }
 
 async fn cmd_connect(top: &ArgMatches, sub: &ArgMatches, pretty: bool) -> Result<()> {
@@ -525,11 +625,21 @@ fn resolve_server(m: &ArgMatches) -> Result<String> {
     Ok(load_default().unwrap_or_else(|| DEFAULT_SERVER.to_string()))
 }
 
+/// The connected service's packs — live discovery when reachable, else the bundled STATIC catalog
+/// (bootstrap: the CLI renders typed commands even when it can't reach a live endpoint; this static
+/// catalog is also what enables build-time codegen of typed commands).
 async fn fetch_packs(server: &str) -> Vec<Pack> {
     match get(server, "/sys/capabilities").await {
-        Ok(resp) if resp.status == 200 => serde_json::from_slice::<Discovery>(&resp.body).map(|d| d.packs).unwrap_or_default(),
-        _ => Vec::new(),
+        Ok(resp) if resp.status == 200 => {
+            serde_json::from_slice::<Discovery>(&resp.body).map(|d| d.packs).unwrap_or_else(|_| bootstrap_packs())
+        }
+        _ => bootstrap_packs(),
     }
+}
+
+/// The checked-in static catalog (same shape as `/sys/capabilities`), bundled at build time.
+fn bootstrap_packs() -> Vec<Pack> {
+    serde_json::from_str::<Discovery>(include_str!("../../catalog.json")).map(|d| d.packs).unwrap_or_default()
 }
 
 fn config_path() -> Option<std::path::PathBuf> {

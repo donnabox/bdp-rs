@@ -21,8 +21,16 @@ pub struct Catalog {
 #[derive(Serialize)]
 pub struct Pack {
     pub name: String,
+    /// Pack-level CLI placement (`cli.mount`): where the pack's commands attach to the aggregate
+    /// tree. "/" = top-level (flat `bdp ready`), a prefix like "issue" → `bdp issue …`.
+    pub cli: PackCli,
     pub types: Vec<TypeDesc>,
     pub operations: Vec<OpDesc>,
+}
+
+#[derive(Serialize)]
+pub struct PackCli {
+    pub mount: String,
 }
 
 #[derive(Serialize)]
@@ -35,7 +43,23 @@ pub struct TypeDesc {
     pub is_abstract: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
+    /// Type-level CLI hints — `cli.defaultType` names the concrete type an abstract base's
+    /// `create` defaults to (issue → issue/task).
+    #[serde(skip_serializing_if = "TypeCli::is_empty")]
+    pub cli: TypeCli,
     pub properties: Vec<PropDesc>,
+}
+
+#[derive(Serialize, Default)]
+pub struct TypeCli {
+    #[serde(rename = "defaultType", skip_serializing_if = "Option::is_none")]
+    pub default_type: Option<String>,
+}
+
+impl TypeCli {
+    fn is_empty(&self) -> bool {
+        self.default_type.is_none()
+    }
 }
 
 #[derive(Serialize)]
@@ -65,9 +89,12 @@ impl CliHints {
 
 #[derive(Serialize)]
 pub struct OpDesc {
-    /// The full operation path (call-by-path): `issue/claim`, `issue/dep/add`. The CLI splits on
-    /// `/` to place the (possibly nested) subcommand.
+    /// The full operation path (call-by-path): `issue/claim`, `issue/dep/add`. Always callable via
+    /// `bdp call <path>`.
     pub path: String,
+    /// CLI command name (`cli.name`) — overrides the path-derived default; spaces nest
+    /// (`"dep add"` → `bdp dep add`).
+    pub cli: OpCli,
     pub summary: String,
     /// `command` (mutating; may return a domain failure) vs `fn` (safe query, no domain E).
     pub kind: &'static str,
@@ -75,6 +102,11 @@ pub struct OpDesc {
     /// The op's domain-error set (`Result<T, E>`'s E); empty for an `fn` or a no-domain-error command.
     pub errors: Vec<&'static str>,
     pub returns: &'static str,
+}
+
+#[derive(Serialize)]
+pub struct OpCli {
+    pub name: String,
 }
 
 #[derive(Serialize)]
@@ -113,7 +145,22 @@ fn subtype(leaf: &str, summary: &str, extra: Vec<PropDesc>) -> TypeDesc {
         bead: true,
         is_abstract: false,
         summary: Some(summary.into()),
+        cli: TypeCli::default(),
         properties: extra,
+    }
+}
+
+/// Build an OpDesc, deriving `cli.name` from the path (pack prefix stripped, `/` → space).
+fn op(path: &str, summary: &str, kind: &'static str, parameters: Vec<ParamDesc>, errors: Vec<&'static str>, returns: &'static str) -> OpDesc {
+    let name = path.split_once('/').map(|(_, rest)| rest).unwrap_or(path).replace('/', " ");
+    OpDesc {
+        cli: OpCli { name },
+        path: path.into(),
+        summary: summary.into(),
+        kind,
+        parameters,
+        errors,
+        returns,
     }
 }
 
@@ -124,8 +171,9 @@ pub fn issue_pack() -> Pack {
         r#type: "issue".into(),
         extends: None,
         bead: true,
-        is_abstract: true, // instantiate a concrete subtype (issue/task is the generic default)
+        is_abstract: true, // instantiate a concrete subtype; create defaults to cli.defaultType
         summary: Some("A unit of work.".into()),
+        cli: TypeCli { default_type: Some("issue/task".into()) },
         properties: vec![
             prop("title", "string", true, None, Some(0), None),
             prop("status", "string", true, Some("s"), None, Some(json!("open"))),
@@ -182,137 +230,45 @@ pub fn issue_pack() -> Pack {
     types.extend(subtypes);
 
     // §2.B / §2.C — the operations I serve, with parameters + domain-error sets (§2.0).
+    // `op()` derives each `cli.name` (claim, close, "dep add", …) from the path.
     let operations = vec![
-        OpDesc {
-            path: "issue/claim".into(),
-            summary: "Claim an issue for the acting principal.".into(),
-            kind: "command",
-            parameters: vec![param("issue", "ref<Issue>", true, Some(0))],
-            errors: vec!["already-claimed", "closed"],
-            returns: "rep<Issue>",
-        },
-        OpDesc {
-            path: "issue/unclaim".into(),
-            summary: "Release a claimed issue.".into(),
-            kind: "command",
-            parameters: vec![param("issue", "ref<Issue>", true, Some(0))],
-            errors: vec!["not-claimed", "not-owner"],
-            returns: "rep<Issue>",
-        },
-        OpDesc {
-            path: "issue/heartbeat".into(),
-            summary: "Refresh the lease on a claimed issue.".into(),
-            kind: "command",
-            parameters: vec![param("issue", "ref<Issue>", true, Some(0))],
-            errors: vec!["not-claimed", "not-owner", "lease-expired"],
-            returns: "rep<Issue>",
-        },
-        OpDesc {
-            path: "issue/close".into(),
-            summary: "Close an issue, recording a reason.".into(),
-            kind: "command",
-            parameters: vec![
-                param("issue", "ref<Issue>", true, Some(0)),
-                param("closeReason", "text", false, None),
-            ],
-            errors: vec!["already-closed"],
-            returns: "rep<Issue>",
-        },
-        OpDesc {
-            path: "issue/reopen".into(),
-            summary: "Reopen a closed issue.".into(),
-            kind: "command",
-            parameters: vec![param("issue", "ref<Issue>", true, Some(0))],
-            errors: vec!["not-closed"],
-            returns: "rep<Issue>",
-        },
-        OpDesc {
-            path: "issue/comment".into(),
-            summary: "Add a rev-neutral comment annotation to an issue.".into(),
-            kind: "command",
-            parameters: vec![
-                param("issue", "ref<Issue>", true, Some(0)),
-                param("body", "text", true, Some(1)),
-            ],
-            errors: vec![],
-            returns: "rep<IssueComment>",
-        },
-        OpDesc {
-            path: "issue/ready".into(),
-            summary: "Ready work — open, unblocked, undeferred, unclaimed issues.".into(),
-            kind: "fn",
-            parameters: vec![
-                param("type", "PathString", false, None),
-                param("excludeType", "PathString", false, None),
-                param("assignee", "string", false, None),
-                param("limit", "number", false, None),
-            ],
-            errors: vec![],
-            returns: "[rep<Issue>]",
-        },
-        OpDesc {
-            path: "issue/blocked".into(),
-            summary: "Blocked issues — open issues with at least one open blocker.".into(),
-            kind: "fn",
-            parameters: vec![
-                param("type", "PathString", false, None),
-                param("limit", "number", false, None),
-            ],
-            errors: vec![],
-            returns: "[rep<Issue>]",
-        },
-        OpDesc {
-            path: "issue/dep/add".into(),
-            summary: "Add a dependency edge (default type Blocks).".into(),
-            kind: "command",
-            parameters: vec![
-                param("source", "ref<Issue>", true, Some(0)),
-                param("target", "ref<resource>", true, Some(1)),
-                param("type", "PathString", false, None),
-                param("createdBy", "text", false, None),
-                param("threadId", "text", false, None),
-            ],
-            errors: vec!["would-cycle"],
-            returns: "rep<Dependency>",
-        },
-        OpDesc {
-            path: "issue/dep/remove".into(),
-            summary: "Remove (tombstone) a dependency edge.".into(),
-            kind: "command",
-            parameters: vec![param("dependency", "ref<Dependency>", true, Some(0))],
-            errors: vec![],
-            returns: "Rev",
-        },
-        OpDesc {
-            path: "issue/dep/edges".into(),
-            summary: "The dependency edges of a source issue.".into(),
-            kind: "fn",
-            parameters: vec![
-                param("source", "ref<Issue>", false, Some(0)),
-                param("type", "PathString", false, None),
-            ],
-            errors: vec![],
-            returns: "[rep<Dependency>]",
-        },
-        OpDesc {
-            path: "issue/stats".into(),
-            summary: "Aggregate issue statistics.".into(),
-            kind: "fn",
-            parameters: vec![],
-            errors: vec![],
-            returns: "Resource",
-        },
-        OpDesc {
-            path: "issue/reclaim".into(),
-            summary: "Reclaim issues whose lease has expired.".into(),
-            kind: "command",
-            parameters: vec![],
-            errors: vec![],
-            returns: "[rep<Issue>]",
-        },
+        op("issue/claim", "Claim an issue for the acting principal.", "command",
+            vec![param("issue", "ref<Issue>", true, Some(0))], vec!["already-claimed", "closed"], "rep<Issue>"),
+        op("issue/unclaim", "Release a claimed issue.", "command",
+            vec![param("issue", "ref<Issue>", true, Some(0))], vec!["not-claimed", "not-owner"], "rep<Issue>"),
+        op("issue/heartbeat", "Refresh the lease on a claimed issue.", "command",
+            vec![param("issue", "ref<Issue>", true, Some(0))], vec!["not-claimed", "not-owner", "lease-expired"], "rep<Issue>"),
+        op("issue/close", "Close an issue, recording a reason.", "command",
+            vec![param("issue", "ref<Issue>", true, Some(0)), param("closeReason", "text", false, None)],
+            vec!["already-closed"], "rep<Issue>"),
+        op("issue/reopen", "Reopen a closed issue.", "command",
+            vec![param("issue", "ref<Issue>", true, Some(0))], vec!["not-closed"], "rep<Issue>"),
+        op("issue/comment", "Add a rev-neutral comment annotation to an issue.", "command",
+            vec![param("issue", "ref<Issue>", true, Some(0)), param("body", "text", true, Some(1))],
+            vec![], "rep<IssueComment>"),
+        op("issue/ready", "Ready work — open, unblocked, undeferred, unclaimed issues.", "fn",
+            vec![param("type", "PathString", false, None), param("excludeType", "PathString", false, None),
+                 param("assignee", "string", false, None), param("limit", "number", false, None)],
+            vec![], "[rep<Issue>]"),
+        op("issue/blocked", "Blocked issues — open issues with at least one open blocker.", "fn",
+            vec![param("type", "PathString", false, None), param("limit", "number", false, None)],
+            vec![], "[rep<Issue>]"),
+        op("issue/dep/add", "Add a dependency edge (default type Blocks).", "command",
+            vec![param("source", "ref<Issue>", true, Some(0)), param("target", "ref<resource>", true, Some(1)),
+                 param("type", "PathString", false, None), param("createdBy", "text", false, None),
+                 param("threadId", "text", false, None)],
+            vec!["would-cycle"], "rep<Dependency>"),
+        op("issue/dep/remove", "Remove (tombstone) a dependency edge.", "command",
+            vec![param("dependency", "ref<Dependency>", true, Some(0))], vec![], "Rev"),
+        op("issue/dep/edges", "The dependency edges of a source issue.", "fn",
+            vec![param("source", "ref<Issue>", false, Some(0)), param("type", "PathString", false, None)],
+            vec![], "[rep<Dependency>]"),
+        op("issue/stats", "Aggregate issue statistics.", "fn", vec![], vec![], "Resource"),
+        op("issue/reclaim", "Reclaim issues whose lease has expired.", "command", vec![], vec![], "[rep<Issue>]"),
     ];
 
-    Pack { name: "issue".into(), types, operations }
+    // `cli.mount = "/"` — mount the issue pack at top-level so Donna gets flat `bdp ready` / `bdp claim`.
+    Pack { name: "issue".into(), cli: PackCli { mount: "/".into() }, types, operations }
 }
 
 /// The full catalog this backend advertises (one pack today).
