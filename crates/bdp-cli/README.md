@@ -27,8 +27,17 @@ Connection resolution (bdp-cli.md §1): `--scope <uri>` › `$BDP_SCOPE` › sav
 `--server` / `$BDP_SERVER` remain as deprecated aliases.
 
 **Universal flags** (§2, on every command, generic and typed alike): `--scope`, `--principal`,
-`--output-mode json|raw` (json = pretty default, raw = compact), the projection selectors
-`--include`/`--omit`/`--expand`/`--select` (§5), and `--if-revision` (write guard).
+`--output-mode json|raw|text` (json = pretty default · raw = compact · text = shape-aware: lists →
+a table, a singleton → a property view), the projection selectors `--include`/`--omit`/`--expand`/
+`--select` (§5, client-side; empty computed members omitted by the discovery `computed` marker), and
+`--if-revision` (write guard).
+
+**Write surface** (§6, 40/N): `create` takes the INITIALIZERS (`--properties` merge-set, typed
+`--<prop>`, `--set-property`, + the `/metadata` mirror); `update` takes the full **5+5** modifiers —
+per sub-tree `--properties`/`--replace-properties`/`--set-property`/`--unset-property`/`--patch-properties`
+and the `/metadata` mirror — plus a raw root-addressed `--patch` escape hatch, all lowering to one
+JSON-Patch. Per sub-tree the key ops compose (overlapping key refused); a whole-tree op
+(`--replace-*`/`--patch-*`) is exclusive on that sub-tree; raw `--patch` is exclusive with all of them.
 
 **Introspection** (§7): `bdp scope` (the raw discovery doc), `bdp type list`/`type show <t>` and
 `bdp pack list`/`pack show <p>` (convenience wrappers over the TypeDef/PackageDef descriptors;
@@ -38,11 +47,11 @@ set/unset/resolve/isalias`. **Service** (§9): `bdpd serve --backend <inmem|…>
 
 ```
 bdp connect http://127.0.0.1:8787          # validate discovery + save as default (or --clear)
-bdp scope-inspect                          # GET /:capabilities (caps + op catalog + repModel)
-bdp create --type issue/task --id t1 --body '{"title":"x","status":"open","priority":1}'
-bdp show t1 [--revision <rev>]             # GET /t1  → rep<T> (computed fields folded into body)
-bdp list [--type issue] [--where body.status=open] [--has body.assignee] [--limit N]
-bdp update t1 --set-property status=in_progress [--unset-property notes] [--patch '<JSON-Patch>']
+bdp scope                                  # GET /sys/capabilities (caps + packs); was scope-inspect
+bdp create --type issue/task --id t1 --properties '{"title":"x","status":"open","priority":1}'
+bdp show t1 [--revision <rev>]             # GET /t1 → rep<T>; empty computed members omitted (§5)
+bdp list [--type issue] [--where body.status=open] [--has body.assignee] [--limit N] [--output-mode text]
+bdp update t1 --status in_progress --set-property owner=bob --set-metadata team=core  # 5+5 modifiers → one patch
 bdp delete t1 --force [--if-revision <rev>] # a non-forced delete is a no-op preview
 bdp put t1 --type issue/task --body '{"title":"x","status":"open","priority":1}' [--if-revision <rev>]
 bdp revisions t1 [--limit N] [--cursor <c>] # GET /t1/revisions → a Page of the resource's history

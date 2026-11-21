@@ -342,15 +342,18 @@ fn root_pack_base(packs: &[Pack]) -> Option<(&Pack, &TypeDesc)> {
         .find_map(|p| p.types.iter().find(|t| t.r#type == p.name).map(|t| (p, t)))
 }
 
-/// The `create` command: when `base` is some, it carries that type's typed property flags + --kind;
-/// it always also accepts --type (arbitrary type override) + --body/--id/--metadata.
+/// `create` (bdp-cli.md §6, 40/N) — INITIALIZERS only: the /body + /metadata key-setters that build
+/// a fresh resource. The mutators (replace/unset/patch/raw --patch) are update-only (they presume
+/// existing state) and are NOT offered here. Typed `--<prop>` flags are sugar over `--set-property`.
 fn create_cmd(base: Option<(&Pack, &TypeDesc)>) -> Command {
-    let mut c = Command::new("create").about("create — admit a new resource")
+    let mut c = Command::new("create").about("create — admit a new resource (initializers)")
         .arg(Arg::new("type").long("type").help("Explicit resource type path (overrides the typed default)"))
         .arg(Arg::new("kind").long("kind").help("Concrete subtype leaf (e.g. bug)"))
-        .arg(Arg::new("body").long("body").help("Raw body JSON (used with --type)"))
         .arg(Arg::new("id").long("id").help("Exact caller-proposed id"))
-        .arg(Arg::new("metadata").long("metadata").help("Metadata JSON"));
+        .arg(Arg::new("properties").long("properties").value_name("JSON").help("Body object — merge-set its keys"))
+        .arg(Arg::new("set-property").long("set-property").action(ArgAction::Append).value_name("K=V").help("Set /body/<k>"))
+        .arg(Arg::new("metadata").long("metadata").value_name("JSON").help("Metadata object — merge-set its keys"))
+        .arg(Arg::new("set-metadata").long("set-metadata").action(ArgAction::Append).value_name("K=V").help("Set /metadata/<k>"));
     if let Some((_, base)) = base {
         for p in base.properties.iter().filter(|p| !p.computed) {
             c = c.arg(prop_arg(p));
@@ -364,18 +367,29 @@ fn create_cmd(base: Option<(&Pack, &TypeDesc)>) -> Command {
     c
 }
 
-/// The `update` command — create-PARITY typed surface (bdp-cli.md §6): the SAME per-property
-/// `--<prop>` flags as `create` (each lowering to a `/body/<prop>` patch op), plus the metadata and
-/// escape-hatch patch machinery. The `reference` is a positional; typed flags are all optional (a
-/// partial update). Guards (`--if-revision`) are universal (§2).
+/// `update` (bdp-cli.md §6, 40/N) — the full 5+5 write-modifier surface, all lowering to ONE
+/// root-addressed JSON-Patch. Per sub-tree (/body, /metadata, independent): the KEY ops (typed
+/// `--<prop>` / `--set-*` / `--unset-*` / merge-set `--properties`/`--metadata`) compose (an
+/// overlapping key is refused); the WHOLE-tree ops (`--replace-*`, `--patch-*`) are each exclusive
+/// with every other modifier on that sub-tree. Raw `--patch` is a root-addressed escape hatch
+/// (reaches `/type`/`/authority`) and is exclusive with all structured modifiers.
 fn update_cmd(base: Option<(&Pack, &TypeDesc)>) -> Command {
-    let mut c = Command::new("update").about("update — patch a resource (create-parity typed flags)")
+    let mut c = Command::new("update").about("update — the 5+5 write modifiers → one root-addressed patch")
         .arg(Arg::new("reference").required(true))
-        .arg(Arg::new("set-property").long("set-property").action(ArgAction::Append).value_name("K=V").help("Set an arbitrary /body/<k> (untyped escape hatch)"))
-        .arg(Arg::new("unset-property").long("unset-property").action(ArgAction::Append).value_name("K").help("Remove /body/<k>"))
-        .arg(Arg::new("metadata").long("metadata").help("Replace the whole metadata record (JSON)"))
-        .arg(Arg::new("set-metadata").long("set-metadata").action(ArgAction::Append).value_name("K=V").help("Set /metadata/<k>"))
-        .arg(Arg::new("patch").long("patch").help("Raw JSON-Patch array (exclusive with the typed/property flags)"));
+        // /body sub-tree
+        .arg(Arg::new("properties").long("properties").value_name("JSON").help("/body: merge-set the object's keys"))
+        .arg(Arg::new("replace-properties").long("replace-properties").value_name("JSON").help("/body: replace the whole body (exclusive on /body)"))
+        .arg(Arg::new("set-property").long("set-property").action(ArgAction::Append).value_name("K=V").help("/body: set /body/<k>"))
+        .arg(Arg::new("unset-property").long("unset-property").action(ArgAction::Append).value_name("K").help("/body: remove /body/<k>"))
+        .arg(Arg::new("patch-properties").long("patch-properties").value_name("JSON").help("/body: JSON-Patch rebased under /body (exclusive on /body)"))
+        // /metadata sub-tree (the mirror)
+        .arg(Arg::new("metadata").long("metadata").value_name("JSON").help("/metadata: merge-set the object's keys"))
+        .arg(Arg::new("replace-metadata").long("replace-metadata").value_name("JSON").help("/metadata: replace the whole record (exclusive on /metadata)"))
+        .arg(Arg::new("set-metadata").long("set-metadata").action(ArgAction::Append).value_name("K=V").help("/metadata: set /metadata/<k>"))
+        .arg(Arg::new("unset-metadata").long("unset-metadata").action(ArgAction::Append).value_name("K").help("/metadata: remove /metadata/<k>"))
+        .arg(Arg::new("patch-metadata").long("patch-metadata").value_name("JSON").help("/metadata: JSON-Patch rebased under /metadata (exclusive on /metadata)"))
+        // raw escape hatch — the whole rep (reaches /type, /authority); exclusive with all the above.
+        .arg(Arg::new("patch").long("patch").value_name("JSON").help("raw root-addressed JSON-Patch over the whole rep (exclusive with all structured modifiers)"));
     if let Some((_, base)) = base {
         for p in base.properties.iter().filter(|p| !p.computed) {
             c = c.arg(prop_arg_optional(p));
@@ -730,14 +744,12 @@ fn find_typed<'a>(packs: &'a [Pack], path: &[String], verb: &str) -> Option<(&'a
 /// `create` with none faults, listing the creatable types. `cli.edge` flags add relationships after.
 async fn do_create(server: &str, pretty: bool, base: Option<(&Pack, &TypeDesc)>, scope_default: Option<&str>, leaf: &ArgMatches) -> Result<()> {
     let edges: &[EdgeDesc] = base.map(|(_, b)| b.edges.as_slice()).unwrap_or(&[]);
-    let mut req = if let Some(ty) = leaf.get_one::<String>("type") {
-        let body = parse_json(leaf.get_one::<String>("body").map(String::as_str).unwrap_or("{}"), "--body")?;
-        json!({ "type": ty, "body": strip_ro(body) })
-    } else if let Some((pack, base)) = base {
-        // precedence: --type/--kind (explicit) > $BDP_DEFAULT_TYPE (client override) > scope
-        // `defaultType` (deployment, from discovery) > fault. A pack MUST NOT declare a default type
-        // (Donna 26/N) — the scope default and $BDP_DEFAULT_TYPE are the only two sources.
-        let ty = if let Some(k) = leaf.get_one::<String>("kind") {
+    // resolve the type — REQUIRED (no pack default, Donna 26/N): --type > --kind > $BDP_DEFAULT_TYPE
+    // > scope `defaultType` (discovery).
+    let ty = if let Some(t) = leaf.get_one::<String>("type") {
+        t.clone()
+    } else if let Some((pack, _)) = base {
+        if let Some(k) = leaf.get_one::<String>("kind") {
             format!("{}/{}", pack.name, k)
         } else if let Some(d) = deployment_default_type() {
             d
@@ -746,19 +758,20 @@ async fn do_create(server: &str, pretty: bool, base: Option<(&Pack, &TypeDesc)>,
         } else {
             let creatable: Vec<&str> = base_concrete_types(pack);
             bail!("create requires a type: pass --type <path> or --kind <leaf> (creatable: {}).", creatable.join(", "));
-        };
-        let mut body = serde_json::Map::new();
-        for p in base.properties.iter().filter(|p| !p.computed) {
-            if let Some(v) = leaf.get_one::<String>(&p.name) {
-                body.insert(p.name.clone(), coerce(v, &p.r#type));
-            }
         }
-        json!({ "type": ty, "body": Value::Object(body) })
     } else {
         bail!("create requires --type <path>");
     };
+    // INITIALIZERS (40/N): typed `--<prop>` is sugar over `--set-property` on /body; `--properties`
+    // merge-sets a body object. An overlapping EXPLICIT key is refused; a typed DEFAULT (status→open,
+    // priority→2) only fills a key not otherwise set, so `--properties '{"status":…}'` wins silently.
+    let (typed_explicit, typed_default) = split_typed_by_source(base, leaf);
+    let mut body = build_init(leaf, "properties", "set-property", &typed_explicit)?;
+    for (k, v) in typed_default { body.entry(k).or_insert(v); }
+    let md = build_init(leaf, "metadata", "set-metadata", &[])?;
+    let mut req = json!({ "type": ty, "body": strip_ro(Value::Object(body)) });
+    if !md.is_empty() { req["metadata"] = Value::Object(md); }
     if let Some(id) = leaf.get_one::<String>("id") { req["requestedId"] = json!({ "id": id }); }
-    if let Some(md) = leaf.get_one::<String>("metadata") { req["metadata"] = parse_json(md, "--metadata")?; }
 
     let resp = post(server, "/", &req, vec![]).await?;
     // apply cli.edge sugar only when an edge flag was actually used; else emit the plain create.
@@ -1112,57 +1125,155 @@ fn lower_arguments(obj: &Value) -> Result<Value> {
     Ok(Value::Array(map.iter().map(|(k, v)| json!({ "name": k, "value": v })).collect()))
 }
 
-/// update — create-PARITY typed patch (bdp-cli.md §6). Builds a root-addressed JSON-Patch from the
-/// typed `--<prop>` flags (→ add `/body/<prop>`, coerced by the declared type), `--set-property`
-/// (→ `/body/<k>`), `--unset-property` (→ remove), `--set-metadata` (→ `/metadata/<k>`), `--metadata`
-/// (→ replace `/metadata`), OR a raw `--patch` array (exclusive). A `--patch` alongside any
-/// typed/property/metadata flag is refused, not silently merged. Guards (`--if-revision`) universal.
+/// update (bdp-cli.md §6, 40/N) — the full 5+5 write surface lowering to ONE root-addressed
+/// JSON-Patch (PATCH /{id}). Raw `--patch` is a whole-rep escape hatch exclusive with everything;
+/// otherwise /body and /metadata are built independently from their key ops (compose, overlap
+/// refused) or a whole-tree op (`--replace-*`/`--patch-*`, each exclusive on its sub-tree).
 async fn do_update(server: &str, pretty: bool, base: Option<(&Pack, &TypeDesc)>, leaf: &ArgMatches) -> Result<()> {
     let r = leaf.get_one::<String>("reference").unwrap();
-    let mut ops: Vec<Value> = Vec::new();
+    // typed `--<prop>` values (sugar over --set-property on /body).
+    let typed: Vec<(String, Value)> = base.map(|(_, b)| b.properties.iter().filter(|p| !p.computed)
+        .filter_map(|p| leaf.get_one::<String>(&p.name).map(|v| (p.name.clone(), coerce(v, &p.r#type))))
+        .collect()).unwrap_or_default();
 
-    if let Some((_, b)) = base {
-        for p in b.properties.iter().filter(|p| !p.computed) {
-            if let Some(v) = leaf.get_one::<String>(&p.name) {
-                ops.push(json!({ "op": "add", "path": format!("/body/{}", p.name), "value": coerce(v, &p.r#type) }));
-            }
+    // raw --patch: a root-addressed escape hatch (reaches /type, /authority) — exclusive with ALL
+    // structured modifiers.
+    let structured = ["properties", "replace-properties", "set-property", "unset-property", "patch-properties",
+        "metadata", "replace-metadata", "set-metadata", "unset-metadata", "patch-metadata"];
+    let patch_doc = if let Some(raw) = leaf.get_one::<String>("patch") {
+        let any_structured = !typed.is_empty() || structured.iter().any(|f| leaf.value_source(f).is_some());
+        if any_structured { bail!("--patch is a whole-rep escape hatch — exclusive with all structured modifiers"); }
+        let v = parse_json(raw, "--patch")?;
+        if !v.is_array() { bail!("--patch must be a JSON Patch array"); }
+        v
+    } else {
+        let mut ops = subtree_ops(leaf, "body", "properties", "replace-properties", "set-property", "unset-property", "patch-properties", &typed)?;
+        ops.extend(subtree_ops(leaf, "metadata", "metadata", "replace-metadata", "set-metadata", "unset-metadata", "patch-metadata", &[])?);
+        if ops.is_empty() {
+            bail!("update needs a modifier: a typed --<prop>, --set-property/--properties/--unset-property/--replace-properties/--patch-properties, the /metadata mirror, or raw --patch");
         }
-    }
-    for s in collect(leaf, "set-property") {
-        let (k, v) = s.split_once('=').ok_or_else(|| anyhow!("--set-property expects key=value, got '{s}'"))?;
-        let val: Value = serde_json::from_str(v).unwrap_or_else(|_| json!(v));
-        ops.push(json!({ "op": "add", "path": format!("/body/{}", k), "value": val }));
-    }
-    for k in collect(leaf, "unset-property") {
-        ops.push(json!({ "op": "remove", "path": format!("/body/{}", k) }));
-    }
-    for s in collect(leaf, "set-metadata") {
-        let (k, v) = s.split_once('=').ok_or_else(|| anyhow!("--set-metadata expects key=value, got '{s}'"))?;
-        let val: Value = serde_json::from_str(v).unwrap_or_else(|_| json!(v));
-        ops.push(json!({ "op": "add", "path": format!("/metadata/{}", k), "value": val }));
-    }
-    if let Some(md) = leaf.get_one::<String>("metadata") {
-        ops.push(json!({ "op": "add", "path": "/metadata", "value": parse_json(md, "--metadata")? }));
-    }
-
-    let patch_doc = match leaf.get_one::<String>("patch") {
-        Some(p) => {
-            if !ops.is_empty() { bail!("--patch is exclusive with the typed/property/metadata flags"); }
-            let v = parse_json(p, "--patch")?;
-            if !v.is_array() { bail!("--patch must be a JSON Patch array"); }
-            v
-        }
-        None => {
-            if ops.is_empty() {
-                bail!("update needs a typed --<prop> flag, --set-property/--unset-property/--set-metadata/--metadata, or --patch");
-            }
-            Value::Array(ops)
-        }
+        Value::Array(ops)
     };
 
     let mut headers = vec![("content-type".into(), "application/json-patch+json".into())];
     if let Some(rev) = leaf.get_one::<String>("if-revision") { headers.push(("if-match".into(), format!("\"{rev}\""))); }
     finish(send(server, "PATCH", &format!("/{}", enc(r)), serde_json::to_vec(&patch_doc)?, headers).await?, pretty)
+}
+
+/// Build one sub-tree's patch ops (`/body` or `/metadata`). KEY ops (typed/`--set-*`/`--unset-*`/
+/// merge-set `--properties`|`--metadata`) compose with an overlapping-key refusal; the WHOLE-tree
+/// ops (`--replace-*` → `replace /root`, `--patch-*` → a JSON-Patch rebased under `/root`) are each
+/// exclusive with every other modifier on that sub-tree.
+fn subtree_ops(leaf: &ArgMatches, root: &str, props: &str, replace: &str, set_: &str, unset: &str,
+    patchf: &str, typed: &[(String, Value)]) -> Result<Vec<Value>> {
+    let replace_v = leaf.get_one::<String>(replace);
+    let patch_v = leaf.get_one::<String>(patchf);
+    let props_v = leaf.get_one::<String>(props);
+    let sets = collect(leaf, set_);
+    let unsets = collect(leaf, unset);
+    let key_ops = !typed.is_empty() || !sets.is_empty() || !unsets.is_empty() || props_v.is_some();
+
+    if replace_v.is_some() && patch_v.is_some() {
+        bail!("--{replace} and --{patchf} are exclusive (both rewrite the whole /{root})");
+    }
+    if (replace_v.is_some() || patch_v.is_some()) && key_ops {
+        bail!("a whole-/{root} op (--{replace}/--{patchf}) is exclusive with the per-key /{root} modifiers");
+    }
+    if let Some(j) = replace_v {
+        return Ok(vec![json!({ "op": "replace", "path": format!("/{root}"), "value": parse_json(j, replace)? })]);
+    }
+    if let Some(a) = patch_v {
+        let arr = parse_json(a, patchf)?;
+        let arr = arr.as_array().ok_or_else(|| anyhow!("--{patchf} must be a JSON Patch array"))?;
+        return Ok(rebase_patch(arr, root));
+    }
+
+    // KEY ops — collect, refusing an overlapping key across typed/--set/--properties/--unset.
+    let mut ops = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut claim = |seen: &mut std::collections::HashSet<String>, k: &str| -> Result<()> {
+        if !seen.insert(k.to_string()) { bail!("/{root}/{k} is set by more than one modifier"); }
+        Ok(())
+    };
+    for (k, v) in typed {
+        claim(&mut seen, k)?;
+        ops.push(json!({ "op": "add", "path": format!("/{root}/{k}"), "value": v }));
+    }
+    if let Some(j) = props_v {
+        let o = parse_json(j, props)?;
+        let o = o.as_object().ok_or_else(|| anyhow!("--{props} must be a JSON object"))?;
+        for (k, v) in o {
+            claim(&mut seen, k)?;
+            ops.push(json!({ "op": "add", "path": format!("/{root}/{k}"), "value": v }));
+        }
+    }
+    for s in sets {
+        let (k, v) = s.split_once('=').ok_or_else(|| anyhow!("--{set_} expects key=value, got '{s}'"))?;
+        claim(&mut seen, k)?;
+        ops.push(json!({ "op": "add", "path": format!("/{root}/{k}"), "value": serde_json::from_str::<Value>(v).unwrap_or_else(|_| json!(v)) }));
+    }
+    for k in unsets {
+        claim(&mut seen, &k)?;
+        ops.push(json!({ "op": "remove", "path": format!("/{root}/{k}") }));
+    }
+    Ok(ops)
+}
+
+/// Rebase a JSON-Patch array under `/root` — each op's `path` (and `from`) is prefixed, so a
+/// `--patch-properties '[{"op":"add","path":"/status",…}]'` targets `/body/status`.
+fn rebase_patch(arr: &[Value], root: &str) -> Vec<Value> {
+    arr.iter().map(|op| {
+        let mut op = op.clone();
+        for key in ["path", "from"] {
+            if let Some(p) = op.get(key).and_then(Value::as_str) {
+                op[key] = json!(format!("/{root}{p}"));
+            }
+        }
+        op
+    }).collect()
+}
+
+/// Split a base type's typed `--<prop>` values into (explicitly-provided, defaulted). A defaulted
+/// value (the pack's `cli.default`) fills a gap on `create` rather than conflicting with `--properties`.
+fn split_typed_by_source(base: Option<(&Pack, &TypeDesc)>, leaf: &ArgMatches) -> (Vec<(String, Value)>, Vec<(String, Value)>) {
+    let mut explicit = Vec::new();
+    let mut defaulted = Vec::new();
+    if let Some((_, b)) = base {
+        for p in b.properties.iter().filter(|p| !p.computed) {
+            if let Some(v) = leaf.get_one::<String>(&p.name) {
+                let pair = (p.name.clone(), coerce(v, &p.r#type));
+                if leaf.value_source(&p.name) == Some(clap::parser::ValueSource::DefaultValue) {
+                    defaulted.push(pair);
+                } else {
+                    explicit.push(pair);
+                }
+            }
+        }
+    }
+    (explicit, defaulted)
+}
+
+/// Build a fresh object (for `create`) from `--properties` (merge-set), typed `--<prop>`, and
+/// `--set-property` — an overlapping key is refused, never silently merged.
+fn build_init(leaf: &ArgMatches, props: &str, set_: &str, typed: &[(String, Value)]) -> Result<serde_json::Map<String, Value>> {
+    let mut m = serde_json::Map::new();
+    if let Some(j) = leaf.get_one::<String>(props) {
+        let o = parse_json(j, props)?;
+        let o = o.as_object().ok_or_else(|| anyhow!("--{props} must be a JSON object"))?;
+        for (k, v) in o {
+            if m.insert(k.clone(), v.clone()).is_some() { bail!("'{k}' set more than once"); }
+        }
+    }
+    for (k, v) in typed {
+        if m.insert(k.clone(), v.clone()).is_some() { bail!("'{k}' set by both --{props} and --{k}"); }
+    }
+    for s in collect(leaf, set_) {
+        let (k, v) = s.split_once('=').ok_or_else(|| anyhow!("--{set_} expects key=value, got '{s}'"))?;
+        if m.insert(k.to_string(), serde_json::from_str::<Value>(v).unwrap_or_else(|_| json!(v))).is_some() {
+            bail!("'{k}' set more than once");
+        }
+    }
+    Ok(m)
 }
 
 /// Coerce a CLI string to the JSON type the schema declares (integer/number/bool stay typed; else
@@ -1338,6 +1449,18 @@ mod tests {
         let body = shaped["body"].as_object().unwrap();
         assert_eq!(body["blockedByCount"], 2, "non-zero computed count kept");
         assert!(body.contains_key("labels"), "non-empty computed collection kept");
+    }
+
+    #[test]
+    fn rebase_patch_prefixes_paths() {
+        let arr = vec![
+            json!({ "op": "add", "path": "/status", "value": "x" }),
+            json!({ "op": "move", "from": "/a", "path": "/b" }),
+        ];
+        let out = rebase_patch(&arr, "body");
+        assert_eq!(out[0]["path"], "/body/status");
+        assert_eq!(out[1]["from"], "/body/a");
+        assert_eq!(out[1]["path"], "/body/b");
     }
 
     #[test]
