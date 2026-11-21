@@ -226,6 +226,9 @@ async fn reopen_issue(scope: &InMemScope, req: &WireRequest) -> Result<WireOutco
 
 async fn add_comment(scope: &InMemScope, req: &WireRequest, actor: &str) -> Result<WireOutcome, PreDispatch> {
     let issue_id = ref_arg(req, "issue")?;
+    // the target issue must exist — a comment on a missing issue faults not-found, like the
+    // lifecycle ops (no dangling annotations). (TS-CLI nit #1.)
+    load_issue(scope, &issue_id).await?;
     let body_text = req.arg_str("body")
         .ok_or_else(|| PreDispatch::new(400, "bad-request", "addComment requires `body`"))?;
     let comment_body = json!({ "issue": { "id": issue_id }, "author": actor, "body": body_text });
@@ -310,6 +313,14 @@ async fn add_dependency(scope: &InMemScope, req: &WireRequest, _actor: &str) -> 
 async fn remove_dependency(scope: &InMemScope, req: &WireRequest) -> Result<WireOutcome, PreDispatch> {
     let dep = ref_arg(req, "dependency")?;
     let target_rid = p::ResourceId::head(scope_this(), p::Id(Arc::from(dep.as_str())));
+    // the dependency must currently exist — removing a never-created (or already-removed) edge
+    // faults not-found rather than minting a tombstone for a phantom id. (TS-CLI nit #2.)
+    match scope.get(&target_rid, None).await {
+        Ok(_) => {}
+        Err(p::BdpError::NotFound(_)) | Err(p::BdpError::Erased { .. }) =>
+            return Err(PreDispatch::new(404, "not-found", format!("dependency '{dep}' not found"))),
+        Err(e) => return Err(backend_pre(e)),
+    }
     let r = scope.delete(target_rid, None).await.map_err(backend_pre)?;
     let rev = r.value.and_then(|rid| rid.rev).map(|rv| rv.0.to_string()).unwrap_or_default();
     Ok(WireOutcome::Success { value: raw(&json!({ "rev": rev })) })
@@ -456,17 +467,18 @@ impl Graph {
         self.issues.iter().find(|i| i.id == id).map(|i| i.closed).unwrap_or(false)
     }
 
-    /// Blocked ⇔ `id` is the SOURCE of an open HardBlocking edge whose TARGET (what it depends on)
-    /// is UNCLOSED. Direction (Lydia-ruled, spec commit 11/N): `Blocks(source, target)` = "source
-    /// DEPENDS ON target" — so the SOURCE is blocked by the target, matching native beads
-    /// (`(IssueID, DependsOnID)`: the issue depends on / is blocked by what it points at) and the
-    /// issue.lumen `isBlocked` computed. So `a Blocks b` ⇒ a blocked, b ready.
+    /// Blocked ⇔ `id` is the TARGET of an open HardBlocking edge whose SOURCE (the blocker) is
+    /// UNCLOSED. SETTLED direction (Lydia spec commit 156c245c; native beads authoritative):
+    /// `Blocks(source, target)` = "source BLOCKS target" — the source is the blocker, the target
+    /// is blocked and depends on it. Native beads: a `blocks:<id>` edge's HOLDER (= the edge
+    /// source) is the blocker, `<id>` (= the target) depends on it. So `a Blocks b` ⇒ b blocked,
+    /// a ready; closing the blocker `a` unblocks `b`.
     fn is_blocked(&self, id: &str) -> bool {
         self.block_count(id) > 0
     }
     fn block_count(&self, id: &str) -> usize {
         self.deps.iter()
-            .filter(|d| d.source == id && kind_matches(&d.kind, HARD_BLOCKING_PREFIX) && !self.closed(&d.target))
+            .filter(|d| d.target == id && kind_matches(&d.kind, HARD_BLOCKING_PREFIX) && !self.closed(&d.source))
             .count()
     }
 

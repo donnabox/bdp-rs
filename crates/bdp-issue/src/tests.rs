@@ -154,8 +154,8 @@ async fn dep_add_blocks_and_ready_reflects_it() {
     let ready = body_json(&s.handle(req("POST", "/issue/ready:call", json!({ "arguments": [] }))).await);
     assert_eq!(ready["outcome"]["value"].as_array().unwrap().len(), 2);
 
-    // a Blocks b  — direction: "source DEPENDS ON target" (Lydia-ruled, native-beads data model):
-    // a depends on b, so a is BLOCKED while its dependency b is open; b is ready.
+    // a Blocks b  — SETTLED direction: "source blocks target" (source is the blocker, ready;
+    // target is blocked, depends on the source). So a is the blocker (ready), b is blocked.
     let r = s.handle(req("POST", "/issue/dep/add:call", json!({
         "arguments": [
             { "name": "source", "value": { "id": "a" } },
@@ -166,26 +166,44 @@ async fn dep_add_blocks_and_ready_reflects_it() {
     assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
     assert_eq!(body_json(&r)["outcome"]["value"]["type"], "dependency/ready-affecting/hard-blocking/blocks");
 
-    // a (the dependent/source) is now blocked by its open target b; b is NOT blocked.
-    let a = body_json(&s.handle(req("GET", "/a", Value::Null)).await);
-    assert_eq!(a["body"]["isBlocked"], json!(true));
-    assert_eq!(a["body"]["blockedByCount"], json!(1));
+    // b (the target) is blocked by its unclosed blocker a; a (the source/blocker) is NOT blocked.
     let b = body_json(&s.handle(req("GET", "/b", Value::Null)).await);
-    assert_eq!(b["body"]["isBlocked"], json!(false));
-
-    // ready now only b; a is held back by its open dependency
-    let ready = body_json(&s.handle(req("POST", "/issue/ready:call", json!({ "arguments": [] }))).await);
-    let ids: Vec<&str> = ready["outcome"]["value"].as_array().unwrap().iter().map(|r| r["id"]["id"].as_str().unwrap()).collect();
-    assert_eq!(ids, vec!["b"]);
-
-    // blocked list shows a
-    let blocked = body_json(&s.handle(req("POST", "/issue/blocked:call", json!({ "arguments": [] }))).await);
-    assert_eq!(blocked["outcome"]["value"][0]["id"]["id"], "a");
-
-    // close b (a's dependency) → a unblocked again
-    s.handle(req("POST", "/issue/close:call", json!({ "arguments": [{ "name": "issue", "value": { "id": "b" } }] }))).await;
+    assert_eq!(b["body"]["isBlocked"], json!(true));
+    assert_eq!(b["body"]["blockedByCount"], json!(1));
     let a = body_json(&s.handle(req("GET", "/a", Value::Null)).await);
     assert_eq!(a["body"]["isBlocked"], json!(false));
+
+    // ready now only a (the blocker); b is held back
+    let ready = body_json(&s.handle(req("POST", "/issue/ready:call", json!({ "arguments": [] }))).await);
+    let ids: Vec<&str> = ready["outcome"]["value"].as_array().unwrap().iter().map(|r| r["id"]["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, vec!["a"]);
+
+    // blocked list shows b
+    let blocked = body_json(&s.handle(req("POST", "/issue/blocked:call", json!({ "arguments": [] }))).await);
+    assert_eq!(blocked["outcome"]["value"][0]["id"]["id"], "b");
+
+    // close a (the blocker) → b unblocked again
+    s.handle(req("POST", "/issue/close:call", json!({ "arguments": [{ "name": "issue", "value": { "id": "a" } }] }))).await;
+    let b = body_json(&s.handle(req("GET", "/b", Value::Null)).await);
+    assert_eq!(b["body"]["isBlocked"], json!(false));
+}
+
+#[tokio::test]
+async fn comment_and_dep_remove_fault_on_missing_ref() {
+    let s = srv();
+    // comment on a nonexistent issue → not-found (no dangling annotation)
+    let r = s.handle(req("POST", "/issue/comment:call", json!({
+        "arguments": [{ "name": "issue", "value": { "id": "ghost" } }, { "name": "body", "value": "x" }]
+    }))).await;
+    assert_eq!(r.status, 404);
+    assert_eq!(body_json(&r)["code"], "not-found");
+
+    // dep/remove of a never-created dependency → not-found (no phantom tombstone)
+    let r = s.handle(req("POST", "/issue/dep/remove:call", json!({
+        "arguments": [{ "name": "dependency", "value": { "id": "dep-blocks-no-such" } }]
+    }))).await;
+    assert_eq!(r.status, 404);
+    assert_eq!(body_json(&r)["code"], "not-found");
 }
 
 #[tokio::test]
