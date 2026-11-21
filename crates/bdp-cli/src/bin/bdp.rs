@@ -22,6 +22,14 @@ use bdp_protocol::http::{self, Outgoing};
 
 const DEFAULT_SERVER: &str = "http://127.0.0.1:8787";
 
+// Build-time codegen from catalog.json (see build.rs): GENERATED_PACK_VERSIONS / GENERATED_OP_PATHS
+// / GENERATED_CREATE_TYPES. Validated at build time; a renderer-contract test keeps them in step
+// with the runtime bootstrap.
+#[allow(dead_code)]
+mod generated {
+    include!(concat!(env!("OUT_DIR"), "/catalog_gen.rs"));
+}
+
 // =============================================================================
 // Discovery catalog DTOs (client-side mirror of what /sys/capabilities serves)
 // =============================================================================
@@ -772,5 +780,25 @@ mod tests {
     fn strip_readonly_members() {
         let b = strip_ro(json!({ "title": "x", "isBlocked": true, "labels": [] }));
         assert_eq!(b, json!({ "title": "x" }));
+    }
+
+    // The renderer contract: the BUILD-TIME generated surface (from catalog.json) must equal what
+    // the RUNTIME bootstrap parses from the same file — one catalog, two code paths, no drift.
+    #[test]
+    fn generated_matches_runtime_catalog() {
+        let packs = bootstrap_packs();
+        let runtime_ops: Vec<String> =
+            packs.iter().flat_map(|p| p.operations.iter().map(|o| o.path.clone())).collect();
+        assert_eq!(runtime_ops, generated::GENERATED_OP_PATHS, "op paths drifted");
+
+        let runtime_creatable: Vec<String> = packs.iter()
+            .flat_map(|p| p.types.iter().filter(|t| !t.is_abstract).map(|t| t.r#type.clone())).collect();
+        assert_eq!(runtime_creatable, generated::GENERATED_CREATE_TYPES, "creatable types drifted");
+
+        let runtime_versions: Vec<(String, String)> = packs.iter()
+            .filter_map(|p| p.version.as_ref().map(|v| (p.name.clone(), v.clone()))).collect();
+        let gen_versions: Vec<(String, String)> = generated::GENERATED_PACK_VERSIONS.iter()
+            .map(|(n, v)| (n.to_string(), v.to_string())).collect();
+        assert_eq!(runtime_versions, gen_versions, "pack versions drifted");
     }
 }

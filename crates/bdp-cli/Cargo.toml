@@ -25,6 +25,9 @@ path = "src/bin/bdp.rs"
 name = "bd"
 path = "src/bin/bd.rs"
 
+[build-dependencies]
+serde_json = "1"
+
 [dependencies]
 bdp-primitives = { path = "../bdp-primitives" }
 bdp-protocol = { path = "../bdp-protocol" }
