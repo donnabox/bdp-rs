@@ -191,9 +191,18 @@ fn build_cli(packs: &[Pack]) -> Command {
         .about("Beads Protocol CLI — generic rep<T> verbs + typed commands discovered from the service")
         .arg_required_else_help(true)
         .subcommand_required(true)
-        .arg(Arg::new("server").long("server").global(true).help("Backend base URL (overrides $BDP_SERVER / saved default)"))
-        .arg(Arg::new("raw").long("raw").global(true).action(ArgAction::SetTrue).help("Emit raw (not pretty) JSON"))
-        .arg(Arg::new("principal").long("principal").global(true).help("Acting principal id (rides in a call's provenance)"));
+        // ---- universal flags (bdp-cli.md §2): layered on EVERY command, generic and typed alike.
+        .arg(Arg::new("scope").long("scope").visible_alias("server").global(true)
+            .help("Target scope URI — canonical (`--server` is a deprecated alias). Overrides $BDP_SCOPE/$BDP_SERVER/saved default"))
+        .arg(Arg::new("output-mode").long("output-mode").global(true).value_parser(["json", "raw"])
+            .help("json = pretty (default) · raw = compact. (jsonl/table/ids/human deferred)"))
+        .arg(Arg::new("raw").long("raw").global(true).action(ArgAction::SetTrue).help("Shortcut for --output-mode raw"))
+        .arg(Arg::new("principal").long("principal").global(true).help("Acting principal id (rides in a write/call's provenance)"))
+        .arg(Arg::new("include").long("include").global(true).action(ArgAction::Append).value_name("PTR").help("Projection: keep only these JSON-pointer subtrees (repeatable)"))
+        .arg(Arg::new("omit").long("omit").global(true).action(ArgAction::Append).value_name("PTR").help("Projection: drop these subtrees (repeatable)"))
+        .arg(Arg::new("expand").long("expand").global(true).action(ArgAction::Append).value_name("NAME").help("Projection: inline a named ref instead of leaving it a ref (repeatable)"))
+        .arg(Arg::new("select").long("select").global(true).help("Projection shorthand (lowers to include/omit/expand)"))
+        .arg(Arg::new("if-revision").long("if-revision").global(true).help("Optimistic-concurrency guard (If-Match) on a write"));
 
     // ---- generic verbs (the universal BDP primitives; create is unified below) ----
     cmd = cmd
@@ -211,16 +220,9 @@ fn build_cli(packs: &[Pack]) -> Command {
             .arg(Arg::new("has").long("has").action(ArgAction::Append))
             .arg(Arg::new("limit").long("limit"))
             .arg(Arg::new("cursor").long("cursor").help("resume after this Page cursor")))
-        .subcommand(Command::new("update").about("update — object-edits → root-addressed JSON Patch")
-            .arg(Arg::new("reference").required(true))
-            .arg(Arg::new("set-property").long("set-property").action(ArgAction::Append).value_name("K=V"))
-            .arg(Arg::new("unset-property").long("unset-property").action(ArgAction::Append).value_name("K"))
-            .arg(Arg::new("patch").long("patch").help("Raw JSON-Patch array"))
-            .arg(Arg::new("if-revision").long("if-revision")))
         .subcommand(Command::new("delete").about("delete — retire a resource (needs --force)")
             .arg(Arg::new("reference").required(true))
-            .arg(Arg::new("force").long("force").action(ArgAction::SetTrue))
-            .arg(Arg::new("if-revision").long("if-revision")))
+            .arg(Arg::new("force").long("force").action(ArgAction::SetTrue)))
         .subcommand(Command::new("call").about("call — invoke an operation by path (POST /<name>:call)")
             .arg(Arg::new("name").required(true).help("Operation path, e.g. issue/claim"))
             .arg(Arg::new("arguments").long("arguments").default_value("{}").help("One JSON object {name: value}"))
@@ -233,10 +235,9 @@ fn build_cli(packs: &[Pack]) -> Command {
             .arg(Arg::new("type").long("type").required(true).help("Resource type path, e.g. issue/bug"))
             .arg(Arg::new("body").long("body").default_value("{}").help("Body JSON"))
             .arg(Arg::new("authority").long("authority").help("Authority ref JSON, e.g. {\"id\":\"pkg/x\"}"))
-            .arg(Arg::new("metadata").long("metadata").help("Metadata JSON"))
-            .arg(Arg::new("if-revision").long("if-revision").help("If-Match precondition")))
+            .arg(Arg::new("metadata").long("metadata").help("Metadata JSON")))
         .subcommand(Command::new("revisions").visible_alias("versions")
-            .about("revisions — a resource's revision history (GET /<id>/revisions → Page)")
+            .about("revisions — a resource's revision history (GET /<id>:revisions → Page)")
             .arg(Arg::new("reference").required(true))
             .arg(Arg::new("limit").long("limit"))
             .arg(Arg::new("cursor").long("cursor").help("resume after this Page cursor")))
@@ -261,8 +262,9 @@ fn build_cli(packs: &[Pack]) -> Command {
             .arg(Arg::new("data").long("data").help("Inline JSONL string"))
             .arg(Arg::new("strategy").long("strategy").value_parser(["set-current", "history-restore"]).default_value("set-current")));
 
-    // unified `create` — typed from the "/"-mounted pack's base type (if any), else generic.
+    // unified `create` + `update` — typed from the "/"-mounted pack's base type (if any), else generic.
     cmd = cmd.subcommand(create_cmd(root_pack_base(packs)));
+    cmd = cmd.subcommand(update_cmd(root_pack_base(packs)));
 
     // ---- typed pack commands, placed per `cli.mount` ----
     for pack in packs {
@@ -276,6 +278,7 @@ fn build_cli(packs: &[Pack]) -> Command {
                 .subcommand_required(true).arg_required_else_help(true);
             if let Some(base) = pack.types.iter().find(|t| t.r#type == pack.name) {
                 group = group.subcommand(create_cmd(Some((pack, base))));
+                group = group.subcommand(update_cmd(Some((pack, base))));
             }
             for n in nodes { group = group.subcommand(n); }
             cmd = cmd.subcommand(group);
@@ -310,6 +313,37 @@ fn create_cmd(base: Option<(&Pack, &TypeDesc)>) -> Command {
         }
     }
     c
+}
+
+/// The `update` command — create-PARITY typed surface (bdp-cli.md §6): the SAME per-property
+/// `--<prop>` flags as `create` (each lowering to a `/body/<prop>` patch op), plus the metadata and
+/// escape-hatch patch machinery. The `reference` is a positional; typed flags are all optional (a
+/// partial update). Guards (`--if-revision`) are universal (§2).
+fn update_cmd(base: Option<(&Pack, &TypeDesc)>) -> Command {
+    let mut c = Command::new("update").about("update — patch a resource (create-parity typed flags)")
+        .arg(Arg::new("reference").required(true))
+        .arg(Arg::new("set-property").long("set-property").action(ArgAction::Append).value_name("K=V").help("Set an arbitrary /body/<k> (untyped escape hatch)"))
+        .arg(Arg::new("unset-property").long("unset-property").action(ArgAction::Append).value_name("K").help("Remove /body/<k>"))
+        .arg(Arg::new("metadata").long("metadata").help("Replace the whole metadata record (JSON)"))
+        .arg(Arg::new("set-metadata").long("set-metadata").action(ArgAction::Append).value_name("K=V").help("Set /metadata/<k>"))
+        .arg(Arg::new("patch").long("patch").help("Raw JSON-Patch array (exclusive with the typed/property flags)"));
+    if let Some((_, base)) = base {
+        for p in &base.properties {
+            c = c.arg(prop_arg_optional(p));
+        }
+    }
+    c
+}
+
+/// A property flag for `update`: always an optional `--<name>` (never positional/required/defaulted,
+/// since an update is partial), keeping the short-alias from the pack's cli hint.
+fn prop_arg_optional(p: &PropDesc) -> Arg {
+    let name: &'static str = leak(p.name.clone());
+    let mut a = Arg::new(name).long(name);
+    if let Some(al) = &p.cli.alias {
+        if let Some(ch) = al.chars().next() { a = a.short(ch); }
+    }
+    a.help(leak(format!("set {} ({})", p.name, p.r#type)))
 }
 
 /// A clap Arg for a type property, honoring cli hints (positional index / alias letter / default).
@@ -379,7 +413,9 @@ fn op_leaf_cmd(name: &str, op: &OpDesc) -> Command {
 
 async fn dispatch(m: &ArgMatches, packs: &[Pack], scope_default: Option<&str>) -> Result<()> {
     let server = resolve_server(m)?;
-    let pretty = !m.get_flag("raw");
+    // --output-mode json (pretty, default) | raw (compact); --raw is the shortcut for raw.
+    let raw = m.get_flag("raw") || m.get_one::<String>("output-mode").map(|s| s == "raw").unwrap_or(false);
+    let pretty = !raw;
     let (path, leaf) = matched_path(m);
     let head = path.first().map(String::as_str).unwrap_or("");
 
@@ -390,20 +426,13 @@ async fn dispatch(m: &ArgMatches, packs: &[Pack], scope_default: Option<&str>) -
             "scope-inspect" => return finish(get(&server, "/sys/capabilities").await?, pretty),
             "show" => {
                 let r = leaf.get_one::<String>("reference").unwrap();
-                let p = match leaf.get_one::<String>("revision") {
-                    Some(rev) => format!("/{}?revision={}", enc(r), enc(rev)),
-                    None => format!("/{}", enc(r)),
-                };
+                let mut q = selector_qs(leaf);
+                if let Some(rev) = leaf.get_one::<String>("revision") { q.push(format!("revision={}", enc(rev))); }
+                let p = if q.is_empty() { format!("/{}", enc(r)) } else { format!("/{}?{}", enc(r), q.join("&")) };
                 return finish(get(&server, &p).await?, pretty);
             }
             "list" => return finish(get(&server, &list_path(leaf)?).await?, pretty),
-            "update" => {
-                let r = leaf.get_one::<String>("reference").unwrap();
-                let patch_doc = build_patch(&collect(leaf, "set-property"), &collect(leaf, "unset-property"), leaf.get_one::<String>("patch").map(String::as_str))?;
-                let mut headers = vec![("content-type".into(), "application/json-patch+json".into())];
-                if let Some(rev) = leaf.get_one::<String>("if-revision") { headers.push(("if-match".into(), format!("\"{rev}\""))); }
-                return finish(send(&server, "PATCH", &format!("/{}", enc(r)), serde_json::to_vec(&patch_doc)?, headers).await?, pretty);
-            }
+            "update" => return do_update(&server, pretty, root_pack_base(packs), leaf).await,
             "delete" => {
                 let r = leaf.get_one::<String>("reference").unwrap();
                 if !leaf.get_flag("force") {
@@ -436,7 +465,9 @@ async fn dispatch(m: &ArgMatches, packs: &[Pack], scope_default: Option<&str>) -
                 let mut q: Vec<String> = Vec::new();
                 if let Some(n) = leaf.get_one::<String>("limit") { q.push(format!("limit={n}")); }
                 if let Some(c) = leaf.get_one::<String>("cursor") { q.push(format!("cursor={}", enc(c))); }
-                let path = if q.is_empty() { format!("/{}/revisions", enc(r)) } else { format!("/{}/revisions?{}", enc(r), q.join("&")) };
+                // `:revisions` verb, NOT `/revisions` — ids contain slashes (32/N route fix).
+                q.extend(selector_qs(leaf));
+                let path = if q.is_empty() { format!("/{}:revisions", enc(r)) } else { format!("/{}:revisions?{}", enc(r), q.join("&")) };
                 return finish(get(&server, &path).await?, pretty);
             }
             "pull" => {
@@ -480,9 +511,12 @@ async fn dispatch(m: &ArgMatches, packs: &[Pack], scope_default: Option<&str>) -
         }
     }
 
-    // a pack-prefixed `create`, or a mounted pack operation
-    if let Some(base) = find_create(packs, &path) {
+    // a pack-prefixed `create`/`update`, or a mounted pack operation
+    if let Some(base) = find_typed(packs, &path, "create") {
         return do_create(&server, pretty, Some(base), scope_default, leaf).await;
+    }
+    if let Some(base) = find_typed(packs, &path, "update") {
+        return do_update(&server, pretty, Some(base), leaf).await;
     }
     if let Some((_, op)) = find_op(packs, &path) {
         return dispatch_op(&server, pretty, op, leaf).await;
@@ -516,13 +550,13 @@ fn find_op<'a>(packs: &'a [Pack], path: &[String]) -> Option<(&'a Pack, &'a OpDe
     None
 }
 
-/// Find a pack-prefixed `create` (for packs mounted under a prefix, not flat at root).
-fn find_create<'a>(packs: &'a [Pack], path: &[String]) -> Option<(&'a Pack, &'a TypeDesc)> {
+/// Find a pack-prefixed typed verb (`create`/`update`) for packs mounted under a prefix (not flat).
+fn find_typed<'a>(packs: &'a [Pack], path: &[String], verb: &str) -> Option<(&'a Pack, &'a TypeDesc)> {
     for pack in packs {
         let prefix = pack.mount_prefix();
         if prefix.is_empty() { continue; }
         let mut full = prefix.clone();
-        full.push("create".into());
+        full.push(verb.into());
         if full == path {
             if let Some(base) = pack.types.iter().find(|t| t.r#type == pack.name) {
                 return Some((pack, base));
@@ -703,6 +737,7 @@ fn list_path(sub: &ArgMatches) -> Result<String> {
     for h in collect(sub, "has") { q.push(format!("has={}", enc(&h))); }
     if let Some(n) = sub.get_one::<String>("limit") { q.push(format!("limit={n}")); }
     if let Some(c) = sub.get_one::<String>("cursor") { q.push(format!("cursor={}", enc(c))); }
+    q.extend(selector_qs(sub));
     Ok(if q.is_empty() { "/".into() } else { format!("/?{}", q.join("&")) })
 }
 
@@ -716,22 +751,57 @@ fn lower_arguments(obj: &Value) -> Result<Value> {
     Ok(Value::Array(map.iter().map(|(k, v)| json!({ "name": k, "value": v })).collect()))
 }
 
-fn build_patch(set: &[String], unset: &[String], raw: Option<&str>) -> Result<Value> {
-    if let Some(p) = raw {
-        if !set.is_empty() || !unset.is_empty() { bail!("--patch is exclusive with --set-property/--unset-property"); }
-        let v = parse_json(p, "--patch")?;
-        if !v.is_array() { bail!("--patch must be a JSON Patch array"); }
-        return Ok(v);
+/// update — create-PARITY typed patch (bdp-cli.md §6). Builds a root-addressed JSON-Patch from the
+/// typed `--<prop>` flags (→ add `/body/<prop>`, coerced by the declared type), `--set-property`
+/// (→ `/body/<k>`), `--unset-property` (→ remove), `--set-metadata` (→ `/metadata/<k>`), `--metadata`
+/// (→ replace `/metadata`), OR a raw `--patch` array (exclusive). A `--patch` alongside any
+/// typed/property/metadata flag is refused, not silently merged. Guards (`--if-revision`) universal.
+async fn do_update(server: &str, pretty: bool, base: Option<(&Pack, &TypeDesc)>, leaf: &ArgMatches) -> Result<()> {
+    let r = leaf.get_one::<String>("reference").unwrap();
+    let mut ops: Vec<Value> = Vec::new();
+
+    if let Some((_, b)) = base {
+        for p in &b.properties {
+            if let Some(v) = leaf.get_one::<String>(&p.name) {
+                ops.push(json!({ "op": "add", "path": format!("/body/{}", p.name), "value": coerce(v, &p.r#type) }));
+            }
+        }
     }
-    if set.is_empty() && unset.is_empty() { bail!("update needs --set-property, --unset-property, or --patch"); }
-    let mut ops = Vec::new();
-    for s in set {
+    for s in collect(leaf, "set-property") {
         let (k, v) = s.split_once('=').ok_or_else(|| anyhow!("--set-property expects key=value, got '{s}'"))?;
         let val: Value = serde_json::from_str(v).unwrap_or_else(|_| json!(v));
         ops.push(json!({ "op": "add", "path": format!("/body/{}", k), "value": val }));
     }
-    for k in unset { ops.push(json!({ "op": "remove", "path": format!("/body/{}", k) })); }
-    Ok(Value::Array(ops))
+    for k in collect(leaf, "unset-property") {
+        ops.push(json!({ "op": "remove", "path": format!("/body/{}", k) }));
+    }
+    for s in collect(leaf, "set-metadata") {
+        let (k, v) = s.split_once('=').ok_or_else(|| anyhow!("--set-metadata expects key=value, got '{s}'"))?;
+        let val: Value = serde_json::from_str(v).unwrap_or_else(|_| json!(v));
+        ops.push(json!({ "op": "add", "path": format!("/metadata/{}", k), "value": val }));
+    }
+    if let Some(md) = leaf.get_one::<String>("metadata") {
+        ops.push(json!({ "op": "add", "path": "/metadata", "value": parse_json(md, "--metadata")? }));
+    }
+
+    let patch_doc = match leaf.get_one::<String>("patch") {
+        Some(p) => {
+            if !ops.is_empty() { bail!("--patch is exclusive with the typed/property/metadata flags"); }
+            let v = parse_json(p, "--patch")?;
+            if !v.is_array() { bail!("--patch must be a JSON Patch array"); }
+            v
+        }
+        None => {
+            if ops.is_empty() {
+                bail!("update needs a typed --<prop> flag, --set-property/--unset-property/--set-metadata/--metadata, or --patch");
+            }
+            Value::Array(ops)
+        }
+    };
+
+    let mut headers = vec![("content-type".into(), "application/json-patch+json".into())];
+    if let Some(rev) = leaf.get_one::<String>("if-revision") { headers.push(("if-match".into(), format!("\"{rev}\""))); }
+    finish(send(server, "PATCH", &format!("/{}", enc(r)), serde_json::to_vec(&patch_doc)?, headers).await?, pretty)
 }
 
 /// Coerce a CLI string to the JSON type the schema declares (number/bool stay typed; else string).
@@ -791,19 +861,33 @@ fn enc_op(s: &str) -> String { s.split('/').map(http::pct_encode).collect::<Vec<
 fn preresolve_server(argv: &[String]) -> String {
     let mut i = 0;
     while i < argv.len() {
-        if argv[i] == "--server" { if let Some(v) = argv.get(i + 1) { return v.clone(); } }
-        if let Some(v) = argv[i].strip_prefix("--server=") { return v.to_string(); }
+        if argv[i] == "--scope" || argv[i] == "--server" { if let Some(v) = argv.get(i + 1) { return v.clone(); } }
+        if let Some(v) = argv[i].strip_prefix("--scope=").or_else(|| argv[i].strip_prefix("--server=")) { return v.to_string(); }
         i += 1;
     }
-    std::env::var("BDP_SERVER").ok().filter(|s| !s.is_empty())
-        .or_else(load_default)
-        .unwrap_or_else(|| DEFAULT_SERVER.to_string())
+    env_scope().or_else(load_default).unwrap_or_else(|| DEFAULT_SERVER.to_string())
 }
 
+/// Resolution order (bdp-cli.md §1): `--scope` (or `--server` alias) › `$BDP_SCOPE` (or
+/// `$BDP_SERVER`) › the saved default (`bdp connect`) › `http://127.0.0.1:8787`.
 fn resolve_server(m: &ArgMatches) -> Result<String> {
-    if let Some(s) = m.get_one::<String>("server") { return Ok(s.clone()); }
-    if let Ok(s) = std::env::var("BDP_SERVER") { if !s.is_empty() { return Ok(s); } }
-    Ok(load_default().unwrap_or_else(|| DEFAULT_SERVER.to_string()))
+    if let Some(s) = m.get_one::<String>("scope") { return Ok(s.clone()); }
+    Ok(env_scope().or_else(load_default).unwrap_or_else(|| DEFAULT_SERVER.to_string()))
+}
+
+fn env_scope() -> Option<String> {
+    std::env::var("BDP_SCOPE").ok().filter(|s| !s.is_empty())
+        .or_else(|| std::env::var("BDP_SERVER").ok().filter(|s| !s.is_empty()))
+}
+
+/// Projection selector flags (bdp-cli.md §5) → query-string params on a read.
+fn selector_qs(leaf: &ArgMatches) -> Vec<String> {
+    let mut q = Vec::new();
+    for v in collect(leaf, "include") { q.push(format!("include={}", enc(&v))); }
+    for v in collect(leaf, "omit") { q.push(format!("omit={}", enc(&v))); }
+    for v in collect(leaf, "expand") { q.push(format!("expand={}", enc(&v))); }
+    if let Some(s) = leaf.get_one::<String>("select") { q.push(format!("select={}", enc(s))); }
+    q
 }
 
 /// The connected service's packs + scope default-type — live discovery when reachable, else the
@@ -854,16 +938,6 @@ mod tests {
         assert_eq!(a.iter().find(|x| x["name"] == "issue").unwrap()["value"]["id"], "i1");
     }
 
-    #[test]
-    fn build_patch_set_unset() {
-        let p = build_patch(&["status=\"wip\"".into(), "priority=3".into()], &["notes".into()], None).unwrap();
-        let ops = p.as_array().unwrap();
-        assert_eq!(ops[0], json!({ "op": "add", "path": "/body/status", "value": "wip" }));
-        assert_eq!(ops[1]["value"], json!(3));
-        assert_eq!(ops[2], json!({ "op": "remove", "path": "/body/notes" }));
-        assert!(build_patch(&[], &[], None).is_err());
-        assert!(build_patch(&["a=1".into()], &[], Some("[]")).is_err());
-    }
 
     #[test]
     fn coerce_by_type() {
