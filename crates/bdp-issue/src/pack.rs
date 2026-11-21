@@ -230,7 +230,8 @@ async fn add_comment(scope: &InMemScope, req: &WireRequest, actor: &str) -> Resu
         .ok_or_else(|| PreDispatch::new(400, "bad-request", "addComment requires `body`"))?;
     let comment_body = json!({ "issue": { "id": issue_id }, "author": actor, "body": body_text });
     let create = p::CreateBody {
-        kind: p::Kind(Arc::from("issuecomment")),
+        // kind-casing is KEBAB (core §2.1, Lydia F9): IssueComment ⇒ "issue-comment".
+        kind: p::Kind(Arc::from("issue-comment")),
         r#type: crate::wire::absent_authority(),
         properties: p::RawJson(Bytes::from(comment_body.to_string().into_bytes())),
         metadata: p::RawJson::default(),
@@ -432,8 +433,9 @@ impl Graph {
                         let target = props.get("target").and_then(|v| v.get("id")).and_then(|v| v.as_str()).unwrap_or_default().to_string();
                         deps.push(DepEdge { id, source, target, kind });
                     }
-                    Some("issuelabel") => labels.push(AnnEdge { issue: target_issue(), id }),
-                    Some("issuecomment") => comments.push(AnnEdge { issue: target_issue(), id }),
+                    // kebab kinds (core §2.1, F9): issue-label / issue-comment.
+                    Some("issue-label") => labels.push(AnnEdge { issue: target_issue(), id }),
+                    Some("issue-comment") => comments.push(AnnEdge { issue: target_issue(), id }),
                     _ => {}
                 }
             }
@@ -605,7 +607,7 @@ async fn rep_of(scope: &InMemScope, id: &str, _sel: Option<()>) -> Result<WireRe
 }
 
 /// Fold computed fields into an issue's body on read (⚑Q6: materialize-all, READ-ONLY); pass
-/// non-issues (incl. `issuecomment`/`issuelabel`/`dependency`) through unchanged.
+/// non-issues (incl. `issue-comment`/`issue-label`/`dependency`) through unchanged.
 pub fn materialize(scope: &InMemScope, rep: &p::Representation) -> WireRep {
     if let p::Representation::Bead { id, kind, properties, .. } = rep {
         if is_issue_kind(&kind.0) {

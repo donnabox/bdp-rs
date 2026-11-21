@@ -233,7 +233,7 @@ async fn computed_projections_materialize_into_body() {
         "arguments": [{ "name": "issue", "value": { "id": "i" } }, { "name": "body", "value": "hi" }]
     }))).await;
     s.handle(req("POST", "/", json!({
-        "requestedId": { "id": "lbl-urgent" }, "type": "issuelabel",
+        "requestedId": { "id": "lbl-urgent" }, "type": "issue-label",
         "body": { "issue": { "id": "i" }, "name": "urgent" }
     }))).await;
     // a dependency sourced from `i`
@@ -249,8 +249,8 @@ async fn computed_projections_materialize_into_body() {
 
     // a comment/label resource itself must NOT get issue computed fields folded in
     let lbl = body_json(&s.handle(req("GET", "/lbl-urgent", Value::Null)).await);
-    assert!(lbl["body"].get("isBlocked").is_none(), "issuelabel must not be treated as an Issue");
-    assert_eq!(lbl["type"], "issuelabel");
+    assert!(lbl["body"].get("isBlocked").is_none(), "issue-label must not be treated as an Issue");
+    assert_eq!(lbl["type"], "issue-label");
 }
 
 #[tokio::test]
