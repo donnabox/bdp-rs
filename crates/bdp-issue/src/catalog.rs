@@ -47,10 +47,10 @@ pub struct TypeDesc {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
     /// Edge-creation sugar on `create` (`cli.edge`): a flag that, after the resource is created,
-    /// invokes `op` to add a relationship. `this`/`other` name which op argument gets the new id vs
-    /// the flag value. (The create type itself carries NO default — the type is required; a `task`
-    /// default is a deployment-level `cli.defaultType` config, never a catalog hint.)
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    /// invokes `op` to add a relationship. `self`/`other` name which op argument gets the new id vs
+    /// the flag value. Serialized as `edgeFlags` to disambiguate from the `dep edges` OPERATION in
+    /// discovery output (play-test fix).
+    #[serde(rename = "edgeFlags", skip_serializing_if = "Vec::is_empty")]
     pub edges: Vec<EdgeDesc>,
     pub properties: Vec<PropDesc>,
 }
@@ -159,6 +159,51 @@ fn subtype(leaf: &str, summary: &str, extra: Vec<PropDesc>) -> TypeDesc {
     }
 }
 
+/// A Dependency (`rel<Issue, resource>`) type-graph node. All are beads; `source`/`target` are
+/// declared once on the abstract base and inherited.
+fn dep_type(path: &str, extends: &str, is_abstract: bool, summary: &str, props: Vec<PropDesc>) -> TypeDesc {
+    TypeDesc {
+        r#type: path.into(),
+        extends: (!extends.is_empty()).then(|| extends.into()),
+        bead: true,
+        is_abstract,
+        summary: Some(summary.into()),
+        edges: vec![],
+        properties: props,
+    }
+}
+
+/// The Dependency `rel<>` hierarchy (issue.lumen §2): Dependency → ReadyAffecting → HardBlocking →
+/// Blocks/ConditionalBlocks/WaitsFor, and ReadyAffecting → ParentChild. Emitted in `packs[].types`
+/// so `bdp type list` surfaces the full graph, not just the Issue subtypes (play-test: a `type list`
+/// that omits the dependency types is a lie).
+fn dependency_types() -> Vec<TypeDesc> {
+    // rel<F, T> endpoints are `source`/`target` (core.lumen) — declared on the base, inherited.
+    let endpoints = vec![
+        prop("source", "ref<Issue>", true, None, None, None),
+        prop("target", "ref<resource>", true, None, None, None),
+    ];
+    vec![
+        dep_type("dependency", "", true,
+            "A directed relationship between two resources (rel<Issue, resource>).", endpoints),
+        dep_type("dependency/ready-affecting", "dependency", true,
+            "A dependency that participates in the ready/blocked computation.", vec![]),
+        dep_type("dependency/ready-affecting/hard-blocking", "dependency/ready-affecting", true,
+            "A hard blocker: an open edge holds the target back until the source closes.", vec![]),
+        dep_type("dependency/ready-affecting/hard-blocking/blocks",
+            "dependency/ready-affecting/hard-blocking", false,
+            "The source blocks the target (the target depends on it).", vec![]),
+        dep_type("dependency/ready-affecting/hard-blocking/conditional-blocks",
+            "dependency/ready-affecting/hard-blocking", false,
+            "A conditional hard block.", vec![]),
+        dep_type("dependency/ready-affecting/hard-blocking/waits-for",
+            "dependency/ready-affecting/hard-blocking", false,
+            "Waits for the source (ready-affecting, non-acyclic).", vec![]),
+        dep_type("dependency/ready-affecting/parent-child", "dependency/ready-affecting", false,
+            "A parent/child rollup edge.", vec![]),
+    ]
+}
+
 /// Build an OpDesc, deriving `cli.name` from the path (pack prefix stripped, `/` → space).
 fn op(path: &str, summary: &str, kind: &'static str, parameters: Vec<ParamDesc>, errors: Vec<&'static str>, returns: &'static str) -> OpDesc {
     let name = path.split_once('/').map(|(_, rest)| rest).unwrap_or(path).replace('/', " ");
@@ -259,6 +304,7 @@ pub fn issue_pack() -> Pack {
 
     let mut types = vec![issue];
     types.extend(subtypes);
+    types.extend(dependency_types()); // the rel<> dependency hierarchy — honest `type list`
 
     // §2.B / §2.C — the operations I serve, with parameters + domain-error sets (§2.0).
     // `op()` derives each `cli.name` (claim, close, "dep add", …) from the path.

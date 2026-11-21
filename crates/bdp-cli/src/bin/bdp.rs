@@ -71,7 +71,7 @@ struct TypeDesc {
     r#type: String,
     #[serde(rename = "abstract", default)]
     is_abstract: bool,
-    #[serde(default)]
+    #[serde(rename = "edgeFlags", default)]
     edges: Vec<EdgeDesc>,
     #[serde(default)]
     properties: Vec<PropDesc>,

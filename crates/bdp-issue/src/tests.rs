@@ -401,9 +401,37 @@ async fn discovery_merges_the_stdlib_pack() {
     assert_eq!(stdlib["limits"]["maxGraphDepth"], 32);
     assert_eq!(stdlib["limits"]["via"], false);
     assert_eq!(stdlib["limits"]["searchModes"][0], "lexical");
-    // the bare op-path list carries the stdlib ops too (back-compat surface).
-    let ops: Vec<&str> = doc["operations"].as_array().unwrap().iter().map(|o| o.as_str().unwrap()).collect();
+    // `packs[].operations` is authoritative — the legacy top-level `operations` list is dropped.
+    assert!(doc.get("operations").is_none(), "legacy top-level operations list must be gone");
+    let ops: Vec<&str> = stdlib["operations"].as_array().unwrap().iter().map(|o| o["path"].as_str().unwrap()).collect();
     assert!(ops.contains(&"stdlib/query") && ops.contains(&"stdlib/batch"));
+    // `apply` (runtime-native atomic write) must NOT be advertised as a wire capability.
+    let caps: Vec<String> = doc["capabilities"].as_array().unwrap().iter()
+        .map(|c| c.as_object().and_then(|o| o.keys().next().cloned()).unwrap_or_else(|| c.as_str().unwrap_or("").to_string()))
+        .collect();
+    assert!(!caps.iter().any(|c| c == "apply"), "apply must not be in advertised caps: {caps:?}");
+    // the dependency rel<> hierarchy is emitted so `type list` is honest.
+    let issue_pack = packs.iter().find(|p| p["name"] == "issue").unwrap();
+    let types: Vec<&str> = issue_pack["types"].as_array().unwrap().iter().map(|t| t["type"].as_str().unwrap()).collect();
+    assert!(types.contains(&"dependency") && types.contains(&"dependency/ready-affecting/hard-blocking/blocks"));
+    // the type-level edge sugar is `edgeFlags`, disambiguated from the `dep edges` op.
+    let issue_type = issue_pack["types"].as_array().unwrap().iter().find(|t| t["type"] == "issue").unwrap();
+    assert!(issue_type.get("edgeFlags").is_some() && issue_type.get("edges").is_none());
+}
+
+#[tokio::test]
+async fn wire_refs_never_leak_internal_scope_name() {
+    let s = srv(); // scope name "inmem"
+    let pin = create_issue(&s, "a", "issue/task", json!({ "title": "a", "status": "open", "priority": 1 })).await;
+    assert!(pin.get("scope").is_none(), "create ref must not carry the internal scope name");
+
+    let got = body_json(&s.handle(req("GET", "/a", Value::Null)).await);
+    assert!(got["id"].get("scope").is_none(), "get rep id is This (absent scope), not 'inmem'");
+
+    let page = body_json(&s.handle(req_q("GET", "/", &[])).await);
+    for item in page["items"].as_array().unwrap() {
+        assert!(item["id"].get("scope").is_none(), "list item id must not leak 'inmem': {item}");
+    }
 }
 
 #[tokio::test]

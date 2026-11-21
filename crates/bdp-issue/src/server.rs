@@ -21,7 +21,7 @@ use bdp_protocol::wire::{WireProblem, WireResourceId};
 use serde_json::json;
 
 use crate::pack;
-use crate::wire::{WireArg, WireCreate, WirePut, WireRequest};
+use crate::wire::{WireArg, WireCreate, WirePut, WireRep, WireRequest};
 
 pub struct IssueServer {
     scope: InMemScope,
@@ -83,13 +83,14 @@ impl IssueServer {
     /// renders typed subcommands from discovery ALONE (Lydia-pinned discovery-signatures contract).
     fn discovery(&self) -> HttpResponse {
         let mut caps = bdp_protocol::wire::caps_to_wire(&self.scope.capabilities());
+        // `apply` (the store's runtime-native atomic write-set) is NOT a BDP WIRE primitive — it
+        // must not appear in advertised capabilities (bdp-cli.md §3). The scope still uses it
+        // internally; we just don't advertise it over the wire.
+        caps.retain(|c| !matches!(c, bdp_protocol::wire::WireCapability::Apply { .. }));
         // the HTTP server also serves `call` (sync) over the pack ops — advertise it.
         caps.push(bdp_protocol::wire::WireCapability::Call { async_supported: false });
-        // Merge the stdlib pack into discovery: its op-path list (back-compat `operations`) and its
-        // signature pack (`packs`). The issue + stdlib packs both mount flat ("/"); their command
-        // names are disjoint (claim/ready/… vs query/search/graph/…).
-        let mut ops: Vec<&str> = pack::OPERATIONS.to_vec();
-        ops.extend_from_slice(bdp_stdlib::OP_PATHS);
+        // `packs` is authoritative for operations; the legacy top-level `operations` list is dropped
+        // (bdp-cli.md §10 / play-test). The issue + stdlib packs both mount flat ("/").
         let mut packs = serde_json::to_value(crate::catalog::catalog().packs).unwrap_or_else(|_| json!([]));
         if let serde_json::Value::Array(a) = &mut packs {
             a.push(bdp_stdlib::stdlib_pack());
@@ -99,7 +100,6 @@ impl IssueServer {
             "base": self.base,
             "repModel": "rep<T>",              // v0.2.3 shape (body/type/authority), not the old spike
             "capabilities": caps,
-            "operations": ops,                 // bare op-path catalog (back-compat); `packs` has signatures
             "packs": packs,
         });
         // scope-level deployment default create type (decision B) — a runtime fact, not in `packs`.
@@ -107,6 +107,30 @@ impl IssueServer {
             doc["defaultType"] = json!(dt);
         }
         json_resp(200, &doc)
+    }
+
+    // ---- scope delocalization ---------------------------------------------------
+
+    /// On the wire a ref to a resource in THIS scope is `This` (absent), never the internal scope
+    /// name (bdp-cli.md §4). Null a `scope` that equals the operating scope name.
+    fn delocalize(&self, r: &mut WireResourceId) {
+        if r.scope.as_deref() == Some(self.scope_name.as_str()) {
+            r.scope = None;
+        }
+    }
+
+    /// A pinned write-ref (`{id, rev}`) with the operating scope delocalized.
+    fn local_ref(&self, rid: &p::ResourceId) -> WireResourceId {
+        let mut w = WireResourceId::from_trait(rid);
+        self.delocalize(&mut w);
+        w
+    }
+
+    /// Materialize a rep and delocalize its top-level id (the one place the scope name leaks).
+    fn local_rep(&self, rep: &p::Representation) -> WireRep {
+        let mut wire = pack::materialize(&self.scope, rep);
+        self.delocalize(&mut wire.id);
+        wire
     }
 
     // ---- data primitives --------------------------------------------------------
@@ -122,7 +146,7 @@ impl IssueServer {
             Ok(res) => {
                 let rid = res.value.expect("create yields a ref");
                 let loc = format!("{}/{}", self.base, rid.id.0);
-                attach_etag(json_resp(201, &pinned(&rid)).header("location", &loc), &rid)
+                attach_etag(json_resp(201, &self.local_ref(&rid)).header("location", &loc), &rid)
             }
             Err(e) => problem_from(&e),
         }
@@ -132,10 +156,7 @@ impl IssueServer {
         let rid = resource_id(id, req.query.get("revision").map(String::as_str));
         match self.scope.get(&rid, None).await {
             Ok(res) => match res.value {
-                Some(rep) => {
-                    let wire = pack::materialize(&self.scope, &rep);
-                    json_resp(200, &wire)
-                }
+                Some(rep) => json_resp(200, &self.local_rep(&rep)),
                 None => problem(404, "not-found", "not found"),
             },
             Err(e) => problem_from(&e),
@@ -161,8 +182,7 @@ impl IssueServer {
                 for rid in &ids {
                     if let Ok(r) = self.scope.get(rid, None).await {
                         if let Some(rep) = r.value {
-                            let wire = pack::materialize(&self.scope, &rep);
-                            pairs.push((rid.id.0.to_string(), serde_json::to_value(&wire).unwrap()));
+                            pairs.push((rid.id.0.to_string(), serde_json::to_value(self.local_rep(&rep)).unwrap()));
                         }
                     }
                 }
@@ -183,7 +203,7 @@ impl IssueServer {
         match self.scope.put(target, wreq.create_body()).await {
             Ok(res) => {
                 let rid = res.value.expect("put yields a ref");
-                attach_etag(json_resp(200, &pinned(&rid)), &rid)
+                attach_etag(json_resp(200, &self.local_ref(&rid)), &rid)
             }
             Err(e) => problem_from(&e),
         }
@@ -225,7 +245,7 @@ impl IssueServer {
         match self.scope.patch(target, jp, if_rev).await {
             Ok(res) => {
                 let rid = res.value.expect("patch yields a ref");
-                attach_etag(json_resp(200, &pinned(&rid)), &rid)
+                attach_etag(json_resp(200, &self.local_ref(&rid)), &rid)
             }
             Err(e) => problem_from(&e),
         }
@@ -373,11 +393,6 @@ fn resource_id(id: &str, revision: Option<&str>) -> p::ResourceId {
         id: p::Id(Arc::from(id)),
         rev: revision.map(|r| p::Rev(Arc::from(r))),
     }
-}
-
-/// The pinned-ref body write ops return (`{id, rev}`).
-fn pinned(rid: &p::ResourceId) -> WireResourceId {
-    WireResourceId::from_trait(rid)
 }
 
 fn json_resp<T: serde::Serialize>(status: u16, body: &T) -> HttpResponse {
