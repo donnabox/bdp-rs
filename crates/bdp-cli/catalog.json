@@ -183,7 +183,7 @@
           ],
           "path": "issue/ready",
           "returns": "[rep<Issue>]",
-          "summary": "Ready work \u2014 open, unblocked, undeferred, unclaimed issues."
+          "summary": "Ready work — open, unblocked, undeferred, unclaimed issues."
         },
         {
           "cli": {
@@ -205,7 +205,7 @@
           ],
           "path": "issue/blocked",
           "returns": "[rep<Issue>]",
-          "summary": "Blocked issues \u2014 open issues with at least one open blocker."
+          "summary": "Blocked issues — open issues with at least one open blocker."
         },
         {
           "cli": {
@@ -610,6 +610,159 @@
           "type": "issue/event"
         }
       ],
+      "version": "0.2.3"
+    },
+    {
+      "cli": {
+        "mount": "/"
+      },
+      "limits": {
+        "maxBatch": 100,
+        "maxGraphDepth": 32,
+        "searchModes": [
+          "lexical"
+        ],
+        "via": false
+      },
+      "name": "stdlib",
+      "operations": [
+        {
+          "cli": {
+            "name": "query"
+          },
+          "errors": [],
+          "kind": "fn",
+          "parameters": [
+            {
+              "name": "where",
+              "required": false,
+              "type": "QueryExpr"
+            },
+            {
+              "name": "type",
+              "required": false,
+              "type": "PathString"
+            },
+            {
+              "name": "limit",
+              "required": false,
+              "type": "integer"
+            }
+          ],
+          "path": "stdlib/query",
+          "returns": "[rep<Resource>]",
+          "summary": "Filter the corpus by a QueryExpr."
+        },
+        {
+          "cli": {
+            "name": "count"
+          },
+          "errors": [],
+          "kind": "fn",
+          "parameters": [
+            {
+              "name": "where",
+              "required": false,
+              "type": "QueryExpr"
+            },
+            {
+              "name": "type",
+              "required": false,
+              "type": "PathString"
+            }
+          ],
+          "path": "stdlib/count",
+          "returns": "Resource",
+          "summary": "Count resources matching a QueryExpr."
+        },
+        {
+          "cli": {
+            "name": "search"
+          },
+          "errors": [],
+          "kind": "fn",
+          "parameters": [
+            {
+              "name": "query",
+              "required": true,
+              "type": "string"
+            },
+            {
+              "name": "mode",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "name": "type",
+              "required": false,
+              "type": "PathString"
+            },
+            {
+              "name": "limit",
+              "required": false,
+              "type": "integer"
+            }
+          ],
+          "path": "stdlib/search",
+          "returns": "[SearchHit]",
+          "summary": "Lexical search over resource text."
+        },
+        {
+          "cli": {
+            "name": "graph"
+          },
+          "errors": [],
+          "kind": "fn",
+          "parameters": [
+            {
+              "name": "root",
+              "required": true,
+              "type": "ref<resource>"
+            },
+            {
+              "name": "edge",
+              "required": false,
+              "type": "PathString"
+            },
+            {
+              "name": "direction",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "name": "depth",
+              "required": false,
+              "type": "integer"
+            }
+          ],
+          "path": "stdlib/graph",
+          "returns": "Subgraph",
+          "summary": "Cycle-safe BFS over reified relationship edges."
+        },
+        {
+          "cli": {
+            "name": "batch"
+          },
+          "errors": [],
+          "kind": "command",
+          "parameters": [
+            {
+              "name": "items",
+              "required": true,
+              "type": "[BatchItem]"
+            },
+            {
+              "name": "atomic",
+              "required": false,
+              "type": "bool"
+            }
+          ],
+          "path": "stdlib/batch",
+          "returns": "[BatchResult]",
+          "summary": "Non-atomic fan-out of other operations."
+        }
+      ],
+      "types": [],
       "version": "0.2.3"
     }
   ]

@@ -1,0 +1,25 @@
+[package]
+name = "bdp-stdlib"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+# `bdp-stdlib` — the STANDARD-LIBRARY pack (query / count / search / graph / batch), a sibling
+# crate to `bdp-issue`. The server depends on it, routes `stdlib/*` to `bdp_stdlib::dispatch`
+# (+ `parse_batch`/`batch_reply` for the fan-out op) and merges `stdlib_pack()` into discovery
+# `packs`. It returns plain JSON (serde_json::Value) outcomes, so there is NO circular dependency
+# on `bdp-issue` — the cross-pack `call` fan-out that `batch` needs lives in the server's router.
+#
+# Pinned wire shapes (Lydia, commit 24/N): FieldPath is a root-addressed segment ARRAY
+# (`["body","status"]`); every DU is internally tagged by a `kind` discriminator (arm name,
+# kebab-case); `isType` uses `match: "exact"|"prefix"` (default prefix).
+
+[dependencies]
+bdp-primitives = { path = "../bdp-primitives" }
+bdp-inmem = { path = "../bdp-inmem" }
+bdp-protocol = { path = "../bdp-protocol" }
+serde_json = "1"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt", "macros"] }
+bytes = "1"

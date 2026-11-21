@@ -15,6 +15,7 @@ edition.workspace = true
 publish = false
 
 [dependencies]
+bdp-stdlib = { path = "../bdp-stdlib" }
 bdp-primitives = { path = "../bdp-primitives" }
 bdp-inmem = { path = "../bdp-inmem" }
 bdp-protocol = { path = "../bdp-protocol" }

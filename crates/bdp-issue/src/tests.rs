@@ -362,3 +362,107 @@ async fn put_then_patch_roundtrip() {
     let r = s.handle(req("PATCH", "/p1", json!([{ "op": "replace", "path": "/type", "value": "issue/bug" }]))).await;
     assert_eq!(r.status, 422);
 }
+
+// ---- stdlib pack (query / search / graph / batch) over the wire -----------------
+
+#[tokio::test]
+async fn discovery_merges_the_stdlib_pack() {
+    let s = srv();
+    let doc = body_json(&s.handle(req("GET", "/sys/capabilities", Value::Null)).await);
+    let packs = doc["packs"].as_array().unwrap();
+    let names: Vec<&str> = packs.iter().map(|p| p["name"].as_str().unwrap()).collect();
+    assert!(names.contains(&"issue") && names.contains(&"stdlib"), "both packs advertised: {names:?}");
+
+    let stdlib = packs.iter().find(|p| p["name"] == "stdlib").unwrap();
+    assert_eq!(stdlib["limits"]["maxGraphDepth"], 32);
+    assert_eq!(stdlib["limits"]["via"], false);
+    assert_eq!(stdlib["limits"]["searchModes"][0], "lexical");
+    // the bare op-path list carries the stdlib ops too (back-compat surface).
+    let ops: Vec<&str> = doc["operations"].as_array().unwrap().iter().map(|o| o.as_str().unwrap()).collect();
+    assert!(ops.contains(&"stdlib/query") && ops.contains(&"stdlib/batch"));
+}
+
+#[tokio::test]
+async fn stdlib_query_over_the_wire() {
+    let s = srv();
+    create_issue(&s, "a", "issue/bug", json!({ "title": "deploy", "status": "open", "priority": 1 })).await;
+    create_issue(&s, "b", "issue/task", json!({ "title": "docs", "status": "closed", "priority": 2 })).await;
+
+    // query: open issues — FieldPath is a segment ARRAY, kind-tagged QueryExpr.
+    let r = s.handle(req("POST", "/stdlib/query:call", json!({ "arguments": [
+        { "name": "where", "value": { "kind": "cond", "condition":
+            { "kind": "compare", "field": ["body", "status"], "op": "eq", "value": "open" } } }
+    ]}))).await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    let reply = body_json(&r);
+    assert_eq!(reply["outcome"]["kind"], "success");
+    let got = reply["outcome"]["value"].as_array().unwrap();
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0]["id"]["id"], "a");
+    assert_eq!(got[0]["type"], "issue/bug");
+
+    // count mirrors it.
+    let r = s.handle(req("POST", "/stdlib/count:call", json!({ "arguments": [
+        { "name": "where", "value": { "kind": "cond", "condition": { "kind": "isType", "type": "issue" } } }
+    ]}))).await;
+    assert_eq!(body_json(&r)["outcome"]["value"]["count"], 2);
+}
+
+#[tokio::test]
+async fn stdlib_graph_walks_dependencies_over_the_wire() {
+    let s = srv();
+    create_issue(&s, "a", "issue/task", json!({ "title": "a", "status": "open", "priority": 2 })).await;
+    create_issue(&s, "b", "issue/task", json!({ "title": "b", "status": "open", "priority": 2 })).await;
+    s.handle(req("POST", "/issue/dep/add:call", json!({ "arguments": [
+        { "name": "source", "value": { "id": "a" } }, { "name": "target", "value": { "id": "b" } }, { "name": "type", "value": "Blocks" }
+    ]}))).await;
+
+    let r = s.handle(req("POST", "/stdlib/graph:call", json!({ "arguments": [
+        { "name": "root", "value": { "id": "a" } }, { "name": "direction", "value": "out" }
+    ]}))).await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    let sub = &body_json(&r)["outcome"]["value"];
+    assert_eq!(sub["nodes"].as_array().unwrap().len(), 2);
+    assert_eq!(sub["edges"][0]["source"], "a");
+    assert_eq!(sub["edges"][0]["target"], "b");
+    assert_eq!(sub["edges"][0]["type"], "dependency/ready-affecting/hard-blocking/blocks");
+}
+
+#[tokio::test]
+async fn stdlib_batch_fans_out_into_issue_ops() {
+    let s = srv();
+    create_issue(&s, "a", "issue/task", json!({ "title": "a", "status": "open", "priority": 2 })).await;
+    create_issue(&s, "b", "issue/task", json!({ "title": "b", "status": "open", "priority": 2 })).await;
+
+    // a non-atomic batch: claim a (ok), claim a ghost (per-item fault), close b (ok).
+    let r = s.handle(req("POST", "/stdlib/batch:call", json!({ "arguments": [
+        { "name": "items", "value": [
+            { "id": "c1", "op": "issue/claim", "arguments": [{ "name": "issue", "value": { "id": "a" } }] },
+            { "id": "c2", "op": "issue/claim", "arguments": [{ "name": "issue", "value": { "id": "ghost" } }] },
+            { "id": "c3", "op": "issue/close", "arguments": [{ "name": "issue", "value": { "id": "b" } }] }
+        ]}
+    ]}))).await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    let results = body_json(&r)["outcome"]["value"].as_array().unwrap().clone();
+    assert_eq!(results.len(), 3);
+    assert_eq!(results[0]["id"], "c1");
+    assert_eq!(results[0]["outcome"]["kind"], "success");
+    assert_eq!(results[1]["id"], "c2");
+    assert_eq!(results[1]["outcome"]["kind"], "fault"); // ghost → per-item fault, batch continues
+    assert_eq!(results[1]["outcome"]["problem"]["code"], "not-found");
+    assert_eq!(results[2]["outcome"]["kind"], "success");
+
+    // the successful items really took effect: a is in_progress, b is closed.
+    assert_eq!(body_json(&s.handle(req("GET", "/a", Value::Null)).await)["body"]["status"], "in_progress");
+    assert!(body_json(&s.handle(req("GET", "/b", Value::Null)).await)["body"]["closedAt"].is_string());
+}
+
+#[tokio::test]
+async fn stdlib_batch_atomic_is_forward_faulted() {
+    let s = srv();
+    let r = s.handle(req("POST", "/stdlib/batch:call", json!({ "arguments": [
+        { "name": "items", "value": [] }, { "name": "atomic", "value": true }
+    ]}))).await;
+    assert_eq!(r.status, 422);
+    assert_eq!(body_json(&r)["code"], "atomic-unsupported");
+}

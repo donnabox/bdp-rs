@@ -21,7 +21,7 @@ use bdp_protocol::wire::{WireProblem, WireResourceId};
 use serde_json::json;
 
 use crate::pack;
-use crate::wire::{WireCreate, WirePut, WireRep, WireRequest};
+use crate::wire::{WireArg, WireCreate, WirePut, WireRep, WireRequest};
 
 pub struct IssueServer {
     scope: InMemScope,
@@ -85,13 +85,22 @@ impl IssueServer {
         let mut caps = bdp_protocol::wire::caps_to_wire(&self.scope.capabilities());
         // the HTTP server also serves `call` (sync) over the pack ops — advertise it.
         caps.push(bdp_protocol::wire::WireCapability::Call { async_supported: false });
+        // Merge the stdlib pack into discovery: its op-path list (back-compat `operations`) and its
+        // signature pack (`packs`). The issue + stdlib packs both mount flat ("/"); their command
+        // names are disjoint (claim/ready/… vs query/search/graph/…).
+        let mut ops: Vec<&str> = pack::OPERATIONS.to_vec();
+        ops.extend_from_slice(bdp_stdlib::OP_PATHS);
+        let mut packs = serde_json::to_value(crate::catalog::catalog().packs).unwrap_or_else(|_| json!([]));
+        if let serde_json::Value::Array(a) = &mut packs {
+            a.push(bdp_stdlib::stdlib_pack());
+        }
         let mut doc = json!({
             "scope": self.scope_name,
             "base": self.base,
             "repModel": "rep<T>",              // v0.2.3 shape (body/type/authority), not the old spike
             "capabilities": caps,
-            "operations": pack::OPERATIONS,    // bare op-path catalog (back-compat); `packs` has signatures
-            "packs": crate::catalog::catalog().packs,
+            "operations": ops,                 // bare op-path catalog (back-compat); `packs` has signatures
+            "packs": packs,
         });
         // scope-level deployment default create type (decision B) — a runtime fact, not in `packs`.
         if let Some(dt) = &self.default_type {
@@ -241,9 +250,71 @@ impl IssueServer {
                 Err(e) => return problem(400, "bad-request", &format!("bad call request: {e}")),
             }
         };
+        // stdlib ops route to the sibling crate. `batch` is a fan-out over the unified router (it
+        // invokes other packs' ops), so it runs here; the read ops go straight to `dispatch`.
+        if op == "stdlib/batch" {
+            return self.stdlib_batch(&wreq).await;
+        }
+        if op.starts_with("stdlib/") {
+            let args = args_map(&wreq);
+            return match bdp_stdlib::dispatch(&self.scope, op, &args).await {
+                bdp_stdlib::StdResult::Reply { status, outcome } => {
+                    let reply = json!({ "outcome": outcome, "cause": cause_of(&wreq), "callId": new_token() });
+                    json_resp(status, &reply)
+                }
+                bdp_stdlib::StdResult::Fault(f) => json_resp(f.status, &f.problem),
+            };
+        }
         match pack::dispatch(&self.scope, op, &wreq).await {
             Ok(d) => json_resp(d.status, &d.reply),
             Err(pre) => HttpResponse::json(pre.status, pre.problem_json()),
+        }
+    }
+
+    // ---- stdlib batch (the cross-pack fan-out lives here, with the router) -------
+
+    /// `stdlib/batch` — run each item's op through the unified router and collect per-item Outcomes
+    /// (non-atomic: a faulting item does not abort the rest). Shape + bounds + the `atomic:true`
+    /// forward-fault are enforced by `bdp_stdlib::parse_batch`.
+    async fn stdlib_batch(&self, wreq: &WireRequest) -> HttpResponse {
+        let args = args_map(wreq);
+        let calls = match bdp_stdlib::parse_batch(&args) {
+            Ok(c) => c,
+            Err(f) => return json_resp(f.status, &f.problem),
+        };
+        let mut results = Vec::with_capacity(calls.len());
+        for c in calls {
+            let outcome = self.run_call_outcome(&c.op, &c.args).await;
+            results.push((c.id, outcome));
+        }
+        let reply = json!({
+            "outcome": bdp_stdlib::batch_reply(results),
+            "cause": cause_of(wreq),
+            "callId": new_token(),
+        });
+        json_resp(200, &reply)
+    }
+
+    /// Run one op for a batch item through the unified router, returning its `{kind:…}` Outcome.
+    async fn run_call_outcome(&self, op: &str, args: &serde_json::Map<String, serde_json::Value>)
+        -> serde_json::Value
+    {
+        if op == "stdlib/batch" {
+            return fault_outcome(422, "nested-batch-unsupported", "a batch item may not itself be a batch");
+        }
+        if op.starts_with("stdlib/") {
+            return match bdp_stdlib::dispatch(&self.scope, op, args).await {
+                bdp_stdlib::StdResult::Reply { outcome, .. } => outcome,
+                bdp_stdlib::StdResult::Fault(f) => json!({ "kind": "fault", "problem": f.problem }),
+            };
+        }
+        let wreq = wire_request_from(args);
+        match pack::dispatch(&self.scope, op, &wreq).await {
+            Ok(d) => serde_json::to_value(&d.reply.outcome).unwrap_or(serde_json::Value::Null),
+            Err(pre) => json!({
+                "kind": "fault",
+                "problem": serde_json::from_slice::<serde_json::Value>(&pre.problem_json()).unwrap_or(serde_json::Value::Null),
+            }),
         }
     }
 }
@@ -255,6 +326,40 @@ fn strip_body(body: &mut Box<serde_json::value::RawValue>) {
     let mut v: serde_json::Value = serde_json::from_str(body.get()).unwrap_or_else(|_| json!({}));
     pack::strip_readonly_body(&mut v);
     *body = serde_json::value::RawValue::from_string(v.to_string()).unwrap();
+}
+
+/// Lower a parsed `WireRequest`'s `arguments` into a `{argName: value}` map for the stdlib ops.
+fn args_map(wreq: &WireRequest) -> serde_json::Map<String, serde_json::Value> {
+    wreq.arguments.iter()
+        .map(|a| (a.name.clone(), serde_json::from_str(a.value.get()).unwrap_or(serde_json::Value::Null)))
+        .collect()
+}
+
+/// Build a `WireRequest` from a `{argName: value}` map (the batch router → pack `call` path).
+fn wire_request_from(args: &serde_json::Map<String, serde_json::Value>) -> WireRequest {
+    let arguments = args.iter().map(|(k, v)| WireArg {
+        name: k.clone(),
+        value: serde_json::value::RawValue::from_string(v.to_string())
+            .unwrap_or_else(|_| serde_json::value::RawValue::from_string("null".into()).unwrap()),
+    }).collect();
+    WireRequest { arguments, idempotency_key: None, caused_by: None, provenance: None }
+}
+
+/// The `Reply.cause` for a stdlib call — the request's `causedBy`, else a fresh token.
+fn cause_of(wreq: &WireRequest) -> String {
+    wreq.caused_by.clone().unwrap_or_else(new_token)
+}
+
+fn new_token() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+
+/// A `{kind:"fault", problem}` Outcome for a per-item batch fault.
+fn fault_outcome(status: u16, code: &str, detail: &str) -> serde_json::Value {
+    json!({ "kind": "fault", "problem": {
+        "type": format!("https://bdp.dev/problems/{code}"),
+        "title": detail, "status": status, "code": code, "retry": "never", "detail": detail,
+    }})
 }
 
 fn resource_id(id: &str, revision: Option<&str>) -> p::ResourceId {
