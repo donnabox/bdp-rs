@@ -79,8 +79,9 @@ pub struct EdgeDesc {
     pub summary: String,
     /// The operation to invoke per flag value (e.g. `issue/dep/add`).
     pub op: String,
-    /// The op argument that receives the NEW resource's id.
-    pub this: String,
+    /// The op argument that receives the NEW resource's id (wire name `self`, per spec prose).
+    #[serde(rename = "self")]
+    pub self_: String,
     /// The op argument that receives the FLAG VALUE (the other endpoint).
     pub other: String,
     /// Fixed extra args for the op (e.g. `{"type":"Blocks"}`).
@@ -209,7 +210,7 @@ pub fn issue_pack() -> Pack {
                 flag: "blocks".into(),
                 summary: "This issue blocks TARGET (TARGET depends on it).".into(),
                 op: "issue/dep/add".into(),
-                this: "source".into(),
+                self_: "source".into(),
                 other: "target".into(),
                 args: json!({ "type": "Blocks" }),
             },
@@ -217,7 +218,7 @@ pub fn issue_pack() -> Pack {
                 flag: "blocked-by".into(),
                 summary: "This issue is blocked by TARGET (TARGET blocks it).".into(),
                 op: "issue/dep/add".into(),
-                this: "target".into(),
+                self_: "target".into(),
                 other: "source".into(),
                 args: json!({ "type": "Blocks" }),
             },

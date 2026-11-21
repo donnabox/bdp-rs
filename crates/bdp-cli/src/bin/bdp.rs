@@ -79,7 +79,8 @@ struct EdgeDesc {
     #[serde(default)]
     summary: String,
     op: String,
-    this: String,
+    #[serde(rename = "self")]
+    self_: String,
     other: String,
     #[serde(default)]
     args: Value,
@@ -483,7 +484,7 @@ async fn do_create(server: &str, pretty: bool, base: Option<(&Pack, &TypeDesc)>,
     for e in edges {
         for val in collect(leaf, &e.flag) {
             let mut args = e.args.as_object().cloned().unwrap_or_default();
-            args.insert(e.this.clone(), json!({ "id": new_id }));
+            args.insert(e.self_.clone(), json!({ "id": new_id }));
             args.insert(e.other.clone(), json!({ "id": val }));
             let arguments = lower_arguments(&Value::Object(args))?;
             let r = do_call(server, &e.op, arguments, None, false).await?;

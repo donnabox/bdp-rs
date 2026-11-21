@@ -335,8 +335,8 @@
               "flag": "blocks",
               "op": "issue/dep/add",
               "other": "target",
-              "summary": "This issue blocks TARGET (TARGET depends on it).",
-              "this": "source"
+              "self": "source",
+              "summary": "This issue blocks TARGET (TARGET depends on it)."
             },
             {
               "args": {
@@ -345,8 +345,8 @@
               "flag": "blocked-by",
               "op": "issue/dep/add",
               "other": "source",
-              "summary": "This issue is blocked by TARGET (TARGET blocks it).",
-              "this": "target"
+              "self": "target",
+              "summary": "This issue is blocked by TARGET (TARGET blocks it)."
             }
           ],
           "properties": [
