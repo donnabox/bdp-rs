@@ -189,6 +189,33 @@ async fn dep_add_blocks_and_ready_reflects_it() {
 }
 
 #[tokio::test]
+async fn ready_excludes_claimed_issues() {
+    let s = srv();
+    create_issue(&s, "r1", "issue/task", json!({ "title": "a", "status": "open", "priority": 2 })).await;
+    create_issue(&s, "r2", "issue/task", json!({ "title": "b", "status": "open", "priority": 2 })).await;
+    // both ready initially
+    let ready = body_json(&s.handle(req("POST", "/issue/ready:call", json!({ "arguments": [] }))).await);
+    assert_eq!(ready["outcome"]["value"].as_array().unwrap().len(), 2);
+
+    // claim r1 → it leaves the claimable frontier
+    s.handle(req("POST", "/issue/claim:call", json!({
+        "arguments": [{ "name": "issue", "value": { "id": "r1" } }],
+        "provenance": { "principals": [{ "id": "alice" }], "inception": "unknown", "committedAt": "" }
+    }))).await;
+    let ready = body_json(&s.handle(req("POST", "/issue/ready:call", json!({ "arguments": [] }))).await);
+    let ids: Vec<&str> = ready["outcome"]["value"].as_array().unwrap().iter().map(|r| r["id"]["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, vec!["r2"], "claimed r1 must drop out of ready");
+
+    // release r1 → back in the frontier
+    s.handle(req("POST", "/issue/unclaim:call", json!({
+        "arguments": [{ "name": "issue", "value": { "id": "r1" } }],
+        "provenance": { "principals": [{ "id": "alice" }], "inception": "unknown", "committedAt": "" }
+    }))).await;
+    let ready = body_json(&s.handle(req("POST", "/issue/ready:call", json!({ "arguments": [] }))).await);
+    assert_eq!(ready["outcome"]["value"].as_array().unwrap().len(), 2, "released r1 returns to ready");
+}
+
+#[tokio::test]
 async fn comment_and_dep_remove_fault_on_missing_ref() {
     let s = srv();
     // comment on a nonexistent issue → not-found (no dangling annotation)

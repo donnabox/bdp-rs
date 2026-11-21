@@ -257,6 +257,10 @@ async fn list_ready_work(scope: &InMemScope, req: &WireRequest) -> Result<WireOu
         if iss.closed { continue; }
         if g.is_blocked(&iss.id) { continue; }
         if let Some(d) = &iss.defer_until { if d.as_str() > now.as_str() { continue; } }
+        // ready = the CLAIMABLE FRONTIER (Lydia-ruled, native beads): exclude already-claimed /
+        // in-progress issues. A claim sets status="in_progress" (atomically with the lease), so an
+        // in_progress status is the claimed signal; release/reopen reset it.
+        if iss.status.as_deref() == Some("in_progress") { continue; }
         if let Some(t) = &type_prefix { if !kind_matches(&iss.kind, t) { continue; } }
         if let Some(t) = &exclude { if kind_matches(&iss.kind, t) { continue; } }
         if let Some(a) = &assignee { if iss.assignee.as_deref() != Some(a.as_str()) { continue; } }
@@ -397,6 +401,7 @@ struct IssueNode {
     closed: bool,
     assignee: Option<String>,
     defer_until: Option<String>,
+    status: Option<String>,
 }
 
 struct DepEdge {
@@ -438,6 +443,7 @@ impl Graph {
                         closed: props.get("closedAt").map(|v| !v.is_null()).unwrap_or(false),
                         assignee: props.get("assignee").and_then(|v| v.as_str()).map(str::to_string),
                         defer_until: props.get("deferUntil").and_then(|v| v.as_str()).map(str::to_string),
+                        status: props.get("status").and_then(|v| v.as_str()).map(str::to_string),
                     }),
                     Some("dependency") => {
                         let source = props.get("source").and_then(|v| v.get("id")).and_then(|v| v.as_str()).unwrap_or_default().to_string();
