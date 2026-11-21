@@ -12,6 +12,13 @@ publish = false
 name = "lumen"
 path = "src/main.rs"
 
+# `bdp` — the canonical, discovery-driven rep<T> HTTP client (talks to a BDP backend over the
+# wire). Generic: it hardcodes no pack; the op catalog comes from discovery and the issue
+# workflow is just `bdp call issue/claim …`. See src/bin/bdp.rs.
+[[bin]]
+name = "bdp"
+path = "src/bin/bdp.rs"
+
 [dependencies]
 bdp-primitives = { path = "../bdp-primitives" }
 bdp-protocol = { path = "../bdp-protocol" }

@@ -1,4 +1,50 @@
-# bdp-cli — the `lumen` CLI facade
+# bdp-cli — the `bdp` CLI (+ the `lumen` trait facade)
+
+Two binaries:
+- **`bdp`** (canonical) — the Beads Protocol CLI: a generic, discovery-driven **rep<T> HTTP
+  client** that drives any BDP backend over the wire (v0.2.3). See [the `bdp` section](#bdp--the-canonical-rept-http-client) below.
+- **`lumen`** (legacy) — a hand-driving facade that drives the in-process `BdpScope` backends
+  (fs/pg/terminus) directly. Documented after `bdp`.
+
+---
+
+## `bdp` — the canonical rep<T> HTTP client
+
+`bdp` talks to a running BDP backend over HTTP. It hardcodes **no pack**: the operation catalog
+comes from discovery (`GET /:capabilities`), so the Issue workflow is just
+`bdp call issue/claim …`, not a baked-in `bdp claim`. The generic verbs are the core BDP
+primitives over the rep<T> envelope `{ id, type, authority?, body, metadata?, … }`.
+
+```
+cargo build -p bdp-cli --bin bdp       # → target/debug/bdp
+```
+
+Connection resolution: `--server URL` › `$BDP_SERVER` › saved default (`bdp connect URL`) ›
+`http://127.0.0.1:8787`.
+
+```
+bdp connect http://127.0.0.1:8787          # validate discovery + save as default (or --clear)
+bdp scope-inspect                          # GET /:capabilities (caps + op catalog + repModel)
+bdp create --type issue/task --id t1 --body '{"title":"x","status":"open","priority":1}'
+bdp show t1 [--revision <rev>]             # GET /t1  → rep<T> (computed fields folded into body)
+bdp list [--type issue] [--where body.status=open] [--has body.assignee] [--limit N]
+bdp update t1 --set-property status=in_progress [--unset-property notes] [--patch '<JSON-Patch>']
+bdp delete t1 --force [--if-revision <rev>] # a non-forced delete is a no-op preview
+bdp call issue/dep/add --arguments '{"source":{"id":"t1"},"target":{"id":"t2"},"type":"Blocks"}'
+bdp call issue/claim --arguments '{"issue":{"id":"t1"}}' --principal alice
+```
+
+`call`'s `--arguments` is ONE JSON object `{argName: value}` (a ref arg's value is `{"id":"…"}`),
+lowered to the wire `Request.arguments` list. The reply's `outcome` is the `{kind}`-tagged
+Outcome (`success`/`failure`/`fault`/`canceled`); HTTP status mirrors the arm (200/409/…). Errors
+print the RFC 9457 Problem and exit non-zero (4 = client, 5 = server, 3 = not-implemented).
+
+Pair it with the reference backend in this workspace:
+`bdp-issue-serve --port 8787` (crate `bdp-issue`), then `bdp scope-inspect`.
+
+---
+
+## `lumen` — the in-process trait facade (legacy)
 
 A hand-driving CLI over the shared `BdpScope` trait, so the team can exercise any backend by
 hand to test. Sibling to the HTTP facade (`bdp-protocol`): same trait, different front end.
