@@ -1,0 +1,240 @@
+//! End-to-end tests over `IssueServer::handle` (no sockets — the whole wire stack minus TCP).
+//! Exercises CRUD + list + the pack callables, asserting the v0.2.3 `rep<T>` shape and the
+//! Outcome/Problem encodings.
+
+use std::collections::HashMap;
+
+use bdp_inmem::InMemScope;
+use bdp_protocol::http::HttpRequest;
+use serde_json::{json, Value};
+
+use crate::server::IssueServer;
+
+fn srv() -> IssueServer {
+    IssueServer::new(InMemScope::new("inmem"), "http://127.0.0.1:0")
+}
+
+fn req(method: &str, path: &str, body: Value) -> HttpRequest {
+    HttpRequest {
+        method: method.into(),
+        path: path.into(),
+        query: HashMap::new(),
+        headers: vec![],
+        body: if body.is_null() { vec![] } else { serde_json::to_vec(&body).unwrap() },
+    }
+}
+
+fn req_q(method: &str, path: &str, query: &[(&str, &str)]) -> HttpRequest {
+    HttpRequest {
+        method: method.into(),
+        path: path.into(),
+        query: query.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+        headers: vec![],
+        body: vec![],
+    }
+}
+
+fn body_json(resp: &bdp_protocol::http::HttpResponse) -> Value {
+    serde_json::from_slice(&resp.body).unwrap()
+}
+
+async fn create_issue(s: &IssueServer, id: &str, kind: &str, body: Value) -> Value {
+    let r = s.handle(req("POST", "/", json!({
+        "requestedId": { "id": id }, "type": kind, "body": body,
+    }))).await;
+    assert_eq!(r.status, 201, "create {id}: {}", String::from_utf8_lossy(&r.body));
+    body_json(&r)
+}
+
+#[tokio::test]
+async fn create_get_roundtrips_rep_t_shape() {
+    let s = srv();
+    let pin = create_issue(&s, "issue-1", "issue/bug", json!({ "title": "boom", "status": "open", "priority": 2 })).await;
+    assert_eq!(pin["id"], "issue-1");
+    assert!(pin["rev"].is_string(), "create returns a pinned ref");
+
+    let r = s.handle(req("GET", "/issue-1", Value::Null)).await;
+    assert_eq!(r.status, 200);
+    let rep = body_json(&r);
+    // v0.2.3 rep<T>: body (NOT properties), type a PathString, computed folded in.
+    assert_eq!(rep["type"], "issue/bug");
+    assert_eq!(rep["body"]["title"], "boom");
+    assert_eq!(rep["body"]["status"], "open");
+    assert_eq!(rep["body"]["isBlocked"], json!(false));
+    assert_eq!(rep["body"]["blockedByCount"], json!(0));
+    assert!(rep["id"]["id"] == "issue-1" && rep["id"]["rev"].is_string());
+    assert!(rep.get("properties").is_none(), "must be `body`, not `properties`");
+    assert_eq!(rep["storageClass"], json!({ "ephemeral": {} }));
+}
+
+#[tokio::test]
+async fn missing_get_is_404_problem() {
+    let s = srv();
+    let r = s.handle(req("GET", "/nope", Value::Null)).await;
+    assert_eq!(r.status, 404);
+    assert_eq!(body_json(&r)["code"], "not-found");
+}
+
+#[tokio::test]
+async fn list_filters_by_type_and_field() {
+    let s = srv();
+    create_issue(&s, "b1", "issue/bug", json!({ "title": "b", "status": "open", "priority": 1 })).await;
+    create_issue(&s, "t1", "issue/task", json!({ "title": "t", "status": "open", "priority": 1 })).await;
+
+    let all = body_json(&s.handle(req_q("GET", "/", &[])).await);
+    assert_eq!(all.as_array().unwrap().len(), 2);
+
+    let bugs = body_json(&s.handle(req_q("GET", "/", &[("type", "issue/bug")])).await);
+    assert_eq!(bugs.as_array().unwrap().len(), 1);
+    assert_eq!(bugs[0]["id"]["id"], "b1");
+
+    let open = body_json(&s.handle(req_q("GET", "/", &[("where.body.status", "open")])).await);
+    assert_eq!(open.as_array().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn claim_close_reopen_lifecycle_and_outcomes() {
+    let s = srv();
+    create_issue(&s, "i1", "issue/task", json!({ "title": "x", "status": "open", "priority": 2 })).await;
+
+    // claim → success, status in_progress, lease recorded
+    let r = s.handle(req("POST", "/issue/claim:call", json!({
+        "arguments": [{ "name": "issue", "value": { "id": "i1" } }],
+        "provenance": { "principals": [{ "id": "alice" }], "inception": "unknown", "committedAt": "" }
+    }))).await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    let reply = body_json(&r);
+    assert_eq!(reply["outcome"]["kind"], "success");
+    assert_eq!(reply["outcome"]["value"]["body"]["status"], "in_progress");
+
+    // a second claim by bob → declared failure already-claimed (409)
+    let r = s.handle(req("POST", "/issue/claim:call", json!({
+        "arguments": [{ "name": "issue", "value": { "id": "i1" } }],
+        "provenance": { "principals": [{ "id": "bob" }], "inception": "unknown", "committedAt": "" }
+    }))).await;
+    assert_eq!(r.status, 409);
+    assert_eq!(body_json(&r)["outcome"], json!({ "kind": "failure", "error": "already-claimed" }));
+
+    // close → success
+    let r = s.handle(req("POST", "/issue/close:call", json!({
+        "arguments": [{ "name": "issue", "value": { "id": "i1" } }, { "name": "closeReason", "value": "done" }]
+    }))).await;
+    assert_eq!(r.status, 200);
+    assert_eq!(body_json(&r)["outcome"]["value"]["body"]["closeReason"], "done");
+
+    // close again → already-closed
+    let r = s.handle(req("POST", "/issue/close:call", json!({
+        "arguments": [{ "name": "issue", "value": { "id": "i1" } }]
+    }))).await;
+    assert_eq!(body_json(&r)["outcome"], json!({ "kind": "failure", "error": "already-closed" }));
+
+    // reopen → success
+    let r = s.handle(req("POST", "/issue/reopen:call", json!({
+        "arguments": [{ "name": "issue", "value": { "id": "i1" } }]
+    }))).await;
+    assert_eq!(body_json(&r)["outcome"]["kind"], "success");
+    assert!(body_json(&r)["outcome"]["value"]["body"].get("closedAt").is_none());
+}
+
+#[tokio::test]
+async fn unknown_operation_is_predispatch_problem() {
+    let s = srv();
+    let r = s.handle(req("POST", "/issue/nope:call", json!({ "arguments": [] }))).await;
+    assert_eq!(r.status, 404);
+    assert_eq!(body_json(&r)["code"], "operation-not-found");
+}
+
+#[tokio::test]
+async fn dep_add_blocks_and_ready_reflects_it() {
+    let s = srv();
+    create_issue(&s, "a", "issue/task", json!({ "title": "a", "status": "open", "priority": 2 })).await;
+    create_issue(&s, "b", "issue/task", json!({ "title": "b", "status": "open", "priority": 2 })).await;
+
+    // both ready initially
+    let ready = body_json(&s.handle(req("POST", "/issue/ready:call", json!({ "arguments": [] }))).await);
+    assert_eq!(ready["outcome"]["value"].as_array().unwrap().len(), 2);
+
+    // a Blocks b  (a is blocked by b: source=a blocked while target b is open)
+    let r = s.handle(req("POST", "/issue/dep/add:call", json!({
+        "arguments": [
+            { "name": "source", "value": { "id": "a" } },
+            { "name": "target", "value": { "id": "b" } },
+            { "name": "type", "value": "Blocks" }
+        ]
+    }))).await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    assert_eq!(body_json(&r)["outcome"]["value"]["type"], "dependency/ready-affecting/hard-blocking/blocks");
+
+    // a now blocked
+    let a = body_json(&s.handle(req("GET", "/a", Value::Null)).await);
+    assert_eq!(a["body"]["isBlocked"], json!(true));
+    assert_eq!(a["body"]["blockedByCount"], json!(1));
+
+    // ready now only b
+    let ready = body_json(&s.handle(req("POST", "/issue/ready:call", json!({ "arguments": [] }))).await);
+    let ids: Vec<&str> = ready["outcome"]["value"].as_array().unwrap().iter().map(|r| r["id"]["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, vec!["b"]);
+
+    // blocked list shows a
+    let blocked = body_json(&s.handle(req("POST", "/issue/blocked:call", json!({ "arguments": [] }))).await);
+    assert_eq!(blocked["outcome"]["value"][0]["id"]["id"], "a");
+
+    // close b → a unblocked again
+    s.handle(req("POST", "/issue/close:call", json!({ "arguments": [{ "name": "issue", "value": { "id": "b" } }] }))).await;
+    let a = body_json(&s.handle(req("GET", "/a", Value::Null)).await);
+    assert_eq!(a["body"]["isBlocked"], json!(false));
+}
+
+#[tokio::test]
+async fn dep_add_cycle_is_would_cycle_failure() {
+    let s = srv();
+    create_issue(&s, "x", "issue/task", json!({ "title": "x", "status": "open", "priority": 2 })).await;
+    create_issue(&s, "y", "issue/task", json!({ "title": "y", "status": "open", "priority": 2 })).await;
+    // x Blocks y
+    s.handle(req("POST", "/issue/dep/add:call", json!({
+        "arguments": [{ "name": "source", "value": { "id": "x" } }, { "name": "target", "value": { "id": "y" } }, { "name": "type", "value": "Blocks" }]
+    }))).await;
+    // y Blocks x → would-cycle
+    let r = s.handle(req("POST", "/issue/dep/add:call", json!({
+        "arguments": [{ "name": "source", "value": { "id": "y" } }, { "name": "target", "value": { "id": "x" } }, { "name": "type", "value": "Blocks" }]
+    }))).await;
+    assert_eq!(r.status, 409);
+    assert_eq!(body_json(&r)["outcome"], json!({ "kind": "failure", "error": "would-cycle" }));
+}
+
+#[tokio::test]
+async fn comment_is_rev_neutral_on_the_issue() {
+    let s = srv();
+    let pin = create_issue(&s, "i", "issue/task", json!({ "title": "x", "status": "open", "priority": 2 })).await;
+    let rev_before = pin["rev"].as_str().unwrap().to_string();
+
+    let r = s.handle(req("POST", "/issue/comment:call", json!({
+        "arguments": [{ "name": "issue", "value": { "id": "i" } }, { "name": "body", "value": "nice" }],
+        "provenance": { "principals": [{ "id": "alice" }], "inception": "unknown", "committedAt": "" }
+    }))).await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    let reply = body_json(&r);
+    assert_eq!(reply["outcome"]["value"]["body"]["body"], "nice");
+    assert_eq!(reply["outcome"]["value"]["body"]["author"], "alice");
+
+    // the issue's head revision is UNCHANGED — the comment is a separate resource.
+    let iss = body_json(&s.handle(req("GET", "/i", Value::Null)).await);
+    assert_eq!(iss["id"]["rev"].as_str().unwrap(), rev_before, "comment must not advance the issue rev");
+}
+
+#[tokio::test]
+async fn put_then_patch_roundtrip() {
+    let s = srv();
+    s.handle(req("PUT", "/p1", json!({ "type": "issue/task", "body": { "title": "v1", "status": "open", "priority": 2 } }))).await;
+    let r = s.handle(req("PATCH", "/p1", json!([
+        { "op": "add", "path": "/body/status", "value": "in_progress" }
+    ]))).await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    let iss = body_json(&s.handle(req("GET", "/p1", Value::Null)).await);
+    assert_eq!(iss["body"]["status"], "in_progress");
+    assert_eq!(iss["body"]["title"], "v1");
+
+    // patching /type is refused (flagged not-wired)
+    let r = s.handle(req("PATCH", "/p1", json!([{ "op": "replace", "path": "/type", "value": "issue/bug" }]))).await;
+    assert_eq!(r.status, 422);
+}

@@ -8,6 +8,7 @@ members = [
     "crates/bdp-terminus",
     "crates/bdp-dolt",
     "crates/bdp-inmem",
+    "crates/bdp-issue",
     "crates/bdp-cli",
     "crates/bdp-jsonpatch",
     "crates/bdp-conformance",
