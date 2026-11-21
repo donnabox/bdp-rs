@@ -51,7 +51,7 @@ impl IssueServer {
     pub async fn handle(&self, req: HttpRequest) -> HttpResponse {
         let seg = req.path.trim_start_matches('/').to_string();
         match (req.method.as_str(), seg.as_str()) {
-            ("GET", ":capabilities") | ("GET", "bdp/capabilities") => self.discovery(),
+            ("GET", "sys/capabilities") | ("GET", ":capabilities") | ("GET", "bdp/capabilities") => self.discovery(),
             ("POST", "") => self.create(&req).await,
             ("GET", "") => self.list(&req).await,
             ("POST", s) if s.ends_with(":call") => {
@@ -68,8 +68,10 @@ impl IssueServer {
 
     // ---- discovery --------------------------------------------------------------
 
-    /// `GET /:capabilities` — the scope's advertised data-primitive capabilities PLUS the pack's
-    /// call-by-path operation catalog (⚑Q3), so the CLI can point its client at this backend.
+    /// `GET /sys/capabilities` (aliases `/:capabilities`, `/bdp/capabilities`) — the discovery
+    /// document: the scope's data-primitive capabilities + the connected packs' overlay (type
+    /// definitions with CLI hints + operation signatures with domain-error sets), so a generic CLI
+    /// renders typed subcommands from discovery ALONE (Lydia-pinned discovery-signatures contract).
     fn discovery(&self) -> HttpResponse {
         let mut caps = bdp_protocol::wire::caps_to_wire(&self.scope.capabilities());
         // the HTTP server also serves `call` (sync) over the pack ops — advertise it.
@@ -79,7 +81,8 @@ impl IssueServer {
             "base": self.base,
             "repModel": "rep<T>",              // v0.2.3 shape (body/type/authority), not the old spike
             "capabilities": caps,
-            "operations": pack::OPERATIONS,    // call via POST /<op>:call
+            "operations": pack::OPERATIONS,    // bare op-path catalog (back-compat); `packs` has signatures
+            "packs": crate::catalog::catalog().packs,
         });
         json_resp(200, &doc)
     }

@@ -9,6 +9,7 @@
 //! The wire CONTRACT (routes + JSON shapes + the ⚑ spec questions) is in
 //! `side-session-notes/.../bdp-backend-WIRE-CONTRACT.md`.
 
+pub mod catalog;
 pub mod pack;
 pub mod server;
 pub mod wire;
