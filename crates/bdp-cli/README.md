@@ -22,8 +22,19 @@ cargo build -p bdp-cli --bin bdp       # → target/debug/bdp
 `bdp` is the canonical and only name for this Rust protocol CLI. It is **distinct from `bd`** —
 the integrated Go beads product — and is intentionally NOT aliased to it; they are different tools.
 
-Connection resolution: `--server URL` › `$BDP_SERVER` › saved default (`bdp connect URL`) ›
-`http://127.0.0.1:8787`.
+Connection resolution (bdp-cli.md §1): `--scope <uri>` › `$BDP_SCOPE` › saved default
+(`bdp connect <uri>`) › `http://127.0.0.1:8787`. `--scope` is canonical (BDP addresses *scopes*);
+`--server` / `$BDP_SERVER` remain as deprecated aliases.
+
+**Universal flags** (§2, on every command, generic and typed alike): `--scope`, `--principal`,
+`--output-mode json|raw` (json = pretty default, raw = compact), the projection selectors
+`--include`/`--omit`/`--expand`/`--select` (§5), and `--if-revision` (write guard).
+
+**Introspection** (§7): `bdp scope` (the raw discovery doc), `bdp type list`/`type show <t>` and
+`bdp pack list`/`pack show <p>` (convenience wrappers over the TypeDef/PackageDef descriptors;
+human by default, `--output-mode json` returns the rep). **Aliases** (§8): `bdp alias
+set/unset/resolve/isalias`. **Service** (§9): `bdpd serve --backend <inmem|…> [--port] [--scope]
+[--default-type]` (supersedes `bdp-issue-serve`).
 
 ```
 bdp connect http://127.0.0.1:8787          # validate discovery + save as default (or --clear)
