@@ -25,6 +25,14 @@ use crate::wire::{WireOutcome, WireReply, WireRep, WireRequest};
 const LEASE_SECS: i64 = 15 * 60; // 15-minute play lease
 const HARD_BLOCKING_PREFIX: &str = "dependency/ready-affecting/hard-blocking";
 
+/// The intrinsic pack operations this backend serves, addressed by path (⚑Q3). Published in
+/// discovery so a client can enumerate the `call`-able surface without a stored Operation bead.
+pub const OPERATIONS: &[&str] = &[
+    "issue/claim", "issue/unclaim", "issue/heartbeat", "issue/close", "issue/reopen",
+    "issue/comment", "issue/ready", "issue/blocked",
+    "issue/dep/add", "issue/dep/remove", "issue/dep/edges",
+];
+
 /// A pre-dispatch failure (unresolvable op / malformed request): faults as a bare Problem with NO
 /// Outcome (the operation never ran). Carries an HTTP status + RFC 9457 code.
 pub struct PreDispatch {

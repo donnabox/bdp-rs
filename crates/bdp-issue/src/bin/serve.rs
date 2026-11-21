@@ -29,6 +29,6 @@ async fn main() -> std::io::Result<()> {
     println!("listening on {actual}");
     eprintln!("bdp-issue reference backend — scope '{scope_name}', base {base}");
 
-    let server = IssueServer::new(InMemScope::new(scope_name), base);
+    let server = IssueServer::named(InMemScope::new(&scope_name), base, &scope_name);
     server.serve(listener).await
 }

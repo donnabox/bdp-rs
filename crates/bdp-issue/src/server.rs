@@ -26,11 +26,16 @@ use crate::wire::{WireCreate, WirePut, WireRep, WireRequest};
 pub struct IssueServer {
     scope: InMemScope,
     base: String,
+    scope_name: String,
 }
 
 impl IssueServer {
     pub fn new(scope: InMemScope, base: impl Into<String>) -> Self {
-        Self { scope, base: base.into() }
+        Self::named(scope, base, "inmem")
+    }
+
+    pub fn named(scope: InMemScope, base: impl Into<String>, scope_name: impl Into<String>) -> Self {
+        Self { scope, base: base.into(), scope_name: scope_name.into() }
     }
 
     pub async fn serve(&self, listener: tokio::net::TcpListener) -> std::io::Result<()> {
@@ -46,6 +51,7 @@ impl IssueServer {
     pub async fn handle(&self, req: HttpRequest) -> HttpResponse {
         let seg = req.path.trim_start_matches('/').to_string();
         match (req.method.as_str(), seg.as_str()) {
+            ("GET", ":capabilities") | ("GET", "bdp/capabilities") => self.discovery(),
             ("POST", "") => self.create(&req).await,
             ("GET", "") => self.list(&req).await,
             ("POST", s) if s.ends_with(":call") => {
@@ -58,6 +64,24 @@ impl IssueServer {
             ("DELETE", id) => self.delete(&req, id).await,
             _ => problem(400, "bad-request", "unroutable request"),
         }
+    }
+
+    // ---- discovery --------------------------------------------------------------
+
+    /// `GET /:capabilities` — the scope's advertised data-primitive capabilities PLUS the pack's
+    /// call-by-path operation catalog (⚑Q3), so the CLI can point its client at this backend.
+    fn discovery(&self) -> HttpResponse {
+        let mut caps = bdp_protocol::wire::caps_to_wire(&self.scope.capabilities());
+        // the HTTP server also serves `call` (sync) over the pack ops — advertise it.
+        caps.push(bdp_protocol::wire::WireCapability::Call { async_supported: false });
+        let doc = json!({
+            "scope": self.scope_name,
+            "base": self.base,
+            "repModel": "rep<T>",              // v0.2.3 shape (body/type/authority), not the old spike
+            "capabilities": caps,
+            "operations": pack::OPERATIONS,    // call via POST /<op>:call
+        });
+        json_resp(200, &doc)
     }
 
     // ---- data primitives --------------------------------------------------------
