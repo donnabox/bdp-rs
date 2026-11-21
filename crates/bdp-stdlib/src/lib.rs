@@ -403,8 +403,9 @@ fn ref_at(props: &Value, name: &str) -> Option<String> {
 
 // ---- batch (parsed + assembled here; the server drives the fan-out) -------------
 
-/// One parsed batch item: an op path + its `{argName: value}` map (a non-null `target` is folded in
-/// under the key `target` for the server's router to interpret).
+/// One parsed batch item: an op path + its `{argName: value}` map. The subject/target resource
+/// rides in `arguments` as a named value (uniform with `call`'s `Request.arguments`) — pin 25/N
+/// dropped a separate `target` field, so the router needs no "which arg is the target" knowledge.
 #[derive(Debug, Clone)]
 pub struct BatchCall {
     pub id: String,
@@ -425,7 +426,9 @@ pub fn parse_batch(args: &Map<String, Value>) -> Result<Vec<BatchCall>, StdFault
     let items = args.get("items").and_then(Value::as_array)
         .ok_or_else(|| StdFault::new(400, "bad-request", "batch requires an `items` array"))?;
     if items.len() > MAX_BATCH {
-        return Err(StdFault::new(422, "batch-limit-exceeded",
+        // core's `limit-exceeded` (422) is THE code for exceeding a static capability bound,
+        // explicitly naming maxBatch (pin 25/N) — reuse it, don't mint a batch-specific variant.
+        return Err(StdFault::new(422, "limit-exceeded",
             format!("batch of {} items exceeds maxBatch {MAX_BATCH}", items.len())));
     }
     let mut out = Vec::with_capacity(items.len());
@@ -441,9 +444,6 @@ pub fn parse_batch(args: &Map<String, Value>) -> Result<Vec<BatchCall>, StdFault
                     amap.insert(name.to_string(), val.clone());
                 }
             }
-        }
-        if let Some(t) = item.get("target") {
-            if !t.is_null() { amap.insert("target".into(), t.clone()); }
         }
         out.push(BatchCall { id, op, args: amap });
     }
@@ -547,9 +547,12 @@ fn eval_cond(c: &Value, r: &Res) -> Result<bool, StdFault> {
             match using {
                 "substring" => Ok(lhs.to_lowercase().contains(&pattern.to_lowercase())),
                 "glob" => Ok(glob_match(&pattern.to_lowercase(), &lhs.to_lowercase())),
-                "regex" => Err(StdFault::new(422, "match-mode-unsupported",
-                    "regex match needs a regex engine (not wired first-cut; use substring|glob)")),
-                other => Err(StdFault::new(400, "bad-request", format!("unknown match using '{other}'"))),
+                "regex" => match regex::Regex::new(pattern) {
+                    Ok(re) => Ok(re.is_match(&lhs)), // case-sensitive; callers use (?i) to fold
+                    Err(e) => Err(StdFault::new(400, "bad-request", format!("invalid regex pattern: {e}"))),
+                },
+                other => Err(StdFault::new(422, "match-mode-unsupported",
+                    format!("match mode '{other}' is not offered (matchModes: substring|glob|regex)"))),
             }
         }
         "has" => {
@@ -690,6 +693,7 @@ pub fn stdlib_pack() -> Value {
         "cli": { "mount": "/" },
         "limits": {
             "searchModes": ["lexical"],
+            "matchModes": ["substring", "glob", "regex"],
             "via": false,
             "maxGraphDepth": MAX_GRAPH_DEPTH,
             "maxBatch": MAX_BATCH,

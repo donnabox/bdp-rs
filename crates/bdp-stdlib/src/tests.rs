@@ -226,11 +226,12 @@ fn parse_batch_rejects_atomic() {
 fn parse_batch_enforces_max() {
     let items: Vec<Value> = (0..crate::MAX_BATCH + 1).map(|i| json!({ "op": "x", "id": i.to_string() })).collect();
     let err = parse_batch(&args(&[("items", json!(items))])).unwrap_err();
-    assert_eq!(err.problem["code"], "batch-limit-exceeded");
+    assert_eq!(err.problem["code"], "limit-exceeded"); // core's static-bound code (pin 25/N)
 }
 
 #[test]
-fn parse_batch_lowers_items() {
+fn parse_batch_lowers_items_subject_in_arguments() {
+    // pin 25/N: the subject rides in `arguments`; a separate `target` field is dropped (ignored).
     let a = args(&[("items", json!([
         { "id": "x1", "op": "issue/claim", "arguments": [{ "name": "issue", "value": { "id": "a" } }] },
         { "op": "issue/ready", "target": { "id": "a" } },
@@ -241,7 +242,33 @@ fn parse_batch_lowers_items() {
     assert_eq!(calls[0].op, "issue/claim");
     assert_eq!(calls[0].args["issue"], json!({ "id": "a" }));
     assert_eq!(calls[1].id, "1"); // index fallback
-    assert_eq!(calls[1].args["target"], json!({ "id": "a" }));
+    assert!(calls[1].args.get("target").is_none(), "the dropped `target` field is not folded into args");
+}
+
+#[tokio::test]
+async fn matches_regex_and_glob() {
+    let s = demo_scope().await;
+    // regex on the title (case-sensitive; a[a-z]+h anchored loosely).
+    let where_re = json!({ "kind": "cond", "condition":
+        { "kind": "matches", "field": ["body", "title"], "pattern": "auth serv", "using": "regex" } });
+    let v = value(dispatch(&s, "stdlib/query", &args(&[("where", where_re)])).await);
+    assert_eq!(ids(&v), vec!["a"]);
+
+    // glob (case-insensitive): *docs matches "write deploy docs".
+    let where_glob = json!({ "kind": "cond", "condition":
+        { "kind": "matches", "field": ["body", "title"], "pattern": "*docs", "using": "glob" } });
+    let v = value(dispatch(&s, "stdlib/query", &args(&[("where", where_glob)])).await);
+    assert_eq!(ids(&v), vec!["b"]);
+
+    // an invalid regex → bad-request (client error, not a capability fault).
+    let where_bad = json!({ "kind": "cond", "condition":
+        { "kind": "matches", "field": ["body", "title"], "pattern": "a(", "using": "regex" } });
+    assert_eq!(fault_code(dispatch(&s, "stdlib/query", &args(&[("where", where_bad)])).await), "bad-request");
+
+    // an unoffered match mode → match-mode-unsupported.
+    let where_fuzzy = json!({ "kind": "cond", "condition":
+        { "kind": "matches", "field": ["body", "title"], "pattern": "x", "using": "fuzzy" } });
+    assert_eq!(fault_code(dispatch(&s, "stdlib/query", &args(&[("where", where_fuzzy)])).await), "match-mode-unsupported");
 }
 
 #[test]

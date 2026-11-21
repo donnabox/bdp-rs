@@ -617,6 +617,11 @@
         "mount": "/"
       },
       "limits": {
+        "matchModes": [
+          "substring",
+          "glob",
+          "regex"
+        ],
         "maxBatch": 100,
         "maxGraphDepth": 32,
         "searchModes": [
