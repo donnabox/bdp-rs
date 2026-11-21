@@ -55,16 +55,24 @@ impl Default for PackCli {
 #[derive(Debug, Clone, Deserialize)]
 struct TypeDesc {
     r#type: String,
+    #[serde(rename = "abstract", default)]
+    is_abstract: bool,
     #[serde(default)]
-    cli: TypeCli,
+    edges: Vec<EdgeDesc>,
     #[serde(default)]
     properties: Vec<PropDesc>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
-struct TypeCli {
-    #[serde(rename = "defaultType")]
-    default_type: Option<String>,
+#[derive(Debug, Clone, Deserialize)]
+struct EdgeDesc {
+    flag: String,
+    #[serde(default)]
+    summary: String,
+    op: String,
+    this: String,
+    other: String,
+    #[serde(default)]
+    args: Value,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -244,6 +252,11 @@ fn create_cmd(base: Option<(&Pack, &TypeDesc)>) -> Command {
         for p in &base.properties {
             c = c.arg(prop_arg(p));
         }
+        // cli.edge sugar — a repeatable flag per edge descriptor (e.g. --blocks, --blocked-by).
+        for e in &base.edges {
+            let flag: &'static str = leak(e.flag.clone());
+            c = c.arg(Arg::new(flag).long(flag).action(ArgAction::Append).value_name("REF").help(leak(e.summary.clone())));
+        }
     }
     c
 }
@@ -412,15 +425,23 @@ fn find_create<'a>(packs: &'a [Pack], path: &[String]) -> Option<(&'a Pack, &'a 
     None
 }
 
-/// create — explicit --type + raw --body, else the typed base (cli.defaultType or --kind + flags).
+/// create — the type is REQUIRED (no catalog default): `--type <path>` (+ raw `--body`), or the
+/// typed base via `--kind <leaf>` (+ typed flags), or a deployment `$BDP_DEFAULT_TYPE`. A bare
+/// `create` with none faults, listing the creatable types. `cli.edge` flags add relationships after.
 async fn do_create(server: &str, pretty: bool, base: Option<(&Pack, &TypeDesc)>, leaf: &ArgMatches) -> Result<()> {
+    let edges: &[EdgeDesc] = base.map(|(_, b)| b.edges.as_slice()).unwrap_or(&[]);
     let mut req = if let Some(ty) = leaf.get_one::<String>("type") {
         let body = parse_json(leaf.get_one::<String>("body").map(String::as_str).unwrap_or("{}"), "--body")?;
         json!({ "type": ty, "body": strip_ro(body) })
     } else if let Some((pack, base)) = base {
-        let ty = match leaf.get_one::<String>("kind") {
-            Some(k) => format!("{}/{}", pack.name, k),
-            None => base.cli.default_type.clone().unwrap_or_else(|| format!("{}/task", pack.name)),
+        let ty = if let Some(k) = leaf.get_one::<String>("kind") {
+            format!("{}/{}", pack.name, k)
+        } else if let Some(d) = deployment_default_type() {
+            d
+        } else {
+            let creatable: Vec<&str> = base_concrete_types(pack);
+            bail!("create requires a type: pass --type <path> or --kind <leaf> (creatable: {}). \
+                   A default is a deployment-level $BDP_DEFAULT_TYPE, not a catalog hint.", creatable.join(", "));
         };
         let mut body = serde_json::Map::new();
         for p in &base.properties {
@@ -430,11 +451,45 @@ async fn do_create(server: &str, pretty: bool, base: Option<(&Pack, &TypeDesc)>,
         }
         json!({ "type": ty, "body": Value::Object(body) })
     } else {
-        bail!("create needs --type (no typed pack is mounted here)");
+        bail!("create requires --type <path>");
     };
     if let Some(id) = leaf.get_one::<String>("id") { req["requestedId"] = json!({ "id": id }); }
     if let Some(md) = leaf.get_one::<String>("metadata") { req["metadata"] = parse_json(md, "--metadata")?; }
-    finish(post(server, "/", &req, vec![]).await?, pretty)
+
+    let resp = post(server, "/", &req, vec![]).await?;
+    // apply cli.edge sugar only when an edge flag was actually used; else emit the plain create.
+    let any_edges = edges.iter().any(|e| !collect(leaf, &e.flag).is_empty());
+    if resp.status >= 400 || !any_edges {
+        return finish(resp, pretty);
+    }
+    // the created pinned ref carries the id; apply each cli.edge flag as its op.
+    let created: Value = serde_json::from_slice(&resp.body).unwrap_or(Value::Null);
+    let new_id = created.get("id").and_then(|v| v.as_str()).map(String::from)
+        .ok_or_else(|| anyhow!("create succeeded but returned no id for edge sugar"))?;
+    let mut applied = Vec::new();
+    for e in edges {
+        for val in collect(leaf, &e.flag) {
+            let mut args = e.args.as_object().cloned().unwrap_or_default();
+            args.insert(e.this.clone(), json!({ "id": new_id }));
+            args.insert(e.other.clone(), json!({ "id": val }));
+            let arguments = lower_arguments(&Value::Object(args))?;
+            let r = do_call(server, &e.op, arguments, None, false).await?;
+            let outcome: Value = serde_json::from_slice(&r.body).ok()
+                .and_then(|v: Value| v.get("outcome").cloned()).unwrap_or(Value::Null);
+            applied.push(json!({ "flag": e.flag, "target": val, "op": e.op, "outcome": outcome }));
+        }
+    }
+    emit(&serde_json::to_vec(&json!({ "created": created, "edges": applied }))?, pretty)
+}
+
+/// Concrete (non-abstract) type names in a pack — the creatable set listed when `create` lacks a type.
+fn base_concrete_types(pack: &Pack) -> Vec<&str> {
+    pack.types.iter().filter(|t| !t.is_abstract).map(|t| t.r#type.as_str()).collect()
+}
+
+/// A deployment-level default create type (`$BDP_DEFAULT_TYPE`) — NOT a pack/catalog hint (per spec).
+fn deployment_default_type() -> Option<String> {
+    std::env::var("BDP_DEFAULT_TYPE").ok().filter(|s| !s.is_empty())
 }
 
 /// Invoke a discovered operation: map declared params to the arguments object, POST /<path>:call.

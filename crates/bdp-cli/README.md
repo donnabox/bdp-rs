@@ -61,9 +61,14 @@ Point `bdp` at a different service with different packs and the command surface 
 **Placement & naming** honor the catalog's `cli` hints: a pack with `cli.mount: "/"` mounts its
 commands **flat** at the top level, so the Issue pack gives `bdp ready`, `bdp claim <ref>`,
 `bdp create "<title>"` directly (no `bdp issue …` prefix). Each op's `cli.name` is its command name
-(spaces nest: `issue/dep/add` → `bdp dep add`). `cli.defaultType` sets what `bdp create "<title>"`
-makes (issue/task) when `--kind`/`--type` are omitted; `--type <path>` creates any type with a raw
-`--body`.
+(spaces nest: `issue/dep/add` → `bdp dep add`). The create **type is required** — `--type <path>`
+(any type, raw `--body`) or `--kind <leaf>` (a pack subtype); a bare `create` faults listing the
+creatable types. A `task`-style default is a **deployment** setting (`$BDP_DEFAULT_TYPE`), never a
+catalog hint.
+
+**Edge sugar** (`cli.edge`): a type can declare create-time relationship flags. The Issue pack gives
+`bdp create "<title>" --kind bug --blocks <ref>` (this issue blocks `<ref>`) and `--blocked-by <ref>`
+(this issue is blocked by `<ref>`) — the CLI creates the issue, then adds the Blocks dependency.
 
 **Static bootstrap:** the catalog (`crates/bdp-cli/catalog.json`, same shape as `/sys/capabilities`)
 is bundled at build time. When a live endpoint is unreachable, `bdp` renders its typed commands from

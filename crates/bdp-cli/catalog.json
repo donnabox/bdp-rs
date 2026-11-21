@@ -324,9 +324,28 @@
         {
           "abstract": true,
           "bead": true,
-          "cli": {
-            "defaultType": "issue/task"
-          },
+          "edges": [
+            {
+              "args": {
+                "type": "Blocks"
+              },
+              "flag": "blocks",
+              "op": "issue/dep/add",
+              "other": "target",
+              "summary": "This issue blocks TARGET (TARGET depends on it).",
+              "this": "source"
+            },
+            {
+              "args": {
+                "type": "Blocks"
+              },
+              "flag": "blocked-by",
+              "op": "issue/dep/add",
+              "other": "source",
+              "summary": "This issue is blocked by TARGET (TARGET blocks it).",
+              "this": "target"
+            }
+          ],
           "properties": [
             {
               "cli": {

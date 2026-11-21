@@ -43,23 +43,28 @@ pub struct TypeDesc {
     pub is_abstract: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
-    /// Type-level CLI hints — `cli.defaultType` names the concrete type an abstract base's
-    /// `create` defaults to (issue → issue/task).
-    #[serde(skip_serializing_if = "TypeCli::is_empty")]
-    pub cli: TypeCli,
+    /// Edge-creation sugar on `create` (`cli.edge`): a flag that, after the resource is created,
+    /// invokes `op` to add a relationship. `this`/`other` name which op argument gets the new id vs
+    /// the flag value. (The create type itself carries NO default — the type is required; a `task`
+    /// default is a deployment-level `cli.defaultType` config, never a catalog hint.)
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub edges: Vec<EdgeDesc>,
     pub properties: Vec<PropDesc>,
 }
 
-#[derive(Serialize, Default)]
-pub struct TypeCli {
-    #[serde(rename = "defaultType", skip_serializing_if = "Option::is_none")]
-    pub default_type: Option<String>,
-}
-
-impl TypeCli {
-    fn is_empty(&self) -> bool {
-        self.default_type.is_none()
-    }
+#[derive(Serialize)]
+pub struct EdgeDesc {
+    /// The create flag (`--blocks`, `--blocked-by`).
+    pub flag: String,
+    pub summary: String,
+    /// The operation to invoke per flag value (e.g. `issue/dep/add`).
+    pub op: String,
+    /// The op argument that receives the NEW resource's id.
+    pub this: String,
+    /// The op argument that receives the FLAG VALUE (the other endpoint).
+    pub other: String,
+    /// Fixed extra args for the op (e.g. `{"type":"Blocks"}`).
+    pub args: Value,
 }
 
 #[derive(Serialize)]
@@ -145,7 +150,7 @@ fn subtype(leaf: &str, summary: &str, extra: Vec<PropDesc>) -> TypeDesc {
         bead: true,
         is_abstract: false,
         summary: Some(summary.into()),
-        cli: TypeCli::default(),
+        edges: vec![],
         properties: extra,
     }
 }
@@ -171,9 +176,28 @@ pub fn issue_pack() -> Pack {
         r#type: "issue".into(),
         extends: None,
         bead: true,
-        is_abstract: true, // instantiate a concrete subtype; create defaults to cli.defaultType
+        is_abstract: true, // instantiate a concrete subtype; the create type is REQUIRED (no catalog default)
         summary: Some("A unit of work.".into()),
-        cli: TypeCli { default_type: Some("issue/task".into()) },
+        // cli.edge sugar: --blocks/--blocked-by add a Blocks dependency after create (Camp B:
+        // source blocks target). --blocks TARGET → this issue blocks TARGET (TARGET gets blocked).
+        edges: vec![
+            EdgeDesc {
+                flag: "blocks".into(),
+                summary: "This issue blocks TARGET (TARGET depends on it).".into(),
+                op: "issue/dep/add".into(),
+                this: "source".into(),
+                other: "target".into(),
+                args: json!({ "type": "Blocks" }),
+            },
+            EdgeDesc {
+                flag: "blocked-by".into(),
+                summary: "This issue is blocked by TARGET (TARGET blocks it).".into(),
+                op: "issue/dep/add".into(),
+                this: "target".into(),
+                other: "source".into(),
+                args: json!({ "type": "Blocks" }),
+            },
+        ],
         properties: vec![
             prop("title", "string", true, None, Some(0), None),
             prop("status", "string", true, Some("s"), None, Some(json!("open"))),
