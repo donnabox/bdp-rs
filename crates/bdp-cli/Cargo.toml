@@ -12,6 +12,16 @@ publish = false
 name = "lumen"
 path = "src/main.rs"
 
+# `bdp` — the canonical, discovery-driven rep<T> HTTP client (talks to a BDP backend over the
+# wire). Generic: it hardcodes no pack; the op catalog comes from discovery and the issue
+# workflow is just `bdp call issue/claim …`. See src/bin/bdp.rs.
+[[bin]]
+name = "bdp"
+path = "src/bin/bdp.rs"
+
+[build-dependencies]
+serde_json = "1"
+
 [dependencies]
 bdp-primitives = { path = "../bdp-primitives" }
 bdp-protocol = { path = "../bdp-protocol" }
@@ -21,6 +31,6 @@ bdp-terminus = { path = "../bdp-terminus" }
 clap = { version = "4", features = ["derive"] }
 serde = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
-serde_json = { version = "1", features = ["raw_value"] }
+serde_json = { version = "1", features = ["raw_value", "preserve_order"] }
 bytes = "1"
 anyhow = "1"

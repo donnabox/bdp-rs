@@ -1,0 +1,894 @@
+{
+ "packs": [
+  {
+   "cli": {
+    "mount": "/"
+   },
+   "name": "issue",
+   "operations": [
+    {
+     "cli": {
+      "name": "claim"
+     },
+     "errors": [
+      "already-claimed",
+      "closed"
+     ],
+     "kind": "command",
+     "parameters": [
+      {
+       "cli": {
+        "positional": 0
+       },
+       "name": "issue",
+       "required": true,
+       "type": "ref<Issue>"
+      }
+     ],
+     "path": "issue/claim",
+     "returns": "rep<Issue>",
+     "summary": "Claim an issue for the acting principal."
+    },
+    {
+     "cli": {
+      "name": "unclaim"
+     },
+     "errors": [
+      "not-claimed",
+      "not-owner"
+     ],
+     "kind": "command",
+     "parameters": [
+      {
+       "cli": {
+        "positional": 0
+       },
+       "name": "issue",
+       "required": true,
+       "type": "ref<Issue>"
+      }
+     ],
+     "path": "issue/unclaim",
+     "returns": "rep<Issue>",
+     "summary": "Release a claimed issue."
+    },
+    {
+     "cli": {
+      "name": "heartbeat"
+     },
+     "errors": [
+      "not-claimed",
+      "not-owner",
+      "lease-expired"
+     ],
+     "kind": "command",
+     "parameters": [
+      {
+       "cli": {
+        "positional": 0
+       },
+       "name": "issue",
+       "required": true,
+       "type": "ref<Issue>"
+      }
+     ],
+     "path": "issue/heartbeat",
+     "returns": "rep<Issue>",
+     "summary": "Refresh the lease on a claimed issue."
+    },
+    {
+     "cli": {
+      "name": "close"
+     },
+     "errors": [
+      "already-closed"
+     ],
+     "kind": "command",
+     "parameters": [
+      {
+       "cli": {
+        "positional": 0
+       },
+       "name": "issue",
+       "required": true,
+       "type": "ref<Issue>"
+      },
+      {
+       "name": "closeReason",
+       "required": false,
+       "type": "text"
+      }
+     ],
+     "path": "issue/close",
+     "returns": "rep<Issue>",
+     "summary": "Close an issue, recording a reason."
+    },
+    {
+     "cli": {
+      "name": "reopen"
+     },
+     "errors": [
+      "not-closed"
+     ],
+     "kind": "command",
+     "parameters": [
+      {
+       "cli": {
+        "positional": 0
+       },
+       "name": "issue",
+       "required": true,
+       "type": "ref<Issue>"
+      }
+     ],
+     "path": "issue/reopen",
+     "returns": "rep<Issue>",
+     "summary": "Reopen a closed issue."
+    },
+    {
+     "cli": {
+      "name": "comment"
+     },
+     "errors": [],
+     "kind": "command",
+     "parameters": [
+      {
+       "cli": {
+        "positional": 0
+       },
+       "name": "issue",
+       "required": true,
+       "type": "ref<Issue>"
+      },
+      {
+       "cli": {
+        "positional": 1
+       },
+       "name": "body",
+       "required": true,
+       "type": "text"
+      }
+     ],
+     "path": "issue/comment",
+     "returns": "rep<IssueComment>",
+     "summary": "Add a rev-neutral comment annotation to an issue."
+    },
+    {
+     "cli": {
+      "name": "ready"
+     },
+     "errors": [],
+     "kind": "fn",
+     "parameters": [
+      {
+       "name": "type",
+       "required": false,
+       "type": "PathString"
+      },
+      {
+       "name": "excludeType",
+       "required": false,
+       "type": "PathString"
+      },
+      {
+       "name": "assignee",
+       "required": false,
+       "type": "string"
+      },
+      {
+       "name": "limit",
+       "required": false,
+       "type": "integer"
+      }
+     ],
+     "path": "issue/ready",
+     "returns": "[rep<Issue>]",
+     "summary": "Ready work \u2014 open, unblocked, undeferred, unclaimed issues."
+    },
+    {
+     "cli": {
+      "name": "blocked"
+     },
+     "errors": [],
+     "kind": "fn",
+     "parameters": [
+      {
+       "name": "type",
+       "required": false,
+       "type": "PathString"
+      },
+      {
+       "name": "limit",
+       "required": false,
+       "type": "integer"
+      }
+     ],
+     "path": "issue/blocked",
+     "returns": "[rep<Issue>]",
+     "summary": "Blocked issues \u2014 open issues with at least one open blocker."
+    },
+    {
+     "cli": {
+      "name": "dep add"
+     },
+     "errors": [
+      "would-cycle"
+     ],
+     "kind": "command",
+     "parameters": [
+      {
+       "cli": {
+        "positional": 0
+       },
+       "name": "source",
+       "required": true,
+       "type": "ref<Issue>"
+      },
+      {
+       "cli": {
+        "positional": 1
+       },
+       "name": "target",
+       "required": true,
+       "type": "ref<resource>"
+      },
+      {
+       "name": "type",
+       "required": false,
+       "type": "PathString"
+      },
+      {
+       "name": "createdBy",
+       "required": false,
+       "type": "text"
+      },
+      {
+       "name": "threadId",
+       "required": false,
+       "type": "text"
+      }
+     ],
+     "path": "issue/dep/add",
+     "returns": "rep<Dependency>",
+     "summary": "Add a dependency edge (default type Blocks)."
+    },
+    {
+     "cli": {
+      "name": "dep remove"
+     },
+     "errors": [],
+     "kind": "command",
+     "parameters": [
+      {
+       "cli": {
+        "positional": 0
+       },
+       "name": "dependency",
+       "required": true,
+       "type": "ref<Dependency>"
+      }
+     ],
+     "path": "issue/dep/remove",
+     "returns": "Rev",
+     "summary": "Remove (tombstone) a dependency edge."
+    },
+    {
+     "cli": {
+      "name": "dep edges"
+     },
+     "errors": [],
+     "kind": "fn",
+     "parameters": [
+      {
+       "cli": {
+        "positional": 0
+       },
+       "name": "source",
+       "required": false,
+       "type": "ref<Issue>"
+      },
+      {
+       "name": "type",
+       "required": false,
+       "type": "PathString"
+      }
+     ],
+     "path": "issue/dep/edges",
+     "returns": "[rep<Dependency>]",
+     "summary": "The dependency edges of a source issue."
+    },
+    {
+     "cli": {
+      "name": "stats"
+     },
+     "errors": [],
+     "kind": "fn",
+     "parameters": [],
+     "path": "issue/stats",
+     "returns": "Resource",
+     "summary": "Aggregate issue statistics."
+    },
+    {
+     "cli": {
+      "name": "reclaim"
+     },
+     "errors": [],
+     "kind": "command",
+     "parameters": [],
+     "path": "issue/reclaim",
+     "returns": "[rep<Issue>]",
+     "summary": "Reclaim issues whose lease has expired."
+    }
+   ],
+   "types": [
+    {
+     "abstract": true,
+     "bead": true,
+     "edgeFlags": [
+      {
+       "args": {
+        "type": "Blocks"
+       },
+       "flag": "blocks",
+       "op": "issue/dep/add",
+       "other": "target",
+       "self": "source",
+       "summary": "This issue blocks TARGET (TARGET depends on it)."
+      },
+      {
+       "args": {
+        "type": "Blocks"
+       },
+       "flag": "blocked-by",
+       "op": "issue/dep/add",
+       "other": "source",
+       "self": "target",
+       "summary": "This issue is blocked by TARGET (TARGET blocks it)."
+      }
+     ],
+     "properties": [
+      {
+       "cli": {
+        "positional": 0
+       },
+       "name": "title",
+       "required": true,
+       "type": "string"
+      },
+      {
+       "cli": {
+        "alias": "s",
+        "default": "open"
+       },
+       "name": "status",
+       "required": true,
+       "type": "string"
+      },
+      {
+       "cli": {
+        "alias": "p",
+        "default": 2
+       },
+       "name": "priority",
+       "required": true,
+       "type": "integer"
+      },
+      {
+       "cli": {
+        "alias": "d"
+       },
+       "name": "description",
+       "required": false,
+       "type": "text"
+      },
+      {
+       "name": "acceptanceCriteria",
+       "required": false,
+       "type": "text"
+      },
+      {
+       "name": "design",
+       "required": false,
+       "type": "text"
+      },
+      {
+       "name": "notes",
+       "required": false,
+       "type": "text"
+      },
+      {
+       "name": "owner",
+       "required": false,
+       "type": "string"
+      },
+      {
+       "cli": {
+        "alias": "a"
+       },
+       "name": "assignee",
+       "required": false,
+       "type": "string"
+      },
+      {
+       "cli": {
+        "alias": "e"
+       },
+       "name": "estimatedMinutes",
+       "required": false,
+       "type": "integer"
+      },
+      {
+       "name": "specId",
+       "required": false,
+       "type": "text"
+      },
+      {
+       "name": "externalRef",
+       "required": false,
+       "type": "string"
+      },
+      {
+       "name": "sourceSystem",
+       "required": false,
+       "type": "text"
+      },
+      {
+       "name": "dueAt",
+       "required": false,
+       "type": "Timestamp"
+      },
+      {
+       "name": "deferUntil",
+       "required": false,
+       "type": "Timestamp"
+      },
+      {
+       "name": "pinned",
+       "required": false,
+       "type": "bool"
+      },
+      {
+       "computed": true,
+       "name": "isBlocked",
+       "required": false,
+       "type": "bool"
+      },
+      {
+       "computed": true,
+       "name": "blockedByCount",
+       "required": false,
+       "type": "integer"
+      },
+      {
+       "computed": true,
+       "name": "labels",
+       "required": false,
+       "type": "[ref<IssueLabel>]"
+      },
+      {
+       "computed": true,
+       "name": "comments",
+       "required": false,
+       "type": "[ref<IssueComment>]"
+      },
+      {
+       "computed": true,
+       "name": "dependencies",
+       "required": false,
+       "type": "[ref<Dependency>]"
+      },
+      {
+       "computed": true,
+       "name": "totalChildren",
+       "required": false,
+       "type": "integer"
+      },
+      {
+       "computed": true,
+       "name": "closedChildren",
+       "required": false,
+       "type": "integer"
+      },
+      {
+       "computed": true,
+       "name": "closeable",
+       "required": false,
+       "type": "bool"
+      }
+     ],
+     "summary": "A unit of work.",
+     "type": "issue"
+    },
+    {
+     "abstract": false,
+     "bead": true,
+     "extends": "issue",
+     "properties": [],
+     "summary": "A defect.",
+     "type": "issue/bug"
+    },
+    {
+     "abstract": false,
+     "bead": true,
+     "extends": "issue",
+     "properties": [],
+     "summary": "A new capability.",
+     "type": "issue/feature"
+    },
+    {
+     "abstract": false,
+     "bead": true,
+     "extends": "issue",
+     "properties": [],
+     "summary": "A unit of work with no finer classification.",
+     "type": "issue/task"
+    },
+    {
+     "abstract": false,
+     "bead": true,
+     "extends": "issue",
+     "properties": [],
+     "summary": "Maintenance or housekeeping work.",
+     "type": "issue/chore"
+    },
+    {
+     "abstract": false,
+     "bead": true,
+     "extends": "issue",
+     "properties": [],
+     "summary": "A decision record.",
+     "type": "issue/decision"
+    },
+    {
+     "abstract": false,
+     "bead": true,
+     "extends": "issue",
+     "properties": [],
+     "summary": "A timeboxed investigation.",
+     "type": "issue/spike"
+    },
+    {
+     "abstract": false,
+     "bead": true,
+     "extends": "issue",
+     "properties": [],
+     "summary": "A user story.",
+     "type": "issue/story"
+    },
+    {
+     "abstract": false,
+     "bead": true,
+     "extends": "issue",
+     "properties": [],
+     "summary": "A parent aggregating child issues.",
+     "type": "issue/epic"
+    },
+    {
+     "abstract": false,
+     "bead": true,
+     "extends": "issue",
+     "properties": [],
+     "summary": "Marks completion of a set of related issues.",
+     "type": "issue/milestone"
+    },
+    {
+     "abstract": false,
+     "bead": true,
+     "extends": "issue",
+     "properties": [
+      {
+       "name": "sender",
+       "required": false,
+       "type": "text"
+      }
+     ],
+     "summary": "An inter-agent message (ephemeral plane).",
+     "type": "issue/message"
+    },
+    {
+     "abstract": false,
+     "bead": true,
+     "extends": "issue",
+     "properties": [
+      {
+       "name": "molType",
+       "required": false,
+       "type": "string"
+      },
+      {
+       "name": "workType",
+       "required": false,
+       "type": "string"
+      }
+     ],
+     "summary": "A swarm/patrol/work coordination unit.",
+     "type": "issue/molecule"
+    },
+    {
+     "abstract": false,
+     "bead": true,
+     "extends": "issue",
+     "properties": [
+      {
+       "name": "awaitType",
+       "required": false,
+       "type": "text"
+      },
+      {
+       "name": "awaitId",
+       "required": false,
+       "type": "text"
+      },
+      {
+       "name": "timeout",
+       "required": false,
+       "type": "Duration"
+      }
+     ],
+     "summary": "An async coordination primitive that waits on a condition.",
+     "type": "issue/gate"
+    },
+    {
+     "abstract": false,
+     "bead": true,
+     "extends": "issue",
+     "properties": [
+      {
+       "name": "eventKind",
+       "required": false,
+       "type": "text"
+      },
+      {
+       "name": "actor",
+       "required": false,
+       "type": "text"
+      },
+      {
+       "name": "target",
+       "required": false,
+       "type": "text"
+      },
+      {
+       "name": "payload",
+       "required": false,
+       "type": "text"
+      }
+     ],
+     "summary": "An operational state change (ephemeral plane).",
+     "type": "issue/event"
+    },
+    {
+     "abstract": true,
+     "bead": true,
+     "properties": [
+      {
+       "name": "source",
+       "required": true,
+       "type": "ref<Issue>"
+      },
+      {
+       "name": "target",
+       "required": true,
+       "type": "ref<resource>"
+      }
+     ],
+     "summary": "A directed relationship between two resources (rel<Issue, resource>).",
+     "type": "dependency"
+    },
+    {
+     "abstract": true,
+     "bead": true,
+     "extends": "dependency",
+     "properties": [],
+     "summary": "A dependency that participates in the ready/blocked computation.",
+     "type": "dependency/ready-affecting"
+    },
+    {
+     "abstract": true,
+     "bead": true,
+     "extends": "dependency/ready-affecting",
+     "properties": [],
+     "summary": "A hard blocker: an open edge holds the target back until the source closes.",
+     "type": "dependency/ready-affecting/hard-blocking"
+    },
+    {
+     "abstract": false,
+     "bead": true,
+     "extends": "dependency/ready-affecting/hard-blocking",
+     "properties": [],
+     "summary": "The source blocks the target (the target depends on it).",
+     "type": "dependency/ready-affecting/hard-blocking/blocks"
+    },
+    {
+     "abstract": false,
+     "bead": true,
+     "extends": "dependency/ready-affecting/hard-blocking",
+     "properties": [],
+     "summary": "A conditional hard block.",
+     "type": "dependency/ready-affecting/hard-blocking/conditional-blocks"
+    },
+    {
+     "abstract": false,
+     "bead": true,
+     "extends": "dependency/ready-affecting/hard-blocking",
+     "properties": [],
+     "summary": "Waits for the source (ready-affecting, non-acyclic).",
+     "type": "dependency/ready-affecting/hard-blocking/waits-for"
+    },
+    {
+     "abstract": false,
+     "bead": true,
+     "extends": "dependency/ready-affecting",
+     "properties": [],
+     "summary": "A parent/child rollup edge.",
+     "type": "dependency/ready-affecting/parent-child"
+    }
+   ],
+   "version": "0.2.3"
+  },
+  {
+   "cli": {
+    "mount": "/"
+   },
+   "limits": {
+    "matchModes": [
+     "substring",
+     "glob",
+     "regex"
+    ],
+    "maxBatch": 100,
+    "maxGraphDepth": 32,
+    "maxLimit": 1000,
+    "searchModes": [
+     "lexical"
+    ],
+    "via": false
+   },
+   "name": "stdlib",
+   "operations": [
+    {
+     "cli": {
+      "name": "query"
+     },
+     "errors": [],
+     "kind": "fn",
+     "parameters": [
+      {
+       "name": "where",
+       "required": false,
+       "type": "QueryExpr"
+      },
+      {
+       "name": "type",
+       "required": false,
+       "type": "PathString"
+      },
+      {
+       "name": "limit",
+       "required": false,
+       "type": "integer"
+      },
+      {
+       "name": "cursor",
+       "required": false,
+       "type": "string"
+      }
+     ],
+     "path": "stdlib/query",
+     "returns": "source<Resource>",
+     "summary": "Filter the corpus by a QueryExpr."
+    },
+    {
+     "cli": {
+      "name": "count"
+     },
+     "errors": [],
+     "kind": "fn",
+     "parameters": [
+      {
+       "name": "where",
+       "required": false,
+       "type": "QueryExpr"
+      },
+      {
+       "name": "type",
+       "required": false,
+       "type": "PathString"
+      }
+     ],
+     "path": "stdlib/count",
+     "returns": "Resource",
+     "summary": "Count resources matching a QueryExpr."
+    },
+    {
+     "cli": {
+      "name": "search"
+     },
+     "errors": [],
+     "kind": "fn",
+     "parameters": [
+      {
+       "name": "query",
+       "required": true,
+       "type": "string"
+      },
+      {
+       "name": "mode",
+       "required": false,
+       "type": "string"
+      },
+      {
+       "name": "type",
+       "required": false,
+       "type": "PathString"
+      },
+      {
+       "name": "limit",
+       "required": false,
+       "type": "integer"
+      }
+     ],
+     "path": "stdlib/search",
+     "returns": "[SearchHit]",
+     "summary": "Lexical search over resource text."
+    },
+    {
+     "cli": {
+      "name": "graph"
+     },
+     "errors": [],
+     "kind": "fn",
+     "parameters": [
+      {
+       "name": "root",
+       "required": true,
+       "type": "ref<resource>"
+      },
+      {
+       "name": "edge",
+       "required": false,
+       "type": "PathString"
+      },
+      {
+       "name": "direction",
+       "required": false,
+       "type": "string"
+      },
+      {
+       "name": "depth",
+       "required": false,
+       "type": "integer"
+      }
+     ],
+     "path": "stdlib/graph",
+     "returns": "Subgraph",
+     "summary": "Cycle-safe BFS over reified relationship edges."
+    },
+    {
+     "cli": {
+      "name": "batch"
+     },
+     "errors": [],
+     "kind": "command",
+     "parameters": [
+      {
+       "name": "items",
+       "required": true,
+       "type": "[BatchItem]"
+      },
+      {
+       "name": "atomic",
+       "required": false,
+       "type": "bool"
+      }
+     ],
+     "path": "stdlib/batch",
+     "returns": "[BatchResult]",
+     "summary": "Non-atomic fan-out of other operations."
+    }
+   ],
+   "types": [],
+   "version": "0.2.3"
+  }
+ ]
+}

@@ -462,6 +462,11 @@ pub struct GetCaps { pub selector: bool }
 #[derive(Clone, Debug, Default)]
 pub struct ResolveCaps { pub selector: bool, pub max_batch: Option<u32> }
 
+/// The default service page bound for `source<T>` reads (`list`/`query`): with `limit` absent a read
+/// returns up to this many items in one `Page`, and a larger `limit` is clamped to it. Advertised as
+/// `maxLimit` in `ListCaps`. One shared value so the server's windowing and the advertised cap agree.
+pub const DEFAULT_MAX_LIMIT: u32 = 1000;
+
 #[derive(Clone, Debug, Default)]
 pub struct ListCaps {
     pub conditions: Vec<ConditionKind>,

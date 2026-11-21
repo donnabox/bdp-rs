@@ -1,0 +1,39 @@
+# bdp-issue — the Issue PACK + a v0.2.3 `rep<T>` HTTP server for Issue play-testing.
+#
+# Two things in one small crate:
+#   1. `IssueScope` — wraps any `BdpScope` and implements the issue pack `call` operations
+#      (claim/close/ready/dep-add …) over the generic data primitives.
+#   2. A v0.2.3 `rep<T>` wire server (serves get/create/put/patch/delete/list/call) so the
+#      `bd` CLI can target it. Reuses the pin-agnostic raw HTTP layer from `bdp-protocol::http`.
+#
+# Separate from the `bdp-protocol` spike (which is pinned to the OLD pre-rep<T> spec and exists
+# to audit trait⇄wire friction at that pin). This crate serves the NEW rep<T> shape.
+[package]
+name = "bdp-issue"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+bdp-stdlib = { path = "../bdp-stdlib" }
+bdp-primitives = { path = "../bdp-primitives" }
+bdp-inmem = { path = "../bdp-inmem" }
+bdp-protocol = { path = "../bdp-protocol" }
+bytes = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync"] }
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util"] }
+
+# `bdpd` — the BDP service binary (bdp-cli.md §9): `bdpd serve --backend <inmem|…>`. Supersedes
+# `bdp-issue-serve` (kept for now for continuity).
+[[bin]]
+name = "bdpd"
+path = "src/bin/bdpd.rs"
+
+[[bin]]
+name = "bdp-issue-serve"
+path = "src/bin/serve.rs"
