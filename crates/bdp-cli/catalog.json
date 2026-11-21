@@ -178,7 +178,7 @@
             {
               "name": "limit",
               "required": false,
-              "type": "number"
+              "type": "integer"
             }
           ],
           "path": "issue/ready",
@@ -200,7 +200,7 @@
             {
               "name": "limit",
               "required": false,
-              "type": "number"
+              "type": "integer"
             }
           ],
           "path": "issue/blocked",
@@ -371,7 +371,7 @@
               },
               "name": "priority",
               "required": true,
-              "type": "number"
+              "type": "integer"
             },
             {
               "cli": {
@@ -415,7 +415,7 @@
               },
               "name": "estimatedMinutes",
               "required": false,
-              "type": "number"
+              "type": "integer"
             },
             {
               "name": "specId",

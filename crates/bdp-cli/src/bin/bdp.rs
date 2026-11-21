@@ -25,7 +25,7 @@ const DEFAULT_SERVER: &str = "http://127.0.0.1:8787";
 // Build-time codegen from catalog.json (see build.rs): GENERATED_PACK_VERSIONS / GENERATED_OP_PATHS
 // / GENERATED_CREATE_TYPES. Validated at build time; a renderer-contract test keeps them in step
 // with the runtime bootstrap.
-#[allow(dead_code)]
+#[allow(dead_code, non_snake_case)]
 mod generated {
     include!(concat!(env!("OUT_DIR"), "/catalog_gen.rs"));
 }
@@ -806,5 +806,19 @@ mod tests {
         let gen_versions: Vec<(String, String)> = generated::GENERATED_PACK_VERSIONS.iter()
             .map(|(n, v)| (n.to_string(), v.to_string())).collect();
         assert_eq!(runtime_versions, gen_versions, "pack versions drifted");
+    }
+
+    // The generated typed structs are a compile-time-checked library API (path-derived names).
+    #[test]
+    fn generated_typed_structs() {
+        use generated::ops::{IssueClaim, IssueDepAdd};
+        assert_eq!(IssueClaim::PATH, "issue/claim");
+        assert_eq!(IssueClaim::ERRORS, ["already-claimed", "closed"]);
+        assert_eq!(IssueClaim { issue: "i1" }.arguments(), json!({ "issue": { "id": "i1" } }));
+        // ref args encode as {id}; an absent optional (type) is omitted.
+        let d = IssueDepAdd { source: "a", target: "b", r#type: Some("Blocks"), createdBy: None, threadId: None };
+        assert_eq!(d.arguments(), json!({ "source": { "id": "a" }, "target": { "id": "b" }, "type": "Blocks" }));
+        // integer field is i64 (priority), create struct is path-derived.
+        assert_eq!(generated::create::CreateIssueBug::TYPE, "issue/bug");
     }
 }

@@ -16,13 +16,11 @@ comes from discovery (`GET /:capabilities`), so the Issue workflow is just
 primitives over the rep<T> envelope `{ id, type, authority?, body, metadata?, … }`.
 
 ```
-cargo build -p bdp-cli --bins          # → target/debug/bdp  AND  target/debug/bd
+cargo build -p bdp-cli --bin bdp       # → target/debug/bdp
 ```
 
-`bd` is a convenience **alias** for `bdp` (identical behaviour, same source via `include!`). `bdp`
-stays the canonical name. **Collision note:** native beads also ships a `bd` — on a `PATH` with
-both installed, one shadows the other; the operator chooses which wins (reorder `PATH`, or install
-only one).
+`bdp` is the canonical and only name for this Rust protocol CLI. It is **distinct from `bd`** —
+the integrated Go beads product — and is intentionally NOT aliased to it; they are different tools.
 
 Connection resolution: `--server URL` › `$BDP_SERVER` › saved default (`bdp connect URL`) ›
 `http://127.0.0.1:8787`.
