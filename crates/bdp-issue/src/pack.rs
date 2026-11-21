@@ -321,7 +321,7 @@ async fn list_dependencies(scope: &InMemScope, req: &WireRequest) -> Result<Wire
     let mut out = Vec::new();
     for d in &g.deps {
         if let Some(s) = &source { if &d.source != s { continue; } }
-        if let Some(tp) = &type_prefix { if !d.kind.starts_with(tp.as_str()) { continue; } }
+        if let Some(tp) = &type_prefix { if !kind_matches(&d.kind, tp) { continue; } }
         out.push(d.id.clone());
     }
     reps_outcome(scope, &out).await
@@ -460,7 +460,7 @@ impl Graph {
     }
     fn block_count(&self, id: &str) -> usize {
         self.deps.iter()
-            .filter(|d| d.source == id && d.kind.starts_with(HARD_BLOCKING_PREFIX) && !self.closed(&d.target))
+            .filter(|d| d.source == id && kind_matches(&d.kind, HARD_BLOCKING_PREFIX) && !self.closed(&d.target))
             .count()
     }
 
@@ -670,6 +670,11 @@ fn backend_pre(e: p::BdpError) -> PreDispatch {
     }
 }
 
+/// The canonical SEGMENT-BOUNDED type-path prefix test (core §2.1, Lydia-pinned): a prefix matches
+/// only the whole path or at a `/` boundary — so `issue` matches `issue/bug` but NOT `issuecomment`,
+/// and `…/hard-blocking` matches `…/hard-blocking/blocks` but not `…/hard-blocking-foo`. Used for
+/// every capability-prefix/is-a check (ready/blocked type filters, hard-blocking membership, dep
+/// type filters).
 fn kind_matches(kind: &str, prefix: &str) -> bool {
     kind == prefix || kind.starts_with(&format!("{prefix}/"))
 }
