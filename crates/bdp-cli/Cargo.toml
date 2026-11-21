@@ -19,6 +19,12 @@ path = "src/main.rs"
 name = "bdp"
 path = "src/bin/bdp.rs"
 
+# `bd` — a convenience alias for `bdp` (same source via include!). May collide with native beads'
+# `bd` on PATH; the operator chooses which wins (see README).
+[[bin]]
+name = "bd"
+path = "src/bin/bd.rs"
+
 [dependencies]
 bdp-primitives = { path = "../bdp-primitives" }
 bdp-protocol = { path = "../bdp-protocol" }

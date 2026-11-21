@@ -1,15 +1,15 @@
-//! `bdp` — the canonical Beads Protocol CLI: a generic, discovery-driven rep<T> HTTP client.
-//!
-//! Two layers, one coherent command tree (clap builder):
-//!   * GENERIC verbs — the core BDP primitives over the rep<T> envelope: connect, scope-inspect,
-//!     create, show, list, update, delete, call. These work against ANY rep<T> backend.
-//!   * TYPED pack commands — generated AT RUNTIME from the backend's discovery
-//!     (`GET /sys/capabilities` → `packs`): per-type property flags with CLI hints and per-operation
-//!     signatures. So `bdp issue create "<title>" --priority 1 -a alice` and `bdp issue claim <ref>`
-//!     and `bdp issue dep add <source> <target>` exist only because the connected service advertises
-//!     the Issue pack — the CLI hardcodes NO pack. (Lydia-pinned discovery-signatures contract.)
-//!
-//! Connection: `--server URL` › `$BDP_SERVER` › saved default (`bdp connect URL`) › localhost:8787.
+// `bdp` — the canonical Beads Protocol CLI: a generic, discovery-driven rep<T> HTTP client.
+//
+// Two layers, one coherent command tree (clap builder):
+//   * GENERIC verbs — the core BDP primitives over the rep<T> envelope: connect, scope-inspect,
+//     create, show, list, update, delete, call. These work against ANY rep<T> backend.
+//   * TYPED pack commands — generated AT RUNTIME from the backend's discovery
+//     (`GET /sys/capabilities` → `packs`): per-type property flags with CLI hints and per-operation
+//     signatures. So `bdp issue create "<title>" --priority 1 -a alice` and `bdp issue claim <ref>`
+//     and `bdp issue dep add <source> <target>` exist only because the connected service advertises
+//     the Issue pack — the CLI hardcodes NO pack. (Lydia-pinned discovery-signatures contract.)
+//
+// Connection: `--server URL` › `$BDP_SERVER` › saved default (`bdp connect URL`) › localhost:8787.
 
 use std::io::Write as _;
 
@@ -36,6 +36,8 @@ struct Discovery {
 struct Pack {
     name: String,
     #[serde(default)]
+    version: Option<String>,
+    #[serde(default)]
     cli: PackCli,
     #[serde(default)]
     types: Vec<TypeDesc>,
@@ -58,9 +60,17 @@ struct TypeDesc {
     #[serde(rename = "abstract", default)]
     is_abstract: bool,
     #[serde(default)]
+    cli: TypeCli,
+    #[serde(default)]
     edges: Vec<EdgeDesc>,
     #[serde(default)]
     properties: Vec<PropDesc>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+struct TypeCli {
+    #[serde(rename = "defaultType")]
+    default_type: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -434,14 +444,17 @@ async fn do_create(server: &str, pretty: bool, base: Option<(&Pack, &TypeDesc)>,
         let body = parse_json(leaf.get_one::<String>("body").map(String::as_str).unwrap_or("{}"), "--body")?;
         json!({ "type": ty, "body": strip_ro(body) })
     } else if let Some((pack, base)) = base {
+        // precedence: --type > --kind > $BDP_DEFAULT_TYPE (deployment) > cli.defaultType (relaxed
+        // catalog hint) > fault listing the creatable types.
         let ty = if let Some(k) = leaf.get_one::<String>("kind") {
             format!("{}/{}", pack.name, k)
         } else if let Some(d) = deployment_default_type() {
             d
+        } else if let Some(d) = &base.cli.default_type {
+            d.clone()
         } else {
             let creatable: Vec<&str> = base_concrete_types(pack);
-            bail!("create requires a type: pass --type <path> or --kind <leaf> (creatable: {}). \
-                   A default is a deployment-level $BDP_DEFAULT_TYPE, not a catalog hint.", creatable.join(", "));
+            bail!("create requires a type: pass --type <path> or --kind <leaf> (creatable: {}).", creatable.join(", "));
         };
         let mut body = serde_json::Map::new();
         for p in &base.properties {

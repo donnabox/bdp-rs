@@ -21,6 +21,9 @@ pub struct Catalog {
 #[derive(Serialize)]
 pub struct Pack {
     pub name: String,
+    /// Optional SemVer — a checked-in static catalog pins exact pack versions for reproducible codegen.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
     /// Pack-level CLI placement (`cli.mount`): where the pack's commands attach to the aggregate
     /// tree. "/" = top-level (flat `bdp ready`), a prefix like "issue" → `bdp issue …`.
     pub cli: PackCli,
@@ -43,6 +46,11 @@ pub struct TypeDesc {
     pub is_abstract: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
+    /// Type-level CLI hints — `cli.defaultType` names the concrete type an abstract base's `create`
+    /// defaults to (issue → issue/task), the RELAXED form of the create-default rule (an Open for
+    /// Donna: catalog hint vs deployment-only). A deployment `$BDP_DEFAULT_TYPE` overrides it.
+    #[serde(skip_serializing_if = "TypeCli::is_empty")]
+    pub cli: TypeCli,
     /// Edge-creation sugar on `create` (`cli.edge`): a flag that, after the resource is created,
     /// invokes `op` to add a relationship. `this`/`other` name which op argument gets the new id vs
     /// the flag value. (The create type itself carries NO default — the type is required; a `task`
@@ -50,6 +58,18 @@ pub struct TypeDesc {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub edges: Vec<EdgeDesc>,
     pub properties: Vec<PropDesc>,
+}
+
+#[derive(Serialize, Default)]
+pub struct TypeCli {
+    #[serde(rename = "defaultType", skip_serializing_if = "Option::is_none")]
+    pub default_type: Option<String>,
+}
+
+impl TypeCli {
+    fn is_empty(&self) -> bool {
+        self.default_type.is_none()
+    }
 }
 
 #[derive(Serialize)]
@@ -150,6 +170,7 @@ fn subtype(leaf: &str, summary: &str, extra: Vec<PropDesc>) -> TypeDesc {
         bead: true,
         is_abstract: false,
         summary: Some(summary.into()),
+        cli: TypeCli::default(),
         edges: vec![],
         properties: extra,
     }
@@ -176,8 +197,11 @@ pub fn issue_pack() -> Pack {
         r#type: "issue".into(),
         extends: None,
         bead: true,
-        is_abstract: true, // instantiate a concrete subtype; the create type is REQUIRED (no catalog default)
+        is_abstract: true, // instantiate a concrete subtype (relaxed default: cli.defaultType)
         summary: Some("A unit of work.".into()),
+        // cli.defaultType (RELAXED form): `bdp create "<title>"` → issue/task, overridable by
+        // --kind / --type / $BDP_DEFAULT_TYPE. (Donna's Open: keep as a catalog hint vs deployment-only.)
+        cli: TypeCli { default_type: Some("issue/task".into()) },
         // cli.edge sugar: --blocks/--blocked-by add a Blocks dependency after create (Camp B:
         // source blocks target). --blocks TARGET → this issue blocks TARGET (TARGET gets blocked).
         edges: vec![
@@ -292,7 +316,7 @@ pub fn issue_pack() -> Pack {
     ];
 
     // `cli.mount = "/"` — mount the issue pack at top-level so Donna gets flat `bdp ready` / `bdp claim`.
-    Pack { name: "issue".into(), cli: PackCli { mount: "/".into() }, types, operations }
+    Pack { name: "issue".into(), version: Some("0.2.3".into()), cli: PackCli { mount: "/".into() }, types, operations }
 }
 
 /// The full catalog this backend advertises (one pack today).
