@@ -9,7 +9,7 @@
 //     and `bdp issue dep add <source> <target>` exist only because the connected service advertises
 //     the Issue pack — the CLI hardcodes NO pack. (Lydia-pinned discovery-signatures contract.)
 //
-// Connection: `--server URL` › `$BDP_SERVER` › saved default (`bdp connect URL`) › localhost:8787.
+// Connection: `--scope <uri>` › `$BDP_SCOPE` › saved default (`bdp connect <uri>`) › localhost:8787.
 
 use std::io::Write as _;
 
@@ -42,6 +42,16 @@ struct Discovery {
     /// a pack hint. Absent offline (the static catalog carries only `packs`).
     #[serde(rename = "defaultType", default)]
     default_type: Option<String>,
+    /// The scope's primitive capabilities — read to gate `--expand` (needs server-side selectors).
+    #[serde(default)]
+    capabilities: Vec<Value>,
+}
+
+/// Does the scope advertise server-side selector (projection) support on any read primitive?
+fn selector_supported(caps: &[Value]) -> bool {
+    caps.iter().any(|c| c.as_object()
+        .map(|o| o.values().any(|v| v.get("selector").and_then(Value::as_bool).unwrap_or(false)))
+        .unwrap_or(false))
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -184,15 +194,15 @@ fn leak(s: String) -> &'static str {
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
     let argv: Vec<String> = std::env::args().collect();
-    // Resolve the server from argv/$BDP_SERVER/saved-default BEFORE building the tree, so the
+    // Resolve the scope from argv/$BDP_SCOPE/saved-default BEFORE building the tree, so the
     // discovered pack commands appear in `--help` too.
     let server = preresolve_server(&argv);
-    let (packs, scope_default) = fetch_catalog(&server).await; // best-effort; static fallback offline
+    let (packs, scope_default, selector_cap) = fetch_catalog(&server).await; // best-effort; static fallback offline
 
     let cmd = build_cli(&packs);
     let matches = cmd.get_matches_from(&argv);
 
-    if let Err(e) = dispatch(&matches, &packs, scope_default.as_deref()).await {
+    if let Err(e) = dispatch(&matches, &packs, scope_default.as_deref(), selector_cap).await {
         eprintln!("bdp: {e:#}");
         std::process::exit(1);
     }
@@ -205,8 +215,8 @@ fn build_cli(packs: &[Pack]) -> Command {
         .arg_required_else_help(true)
         .subcommand_required(true)
         // ---- universal flags (bdp-cli.md §2): layered on EVERY command, generic and typed alike.
-        .arg(Arg::new("scope").long("scope").visible_alias("server").global(true)
-            .help("Target scope URI — canonical (`--server` is a deprecated alias). Overrides $BDP_SCOPE/$BDP_SERVER/saved default"))
+        .arg(Arg::new("scope").long("scope").global(true)
+            .help("Target scope URI. Overrides $BDP_SCOPE / the saved default"))
         .arg(Arg::new("output-mode").long("output-mode").global(true).value_parser(["json", "raw"])
             .help("json = pretty (default) · raw = compact. (jsonl/table/ids/human deferred)"))
         .arg(Arg::new("raw").long("raw").global(true).action(ArgAction::SetTrue).help("Shortcut for --output-mode raw"))
@@ -224,7 +234,7 @@ fn build_cli(packs: &[Pack]) -> Command {
             .arg(Arg::new("clear").long("clear").action(ArgAction::SetTrue).help("Forget the saved default")))
         // §7 introspection: `scope` is the discovery doc (raw resources at /sys/capabilities, NOT a
         // rep); `type`/`pack` are convenience wrappers over the TypeDef/PackageDef descriptors.
-        .subcommand(Command::new("scope").visible_alias("scope-inspect").visible_alias("inspect").visible_alias("discover")
+        .subcommand(Command::new("scope")
             .about("scope — the discovery document (capabilities + packs); GET /sys/capabilities"))
         .subcommand(Command::new("type").about("type — inspect the scope's TypeDef graph (wrapper over show/list)")
             .subcommand_required(true).arg_required_else_help(true)
@@ -272,7 +282,7 @@ fn build_cli(packs: &[Pack]) -> Command {
             .arg(Arg::new("body").long("body").default_value("{}").help("Body JSON"))
             .arg(Arg::new("authority").long("authority").help("Authority ref JSON, e.g. {\"id\":\"pkg/x\"}"))
             .arg(Arg::new("metadata").long("metadata").help("Metadata JSON")))
-        .subcommand(Command::new("revisions").visible_alias("versions")
+        .subcommand(Command::new("revisions")
             .about("revisions — a resource's revision history (GET /<id>:revisions → Page)")
             .arg(Arg::new("reference").required(true))
             .arg(Arg::new("limit").long("limit"))
@@ -447,7 +457,7 @@ fn op_leaf_cmd(name: &str, op: &OpDesc) -> Command {
 // dispatch
 // =============================================================================
 
-async fn dispatch(m: &ArgMatches, packs: &[Pack], scope_default: Option<&str>) -> Result<()> {
+async fn dispatch(m: &ArgMatches, packs: &[Pack], scope_default: Option<&str>, selector_cap: bool) -> Result<()> {
     let server = resolve_server(m)?;
     // --output-mode json (pretty, default) | raw (compact); --raw is the shortcut for raw.
     let raw = m.get_flag("raw") || m.get_one::<String>("output-mode").map(|s| s == "raw").unwrap_or(false);
@@ -468,9 +478,9 @@ async fn dispatch(m: &ArgMatches, packs: &[Pack], scope_default: Option<&str>) -
                 let mut q = selector_qs(leaf);
                 if let Some(rev) = leaf.get_one::<String>("revision") { q.push(format!("revision={}", enc(rev))); }
                 let p = if q.is_empty() { format!("/{}", enc(r)) } else { format!("/{}?{}", enc(r), q.join("&")) };
-                return finish(get(&server, &p).await?, pretty);
+                return finish_read(get(&server, &p).await?, leaf, selector_cap, pretty);
             }
-            "list" => return finish(get(&server, &list_path(leaf)?).await?, pretty),
+            "list" => return finish_read(get(&server, &list_path(leaf)?).await?, leaf, selector_cap, pretty),
             "update" => return do_update(&server, pretty, root_pack_base(packs), leaf).await,
             "delete" => {
                 let r = leaf.get_one::<String>("reference").unwrap();
@@ -507,7 +517,7 @@ async fn dispatch(m: &ArgMatches, packs: &[Pack], scope_default: Option<&str>) -
                 // `:revisions` verb, NOT `/revisions` — ids contain slashes (32/N route fix).
                 q.extend(selector_qs(leaf));
                 let path = if q.is_empty() { format!("/{}:revisions", enc(r)) } else { format!("/{}:revisions?{}", enc(r), q.join("&")) };
-                return finish(get(&server, &path).await?, pretty);
+                return finish_read(get(&server, &path).await?, leaf, selector_cap, pretty);
             }
             "pull" => {
                 let channel = leaf.get_one::<String>("channel").map(String::as_str).unwrap_or("sys/changes");
@@ -858,6 +868,110 @@ fn finish(resp: http::HttpResponse, pretty: bool) -> Result<()> {
     Ok(())
 }
 
+/// Finish a READ (show/list/revisions): apply the client-side projection (§5) + default shaping to
+/// the received rep(s), then emit. `--expand` is gated on server-side selector support (not faked).
+fn finish_read(resp: http::HttpResponse, leaf: &ArgMatches, selector_cap: bool, pretty: bool) -> Result<()> {
+    if !collect(leaf, "expand").is_empty() && !selector_cap {
+        eprintln!("bdp: --expand requires server-side selector support, which this scope does not advertise");
+        std::process::exit(3);
+    }
+    if resp.status >= 400 {
+        emit(&resp.body, pretty)?;
+        std::process::exit(exit_for(resp.status));
+    }
+    let (include, omit) = (collect(leaf, "include"), collect(leaf, "omit"));
+    match serde_json::from_slice::<Value>(&resp.body) {
+        Ok(v) => emit(&serde_json::to_vec(&shape_read(v, &include, &omit))?, pretty),
+        Err(_) => emit(&resp.body, pretty), // non-JSON (JSONL etc.) — pass through
+    }
+}
+
+/// Client-side read shaping. For a `Page {items,…}`, shape each item; for a single rep, shape it.
+fn shape_read(mut v: Value, include: &[String], omit: &[String]) -> Value {
+    if v.get("items").map(Value::is_array).unwrap_or(false) {
+        if let Some(items) = v.get_mut("items").and_then(Value::as_array_mut) {
+            for it in items.iter_mut() {
+                *it = shape_one(std::mem::take(it), include, omit);
+            }
+        }
+        return v;
+    }
+    shape_one(v, include, omit)
+}
+
+fn shape_one(rep: Value, include: &[String], omit: &[String]) -> Value {
+    if !rep.is_object() { return rep; }
+    let mut out = if include.is_empty() {
+        let mut r = rep;
+        drop_empty_collections(&mut r); // default shaping: omit empty computed collections
+        r
+    } else {
+        project_include(&rep, include) // keep only id/type + the included pointers
+    };
+    for p in omit { ptr_remove(&mut out, p); }
+    reorder_rep(out)
+}
+
+/// Drop `body` fields that are EMPTY ARRAYS (labels/comments/dependencies: []) — the default
+/// shaping's "omit empty computed collections". (Zero-count scalars are left: a generic client can't
+/// tell a computed zero from a real one without discovery marking computed fields — routed to Lydia.)
+fn drop_empty_collections(rep: &mut Value) {
+    if let Some(Value::Object(body)) = rep.get_mut("body") {
+        body.retain(|_, v| !v.as_array().map(|a| a.is_empty()).unwrap_or(false));
+    }
+}
+
+/// Include-projection: id/type are never dropped; each `--include` pointer (top-level `/x` or
+/// `/root/sub`) copies that subtree into the result.
+fn project_include(rep: &Value, ptrs: &[String]) -> Value {
+    let mut out = serde_json::Map::new();
+    for k in ["id", "type"] {
+        if let Some(val) = rep.get(k) { out.insert(k.to_string(), val.clone()); }
+    }
+    for p in ptrs {
+        let segs: Vec<&str> = p.trim_start_matches('/').split('/').filter(|s| !s.is_empty()).collect();
+        match segs.as_slice() {
+            [top] => { if let Some(val) = rep.get(*top) { out.insert((*top).to_string(), val.clone()); } }
+            [top, sub] => {
+                if let Some(val) = rep.get(top).and_then(|t| t.get(sub)) {
+                    let entry = out.entry((*top).to_string()).or_insert_with(|| Value::Object(serde_json::Map::new()));
+                    if let Value::Object(m) = entry { m.insert((*sub).to_string(), val.clone()); }
+                }
+            }
+            _ => {} // deeper pointers need server-side selectors
+        }
+    }
+    Value::Object(out)
+}
+
+/// Remove a JSON-pointer path (`/body/x`, `/metadata`) from an object, for `--omit`.
+fn ptr_remove(v: &mut Value, ptr: &str) {
+    let parts: Vec<String> = ptr.trim_start_matches('/').split('/').filter(|s| !s.is_empty()).map(String::from).collect();
+    remove_rec(v, &parts);
+}
+fn remove_rec(v: &mut Value, parts: &[String]) {
+    match parts {
+        [] => {}
+        [last] => { if let Value::Object(m) = v { m.remove(last); } }
+        [head, rest @ ..] => { if let Value::Object(m) = v { if let Some(c) = m.get_mut(head) { remove_rec(c, rest); } } }
+    }
+}
+
+/// Reorder a rep's top-level keys id/type/body-first (§5 default shaping). Relies on serde_json's
+/// `preserve_order` so the insertion order survives serialization.
+fn reorder_rep(v: Value) -> Value {
+    let Value::Object(map) = v else { return v };
+    const ORDER: &[&str] = &["id", "type", "authority", "body", "metadata", "provenance", "createdAt", "storageClass"];
+    let mut out = serde_json::Map::new();
+    for k in ORDER {
+        if let Some(val) = map.get(*k) { out.insert((*k).to_string(), val.clone()); }
+    }
+    for (k, val) in &map {
+        if !ORDER.contains(&k.as_str()) { out.insert(k.clone(), val.clone()); }
+    }
+    Value::Object(out)
+}
+
 fn emit(body: &[u8], pretty: bool) -> Result<()> {
     let out = std::io::stdout();
     let mut h = out.lock();
@@ -950,10 +1064,13 @@ async fn do_update(server: &str, pretty: bool, base: Option<(&Pack, &TypeDesc)>,
     finish(send(server, "PATCH", &format!("/{}", enc(r)), serde_json::to_vec(&patch_doc)?, headers).await?, pretty)
 }
 
-/// Coerce a CLI string to the JSON type the schema declares (number/bool stay typed; else string).
+/// Coerce a CLI string to the JSON type the schema declares (integer/number/bool stay typed; else
+/// string). `integer` and `number` are distinct since the type sweep (27/N) — an `integer` field
+/// never becomes a float.
 fn coerce(v: &str, ty: &str) -> Value {
     match ty {
-        // prefer an integer so `priority 1` doesn't render as `1.0`
+        "integer" => v.parse::<i64>().map(|n| json!(n)).unwrap_or_else(|_| json!(v)),
+        // `number`: prefer an integer literal so `1` isn't rendered `1.0`, else a float.
         "number" => v.parse::<i64>().map(|n| json!(n))
             .or_else(|_| v.parse::<f64>().map(|n| json!(n)))
             .unwrap_or_else(|_| json!(v)),
@@ -1007,15 +1124,15 @@ fn enc_op(s: &str) -> String { s.split('/').map(http::pct_encode).collect::<Vec<
 fn preresolve_server(argv: &[String]) -> String {
     let mut i = 0;
     while i < argv.len() {
-        if argv[i] == "--scope" || argv[i] == "--server" { if let Some(v) = argv.get(i + 1) { return v.clone(); } }
-        if let Some(v) = argv[i].strip_prefix("--scope=").or_else(|| argv[i].strip_prefix("--server=")) { return v.to_string(); }
+        if argv[i] == "--scope" { if let Some(v) = argv.get(i + 1) { return v.clone(); } }
+        if let Some(v) = argv[i].strip_prefix("--scope=") { return v.to_string(); }
         i += 1;
     }
     env_scope().or_else(load_default).unwrap_or_else(|| DEFAULT_SERVER.to_string())
 }
 
-/// Resolution order (bdp-cli.md §1): `--scope` (or `--server` alias) › `$BDP_SCOPE` (or
-/// `$BDP_SERVER`) › the saved default (`bdp connect`) › `http://127.0.0.1:8787`.
+/// Resolution order (bdp-cli.md §1): `--scope` › `$BDP_SCOPE` › the saved default (`bdp connect`) ›
+/// `http://127.0.0.1:8787`. `--scope` is the ONLY scope flag (no deprecated aliases, 33/N).
 fn resolve_server(m: &ArgMatches) -> Result<String> {
     if let Some(s) = m.get_one::<String>("scope") { return Ok(s.clone()); }
     Ok(env_scope().or_else(load_default).unwrap_or_else(|| DEFAULT_SERVER.to_string()))
@@ -1023,7 +1140,6 @@ fn resolve_server(m: &ArgMatches) -> Result<String> {
 
 fn env_scope() -> Option<String> {
     std::env::var("BDP_SCOPE").ok().filter(|s| !s.is_empty())
-        .or_else(|| std::env::var("BDP_SERVER").ok().filter(|s| !s.is_empty()))
 }
 
 /// Projection selector flags (bdp-cli.md §5) → query-string params on a read.
@@ -1038,13 +1154,16 @@ fn selector_qs(leaf: &ArgMatches) -> Vec<String> {
 
 /// The connected service's packs + scope default-type — live discovery when reachable, else the
 /// bundled STATIC catalog (packs only; the scope `defaultType` is a runtime fact, absent offline).
-async fn fetch_catalog(server: &str) -> (Vec<Pack>, Option<String>) {
+async fn fetch_catalog(server: &str) -> (Vec<Pack>, Option<String>, bool) {
     match get(server, "/sys/capabilities").await {
         Ok(resp) if resp.status == 200 => match serde_json::from_slice::<Discovery>(&resp.body) {
-            Ok(d) => (d.packs, d.default_type),
-            Err(_) => (bootstrap_packs(), None),
+            Ok(d) => {
+                let sel = selector_supported(&d.capabilities);
+                (d.packs, d.default_type, sel)
+            }
+            Err(_) => (bootstrap_packs(), None, false),
         },
-        _ => (bootstrap_packs(), None),
+        _ => (bootstrap_packs(), None, false),
     }
 }
 
@@ -1087,11 +1206,31 @@ mod tests {
 
     #[test]
     fn coerce_by_type() {
-        assert_eq!(coerce("3", "number"), json!(3)); // integer, not 3.0
+        assert_eq!(coerce("1", "integer"), json!(1)); // integer stays an int
+        assert_eq!(coerce("2.5", "integer"), json!("2.5")); // not an int → string, never a float
+        assert_eq!(coerce("3", "number"), json!(3)); // integer literal, not 3.0
         assert_eq!(coerce("2.5", "number"), json!(2.5));
         assert_eq!(coerce("true", "bool"), json!(true));
         assert_eq!(coerce("hi", "string"), json!("hi"));
         assert_eq!(coerce("x", "number"), json!("x")); // non-numeric falls back to string
+    }
+
+    #[test]
+    fn shape_omits_empty_collections_and_orders() {
+        let rep = json!({ "storageClass": {}, "body": { "title": "t", "labels": [], "blockedByCount": 0 }, "type": "issue/bug", "id": { "id": "x" } });
+        let shaped = shape_one(rep, &[], &[]);
+        let keys: Vec<&str> = shaped.as_object().unwrap().keys().map(String::as_str).collect();
+        assert_eq!(&keys[..3], &["id", "type", "body"], "id/type/body ordered first");
+        let body = shaped["body"].as_object().unwrap();
+        assert!(!body.contains_key("labels"), "empty collection omitted");
+        assert!(body.contains_key("blockedByCount"), "zero scalar kept (generic client)");
+    }
+
+    #[test]
+    fn shape_include_keeps_only_listed() {
+        let rep = json!({ "id": { "id": "x" }, "type": "issue/bug", "body": { "title": "t", "status": "open" }, "metadata": { "a": 1 } });
+        let shaped = shape_one(rep, &["/body/title".into()], &[]);
+        assert_eq!(shaped, json!({ "id": { "id": "x" }, "type": "issue/bug", "body": { "title": "t" } }));
     }
 
     #[test]

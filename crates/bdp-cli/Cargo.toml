@@ -31,6 +31,6 @@ bdp-terminus = { path = "../bdp-terminus" }
 clap = { version = "4", features = ["derive"] }
 serde = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
-serde_json = { version = "1", features = ["raw_value"] }
+serde_json = { version = "1", features = ["raw_value", "preserve_order"] }
 bytes = "1"
 anyhow = "1"
