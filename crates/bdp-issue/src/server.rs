@@ -21,7 +21,7 @@ use bdp_protocol::wire::{WireProblem, WireResourceId};
 use serde_json::json;
 
 use crate::pack;
-use crate::wire::{WireArg, WireCreate, WirePut, WireRep, WireRequest};
+use crate::wire::{WireArg, WireCreate, WirePut, WireRequest};
 
 pub struct IssueServer {
     scope: InMemScope,
@@ -142,27 +142,32 @@ impl IssueServer {
         }
     }
 
+    /// `GET /` — `list` returns a `source<Resource>` window as a `Page { items, cursor, head }`
+    /// (pin 26/N; the bare `[rep]` array is dropped — list's signature is `source<Resource>`, parallel
+    /// with `stdlib/query`). The scope yields all matching ids (id-sorted); the server materializes
+    /// and windows them to `maxLimit` with the shared `page_window`. `?cursor=` resumes after an id.
     async fn list(&self, req: &HttpRequest) -> HttpResponse {
         let filter = match build_filter(&req.query) {
             Ok(f) => f,
             Err(m) => return problem(400, "bad-request", &m),
         };
-        let page = p::Page {
-            limit: req.query.get("limit").and_then(|s| s.parse().ok()),
-            ..Default::default()
-        };
-        match self.scope.list(&filter, page).await {
+        let cursor = req.query.get("cursor").map(String::as_str);
+        let limit = req.query.get("limit").and_then(|s| s.parse::<usize>().ok());
+        // fetch ALL matching ids (sorted); window here so we can emit a resume cursor + head.
+        match self.scope.list(&filter, p::Page::default()).await {
             Ok(res) => {
                 let ids = res.value.unwrap_or_default();
-                let mut reps: Vec<WireRep> = Vec::new();
+                let mut pairs: Vec<(String, serde_json::Value)> = Vec::new();
                 for rid in &ids {
                     if let Ok(r) = self.scope.get(rid, None).await {
                         if let Some(rep) = r.value {
-                            reps.push(pack::materialize(&self.scope, &rep));
+                            let wire = pack::materialize(&self.scope, &rep);
+                            pairs.push((rid.id.0.to_string(), serde_json::to_value(&wire).unwrap()));
                         }
                     }
                 }
-                json_resp(200, &reps)
+                let page = bdp_stdlib::page_window(pairs, cursor, limit, bdp_stdlib::MAX_LIMIT);
+                json_resp(200, &page)
             }
             Err(e) => problem_from(&e),
         }
@@ -406,8 +411,8 @@ fn problem_from(e: &p::BdpError) -> HttpResponse {
 fn build_filter(query: &std::collections::HashMap<String, String>) -> Result<p::ListFilter, String> {
     let mut conds = Vec::new();
     for (k, v) in query {
-        if k == "limit" || k == "revision" {
-            continue;
+        if k == "limit" || k == "revision" || k == "cursor" {
+            continue; // pagination controls, not filter conditions
         } else if k == "type" {
             conds.push(p::ListCondition::IsType { r#type: p::RelativeId(v.clone()), exact: false });
         } else if let Some(path) = k.strip_prefix("where.") {

@@ -624,6 +624,7 @@
         ],
         "maxBatch": 100,
         "maxGraphDepth": 32,
+        "maxLimit": 1000,
         "searchModes": [
           "lexical"
         ],
@@ -652,10 +653,15 @@
               "name": "limit",
               "required": false,
               "type": "integer"
+            },
+            {
+              "name": "cursor",
+              "required": false,
+              "type": "string"
             }
           ],
           "path": "stdlib/query",
-          "returns": "[rep<Resource>]",
+          "returns": "source<Resource>",
           "summary": "Filter the corpus by a QueryExpr."
         },
         {

@@ -55,8 +55,10 @@ async fn demo_scope() -> InMemScope {
     s
 }
 
-fn ids(arr: &Value) -> Vec<String> {
-    arr.as_array().unwrap().iter().map(|r| r["id"]["id"].as_str().unwrap().to_string()).collect()
+/// Resource ids from a result — a `Page {items}` (query) or a bare array.
+fn ids(v: &Value) -> Vec<String> {
+    let arr = v.get("items").and_then(Value::as_array).or_else(|| v.as_array()).unwrap();
+    arr.iter().map(|r| r["id"]["id"].as_str().unwrap().to_string()).collect()
 }
 
 #[tokio::test]
@@ -130,6 +132,29 @@ async fn degenerate_flat_where_is_all_of() {
     ]);
     let v = value(dispatch(&s, "stdlib/query", &args(&[("where", where_)])).await);
     assert_eq!(ids(&v), vec!["c"]);
+}
+
+#[tokio::test]
+async fn query_returns_page_and_paginates() {
+    let s = demo_scope().await;
+    // no limit → one Page with the whole set, head:true, cursor:null.
+    let v = value(dispatch(&s, "stdlib/query", &args(&[("type", json!("issue"))])).await);
+    assert_eq!(v["head"], true);
+    assert!(v["cursor"].is_null());
+    assert_eq!(ids(&v), vec!["a", "b", "c"]);
+
+    // limit 2 → first page of 2, head:false, cursor = last emitted id ("b").
+    let p1 = value(dispatch(&s, "stdlib/query", &args(&[("type", json!("issue")), ("limit", json!(2))])).await);
+    assert_eq!(ids(&p1), vec!["a", "b"]);
+    assert_eq!(p1["head"], false);
+    assert_eq!(p1["cursor"], "b");
+
+    // resume after "b" → the remaining page, head:true.
+    let p2 = value(dispatch(&s, "stdlib/query",
+        &args(&[("type", json!("issue")), ("limit", json!(2)), ("cursor", json!("b"))])).await);
+    assert_eq!(ids(&p2), vec!["c"]);
+    assert_eq!(p2["head"], true);
+    assert!(p2["cursor"].is_null());
 }
 
 #[tokio::test]

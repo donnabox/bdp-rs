@@ -81,15 +81,39 @@ async fn list_filters_by_type_and_field() {
     create_issue(&s, "b1", "issue/bug", json!({ "title": "b", "status": "open", "priority": 1 })).await;
     create_issue(&s, "t1", "issue/task", json!({ "title": "t", "status": "open", "priority": 1 })).await;
 
+    // list now returns a `source<Resource>` Page {items, cursor, head} (pin 26/N).
     let all = body_json(&s.handle(req_q("GET", "/", &[])).await);
-    assert_eq!(all.as_array().unwrap().len(), 2);
+    assert_eq!(all["items"].as_array().unwrap().len(), 2);
+    assert_eq!(all["head"], json!(true));
+    assert!(all["cursor"].is_null());
 
     let bugs = body_json(&s.handle(req_q("GET", "/", &[("type", "issue/bug")])).await);
-    assert_eq!(bugs.as_array().unwrap().len(), 1);
-    assert_eq!(bugs[0]["id"]["id"], "b1");
+    assert_eq!(bugs["items"].as_array().unwrap().len(), 1);
+    assert_eq!(bugs["items"][0]["id"]["id"], "b1");
 
     let open = body_json(&s.handle(req_q("GET", "/", &[("where.body.status", "open")])).await);
-    assert_eq!(open.as_array().unwrap().len(), 2);
+    assert_eq!(open["items"].as_array().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn list_paginates_with_cursor() {
+    let s = srv();
+    for id in ["a", "b", "c"] {
+        create_issue(&s, id, "issue/task", json!({ "title": id, "status": "open", "priority": 2 })).await;
+    }
+    // first page of 2 → head:false, cursor = last emitted id "b".
+    let p1 = body_json(&s.handle(req_q("GET", "/", &[("limit", "2")])).await);
+    let ids: Vec<&str> = p1["items"].as_array().unwrap().iter().map(|r| r["id"]["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, vec!["a", "b"]);
+    assert_eq!(p1["head"], json!(false));
+    assert_eq!(p1["cursor"], "b");
+
+    // resume after "b" → "c", head:true.
+    let p2 = body_json(&s.handle(req_q("GET", "/", &[("limit", "2"), ("cursor", "b")])).await);
+    let ids: Vec<&str> = p2["items"].as_array().unwrap().iter().map(|r| r["id"]["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, vec!["c"]);
+    assert_eq!(p2["head"], json!(true));
+    assert!(p2["cursor"].is_null());
 }
 
 #[tokio::test]
@@ -396,7 +420,10 @@ async fn stdlib_query_over_the_wire() {
     assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
     let reply = body_json(&r);
     assert_eq!(reply["outcome"]["kind"], "success");
-    let got = reply["outcome"]["value"].as_array().unwrap();
+    // query returns a source<Resource> Page {items, cursor, head} (pin 26/N).
+    let page = &reply["outcome"]["value"];
+    assert_eq!(page["head"], json!(true));
+    let got = page["items"].as_array().unwrap();
     assert_eq!(got.len(), 1);
     assert_eq!(got[0]["id"]["id"], "a");
     assert_eq!(got[0]["type"], "issue/bug");

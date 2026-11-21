@@ -35,8 +35,11 @@ use bdp_protocol::wire::{WireProvenance, WireResourceId};
 
 /// Max graph traversal depth (`graph-depth-exceeded` beyond it).
 pub const MAX_GRAPH_DEPTH: u32 = 32;
-/// Max items in one `batch` (`batch-limit-exceeded` beyond it).
+/// Max items in one `batch` (`limit-exceeded` beyond it).
 pub const MAX_BATCH: usize = 100;
+/// The service page bound for `source<T>` reads (`query`/`list`) — shared with the advertised
+/// `ListCaps.maxLimit` so the server's windowing and discovery agree (pin 26/N).
+pub const MAX_LIMIT: usize = bdp_primitives::DEFAULT_MAX_LIMIT as usize;
 
 /// The intrinsic stdlib operation paths, addressed by `call`-by-path (mirrors `issue/*`).
 pub const OP_PATHS: &[&str] = &[
@@ -174,9 +177,11 @@ fn rep_json(rep: &p::Representation) -> Value {
 async fn op_query(scope: &InMemScope, args: &Map<String, Value>) -> StdResult {
     let type_filter = args.get("type").and_then(Value::as_str);
     let limit = args.get("limit").and_then(as_usize);
+    let cursor = args.get("cursor").and_then(Value::as_str);
     let where_ = args.get("where");
+    // corpus is id-sorted (current_ids sorts), so matches are too — stable cursor order.
     let corpus = load_corpus(scope).await;
-    let mut out = Vec::new();
+    let mut matches: Vec<(String, Value)> = Vec::new();
     for r in &corpus {
         if let Some(t) = type_filter {
             if !kind_prefix(&r.kind, t, false) { continue; }
@@ -186,11 +191,29 @@ async fn op_query(scope: &InMemScope, args: &Map<String, Value>) -> StdResult {
             None => true,
         };
         if keep {
-            out.push(rep_json(&r.rep));
-            if let Some(n) = limit { if out.len() >= n { break; } }
+            matches.push((r.id.clone(), rep_json(&r.rep)));
         }
     }
-    success(Value::Array(out))
+    success(page_window(matches, cursor, limit, MAX_LIMIT))
+}
+
+/// Window a sorted `(id, rep)` sequence into a `Page` — the canonical read envelope (pin 26/N; core's
+/// `Page { items:[rep<T>], cursor, head? }`). `cursor` resumes strictly AFTER its value (exclusive,
+/// opaque = the last emitted id, stable because ids sort). With `limit` absent, up to `max_limit`
+/// items; present → `min(limit, max_limit)`. `head` is true when the window reaches the end.
+pub fn page_window(sorted: Vec<(String, Value)>, cursor: Option<&str>, limit: Option<usize>, max_limit: usize) -> Value {
+    let eff = limit.map(|n| n.min(max_limit)).unwrap_or(max_limit);
+    let start = match cursor {
+        Some(c) => sorted.iter().position(|(id, _)| id.as_str() > c).unwrap_or(sorted.len()),
+        None => 0,
+    };
+    let rest = &sorted[start..];
+    let take = eff.min(rest.len());
+    let items: Vec<Value> = rest[..take].iter().map(|(_, rep)| rep.clone()).collect();
+    let has_more = rest.len() > take;
+    // next cursor = the LAST EMITTED id (resume strictly after it); null once caught up.
+    let next = if has_more && take > 0 { Some(rest[take - 1].0.clone()) } else { None };
+    json!({ "items": items, "cursor": next, "head": !has_more })
 }
 
 async fn op_count(scope: &InMemScope, args: &Map<String, Value>) -> StdResult {
@@ -697,12 +720,14 @@ pub fn stdlib_pack() -> Value {
             "via": false,
             "maxGraphDepth": MAX_GRAPH_DEPTH,
             "maxBatch": MAX_BATCH,
+            "maxLimit": MAX_LIMIT,
         },
         "types": [],
         "operations": [
             op("stdlib/query", "query", "Filter the corpus by a QueryExpr.", "fn", json!([
-                p_("where", "QueryExpr", false), p_("type", "PathString", false), p_("limit", "integer", false),
-            ]), "[rep<Resource>]"),
+                p_("where", "QueryExpr", false), p_("type", "PathString", false),
+                p_("limit", "integer", false), p_("cursor", "string", false),
+            ]), "source<Resource>"),
             op("stdlib/count", "count", "Count resources matching a QueryExpr.", "fn", json!([
                 p_("where", "QueryExpr", false), p_("type", "PathString", false),
             ]), "Resource"),

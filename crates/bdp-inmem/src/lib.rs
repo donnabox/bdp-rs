@@ -817,7 +817,8 @@ impl BdpScope for InMemScope {
                 ],
                 selector: false,
                 sort: false,
-                max_limit: None,
+                // `list` returns a `Page` window bounded by this (pin 26/N); the server windows to it.
+                max_limit: Some(DEFAULT_MAX_LIMIT),
             }),
         ]
     }

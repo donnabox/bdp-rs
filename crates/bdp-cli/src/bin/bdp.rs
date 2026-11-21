@@ -72,17 +72,9 @@ struct TypeDesc {
     #[serde(rename = "abstract", default)]
     is_abstract: bool,
     #[serde(default)]
-    cli: TypeCli,
-    #[serde(default)]
     edges: Vec<EdgeDesc>,
     #[serde(default)]
     properties: Vec<PropDesc>,
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-struct TypeCli {
-    #[serde(rename = "defaultType")]
-    default_type: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -213,11 +205,12 @@ fn build_cli(packs: &[Pack]) -> Command {
         .subcommand(Command::new("show").about("show — read a resource (GET /<id>)")
             .arg(Arg::new("reference").required(true))
             .arg(Arg::new("revision").long("revision")))
-        .subcommand(Command::new("list").about("list — current resources")
+        .subcommand(Command::new("list").about("list — a source<Resource> Page {items, cursor, head}")
             .arg(Arg::new("type").long("type"))
             .arg(Arg::new("where").long("where").action(ArgAction::Append).value_name("K=V"))
             .arg(Arg::new("has").long("has").action(ArgAction::Append))
-            .arg(Arg::new("limit").long("limit")))
+            .arg(Arg::new("limit").long("limit"))
+            .arg(Arg::new("cursor").long("cursor").help("resume after this Page cursor")))
         .subcommand(Command::new("update").about("update — object-edits → root-addressed JSON Patch")
             .arg(Arg::new("reference").required(true))
             .arg(Arg::new("set-property").long("set-property").action(ArgAction::Append).value_name("K=V"))
@@ -457,16 +450,15 @@ async fn do_create(server: &str, pretty: bool, base: Option<(&Pack, &TypeDesc)>,
         let body = parse_json(leaf.get_one::<String>("body").map(String::as_str).unwrap_or("{}"), "--body")?;
         json!({ "type": ty, "body": strip_ro(body) })
     } else if let Some((pack, base)) = base {
-        // precedence (decision B): --type/--kind (explicit) > $BDP_DEFAULT_TYPE (client override) >
-        // scope `defaultType` (deployment, from discovery) > catalog cli.defaultType (held off) > fault.
+        // precedence: --type/--kind (explicit) > $BDP_DEFAULT_TYPE (client override) > scope
+        // `defaultType` (deployment, from discovery) > fault. A pack MUST NOT declare a default type
+        // (Donna 26/N) — the scope default and $BDP_DEFAULT_TYPE are the only two sources.
         let ty = if let Some(k) = leaf.get_one::<String>("kind") {
             format!("{}/{}", pack.name, k)
         } else if let Some(d) = deployment_default_type() {
             d
         } else if let Some(d) = scope_default {
             d.to_string()
-        } else if let Some(d) = &base.cli.default_type {
-            d.clone()
         } else {
             let creatable: Vec<&str> = base_concrete_types(pack);
             bail!("create requires a type: pass --type <path> or --kind <leaf> (creatable: {}).", creatable.join(", "));
@@ -619,6 +611,7 @@ fn list_path(sub: &ArgMatches) -> Result<String> {
     }
     for h in collect(sub, "has") { q.push(format!("has={}", enc(&h))); }
     if let Some(n) = sub.get_one::<String>("limit") { q.push(format!("limit={n}")); }
+    if let Some(c) = sub.get_one::<String>("cursor") { q.push(format!("cursor={}", enc(c))); }
     Ok(if q.is_empty() { "/".into() } else { format!("/?{}", q.join("&")) })
 }
 

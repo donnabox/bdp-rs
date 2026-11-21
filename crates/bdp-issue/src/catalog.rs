@@ -46,11 +46,6 @@ pub struct TypeDesc {
     pub is_abstract: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
-    /// Type-level CLI hints — `cli.defaultType` names the concrete type an abstract base's `create`
-    /// defaults to (issue → issue/task), the RELAXED form of the create-default rule (an Open for
-    /// Donna: catalog hint vs deployment-only). A deployment `$BDP_DEFAULT_TYPE` overrides it.
-    #[serde(skip_serializing_if = "TypeCli::is_empty")]
-    pub cli: TypeCli,
     /// Edge-creation sugar on `create` (`cli.edge`): a flag that, after the resource is created,
     /// invokes `op` to add a relationship. `this`/`other` name which op argument gets the new id vs
     /// the flag value. (The create type itself carries NO default — the type is required; a `task`
@@ -58,18 +53,6 @@ pub struct TypeDesc {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub edges: Vec<EdgeDesc>,
     pub properties: Vec<PropDesc>,
-}
-
-#[derive(Serialize, Default)]
-pub struct TypeCli {
-    #[serde(rename = "defaultType", skip_serializing_if = "Option::is_none")]
-    pub default_type: Option<String>,
-}
-
-impl TypeCli {
-    fn is_empty(&self) -> bool {
-        self.default_type.is_none()
-    }
 }
 
 #[derive(Serialize)]
@@ -171,7 +154,6 @@ fn subtype(leaf: &str, summary: &str, extra: Vec<PropDesc>) -> TypeDesc {
         bead: true,
         is_abstract: false,
         summary: Some(summary.into()),
-        cli: TypeCli::default(),
         edges: vec![],
         properties: extra,
     }
@@ -200,10 +182,9 @@ pub fn issue_pack() -> Pack {
         bead: true,
         is_abstract: true, // instantiate a concrete subtype; the create default is a SCOPE fact (discovery)
         summary: Some("A unit of work.".into()),
-        // No catalog `cli.defaultType` — decision B (spec-pure): the create default is a scope-level
-        // deployment fact advertised in discovery (`defaultType`), not a pack/catalog hint. The
-        // TypeCli hook stays in the schema, held OFF, for a future portable pack-shipped default.
-        cli: TypeCli::default(),
+        // No type-level create default: Donna ruled a pack MUST NOT declare a default type (spec 26/N).
+        // The create default is a scope-level deployment fact advertised in discovery (`defaultType`)
+        // or `$BDP_DEFAULT_TYPE` — those are the only two sources; the pack-level hook is removed.
         // cli.edge sugar: --blocks/--blocked-by add a Blocks dependency after create (Camp B:
         // source blocks target). --blocks TARGET → this issue blocks TARGET (TARGET gets blocked).
         edges: vec![
