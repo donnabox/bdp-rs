@@ -39,6 +39,25 @@ lowered to the wire `Request.arguments` list. The reply's `outcome` is the `{kin
 Outcome (`success`/`failure`/`fault`/`canceled`); HTTP status mirrors the arm (200/409/…). Errors
 print the RFC 9457 Problem and exit non-zero (4 = client, 5 = server, 3 = not-implemented).
 
+### Typed pack commands (generated from discovery)
+
+`bdp` also grows **typed subcommands at runtime** from whatever packs the connected service
+advertises in `GET /sys/capabilities` — the CLI hardcodes no pack. Against the Issue backend:
+
+```
+bdp issue --help                  # lists create + every advertised issue operation
+bdp issue create "<title>" --kind bug -p 1 -a alice [--id bug-1]   # typed flags from the schema
+bdp issue claim <ref> --principal alice
+bdp issue close <ref> --closeReason fixed
+bdp issue ready                   # the claimable frontier
+bdp issue dep add <source> <target> [--type Blocks]   # nested op paths → nested subcommands
+bdp issue stats
+```
+
+Positional args, `-s/-p/-d/-a` aliases, and defaults (`status`→open, `priority`→2) all come from
+the service's `cli` hints; the operations and their domain-error sets come from the op signatures.
+Point `bdp` at a different service with different packs and the command surface changes to match.
+
 Pair it with the reference backend in this workspace:
 `bdp-issue-serve --port 8787` (crate `bdp-issue`), then `bdp scope-inspect`.
 

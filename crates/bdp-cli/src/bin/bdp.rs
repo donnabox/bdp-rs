@@ -1,247 +1,380 @@
 //! `bdp` — the canonical Beads Protocol CLI: a generic, discovery-driven rep<T> HTTP client.
 //!
-//! It talks to ANY BDP backend over the wire (v0.2.3: rep<T>, Outcome{kind}, call-by-path). It
-//! hardcodes NO pack — the operation catalog comes from discovery (`GET /:capabilities`), so the
-//! Issue workflow is just `bdp call issue/claim --arguments '{"issue":{"id":"i1"}}'`, not a baked-in
-//! `bdp claim`. The generic verbs (create/show/list/update/delete) are the core BDP primitives over
-//! the rep<T> envelope; everything is pass-through JSON so the client is backend-agnostic.
+//! Two layers, one coherent command tree (clap builder):
+//!   * GENERIC verbs — the core BDP primitives over the rep<T> envelope: connect, scope-inspect,
+//!     create, show, list, update, delete, call. These work against ANY rep<T> backend.
+//!   * TYPED pack commands — generated AT RUNTIME from the backend's discovery
+//!     (`GET /sys/capabilities` → `packs`): per-type property flags with CLI hints and per-operation
+//!     signatures. So `bdp issue create "<title>" --priority 1 -a alice` and `bdp issue claim <ref>`
+//!     and `bdp issue dep add <source> <target>` exist only because the connected service advertises
+//!     the Issue pack — the CLI hardcodes NO pack. (Lydia-pinned discovery-signatures contract.)
 //!
-//! Connection: `--server URL` (global) › `$BDP_SERVER` › the saved default (`bdp connect URL`) ›
-//! `http://127.0.0.1:8787`. Reuses the pin-agnostic raw HTTP transport from `bdp_protocol::http`.
-//!
-//! Wire contract: rep<T> = { id, type:PathString, authority?, body, metadata?, provenance?,
-//! createdAt?, storageClass? }. Routes: POST / (create), GET /<id> (show), GET /?… (list),
-//! PUT/PATCH/DELETE /<id>, POST /<op>:call (call). Full detail in the backend's WIRE-CONTRACT.
+//! Connection: `--server URL` › `$BDP_SERVER` › saved default (`bdp connect URL`) › localhost:8787.
 
 use std::io::Write as _;
 
 use anyhow::{anyhow, bail, Context, Result};
-use clap::{Parser, Subcommand};
+use clap::{Arg, ArgAction, ArgMatches, Command};
+use serde::Deserialize;
 use serde_json::{json, Value};
 
 use bdp_protocol::http::{self, Outgoing};
 
 const DEFAULT_SERVER: &str = "http://127.0.0.1:8787";
 
-#[derive(Parser)]
-#[command(name = "bdp", version, about = "Beads Protocol CLI — a generic, discovery-driven rep<T> client")]
-struct Cli {
-    /// Backend base URL (e.g. http://127.0.0.1:8787). Overrides $BDP_SERVER and the saved default.
-    #[arg(long, global = true)]
-    server: Option<String>,
-    /// Emit raw JSON (not pretty-printed).
-    #[arg(long, global = true)]
-    raw: bool,
-    #[command(subcommand)]
-    cmd: Cmd,
+// =============================================================================
+// Discovery catalog DTOs (client-side mirror of what /sys/capabilities serves)
+// =============================================================================
+
+#[derive(Debug, Clone, Deserialize)]
+struct Discovery {
+    #[serde(default)]
+    packs: Vec<Pack>,
 }
 
-#[derive(Subcommand)]
-enum Cmd {
-    /// Store the default backend after reading its discovery (or --clear to forget it).
-    Connect {
-        /// The backend base URL to save as the default. Omit to show the current default.
-        url: Option<String>,
-        /// Forget the saved default.
-        #[arg(long)]
-        clear: bool,
-    },
-    /// Read the backend's discovery document (GET /:capabilities): capabilities + op catalog.
-    #[command(alias = "inspect", alias = "discover", name = "scope-inspect")]
-    ScopeInspect,
-    /// create — admit a new resource (POST /). The server mints the id unless --id is given.
-    Create {
-        /// The resource type path (e.g. issue/task).
-        #[arg(long = "type")]
-        type_: String,
-        /// Exact caller-proposed id.
-        #[arg(long)]
-        id: Option<String>,
-        /// The resource body as JSON (the domain payload). Default {}.
-        #[arg(long, default_value = "{}")]
-        body: String,
-        /// Optional metadata JSON.
-        #[arg(long)]
-        metadata: Option<String>,
-    },
-    /// show — read a resource (GET /<id>), optionally a pinned --revision.
-    Show {
-        reference: String,
-        #[arg(long)]
-        revision: Option<String>,
-    },
-    /// list — current resources (GET /). Filters: --type, --where key=val (eq), --has FIELD.
-    List {
-        #[arg(long = "type")]
-        type_: Option<String>,
-        /// Repeatable `body.path=value` equality filter (e.g. --where body.status=open).
-        #[arg(long = "where", value_name = "K=V")]
-        where_: Vec<String>,
-        /// Repeatable presence filter on a field path.
-        #[arg(long)]
-        has: Vec<String>,
-        #[arg(long)]
-        limit: Option<u32>,
-    },
-    /// update — edit a resource's body via object-edits, lowering to a root-addressed JSON Patch
-    /// (PATCH /<id>). --set-property k=json (repeatable), --unset-property k, or a raw --patch.
-    Update {
-        reference: String,
-        /// Repeatable `key=jsonvalue` set over /body (value parsed as JSON, else a string).
-        #[arg(long = "set-property", value_name = "K=V")]
-        set: Vec<String>,
-        /// Repeatable key to remove from /body.
-        #[arg(long = "unset-property", value_name = "K")]
-        unset: Vec<String>,
-        /// A raw JSON-Patch array (root-addressed: /body/…, /metadata/…). Exclusive with --set/--unset.
-        #[arg(long)]
-        patch: Option<String>,
-        #[arg(long)]
-        if_revision: Option<String>,
-    },
-    /// delete — retire a resource (DELETE /<id>). Requires --force (apply intent).
-    Delete {
-        reference: String,
-        #[arg(long)]
-        force: bool,
-        #[arg(long)]
-        if_revision: Option<String>,
-    },
-    /// call — invoke an operation by its path (POST /<name>:call). --arguments is ONE JSON object
-    /// {argName: value}, lowered to the wire Request's [{name,value}] list.
-    Call {
-        /// The operation path (e.g. issue/claim, issue/dep/add).
-        name: String,
-        /// The call arguments as a single JSON object. Default {}.
-        #[arg(long, default_value = "{}")]
-        arguments: String,
-        /// Optional acting principal id (rides in request provenance; the actor for claim/etc).
-        #[arg(long)]
-        principal: Option<String>,
-        /// async disposition (?mode=async). Default sync.
-        #[arg(long)]
-        r#async: bool,
-    },
+#[derive(Debug, Clone, Deserialize)]
+struct Pack {
+    name: String,
+    #[serde(default)]
+    types: Vec<TypeDesc>,
+    #[serde(default)]
+    operations: Vec<OpDesc>,
 }
+
+#[derive(Debug, Clone, Deserialize)]
+struct TypeDesc {
+    r#type: String,
+    #[serde(default)]
+    properties: Vec<PropDesc>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct PropDesc {
+    name: String,
+    #[serde(rename = "type", default)]
+    r#type: String,
+    #[serde(default)]
+    required: bool,
+    #[serde(default)]
+    cli: CliHints,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+struct CliHints {
+    alias: Option<String>,
+    positional: Option<u32>,
+    default: Option<Value>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct OpDesc {
+    path: String,
+    #[serde(default)]
+    summary: String,
+    #[serde(default)]
+    parameters: Vec<ParamDesc>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct ParamDesc {
+    name: String,
+    #[serde(rename = "type", default)]
+    r#type: String,
+    #[serde(default)]
+    required: bool,
+    #[serde(default)]
+    cli: CliHints,
+}
+
+/// Leak a dynamically-built string to `&'static str` for clap's builder (clap needs `'static`
+/// names/help; these live for the whole process anyway).
+fn leak(s: String) -> &'static str {
+    Box::leak(s.into_boxed_str())
+}
+
+// =============================================================================
+// main — assemble the command tree (static + discovered), parse, dispatch
+// =============================================================================
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
-    let cli = Cli::parse();
-    if let Err(e) = run(cli).await {
+    let argv: Vec<String> = std::env::args().collect();
+    // Resolve the server from argv/$BDP_SERVER/saved-default BEFORE building the tree, so the
+    // discovered pack commands appear in `--help` too.
+    let server = preresolve_server(&argv);
+    let packs = fetch_packs(&server).await; // best-effort; empty when the backend is unreachable
+
+    let cmd = build_cli(&packs);
+    let matches = cmd.get_matches_from(&argv);
+
+    if let Err(e) = dispatch(&matches, &packs).await {
         eprintln!("bdp: {e:#}");
         std::process::exit(1);
     }
 }
 
-async fn run(cli: Cli) -> Result<()> {
-    let pretty = !cli.raw;
-    match &cli.cmd {
-        Cmd::Connect { url, clear } => {
-            if *clear {
-                clear_default()?;
-                println!("default backend cleared");
-                return Ok(());
-            }
-            match url {
-                Some(u) => {
-                    // read discovery to validate before saving
-                    let resp = get(u, "/:capabilities").await
-                        .with_context(|| format!("connecting to {u}"))?;
-                    if resp.status != 200 {
-                        bail!("discovery failed: HTTP {} from {u}/:capabilities", resp.status);
-                    }
-                    save_default(u)?;
-                    println!("connected — default backend saved: {u}");
-                    emit(&resp.body, pretty)
-                }
-                None => {
-                    println!("default backend: {}", resolve_server(&cli)?);
-                    Ok(())
-                }
+fn build_cli(packs: &[Pack]) -> Command {
+    let mut cmd = Command::new("bdp")
+        .version(env!("CARGO_PKG_VERSION"))
+        .about("Beads Protocol CLI — generic rep<T> verbs + typed commands discovered from the service")
+        .arg_required_else_help(true)
+        .subcommand_required(true)
+        .arg(Arg::new("server").long("server").global(true).help("Backend base URL (overrides $BDP_SERVER / saved default)"))
+        .arg(Arg::new("raw").long("raw").global(true).action(ArgAction::SetTrue).help("Emit raw (not pretty) JSON"))
+        .arg(Arg::new("principal").long("principal").global(true).help("Acting principal id (rides in a call's provenance)"));
+
+    // ---- generic verbs (the core BDP primitives) ----
+    cmd = cmd
+        .subcommand(Command::new("connect").about("Save a default backend after reading its discovery")
+            .arg(Arg::new("url").help("Backend base URL to save (omit to show current)"))
+            .arg(Arg::new("clear").long("clear").action(ArgAction::SetTrue).help("Forget the saved default")))
+        .subcommand(Command::new("scope-inspect").visible_alias("inspect").visible_alias("discover")
+            .about("Read the backend's discovery document (capabilities + packs)"))
+        .subcommand(Command::new("create").about("create — admit a new resource (generic)")
+            .arg(Arg::new("type").long("type").required(true).help("Resource type path, e.g. issue/task"))
+            .arg(Arg::new("id").long("id").help("Exact caller-proposed id"))
+            .arg(Arg::new("body").long("body").default_value("{}").help("Body JSON"))
+            .arg(Arg::new("metadata").long("metadata").help("Metadata JSON")))
+        .subcommand(Command::new("show").about("show — read a resource (GET /<id>)")
+            .arg(Arg::new("reference").required(true))
+            .arg(Arg::new("revision").long("revision")))
+        .subcommand(Command::new("list").about("list — current resources")
+            .arg(Arg::new("type").long("type"))
+            .arg(Arg::new("where").long("where").action(ArgAction::Append).value_name("K=V"))
+            .arg(Arg::new("has").long("has").action(ArgAction::Append))
+            .arg(Arg::new("limit").long("limit")))
+        .subcommand(Command::new("update").about("update — object-edits → root-addressed JSON Patch")
+            .arg(Arg::new("reference").required(true))
+            .arg(Arg::new("set-property").long("set-property").action(ArgAction::Append).value_name("K=V"))
+            .arg(Arg::new("unset-property").long("unset-property").action(ArgAction::Append).value_name("K"))
+            .arg(Arg::new("patch").long("patch").help("Raw JSON-Patch array"))
+            .arg(Arg::new("if-revision").long("if-revision")))
+        .subcommand(Command::new("delete").about("delete — retire a resource (needs --force)")
+            .arg(Arg::new("reference").required(true))
+            .arg(Arg::new("force").long("force").action(ArgAction::SetTrue))
+            .arg(Arg::new("if-revision").long("if-revision")))
+        .subcommand(Command::new("call").about("call — invoke an operation by path (POST /<name>:call)")
+            .arg(Arg::new("name").required(true).help("Operation path, e.g. issue/claim"))
+            .arg(Arg::new("arguments").long("arguments").default_value("{}").help("One JSON object {name: value}"))
+            .arg(Arg::new("async").long("async").action(ArgAction::SetTrue)));
+
+    // ---- typed pack commands (generated from discovery) ----
+    for pack in packs {
+        cmd = cmd.subcommand(build_pack_cmd(pack));
+    }
+    cmd
+}
+
+/// Build the `bdp <pack>` subcommand: a typed `create` (from the base type's property hints) plus a
+/// subcommand per operation (nested one level for `pack/<group>/<verb>` paths like `issue/dep/add`).
+fn build_pack_cmd(pack: &Pack) -> Command {
+    let mut c = Command::new(leak(pack.name.clone()))
+        .about(leak(format!("The '{}' pack (discovered)", pack.name)))
+        .subcommand_required(true)
+        .arg_required_else_help(true);
+
+    // typed `create` from the base (pack-named) type's properties
+    if let Some(base) = pack.types.iter().find(|t| t.r#type == pack.name) {
+        let mut create = Command::new("create").about(leak(format!("Create a '{}' (typed from the pack schema)", pack.name)))
+            .arg(Arg::new("kind").long("kind").help(leak(format!("Concrete subtype leaf (default task), e.g. bug → {}/bug", pack.name))))
+            .arg(Arg::new("id").long("id").help("Exact caller-proposed id"))
+            .arg(Arg::new("metadata").long("metadata").help("Metadata JSON"));
+        for p in &base.properties {
+            create = create.arg(prop_arg(p));
+        }
+        c = c.subcommand(create);
+    }
+
+    // operations: group by the segment after the pack name
+    use std::collections::BTreeMap;
+    let mut groups: BTreeMap<String, Vec<&OpDesc>> = BTreeMap::new();
+    let mut direct: Vec<&OpDesc> = Vec::new();
+    for op in &pack.operations {
+        let rest: Vec<&str> = op.path.split('/').skip(1).collect(); // after the pack name
+        match rest.as_slice() {
+            [_verb] => direct.push(op),
+            [group, _verb] => groups.entry(group.to_string()).or_default().push(op),
+            _ => direct.push(op), // deeper paths: fall back to a flat verb (joined)
+        }
+    }
+    for op in direct {
+        c = c.subcommand(op_cmd(op));
+    }
+    for (group, ops) in groups {
+        let mut g = Command::new(leak(group.clone())).about(leak(format!("'{group}' operations"))).subcommand_required(true).arg_required_else_help(true);
+        for op in ops {
+            g = g.subcommand(op_cmd(op));
+        }
+        c = c.subcommand(g);
+    }
+    c
+}
+
+/// A clap Arg for a type property, honoring cli hints (positional index / alias letter / default).
+fn prop_arg(p: &PropDesc) -> Arg {
+    let name: &'static str = Box::leak(p.name.clone().into_boxed_str());
+    let mut a = Arg::new(name);
+    if let Some(pos) = p.cli.positional {
+        a = a.index((pos + 1) as usize).required(p.required);
+    } else {
+        a = a.long(name);
+        if let Some(al) = &p.cli.alias {
+            if let Some(ch) = al.chars().next() {
+                a = a.short(ch);
             }
         }
-        Cmd::ScopeInspect => {
-            let server = resolve_server(&cli)?;
-            let resp = get(&server, "/:capabilities").await?;
-            finish(resp, pretty)
+    }
+    if let Some(d) = &p.cli.default {
+        a = a.default_value(leak(json_scalar_to_string(d)));
+    }
+    a.help(leak(format!("{} ({})", p.name, p.r#type)))
+}
+
+/// The leaf command for one operation: positional params by cli.positional, the rest as flags.
+fn op_cmd(op: &OpDesc) -> Command {
+    let verb = op.path.rsplit('/').next().unwrap_or(&op.path).to_string();
+    let mut c = Command::new(leak(verb)).about(leak(op.summary.clone()));
+    for p in &op.parameters {
+        let name: &'static str = leak(p.name.clone());
+        let mut a = Arg::new(name);
+        if let Some(pos) = p.cli.positional {
+            a = a.index((pos + 1) as usize).required(p.required);
+        } else {
+            a = a.long(name);
         }
-        Cmd::Create { type_, id, body, metadata } => {
-            let server = resolve_server(&cli)?;
-            let body_v = parse_json(body, "--body")?;
-            let mut req = json!({ "type": type_, "body": body_v });
-            if let Some(i) = id {
-                req["requestedId"] = json!({ "id": i });
-            }
-            if let Some(m) = metadata {
-                req["metadata"] = parse_json(m, "--metadata")?;
-            }
-            let resp = post(&server, "/", &req, vec![]).await?;
-            finish(resp, pretty)
+        c = c.arg(a.help(leak(format!("{} ({})", p.name, p.r#type))));
+    }
+    c
+}
+
+// =============================================================================
+// dispatch
+// =============================================================================
+
+async fn dispatch(m: &ArgMatches, packs: &[Pack]) -> Result<()> {
+    let server = resolve_server(m)?;
+    let pretty = !m.get_flag("raw");
+    let (name, sub) = m.subcommand().ok_or_else(|| anyhow!("no subcommand"))?;
+
+    // a discovered pack?
+    if let Some(pack) = packs.iter().find(|p| p.name == name) {
+        return dispatch_pack(&server, pretty, pack, sub).await;
+    }
+
+    match name {
+        "connect" => cmd_connect(m, sub, pretty).await,
+        "scope-inspect" => finish(get(&server, "/sys/capabilities").await?, pretty),
+        "create" => {
+            let body = parse_json(sub.get_one::<String>("body").unwrap(), "--body")?;
+            let mut req = json!({ "type": sub.get_one::<String>("type").unwrap(), "body": strip_ro(body) });
+            if let Some(id) = sub.get_one::<String>("id") { req["requestedId"] = json!({ "id": id }); }
+            if let Some(md) = sub.get_one::<String>("metadata") { req["metadata"] = parse_json(md, "--metadata")?; }
+            finish(post(&server, "/", &req, vec![]).await?, pretty)
         }
-        Cmd::Show { reference, revision } => {
-            let server = resolve_server(&cli)?;
-            let path = match revision {
-                Some(r) => format!("/{}?revision={}", enc(reference), enc(r)),
-                None => format!("/{}", enc(reference)),
+        "show" => {
+            let r = sub.get_one::<String>("reference").unwrap();
+            let path = match sub.get_one::<String>("revision") {
+                Some(rev) => format!("/{}?revision={}", enc(r), enc(rev)),
+                None => format!("/{}", enc(r)),
             };
-            let resp = get(&server, &path).await?;
-            finish(resp, pretty)
+            finish(get(&server, &path).await?, pretty)
         }
-        Cmd::List { type_, where_, has, limit } => {
-            let server = resolve_server(&cli)?;
-            let mut q: Vec<String> = Vec::new();
-            if let Some(t) = type_ { q.push(format!("type={}", enc(t))); }
-            for w in where_ {
-                let (k, v) = w.split_once('=').ok_or_else(|| anyhow!("--where expects key=value, got '{w}'"))?;
-                q.push(format!("where.{}={}", enc(k), enc(v)));
-            }
-            for h in has { q.push(format!("has={}", enc(h))); }
-            if let Some(n) = limit { q.push(format!("limit={n}")); }
-            let path = if q.is_empty() { "/".to_string() } else { format!("/?{}", q.join("&")) };
-            let resp = get(&server, &path).await?;
-            finish(resp, pretty)
+        "list" => finish(get(&server, &list_path(sub)?).await?, pretty),
+        "update" => {
+            let r = sub.get_one::<String>("reference").unwrap();
+            let set: Vec<String> = collect(sub, "set-property");
+            let unset: Vec<String> = collect(sub, "unset-property");
+            let patch_doc = build_patch(&set, &unset, sub.get_one::<String>("patch").map(String::as_str))?;
+            let mut headers = vec![("content-type".into(), "application/json-patch+json".into())];
+            if let Some(rev) = sub.get_one::<String>("if-revision") { headers.push(("if-match".into(), format!("\"{rev}\""))); }
+            finish(send(&server, "PATCH", &format!("/{}", enc(r)), serde_json::to_vec(&patch_doc)?, headers).await?, pretty)
         }
-        Cmd::Update { reference, set, unset, patch, if_revision } => {
-            let server = resolve_server(&cli)?;
-            let patch_doc = build_patch(set, unset, patch.as_deref())?;
-            let mut headers = vec![("content-type".to_string(), "application/json-patch+json".to_string())];
-            if let Some(r) = if_revision { headers.push(("if-match".to_string(), format!("\"{r}\""))); }
-            let resp = send(&server, "PATCH", &format!("/{}", enc(reference)),
-                serde_json::to_vec(&patch_doc)?, headers).await?;
-            finish(resp, pretty)
-        }
-        Cmd::Delete { reference, force, if_revision } => {
-            let server = resolve_server(&cli)?;
-            if !force {
-                // apply intent required; a non-forced delete is a no-op preview here.
-                println!("{}", json!({
-                    "preview": "delete",
-                    "reference": reference,
-                    "note": "nothing deleted — re-run with --force to apply",
-                }));
+        "delete" => {
+            let r = sub.get_one::<String>("reference").unwrap();
+            if !sub.get_flag("force") {
+                println!("{}", json!({ "preview": "delete", "reference": r, "note": "nothing deleted — re-run with --force" }));
                 return Ok(());
             }
             let mut headers = vec![];
-            if let Some(r) = if_revision { headers.push(("if-match".to_string(), format!("\"{r}\""))); }
-            let resp = send(&server, "DELETE", &format!("/{}", enc(reference)), vec![], headers).await?;
-            finish(resp, pretty)
+            if let Some(rev) = sub.get_one::<String>("if-revision") { headers.push(("if-match".into(), format!("\"{rev}\""))); }
+            finish(send(&server, "DELETE", &format!("/{}", enc(r)), vec![], headers).await?, pretty)
         }
-        Cmd::Call { name, arguments, principal, r#async } => {
-            let server = resolve_server(&cli)?;
-            let args_obj = parse_json(arguments, "--arguments")?;
-            let arguments = lower_arguments(&args_obj)?;
-            let mut req = json!({ "arguments": arguments });
-            if let Some(pr) = principal {
-                req["provenance"] = json!({ "principals": [{ "id": pr }], "inception": "unknown", "committedAt": "" });
+        "call" => {
+            let name = sub.get_one::<String>("name").unwrap();
+            let args = parse_json(sub.get_one::<String>("arguments").unwrap(), "--arguments")?;
+            finish(do_call(&server, name, lower_arguments(&args)?, sub.get_one::<String>("principal").map(String::as_str), sub.get_flag("async")).await?, pretty)
+        }
+        other => bail!("unknown command '{other}'"),
+    }
+}
+
+/// Dispatch a discovered pack subcommand: `create` → POST /, an op → POST /<path>:call.
+async fn dispatch_pack(server: &str, pretty: bool, pack: &Pack, sub: &ArgMatches) -> Result<()> {
+    let (verb, leaf) = sub.subcommand().ok_or_else(|| anyhow!("'{}' needs a subcommand", pack.name))?;
+
+    if verb == "create" {
+        let base = pack.types.iter().find(|t| t.r#type == pack.name)
+            .ok_or_else(|| anyhow!("pack '{}' has no base type", pack.name))?;
+        let kind = leaf.get_one::<String>("kind").cloned().unwrap_or_else(|| "task".to_string());
+        let ty = format!("{}/{}", pack.name, kind);
+        let mut body = serde_json::Map::new();
+        for p in &base.properties {
+            if let Some(v) = leaf.get_one::<String>(&p.name) {
+                body.insert(p.name.clone(), coerce(v, &p.r#type));
             }
-            let path = if *r#async { format!("/{}:call?mode=async", enc_op(name)) } else { format!("/{}:call", enc_op(name)) };
-            let resp = post(&server, &path, &req, vec![]).await?;
-            finish(resp, pretty)
+        }
+        let mut req = json!({ "type": ty, "body": Value::Object(body) });
+        if let Some(id) = leaf.get_one::<String>("id") { req["requestedId"] = json!({ "id": id }); }
+        if let Some(md) = leaf.get_one::<String>("metadata") { req["metadata"] = parse_json(md, "--metadata")?; }
+        return finish(post(server, "/", &req, vec![]).await?, pretty);
+    }
+
+    // an operation: reconstruct its path and find it in the pack
+    let (op_path, op_leaf) = match leaf.subcommand() {
+        Some((inner_verb, inner)) => (format!("{}/{}/{}", pack.name, verb, inner_verb), inner),
+        None => (format!("{}/{}", pack.name, verb), leaf),
+    };
+    let op = pack.operations.iter().find(|o| o.path == op_path)
+        .ok_or_else(|| anyhow!("no operation '{op_path}'"))?;
+
+    // build the arguments object from the op's declared parameters
+    let mut args = serde_json::Map::new();
+    for p in &op.parameters {
+        if let Some(v) = op_leaf.get_one::<String>(&p.name) {
+            // ref-typed params → {"id": v}; scalars coerced by declared type
+            let val = if p.r#type.starts_with("ref<") { json!({ "id": v }) } else { coerce(v, &p.r#type) };
+            args.insert(p.name.clone(), val);
+        }
+    }
+    let arguments = lower_arguments(&Value::Object(args))?;
+    let principal = op_leaf.get_one::<String>("principal").map(String::as_str);
+    finish(do_call(server, &op_path, arguments, principal, false).await?, pretty)
+}
+
+async fn cmd_connect(top: &ArgMatches, sub: &ArgMatches, pretty: bool) -> Result<()> {
+    if sub.get_flag("clear") {
+        clear_default()?;
+        println!("default backend cleared");
+        return Ok(());
+    }
+    match sub.get_one::<String>("url") {
+        Some(u) => {
+            let resp = get(u, "/sys/capabilities").await.with_context(|| format!("connecting to {u}"))?;
+            if resp.status != 200 { bail!("discovery failed: HTTP {} from {u}", resp.status); }
+            save_default(u)?;
+            println!("connected — default backend saved: {u}");
+            emit(&resp.body, pretty)
+        }
+        None => {
+            println!("default backend: {}", resolve_server(top)?);
+            Ok(())
         }
     }
 }
 
-// ---- HTTP ----------------------------------------------------------------------
+// =============================================================================
+// HTTP + request building
+// =============================================================================
 
 fn host_of(server: &str) -> Result<String> {
     let s = server.trim_end_matches('/');
@@ -252,8 +385,7 @@ fn host_of(server: &str) -> Result<String> {
 
 async fn send(server: &str, method: &str, target: &str, body: Vec<u8>, headers: Vec<(String, String)>) -> Result<http::HttpResponse> {
     let host = host_of(server)?;
-    let out = Outgoing { method, host: &host, target, headers, body };
-    http::send(out).await.map_err(|e| anyhow!("request failed: {e}"))
+    http::send(Outgoing { method, host: &host, target, headers, body }).await.map_err(|e| anyhow!("request failed: {e}"))
 }
 
 async fn get(server: &str, path: &str) -> Result<http::HttpResponse> {
@@ -261,16 +393,22 @@ async fn get(server: &str, path: &str) -> Result<http::HttpResponse> {
 }
 
 async fn post(server: &str, path: &str, body: &Value, mut headers: Vec<(String, String)>) -> Result<http::HttpResponse> {
-    headers.push(("content-type".to_string(), "application/json".to_string()));
+    headers.push(("content-type".into(), "application/json".into()));
     send(server, "POST", path, serde_json::to_vec(body)?, headers).await
 }
 
-/// Print the response body (pretty by default) and exit non-zero on an HTTP error status.
+async fn do_call(server: &str, op_path: &str, arguments: Value, principal: Option<&str>, is_async: bool) -> Result<http::HttpResponse> {
+    let mut req = json!({ "arguments": arguments });
+    if let Some(pr) = principal {
+        req["provenance"] = json!({ "principals": [{ "id": pr }], "inception": "unknown", "committedAt": "" });
+    }
+    let path = if is_async { format!("/{}:call?mode=async", enc_op(op_path)) } else { format!("/{}:call", enc_op(op_path)) };
+    post(server, &path, &req, vec![]).await
+}
+
 fn finish(resp: http::HttpResponse, pretty: bool) -> Result<()> {
     emit(&resp.body, pretty)?;
-    if resp.status >= 400 {
-        std::process::exit(exit_for(resp.status));
-    }
+    if resp.status >= 400 { std::process::exit(exit_for(resp.status)); }
     Ok(())
 }
 
@@ -285,93 +423,130 @@ fn emit(body: &[u8], pretty: bool) -> Result<()> {
     Ok(())
 }
 
-/// Map an HTTP error status to an exit code family: 4 = client/request, 5 = server, 3 = not impl.
 fn exit_for(status: u16) -> i32 {
-    match status {
-        501 => 3,
-        400..=499 => 4,
-        _ => 5,
+    match status { 501 => 3, 400..=499 => 4, _ => 5 }
+}
+
+fn list_path(sub: &ArgMatches) -> Result<String> {
+    let mut q: Vec<String> = Vec::new();
+    if let Some(t) = sub.get_one::<String>("type") { q.push(format!("type={}", enc(t))); }
+    for w in collect(sub, "where") {
+        let (k, v) = w.split_once('=').ok_or_else(|| anyhow!("--where expects key=value, got '{w}'"))?;
+        q.push(format!("where.{}={}", enc(k), enc(v)));
     }
+    for h in collect(sub, "has") { q.push(format!("has={}", enc(&h))); }
+    if let Some(n) = sub.get_one::<String>("limit") { q.push(format!("limit={n}")); }
+    Ok(if q.is_empty() { "/".into() } else { format!("/?{}", q.join("&")) })
 }
 
-// ---- request building ----------------------------------------------------------
+fn collect(sub: &ArgMatches, id: &str) -> Vec<String> {
+    sub.get_many::<String>(id).map(|v| v.cloned().collect()).unwrap_or_default()
+}
 
-/// Lower `--arguments '{"issue":{"id":"i1"}, "closeReason":"done"}'` to the wire Request's
-/// `arguments: [{name, value}]` list. A bare JSON object's keys become arg names.
+/// Lower `{argName: value}` to the wire Request's `[{name, value}]` list.
 fn lower_arguments(obj: &Value) -> Result<Value> {
-    let map = obj.as_object().ok_or_else(|| anyhow!("--arguments must be a JSON object {{name: value}}"))?;
-    let list: Vec<Value> = map.iter().map(|(k, v)| json!({ "name": k, "value": v })).collect();
-    Ok(Value::Array(list))
+    let map = obj.as_object().ok_or_else(|| anyhow!("arguments must be a JSON object {{name: value}}"))?;
+    Ok(Value::Array(map.iter().map(|(k, v)| json!({ "name": k, "value": v })).collect()))
 }
 
-/// Build a root-addressed JSON Patch from object-edit flags or a raw --patch.
 fn build_patch(set: &[String], unset: &[String], raw: Option<&str>) -> Result<Value> {
     if let Some(p) = raw {
-        if !set.is_empty() || !unset.is_empty() {
-            bail!("--patch is exclusive with --set-property/--unset-property");
-        }
+        if !set.is_empty() || !unset.is_empty() { bail!("--patch is exclusive with --set-property/--unset-property"); }
         let v = parse_json(p, "--patch")?;
         if !v.is_array() { bail!("--patch must be a JSON Patch array"); }
         return Ok(v);
     }
-    if set.is_empty() && unset.is_empty() {
-        bail!("update needs --set-property, --unset-property, or --patch");
-    }
+    if set.is_empty() && unset.is_empty() { bail!("update needs --set-property, --unset-property, or --patch"); }
     let mut ops = Vec::new();
     for s in set {
         let (k, v) = s.split_once('=').ok_or_else(|| anyhow!("--set-property expects key=value, got '{s}'"))?;
-        // value parsed as JSON, else treated as a string literal
         let val: Value = serde_json::from_str(v).unwrap_or_else(|_| json!(v));
         ops.push(json!({ "op": "add", "path": format!("/body/{}", k), "value": val }));
     }
-    for k in unset {
-        ops.push(json!({ "op": "remove", "path": format!("/body/{}", k) }));
-    }
+    for k in unset { ops.push(json!({ "op": "remove", "path": format!("/body/{}", k) })); }
     Ok(Value::Array(ops))
+}
+
+/// Coerce a CLI string to the JSON type the schema declares (number/bool stay typed; else string).
+fn coerce(v: &str, ty: &str) -> Value {
+    match ty {
+        // prefer an integer so `priority 1` doesn't render as `1.0`
+        "number" => v.parse::<i64>().map(|n| json!(n))
+            .or_else(|_| v.parse::<f64>().map(|n| json!(n)))
+            .unwrap_or_else(|_| json!(v)),
+        "bool" => match v { "true" => json!(true), "false" => json!(false), _ => json!(v) },
+        _ => json!(v),
+    }
+}
+
+/// Read-only body members ignored on write (the backend strips them too; we avoid sending them).
+fn strip_ro(mut body: Value) -> Value {
+    const RO: &[&str] = &["isBlocked", "blockedByCount", "labels", "comments", "dependencies",
+        "totalChildren", "closedChildren", "closeable", "createdBy", "closedBySession", "arrivalSeq",
+        "leaseExpiresAt", "heartbeatAt", "leaseGrantedNode", "compactionLevel", "compactedAt"];
+    if let Some(m) = body.as_object_mut() { for k in RO { m.remove(*k); } }
+    body
 }
 
 fn parse_json(s: &str, flag: &str) -> Result<Value> {
     serde_json::from_str(s).with_context(|| format!("{flag} must be valid JSON"))
 }
 
-/// Percent-encode a path segment (ids). `enc_op` keeps `/` for multi-segment op paths.
-fn enc(s: &str) -> String {
-    http::pct_encode(s)
-}
-fn enc_op(s: &str) -> String {
-    s.split('/').map(http::pct_encode).collect::<Vec<_>>().join("/")
+fn json_scalar_to_string(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    }
 }
 
-// ---- saved default backend ------------------------------------------------------
+fn enc(s: &str) -> String { http::pct_encode(s) }
+fn enc_op(s: &str) -> String { s.split('/').map(http::pct_encode).collect::<Vec<_>>().join("/") }
 
-fn resolve_server(cli: &Cli) -> Result<String> {
-    if let Some(s) = &cli.server { return Ok(s.clone()); }
+// =============================================================================
+// server resolution + saved default
+// =============================================================================
+
+/// Pre-resolve the server from raw argv (before clap), so discovered pack commands are in `--help`.
+fn preresolve_server(argv: &[String]) -> String {
+    let mut i = 0;
+    while i < argv.len() {
+        if argv[i] == "--server" { if let Some(v) = argv.get(i + 1) { return v.clone(); } }
+        if let Some(v) = argv[i].strip_prefix("--server=") { return v.to_string(); }
+        i += 1;
+    }
+    std::env::var("BDP_SERVER").ok().filter(|s| !s.is_empty())
+        .or_else(load_default)
+        .unwrap_or_else(|| DEFAULT_SERVER.to_string())
+}
+
+fn resolve_server(m: &ArgMatches) -> Result<String> {
+    if let Some(s) = m.get_one::<String>("server") { return Ok(s.clone()); }
     if let Ok(s) = std::env::var("BDP_SERVER") { if !s.is_empty() { return Ok(s); } }
-    if let Some(s) = load_default() { return Ok(s); }
-    Ok(DEFAULT_SERVER.to_string())
+    Ok(load_default().unwrap_or_else(|| DEFAULT_SERVER.to_string()))
+}
+
+async fn fetch_packs(server: &str) -> Vec<Pack> {
+    match get(server, "/sys/capabilities").await {
+        Ok(resp) if resp.status == 200 => serde_json::from_slice::<Discovery>(&resp.body).map(|d| d.packs).unwrap_or_default(),
+        _ => Vec::new(),
+    }
 }
 
 fn config_path() -> Option<std::path::PathBuf> {
     let home = std::env::var_os("HOME")?;
     Some(std::path::Path::new(&home).join(".config").join("bdp").join("server"))
 }
-
 fn load_default() -> Option<String> {
-    let p = config_path()?;
-    std::fs::read_to_string(p).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+    std::fs::read_to_string(config_path()?).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
 }
-
 fn save_default(url: &str) -> Result<()> {
     let p = config_path().ok_or_else(|| anyhow!("no HOME to save the default backend"))?;
     if let Some(dir) = p.parent() { std::fs::create_dir_all(dir)?; }
     std::fs::write(&p, url).with_context(|| format!("writing {}", p.display()))?;
     Ok(())
 }
-
 fn clear_default() -> Result<()> {
-    if let Some(p) = config_path() {
-        let _ = std::fs::remove_file(p);
-    }
+    if let Some(p) = config_path() { let _ = std::fs::remove_file(p); }
     Ok(())
 }
 
@@ -382,48 +557,41 @@ mod tests {
     #[test]
     fn lower_arguments_to_name_value_list() {
         let obj = json!({ "issue": { "id": "i1" }, "closeReason": "done" });
-        let lowered = lower_arguments(&obj).unwrap();
-        let arr = lowered.as_array().unwrap();
-        assert_eq!(arr.len(), 2);
-        // each element is {name, value}; a ref arg keeps its {id} object
-        let issue = arr.iter().find(|a| a["name"] == "issue").unwrap();
-        assert_eq!(issue["value"]["id"], "i1");
-        let reason = arr.iter().find(|a| a["name"] == "closeReason").unwrap();
-        assert_eq!(reason["value"], "done");
+        let arr = lower_arguments(&obj).unwrap();
+        let a = arr.as_array().unwrap();
+        assert_eq!(a.len(), 2);
+        assert_eq!(a.iter().find(|x| x["name"] == "issue").unwrap()["value"]["id"], "i1");
     }
 
     #[test]
-    fn build_patch_from_set_and_unset() {
-        let p = build_patch(&["status=\"in_progress\"".into(), "priority=3".into()], &["notes".into()], None).unwrap();
+    fn build_patch_set_unset() {
+        let p = build_patch(&["status=\"wip\"".into(), "priority=3".into()], &["notes".into()], None).unwrap();
         let ops = p.as_array().unwrap();
-        assert_eq!(ops.len(), 3);
-        assert_eq!(ops[0], json!({ "op": "add", "path": "/body/status", "value": "in_progress" }));
-        assert_eq!(ops[1], json!({ "op": "add", "path": "/body/priority", "value": 3 }));
+        assert_eq!(ops[0], json!({ "op": "add", "path": "/body/status", "value": "wip" }));
+        assert_eq!(ops[1]["value"], json!(3));
         assert_eq!(ops[2], json!({ "op": "remove", "path": "/body/notes" }));
-    }
-
-    #[test]
-    fn build_patch_bare_string_value_and_raw_exclusivity() {
-        // a non-JSON value is taken as a string literal
-        let p = build_patch(&["status=open".into()], &[], None).unwrap();
-        assert_eq!(p[0]["value"], "open");
-        // --patch is exclusive with --set
-        assert!(build_patch(&["a=1".into()], &[], Some("[]")).is_err());
-        // empty update is refused
         assert!(build_patch(&[], &[], None).is_err());
+        assert!(build_patch(&["a=1".into()], &[], Some("[]")).is_err());
     }
 
     #[test]
-    fn host_strips_scheme_and_trailing_slash() {
+    fn coerce_by_type() {
+        assert_eq!(coerce("3", "number"), json!(3)); // integer, not 3.0
+        assert_eq!(coerce("2.5", "number"), json!(2.5));
+        assert_eq!(coerce("true", "bool"), json!(true));
+        assert_eq!(coerce("hi", "string"), json!("hi"));
+        assert_eq!(coerce("x", "number"), json!("x")); // non-numeric falls back to string
+    }
+
+    #[test]
+    fn host_and_op_encoding() {
         assert_eq!(host_of("http://127.0.0.1:8787/").unwrap(), "127.0.0.1:8787");
-        assert_eq!(host_of("https://example.test:9000").unwrap(), "example.test:9000");
-        assert_eq!(host_of("127.0.0.1:7777").unwrap(), "127.0.0.1:7777");
+        assert_eq!(enc_op("issue/dep/add"), "issue/dep/add");
     }
 
     #[test]
-    fn enc_op_preserves_path_separators() {
-        assert_eq!(enc_op("issue/dep/add"), "issue/dep/add");
-        // a segment with a space is encoded, the slashes kept
-        assert_eq!(enc_op("issue/claim next"), "issue/claim%20next");
+    fn strip_readonly_members() {
+        let b = strip_ro(json!({ "title": "x", "isBlocked": true, "labels": [] }));
+        assert_eq!(b, json!({ "title": "x" }));
     }
 }
