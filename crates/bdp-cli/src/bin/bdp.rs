@@ -389,7 +389,11 @@ fn update_cmd(base: Option<(&Pack, &TypeDesc)>) -> Command {
         .arg(Arg::new("unset-metadata").long("unset-metadata").action(ArgAction::Append).value_name("K").help("/metadata: remove /metadata/<k>"))
         .arg(Arg::new("patch-metadata").long("patch-metadata").value_name("JSON").help("/metadata: JSON-Patch rebased under /metadata (exclusive on /metadata)"))
         // raw escape hatch — the whole rep (reaches /type, /authority); exclusive with all the above.
-        .arg(Arg::new("patch").long("patch").value_name("JSON").help("raw root-addressed JSON-Patch over the whole rep (exclusive with all structured modifiers)"));
+        .arg(Arg::new("patch").long("patch").value_name("JSON").help("raw root-addressed JSON-Patch over the whole rep (exclusive with all structured modifiers)"))
+        // CAS guards (41/N) — PREPENDED `test` ops; compose with every modifier, NOT subject to the
+        // whole-tree exclusivity; a mismatch refuses the write (`expectation-mismatch`).
+        .arg(Arg::new("expect-property").long("expect-property").action(ArgAction::Append).value_name("F=V").help("CAS: require /body/<field> == value before writing (repeatable)"))
+        .arg(Arg::new("expect-metadata").long("expect-metadata").action(ArgAction::Append).value_name("K=V").help("CAS: require /metadata/<key> == value before writing (repeatable)"));
     if let Some((_, base)) = base {
         for p in base.properties.iter().filter(|p| !p.computed) {
             c = c.arg(prop_arg_optional(p));
@@ -1136,28 +1140,48 @@ async fn do_update(server: &str, pretty: bool, base: Option<(&Pack, &TypeDesc)>,
         .filter_map(|p| leaf.get_one::<String>(&p.name).map(|v| (p.name.clone(), coerce(v, &p.r#type))))
         .collect()).unwrap_or_default();
 
+    // CAS guards (41/N): `--expect-*` → `test` ops PREPENDED to the patch — they compose with every
+    // modifier (incl. raw --patch / --replace-*) and are NOT counted in the exclusivity checks.
+    let guards = expect_guards(leaf)?;
+
     // raw --patch: a root-addressed escape hatch (reaches /type, /authority) — exclusive with ALL
-    // structured modifiers.
+    // structured MODIFIERS (the guards above are not modifiers).
     let structured = ["properties", "replace-properties", "set-property", "unset-property", "patch-properties",
         "metadata", "replace-metadata", "set-metadata", "unset-metadata", "patch-metadata"];
-    let patch_doc = if let Some(raw) = leaf.get_one::<String>("patch") {
+    let modifiers = if let Some(raw) = leaf.get_one::<String>("patch") {
         let any_structured = !typed.is_empty() || structured.iter().any(|f| leaf.value_source(f).is_some());
         if any_structured { bail!("--patch is a whole-rep escape hatch — exclusive with all structured modifiers"); }
         let v = parse_json(raw, "--patch")?;
-        if !v.is_array() { bail!("--patch must be a JSON Patch array"); }
-        v
+        v.as_array().ok_or_else(|| anyhow!("--patch must be a JSON Patch array"))?.clone()
     } else {
         let mut ops = subtree_ops(leaf, "body", "properties", "replace-properties", "set-property", "unset-property", "patch-properties", &typed)?;
         ops.extend(subtree_ops(leaf, "metadata", "metadata", "replace-metadata", "set-metadata", "unset-metadata", "patch-metadata", &[])?);
-        if ops.is_empty() {
-            bail!("update needs a modifier: a typed --<prop>, --set-property/--properties/--unset-property/--replace-properties/--patch-properties, the /metadata mirror, or raw --patch");
-        }
-        Value::Array(ops)
+        ops
     };
+    if modifiers.is_empty() {
+        bail!("update needs a modifier: a typed --<prop>, --set-property/--properties/--unset-property/--replace-properties/--patch-properties, the /metadata mirror, or raw --patch");
+    }
+    let mut all = guards;
+    all.extend(modifiers);
+    let patch_doc = Value::Array(all);
 
     let mut headers = vec![("content-type".into(), "application/json-patch+json".into())];
     if let Some(rev) = leaf.get_one::<String>("if-revision") { headers.push(("if-match".into(), format!("\"{rev}\""))); }
     finish(send(server, "PATCH", &format!("/{}", enc(r)), serde_json::to_vec(&patch_doc)?, headers).await?, pretty)
+}
+
+/// CAS guards (41/N) → JSON-Patch `test` ops, prepended so a value mismatch refuses the whole write
+/// (`expectation-mismatch`). `--expect-property f=v` tests `/body/f`; `--expect-metadata k=v` tests
+/// `/metadata/k`. Both repeatable; they compose with every modifier (no exclusivity).
+fn expect_guards(leaf: &ArgMatches) -> Result<Vec<Value>> {
+    let mut g = Vec::new();
+    for (flag, root) in [("expect-property", "body"), ("expect-metadata", "metadata")] {
+        for s in collect(leaf, flag) {
+            let (k, v) = s.split_once('=').ok_or_else(|| anyhow!("--{flag} expects field=value, got '{s}'"))?;
+            g.push(json!({ "op": "test", "path": format!("/{root}/{k}"), "value": serde_json::from_str::<Value>(v).unwrap_or_else(|_| json!(v)) }));
+        }
+    }
+    Ok(g)
 }
 
 /// Build one sub-tree's patch ops (`/body` or `/metadata`). KEY ops (typed/`--set-*`/`--unset-*`/

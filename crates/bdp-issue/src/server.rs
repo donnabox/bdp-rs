@@ -247,6 +247,10 @@ impl IssueServer {
                 let rid = res.value.expect("patch yields a ref");
                 attach_etag(json_resp(200, &self.local_ref(&rid)), &rid)
             }
+            // A failed JSON-Patch `test` op is a CAS-guard mismatch (`--expect-*`, 41/N) — surface the
+            // pinned `expectation-mismatch`, not a generic `unprocessable`.
+            Err(p::BdpError::Unprocessable(msg)) if msg.contains("\"test\"") =>
+                problem(422, "expectation-mismatch", "a CAS guard (--expect-property/--expect-metadata) did not match the current value"),
             Err(e) => problem_from(&e),
         }
     }
