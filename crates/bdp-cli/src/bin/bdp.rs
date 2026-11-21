@@ -220,8 +220,8 @@ fn build_cli(packs: &[Pack]) -> Command {
         // ---- universal flags (bdp-cli.md §2): layered on EVERY command, generic and typed alike.
         .arg(Arg::new("scope").long("scope").global(true)
             .help("Target scope URI. Overrides $BDP_SCOPE / the saved default"))
-        .arg(Arg::new("output-mode").long("output-mode").global(true).value_parser(["json", "raw"])
-            .help("json = pretty (default) · raw = compact. (jsonl/table/ids/human deferred)"))
+        .arg(Arg::new("output-mode").long("output-mode").global(true).value_parser(["json", "raw", "text"])
+            .help("json = pretty (default) · raw = compact · text = shape-aware (list→table, singleton→property view). (jsonl/ids deferred)"))
         .arg(Arg::new("raw").long("raw").global(true).action(ArgAction::SetTrue).help("Shortcut for --output-mode raw"))
         .arg(Arg::new("principal").long("principal").global(true).help("Acting principal id (rides in a write/call's provenance)"))
         .arg(Arg::new("include").long("include").global(true).action(ArgAction::Append).value_name("PTR").help("Projection: keep only these JSON-pointer subtrees (repeatable)"))
@@ -462,12 +462,14 @@ fn op_leaf_cmd(name: &str, op: &OpDesc) -> Command {
 
 async fn dispatch(m: &ArgMatches, packs: &[Pack], scope_default: Option<&str>, selector_cap: bool) -> Result<()> {
     let server = resolve_server(m)?;
-    // --output-mode json (pretty, default) | raw (compact); --raw is the shortcut for raw.
-    let raw = m.get_flag("raw") || m.get_one::<String>("output-mode").map(|s| s == "raw").unwrap_or(false);
+    // --output-mode json (pretty, default) | raw (compact) | text (shape-aware); --raw ≡ raw.
+    let mode = m.get_one::<String>("output-mode").map(String::as_str);
+    let text = mode == Some("text");
+    let raw = m.get_flag("raw") || mode == Some("raw");
     let pretty = !raw;
-    // For the type/pack wrappers (§7) the default is tailored HUMAN output; an explicit output-mode
-    // (or --raw) returns the plain underlying descriptor JSON.
-    let json_mode = m.get_flag("raw") || m.get_one::<String>("output-mode").is_some();
+    // For the type/pack wrappers (§7) the default is tailored HUMAN output; only an explicit
+    // json/raw returns the plain descriptor JSON (text stays human-like).
+    let json_mode = m.get_flag("raw") || matches!(mode, Some("json") | Some("raw"));
     let (path, leaf) = matched_path(m);
     let head = path.first().map(String::as_str).unwrap_or("");
 
@@ -481,9 +483,9 @@ async fn dispatch(m: &ArgMatches, packs: &[Pack], scope_default: Option<&str>, s
                 let mut q = selector_qs(leaf);
                 if let Some(rev) = leaf.get_one::<String>("revision") { q.push(format!("revision={}", enc(rev))); }
                 let p = if q.is_empty() { format!("/{}", enc(r)) } else { format!("/{}?{}", enc(r), q.join("&")) };
-                return finish_read(get(&server, &p).await?, packs, leaf, selector_cap, pretty);
+                return finish_read(get(&server, &p).await?, packs, leaf, selector_cap, pretty, text);
             }
-            "list" => return finish_read(get(&server, &list_path(leaf)?).await?, packs, leaf, selector_cap, pretty),
+            "list" => return finish_read(get(&server, &list_path(leaf)?).await?, packs, leaf, selector_cap, pretty, text),
             "update" => return do_update(&server, pretty, root_pack_base(packs), leaf).await,
             "delete" => {
                 let r = leaf.get_one::<String>("reference").unwrap();
@@ -520,7 +522,7 @@ async fn dispatch(m: &ArgMatches, packs: &[Pack], scope_default: Option<&str>, s
                 // `:revisions` verb, NOT `/revisions` — ids contain slashes (32/N route fix).
                 q.extend(selector_qs(leaf));
                 let path = if q.is_empty() { format!("/{}:revisions", enc(r)) } else { format!("/{}:revisions?{}", enc(r), q.join("&")) };
-                return finish_read(get(&server, &path).await?, packs, leaf, selector_cap, pretty);
+                return finish_read(get(&server, &path).await?, packs, leaf, selector_cap, pretty, text);
             }
             "pull" => {
                 let channel = leaf.get_one::<String>("channel").map(String::as_str).unwrap_or("sys/changes");
@@ -871,7 +873,7 @@ fn finish(resp: http::HttpResponse, pretty: bool) -> Result<()> {
 
 /// Finish a READ (show/list/revisions): apply the client-side projection (§5) + default shaping to
 /// the received rep(s), then emit. `--expand` is gated on server-side selector support (not faked).
-fn finish_read(resp: http::HttpResponse, packs: &[Pack], leaf: &ArgMatches, selector_cap: bool, pretty: bool) -> Result<()> {
+fn finish_read(resp: http::HttpResponse, packs: &[Pack], leaf: &ArgMatches, selector_cap: bool, pretty: bool, text: bool) -> Result<()> {
     if !collect(leaf, "expand").is_empty() && !selector_cap {
         eprintln!("bdp: --expand requires server-side selector support, which this scope does not advertise");
         std::process::exit(3);
@@ -882,8 +884,67 @@ fn finish_read(resp: http::HttpResponse, packs: &[Pack], leaf: &ArgMatches, sele
     }
     let (include, omit) = (collect(leaf, "include"), collect(leaf, "omit"));
     match serde_json::from_slice::<Value>(&resp.body) {
-        Ok(v) => emit(&serde_json::to_vec(&shape_read(v, packs, &include, &omit))?, pretty),
+        Ok(v) => {
+            let shaped = shape_read(v, packs, &include, &omit);
+            if text { render_text(&shaped); Ok(()) } else { emit(&serde_json::to_vec(&shaped)?, pretty) }
+        }
         Err(_) => emit(&resp.body, pretty), // non-JSON (JSONL etc.) — pass through
+    }
+}
+
+/// `--output-mode text` (§5.1): a `Page` → a TABLE (default columns id/title/status/priority), a
+/// single rep → a PROPERTY VIEW (id/type first, aligned `key: value`). Already-shaped input, so
+/// computed-defaults are omitted. Anything else falls back to pretty JSON.
+fn render_text(v: &Value) {
+    if let Some(items) = v.get("items").and_then(Value::as_array) {
+        render_table(items);
+    } else if v.get("id").is_some() && v.get("type").is_some() {
+        render_property_view(v);
+    } else {
+        println!("{}", serde_json::to_string_pretty(v).unwrap_or_default());
+    }
+}
+
+/// A list → a table. Default columns (id, title/name, status, priority) — the `cli.summary`
+/// per-type column hint is a later refinement.
+fn render_table(items: &[Value]) {
+    const HEAD: [&str; 4] = ["ID", "TITLE", "STATUS", "PRIORITY"];
+    let rows: Vec<[String; 4]> = items.iter().map(|it| {
+        let id = it.pointer("/id/id").and_then(Value::as_str).unwrap_or("").to_string();
+        let title = it.pointer("/body/title").or_else(|| it.pointer("/body/name")).map(scalar_cell).unwrap_or_default();
+        let status = it.pointer("/body/status").map(scalar_cell).unwrap_or_default();
+        let priority = it.pointer("/body/priority").map(scalar_cell).unwrap_or_default();
+        [id, title, status, priority]
+    }).collect();
+    let mut w = [0usize; 4];
+    for (c, h) in HEAD.iter().enumerate() { w[c] = h.len(); }
+    for r in &rows { for c in 0..4 { w[c] = w[c].max(r[c].chars().count()); } }
+    let line = |cells: &[String; 4]| {
+        (0..4).map(|c| format!("{:<width$}", cells[c], width = w[c])).collect::<Vec<_>>().join("  ").trim_end().to_string()
+    };
+    println!("{}", line(&HEAD.map(String::from)));
+    for r in &rows { println!("{}", line(r)); }
+}
+
+/// A single resource → a property view: id/type first, then each body member, aligned `key: value`.
+fn render_property_view(rep: &Value) {
+    let mut rows: Vec<(String, String)> = Vec::new();
+    if let Some(id) = rep.pointer("/id/id").and_then(Value::as_str) { rows.push(("id".into(), id.into())); }
+    if let Some(t) = rep.get("type").and_then(Value::as_str) { rows.push(("type".into(), t.into())); }
+    if let Some(body) = rep.get("body").and_then(Value::as_object) {
+        for (k, val) in body { rows.push((k.clone(), scalar_cell(val))); }
+    }
+    if let Some(ca) = rep.get("createdAt").and_then(Value::as_str) { rows.push(("createdAt".into(), ca.into())); }
+    let kw = rows.iter().map(|(k, _)| k.chars().count()).max().unwrap_or(0);
+    for (k, val) in rows { println!("{:<kw$}  {}", format!("{k}:"), val, kw = kw + 1); }
+}
+
+/// Render a JSON value as a table/view cell — strings unquoted, scalars plain, arrays/objects compact.
+fn scalar_cell(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        Value::Null => String::new(),
+        other => other.to_string(),
     }
 }
 
