@@ -254,6 +254,51 @@ async fn computed_projections_materialize_into_body() {
 }
 
 #[tokio::test]
+async fn readonly_members_ignored_on_write_f5() {
+    let s = srv();
+    create_issue(&s, "i", "issue/task", json!({ "title": "x", "status": "open", "priority": 2 })).await;
+    // read back the materialized rep (body now carries isBlocked/labels/… computed members)
+    let rep = body_json(&s.handle(req("GET", "/i", Value::Null)).await);
+    assert_eq!(rep["body"]["isBlocked"], json!(false));
+
+    // put the WHOLE materialized body back verbatim — must succeed (read-only members ignored)
+    let put_body = json!({ "type": rep["type"], "body": rep["body"] });
+    let r = s.handle(req("PUT", "/i", put_body)).await;
+    assert_eq!(r.status, 200, "get->put round-trip must be safe: {}", String::from_utf8_lossy(&r.body));
+
+    // the stored body must NOT have frozen the computed members (they recompute on read)
+    let after = body_json(&s.handle(req("GET", "/i", Value::Null)).await);
+    assert_eq!(after["body"]["isBlocked"], json!(false));
+    assert_eq!(after["body"]["title"], "x");
+
+    // a patch targeting a read-only /body member is IGNORED, not faulted
+    let r = s.handle(req("PATCH", "/i", json!([
+        { "op": "replace", "path": "/body/isBlocked", "value": true },
+        { "op": "add", "path": "/body/notes", "value": "kept" }
+    ]))).await;
+    assert_eq!(r.status, 200, "read-only patch op is dropped, not faulted");
+    let after = body_json(&s.handle(req("GET", "/i", Value::Null)).await);
+    assert_eq!(after["body"]["isBlocked"], json!(false), "computed not overridden by patch");
+    assert_eq!(after["body"]["notes"], "kept", "the real op still applied");
+}
+
+#[tokio::test]
+async fn stats_aggregates() {
+    let s = srv();
+    create_issue(&s, "o1", "issue/bug", json!({ "title": "a", "status": "open", "priority": 2 })).await;
+    create_issue(&s, "o2", "issue/task", json!({ "title": "b", "status": "open", "priority": 2 })).await;
+    create_issue(&s, "c1", "issue/task", json!({ "title": "c", "status": "closed", "priority": 2, "closedAt": "2026-01-01T00:00:00Z" })).await;
+
+    let r = s.handle(req("POST", "/issue/stats:call", json!({ "arguments": [] }))).await;
+    assert_eq!(r.status, 200);
+    let stats = &body_json(&r)["outcome"]["value"];
+    assert_eq!(stats["total"], 3);
+    assert_eq!(stats["open"], 2);
+    assert_eq!(stats["closed"], 1);
+    assert_eq!(stats["byType"]["issue/task"], 2);
+}
+
+#[tokio::test]
 async fn put_then_patch_roundtrip() {
     let s = srv();
     s.handle(req("PUT", "/p1", json!({ "type": "issue/task", "body": { "title": "v1", "status": "open", "priority": 2 } }))).await;

@@ -87,10 +87,11 @@ impl IssueServer {
     // ---- data primitives --------------------------------------------------------
 
     async fn create(&self, req: &HttpRequest) -> HttpResponse {
-        let wreq: WireCreate = match serde_json::from_slice(&req.body) {
+        let mut wreq: WireCreate = match serde_json::from_slice(&req.body) {
             Ok(w) => w,
             Err(e) => return problem(400, "bad-request", &format!("bad create request: {e}")),
         };
+        strip_body(&mut wreq.body); // F5: ignore read-only members on write
         let (proposed, body) = wreq.into_body();
         match self.scope.create(proposed, body).await {
             Ok(res) => {
@@ -143,10 +144,11 @@ impl IssueServer {
     }
 
     async fn put(&self, req: &HttpRequest, id: &str) -> HttpResponse {
-        let wreq: WirePut = match serde_json::from_slice(&req.body) {
+        let mut wreq: WirePut = match serde_json::from_slice(&req.body) {
             Ok(w) => w,
             Err(e) => return problem(400, "bad-request", &format!("bad put request: {e}")),
         };
+        strip_body(&mut wreq.body); // F5: ignore read-only members on write
         let target = resource_id(id, None);
         match self.scope.put(target, wreq.create_body()).await {
             Ok(res) => {
@@ -162,19 +164,31 @@ impl IssueServer {
             Ok(v) => v,
             Err(e) => return problem(400, "bad-request", &format!("bad patch document: {e}")),
         };
-        // reject envelope/type/authority patches the reference backend doesn't wire (flagged).
-        if let Some(arr) = patch_doc.as_array() {
-            for op in arr {
-                if let Some(path) = op.get("path").and_then(|p| p.as_str()) {
-                    if path.starts_with("/type") || path.starts_with("/authority")
-                        || path.starts_with("/id") || path.starts_with("/provenance") || path.starts_with("/createdAt") {
+        // F5: drop ops targeting a read-only /body member (ignore, don't fault). Keep the envelope
+        // guards: /id, /provenance, /createdAt are immutable (fault); /type, /authority are not
+        // wired in this reference backend (fault, flagged).
+        let filtered: Vec<serde_json::Value> = match patch_doc.as_array() {
+            Some(arr) => {
+                let mut kept = Vec::new();
+                for op in arr {
+                    let path = op.get("path").and_then(|p| p.as_str()).unwrap_or("");
+                    if pack::is_readonly_body_path(path) {
+                        continue; // ignored (read-only body member)
+                    }
+                    if path.starts_with("/id") || path.starts_with("/provenance") || path.starts_with("/createdAt") {
+                        return problem(422, "unprocessable", &format!("'{path}' is immutable"));
+                    }
+                    if path.starts_with("/type") || path.starts_with("/authority") {
                         return problem(422, "unprocessable",
                             &format!("patching '{path}' is not wired in the reference backend (⚑ flagged)"));
                     }
+                    kept.push(op.clone());
                 }
+                kept
             }
-        }
-        let lowered = pack::lower_root_patch(&patch_doc);
+            None => return problem(400, "bad-request", "patch document must be a JSON Patch array"),
+        };
+        let lowered = pack::lower_root_patch(&serde_json::Value::Array(filtered));
         let target = resource_id(id, None);
         let jp = p::JsonPatch(p::RawJson(bytes::Bytes::from(lowered.to_string().into_bytes())));
         let if_rev = req.header("if-match").map(|s| p::Rev(Arc::from(s.trim_matches('"'))));
@@ -219,6 +233,13 @@ impl IssueServer {
 }
 
 // ---- helpers --------------------------------------------------------------------
+
+/// Strip read-only members from an incoming body RawValue in place (F5).
+fn strip_body(body: &mut Box<serde_json::value::RawValue>) {
+    let mut v: serde_json::Value = serde_json::from_str(body.get()).unwrap_or_else(|_| json!({}));
+    pack::strip_readonly_body(&mut v);
+    *body = serde_json::value::RawValue::from_string(v.to_string()).unwrap();
+}
 
 fn resource_id(id: &str, revision: Option<&str>) -> p::ResourceId {
     p::ResourceId {

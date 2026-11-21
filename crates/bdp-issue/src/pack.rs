@@ -31,7 +31,38 @@ pub const OPERATIONS: &[&str] = &[
     "issue/claim", "issue/unclaim", "issue/heartbeat", "issue/close", "issue/reopen",
     "issue/comment", "issue/ready", "issue/blocked",
     "issue/dep/add", "issue/dep/remove", "issue/dep/edges",
+    "issue/stats", "issue/reclaim",
 ];
+
+/// Read-only Issue body members — `computed` (derived, revision-transparent) + `serviceManaged`
+/// (service-stored, not client-settable). Per Lydia's F5 ruling these are IGNORED on write
+/// (create/put/patch), never faulted — so a get→put round-trip of a materialized body is safe.
+pub const READONLY_BODY_MEMBERS: &[&str] = &[
+    // computed (derived)
+    "isBlocked", "blockedByCount", "labels", "comments", "dependencies",
+    "totalChildren", "closedChildren", "closeable",
+    // serviceManaged (service-stored; F4 reclassification)
+    "createdBy", "closedBySession", "arrivalSeq",
+    "leaseExpiresAt", "heartbeatAt", "leaseGrantedNode",
+    "compactionLevel", "compactedAt",
+];
+
+/// Drop read-only members from an incoming body object in place (F5: ignore, don't fault).
+pub fn strip_readonly_body(body: &mut serde_json::Value) {
+    if let Some(map) = body.as_object_mut() {
+        for k in READONLY_BODY_MEMBERS {
+            map.remove(*k);
+        }
+    }
+}
+
+/// Does a JSON-Patch path target a read-only `/body/<member>`? (Such an op is dropped on patch.)
+pub fn is_readonly_body_path(path: &str) -> bool {
+    path.strip_prefix("/body/")
+        .and_then(|rest| rest.split('/').next())
+        .map(|member| READONLY_BODY_MEMBERS.contains(&member))
+        .unwrap_or(false)
+}
 
 /// A pre-dispatch failure (unresolvable op / malformed request): faults as a bare Problem with NO
 /// Outcome (the operation never ran). Carries an HTTP status + RFC 9457 code.
@@ -81,6 +112,8 @@ pub async fn dispatch(scope: &InMemScope, op_path: &str, req: &WireRequest)
         "issue/dep/add"   => add_dependency(scope, req, &actor).await?,
         "issue/dep/remove"=> remove_dependency(scope, req).await?,
         "issue/dep/edges" => list_dependencies(scope, req).await?,
+        "issue/stats"     => get_stats(scope).await?,
+        "issue/reclaim"   => reclaim_issues(scope).await?,
         other => return Err(PreDispatch::new(404, "operation-not-found",
             format!("unknown operation '{other}'"))),
     };
@@ -292,6 +325,56 @@ async fn list_dependencies(scope: &InMemScope, req: &WireRequest) -> Result<Wire
         out.push(d.id.clone());
     }
     reps_outcome(scope, &out).await
+}
+
+/// `issue/stats` (getStats → Resource): aggregate counts over the current issues. A `fn` (safe).
+async fn get_stats(scope: &InMemScope) -> Result<WireOutcome, PreDispatch> {
+    let g = Graph::load(scope);
+    let total = g.issues.len();
+    let closed = g.issues.iter().filter(|i| i.closed).count();
+    let open = total - closed;
+    let blocked = g.issues.iter().filter(|i| !i.closed && g.is_blocked(&i.id)).count();
+    let mut by_type = serde_json::Map::new();
+    for i in &g.issues {
+        let e = by_type.entry(i.kind.clone()).or_insert(json!(0));
+        *e = json!(e.as_u64().unwrap_or(0) + 1);
+    }
+    let stats = json!({
+        "total": total, "open": open, "closed": closed, "blocked": blocked,
+        "dependencies": g.deps.len(), "byType": by_type,
+    });
+    // getStats returns a generic Resource (rep<any>); surface it as the success value directly.
+    Ok(WireOutcome::Success { value: raw(&stats) })
+}
+
+/// `issue/reclaim` (reclaimIssues → [rep<Issue>]): clear EXPIRED leases and return the reclaimed
+/// issues. (The lease is serviceManaged state in `metadata._lease`; an expired one frees the work.)
+async fn reclaim_issues(scope: &InMemScope) -> Result<WireOutcome, PreDispatch> {
+    let now = now();
+    let mut reclaimed = Vec::new();
+    for id in scope.current_ids() {
+        let rid = p::ResourceId::head(p::Scope::This, p::Id(Arc::from(id.as_str())));
+        let meta = match scope.get(&rid, None).await {
+            Ok(res) => match res.value {
+                Some(p::Representation::Bead { kind, metadata, .. }) if is_issue_kind(&kind.0) => {
+                    serde_json::from_slice::<serde_json::Value>(&metadata.0).unwrap_or_else(|_| json!({}))
+                }
+                _ => continue,
+            },
+            Err(_) => continue,
+        };
+        let expired = meta.get("_lease").and_then(|l| l.get("expiresAt")).and_then(|v| v.as_str())
+            .map(|e| e <= now.as_str()).unwrap_or(false);
+        if expired {
+            let patch = json!([
+                { "op": "remove", "path": "/metadata/_lease" },
+                { "op": "add", "path": "/body/status", "value": "open" },
+            ]);
+            let _ = apply_patch_rep(scope, &id, &patch).await?;
+            reclaimed.push(id);
+        }
+    }
+    reps_outcome(scope, &reclaimed).await
 }
 
 // ---- the dependency graph (loaded per call; a scan — fine for play) --------------
