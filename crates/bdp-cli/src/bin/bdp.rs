@@ -224,7 +224,42 @@ fn build_cli(packs: &[Pack]) -> Command {
         .subcommand(Command::new("call").about("call — invoke an operation by path (POST /<name>:call)")
             .arg(Arg::new("name").required(true).help("Operation path, e.g. issue/claim"))
             .arg(Arg::new("arguments").long("arguments").default_value("{}").help("One JSON object {name: value}"))
-            .arg(Arg::new("async").long("async").action(ArgAction::SetTrue)));
+            .arg(Arg::new("async").long("async").action(ArgAction::SetTrue)))
+        // ---- the remaining core primitives (client senders; a scope 501s/omits what it doesn't offer).
+        //      Route table pinned by Lydia (core.lumen §3, commit 30/N): /sys/* = system RESOURCES
+        //      (get-addressed), /bdp/* = protocol OPERATIONS, :verb = action on a target, /sub = projection.
+        .subcommand(Command::new("put").about("put — create-or-replace a resource at an id (PUT /<id>)")
+            .arg(Arg::new("reference").required(true))
+            .arg(Arg::new("type").long("type").required(true).help("Resource type path, e.g. issue/bug"))
+            .arg(Arg::new("body").long("body").default_value("{}").help("Body JSON"))
+            .arg(Arg::new("authority").long("authority").help("Authority ref JSON, e.g. {\"id\":\"pkg/x\"}"))
+            .arg(Arg::new("metadata").long("metadata").help("Metadata JSON"))
+            .arg(Arg::new("if-revision").long("if-revision").help("If-Match precondition")))
+        .subcommand(Command::new("revisions").visible_alias("versions")
+            .about("revisions — a resource's revision history (GET /<id>/revisions → Page)")
+            .arg(Arg::new("reference").required(true))
+            .arg(Arg::new("limit").long("limit"))
+            .arg(Arg::new("cursor").long("cursor").help("resume after this Page cursor")))
+        .subcommand(Command::new("pull").about("pull — read a Channel/changefeed (GET /<channel>; default sys/changes)")
+            .arg(Arg::new("channel").help("Channel id (default: sys/changes)"))
+            .arg(Arg::new("after").long("after").help("resume after this cursor"))
+            .arg(Arg::new("from").long("from").help("fresh ordinal (xor --after)"))
+            .arg(Arg::new("format").long("format").value_parser(["json", "jsonl", "sse"]).default_value("json")))
+        .subcommand(Command::new("cancel").about("cancel — cancel an async call (POST /<asyncResultId>:cancel)")
+            .arg(Arg::new("reference").required(true).help("AsyncResult id — the Location a 202 async call returned")))
+        .subcommand(Command::new("push").about("push — append events to a sink Channel (POST /<channel>, JSONL body)")
+            .arg(Arg::new("channel").required(true).help("Target Channel id"))
+            .arg(Arg::new("file").long("file").help("Path to a JSONL file (else --data, else stdin)"))
+            .arg(Arg::new("data").long("data").help("Inline JSONL string")))
+        .subcommand(Command::new("export").about("export — a JSONL snapshot (GET /bdp/export)")
+            .arg(Arg::new("type").long("type"))
+            .arg(Arg::new("where").long("where").action(ArgAction::Append).value_name("K=V"))
+            .arg(Arg::new("has").long("has").action(ArgAction::Append))
+            .arg(Arg::new("revisions").long("revisions").action(ArgAction::SetTrue).help("emit every revision, not just current")))
+        .subcommand(Command::new("import").about("import — replay a JSONL record stream (POST /bdp/import)")
+            .arg(Arg::new("file").long("file").help("Path to a JSONL export file (else --data, else stdin)"))
+            .arg(Arg::new("data").long("data").help("Inline JSONL string"))
+            .arg(Arg::new("strategy").long("strategy").value_parser(["set-current", "history-restore"]).default_value("set-current")));
 
     // unified `create` — typed from the "/"-mounted pack's base type (if any), else generic.
     cmd = cmd.subcommand(create_cmd(root_pack_base(packs)));
@@ -385,6 +420,62 @@ async fn dispatch(m: &ArgMatches, packs: &[Pack], scope_default: Option<&str>) -
                 return finish(do_call(&server, name, lower_arguments(&args)?, leaf.get_one::<String>("principal").map(String::as_str), leaf.get_flag("async")).await?, pretty);
             }
             "create" => return do_create(&server, pretty, root_pack_base(packs), scope_default, leaf).await,
+            "put" => {
+                let r = leaf.get_one::<String>("reference").unwrap();
+                let ty = leaf.get_one::<String>("type").unwrap();
+                let body = parse_json(leaf.get_one::<String>("body").map(String::as_str).unwrap_or("{}"), "--body")?;
+                let mut req = json!({ "type": ty, "body": strip_ro(body) });
+                if let Some(a) = leaf.get_one::<String>("authority") { req["authority"] = parse_json(a, "--authority")?; }
+                if let Some(md) = leaf.get_one::<String>("metadata") { req["metadata"] = parse_json(md, "--metadata")?; }
+                let mut headers = vec![("content-type".into(), "application/json".into())];
+                if let Some(rev) = leaf.get_one::<String>("if-revision") { headers.push(("if-match".into(), format!("\"{rev}\""))); }
+                return finish(send(&server, "PUT", &format!("/{}", enc(r)), serde_json::to_vec(&req)?, headers).await?, pretty);
+            }
+            "revisions" => {
+                let r = leaf.get_one::<String>("reference").unwrap();
+                let mut q: Vec<String> = Vec::new();
+                if let Some(n) = leaf.get_one::<String>("limit") { q.push(format!("limit={n}")); }
+                if let Some(c) = leaf.get_one::<String>("cursor") { q.push(format!("cursor={}", enc(c))); }
+                let path = if q.is_empty() { format!("/{}/revisions", enc(r)) } else { format!("/{}/revisions?{}", enc(r), q.join("&")) };
+                return finish(get(&server, &path).await?, pretty);
+            }
+            "pull" => {
+                let channel = leaf.get_one::<String>("channel").map(String::as_str).unwrap_or("sys/changes");
+                let mut q: Vec<String> = Vec::new();
+                if let Some(a) = leaf.get_one::<String>("after") { q.push(format!("after={}", enc(a))); }
+                if let Some(f) = leaf.get_one::<String>("from") { q.push(format!("from={}", enc(f))); }
+                if let Some(fmt) = leaf.get_one::<String>("format") { q.push(format!("format={fmt}")); }
+                let path = if q.is_empty() { format!("/{}", enc_op(channel)) } else { format!("/{}?{}", enc_op(channel), q.join("&")) };
+                return finish(get(&server, &path).await?, pretty);
+            }
+            "cancel" => {
+                let r = leaf.get_one::<String>("reference").unwrap();
+                return finish(send(&server, "POST", &format!("/{}:cancel", enc_op(r)), vec![], vec![]).await?, pretty);
+            }
+            "push" => {
+                let channel = leaf.get_one::<String>("channel").unwrap();
+                let body = read_payload(leaf)?;
+                let headers = vec![("content-type".into(), "application/jsonl".into())];
+                return finish(send(&server, "POST", &format!("/{}", enc_op(channel)), body, headers).await?, pretty);
+            }
+            "export" => {
+                let mut q: Vec<String> = Vec::new();
+                if let Some(t) = leaf.get_one::<String>("type") { q.push(format!("type={}", enc(t))); }
+                for w in collect(leaf, "where") {
+                    let (k, v) = w.split_once('=').ok_or_else(|| anyhow!("--where expects key=value, got '{w}'"))?;
+                    q.push(format!("where.{}={}", enc(k), enc(v)));
+                }
+                for h in collect(leaf, "has") { q.push(format!("has={}", enc(&h))); }
+                if leaf.get_flag("revisions") { q.push("revisions=true".into()); }
+                let path = if q.is_empty() { "/bdp/export".to_string() } else { format!("/bdp/export?{}", q.join("&")) };
+                return finish(get(&server, &path).await?, pretty);
+            }
+            "import" => {
+                let body = read_payload(leaf)?;
+                let strategy = leaf.get_one::<String>("strategy").map(String::as_str).unwrap_or("set-current");
+                let headers = vec![("content-type".into(), "application/jsonl".into())];
+                return finish(send(&server, "POST", &format!("/bdp/import?strategy={strategy}"), body, headers).await?, pretty);
+            }
             _ => {}
         }
     }
@@ -656,6 +747,20 @@ fn coerce(v: &str, ty: &str) -> Value {
 }
 
 /// Read-only body members ignored on write (the backend strips them too; we avoid sending them).
+/// The JSONL payload for `push`/`import`: `--file <path>`, else `--data <inline>`, else stdin.
+fn read_payload(leaf: &ArgMatches) -> Result<Vec<u8>> {
+    if let Some(f) = leaf.get_one::<String>("file") {
+        return std::fs::read(f).map_err(|e| anyhow!("reading {f}: {e}"));
+    }
+    if let Some(d) = leaf.get_one::<String>("data") {
+        return Ok(d.clone().into_bytes());
+    }
+    use std::io::Read;
+    let mut buf = Vec::new();
+    std::io::stdin().read_to_end(&mut buf).map_err(|e| anyhow!("reading stdin: {e}"))?;
+    Ok(buf)
+}
+
 fn strip_ro(mut body: Value) -> Value {
     const RO: &[&str] = &["isBlocked", "blockedByCount", "labels", "comments", "dependencies",
         "totalChildren", "closedChildren", "closeable", "createdBy", "closedBySession", "arrivalSeq",

@@ -33,9 +33,23 @@ bdp show t1 [--revision <rev>]             # GET /t1  → rep<T> (computed field
 bdp list [--type issue] [--where body.status=open] [--has body.assignee] [--limit N]
 bdp update t1 --set-property status=in_progress [--unset-property notes] [--patch '<JSON-Patch>']
 bdp delete t1 --force [--if-revision <rev>] # a non-forced delete is a no-op preview
+bdp put t1 --type issue/task --body '{"title":"x","status":"open","priority":1}' [--if-revision <rev>]
+bdp revisions t1 [--limit N] [--cursor <c>] # GET /t1/revisions → a Page of the resource's history
+bdp pull [<channel>] [--after <c>|--from <ord>] [--format json|jsonl|sse]  # default channel sys/changes
+bdp push <channel> [--file f.jsonl | --data '<jsonl>']   # append events to a sink Channel
+bdp cancel <asyncResultId>                  # POST /<id>:cancel (the Location a 202 async call returned)
+bdp export [--type issue] [--where k=v] [--revisions]    # GET /bdp/export → JSONL snapshot
+bdp import [--file f.jsonl | --data '<jsonl>'] [--strategy set-current|history-restore]
 bdp call issue/dep/add --arguments '{"source":{"id":"t1"},"target":{"id":"t2"},"type":"Blocks"}'
 bdp call issue/claim --arguments '{"issue":{"id":"t1"}}' --principal alice
 ```
+
+`bdp` can **send every BDP core primitive**: get (`show`), list, create, put, patch (`update`),
+delete, call (+`--async`), cancel, pull, push, revisions, export, import, and discovery
+(`scope-inspect`). The client forms and sends each per the pinned route table (`/sys/*` = system
+resources, `/bdp/*` = protocol operations, `:verb` = an action on a target, `/subpath` = a
+projection); a scope that doesn't offer a primitive refuses it (`capability-not-supported`/4xx),
+which is a backend concern, not a gap in the client.
 
 `call`'s `--arguments` is ONE JSON object `{argName: value}` (a ref arg's value is `{"id":"…"}`),
 lowered to the wire `Request.arguments` list. The reply's `outcome` is the `{kind}`-tagged
