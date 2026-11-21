@@ -15,7 +15,7 @@ use std::io::Write as _;
 
 use anyhow::{anyhow, bail, Context, Result};
 use clap::{Arg, ArgAction, ArgMatches, Command};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use bdp_protocol::http::{self, Outgoing};
@@ -66,18 +66,22 @@ impl Default for PackCli {
     fn default() -> Self { PackCli { mount: None } }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct TypeDesc {
     r#type: String,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    extends: Option<String>,
     #[serde(rename = "abstract", default)]
     is_abstract: bool,
-    #[serde(rename = "edgeFlags", default)]
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    summary: Option<String>,
+    #[serde(rename = "edgeFlags", default, skip_serializing_if = "Vec::is_empty")]
     edges: Vec<EdgeDesc>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     properties: Vec<PropDesc>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct EdgeDesc {
     flag: String,
     #[serde(default)]
@@ -90,22 +94,31 @@ struct EdgeDesc {
     args: Value,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct PropDesc {
     name: String,
     #[serde(rename = "type", default)]
     r#type: String,
     #[serde(default)]
     required: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "CliHints::is_empty")]
     cli: CliHints,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct CliHints {
+    #[serde(skip_serializing_if = "Option::is_none")]
     alias: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     positional: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     default: Option<Value>,
+}
+
+impl CliHints {
+    fn is_empty(&self) -> bool {
+        self.alias.is_none() && self.positional.is_none() && self.default.is_none()
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -209,8 +222,31 @@ fn build_cli(packs: &[Pack]) -> Command {
         .subcommand(Command::new("connect").about("Save a default backend after reading its discovery")
             .arg(Arg::new("url").help("Backend base URL to save (omit to show current)"))
             .arg(Arg::new("clear").long("clear").action(ArgAction::SetTrue).help("Forget the saved default")))
-        .subcommand(Command::new("scope-inspect").visible_alias("inspect").visible_alias("discover")
-            .about("Read the backend's discovery document (capabilities + packs)"))
+        // §7 introspection: `scope` is the discovery doc (raw resources at /sys/capabilities, NOT a
+        // rep); `type`/`pack` are convenience wrappers over the TypeDef/PackageDef descriptors.
+        .subcommand(Command::new("scope").visible_alias("scope-inspect").visible_alias("inspect").visible_alias("discover")
+            .about("scope — the discovery document (capabilities + packs); GET /sys/capabilities"))
+        .subcommand(Command::new("type").about("type — inspect the scope's TypeDef graph (wrapper over show/list)")
+            .subcommand_required(true).arg_required_else_help(true)
+            .subcommand(Command::new("list").about("the full type graph the scope advertises"))
+            .subcommand(Command::new("show").about("one type's descriptor (properties, extends, abstract, edges)")
+                .arg(Arg::new("type").required(true).help("Type path, e.g. issue/bug"))))
+        .subcommand(Command::new("pack").about("pack — inspect the scope's PackageDef set (wrapper over show/list)")
+            .subcommand_required(true).arg_required_else_help(true)
+            .subcommand(Command::new("list").about("the packs the scope advertises (name, version, mount)"))
+            .subcommand(Command::new("show").about("one pack's descriptor (its types + operations)")
+                .arg(Arg::new("pack").required(true).help("Pack name, e.g. issue"))))
+        // §8 aliases — a human name bound to a resource ref.
+        .subcommand(Command::new("alias").about("alias — bind a human name to a resource ref")
+            .subcommand_required(true).arg_required_else_help(true)
+            .subcommand(Command::new("set").about("create or update a binding")
+                .arg(Arg::new("name").required(true)).arg(Arg::new("target").required(true)))
+            .subcommand(Command::new("unset").about("remove a binding (the target is untouched)")
+                .arg(Arg::new("name").required(true)))
+            .subcommand(Command::new("resolve").about("the resource a name points at")
+                .arg(Arg::new("name").required(true)))
+            .subcommand(Command::new("isalias").about("whether NAME is an alias (vs a raw id)")
+                .arg(Arg::new("name").required(true))))
         .subcommand(Command::new("show").about("show — read a resource (GET /<id>)")
             .arg(Arg::new("reference").required(true))
             .arg(Arg::new("revision").long("revision")))
@@ -416,6 +452,9 @@ async fn dispatch(m: &ArgMatches, packs: &[Pack], scope_default: Option<&str>) -
     // --output-mode json (pretty, default) | raw (compact); --raw is the shortcut for raw.
     let raw = m.get_flag("raw") || m.get_one::<String>("output-mode").map(|s| s == "raw").unwrap_or(false);
     let pretty = !raw;
+    // For the type/pack wrappers (§7) the default is tailored HUMAN output; an explicit output-mode
+    // (or --raw) returns the plain underlying descriptor JSON.
+    let json_mode = m.get_flag("raw") || m.get_one::<String>("output-mode").is_some();
     let (path, leaf) = matched_path(m);
     let head = path.first().map(String::as_str).unwrap_or("");
 
@@ -423,7 +462,7 @@ async fn dispatch(m: &ArgMatches, packs: &[Pack], scope_default: Option<&str>) -
     if path.len() == 1 {
         match head {
             "connect" => return cmd_connect(m, leaf, pretty).await,
-            "scope-inspect" => return finish(get(&server, "/sys/capabilities").await?, pretty),
+            "scope" => return finish(get(&server, "/sys/capabilities").await?, pretty),
             "show" => {
                 let r = leaf.get_one::<String>("reference").unwrap();
                 let mut q = selector_qs(leaf);
@@ -511,6 +550,17 @@ async fn dispatch(m: &ArgMatches, packs: &[Pack], scope_default: Option<&str>) -
         }
     }
 
+    // §7 introspection wrappers (rendered from discovery's packs).
+    if path.first().map(String::as_str) == Some("type") {
+        return do_type(packs, &path, leaf, pretty, json_mode);
+    }
+    if path.first().map(String::as_str) == Some("pack") {
+        return do_pack(packs, &path, leaf, pretty, json_mode);
+    }
+    if path.first().map(String::as_str) == Some("alias") {
+        return do_alias(&server, pretty, &path, leaf).await;
+    }
+
     // a pack-prefixed `create`/`update`, or a mounted pack operation
     if let Some(base) = find_typed(packs, &path, "create") {
         return do_create(&server, pretty, Some(base), scope_default, leaf).await;
@@ -522,6 +572,102 @@ async fn dispatch(m: &ArgMatches, packs: &[Pack], scope_default: Option<&str>) -
         return dispatch_op(&server, pretty, op, leaf).await;
     }
     bail!("unknown command: {}", path.join(" "))
+}
+
+/// alias (§8) — a human name bound to a resource ref. The alias-registry ROUTE is not yet pinned in
+/// the route table (§8 defers the mechanism to the addressing design), so this uses a PROVISIONAL
+/// `/sys/aliases/<name>` scheme (a system resource): set=PUT, unset=DELETE, resolve/isalias=GET.
+/// ⚑ One-line change if the pinned route differs.
+async fn do_alias(server: &str, pretty: bool, path: &[String], leaf: &ArgMatches) -> Result<()> {
+    let name = leaf.get_one::<String>("name").unwrap();
+    let route = format!("/sys/aliases/{}", enc(name));
+    match path.get(1).map(String::as_str).unwrap_or("") {
+        "set" => {
+            let target = leaf.get_one::<String>("target").unwrap();
+            let body = json!({ "target": { "id": target } });
+            finish(send(server, "PUT", &route, serde_json::to_vec(&body)?, vec![("content-type".into(), "application/json".into())]).await?, pretty)
+        }
+        "unset" => finish(send(server, "DELETE", &route, vec![], vec![]).await?, pretty),
+        "resolve" => finish(get(server, &route).await?, pretty),
+        "isalias" => {
+            // a resolvable name is an alias; a 404 means it's a raw id (or absent). Report the bool.
+            let resp = get(server, &route).await?;
+            emit(&serde_json::to_vec(&json!({ "name": name, "isAlias": resp.status == 200 }))?, pretty)
+        }
+        other => bail!("unknown `alias` subcommand '{other}'"),
+    }
+}
+
+/// `type` (§7) — a convenience wrapper over the scope's `TypeDef` graph, rendered from discovery.
+/// `type list` shows the full graph (issue subtypes AND the rel<> dependency hierarchy); `type show`
+/// one descriptor. Human output by default; an explicit `--output-mode`/`--raw` returns the JSON.
+fn do_type(packs: &[Pack], path: &[String], leaf: &ArgMatches, pretty: bool, json_mode: bool) -> Result<()> {
+    let all: Vec<&TypeDesc> = packs.iter().flat_map(|p| p.types.iter()).collect();
+    match path.get(1).map(String::as_str).unwrap_or("") {
+        "list" => {
+            if json_mode { return emit(&serde_json::to_vec(&all.iter().map(|t| &t.r#type).collect::<Vec<_>>())?, pretty); }
+            for t in &all {
+                let tag = if t.is_abstract { " (abstract)" } else { "" };
+                println!("{}{}", t.r#type, tag);
+            }
+            Ok(())
+        }
+        "show" => {
+            let want = leaf.get_one::<String>("type").unwrap();
+            let t = all.iter().find(|t| &t.r#type == want)
+                .ok_or_else(|| anyhow!("no such type '{want}' (try `bdp type list`)"))?;
+            if json_mode { return emit(&serde_json::to_vec(t)?, pretty); }
+            println!("type: {}{}", t.r#type, if t.is_abstract { "  (abstract)" } else { "" });
+            if let Some(e) = &t.extends { println!("extends: {e}"); }
+            if !t.properties.is_empty() {
+                println!("properties:");
+                for p in &t.properties {
+                    println!("  {} : {}{}", p.name, p.r#type, if p.required { "  (required)" } else { "" });
+                }
+            }
+            for e in &t.edges { println!("edge: --{} → {}", e.flag, e.op); }
+            Ok(())
+        }
+        other => bail!("unknown `type` subcommand '{other}'"),
+    }
+}
+
+/// `pack` (§7) — a convenience wrapper over the scope's `PackageDef` set, rendered from discovery.
+fn do_pack(packs: &[Pack], path: &[String], leaf: &ArgMatches, pretty: bool, json_mode: bool) -> Result<()> {
+    match path.get(1).map(String::as_str).unwrap_or("") {
+        "list" => {
+            if json_mode {
+                let brief: Vec<Value> = packs.iter().map(|p| json!({ "name": p.name, "version": p.version, "mount": p.mount_prefix().join("/") })).collect();
+                return emit(&serde_json::to_vec(&brief)?, pretty);
+            }
+            for p in packs {
+                println!("{} v{}  mount={}  ({} types, {} ops)",
+                    p.name, p.version.as_deref().unwrap_or("?"),
+                    if p.mount_prefix().is_empty() { "/".into() } else { p.mount_prefix().join(" ") },
+                    p.types.len(), p.operations.len());
+            }
+            Ok(())
+        }
+        "show" => {
+            let want = leaf.get_one::<String>("pack").unwrap();
+            let p = packs.iter().find(|p| &p.name == want)
+                .ok_or_else(|| anyhow!("no such pack '{want}' (try `bdp pack list`)"))?;
+            if json_mode {
+                return emit(&serde_json::to_vec(&json!({
+                    "name": p.name, "version": p.version,
+                    "types": p.types.iter().map(|t| &t.r#type).collect::<Vec<_>>(),
+                    "operations": p.operations.iter().map(|o| &o.path).collect::<Vec<_>>(),
+                }))?, pretty);
+            }
+            println!("pack: {} v{}", p.name, p.version.as_deref().unwrap_or("?"));
+            println!("types ({}):", p.types.len());
+            for t in &p.types { println!("  {}", t.r#type); }
+            println!("operations ({}):", p.operations.len());
+            for o in &p.operations { println!("  {}  — {}", o.path, o.summary); }
+            Ok(())
+        }
+        other => bail!("unknown `pack` subcommand '{other}'"),
+    }
 }
 
 /// Walk the matched subcommand chain to the leaf, returning its command path + the leaf matches.

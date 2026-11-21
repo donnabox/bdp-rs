@@ -28,6 +28,12 @@ uuid = { version = "1", features = ["v4"] }
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util"] }
 
+# `bdpd` — the BDP service binary (bdp-cli.md §9): `bdpd serve --backend <inmem|…>`. Supersedes
+# `bdp-issue-serve` (kept for now for continuity).
+[[bin]]
+name = "bdpd"
+path = "src/bin/bdpd.rs"
+
 [[bin]]
 name = "bdp-issue-serve"
 path = "src/bin/serve.rs"
