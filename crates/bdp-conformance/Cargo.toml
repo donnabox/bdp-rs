@@ -17,26 +17,26 @@ publish = false
 # In-tree deps only. Pin: gastownhall/bdp spec/nolinks @ b555931c (resource-model.md §7-8). See DESIGN.md.
 [dependencies]
 bdp-primitives = { path = "../bdp-primitives" }
-# The wire transport + the sibling-lane backends are OPTIONAL, gated by `full-grid`. They have not
-# yet been scrubbed to the v0.2.2 unified `Resource`, so the DEFAULT build (inmem + postgres over
-# Direct) must not pull them in. Flip `full-grid` on once bdp-protocol/fs/terminus/dolt are scrubbed.
+# The wire transport and fs are OPTIONAL, gated by `full-grid`, so the DEFAULT build stays a
+# dependency-light Direct-only run. Both are now at v0.2.3, so `full-grid` is live — it was dark
+# while bdp-protocol was pre-0.2.2. terminus and dolt are GONE from the grid: those backends are
+# other lanes and still pre-0.2.2, so they cannot answer the 0.2.3 suite at all.
 bdp-protocol = { path = "../bdp-protocol", optional = true }
 bdp-fs = { path = "../bdp-fs", optional = true }
-bdp-terminus = { path = "../bdp-terminus", optional = true }
-bdp-dolt = { path = "../bdp-dolt", optional = true }
 bytes = "1"
 serde_json = { version = "1", features = ["raw_value"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync"] }
 
 [features]
-# The full 4-backend × 3-transport grid (bdp-protocol wire + fs/terminus/dolt subjects).
-full-grid = ["dep:bdp-protocol", "dep:bdp-fs", "dep:bdp-terminus", "dep:bdp-dolt"]
+# The full 3-backend × 3-transport grid: inmem · fs · postgres over Direct · Protocol · Mixed.
+full-grid = ["dep:bdp-protocol", "dep:bdp-fs"]
 
 [dev-dependencies]
-# The v0.2.2-scrubbed backends exercised as Direct subjects (default run).
+# The three v0.2.3 backends. inmem and postgres are the default (Direct-only) run; fs joins them
+# under `full-grid`, where all three also run over the wire.
 bdp-inmem = { path = "../bdp-inmem" }
 bdp-postgres = { path = "../bdp-postgres" }
 tempfile = "3"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync"] }
-# Only to apply the (idempotent) pg migration before the pg columns run.
+# Only to probe whether postgres is reachable; the migrations are embedded in PgScope::connect.
 tokio-postgres = "0.7"

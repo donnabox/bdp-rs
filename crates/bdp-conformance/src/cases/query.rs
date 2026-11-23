@@ -67,7 +67,7 @@ fn list_returns_matching_ids<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a,
         tri!(need(s.put(b.clone(), marked(ctx, &marker, json!({"n": 2})), Guards::default()).await, "put b"));
 
         let filter = Filter(vec![ListCondition::Compare {
-            field: fp(&["properties", "marker"]),
+            field: fp(&["body", "marker"]),
             op: CompareOp::Eq,
             value: raw(json!(marker)),
         }]);
@@ -94,8 +94,8 @@ fn list_conjunction_filter<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, O
         tri!(need(s.put(closed.clone(), marked(ctx, &marker, json!({"status": "closed"})), Guards::default()).await, "put closed"));
 
         let filter = Filter(vec![
-            ListCondition::Compare { field: fp(&["properties", "marker"]), op: CompareOp::Eq, value: raw(json!(marker)) },
-            ListCondition::Compare { field: fp(&["properties", "status"]), op: CompareOp::Eq, value: raw(json!("open")) },
+            ListCondition::Compare { field: fp(&["body", "marker"]), op: CompareOp::Eq, value: raw(json!(marker)) },
+            ListCondition::Compare { field: fp(&["body", "status"]), op: CompareOp::Eq, value: raw(json!("open")) },
         ]);
         let ids = tri!(need(s.list(&filter, Page::default()).await, "list"));
         match ids.as_slice() {
@@ -115,7 +115,7 @@ fn list_paging_limit<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome
         tri!(need(s.put(b.clone(), marked(ctx, &marker, json!({})), Guards::default()).await, "put b"));
 
         let filter = Filter(vec![ListCondition::Compare {
-            field: fp(&["properties", "marker"]),
+            field: fp(&["body", "marker"]),
             op: CompareOp::Eq,
             value: raw(json!(marker)),
         }]);

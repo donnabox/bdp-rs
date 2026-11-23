@@ -31,6 +31,14 @@ pub struct CapSet {
     /// `Unversioned` advertised ⇒ the scope mints no revisions (write refs unpinned, no time-travel
     /// get, no revision-bearing changefeed). Revision cases relax for such a subject.
     pub unversioned: bool,
+    /// `Tombstones` advertised ⇒ deletion is TERMINAL: a retired id reads `Erased` (410), a
+    /// `create`/`put` over it is `IdentityTaken`, and the id is never reused. NOT advertised ⇒ a
+    /// delete frees the id, so the same reads are `NotFound` (404) and a re-create succeeds.
+    ///
+    /// Note the polarity against `unversioned` above: this one is PRESENCE = the stronger behavior,
+    /// because it is an ordinary capability. `unversioned` is presence = the relaxation, because it
+    /// mirrors the spec's own `revisionModel` enum. Both appear here, so a case can require either.
+    pub tombstones: bool,
     pub create_server_id: bool,
     pub create_client_id: bool,
     pub patch_if_match: bool,
@@ -67,6 +75,7 @@ impl CapSet {
                 PC::Evaluate(_) => s.present.push(CapKind::Evaluate),
                 PC::Call(_) => s.present.push(CapKind::Call),
                 PC::Unversioned(_) => s.unversioned = true,
+                PC::Tombstones(_) => s.tombstones = true,
                 // OPEN enum — an unknown future capability is simply not gated on.
                 _ => {}
             }
@@ -98,6 +107,11 @@ pub struct Requirements {
     pub needs_unversioned: bool,
     /// Case needs `delete` to advertise the `if_match` revision guard.
     pub needs_delete_if_match: bool,
+    /// Case needs terminal deletion — the `Tombstones` capability. Skipped on a scope that frees
+    /// the id, where the same read is a 404 rather than a 410.
+    pub needs_tombstones: bool,
+    /// Case needs a scope that does NOT keep tombstones (it tests the relaxation itself).
+    pub needs_no_tombstones: bool,
 }
 
 impl Requirements {
@@ -114,6 +128,14 @@ impl Requirements {
     }
     pub fn delete_if_match(mut self) -> Self {
         self.needs_delete_if_match = true;
+        self
+    }
+    pub fn tombstones(mut self) -> Self {
+        self.needs_tombstones = true;
+        self
+    }
+    pub fn no_tombstones(mut self) -> Self {
+        self.needs_no_tombstones = true;
         self
     }
 }
@@ -133,6 +155,12 @@ pub fn gate(req: &Requirements, caps: &CapSet) -> Option<String> {
     }
     if req.needs_delete_if_match && !caps.delete_if_match {
         return Some("unsupported: delete does not advertise if_match".to_string());
+    }
+    if req.needs_tombstones && !caps.tombstones {
+        return Some("relaxed: scope does not advertise Tombstones (a delete frees the id)".to_string());
+    }
+    if req.needs_no_tombstones && caps.tombstones {
+        return Some("n/a: scope keeps tombstones (deletion is terminal)".to_string());
     }
     None
 }

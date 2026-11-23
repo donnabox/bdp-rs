@@ -92,33 +92,88 @@ fn delete_if_rev_mismatch<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Ou
 }
 
 // ---- tombstone discipline (Erased vs NotFound) -------------------------------
+//
+// These two cases gate on the `Tombstones` CAPABILITY, not on versioned-ness. They used to gate on
+// `versioned`, which was only ever a proxy: a tombstone is a revision, so an unversioned scope
+// cannot keep one — but the converse does not follow, and a versioned scope that chose not to keep
+// tombstones would have been tested against the wrong expectation. The capability says it directly,
+// so the gate now asks the question it means to ask.
 
-/// On a VERSIONED scope, a deleted resource reads back as `Erased{at}` (a tombstone revision), not
-/// `NotFound` — the history is retained.
-fn erased_on_versioned_delete<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome> {
+/// Where deletion is TERMINAL, a deleted resource reads back as `Erased{at}` — a tombstone, 410 —
+/// and NOT as `NotFound`. The distinction is the whole point: a client must be able to tell "this
+/// was retired" from "this was never here".
+fn erased_on_delete<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome> {
     Box::pin(async move {
         let rid = ctx.rid("erz");
         tri!(need(s.put(rid.clone(), ctx.body("issue", json!({}), json!({})), Guards::default()).await, "put"));
         tri!(need(s.delete(rid.clone(), Guards::default()).await, "delete"));
         match s.get(&rid, None).await {
             Err(BdpError::Erased { .. }) => Outcome::Pass,
-            Err(BdpError::NotFound(_)) => Outcome::Fail("versioned delete read back as NotFound; expected Erased tombstone".into()),
-            Err(e) => Outcome::Fail(format!("expected Erased after versioned delete, got {e:?}")),
+            Err(BdpError::NotFound(_)) => Outcome::Fail(
+                "a scope advertising Tombstones read a retired id back as NotFound; expected Erased".into(),
+            ),
+            Err(e) => Outcome::Fail(format!("expected Erased after delete, got {e:?}")),
             Ok(_) => Outcome::Fail("deleted resource still readable".into()),
         }
     })
 }
 
-/// On an UNVERSIONED scope, a deleted resource reads back as `NotFound` (no tombstone to retain).
-fn notfound_on_unversioned_delete<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome> {
+/// Where deletion is terminal, the IDENTITY is terminal too: a `create` or `put` over a retired id
+/// is refused `IdentityTaken` and never revives it. This is the half of the rule that is NOT
+/// revision-dependent, and the half a resurrection bug breaks while the 410 above still passes.
+fn retired_identity_is_terminal<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome> {
+    Box::pin(async move {
+        let rid = ctx.rid("term");
+        tri!(need(s.put(rid.clone(), ctx.body("issue", json!({"v": 1}), json!({})), Guards::default()).await, "put"));
+        tri!(need(s.delete(rid.clone(), Guards::default()).await, "delete"));
+
+        match s.put(rid.clone(), ctx.body("issue", json!({"v": 2}), json!({})), Guards::default()).await {
+            Err(BdpError::IdentityTaken(_)) => {}
+            Err(e) => return Outcome::Fail(format!("put over a retired id: expected IdentityTaken, got {e:?}")),
+            Ok(_) => return Outcome::Fail("put over a retired id SUCCEEDED — the identity was revived".into()),
+        }
+        // `create` at the same id must agree: one id-taken answer, however the caller asks.
+        match s.create(Some(rid.id.clone()), ctx.body("issue", json!({"v": 3}), json!({}))).await {
+            Err(BdpError::IdentityTaken(_)) => {}
+            Ok(br) if br.not_implemented => {} // create not offered: nothing to check here
+            Err(e) => return Outcome::Fail(format!("create over a retired id: expected IdentityTaken, got {e:?}")),
+            Ok(_) => return Outcome::Fail("create over a retired id SUCCEEDED — the identity was revived".into()),
+        }
+        // And it is still a tombstone, not something the refused writes resurrected.
+        match s.get(&rid, None).await {
+            Err(BdpError::Erased { .. }) => Outcome::Pass,
+            other => Outcome::Fail(format!("after the refused writes the id should still be Erased, got {other:?}")),
+        }
+    })
+}
+
+/// Where the scope does NOT advertise `Tombstones`, a deleted resource reads back as `NotFound` —
+/// there is no tombstone to retain — and the id is free again. Asserting the id is reusable is what
+/// makes this a test of the relaxation rather than just of the 404.
+fn notfound_without_tombstones<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome> {
     Box::pin(async move {
         let rid = ctx.rid("nf");
-        tri!(need(s.put(rid.clone(), ctx.body("issue", json!({}), json!({})), Guards::default()).await, "put"));
+        tri!(need(s.put(rid.clone(), ctx.body("issue", json!({"v": 1}), json!({})), Guards::default()).await, "put"));
         tri!(need(s.delete(rid.clone(), Guards::default()).await, "delete"));
         match s.get(&rid, None).await {
-            Err(BdpError::NotFound(_)) => Outcome::Pass,
-            Err(e) => Outcome::Fail(format!("expected NotFound after unversioned delete, got {e:?}")),
-            Ok(_) => Outcome::Fail("deleted resource still readable".into()),
+            Err(BdpError::NotFound(_)) => {}
+            Err(BdpError::Erased { .. }) => {
+                return Outcome::Fail(
+                    "a scope that does not advertise Tombstones answered Erased (410); without the \
+                     capability a retired id must read NotFound (404)"
+                        .into(),
+                )
+            }
+            Err(e) => return Outcome::Fail(format!("expected NotFound after delete, got {e:?}")),
+            Ok(_) => return Outcome::Fail("deleted resource still readable".into()),
+        }
+        // The id is reusable — the cost of the relaxation, and why it must be advertised.
+        match s.put(rid.clone(), ctx.body("issue", json!({"v": 2}), json!({})), Guards::default()).await {
+            Ok(br) if br.not_implemented => Outcome::Pass,
+            Ok(_) => Outcome::Pass,
+            Err(e) => Outcome::Fail(format!(
+                "without Tombstones a deleted id is free again, so re-writing it must succeed; got {e:?}"
+            )),
         }
     })
 }
@@ -207,14 +262,19 @@ pub fn cases() -> Vec<Case> {
             run: delete_if_rev_mismatch,
         },
         Case {
-            id: "errors/erased-on-versioned-delete",
-            requires: Requirements::new(&[Delete, Put, Get]).versioned(),
-            run: erased_on_versioned_delete,
+            id: "errors/erased-on-delete",
+            requires: Requirements::new(&[Delete, Put, Get]).tombstones(),
+            run: erased_on_delete,
         },
         Case {
-            id: "errors/notfound-on-unversioned-delete",
-            requires: Requirements::new(&[Delete, Put, Get]).unversioned(),
-            run: notfound_on_unversioned_delete,
+            id: "errors/retired-identity-is-terminal",
+            requires: Requirements::new(&[Delete, Put, Get]).tombstones(),
+            run: retired_identity_is_terminal,
+        },
+        Case {
+            id: "errors/notfound-without-tombstones",
+            requires: Requirements::new(&[Delete, Put, Get]).no_tombstones(),
+            run: notfound_without_tombstones,
         },
         Case {
             id: "errors/list-over-limit-condition",
