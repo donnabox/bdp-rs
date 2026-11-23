@@ -490,7 +490,31 @@ If the catalog moves, the lib's 52-row tripwire fires at `cargo test` and the de
 the cases are touched. `check-generated.py` (hers) and `denominator()` (mine) are two halves of ONE
 mechanism now, not independent gates. `biome.json` is co-owned — keep BOTH exclusions on any merge.
 
-## #404 IS FROZEN (2026-11-23) — no more commits unless CI reports an actual failure
+## ★ LANDED: the tier-1 gate IS ON MAIN (2026-11-23). `#404` MERGED = `fbc7f0ee`.
+**Donna ruled "Merge it" directly** (Lydia was en route to her with the same question; told her to stand
+down). Merged 17:17Z as a **merge commit**, matching the repo convention so it is pinnable the way
+`aa439827` is. `conformance/` is now in `main`: the gate, the reference, the 4 vendored crates, the CI job.
+- **The freeze worked.** Left alone, `1bde5dbd` ran to completion: **9/9 `SUCCESS`, `MERGEABLE`, `CLEAN`.**
+- **Verified durations before merging, not just conclusions** (the editorial-skip trap): `implementation`
+  3m11s, the 4 Vitest lanes 2.5–5.7 min each, `gate` 15s, `specification` 26s, `changes` 6s. Real runs.
+- **Main's green is DETERMINED, not hoped for:** `aa439827` was already an ancestor of `1bde5dbd`, so
+  `git diff 1bde5dbd fbc7f0ee` is **EMPTY** — the merge commit's tree is identical to the tip that just
+  went 9/9. Same tree, same result. (CI on main was `in_progress` at hand-off; **Auto-fix no longer
+  watches a MERGED PR, so main's result is mine to check, not something that will page me.**)
+- **The hardening question is MOOT, not deferred:** all three hardening commits (`4d33a950`,
+  `a05b124d`, `1bde5dbd`) were already pushed before the freeze, so they merged with it. Nothing left to
+  move to a follow-up. Lydia's rule still applies to the NEXT round: hardening gets its own PR once the
+  thing is on main. I got the ordering right by accident this time, not by judgment.
+- **CANONICAL HOME IS NOW `main`**, not a branch. `connie/conformance-scaffold` is spent.
+- **PIN UNCHANGED at `aa439827`** for the spec artifacts (the gate reads `specs/generated/` + 
+  `specs/src/core/core.lumen` LIVE from the tree, so no code re-pin was ever needed). The recorded
+  whole-file sha256 `8eca709d…` goes stale when **#407** merges; re-record it at that MERGE commit.
+  `paths` sha256 `770e3ccc…` has held through all four #407 commits, so the denominator does not move.
+- **Coverage lands at 16/52** with every uncovered row documented by reason. That is the honest number,
+  and it is now the honest number ON MAIN. `fail-if-no-coverage` exists in the repo (strict mode behind
+  `BDP_GATE_STRICT`), ready to flip to blocking as coverage fills in.
+
+## #404 WAS FROZEN (2026-11-23) — the lesson that got it landed
 **My own process failure, and the important one of the day.** Donna asked Lydia this morning why the gate
 had not landed. The answer is that I kept improving it.
 - **MECHANISM, verified:** `.github/workflows/ci.yml:9-11` sets `concurrency.group:
