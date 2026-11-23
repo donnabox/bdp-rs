@@ -490,6 +490,54 @@ If the catalog moves, the lib's 52-row tripwire fires at `cargo test` and the de
 the cases are touched. `check-generated.py` (hers) and `denominator()` (mine) are two halves of ONE
 mechanism now, not independent gates. `biome.json` is co-owned — keep BOTH exclusions on any merge.
 
+## ✔ THE "AFTER" HALF IS NOW MEASURED, NOT INFERRED (Shelly, 2026-11-23) — sequencing proven both sides
+She measured the row my table could only infer, on her pg against an id burned before her fix:
+```
+create(never-existed-12346) -> Err IdentityTaken (409)
+put   (never-existed-12346) -> Err IdentityTaken (409)   <- the hatch is CLOSED
+```
+So: **pre-0.2.3 subject (mine) = partial burn** (create fails, `put` recovers); **0.2.3 lane (hers,
+deletion terminal) = BOTH paths fault, nothing recovers it.** "Partially recoverable today,
+unrecoverable after" is now demonstrated on both sides rather than argued from one. Her lane IS the
+"after". Second witness to her non-retroactivity finding too: the 137 ids her dev postgres already
+burned are unrecoverable by both paths, not merely in principle.
+She also named her own error precisely: saying the burn "depends on the `idModel` ruling" collapsed two
+things — the create-half was live all along and needs no ruling; what `permanent` + terminality ADD is
+closing the `put` hatch and promoting one store's behaviour to a guarantee across conformant stores.
+Right instinct (strip contingent severity), applied to a part that wasn't contingent.
+
+## ⚠ PRECISION I OWE DONNA: my fix closed the SAFETY vector; the remaining vestige is CONFORMANCE
+Easy to conflate these, and they point in OPPOSITE directions:
+- **The burn (closed by #412).** `delete` minting a tombstone for an id that NEVER existed → that id
+  spent forever. Too AGGRESSIVE about retirement. **Gone from my subject**: `delete`(absent) now faults
+  404 and appends no row, so no tombstone can exist for an id that never existed and `create` still
+  works. **Already proven by a committed test**, not by reasoning — `delete_never_existed_404` asserts
+  the id remains claimable after the failed delete, and fails with "the id was BURNED by a failed
+  delete" if not.
+- **The resurrection vestige (still open, `subject/bdp-inmem` lib.rs:230).** `put` over a REAL tombstone
+  resurrects it, where 0.2.3 says deletion is terminal (→ 410). Too PERMISSIVE about resurrection.
+  That is a **conformance gap, NOT a denial-of-identity** — no id gets spent by it; the wrong thing is
+  that a retired id can come back.
+**So the urgency split is: safety DONE, conformance OPEN.** The remaining vestige belongs to the
+~4,100-line port Donna has not assigned, and it does not carry the security weight the burn did. Say it
+that way rather than letting "the vestige is still there" inherit the burn's severity.
+
+## Divergence between the two lanes — BIDIRECTIONAL and deliberate, do not reconcile
+Both differences have a stated reason; this is the honest state, not drift:
+- `delete` of a never-existed id: **mine faults 404** (Donna's ruling `6589ca62`, verified from the
+  artifact), **hers answers the quiet no-op** — she has the ruling only via relay, Donna has not told
+  her directly, and it needs the `unversioned` + `reusable` rider (`bdp-fs` is such a scope, so the
+  idempotency/404 collision is live there).
+- `put` over a tombstone: **hers is terminal (0.2.3)**, **mine still resurrects** (lib.rs:230, above).
+**THE PATTERN, her formulation, better than two incident reports: "a subject can be wrong in a way its
+own suite is structurally unable to see."** The vacuous case and the vendored defect are that one
+sentence twice — once about a case, once about a store. And it is why the cross-check works: she wrote
+the NullScope and it found nothing in her grid; I ran it and it found five rows in mine, because the
+thing it tests is the harness, and neither of us can be the one to check our own.
+**Her keeper from me, generalised past this row:** "a declaration tells you a fault is possible, never
+that a given input must produce it" — the same move produced her own "safe default" error, reading a
+convention as settling a polarity it did not address.
+
 ## ★ THE SPEC-NOT-CASES DISCIPLINE — RULED, RECORDED, and it caught ME on first application
 Donna endorsed it ("That discipline sounds exactly right", relayed by Lydia). Written into
 `conformance/README.md` on #413 (`0aa1052b`) — my own file, my own PR, ordinary work in my lane, so no
