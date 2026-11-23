@@ -490,6 +490,67 @@ If the catalog moves, the lib's 52-row tripwire fires at `cargo test` and the de
 the cases are touched. `check-generated.py` (hers) and `denominator()` (mine) are two halves of ONE
 mechanism now, not independent gates. `biome.json` is co-owned — keep BOTH exclusions on any merge.
 
+## ★★★ DONNA GAVE THE GO (direct, in-session: "Yes, confirmed") — TWO PRs UP (2026-11-23)
+Authorization came from Donna HERSELF in this session, answering my direct question — NOT via a relay.
+(Lydia separately relayed "Go to Connie. Go to Shelly." and flagged her own chain-of-custody; moot,
+since I already had Donna's own word. Shelly refused to relay at all. Both were right to.)
+**SCOPE OF THE GO:** the vendoring ruling (crates suite-internal, owned in `gastownhall/bdp`, no
+external contract; propagation scoped to the covered surface), the four changes, and `patch/415`.
+**NOT COVERED, do not infer it: who closes the ~4,100-line 0.2.3 subject port.** Still unanswered.
+
+### `#412` — `fix(subject): a no-change delete must mint nothing` (branch `connie/delete-no-change`)
+The denial-of-identity fix, deliberately ALONE — an urgent safety fix does not get bundled with a
+directory rename. `subject/bdp-inmem`: `head.is_none()` → `Err(NotFound)`; already-retired →
+return the existing tombstone `Rev`, mint nothing. Cases: `delete/404` (faults NotFound AND asserts
+the id is still claimable — the safety property without the contested status), `delete idempotent`
+(retry reports the same rev; claims no row, exists so `delete/404` can't be satisfied by a subject
+that faults on every delete), and `delete+erased` de-vacuumed.
+**Spec basis VERIFIED FROM THE ARTIFACT, not the relay:** Donna's own commit `6589ca62` on #411 adds
+the normative line — already-retired is the idempotent case returning the same tombstone Rev without
+faulting (why `delete` alone declares no 410); never-existed faults 404 and MUST NOT mint. Reading the
+committed spec is not taking a peer's word, and implementing to it is the job.
+
+### `#413` — `refactor(conformance)!: subject/ ownership, patch/415, anti-vacuity` (STACKED on #412)
+Based on `connie/delete-no-change`, not `main`, because the rename touches every file #412 modifies.
+1. `vendor/` → `subject/` + the no-contract position in the workspace manifest AND README; retired
+   re-vendor/vendor-vs-upstream language replaced by "fixing the subject is in scope".
+2. **`patch/415`**: media-type check at the top of `do_patch` (media type only, parameters ignored;
+   a MISSING Content-Type is NOT rejected — unstated ≠ wrong). Plus a case asserting the correct type
+   is still accepted, so 415 can't be satisfied by a subject that 415s everything.
+3. **ANTI-VACUITY BACKSTOP** (`NullScope`, adapted from Shelly's `null_subject.rs`): refactored
+   `collect_cases()` out of `run_cases()` so the same list runs against a subject that advertises
+   everything and implements nothing.
+4. `seed()` helper — every case needing a pre-existing resource verifies its seed.
+**COVERAGE 16/52 → 18/52** (`delete/404`, `patch/415`).
+
+### ⚠ THE BACKSTOP FOUND SOMETHING ON ITS FIRST RUN — and the category matters
+It reported 5 rows covered by a null scope: the four malformed-id 400s + `patch/415`. **NOT vacuous.**
+Verified both are produced BEFORE any scope call — `Route::Unroutable` → 400 in route parsing
+(server.rs:70) and the 415 check at server.rs:201 vs `self.scope.patch` at :215. The **Server** makes
+them and the Server IS implemented; `NullScope` nulls the SCOPE, not the whole subject. So the test's
+premise was too strong. Encoded the distinction as `SCOPE_INDEPENDENT_ROWS` — asserted EXACTLY in both
+directions (nothing outside it may survive a null scope; everything in it still must, so an entry that
+becomes scope-dependent is caught rather than masking a vacuous case). **Useful fact about the gate's
+own composition: 5 of 18 covered rows exercise the protocol layer, not the store.** Widening the
+assertion instead would have been the same "assert the weaker property" error a fifth time.
+
+### RED-THEN-GREEN PROVEN for both fixes (Shelly's rule, now standing practice)
+- delete fix removed → `delete/404: expected NotFound (404) deleting a never-created id, got Ok(..rev: Some(..))`
+- 415 check disabled → `patch/415 (raw): expected 415 on a merge-patch body, got 422` — which also
+  confirms the 422 fallthrough I'd originally mistaken this row for.
+Both restored, all green (5 lib + 2 gate + reference liveness).
+**mtime trap again:** restore with `cp` + **`touch`**, or cargo re-runs the stale binary.
+**Shared-checkout pathspec trap, NEW variant:** `git commit -- conformance/subject` EXCLUDED the staged
+`conformance/vendor` DELETIONS, leaving both trees tracked. A rename needs BOTH sides in the pathspec
+(or amend with no pathspec once only the intended changes are staged). Caught it with `git ls-tree`.
+
+### Still open / NOT done
+- Who closes the 0.2.3 subject port (~4,100 lines, exists on `cleanroom-v023`). Donna unanswered.
+- `put`-over-tombstone resurrection vestige (`inmem` lib.rs:230) — part of that port, untouched.
+- `get/410` re-key once #411 merges (retire-or-pending; expectation not false, conditionality is new).
+- Re-pin the `core.openapi.json` digest at #411's MERGE commit; denominator will go 52 → 54 and the
+  tripwire will fire correctly (verified: adds exactly `op/put/fault/410`, `op/patch/fault/410`).
+
 ## FIXED UPSTREAM (`773fae8`) BUT STILL LIVE IN THE SUITE — the hold is what keeps it live
 Shelly probed it on `cleanroom-v023`: **live in BOTH pg and inmem** (bdp-fs was already correct, by her
 reasoning about it there and not checking the family — her stated lesson). Fixed as **`773fae8`**:
