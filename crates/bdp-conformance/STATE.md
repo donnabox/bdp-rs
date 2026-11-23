@@ -490,6 +490,53 @@ If the catalog moves, the lib's 52-row tripwire fires at `cargo test` and the de
 the cases are touched. `check-generated.py` (hers) and `denominator()` (mine) are two halves of ONE
 mechanism now, not independent gates. `biome.json` is co-owned — keep BOTH exclusions on any merge.
 
+## ★★ DENIAL OF IDENTITY — CONFIRMED BY PROBE, and it gets WORSE under 0.2.3 (2026-11-23)
+Lydia escalated my delete-on-never-created finding: under `permanent`, anyone who can call `delete` can
+permanently burn any id. **Probed the WHOLE chain rather than relaying it. Confirmed, with a nuance she
+did not predict:**
+```
+step1 delete(never-created): ok=true                     <- tombstone minted from nothing
+step2 create(after burn):    Err(AlreadyExists(victim))  <- identity-taken, PERMANENTLY
+step3 put(after burn):       ok=true                     <- !!! the put SUCCEEDS
+```
+- **`create` at a burned id is refused forever.** A bare `delete` — one call, no prior resource —
+  permanently denies `create` at any id in the space. Denial-of-identity confirmed.
+- **BUT THE BURN IS CURRENTLY PARTIAL: `put` still succeeds**, because the pre-0.2.3 subject RESURRECTS
+  (exactly the "resurrection vestige" Shelly's `203be27` removes). So today there is an escape hatch —
+  the id is unusable by `create` but still writable by `put`.
+- **⚠ UNDER 0.2.3 THE ESCAPE HATCH CLOSES AND THE BURN BECOMES TOTAL.** Deletion is terminal, so
+  `put` over a tombstone becomes **410**. Then neither `create` (409) nor `put` (410) can ever use the
+  id: an unrecoverable burn reachable by a single `delete`.
+- **ORDERING CONSEQUENCE FOR DONNA (mine, not Lydia's): the vulnerability gets STRICTLY WORSE exactly
+  when the subject is ported to 0.2.3 and when `permanent` becomes a claimable guarantee (#411).** So the
+  delete-on-missing fix must land **with or BEFORE** the 0.2.3 port, not after it. Porting first converts
+  a partial burn into a total one.
+- **This also promotes `delete/404` above `patch/415`**: it is not a coverage nicety, it is the safety
+  fix. And the fix is in the vendored subject, so **it is blocked behind the SAME vendoring hold** —
+  which is now the strongest reason to want that ruling.
+**INDEPENDENTLY CONFIRMED HER SPEC-SILENCE CLAIM, and found the clause that makes it severe.**
+`core.lumen:1116-1119` is all there is for `delete`: the description says "Retire a Resource, minting a
+final (tombstone) revision. **Idempotent.**" and the three `/// normative:` lines cover the wire body,
+delete-is-not-erasure, and dangling references. **None says when the declared `404` is produced, and none
+says what happens when the target never existed.** "Idempotent" is ambiguous between *deleting twice*
+(same tombstone — reasonable) and *deleting what never existed* (a different case); the subject took the
+second reading, which the spec permits by silence.
+- **The clause that converts the quirk into a permanent burn is `:1118`: "a deleted resource's id stays
+  accounted for … and *the id is never reused*."** Given that, tombstoning a never-existent id spends it
+  forever by normative rule, not by implementation accident.
+- **Textual argument that 404 was intended:** "**Retire a Resource**" presupposes a Resource exists.
+- Lydia is taking it to Donna as a spec question. Her read that `delete`'s declared 404 is currently
+  **unreachable** matches my corrected record — a declared fault no implementation can produce.
+
+## #411 SHOULD STILL MERGE (Lydia, and I agree) — the `idModel` gap is SEQUENCING, not a defect
+Blocking spec correctness on subject capability IS the whole-spec propagation gate Donna rejected in
+favour of covered-surface scoping. So the honest outcome: the denominator grows to 54 while the three 410
+rows go **uncovered-with-reason** — which is what `fail-if-no-coverage` exists to SHOW, not to prevent.
+**On my `get/410` case — RE-KEY, not delete** (Britt's amended rule; its expectation is not false,
+terminality still holds under `permanent`). But there is nothing to key on until the subject has a
+scope-level capabilities document, so: **retire-or-mark-pending and record the row uncovered**, rather
+than leave a case asserting unconditionally what the spec now grants conditionally.
+
 ## DENOMINATOR MOVES 52 → 54 on PR #411 (`lydia/id-model` @`3a3c34a6`, OPEN, stacked on #407)
 My 410 discrepancy was REAL and **Donna ruled it the SPEC's fault, not the implementation's** — `put` and
 `patch` now declare 410. **VERIFIED every one of Lydia's numbers against the branch (she invited it):**
