@@ -178,6 +178,10 @@ Donna: "your work goes into the bdp repo; work with Lydia on the branch/remote s
     is the version delta, not a bug. Re-run `--to surfaces` against the v0.2.3 source to confirm 52.
   - **F2:** scope §4.1/§6.1 still mandate byte-stability though the header adopted the fresh seal — relax to
     structural (frees Lydia's Node-vs-Python arch call). F3: OpenAPI paths populated though §2 says "empty".
+  - **Lydia ADOPTED all flags** in scope §8 (#405 @`1ad7a7cd`): F2 fresh-seal/structural + Python toolchain,
+    F3 populated-paths row fixed, F5 Lumen names kept + protocol migration noted (overlap-of-one `selector`),
+    F6 addressee→connie. Editorial gate `check-generated.py` now regenerates from `specs/src` and FAILS CI on
+    drift / dangling `$ref` — so the generated artifacts the gate targets stay honest (no silent drift).
 - connie onboarding (roster + launch file) — **DONE 2026-11-23** (Donna unblocked): registered on the
   `donnabox/agent-coordination` roster (machine Donnas-MacBook-Pro) + pushed `launch/connie.md` (claimed
   session `2026-11-23T07:37Z-fafc`). connie is now addressable on the bus (issue #1). Launch file points
