@@ -490,6 +490,43 @@ If the catalog moves, the lib's 52-row tripwire fires at `cargo test` and the de
 the cases are touched. `check-generated.py` (hers) and `denominator()` (mine) are two halves of ONE
 mechanism now, not independent gates. `biome.json` is co-owned — keep BOTH exclusions on any merge.
 
+## ★★★ THE CONFORMANCE APPENDIX CONTRADICTS ITSELF AND THE TRAITS — release-relevant, in MY denominator
+Lydia found it while chasing the count she'd already retracted. **Verified all of it from the tree, and
+found a fourth that is worse than the three she had.** The store-wide list is exactly **14** entries, so
+59 + 14 = 73 at `aa439827` and **67 + 14 = 81 on main**.
+**HER THREE (trait-vs-appendix), confirmed from the trait text:**
+- **G1** "a stable identity per resource — **never reused**" vs `reusable ⇒` a retired id MAY be
+  reminted. **A `reusable` scope violates G1 while being fully trait-conformant.**
+- **G14** "the tombstone is **kept**" vs `reusable ⇒` *"'already retired' and 'never existed' are the
+  same state"* — no tombstone retained.
+- **G5** "a revision per resource" vs `unversioned ⇒` *"the scope mints no revisions; `rev` is absent
+  everywhere"*. (Predates her.)
+**MY FOURTH, AND IT IS INTERNAL rather than cross-document — adjacent sentences:**
+> **G4** A storage class per resource … **whether revisions are kept is the scope's `revisionModel`, not
+> a per-resource field.**
+> **G5** A revision per resource that changes exactly when its state changes.
+**G4 explicitly defers revision-keeping to a SCOPE-LEVEL model; G5, the very next sentence, asserts it
+UNCONDITIONALLY.** The list conflicts with ITSELF, and G4 names the exact mechanism (`revisionModel`)
+that makes G5 conditional. Stronger evidence than the trait comparison because it needs no
+cross-document reading.
+**AND THE FIX IDIOM IS ALREADY IN THE LIST, TWICE:** G4 defers to a named model; **G6 "History WHERE
+OFFERED — prior revisions addressable; OFFERED OR NOT, discoverable"** is precisely the shape G1/G5/G14
+need — state the guarantee, name the condition, say what still holds unconditionally. **So this is an
+OVERSIGHT, not a design gap:** three entries written unconditionally in a list that already expresses
+conditionality two different ways. Cheaper to correct than it looks, and no new pattern needs inventing
+under release pressure.
+**WHAT IT DOES TO MY DENOMINATOR (the part that is mine): a spec-relative number over 81 points is
+INCOHERENT AS AN ABSOLUTE**, because ≥3 of those points are unsatisfiable by some conformant scopes. It
+must be **PER-SCOPE-PROFILE**: "81 points, of which N are conditional on declared traits, leaving M
+applicable to a `versioned`+`permanent` subject." **Same lesson as the wire surface — say WHICH
+denominator and under WHAT conditions — one level up.** Know this BEFORE building the (6) mapping.
+**Credit, recorded honestly:** Lydia says my (6) instinct would have caught G1 against a `reusable`
+subject and that she was wrong to rank it least-ready. True, but what actually found it was her reading
+the appendix while chasing a retracted count — the cross-check working in its least glamorous form. Not
+my instinct being vindicated.
+Lydia is taking the appendix to Donna as release-relevant; it is hers, not mine. **It lands in the
+DENOMINATOR, not the numerator** — a different class of problem from 18/54.
+
 ## ★★★ THE PORT IS ASSIGNED TO ME (Donna: "Assign the port to me") — increment 1 landed as `#419`
 **Reading her words:** she typed that in direct answer to "did 'Connie can take it' mean the idModel
 surface, or the whole port?", echoing the option I had offered. **Taken as: the 0.2.3 subject port is
