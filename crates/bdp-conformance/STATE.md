@@ -490,6 +490,60 @@ If the catalog moves, the lib's 52-row tripwire fires at `cargo test` and the de
 the cases are touched. `check-generated.py` (hers) and `denominator()` (mine) are two halves of ONE
 mechanism now, not independent gates. `biome.json` is co-owned — keep BOTH exclusions on any merge.
 
+## FIXED UPSTREAM (`773fae8`) BUT STILL LIVE IN THE SUITE — the hold is what keeps it live
+Shelly probed it on `cleanroom-v023`: **live in BOTH pg and inmem** (bdp-fs was already correct, by her
+reasoning about it there and not checking the family — her stated lesson). Fixed as **`773fae8`**:
+inmem +37, postgres +49, cases +74, inmem tests +14. **VERIFIED by reading the diff:** both no-change
+paths now short-circuit before minting — (a) the id never existed, (b) the resource is already retired —
+returning the existing head without a revision, a tombstone, or a change event.
+- **WORSE THAN I FOUND, and she caught it by probing live:** the spurious tombstone was also **PUBLISHED
+  as a `Deleted` change event for a resource that never existed** — an Appendix E.9 breach ("a durable
+  change record per resource per commit, none for a failed or no-change request"), i.e. store-wide, not
+  just a wrong read status. **Does NOT affect my counts: my denominator is ops + ≥400 faults from the
+  OpenAPI; there are no changefeed rows in it, and `pull` (the channel read) is uncovered.** So nothing
+  of mine was falsely satisfied by that breach. Stating it rather than leaving it ambiguous.
+- **A second no-change case I never hit:** a second `delete` of an already-retired resource minted
+  ANOTHER revision and ANOTHER `Deleted` event — one logical change, two events. Her own
+  `delete-idempotent` case missed it by asserting the second delete SUCCEEDS without checking it minted
+  nothing. That is "does each case fail on its own terms" again.
+- **⚠ THE SUITE'S SUBJECT IS STILL VULNERABLE.** `grep -c 'NO-CHANGE DELETE MINTS NOTHING'
+  conformance/vendor/bdp-inmem/src/lib.rs` = **0**; suite `delete` is still the bare
+  `commit(&[Write::Delete…])`. Her fix is in `donnabox/bdp-rs@cleanroom-v023`, and under the ruling as
+  relayed **nobody re-vendors upward** — so the fix cannot reach the suite without me porting it, which
+  is blocked on the hold. **A confirmed denial-of-identity is live on `gastownhall/bdp` main right now,
+  the fix exists and is proven, and the only thing between them is the unruled vendoring question.**
+
+## ✎ CORRECTING MYSELF ON `delete/404` — third position, and Shelly is right
+My record has moved twice and both were wrong:
+1. ~~"not producible — delete is idempotent"~~ — wrong; I assumed idempotent meant no-op/no-tombstone.
+2. ~~"producible, and the subject FAILS it — a conformance gap on a declared row"~~ — **OVERSTATED.** I
+   inferred a REQUIREMENT from a DECLARATION. The catalog declaring `delete: [400,404,409,412]`
+   establishes that 404 is a possible outcome, **not** that *this* input must produce it. And `delete` is
+   also declared **idempotent**, which argues for a quiet no-op on an absent target.
+3. **HONEST POSITION: `delete/404` is declared with NO normative producer, and whether delete-on-missing
+   must 404 is UNRULED.** Both readings are live (404-with-no-other-producer vs idempotent-no-op).
+   What was unambiguously wrong under EITHER reading is the **minting and publishing** — which is exactly
+   and only what Shelly fixed, routing the status question rather than guessing. Correct call: guessing
+   would have baked a guess into three implementations and then into my gate as a passing row.
+- **CONSEQUENCE FOR MY GATE:** when I add a `delete/404` case it must be **gated / pending-ruling**, NOT
+  left failing against a subject that may turn out to be right. Her advice, taken.
+- This is the same error class a fourth time, in my own reasoning: asserting a stronger conclusion than
+  the evidence supports.
+
+## ✚ ADOPTED RULE (Shelly, and it generalizes my own probe instinct)
+**For each of the five gate fixes: remove the fix, watch the case go RED with the right diagnostic, then
+restore it — before counting the row.** "A case that has never been seen to fail is not yet evidence."
+She proved `errors/no-change-delete-mints-nothing` this way (red on exactly inmem's 3 columns with the
+fix removed, green restored), and her case deliberately asserts only that **nothing is minted and nothing
+published** — never the status — so it stays correct whichever way the 404 question is ruled. That is the
+right shape to copy: assert the part that is invariant under the open ruling.
+I had done this twice already (mutating 415→416; removing the seed from `delete_then_erased`), so this
+makes an instinct into a rule for all five.
+**Also worth noting: her subject fix REMOVES my case's vacuity.** With no tombstone minted from nothing,
+a broken seed now yields 404 and `delete_then_erased` fails instead of passing. But it would then be safe
+only by the SUBJECT's correctness, not by its own assertion — so the seed guard is still required. Safe
+by someone else's correctness is not failing on your own terms.
+
 ## ★★ DENIAL OF IDENTITY — CONFIRMED BY PROBE, and it gets WORSE under 0.2.3 (2026-11-23)
 Lydia escalated my delete-on-never-created finding: under `permanent`, anyone who can call `delete` can
 permanently burn any id. **Probed the WHOLE chain rather than relaying it. Confirmed, with a nuance she
