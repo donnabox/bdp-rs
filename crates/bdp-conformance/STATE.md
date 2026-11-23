@@ -490,6 +490,57 @@ If the catalog moves, the lib's 52-row tripwire fires at `cargo test` and the de
 the cases are touched. `check-generated.py` (hers) and `denominator()` (mine) are two halves of ONE
 mechanism now, not independent gates. `biome.json` is co-owned — keep BOTH exclusions on any merge.
 
+## ★★★ THE PORT IS ASSIGNED TO ME (Donna: "Assign the port to me") — increment 1 landed as `#419`
+**Reading her words:** she typed that in direct answer to "did 'Connie can take it' mean the idModel
+surface, or the whole port?", echoing the option I had offered. **Taken as: the 0.2.3 subject port is
+mine.** I stated the assumption at the top of my report so she can correct it cheaply. Lydia's
+reconciliation also fits and resolves the apparent contradiction: **"part of the port" was about SCOPE;
+"Connie can take it" was an AUTHORIZATION to do it.** A reserved body of work can have a piece — or all
+of it — assigned out without ceasing to have been reserved. Her correction also stands that my inference
+"(2) is reserved by the same logic" was MY logic, not Donna's.
+
+## ★ INCREMENT 1 — `put` CARRIES WRITE GUARDS (`#419`, open). The safety hole goes first, as I argued.
+**THE DEFECT: `put` could not carry a precondition AT ALL.** `BdpScope::put` took no `if_rev`, `do_put`
+read no headers, the client sent none. A client sending `If-Match` got **200** while the write proceeded
+against a stale revision → **LOST-UPDATE VECTOR, and the dangerous kind: the unsafe operation SUCCEEDS**,
+so the client cannot learn it from the result. Same shape as the tombstone-from-nothing burn.
+**Found by the #417 probe** — `put/412` and `put/409` were never "rows awaiting cases"; they were two
+findings, unreachable for want of a TRAIT SIGNATURE.
+**WHAT LANDED:** `Guards { if_revision, if_absent, precondition }` on `put`, **ported from the spec's
+shape** (v023's `Guards`) rather than invented, reusing the suite's existing `ListFilter` for the state
+guard so no new type was needed. The subject enforces both implemented guards **before minting
+anything**: stale `ifRevision` → 412 and writes NOTHING; `ifAbsent` at an occupied id → 409, the same
+fault a `create` collision raises, so a client keeps ONE id-taken handler for the claiming path. **A
+tombstoned id counts as present — spent is not free.**
+- **`If-None-Match` matches `*` ONLY.** Any other value is an entity-tag precondition this scope does not
+  implement and is NOT silently treated as `*` — that would be the same failure again.
+- **THE WIRE CARRIES THEM, which matters more than it looks.** `WireWrite::Put` gained
+  `ifMatch`/`ifAbsent`, mirroring `Patch`. Without it a guarded `put` batched inside `apply` would have
+  had its guard **silently dropped** — same class as a server that accepts `If-Match` and ignores it.
+  `PutCaps` advertises both flags and they round-trip through discovery, keeping
+  advertised⟹implemented honest in BOTH directions.
+**CASES:** `put/412` asserts the fault **AND that the revision did not move** (the status alone would
+pass against a subject that faults AFTER writing); `put/409` the claiming path; plus `put unguarded
+updates` claiming no row, so neither can be satisfied by a subject that faults on every `put`.
+**RED-THEN-GREEN, and the red output IS the vulnerability:** with enforcement disabled,
+`put/412: expected RevisionMismatch (412) … got Ok(.. rev: Some(Rev("be0dedcf…")))` — a NEW revision
+minted despite a stale guard. Not a proxy for the bug; the bug.
+**COVERAGE 18/54 → 20/54.** Whole workspace green incl. the subject's **25 own tests**; 30 call sites
+updated for the signature change (paren-matching fixer, since a regex could not handle the nesting).
+**STAGED DELIBERATELY:** `patch`/`delete` keep bare `if_rev` — a separate mechanical retrofit onto
+`Guards`; their guards already work, so bundling a refactor with a safety fix trades reviewability for
+nothing. `precondition` is carried in the type but NOT enforced (needs a filter evaluator; no declared
+row depends on it).
+
+## Port backlog after increment 1 (my own ordering, not yet ruled)
+2. **`ScopeCapabilities` + `idModel`** — unblocks the 3 × 410 rows, the `get/410` re-key, Lydia's guard
+   rule in Shelly's lane, and the `delete_then_erased` revision/permanence conflation.
+3. **The `put`-over-tombstone resurrection vestige** (`subject/bdp-inmem` lib.rs:230) — 0.2.3 terminality.
+4. **Route the 8 unrouted primitives** (`list`, `export`, `import`, `pull`, `push`, `call`, `cancel`,
+   `revisions`) — ~20 rows, the single biggest coverage move.
+5. Retrofit `patch`/`delete` onto `Guards`; enforce `precondition`.
+6. The rest of the model port (rep envelope, root-addressed patch, `IdentityTaken` rename).
+
 ## ⛔ HOLDING (1): a RELAY now CONTRADICTS Donna's DIRECT word to me — and the clearance is AMBIGUOUS
 Lydia relays Donna saying **"Connie can take it."** But Donna told me **"Part of the port"** HERSELF,
 in this session, one turn earlier. **Every earlier relay today concerned something Donna had not told me
