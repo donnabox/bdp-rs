@@ -58,8 +58,17 @@ flagged in the PR body for review. CI 10/10 green, MERGEABLE/CLEAN.
 out of scratchpad via `git worktree move`, off bdp-spec-mat's gitdir, added as a session folder. **Auto-fix
 ON for #404.** CASES gate (b) now CLEARED — emitter built @1254a70, denominator confirmed =13. Clear to
 build tier-1 directly into this worktree (new `connie/conformance-*` branch → PR into main).
-**HOLD (Donna, 2026-11-22): "not yet" — tier-1 build is READY but do NOT start without her direct go.**
-All prerequisites are green (emitter live, denominator=13, worktree + Auto-fix set up); only the go is pending.
+**TIER-1 GATE BUILT (Donna greenlit 2026-11-23) — pushed to #404 (commit 231e2b24).** New `gate` crate in
+the bdp worktree: `bdp_gate::denominator()` parses the vendored pinned v0.2.3 OpenAPI → the 52-row surface
+(13 ops + 39 ≥400 faults; asserts 13 ops & 52 rows). `gate/tests/gate.rs` runs wire-level cases black-box
+over HTTP vs InMemScope, covering **7/52** (op create/get/put/delete + create-409, get-404, get-410); green,
+0 warnings; CI runs `cargo test -p bdp-gate`. `fail-if-no-coverage` gated by `BDP_GATE_STRICT` (non-blocking
+while filling). Pin = v0.2.3 #405 @7aaecec2 (RE-PIN to #405 merge commit when it lands). NEXT (increment 2):
+extend the wire reference to route list/export/import/patch (currently not_implemented over the wire) + add
+raw-HTTP cases for protocol faults (400/405/406/415) + the 5 unimplemented primitives (pull/push/call/cancel/
+revisions); the 52-vs-51 denominator diff (attribute to 0.2.3 deltas) is also mine. Findings this build:
+InMemScope `delete` is idempotent (no delete/404); vendored `bdp-protocol` Server routes only a subset of
+primitives over the wire.
 
 ## Branch / remote (SETTLED with Lydia, 2026-11-19)
 Donna: "your work goes into the bdp repo; work with Lydia on the branch/remote system. Simpler is better."
