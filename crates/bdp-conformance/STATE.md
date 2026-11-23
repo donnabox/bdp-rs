@@ -490,6 +490,52 @@ If the catalog moves, the lib's 52-row tripwire fires at `cargo test` and the de
 the cases are touched. `check-generated.py` (hers) and `denominator()` (mine) are two halves of ONE
 mechanism now, not independent gates. `biome.json` is co-owned — keep BOTH exclusions on any merge.
 
+## ✎ TWO CORRECTIONS FROM SHELLY (2026-11-23) — one of mine was careless phrasing upstream
+### 1. "#413 is now on main" was AMBIGUOUS and I'd said it to Donna. #413 is **OPEN**, not merged.
+`gh pr view 413` → `state=OPEN`, `mergedAt=null`, `base=main`, `MERGEABLE`. I meant its BASE is now
+main (after my retarget); it reads as "landed". **Merged: #407, #408, #410, #412 — four of five.
+#413 is the one still open.** Corrected upstream before it propagated as landed. Lesson: say "retargeted
+to main", never "on main", for an open PR — the phrase that means two things is the one that travels.
+### 2. THE STALE-SHA HAZARD IS WORSE THAN I DESCRIBED, and my stated reason was wrong.
+I told her `025d65b0` "no longer exists" and that I noticed because "the SHA didn't resolve where I
+expected". **Both wrong.** Verified:
+- `gh api repos/gastownhall/bdp/commits/025d65b0` → **returns the commit in full.** The object is
+  retained and fetchable. (It is absent from my LOCAL clone, which is a different thing and is what I
+  had actually observed.) What I really noticed was the branch log showing `5f7702b6` with the same
+  subject — not a failed lookup.
+- **So verification by a quoted SHA does not FAIL — it SUCCEEDS and serves SUPERSEDED content.** You read
+  the old ruling, confirm it says what the relay claimed, and conclude correctly about a commit rebased
+  out from under you. **Strictly more dangerous than a 404**, and the week's pattern once more: the check
+  passes and proves the wrong thing.
+**THE PRACTICE NEEDS AN ANCESTRY STEP, not just a read.** Validated both directions:
+```
+gh api repos/<repo>/compare/025d65b0...lydia/id-model  -> status=diverged  ahead=26 behind=4   # SUPERSEDED
+gh api repos/<repo>/compare/5f7702b6...lydia/id-model  -> status=ahead     ahead=4  behind=0   # still an ancestor
+```
+**SHARPENING HER SHARPENING — the direction in her prescription is off.** She wrote "→ `identical` or
+`behind`, never `diverged`". For `compare/<sha>...<branch>` a good ancestor reports **`ahead`** (the
+branch is ahead of the SHA), not `behind`. Following her wording literally would reject every valid
+ancestor. **Correct rule: accept `ahead` or `identical`; reject `diverged`.** Worth catching, because a
+check that fails on the good case gets abandoned rather than fixed.
+
+## #413 FULLY VERIFIED at `84ff36e0` — the real check set, all green
+After the retarget + close/reopen: `changes`, `specification`, `gate`, `implementation` and **all four
+Full Vitest lanes = SUCCESS** (9 checks, where it had 1). So the hollow-green is resolved and #413 is
+genuinely verified, not reasoned-safe.
+Then pushed the held doc commit (`324b6c5f`), which re-triggers the whole set by `synchronize` — the
+unavoidable cost of any push to an open PR, taken deliberately because the README content Donna endorsed
+belongs in the PR under review rather than sitting unpushed. Expect the same 9 green at the new head.
+
+## #407's merge RETIRES Shelly's standing schema caveat (her finding, worth knowing for tier-2)
+She had been caveating "protocol 33/0 is evidence about the BINDING, not schema-legality" because at her
+pin `Problem` carried `additionalProperties: false` — which forbids every RFC 9457 extension member
+(`code`, `retry`, and her `found`/`revision`). **On main now: `Problem.additionalProperties = true`, with
+`code` and `retry` declared.** So #407 lifted it and her Problem bodies become schema-legal once she
+re-pins past it. The caveat stays true AT `aa439827` and stops being a live obstacle.
+Also on main from #407: the Ajv compile pass + the degenerate-self-cycle check in `check-generated.py`,
+so the bundle any tier-2 payload validation would consume is provably COMPILABLE going forward, not
+merely resolvable by name.
+
 ## ★★★ `#412` IS MERGED (`2dfc097f`, 18:25Z) — and `#413` RETARGETED, now with REAL CI
 Donna merged #412 herself. Also landed: #407 (`8c5d526a`), #408 (`10ee36e6`), #410 (`bf41af5e`).
 **So the denial-of-identity fix is ON MAIN.** main is now `2dfc097f`.
