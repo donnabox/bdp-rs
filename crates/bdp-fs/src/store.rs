@@ -167,7 +167,7 @@ impl Inner {
                         BdpError::Backend(format!("resource {} corrupt: {e}", path.display()))
                     })?;
                     let id = rep.id.clone();
-                    edges.insert(id.clone(), derive_edges(&id, &rep));
+                    edges.insert(id.clone(), derive_edges(&id, &rep, &scope_key(&scope)));
                     formats.insert(id.clone(), Format::Json);
                     reps.insert(id, rep);
                 }
@@ -184,7 +184,7 @@ impl Inner {
                 continue; // json wins
             }
             let rep = md_rep(&path, &id, &opts.markdown_type)?;
-            edges.insert(id.clone(), derive_edges(&id, &rep));
+            edges.insert(id.clone(), derive_edges(&id, &rep, &scope_key(&scope)));
             formats.insert(id.clone(), Format::Markdown);
             reps.insert(id, rep);
         }
@@ -331,7 +331,7 @@ impl Inner {
             match state {
                 Some(rep) => {
                     let fmt = self.formats.get(&id).copied().unwrap_or_else(|| self.default_format());
-                    self.edges.insert(id.clone(), derive_edges(&id, &rep));
+                    self.edges.insert(id.clone(), derive_edges(&id, &rep, &scope_key(&self.scope)));
                     self.formats.insert(id.clone(), fmt);
                     self.reps.insert(id, rep);
                 }
@@ -1081,11 +1081,12 @@ fn query_doc(rep: &StoredRep) -> Value {
 /// type path. So a single hop over the row IS the relationship step — no two-hop join through the
 /// edge resource. Any other ref-shaped body property is a §80 holder edge (the interim structural
 /// detection the pin authorizes): tail = the holder, `edge_id` = `None`.
-fn derive_edges(self_id: &str, rep: &StoredRep) -> Vec<EdgeRow> {
+fn derive_edges(self_id: &str, rep: &StoredRep, holder_scope: &str) -> Vec<EdgeRow> {
     let mut out = Vec::new();
     let Value::Object(map) = raw_to_value(&rep.body) else { return out };
 
-    if let (Some(src), Some(tgt)) = (map.get("source").and_then(as_ref), map.get("target").and_then(as_ref)) {
+    if let (Some(src), Some(tgt)) = (map.get("source").and_then(|v| as_ref(v, holder_scope)),
+        map.get("target").and_then(|v| as_ref(v, holder_scope))) {
         out.push(EdgeRow {
             fromprop: REL_FROMPROP.to_string(),
             from_id: Some(src.1),
@@ -1101,7 +1102,7 @@ fn derive_edges(self_id: &str, rep: &StoredRep) -> Vec<EdgeRow> {
     for (prop, val) in map {
         match &val {
             Value::Object(_) => {
-                if let Some((scope, id)) = as_ref(&val) {
+                if let Some((scope, id)) = as_ref(&val, holder_scope) {
                     out.push(EdgeRow {
                         fromprop: prop.clone(),
                         from_id: None,
@@ -1115,7 +1116,7 @@ fn derive_edges(self_id: &str, rep: &StoredRep) -> Vec<EdgeRow> {
             }
             Value::Array(items) => {
                 for (i, item) in items.iter().enumerate() {
-                    if let Some((scope, id)) = as_ref(item) {
+                    if let Some((scope, id)) = as_ref(item, holder_scope) {
                         out.push(EdgeRow {
                             fromprop: prop.clone(),
                             from_id: None,
@@ -1138,10 +1139,18 @@ fn derive_edges(self_id: &str, rep: &StoredRep) -> Vec<EdgeRow> {
 /// property of the holder, so there is no holder property to name.
 const REL_FROMPROP: &str = "@rel";
 
-fn as_ref(v: &Value) -> Option<(String, String)> {
-    let inner = v.get("$ref")?;
-    let id = inner.get("id")?.as_str()?.to_string();
-    let scope = inner.get("scope").and_then(|s| s.as_str()).unwrap_or("").to_string();
+/// A reference is a BARE `ResourceId` — a natural-JSON object with a string `id` and an optional
+/// `scope` — not a `{"$ref": …}` wrapper (§80). An unscoped ref resolves to the HOLDER's scope
+/// rather than to the empty scope (§82), which is why this takes it.
+///
+/// Both of those landed in `cleanroom` from the fs lane while this branch was being written, and
+/// this branch's rewrite of `store.rs` had reverted them — the one real regression the v0.2.3 work
+/// would otherwise have carried in. Restored here rather than discovered at merge; `bdp-inmem` and
+/// `bdp-postgres` already parse refs this way, so the three backends now agree.
+fn as_ref(v: &Value, holder_scope: &str) -> Option<(String, String)> {
+    let obj = v.as_object()?;
+    let id = obj.get("id")?.as_str()?.to_string();
+    let scope = obj.get("scope").and_then(|s| s.as_str()).unwrap_or(holder_scope).to_string();
     Some((scope, id))
 }
 

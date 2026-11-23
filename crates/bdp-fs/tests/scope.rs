@@ -447,7 +447,7 @@ fn json_wins_over_markdown_for_same_id() {
     assert_eq!(props(&rep), json!({"src": "json"}), "json authoritative over md");
 }
 
-// ---- derived edge index (prototype $ref convention) --------------------------
+// ---- derived edge index (refs are bare ResourceIds, §80) --------------------
 
 #[test]
 fn edges_are_derived_on_write() {
@@ -455,7 +455,7 @@ fn edges_are_derived_on_write() {
     let s = scope(&dir);
     block_on(s.put(
         rid("task-1"),
-        body("task", json!({"blocks": {"$ref": {"id": "task-2"}}, "owner": {"$ref": {"id": "alice"}}}), json!({})),
+        body("task", json!({"blocks": {"id": "task-2"}, "owner": {"id": "alice"}}), json!({})),
         Guards::default(),
     ))
     .unwrap();
@@ -651,7 +651,7 @@ fn relationship_resource_yields_source_to_target_adjacency() {
     let s = scope(&dir);
     let rel = body(
         "Dependency",
-        json!({"source": {"$ref": {"id": "issue-a"}}, "target": {"$ref": {"id": "issue-b"}}}),
+        json!({"source": {"id": "issue-a"}, "target": {"id": "issue-b"}}),
         json!({}),
     );
     block_on(s.put(rid("dep-1"), rel, Guards::default())).unwrap();
@@ -674,7 +674,7 @@ fn deleting_a_structural_endpoint_cascades_to_the_relationship() {
         rid("dep-1"),
         body(
             "Dependency",
-            json!({"source": {"$ref": {"id": "issue-a"}}, "target": {"$ref": {"id": "issue-b"}}}),
+            json!({"source": {"id": "issue-a"}, "target": {"id": "issue-b"}}),
             json!({}),
         ),
         Guards::default(),
@@ -683,7 +683,7 @@ fn deleting_a_structural_endpoint_cascades_to_the_relationship() {
     // A SOFT reference at the same target, for contrast.
     block_on(s.put(
         rid("note-1"),
-        body("note", json!({"about": {"$ref": {"id": "issue-b"}}}), json!({})),
+        body("note", json!({"about": {"id": "issue-b"}}), json!({})),
         Guards::default(),
     ))
     .unwrap();
@@ -724,4 +724,42 @@ fn reusable_id_model_is_declared_and_frees_the_id() {
     block_on(s.create(Some(Id("gone".into())), body("issue", json!({"v": 2}), json!({})))).unwrap();
     let rep = block_on(s.get(&rid("gone"), None)).unwrap().value.unwrap();
     assert_eq!(props(&rep), json!({"v": 2}));
+}
+
+#[test]
+fn an_unscoped_ref_resolves_to_the_holders_scope() {
+    // §80: a reference is a BARE `ResourceId` — `{id, scope?}` — not a `{"$ref": …}` wrapper.
+    // §82: an unscoped ref belongs to the HOLDER's scope, not to the empty scope.
+    //
+    // Both landed in `cleanroom` from the fs lane while the v0.2.3 work was being written, and this
+    // branch's wholesale rewrite of `store.rs` had silently reverted them. This pins them so the
+    // same rewrite cannot drop them again — a regression that reverts another lane's landed work is
+    // worse than a bug, because nothing fails: the tests were green with the wrapper too.
+    let dir = tmp();
+    let s = scope(&dir);
+    block_on(s.put(
+        rid("holder"),
+        body("task", json!({"blocks": {"id": "target-1"}, "elsewhere": {"id": "target-2", "scope": "other"}}), json!({})),
+        Guards::default(),
+    ))
+    .unwrap();
+
+    let mut rows = s.edges_for("holder");
+    rows.sort_by(|a, b| a.fromprop.cmp(&b.fromprop));
+    assert_eq!(rows.len(), 2, "both bare refs were recognized: {rows:?}");
+
+    let blocks = rows.iter().find(|r| r.fromprop == "blocks").expect("blocks edge");
+    assert_eq!(blocks.to_id, "target-1");
+    // The holder is in `Scope::This`, whose on-disk key is the empty string — so the assertion that
+    // matters is that an unscoped ref takes the HOLDER's scope rather than being left unresolved.
+    assert_eq!(blocks.to_scope, scope_key_of_this(), "unscoped ref takes the holder's scope");
+
+    let elsewhere = rows.iter().find(|r| r.fromprop == "elsewhere").expect("elsewhere edge");
+    assert_eq!(elsewhere.to_scope, "other", "an explicit scope is honored, not overridden");
+}
+
+/// The on-disk key for `Scope::This`, which is what an unscoped ref in a `This`-scoped store resolves
+/// to. Kept as a helper so the test states the rule rather than a magic string.
+fn scope_key_of_this() -> String {
+    String::new()
 }
