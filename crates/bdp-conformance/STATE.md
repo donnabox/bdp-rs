@@ -147,6 +147,18 @@ Donna: "your work goes into the bdp repo; work with Lydia on the branch/remote s
   optional there)? NOTE: inmem/pg Protocol+Mixed wire columns can't be proven until `bdp-protocol` is
   scrubbed to 0.2.2 (part of the fleet-wide scrub Shelly is raising with Donna). No action now — this is the
   demoted DEV driver, not the gate.
+- **Generator↔gate contract (Lydia's artifact generator ↔ #404 gate) — Donna ruled 2026-11-23:**
+  (1) gate consumes BOTH generated assets — OpenAPI 3.1.1 = op/fault surface (my denominator) + JSON Schema
+  bundle (draft 2020-12) = wire-payload validation. (2) `$defs` ref naming: Donna DEFERRED to connie+Lydia;
+  my read = PRESERVE `#/$defs/...` (least churn), settle any rename with Lydia before emit. (3) conformance
+  vectors become DERIVED from `/// normative:` content (not hand-authored). (4) NO byte-stability vs the
+  sealed v0 bundle — fresh seal; **Donna reframed this reshape as 0.2.3, seal at 0.2.3** (v0.2.2 @ca298b04 =
+  my gate pin, UNCHANGED). Answered on bus issue #1 (comment 7095003102); full scope =
+  `docs/design/v0.2-artifact-generator-scope.md` §7 on #405 (to read).
+- **ACTION (Donna, 2026-11-23): reflect already-run normative tests into `specs/src` normative metadata.**
+  Reconcile which normative points the conformance effort has exercised, hand Lydia the `/// normative:`
+  metadata deltas (core.lumen normative lines = Lydia's lane). Prereq: bulleted `/// normative:`
+  continuation-capture fix (Rachel tier-2). Scope + execute as tier-1 unblocks / Lydia's generator lands.
 - connie onboarding (roster + launch file) — **DONE 2026-11-23** (Donna unblocked): registered on the
   `donnabox/agent-coordination` roster (machine Donnas-MacBook-Pro) + pushed `launch/connie.md` (claimed
   session `2026-11-23T07:37Z-fafc`). connie is now addressable on the bus (issue #1). Launch file points
