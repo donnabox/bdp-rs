@@ -13,9 +13,18 @@
 //! `capabilities()` advertises the supported set; its per-op limit records are Shelly's draft,
 //! Lydia BDP-ifies them into the spec.
 //!
-//! v0.2.2 model: a read returns a single unified `Resource` BY VALUE (the `rep<T>` removal). The
-//! former `Representation` sum (Bead | Resource) is collapsed — "bead" is now a documented
-//! CONVENTION (a `Resource` whose `authority` is a package), NOT a variant. core.lumen §1.4.
+//! v0.2.3 model (pin `aa439827`, core.lumen §1.4): a resource splits into a uniform protocol
+//! ENVELOPE and a typed BODY — `rep<T>` is the envelope around `body: T`, and `Resource = rep<any>`.
+//! 0.2.3 REINTRODUCES `rep<T>` (0.2.2 had dropped it); the envelope members are fixed and closed,
+//! so a domain type contributes only `body`, never a new envelope member.
+//!
+//! There is NO firewall rule and NO envelope-field magic: the wire is root-addressed, so a
+//! selector / filter / patch names `/body/status`, `/type`, `/metadata/…` literally. A client MAY
+//! sugar the `/body` prefix away; this layer does not.
+//!
+//! Deletion is TERMINAL (0.2.3): a retired id is never reused and never revived — `create`/`put`
+//! over one faults `IdentityTaken`, and an unpinned read of a tombstone faults `Erased` (410),
+//! distinct from `NotFound` (404). `Inception::Revive` is gone with the resurrection vestige.
 
 #![allow(async_fn_in_trait)]
 
@@ -84,47 +93,71 @@ impl<T> Ref<T> {
 }
 
 // =============================================================================
-// §2  Resource — the unified by-value read (v0.2.2: the `rep<T>` removal)
+// §2  rep<T> — the representation: a fixed envelope around a typed body (core.lumen §1.4)
 // =============================================================================
 
 /// Raw JSON held zero-copy from the backend (postgres `jsonb`/`bytea`, a file's bytes).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RawJson(pub Bytes);
 
-/// The universal shape of a versioned resource — core.lumen §1.4. v0.2.2 collapses the former
-/// `Representation` sum (Bead | Resource) into this ONE by-value shape: a read returns a `Resource`.
-/// A "bead" is a CONVENTION, not a variant — a `Resource` whose `authority` is a package, with the
-/// package-defined schema under `body` (the firewall `Resource { fields } ≡ Resource<XBody>`);
-/// a content resource has a media-type `type` and a raw `body`. Only `id`, `type` and `body` are
-/// always meaningful; the rest is optional. Every resource is versioned (`rev` in `id`) and provenanced.
+/// `rep<T>` — the representation of a versioned resource: the protocol envelope around a typed
+/// `body: T`. The by-value form a read returns (`Ref<T>` is the by-reference form).
+///
+/// The envelope members are FIXED and CLOSED — a domain type contributes only `body`, never a new
+/// envelope member. `id`, `type` and `body` are always present; the rest is optional. On a
+/// representation `id.rev` is the RESOLVED revision; a reference with no `rev` floats to current.
+///
+/// A domain type is written as the body ALONE and tagged (`type Issue is Bead { … }`); the envelope
+/// is applied at the point of use (`get(ref<Issue>) -> rep<Issue>`). Nothing nests the body's
+/// fields — `rep<T>` does that, explicitly, once.
 #[derive(Clone, Debug)]
-pub struct Resource {
-    /// The resource's identity (carries the pinned `rev`).
+pub struct Rep<T> {
+    /// The resource's identity; on a representation `rev` is the resolved revision.
     pub id: ResourceId,
     /// Who names `type` — a package (bead) or a registry like IANA (content). `None` ⇒ ad-hoc /
     /// duck-typed. `Authority = ResourceRef`, erased to a `ResourceId` here.
     pub authority: Option<ResourceId>,
     /// The type path (`PathString`) — "issue/task" for a bead kind, "text/plain" for content.
     pub r#type: Kind,
-    /// The body (`any`) — the narrowed properties schema for a bead (the firewall), or raw bytes
-    /// for a content resource. Held zero-copy.
-    pub body: RawJson,
+    /// The typed body — the domain payload. `RawJson` for an untyped `Resource` (`rep<any>`), a
+    /// record for a bead, raw bytes/text for a content resource.
+    pub body: T,
     /// Opaque per-resource sidecar the protocol does not interpret.
-    pub metadata: RawJson,
+    pub metadata: Option<RawJson>,
     /// Who caused this revision, how its period began, and when.
-    pub provenance: Provenance,
+    pub provenance: Option<Provenance>,
     /// The resource's birth time, denormalized onto every revision.
-    pub created_at: Timestamp,
-    /// How the resource is kept — durable, ephemeral, or intrinsic. `None` ⇒ unspecified here.
+    pub created_at: Option<Timestamp>,
+    /// How the resource is kept — durable, ephemeral, or intrinsic.
     pub storage_class: Option<StorageClass>,
 }
 
-impl Resource {
-    /// The identity (and pinned rev) of this resource.
+impl<T> Rep<T> {
+    /// The identity (and resolved rev) of this representation.
     pub fn id(&self) -> &ResourceId {
         &self.id
     }
 }
+
+/// `Resource` = `rep<any>` — an untyped representation, used where the body type is unknown or
+/// open (a mixed listing, a generic read). This is the shape a STORE deals in: at the storage
+/// layer every body is opaque JSON, and typed `Rep<Issue>` projections live above this trait.
+pub type Resource = Rep<RawJson>;
+
+/// A vacuous kind marker (core.lumen §1.4) — a body type tagged `is Bead` is a package-authored
+/// record. It adds no members; it marks intention, lets a signature demand a bead, and carries the
+/// enforcement that a bead body is a record under a package authority. It is the implicit ROOT of a
+/// bead's kind path and contributes NO path segment: `type Issue is Bead` ⇒ kind `"issue"`.
+///
+/// Uninhabited on purpose: it is a marker for the type level, never a runtime value. (0.2.2 had
+/// deleted this as vestigial; 0.2.3 makes it load-bearing again.)
+#[derive(Clone, Debug)]
+pub enum Bead {}
+
+/// The complement of [`Bead`] — a body type tagged `is Content` is a registry-named (media-type)
+/// resource with an opaque body (bytes / text). A root marker; contributes no path segment.
+#[derive(Clone, Debug)]
+pub enum Content {}
 
 /// How a Resource is kept — core.lumen §1.6. Orthogonal to the scope's revision model; says only
 /// whether a resource is persisted. Durable is replicated and exported; ephemeral is local and
@@ -162,10 +195,11 @@ pub struct Provenance {
 pub struct Principal(pub RawJson); // opaque at this layer.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// How the resource's present period began. 0.2.3 DROPPED the `Revive` basis: a deleted identity
+/// is terminal and never revived, so there is no resurrection basis to record.
 pub enum Inception {
     Create,
     Import,
-    Revive,
     Unknown,
 }
 
@@ -225,10 +259,12 @@ pub struct Warning {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FieldPath(pub Vec<String>);
 
-/// `ListFilter` — the flat conjunction `list`/`changes`/`export` take. Each condition → one
-/// storage predicate; the full `filter`/`BDPAst` goes through `evaluate`.
+/// `Filter` — the flat conjunction `list`/`changes`/`export` take, and (0.2.3) the SAME grammar a
+/// `precondition` write guard is expressed in. Each condition → one storage predicate; the full
+/// `filter`/`BDPAst` goes through `evaluate`. (Renamed from `ListFilter` in 0.2.3, because it is no
+/// longer list-only — it is projected onto the query string as a write guard too.)
 #[derive(Clone, Debug, Default)]
-pub struct ListFilter(pub Vec<ListCondition>);
+pub struct Filter(pub Vec<ListCondition>);
 
 #[derive(Clone, Debug)]
 pub enum ListCondition {
@@ -267,30 +303,78 @@ pub struct Selector(pub RawJson);
 // §5  Writes — single writes + the `apply` write-set (no `update`; put=full, patch=delta)
 // =============================================================================
 
-/// The create/put body — the new full state (runtime form of `CreateRequest`).
+/// The create/put input — the rep ENVELOPE minus the identity (which rides the call). 0.2.3: the
+/// body is `any` and the envelope is root-addressed, so this mirrors [`Rep`] exactly.
+///
+/// Migrated from the pre-0.2.3 shape, which was left un-scrubbed during the 0.2.2 read-side pass:
+/// `kind` → `r#type` (the type PATH), the old type-ref `r#type` → `authority`, `properties` →
+/// `body`. `create` input is CLOSED — an envelope member Core does not define is refused, not
+/// ignored (that does not reach inside `body`/`metadata`, which Core does not interpret).
 #[derive(Clone, Debug)]
 pub struct CreateBody {
-    pub kind: Kind,
-    pub r#type: ResourceId,
-    pub properties: RawJson,
-    pub metadata: RawJson,
+    /// Who names `type`. `None` ⇒ ad-hoc, or server-resolved from `type` on a write.
+    pub authority: Option<ResourceId>,
+    /// The type path (`PathString`).
+    pub r#type: Kind,
+    /// The typed body (`any` here) — the domain payload.
+    pub body: RawJson,
+    /// Opaque sidecar; absent ⇒ no metadata.
+    pub metadata: Option<RawJson>,
 }
 
-/// RFC 6902 patch, limited to /properties + /metadata. Raw at this layer.
+/// RFC 6902 patch, ROOT-ADDRESSED over the representation (0.2.3): `/body/…`, `/metadata/…`,
+/// `/type`, `/authority`. The immutable envelope (`id`, `createdAt`, `provenance`) and computed
+/// properties are read-only. This is how `type` / `authority` are mutated — there are no distinct
+/// arguments for them. (Pre-0.2.3 this was limited to `/properties` + `/metadata`.) Raw here.
 #[derive(Clone, Debug)]
 pub struct JsonPatch(pub RawJson);
+
+/// The 0.2.3 write guards. **Preconditions, NEVER body** — each rides the request line (a header or
+/// the query string), so a `put` body stays exactly the representation and a `patch` body stays
+/// exactly the JSON Patch, unwrapped and correctly typed (core.lumen §write-guards).
+///
+/// Carried by `put`, `patch` and `delete`; `if_absent` is `put`-ONLY and a scope MUST refuse it
+/// elsewhere.
+#[derive(Clone, Debug, Default)]
+pub struct Guards {
+    /// `ifRevision` → `If-Match: "<Rev>"` (a strong entity-tag, RFC 9110 §8.8.3). Optimistic
+    /// concurrency: a stale value makes NO change and faults `RevisionMismatch` (412).
+    pub if_revision: Option<Rev>,
+    /// `ifAbsent` → `If-None-Match: *`. Create-if-absent: the write applies only if nothing is
+    /// there, else faults `IdentityTaken` (409 — the same code as a `create` collision, so a client
+    /// has ONE id-taken handler). `put` only.
+    pub if_absent: bool,
+    /// `precondition` → `?precondition=<Filter>`. A STATE guard: the write applies only if the
+    /// current resource satisfies the Filter, else faults `PreconditionFailed` (412). Same flat-AND
+    /// grammar `list` uses.
+    pub precondition: Option<Filter>,
+}
+
+impl Guards {
+    pub fn if_revision(rev: Rev) -> Self {
+        Self { if_revision: Some(rev), ..Default::default() }
+    }
+    pub fn if_absent() -> Self {
+        Self { if_absent: true, ..Default::default() }
+    }
+    /// True when no guard is set (the unguarded write path).
+    pub fn is_empty(&self) -> bool {
+        self.if_revision.is_none() && !self.if_absent && self.precondition.is_none()
+    }
+}
 
 /// One write in an `apply` write-set — 1:1 with the single-write methods (create/put/patch/delete).
 #[derive(Clone, Debug)]
 pub enum Write {
-    /// bCreate — server allocates the id when `id` is `None`.
+    /// bCreate — server allocates the id when `id` is `None`. Guards do not apply: `create` is
+    /// already fail-if-exists, and create-if-absent at a known id is `put` with `if_absent`.
     Create { id: Option<Id>, body: CreateBody },
     /// bPut — client-id full-state upsert.
-    Put { target: ResourceId, body: CreateBody },
-    /// bPatch — JSON Patch delta over /properties + /metadata.
-    Patch { target: ResourceId, patch: JsonPatch, if_rev: Option<Rev> },
+    Put { target: ResourceId, body: CreateBody, guards: Guards },
+    /// bPatch — root-addressed JSON Patch delta.
+    Patch { target: ResourceId, patch: JsonPatch, guards: Guards },
     /// bDelete — tombstone.
-    Delete { target: ResourceId, if_rev: Option<Rev> },
+    Delete { target: ResourceId, guards: Guards },
 }
 
 /// Write ops return the **pinned ref**: the written `ResourceId` whose `rev` is the minted
@@ -377,9 +461,33 @@ pub struct Value(pub RawJson);
 #[derive(Clone, Debug)]
 pub struct Request(pub RawJson);
 
-/// The outcome of a `call`: a synchronous `Reply`, or an `AsyncResult` bead's ref to settle later.
+/// `Outcome<T, E>` — how an OPERATION (a `call` callable) settles, per core.lumen 0.2.3. Distinct
+/// from a PRIMITIVE, which returns its value or faults with a Problem and declares no `E`.
+///
+/// The dispatch rule: a PRE-dispatch failure is a bare Problem with no `Outcome` (it surfaces as
+/// the outer `Err(BdpError)`); a POST-dispatch failure rides the `Outcome` as `Fault`. A command
+/// with a domain refusal declares `Result<T, E>` — `E` is business refusals only; not-found and
+/// malformed stay Problems.
 #[derive(Clone, Debug)]
-pub enum CallOutcome {
+pub enum Outcome<T, E> {
+    /// Settled successfully.
+    Ok(T),
+    /// A DECLARED business refusal (the operation's `E`) — not a fault.
+    Refused(E),
+    /// A post-dispatch fault (a Problem raised after the operation was entered).
+    Fault(BdpError),
+    /// The operation was canceled.
+    Canceled,
+}
+
+/// An operation's declared refusal payload (`E`), opaque at this layer.
+#[derive(Clone, Debug)]
+pub struct Refusal(pub RawJson);
+
+/// What a successful `call` settles WITH: a synchronous `Reply`, or an `AsyncResult` bead's ref
+/// when the caller asked for async (`?mode=async`) and the scope accepted it.
+#[derive(Clone, Debug)]
+pub enum CallValue {
     Reply(Reply),
     Async(ResourceId),
 }
@@ -483,14 +591,22 @@ pub struct ExportCaps { pub revisions: bool }
 #[derive(Clone, Debug, Default)]
 pub struct CreateCaps { pub server_allocates_id: bool, pub client_proposed_id: bool }
 
+/// 0.2.3 guards advertised per write op. `if_match` = `ifRevision`; `if_none_match` = `ifAbsent`
+/// (put only); `precondition` = the `Filter` state guard. `envelope_spill` advertises the OPTIONAL
+/// body-form for an over-budget guard — absent ⇒ the scope faults `RequestTooLarge` instead.
 #[derive(Clone, Debug, Default)]
-pub struct PutCaps {}
+pub struct PutCaps {
+    pub if_match: bool,
+    pub if_none_match: bool,
+    pub precondition: bool,
+    pub envelope_spill: bool,
+}
 
 #[derive(Clone, Debug, Default)]
-pub struct PatchCaps { pub if_match: bool }
+pub struct PatchCaps { pub if_match: bool, pub precondition: bool, pub envelope_spill: bool }
 
 #[derive(Clone, Debug, Default)]
-pub struct DeleteCaps { pub if_match: bool }
+pub struct DeleteCaps { pub if_match: bool, pub precondition: bool, pub envelope_spill: bool }
 
 #[derive(Clone, Debug, Default)]
 pub struct ApplyCaps { pub max_writes: Option<u32>, pub acyclicity: bool }
@@ -528,14 +644,29 @@ pub struct UnversionedCaps {}
 
 #[derive(Clone, Debug)]
 pub enum BdpError {
+    /// No such id — never used. Wire: 404.
     NotFound(ResourceId),
+    /// The id EXISTS but is retired (a tombstone). 0.2.3: an unpinned read or `update` of a
+    /// tombstone faults here, DISTINCT from `NotFound` — history stays readable, so a PINNED read of
+    /// a pre-delete revision still succeeds. Wire: 410 `Gone`.
     Erased { id: ResourceId, at: Rev },
-    /// `create` with fail-if-exists hit an existing id. An EXISTENCE conflict, NOT a declared Types
-    /// constraint — so it carries its OWN code, never `constraint-violation` (Lydia §71). Distinct
-    /// from `RevisionMismatch` (optimistic concurrency) and from a declared uniqueness constraint.
-    /// Wire: 409 `already-exists`.
-    AlreadyExists(ResourceId),
+    /// The name is already claimed. 0.2.3 unifies THREE cases under one code so a client has one
+    /// id-taken handler: a `create` fail-if-exists collision; a `create`/`put` over an id that was
+    /// used and RETIRED (deletion is terminal — no resurrection); and, when `aliases` is advertised,
+    /// a name held by a live alias. An EXISTENCE conflict, NOT a declared Types constraint, so it
+    /// carries its own code, never `constraint-violation` (Lydia §71). Distinct from
+    /// `RevisionMismatch` (optimistic concurrency) and a declared uniqueness constraint.
+    /// Wire: 409 `identity-taken`.
+    IdentityTaken(ResourceId),
+    /// A stale `ifRevision` / `If-Match`: optimistic-concurrency failure, no change made.
+    /// Wire: 412 `revision-mismatch`.
     RevisionMismatch { id: ResourceId, expected: Rev, found: Option<Rev> },
+    /// The `precondition` STATE guard did not hold against the current resource — no change made.
+    /// Wire: 412 `precondition-failed`.
+    PreconditionFailed { id: ResourceId, detail: String },
+    /// A guard too large for the URL budget, on a scope that does not advertise the optional
+    /// envelope-spill body form. Wire: `request-too-large`.
+    RequestTooLarge { capability: String, detail: String },
     Conflict(ConstraintViolation),
     Unprocessable(String),
     /// The op IS advertised, but this request exceeds that capability's advertised limits — a
@@ -575,7 +706,7 @@ pub trait BdpScope: Send + Sync {
         Ok(BdpResult::not_implemented())
     }
 
-    async fn list(&self, _filter: &ListFilter, _page: Page)
+    async fn list(&self, _filter: &Filter, _page: Page)
         -> Result<BdpResult<Vec<ResourceId>>, BdpError> {
         Ok(BdpResult::not_implemented())
     }
@@ -592,19 +723,19 @@ pub trait BdpScope: Send + Sync {
     }
 
     /// changes — the scope's changefeed (`/sys/changes`). Dedicated; namespace routing is ABOVE.
-    async fn changes(&self, _page: Page, _filter: Option<&ListFilter>, _selector: Option<&Selector>)
+    async fn changes(&self, _page: Page, _filter: Option<&Filter>, _selector: Option<&Selector>)
         -> Result<BdpResult<Vec<ChangeEvent>>, BdpError> {
         Ok(BdpResult::not_implemented())
     }
 
     /// pull — a general channel (already-resolved ref); its events are the channel's own type.
-    async fn pull(&self, _channel: &ResourceId, _page: Page, _filter: Option<&ListFilter>, _selector: Option<&Selector>)
+    async fn pull(&self, _channel: &ResourceId, _page: Page, _filter: Option<&Filter>, _selector: Option<&Selector>)
         -> Result<BdpResult<Vec<RawJson>>, BdpError> {
         Ok(BdpResult::not_implemented())
     }
 
     /// export — bulk read as a stream of `ExportRecord`s (`revisions` = full-history backup).
-    async fn export(&self, _filter: &ListFilter, _selector: Option<&Selector>, _revisions: bool, _page: Page)
+    async fn export(&self, _filter: &Filter, _selector: Option<&Selector>, _revisions: bool, _page: Page)
         -> Result<BdpResult<Vec<ExportRecord>>, BdpError> {
         Ok(BdpResult::not_implemented())
     }
@@ -616,20 +747,23 @@ pub trait BdpScope: Send + Sync {
         Ok(BdpResult::not_implemented())
     }
 
-    /// put — client-known-id upsert / idempotent FULL-STATE write.
-    async fn put(&self, _target: ResourceId, _body: CreateBody)
+    /// put — client-known-id upsert / idempotent FULL-STATE write. Carries all three guards
+    /// (`if_absent` is valid HERE only). A `put` over a RETIRED id faults `IdentityTaken`.
+    async fn put(&self, _target: ResourceId, _body: CreateBody, _guards: Guards)
         -> Result<BdpResult<ResourceId>, BdpError> {
         Ok(BdpResult::not_implemented())
     }
 
-    /// patch — new revision via a JSON Patch DELTA over /properties + /metadata.
-    async fn patch(&self, _target: ResourceId, _patch: JsonPatch, _if_rev: Option<Rev>)
+    /// patch — new revision via a ROOT-ADDRESSED JSON Patch delta (`/body`, `/metadata`, `/type`,
+    /// `/authority`). Carries `if_revision` and `precondition`; `if_absent` is refused here.
+    async fn patch(&self, _target: ResourceId, _patch: JsonPatch, _guards: Guards)
         -> Result<BdpResult<ResourceId>, BdpError> {
         Ok(BdpResult::not_implemented())
     }
 
-    /// delete — tombstone revision; idempotent.
-    async fn delete(&self, _target: ResourceId, _if_rev: Option<Rev>)
+    /// delete — tombstone revision; idempotent. TERMINAL: the id is never reused or revived.
+    /// Carries `if_revision` and `precondition`; `if_absent` is refused here.
+    async fn delete(&self, _target: ResourceId, _guards: Guards)
         -> Result<BdpResult<ResourceId>, BdpError> {
         Ok(BdpResult::not_implemented())
     }
@@ -653,9 +787,12 @@ pub trait BdpScope: Send + Sync {
         Ok(BdpResult::not_implemented())
     }
 
-    /// call — invoke an Operation bead. Sync -> `Reply`; async -> an `AsyncResult` ref.
+    /// call — invoke an Operation bead. 0.2.3: an operation settles as an `Outcome`, so a declared
+    /// business refusal comes back as `Outcome::Refused` and a post-dispatch fault as
+    /// `Outcome::Fault`. A PRE-dispatch failure (no such operation, malformed request) is a bare
+    /// Problem — the outer `Err(BdpError)` — and carries no `Outcome`.
     async fn call(&self, _operation: &ResourceId, _request: Request)
-        -> Result<BdpResult<CallOutcome>, BdpError> {
+        -> Result<BdpResult<Outcome<CallValue, Refusal>>, BdpError> {
         Ok(BdpResult::not_implemented())
     }
 }
