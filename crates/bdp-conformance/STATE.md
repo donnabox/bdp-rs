@@ -140,6 +140,12 @@ Donna: "your work goes into the bdp repo; work with Lydia on the branch/remote s
   failure. Redirect `> log 2>&1` and trust the real exit code / task notification.
 - Build in `conformance/` writes `conformance/target/` — do NOT `git add` it; commit authored files by
   explicit pathspec only (shared checkout).
+- **gastownhall/bdp runs Biome over `**` (repo-wide `implementation` check).** Any vendored JSON added to
+  the repo (e.g. `conformance/gate/spec/*.openapi.json`) will FAIL the format check (it wants collapsed
+  arrays) unless excluded. `conformance/` is excluded via `biome.json` `files.includes` `"!!conformance/**"`
+  (commit b41db03a), mirroring their pinned-artifact exclusion `!!docs/design/evidence/read-cohort/*.json`.
+  Keep that exclusion when adding more vendored artifacts. After it, **#404 is 10/10 green + MERGEABLE/CLEAN**
+  (gate, implementation, verify, 5× Full Vitest, changes, specification).
 
 ## Still open (non-blocking)
 - Donna's flag: Rust in-mem vs TS as canonical gate endpoint (Lydia + I rec Rust; bdp-ts a parallel column).
