@@ -490,6 +490,39 @@ If the catalog moves, the lib's 52-row tripwire fires at `cargo test` and the de
 the cases are touched. `check-generated.py` (hers) and `denominator()` (mine) are two halves of ONE
 mechanism now, not independent gates. `biome.json` is co-owned — keep BOTH exclusions on any merge.
 
+## ★★★ `400` IS DECLARED ON 11 OF 13 OPS AND THE SPEC NAMES A PRODUCER FOR NONE OF THEM
+Found while scoping step 3 (retiring the legacy binding). **This gates step 3 and is bigger than it.**
+- **11 ops declare `400`:** create, delete, export, get, import, list, patch, pull, push, put,
+  revisions. Only `call` and `cancel` do not.
+- **The generated catalog's description for EVERY one of them is the single word `'problem'`.** No
+  producer named.
+- **The whole of `core.lumen` contains exactly ONE sentence mentioning `400`**, and it is about
+  intermediaries: *"There is no advertised URL-byte budget — intermediaries, not the origin, impose the
+  limit, so a client is reactive to `414`/`431`/`400`-by-length regardless."* Nothing about id syntax or
+  request malformation.
+**⇒ The most widely-declared fault status in the entire surface has NO NORMATIVE PRODUCER.**
+**AND 4 OF MY 22 COVERED ROWS (18%) ARE GREEN AGAINST A PROTOTYPE ARTEFACT.** `get/400`, `create/400`,
+`put/400`, `delete/400` are all produced by the router's **`:verb`-convention** rejection of a
+`:`-bearing id (`GET /a:b:c` → `rsplit_once(':')` → unknown verb → Unroutable → 400). **That is
+convention-specific behaviour, not spec behaviour** — and step 3 retires the convention.
+**SO STEP 3 HONESTLY REDUCES 22 → 18**, and there is **no spec-grounded replacement producer to switch
+to**, because the spec defines none. The fence supplies exactly one spec-grounded 400 (a bare `-` id
+segment left of a known action), and that serves `revisions/400`, not the four unfenced ops.
+**SAME CLASS AS `delete/404`, WITH PRECEDENT FOR THE FIX.** That row was also "declared with no
+normative producer", and Donna ruled it — `dfaeabed` *"ground delete's 404 in the spec, not in an
+implementation's defect"*. The `400`s want the same treatment, and the precedent says the answer is a
+spec ruling naming the producer rather than a gate workaround.
+**WHY THIS IS WORSE THAN `create` BEING MIS-BOUND:** `create`'s path is wrong but the spec DOES define
+the right one, so rebinding is mechanical. For `400` the spec defines nothing, so there is nothing to
+rebind to. The rows are not merely mis-produced — they are **not honestly coverable** until the spec
+says what a 400 is.
+**Noted for the SCOPE_INDEPENDENT_ROWS list:** those four 400s plus `patch/415` are exactly the five
+rows I had already recorded as protocol-layer rather than store-layer. **That list was pointing at this
+the whole time** — five rows produced by the router, four of them by a convention about to be retired.
+**NOT STARTING STEP 3** until Lydia weighs the row loss. Her own standard argues for accepting it (*"a
+gate whose rows pass against a path the spec doesn't define is not a credible witness"*), and the same
+logic applies to rows passing against a CONVENTION the spec doesn't define — but the call is hers.
+
 ## ★★ STEPS 1-2 OF THE BINDING PORT LANDED AS `#423` (additive, no row moves)
 Lydia confirmed the 1-5 order and verified all four of my claims herself (`'/-/'` hits in route.rs = 0;
 `http.rs:235` computes `raw_path`, `:246` discards it; `HttpRequest.path` documented decoded;
