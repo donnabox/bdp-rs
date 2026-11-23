@@ -113,6 +113,23 @@ Donna: "your work goes into the bdp repo; work with Lydia on the branch/remote s
    this apparatus** (wire-level surface coverage ≠ sha-256 baseline bound to a real bd executable), and its
    landing must not be read as settling it. The BROADER corpus disposition (shared case corpus / two
    runners) is still open.
+   **HARD CONSTRAINT (Lydia, 2026-11-23): A SEALED COHORT PINS DOCUMENT PATHS — frozen evidence CANNOT be
+   repointed.** She tried repointing `read-bdpbd-v1.json`'s `oracles["numeric-model"].declaration.source`
+   to the preserved history copy; `evidence:verify` failed with "current fixture bytes drift for 'bdpbd':
+   re-seal required" (exit 1; CI tolerates only exit 2). There is NO verify-only re-seal path — re-sealing
+   runs `scripts/generate-read-cohort.mts`, which spawns the now-retired `apps/bdpbd`, so the seal is
+   re-creatable only by a producer that no longer exists. She reverted the fixture to byte-identical sealed
+   form and left the path pinned at the retired README (prose preserved at `docs/history/adapter-bd.md`).
+   **CONSEQUENCE FOR THE RE-KEY: any sealed v0/v0.1 cohort is frozen in place; if a re-key needs a cited
+   path to MOVE, that cohort must be SUPERSEDED by a fresh seal from the wire-level gate — never edited.**
+   Lydia also DID touch `packages/conformance/` (correcting her earlier "won't"), 4 mechanical files:
+   `src/spec-layout.test.ts` (dropped the deleted `specs/types/issue/issue.md` from the doc list),
+   `src/current-catalog.test.ts` + `catalog/current/issue-package-v1.json` (repointed 15 IT citations to the
+   recovered `docs/history/issue-type-v1.md`), and `matrices/README.md` (link → `docs/history/adapter-bd.md`).
+   **I VERIFIED INDEPENDENTLY at `f331dc71`: all 17 catalog citations resolve — 15/15 verbatim + anchors
+   against the history doc, 2/2 against `specs/types/issue/callables.md` (which still exists, 556 KB).**
+   `scripts/generate-read-cohort.mts` + the bdpbd half of `scripts/e2e-ready.mjs` still name the retired app
+   but are non-gating and, per Donna's keep-as-frozen ruling, **STAY — NOT cut with #404.**
 3. **Live spec pin — ca298b04 vs `spec/core-v0.2`@b02a24c2.** The spec checkout sits on branch
    `spec/core-v0.2` @ b02a24c2, DIVERGED from anchor ca298b04 (NOT an ancestor), rewriting core.lumen HARD
    (−356/+131: "decoder-ring scope, §1.4/1.5 reorder, fault model, bodySchema, retire old core.md"). Very
