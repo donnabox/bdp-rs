@@ -158,6 +158,13 @@ Donna: "your work goes into the bdp repo; work with Lydia on the branch/remote s
   (commit b41db03a), mirroring their pinned-artifact exclusion `!!docs/design/evidence/read-cohort/*.json`.
   Keep that exclusion when adding more vendored artifacts. After it, **#404 is 10/10 green + MERGEABLE/CLEAN**
   (gate, implementation, verify, 5× Full Vitest, changes, specification).
+- **The cleanroom's top-level `conformance/` scaffold was DELETED (Donna, 2026-11-23).** It was the
+  pre-push local scaffold (Cargo.toml + README + `reference/` only — no `gate/`, no `vendor/`), strictly
+  behind the canonical copy and a divergence hazard. Its `reference/src/main.rs` and `tests/liveness.rs`
+  were byte-identical to the canonical ones, so nothing was lost. **CANONICAL HOME = `gastownhall/bdp`
+  `conformance/` (worktree `/Users/dbox/repos/bdp-conformance`, PR #404).** Do NOT recreate a
+  `conformance/` in the cleanroom — nothing normative lives only there. (Design docs in
+  `BDP-REPO-GATE-DRAFT.md` that reference `conformance/…` describe the BDP-repo layout, which is correct.)
 
 ## Still open (non-blocking)
 - Donna's flag: Rust in-mem vs TS as canonical gate endpoint (Lydia + I rec Rust; bdp-ts a parallel column).
