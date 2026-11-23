@@ -13,7 +13,7 @@
 //! measuring anything.
 
 use bdp_conformance::report::Report;
-use bdp_conformance::transport::run_direct;
+use bdp_conformance::transport::{run_direct, run_protocol};
 use bdp_conformance::{cases, Outcome, Subject};
 use bdp_primitives::*;
 
@@ -90,5 +90,72 @@ async fn the_harness_fails_a_subject_that_advertises_everything_and_implements_n
         "these cases PASSED against a subject that implements nothing — each is vacuous and cannot \
          detect a broken backend:\n  {}",
         vacuous.join("\n  ")
+    );
+}
+
+#[tokio::test]
+async fn over_the_wire_a_null_scope_exposes_which_rows_the_SERVER_answers() {
+    // Connie's finding, applied to my probe rather than taken on trust: a `NullScope` nulls the
+    // SCOPE, not the whole subject. Over the Protocol transport there is a `Server` in front of it,
+    // and the Server IS implemented — so any case whose assertion is satisfied by Server-level
+    // behaviour (route parsing, media-type checks, parameter validation) passes without the scope
+    // being called at all. Those passes are NOT vacuous; they are scope-INDEPENDENT.
+    //
+    // The Direct probe above cannot see this class, because Direct has no Server. That is a blind
+    // spot in the probe, not a property of the suite, and this test is what makes the distinction
+    // observable instead of assumed.
+    let suite = cases::all();
+    let mut report = Report::default();
+    report.subjects.push(run_protocol("null · protocol", NullScope, &suite).await);
+    eprintln!("\n{}", report.render());
+
+    let subject = &report.subjects[0];
+    let scope_independent: Vec<&str> = subject
+        .cases
+        .iter()
+        .filter(|(_, o)| matches!(o, Outcome::Pass))
+        .map(|(id, _)| id.as_str())
+        .collect();
+
+    // The assertion is deliberately NOT "nothing passes" — that premise is too strong over the wire
+    // and widening it later to make a red go away would be the same weaker-property error this file
+    // exists to catch. Instead: record WHICH rows are scope-independent, and require that each one
+    // is genuinely answerable without a scope. An entry appearing here is a finding to explain, not
+    // a failure to suppress.
+    //
+    // THE SET IS EMPTY TODAY, and the reason is a property worth keeping rather than a coincidence:
+    //   * the Server answers an unimplemented scope with `501`, and `RemoteScope` maps `501` back to
+    //     the `not_implemented` SIGNAL rather than to a value or a transport error. So null-ness
+    //     survives the round trip, and a case that would fail Direct also fails over the wire. The
+    //     binding does not mask an unimplemented scope, which is exactly what it should not do.
+    //   * this suite's cases are all TRAIT-level behaviours. The wire-level rejections that would be
+    //     scope-independent — a wrong patch media type (415), an unknown action past the `/-/` fence
+    //     (404), a malformed guard (400) — are asserted in `bdp-protocol/tests/roundtrip.rs`, where
+    //     the Server is the subject under test and answering without a scope is the point.
+    // So the class exists in this workspace; it just does not live in this suite. If a wire-level
+    // case is ever added HERE, it belongs in the list below with that reasoning attached.
+    const SCOPE_INDEPENDENT: &[&str] = &[];
+    for id in &scope_independent {
+        assert!(
+            SCOPE_INDEPENDENT.contains(id),
+            "case {id} passed against a null scope over the wire. Either it is answered entirely by \
+             the Server (route parsing, media type, parameter validation) — in which case add it to \
+             SCOPE_INDEPENDENT and say why — or it is a VACUOUS pass and the case needs to assert \
+             something the scope must actually do."
+        );
+    }
+    // The converse, so the list cannot rot: an entry that stops being scope-independent is caught
+    // rather than silently masking a case that now needs a scope.
+    for id in SCOPE_INDEPENDENT {
+        assert!(
+            scope_independent.contains(id),
+            "{id} is listed as scope-independent but did NOT pass against a null scope — it now \
+             depends on the scope, so the listing is masking whatever it really asserts"
+        );
+    }
+    eprintln!(
+        "scope-independent rows over the wire: {} ({:?})",
+        scope_independent.len(),
+        scope_independent
     );
 }
