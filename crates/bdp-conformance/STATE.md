@@ -490,6 +490,58 @@ If the catalog moves, the lib's 52-row tripwire fires at `cargo test` and the de
 the cases are touched. `check-generated.py` (hers) and `denominator()` (mine) are two halves of ONE
 mechanism now, not independent gates. `biome.json` is co-owned — keep BOTH exclusions on any merge.
 
+## ★★ STEPS 1-2 OF THE BINDING PORT LANDED AS `#423` (additive, no row moves)
+Lydia confirmed the 1-5 order and verified all four of my claims herself (`'/-/'` hits in route.rs = 0;
+`http.rs:235` computes `raw_path`, `:246` discards it; `HttpRequest.path` documented decoded;
+`route.rs:18` `ScopeCreate // POST /`).
+**HER SHARPENING CHANGED THE FRAMING AND I BUILT TO IT: the `%2D` issue is a CORRECTNESS BUG ON THE
+HAPPY PATH, not hardening.** The spec **MANDATES** `%2D` for a literal hyphen-only id segment — so
+after decoding, a **CONFORMANT** id and a real fence are both `-`, and a client using the required
+encoding gets its id mis-split as a protocol action. An attacker is merely *also* able to use it. Far
+harder to defer than a hardening task.
+**STEP 1:** `HttpRequest` now keeps `raw_path`. (It was "constructed one line above and thrown away" —
+her phrase, now in the code comment.) Same shape as the `put` guard gap: not a forgotten check, an
+**unexpressible** one.
+**STEP 2:** the fence parser, each normative rule implemented AND separately tested —
+  * matched on the **RAW** path (so `%2D` stays an ordinary id segment);
+  * the **LAST** `/-/` wins (ids may be slash-bearing);
+  * right side validated against a **CLOSED, fence-free** action set = exactly the 7 actions appearing
+    right of a fence in the generated paths (`create, list, export, import, call, cancel, revisions`);
+  * **unknown action → 404, NOT 400** (the split succeeded; the request is well-formed and names
+    nothing);
+  * a bare `-` id segment → **400**.
+**10 unit tests, doing work NO WIRE CASE CAN** — a case observes the route that RESULTED, never which
+of two readings produced it. The one that would have caught the bug:
+`assert_eq!(fence("/a/%2D/b"), None)` and `fence("/a/%2D/b/-/call") == ("a/%2D/b","call")`.
+**DELIBERATELY ADDITIVE:** fence tried first, pre-0.2.3 convention kept as fallback ⇒ no route changes
+behaviour, no row moves. **Retiring the legacy binding is the NEXT PR**, reviewed as the behaviour
+change it is rather than smuggled in beside a parser. Whole workspace green (17 bdp-protocol tests, 10
+new; 25 subject tests).
+**`Route::Call` / `Route::Cancel` exist and dispatch, answering 501 until the scope implements them.**
+**Routed-but-not-implemented ≠ unroutable**, and the gate can now tell them apart — a prerequisite for
+`call`'s case meaning anything.
+**NOT DONE, and it does not substitute for the above:** the spec's SECOND defence — mint-time refusal of
+an unencoded bare `-` in a new id. A write-path check; belongs with the next PR where write paths get
+touched.
+**HOW TO REPORT STEP 3 WHEN IT LANDS (her framing, taken):** rebinding `create` from `POST /` to
+`POST /-/create` corrects rows **already counted** — currently green against a path the spec does not
+define. So: **"22/54, unchanged in count and CORRECTED IN MEANING"**, never an unmoved number implying
+nothing happened.
+**Her retracted claim, recorded:** "breaking it up costs nothing since no row blocks another" was true
+of ROWS and she extended it to PLUMBING without checking. Six of eight behind a fence that didn't exist
+is a shared prerequisite — **found by starting, not by planning.**
+**Her answer on doing visible rows first: NO, and the release chain is why.** *"The thing that makes
+your gate a credible witness is not its row count — it's that the rows mean what they say. A gate whose
+`create` rows pass against a path the spec doesn't define is not a credible witness at any coverage
+level."* Zero new rows and high value are compatible here.
+
+## MERGE CALLS NOW LYDIA'S (under Donna's delegation), both mine and both open
+- **`#421`** — scope capability surface + resurrection vestige fix. **`CLEAN` at 22/54.** Covers
+  `patch/410` + `put/410`, re-keys `get/410`, retires the `bdp-inmem` `StorageClass` placeholder.
+- **`#423`** — the action fence (above), checks pending.
+Asked her to call it; recommended #421 first since #423 is based on main without it (different files, so
+order is only about diff cleanliness).
+
 ## ★★★ THE PACK FAULT SURFACE IS STRUCTURALLY INVISIBLE TO A WIRE-SURFACE DENOMINATOR
 Not "unenumerable because the codes sit in prose" (Lydia's first framing), and not "needs deduplication
 against core" (her refinement). **The unit cannot hold it.** Four verified facts:
