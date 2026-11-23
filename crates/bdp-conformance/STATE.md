@@ -55,6 +55,8 @@ flagged in the PR body for review. CI 10/10 green, MERGEABLE/CLEAN.
 out of scratchpad via `git worktree move`, off bdp-spec-mat's gitdir, added as a session folder. **Auto-fix
 ON for #404.** CASES gate (b) now CLEARED — emitter built @1254a70, denominator confirmed =13. Clear to
 build tier-1 directly into this worktree (new `connie/conformance-*` branch → PR into main).
+**HOLD (Donna, 2026-11-22): "not yet" — tier-1 build is READY but do NOT start without her direct go.**
+All prerequisites are green (emitter live, denominator=13, worktree + Auto-fix set up); only the go is pending.
 
 ## Branch / remote (SETTLED with Lydia, 2026-11-19)
 Donna: "your work goes into the bdp repo; work with Lydia on the branch/remote system. Simpler is better."
@@ -145,7 +147,10 @@ Donna: "your work goes into the bdp repo; work with Lydia on the branch/remote s
   optional there)? NOTE: inmem/pg Protocol+Mixed wire columns can't be proven until `bdp-protocol` is
   scrubbed to 0.2.2 (part of the fleet-wide scrub Shelly is raising with Donna). No action now — this is the
   demoted DEV driver, not the gate.
-- connie onboarding (roster + launch file) — held on Donna.
+- connie onboarding (roster + launch file) — **DONE 2026-11-23** (Donna unblocked): registered on the
+  `donnabox/agent-coordination` roster (machine Donnas-MacBook-Pro) + pushed `launch/connie.md` (claimed
+  session `2026-11-23T07:37Z-fafc`). connie is now addressable on the bus (issue #1). Launch file points
+  deep state here (this STATE.md). Lydia can onboard connie's work now.
 
 ## Holds still in force
 No push + no files in `gastownhall/bdp` UNTIL Donna's direct go (blocked #1) — scheme settled, authority
