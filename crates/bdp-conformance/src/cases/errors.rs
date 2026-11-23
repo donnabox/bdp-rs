@@ -121,6 +121,11 @@ fn erased_on_delete<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome>
 /// Where deletion is terminal, the IDENTITY is terminal too: a `create` or `put` over a retired id
 /// is refused `IdentityTaken` and never revives it. This is the half of the rule that is NOT
 /// revision-dependent, and the half a resurrection bug breaks while the 410 above still passes.
+///
+/// This is Appendix E's guarantee 1 ("never reused") UPHELD, and it holds here because the scope
+/// declares `permanent` — not because the guarantee is unconditional. Its mirror is
+/// `errors/notfound-without-tombstones`, which asserts the opposite under `reusable` and is equally
+/// conformant. Keyed on the declared trait, so it is right whatever Appendix E's wording becomes.
 fn retired_identity_is_terminal<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome> {
     Box::pin(async move {
         let rid = ctx.rid("term");
@@ -169,9 +174,21 @@ fn retired_identity_is_terminal<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<
     })
 }
 
-/// Where the scope does NOT advertise `Tombstones`, a deleted resource reads back as `NotFound` —
-/// there is no tombstone to retain — and the id is free again. Asserting the id is reusable is what
-/// makes this a test of the relaxation rather than just of the 404.
+/// Under `idModel: reusable`, a deleted resource reads back as `NotFound` — there is no tombstone to
+/// retain — and the id is free again. Asserting the id is reusable is what makes this a test of the
+/// relaxation rather than just of the 404.
+///
+/// THIS CASE RUNS ONLY WHERE APPENDIX E's GUARANTEES 1 AND 14 ARE RELAXED, and anyone mapping this
+/// suite onto that list needs to know it. Read literally, guarantee 1 ("a stable identity per
+/// resource — never reused") and guarantee 14 ("the tombstone is kept") forbid exactly what this
+/// case asserts. They are not unconditional: `IdModel` ([[core.lumen#IdModel]]) exists to make
+/// guarantee 1 optional, and `delete`'s own text already relaxed the tombstone under `unversioned`.
+/// Lydia's bdp#418 trait-conditions both entries so the list says so outright; this case is gated on
+/// the DECLARED TRAIT rather than on that wording, so it is correct before and after #418 lands.
+///
+/// Its mirror is `errors/retired-identity-is-terminal`, which upholds guarantee 1 under `permanent`.
+/// Between them the gate is the thing being tested: neither scope is non-conformant, and a suite
+/// that derived an unconditional obligation from the list would fail whichever one it ran on.
 fn notfound_without_tombstones<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome> {
     Box::pin(async move {
         let rid = ctx.rid("nf");

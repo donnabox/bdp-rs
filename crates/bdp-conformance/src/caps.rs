@@ -31,13 +31,39 @@ pub enum CapKind {
 
 /// A subject's advertised surface, flattened for gating.
 #[derive(Clone, Debug)]
+/// EVERY FIELD HERE IS PRIVATE, AND THAT IS THE POINT — it is what makes the compiler catch a gate
+/// nobody reads.
+///
+/// `delete_guarded` used to live here: computed from `DeleteCaps` in `from_caps`, three writes and
+/// ZERO reads. It looked like the id model's guard obligation was modelled, while the obligation was
+/// actually enforced by the `errors/reusable-scope-guards-delete` case reading `capabilities()`
+/// itself — so narrowing the field for bdp#416 was an edit with no observable effect, and a green
+/// run could not have told anyone. `patch_if_match` was dead the same way. Three instances of one
+/// defect in this struct alone.
+///
+/// TWO things hid them, and only the second is fixable here. A `pub` field in a lib crate is exempt
+/// from `dead_code` — it is public API, so an outside caller must be assumed. But making the fields
+/// private is NOT enough on its own, and I verified that rather than assuming it: with the fields
+/// private, deleting `gate`'s read of `create_client_id` still produced **no warning**, because this
+/// struct derives `Debug`, and the generated `Debug` impl reads every field. Field-level
+/// `dead_code` cannot see past a `Debug` derive.
+///
+/// What works is the ACCESSOR level. Every flag is private and reached only through a `pub(crate)`
+/// accessor, `gate` included, so a flag that stops being gated on leaves its accessor uncalled —
+/// and an uncalled `pub(crate)` method IS reported, `Debug` notwithstanding. Verified both ways:
+/// removing the runner's one call made the compiler name `create_server_id`, and switching these
+/// from `pub` to `pub(crate)` immediately exposed a fourth dead item, `versioned()`.
+///
+/// So "zero warnings" here now carries information it did not carry before. Keep it that way: a new
+/// gate goes in as a private field PLUS a `pub(crate)` accessor that `gate` calls, never as a `pub`
+/// field and never read directly.
 pub struct CapSet {
     present: Vec<CapKind>,
     /// The scope's DECLARED revision model. Read from `scope_capabilities()`, not inferred from a
     /// marker's presence — which is why there is no polarity to remember any more.
-    pub revision_model: RevisionModel,
+    revision_model: RevisionModel,
     /// The scope's DECLARED id model.
-    pub id_model: IdModel,
+    id_model: IdModel,
     /// Does the scope retain any record of a retirement — the condition under which a `delete` can
     /// tell never-existed from already-retired, and so under which the never-existed `404` is
     /// reachable at all? Since bdp#416 this is exactly `id_model == Permanent`: the retirement
@@ -48,16 +74,14 @@ pub struct CapSet {
     /// the cell where the id accounting is the ONLY record. The three backends sit on the DIAGONAL
     /// of the model matrix, so a green run cannot distinguish this key from a mechanism that
     /// consults the revision log. See the note in `tests/conformance.rs`.
-    pub retains_retirement_record: bool,
-    pub create_server_id: bool,
-    pub create_client_id: bool,
-    pub patch_if_match: bool,
-    pub delete_if_match: bool,
-    // NO `delete_guarded` HERE, deliberately. It existed, was computed from `DeleteCaps`, and was
-    // read by NOTHING — a dead field that looked like the id model's guard obligation was modelled
-    // when the obligation is actually enforced by the `errors/reusable-scope-guards-delete` case,
-    // which reads `capabilities()` itself. Narrowing the dead field for bdp#416 would have been an
-    // edit with no observable effect, and keeping it would leave two places to narrow next time.
+    retains_retirement_record: bool,
+    /// Does `create` allocate an id when the client proposes none? Gates `core/create-server-id`,
+    /// which calls `create(None, ..)`.
+    create_server_id: bool,
+    /// Does `create` accept a client-proposed id? Gates `core/create-client-id`, which calls
+    /// `create(Some(id), ..)`.
+    create_client_id: bool,
+    delete_if_match: bool,
 }
 
 impl Default for CapSet {
@@ -72,7 +96,6 @@ impl Default for CapSet {
             retains_retirement_record: true,
             create_server_id: false,
             create_client_id: false,
-            patch_if_match: false,
             delete_if_match: false,
         }
     }
@@ -98,10 +121,12 @@ impl CapSet {
                     s.create_client_id = cc.client_proposed_id;
                 }
                 PC::Put(_) => s.present.push(CapKind::Put),
-                PC::Patch(pc) => {
-                    s.present.push(CapKind::Patch);
-                    s.patch_if_match = pc.if_match;
-                }
+                // `PatchCaps.if_match` is deliberately NOT captured. It was, as `patch_if_match`,
+                // and nothing read it — because there is no patch-guard case to gate. `delete` has
+                // one (`needs_delete_if_match`); `patch` has none, so capturing the flag would
+                // model a gate that does not exist. If a patch-guard case is ever added, the flag
+                // comes back WITH it, not before it.
+                PC::Patch(_) => s.present.push(CapKind::Patch),
                 PC::Delete(dc) => {
                     s.present.push(CapKind::Delete);
                     s.delete_if_match = dc.if_match;
@@ -121,11 +146,33 @@ impl CapSet {
         self.present.contains(&k)
     }
 
-    pub fn versioned(&self) -> bool {
-        self.revision_model == RevisionModel::Versioned
+    /// EVERY flag below is reached ONLY through one of these accessors, `gate` included. That is
+    /// what makes a dead gate a compiler error rather than a thing someone notices by accident:
+    /// delete a gate arm and its accessor goes uncalled, which `dead_code` reports because
+    /// `pub(crate)` is not public API.
+    pub(crate) fn create_server_id(&self) -> bool {
+        self.create_server_id
+    }
+    pub(crate) fn create_client_id(&self) -> bool {
+        self.create_client_id
+    }
+    pub(crate) fn delete_if_match(&self) -> bool {
+        self.delete_if_match
+    }
+    pub(crate) fn id_model(&self) -> IdModel {
+        self.id_model
+    }
+    pub(crate) fn retains_retirement_record(&self) -> bool {
+        self.retains_retirement_record
     }
 
-    pub fn unversioned(&self) -> bool {
+    // NO `versioned()` accessor. `gate` expresses both revision arms through `unversioned()`
+    // (`needs_versioned` skips when unversioned; `needs_unversioned` skips when not), so a positive
+    // form would be a second way to ask one question. It EXISTED and was dead, and the compiler
+    // reported it the moment these became `pub(crate)` — the fourth dead item in this struct, and
+    // the first one the machinery caught instead of a person.
+
+    pub(crate) fn unversioned(&self) -> bool {
         self.revision_model == RevisionModel::Unversioned
     }
 
@@ -141,8 +188,6 @@ pub struct Requirements {
     pub caps: Vec<CapKind>,
     /// Case needs a versioned scope (pinned revs honoured). Skipped on an `Unversioned` subject.
     pub needs_versioned: bool,
-    /// Case needs an `Unversioned` scope specifically (tests the relaxation itself).
-    pub needs_unversioned: bool,
     /// Case needs `delete` to advertise the `if_match` revision guard.
     pub needs_delete_if_match: bool,
     /// Case needs terminal deletion — the `Tombstones` capability. Skipped on a scope that frees
@@ -153,34 +198,47 @@ pub struct Requirements {
     /// Case needs a scope that retains SOME record of a retirement — `versioned` or `permanent` —
     /// so it can distinguish never-existed from already-retired.
     pub needs_retirement_record: bool,
+    /// Case needs `create` to ALLOCATE an id — it calls `create(None, ..)`.
+    pub needs_create_server_id: bool,
+    /// Case needs `create` to accept a CLIENT-PROPOSED id — it calls `create(Some(id), ..)`.
+    pub needs_create_client_id: bool,
 }
 
 impl Requirements {
-    pub fn new(caps: &[CapKind]) -> Self {
+    pub(crate) fn new(caps: &[CapKind]) -> Self {
         Self { caps: caps.to_vec(), ..Default::default() }
     }
-    pub fn versioned(mut self) -> Self {
+    pub(crate) fn versioned(mut self) -> Self {
         self.needs_versioned = true;
         self
     }
-    pub fn unversioned(mut self) -> Self {
-        self.needs_unversioned = true;
-        self
-    }
-    pub fn delete_if_match(mut self) -> Self {
+    // NO `unversioned()` BUILDER. It existed and NO CASE EVER CALLED IT — there is no
+    // unversioned-specific case to gate, so the flag, its builder and its `gate` arm modelled a
+    // requirement nothing asked for. Found by the compiler the moment these became `pub(crate)`:
+    // the FIFTH dead item in this file, and the second the machinery caught rather than a person.
+    // It comes back WITH such a case, not before one.
+    pub(crate) fn delete_if_match(mut self) -> Self {
         self.needs_delete_if_match = true;
         self
     }
-    pub fn tombstones(mut self) -> Self {
+    pub(crate) fn tombstones(mut self) -> Self {
         self.needs_tombstones = true;
         self
     }
-    pub fn no_tombstones(mut self) -> Self {
+    pub(crate) fn no_tombstones(mut self) -> Self {
         self.needs_no_tombstones = true;
         self
     }
-    pub fn retirement_record(mut self) -> Self {
+    pub(crate) fn retirement_record(mut self) -> Self {
         self.needs_retirement_record = true;
+        self
+    }
+    pub(crate) fn create_server_id(mut self) -> Self {
+        self.needs_create_server_id = true;
+        self
+    }
+    pub(crate) fn create_client_id(mut self) -> Self {
+        self.needs_create_client_id = true;
         self
     }
 }
@@ -192,22 +250,34 @@ pub fn gate(req: &Requirements, caps: &CapSet) -> Option<String> {
             return Some(format!("unsupported: {k:?} not advertised"));
         }
     }
+    // THE SUITE'S OWN CONTRACT, enforced for `create`'s two halves: "a scope is tested only on what
+    // it advertises; unsupported ops are reported as Skip, never Fail." Both `core/create-server-id`
+    // and `core/create-client-id` were gated on `[Create, Get]` alone, so a subject advertising
+    // `server_allocates_id: false` or `client_proposed_id: false` would have been FAILED on a
+    // capability it never claimed. That is the opposite error from a vacuous pass and the worse
+    // direction: it rejects a CORRECT implementation rather than missing a wrong one.
+    //
+    // Invisible here because all three backends advertise BOTH halves — the same diagonal blindness
+    // that hides the `unversioned` + `permanent` cell. A green grid could never have surfaced it.
+    if req.needs_create_server_id && !caps.create_server_id() {
+        return Some("unsupported: create does not advertise server_allocates_id".to_string());
+    }
+    if req.needs_create_client_id && !caps.create_client_id() {
+        return Some("unsupported: create does not advertise client_proposed_id".to_string());
+    }
     if req.needs_versioned && caps.unversioned() {
         return Some("relaxed: scope is Unversioned (no revision identity)".to_string());
     }
-    if req.needs_unversioned && !caps.unversioned() {
-        return Some("n/a: scope is versioned".to_string());
-    }
-    if req.needs_delete_if_match && !caps.delete_if_match {
+    if req.needs_delete_if_match && !caps.delete_if_match() {
         return Some("unsupported: delete does not advertise if_match".to_string());
     }
-    if req.needs_tombstones && caps.id_model != IdModel::Permanent {
+    if req.needs_tombstones && caps.id_model() != IdModel::Permanent {
         return Some("relaxed: scope declares idModel: reusable (a delete frees the id)".to_string());
     }
-    if req.needs_no_tombstones && caps.id_model != IdModel::Reusable {
+    if req.needs_no_tombstones && caps.id_model() != IdModel::Reusable {
         return Some("n/a: scope declares idModel: permanent (deletion is terminal)".to_string());
     }
-    if req.needs_retirement_record && !caps.retains_retirement_record {
+    if req.needs_retirement_record && !caps.retains_retirement_record() {
         return Some(
             "relaxed: scope retains no record of a retirement (unversioned + reusable), so it \
              cannot tell never-existed from already-retired"

@@ -701,6 +701,18 @@ fn reusable_id_model_is_declared_and_frees_the_id() {
     // This scope declares `idModel: reusable`, and that declaration IS the contract: a delete frees
     // the id, so a later read is NotFound (404, never 410) and a re-create at that id succeeds. The
     // versioned backends declare `permanent` and are terminal instead.
+    //
+    // READ AGAINST APPENDIX E THIS TEST LOOKS LIKE A CONFORMANCE VIOLATION, and it is not. Guarantee
+    // 1 says "a stable identity per resource — never reused"; the re-create at the bottom of this
+    // test is precisely a reuse. The guarantee is not unconditional: `IdModel` exists to make it
+    // optional, and declaring `reusable` is conformant (the spec says so outright — "Stating
+    // `reusable` is conformant; claiming `permanent` and reusing an id is not"). Guarantee 14's
+    // tombstone is relaxed the same way. Lydia's bdp#418 conditions both entries so the list stops
+    // asserting them flatly; this test keys on the DECLARED TRAIT, which it asserts on the first
+    // line below, so it is correct independently of that wording.
+    //
+    // The assertion order matters and is not cosmetic: the trait is checked FIRST, so this can never
+    // become a test that merely observes whatever the backend happens to do with a retired id.
     assert_eq!(s.scope_capabilities().id_model, IdModel::Reusable, "fs declares reusable");
     // And the id model obliges a guard ON delete, which this scope satisfies with `precondition` —
     // the only one available to it, since `ifRevision` needs revision identity it does not have.

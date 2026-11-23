@@ -362,8 +362,16 @@ pub fn cases() -> Vec<Case> {
         Case { id: "core/get-missing-is-not-found", requires: r(&[Get]), run: get_missing_is_not_found },
         Case { id: "core/put-get-roundtrip", requires: r(&[Put, Get]), run: put_get_roundtrip },
         Case { id: "core/put-replaces-full-state", requires: r(&[Put, Get]), run: put_replaces_full_state },
-        Case { id: "core/create-server-id", requires: r(&[Create, Get]), run: create_server_id },
-        Case { id: "core/create-client-id", requires: r(&[Create, Get]), run: create_client_id },
+        Case {
+            id: "core/create-server-id",
+            requires: r(&[Create, Get]).create_server_id(),
+            run: create_server_id,
+        },
+        Case {
+            id: "core/create-client-id",
+            requires: r(&[Create, Get]).create_client_id(),
+            run: create_client_id,
+        },
         Case { id: "core/create-duplicate-rejected", requires: r(&[Create, Get]), run: create_duplicate_rejected },
         Case { id: "core/patch-roundtrip", requires: r(&[Patch, Put, Get]), run: patch_roundtrip },
         Case { id: "core/patch-missing-is-error", requires: r(&[Patch]), run: patch_missing_is_error },
