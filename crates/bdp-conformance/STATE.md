@@ -490,6 +490,53 @@ If the catalog moves, the lib's 52-row tripwire fires at `cargo test` and the de
 the cases are touched. `check-generated.py` (hers) and `denominator()` (mine) are two halves of ONE
 mechanism now, not independent gates. `biome.json` is co-owned — keep BOTH exclusions on any merge.
 
+## ★ #414 IS PROVEN ON ITS REAL CASE (#415) — and `versioned`+`reusable` is FORBIDDEN (#416, open)
+**#415 (`b08470d6`, MERGED) touched ONLY `specs/generated/core.md` + `specs/src/core/core.lumen` — no
+`conformance/` files — and the gate RAN: `gate | success | 19:18:02 -> 19:18:27` (25s).** Before #414
+that was NO gate check at all. **So the trigger fix is now demonstrated on the case it was built for.**
+#411 doesn't count as that proof: it only tripped the OLD filter because my hunk happened to live in
+`conformance/`. Lydia flagged it; verified myself from the check-runs API.
+**#416 `lydia/forbid-versioned-reusable` (OPEN): Donna ruled `versioned` + `reusable` FORBIDDEN.**
+`versioned ⇒ permanent`, equivalently `reusable ⇒ unversioned`. Three legal cells:
+`versioned+permanent`, `unversioned+permanent`, `unversioned+reusable`.
+**VERIFIED no denominator movement:** main and the branch both 54 rows, `paths` digest identical
+(`4bf1225b`), nothing added or removed. Quiet for the gate, as she said.
+**THE KEY SIMPLIFIES: anywhere a key read "`versioned` OR `permanent`" it is now `permanent` ALONE** —
+the disjuncts could only differ on the cell that no longer exists. (Lydia's note: the ruling retires the
+morning's which-key dispute rather than deciding it; the keys are extensionally identical across every
+legal state and `permanent` is the simpler correct form. The storage lane's 2×2 had all three subjects
+on the diagonal, so both keys agreed on every subject that existed.)
+
+## ✎ CORRECTION I OWED LYDIA: #416 does NOT unblock the `get/410` re-key
+She reported it unblocked. **It tells me WHAT key to use; it gives me nothing to key ON.**
+`grep -rc 'idModel|id_model|Permanent|Reusable' conformance/subject/` on main → **one hit, and it is MY
+OWN COMMENT** in the delete fix quoting her spec text. No `ScopeCapabilities` surface, no `idModel`
+capability. So the blocker went from TWO things (which key is right + nothing to read it from) to ONE.
+Real progress; not unblocked. **Do not record it as cleared.**
+
+## ⚠ HER CONFLATION QUESTION LANDS ON A REAL CASE OF MINE — `delete_then_erased`
+She asked whether anything in the suite treats "has revisions" and "ids are permanent" as one predicate.
+**Mine does, implicitly:** `delete_then_erased` seeds with `put`, deletes, expects `Erased` — taking its
+410 from the **tombstone REVISION**, i.e. a revision-keeping mechanism standing in for permanence.
+- **For this subject it is now PROVABLY SAFE** — it is versioned, and `versioned ⇒ permanent` under
+  #416, so the conflation cannot be wrong here. **The ruling retroactively validates it** rather than
+  exposing it.
+- **But the MECHANISM is wrong for an `unversioned`+`permanent` subject**, which stays legal with its own
+  404 obligation: such a scope gets its 410 from the retired-id ACCOUNTING, not from a revision, so my
+  case would reach the right answer by a path that subject never takes. **Latent, not live** — there is
+  exactly one subject. Goes on the list WITH the re-key, since both want the same capability surface.
+That is the direction Lydia said came apart, found in my code rather than reasoned about.
+**Also in #416, tightening:** a `reusable` scope offering `delete` MUST now advertise `precondition`
+specifically — `ifRevision` was never a real option, since no revision exists for `If-Match` to carry.
+Nothing of mine keys on it; Shelly's to absorb (her impl currently accepts the looser form).
+
+## Routing question to Lydia — OPEN (asked at Donna's instruction; her #416 message crossed mine)
+Sent 7 candidates. **My lean, now sharpened by #416: give the subject a scope-level
+`ScopeCapabilities` with `idModel`** — it unblocks the three `410` rows, Lydia's guard rule in Shelly's
+lane, AND the conflation above, all at once. Also flagged candidate (5): **Donna's old rider** to
+reflect exercised normative points back into `specs/src` metadata and hand Lydia the `/// normative:`
+deltas — outstanding most of the day, and I had lost track of it until re-reading my own notes.
+
 ## ★★★★ ALL THREE MERGED — the gate is complete on main and the LOCKSTEP IS PROVEN (2026-11-23)
 Donna approved the order **#414 → #411 → #413** and it executed clean. Main is now `d05cd469`.
 | PR | merge | what |
