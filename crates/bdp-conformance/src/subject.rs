@@ -4,7 +4,7 @@
 
 use bdp_primitives::{
     BdpError, BdpResult, BdpScope, ChangeEvent, CreateBody, Filter, Guards, Id, JsonPatch, Page,
-    PrimitiveCapabilities, Resource, ResolvedResource, ResourceId, Selector, Write,
+    PrimitiveCapabilities, Resource, ResolvedResource, ResourceId, ScopeCapabilities, Selector, Write,
 };
 
 use crate::BoxFut;
@@ -15,6 +15,9 @@ type R<T> = Result<BdpResult<T>, BdpError>;
 /// `&dyn Subject` and so run over any backend or transport without change.
 pub trait Subject: Send + Sync {
     fn capabilities(&self) -> Vec<PrimitiveCapabilities>;
+
+    /// The scope-wide traits, mirrored from `BdpScope` — cases gate on the DECLARED models.
+    fn scope_capabilities(&self) -> ScopeCapabilities;
 
     fn get<'a>(&'a self, r: &'a ResourceId, sel: Option<&'a Selector>)
         -> BoxFut<'a, R<Resource>>;
@@ -42,6 +45,10 @@ pub trait Subject: Send + Sync {
 impl<S: BdpScope + ?Sized> Subject for S {
     fn capabilities(&self) -> Vec<PrimitiveCapabilities> {
         BdpScope::capabilities(self)
+    }
+
+    fn scope_capabilities(&self) -> ScopeCapabilities {
+        BdpScope::scope_capabilities(self)
     }
 
     fn get<'a>(&'a self, r: &'a ResourceId, sel: Option<&'a Selector>) -> BoxFut<'a, R<Resource>> {

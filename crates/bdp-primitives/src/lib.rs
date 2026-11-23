@@ -528,6 +528,80 @@ pub struct ImportReport(pub RawJson);
 //     BDP-ifies them into the spec once settled. First cut, pending spec.
 // =============================================================================
 
+// ---- scope-wide traits: the `ScopeCapabilities` record (core.lumen#ScopeCapabilities) ----------
+//
+// The spec's capabilities document has TWO LEVELS: a scope-wide RECORD and per-primitive records
+// (`GetCaps`, `ListCaps`, …). This surface used to flatten both into one `Vec<PrimitiveCapabilities>`,
+// which is why `Unversioned` sat in that list as a bare presence marker — a scope-wide TRAIT misfiled
+// among per-primitive capabilities, and the source of a polarity confusion that cost real time: a
+// trait that should be a stated field became a marker, and markers have only one axis.
+//
+// So the levels are separated here to match. Required fields for guarantee TIERS, optional markers
+// for FEATURES — the spec's own discrimination, and the reason an id model is a field rather than a
+// capability in either polarity.
+
+/// Whether the scope mints revisions, scope-wide. Stated outright; there is no implicit default.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RevisionModel {
+    /// Mints revisions: write refs are pinned, pinned-revision (time-travel) `get` resolves, and the
+    /// changefeed carries revisions.
+    Versioned,
+    /// Mints none: `rev` is absent everywhere, write refs relax to unpinned, and every
+    /// revision-dependent behaviour relaxes scope-wide.
+    Unversioned,
+}
+
+/// Whether an id retired by `delete` is permanently spent, scope-wide. Stated outright; no default.
+///
+/// `Permanent` ⇒ a retired id is never reused: an unpinned inbound reference resolves to the
+/// tombstone and faults `Erased` (410), and `create` at that id faults `IdentityTaken`.
+/// `Reusable` ⇒ a retired id MAY be minted again: `get` of it faults `NotFound` (404), a later
+/// `create` succeeds, and an unpinned inbound reference MAY therefore resolve to an UNRELATED
+/// resource — so a client needing a reference to survive a delete MUST pin a revision.
+///
+/// `Permanent` is NOT a floor every provider can hold. A scope projecting an existing system whose
+/// id allocation it does not control is expected to state `Reusable` rather than claim a guarantee
+/// it cannot keep: stating `Reusable` is conformant, claiming `Permanent` and reusing an id is not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IdModel {
+    Permanent,
+    Reusable,
+}
+
+/// A scope's scope-wide traits — neither per-primitive nor pack-specific.
+#[derive(Clone, Debug)]
+pub struct ScopeCapabilities {
+    /// Which persistence classes the scope can honor. `Intrinsic` is universal and never appears.
+    pub storage_classes: Vec<StorageClass>,
+    pub revision_model: RevisionModel,
+    pub id_model: IdModel,
+    /// `Some` iff the scope supports alias resources and the scope-root overlay.
+    pub aliases: Option<AliasCaps>,
+    /// True iff the scope accepts the OPTIONAL body-form spill for an over-budget read or write
+    /// guard; false ⇒ an over-budget request is refused `RequestTooLarge`.
+    pub body_form_spill: bool,
+}
+
+impl ScopeCapabilities {
+    /// Does the scope retain any record of a retirement — the condition under which a `delete` can
+    /// tell "never existed" from "already retired", and so under which the never-existed `404` is
+    /// reachable at all?
+    ///
+    /// EITHER trait suffices in principle: `Versioned` keeps the tombstone revision, `Permanent`
+    /// keeps the retired-id accounting. **Whether `Versioned` + `Reusable` is even a legal pair is
+    /// an OPEN ruling** — it appears to contradict `revisions` ("the history of one resource"), since
+    /// a scope keeping a tombstone revision and then re-admitting the id would return the history of
+    /// two unrelated resources. If that pair is forbidden this reduces to `id_model == Permanent`.
+    ///
+    /// Written as the disjunction deliberately, because it is correct under EITHER answer. Note that
+    /// no subject in this workspace can distinguish the two keys — the three backends sit on the
+    /// DIAGONAL of the model matrix (versioned+permanent, unversioned+reusable), so a green suite
+    /// would confirm the narrow key just as readily. See `bdp-conformance/tests/conformance.rs`.
+    pub fn retains_retirement_record(&self) -> bool {
+        self.revision_model == RevisionModel::Versioned || self.id_model == IdModel::Permanent
+    }
+}
+
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub enum PrimitiveCapabilities {
@@ -545,41 +619,6 @@ pub enum PrimitiveCapabilities {
     Import(ImportCaps),
     Evaluate(EvaluateCaps),
     Call(CallCaps),
-    /// `aliases` — the scope resolves a scope-unique alias NAME to the stored target ref
-    /// (`resolve_alias`, resource-model.md §65). Advertised per ability; ABSENT ⇒ callers use the
-    /// universal above-trait fallback (`list` kind=alias + `get`). Storage is alias-as-bead via the
-    /// normal writes, so this is a READ capability only; the `get` floor is untouched.
-    Aliases(AliasesCaps),
-    /// `tombstones` — the scope implements TERMINAL DELETION: a `delete` keeps the retired id
-    /// accounted for, an unpinned read of it faults `Erased` (410, distinct from `NotFound`), and a
-    /// `create`/`put` over it faults `IdentityTaken`. PRESENT ⇒ honored; ABSENT ⇒ the scope does not
-    /// keep tombstones, so a `delete` frees the id: reading it is `NotFound` (404) and re-creating it
-    /// succeeds.
-    ///
-    /// NOTE THE POLARITY: this is an ordinary capability, so PRESENCE means supported and absence is
-    /// the weaker, safe default — the opposite of the [`PrimitiveCapabilities::Unversioned`] marker
-    /// below, whose presence signals the RELAXATION. `Unversioned` keeps that polarity because it
-    /// mirrors the spec's own `revisionModel` enum.
-    ///
-    /// WHY IT IS A CAPABILITY AT ALL (Donna, 2026-11-23): core.lumen:1118 is normative on `delete`
-    /// and Appendix E.14 is store-wide, but a tombstone IS a revision (`delete -> Rev`), and
-    /// `RevisionModel.unversioned` (core.lumen:1564) relaxes "every revision-dependent behaviour
-    /// scope-wide". So an unversioned scope has a spec basis for keeping no tombstone. What that
-    /// rule does NOT reach is the second half of the same sentence — "the id is never reused" — which
-    /// is not revision-dependent. Separating the two needs its own advertisement, which is this.
-    /// OPEN FOR LYDIA: is id-permanence relaxable independently of the tombstone revision, and is
-    /// this the right flag to carry it?
-    Tombstones(TombstonesCaps),
-    /// Scope-level revision model (the precision-principle relaxation). ABSENT ⇒ the scope is
-    /// versioned: write primitives return PINNED refs (`rev = Some`, the minted revision), and
-    /// conformance expects that. PRESENT ⇒ the scope has **no revision identity** at all — it
-    /// mints no revisions, so `rev` is `None` EVERYWHERE: write refs are unpinned, and (per
-    /// Shelly, conformance owner) a conformance suite must relax EVERY revision-dependent behavior
-    /// for such a scope, not just the write return — pinned-`rev` `get` (time-travel) and a
-    /// revision-bearing changefeed are likewise not honored. Advertised by e.g. a git-backed fs
-    /// store where history is the VCS's, not the scope's. Base signatures stay precise (`pinned`);
-    /// THIS relaxes them scope-wide.
-    Unversioned(UnversionedCaps),
 }
 
 #[derive(Clone, Debug, Default)]
@@ -619,14 +658,13 @@ pub struct PutCaps {
     pub if_match: bool,
     pub if_none_match: bool,
     pub precondition: bool,
-    pub envelope_spill: bool,
 }
 
 #[derive(Clone, Debug, Default)]
-pub struct PatchCaps { pub if_match: bool, pub precondition: bool, pub envelope_spill: bool }
+pub struct PatchCaps { pub if_match: bool, pub precondition: bool }
 
 #[derive(Clone, Debug, Default)]
-pub struct DeleteCaps { pub if_match: bool, pub precondition: bool, pub envelope_spill: bool }
+pub struct DeleteCaps { pub if_match: bool, pub precondition: bool }
 
 #[derive(Clone, Debug, Default)]
 pub struct ApplyCaps { pub max_writes: Option<u32>, pub acyclicity: bool }
@@ -650,19 +688,8 @@ pub struct CallCaps { pub async_supported: bool }
 /// name-index backing (pg/dolt) vs an index-or-scan (fs), so a caller can prefer the advertised
 /// resolve over the above-trait list+get fallback. (The marker may grow without breaking advertisers.)
 #[derive(Clone, Debug, Default)]
-pub struct AliasesCaps { pub indexed: bool }
+pub struct AliasCaps { pub indexed: bool }
 
-/// Marker: presence in `capabilities()` means the scope keeps tombstones, so deletion is terminal.
-/// Empty for now (presence is the signal); may grow — e.g. whether a `purge` is offered — without
-/// breaking advertisers.
-#[derive(Clone, Debug, Default)]
-pub struct TombstonesCaps {}
-
-/// Marker: presence in `capabilities()` means the scope is non-versioned — its write refs are
-/// unpinned (`rev = None`). Empty for now (presence is the signal); may grow (e.g. which ops
-/// relax) without breaking advertisers.
-#[derive(Clone, Debug, Default)]
-pub struct UnversionedCaps {}
 
 // =============================================================================
 // §9  Errors
@@ -724,6 +751,11 @@ pub enum ConstraintViolation {
 pub trait BdpScope: Send + Sync {
     /// The supported ops, each with its limits. Presence = supported (`get` always present).
     fn capabilities(&self) -> Vec<PrimitiveCapabilities>;
+
+    /// The scope-wide traits. REQUIRED with no default on purpose: the spec says a scope states its
+    /// revision model and id model outright, with no implicit default, so a backend that forgets to
+    /// say must fail to compile rather than silently inherit someone's guess.
+    fn scope_capabilities(&self) -> ScopeCapabilities;
 
     // ---- MANDATORY ----
     async fn get(&self, r: &ResourceId, selector: Option<&Selector>)

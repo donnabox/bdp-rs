@@ -21,7 +21,7 @@ use bdp_primitives::BdpScope;
 use crate::http::{pct_encode, send, Outgoing};
 use crate::route::id_target;
 use crate::wire::{
-    WireCapability, WireChangeEvent, WireCreateBody, WireProblem, WireRep, WireResourceId, WireRev,
+    WireChangeEvent, WireCreateBody, WireProblem, WireRep, WireResourceId, WireRev,
     JSON_PATCH_MEDIA_TYPE,
 };
 
@@ -30,6 +30,11 @@ pub struct RemoteScope {
     /// The backing scope's advertised capabilities, fetched once at `connect`. `capabilities()`
     /// returns these filtered to what this client forwards.
     caps: Vec<p::PrimitiveCapabilities>,
+    /// The backing scope's SCOPE-WIDE traits, proxied verbatim. Never filtered and never defaulted:
+    /// a scope-wide trait decides how a client reads EVERY answer, so dropping or guessing one is
+    /// worse than dropping an op. `revisionModel` wrong makes unpinned refs look pinned; `idModel`
+    /// wrong makes a 404 scope look like a 410 one.
+    scope: p::ScopeCapabilities,
 }
 
 /// The ops `RemoteScope` forwards over the wire, plus the scope-wide markers it must pass through
@@ -46,10 +51,6 @@ fn remote_forwards(cap: &p::PrimitiveCapabilities) -> bool {
             | C::Put(_)
             | C::Patch(_)
             | C::Delete(_)
-            | C::Aliases(_)
-            // Scope-wide markers: not ops, and dropping one changes how every answer reads.
-            | C::Tombstones(_)
-            | C::Unversioned(_)
     )
 }
 
@@ -57,13 +58,17 @@ impl RemoteScope {
     /// Connect to a `Server` at `host` ("ip:port") and PROXY its scope's advertised capabilities.
     pub async fn connect(host: impl Into<String>) -> Result<Self, p::BdpError> {
         let host = host.into();
-        let caps = fetch_capabilities(&host).await?;
-        Ok(Self { host, caps })
+        let (caps, scope) = fetch_capabilities(&host).await?;
+        Ok(Self { host, caps, scope })
     }
 
-    /// Construct with a known capability set and no discovery round-trip (tests / embedding).
-    pub fn with_capabilities(host: impl Into<String>, caps: Vec<p::PrimitiveCapabilities>) -> Self {
-        Self { host: host.into(), caps }
+    /// Construct with a known advertisement and no discovery round-trip (tests / embedding).
+    pub fn with_capabilities(
+        host: impl Into<String>,
+        caps: Vec<p::PrimitiveCapabilities>,
+        scope: p::ScopeCapabilities,
+    ) -> Self {
+        Self { host: host.into(), caps, scope }
     }
 
     async fn request(
@@ -82,7 +87,9 @@ impl RemoteScope {
 /// Fetch the server scope's advertised capabilities from the FIXED discovery path. `GET
 /// /sys/capabilities` is one of the three paths a client may hardcode, which is what makes this
 /// handshake possible without first parsing a descriptor.
-async fn fetch_capabilities(host: &str) -> Result<Vec<p::PrimitiveCapabilities>, p::BdpError> {
+async fn fetch_capabilities(
+    host: &str,
+) -> Result<(Vec<p::PrimitiveCapabilities>, p::ScopeCapabilities), p::BdpError> {
     let resp = send(Outgoing {
         method: "GET",
         host,
@@ -92,13 +99,22 @@ async fn fetch_capabilities(host: &str) -> Result<Vec<p::PrimitiveCapabilities>,
     })
     .await
     .map_err(|e| p::BdpError::Backend(format!("transport: {e}")))?;
-    if resp.status == 200 {
-        let wire: Vec<WireCapability> = serde_json::from_slice(&resp.body)
-            .map_err(|e| p::BdpError::Backend(format!("bad capabilities response: {e}")))?;
-        Ok(crate::wire::caps_from_wire(wire))
-    } else {
-        Err(p::BdpError::Backend(format!("capabilities discovery failed: http {}", resp.status)))
+    if resp.status != 200 {
+        return Err(p::BdpError::Backend(format!("capabilities discovery failed: http {}", resp.status)));
     }
+    let doc: crate::wire::WireCapabilitiesDoc = serde_json::from_slice(&resp.body)
+        .map_err(|e| p::BdpError::Backend(format!("bad capabilities response: {e}")))?;
+    // A scope-wide trait this client cannot read is a HARD failure, not a default. Guessing would
+    // hand the caller a guarantee the server never made — the whole reason these are required fields
+    // with no implicit default rather than presence markers.
+    let scope = doc.scope.to_trait().ok_or_else(|| {
+        p::BdpError::Backend(
+            "capabilities advertise a revisionModel or idModel this client does not recognize; \
+             refusing to guess a scope-wide guarantee"
+                .into(),
+        )
+    })?;
+    Ok((crate::wire::caps_from_wire(doc.core), scope))
 }
 
 fn target_for(id: &p::Id, rev: Option<&p::Rev>) -> String {
@@ -238,6 +254,13 @@ fn not_implemented<T>() -> Result<p::BdpResult<T>, p::BdpError> {
 impl BdpScope for RemoteScope {
     fn capabilities(&self) -> Vec<p::PrimitiveCapabilities> {
         self.caps.iter().filter(|c| remote_forwards(c)).cloned().collect()
+    }
+
+    /// Proxied VERBATIM and never filtered — unlike the per-primitive set, which is intersected with
+    /// what this client forwards. A scope-wide trait is not an op this client might or might not
+    /// implement; it is a fact about the backing store that every answer must be read against.
+    fn scope_capabilities(&self) -> p::ScopeCapabilities {
+        self.scope.clone()
     }
 
     async fn get(

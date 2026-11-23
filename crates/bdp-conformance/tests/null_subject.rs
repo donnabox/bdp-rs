@@ -38,14 +38,24 @@ impl BdpScope for NullScope {
                 if_match: true,
                 if_none_match: true,
                 precondition: true,
-                envelope_spill: false,
             }),
-            PrimitiveCapabilities::Patch(PatchCaps { if_match: true, precondition: true, envelope_spill: false }),
-            PrimitiveCapabilities::Delete(DeleteCaps { if_match: true, precondition: true, envelope_spill: false }),
+            PrimitiveCapabilities::Patch(PatchCaps { if_match: true, precondition: true }),
+            PrimitiveCapabilities::Delete(DeleteCaps { if_match: true, precondition: true }),
             PrimitiveCapabilities::Apply(ApplyCaps { max_writes: None, acyclicity: false }),
-            PrimitiveCapabilities::Tombstones(TombstonesCaps {}),
         ]
     }
+    /// Declares the strongest models it can, so nothing is skipped for a model reason and every
+    /// case that could run, does — the point being to see which survive a scope that does nothing.
+    fn scope_capabilities(&self) -> ScopeCapabilities {
+        ScopeCapabilities {
+            storage_classes: vec![StorageClass::Durable],
+            revision_model: RevisionModel::Versioned,
+            id_model: IdModel::Permanent,
+            aliases: None,
+            body_form_spill: false,
+        }
+    }
+
     /// `get` is the trait's one REQUIRED method, so it cannot be left to a default — it answers the
     /// not-implemented signal explicitly, which is exactly what an advertised-but-unimplemented
     /// `get` returns. Every other primitive is deliberately omitted and falls through to the

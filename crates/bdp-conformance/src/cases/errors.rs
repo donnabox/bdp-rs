@@ -127,10 +127,32 @@ fn retired_identity_is_terminal<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<
         tri!(need(s.put(rid.clone(), ctx.body("issue", json!({"v": 1}), json!({})), Guards::default()).await, "put"));
         tri!(need(s.delete(rid.clone(), Guards::default()).await, "delete"));
 
+        // WHICH fault turns on the GUARD, not the operation. Every `put` is id-rooted, so rooting
+        // cannot discriminate: a BARE put targets the resource, so a retired target is `Erased`
+        // (410) — the same answer `get` gives; a put under `ifAbsent` claims the name, so a spent id
+        // is `IdentityTaken` (409), as a `create` collision is. What matters for TERMINALITY is that
+        // neither revives the identity, which is asserted by the final read below.
         match s.put(rid.clone(), ctx.body("issue", json!({"v": 2}), json!({})), Guards::default()).await {
-            Err(BdpError::IdentityTaken(_)) => {}
-            Err(e) => return Outcome::Fail(format!("put over a retired id: expected IdentityTaken, got {e:?}")),
+            Err(BdpError::Erased { .. }) => {}
+            Err(e) => {
+                return Outcome::Fail(format!(
+                    "a BARE put over a retired id: expected Erased (410), got {e:?}"
+                ))
+            }
             Ok(_) => return Outcome::Fail("put over a retired id SUCCEEDED — the identity was revived".into()),
+        }
+        match s.put(rid.clone(), ctx.body("issue", json!({"v": 3}), json!({})), Guards::if_absent()).await {
+            Err(BdpError::IdentityTaken(_)) => {}
+            Err(e) => {
+                return Outcome::Fail(format!(
+                    "a put under ifAbsent over a spent id: expected IdentityTaken (409), got {e:?}"
+                ))
+            }
+            Ok(_) => {
+                return Outcome::Fail(
+                    "a guarded put over a retired id SUCCEEDED — the identity was revived".into(),
+                )
+            }
         }
         // `create` at the same id must agree: one id-taken answer, however the caller asks.
         match s.create(Some(rid.id.clone()), ctx.body("issue", json!({"v": 3}), json!({}))).await {
@@ -326,6 +348,72 @@ fn no_change_delete_mints_nothing<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFu
     })
 }
 
+/// Where a scope retains a record of the retirement, a `delete` of an id that NEVER EXISTED faults
+/// `NotFound` (404) — Donna's ruling. An absent target is not a resource to retire, so there is
+/// nothing for `delete` to act on, and the declared 404 has no other natural producer.
+///
+/// Keyed on `versioned OR permanent`, because EITHER record lets the scope tell never-existed from
+/// already-retired: `versioned` keeps the tombstone revision, `permanent` keeps the retired-id
+/// accounting. A scope retaining NEITHER cannot distinguish them, so the two collapse into one
+/// state and it answers the idempotent success instead — which is why this is gated rather than
+/// universal, and why `core/delete-idempotent` is NOT gated at all.
+fn never_existed_delete_faults_404<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome> {
+    Box::pin(async move {
+        let ghost = ctx.rid("ghost404");
+        match s.delete(ghost.clone(), Guards::default()).await {
+            Err(BdpError::NotFound(_)) => {}
+            Ok(br) if br.not_implemented => {
+                return Outcome::Fail("delete is advertised but returned not_implemented".into())
+            }
+            Ok(_) => {
+                return Outcome::Fail(
+                    "delete of an id that never existed succeeded; a scope that can tell \
+                     never-existed from already-retired must fault NotFound (404)"
+                        .into(),
+                )
+            }
+            Err(e) => return Outcome::Fail(format!("expected NotFound for a never-created id, got {e:?}")),
+        }
+        // And it still minted nothing — the id must remain claimable.
+        match s.get(&ghost, None).await {
+            Err(BdpError::NotFound(_)) => Outcome::Pass,
+            Err(BdpError::Erased { .. }) => Outcome::Fail(
+                "the failed delete minted a tombstone anyway: the id is now retired despite the \
+                 404, so it has been burned"
+                    .into(),
+            ),
+            other => Outcome::Fail(format!("expected the id to stay absent, got {other:?}")),
+        }
+    })
+}
+
+/// A scope declaring `idModel: reusable` and offering `delete` MUST advertise a guard ON `delete` —
+/// `ifRevision` or `precondition`. Donna's ruling, and it binds `delete` specifically rather than
+/// the writes in general: the hazard is a delete RETRY against an id recycled in between, so
+/// guarding `put` while leaving `delete` unguarded satisfies a looser rule and stays unsafe.
+///
+/// A capability-document constraint rather than a behavioural one — a conditional invariant across
+/// two advertisements. It is checkable here precisely because this harness is not denominated on the
+/// wire surface, where such a cross-field invariant could never be a row.
+fn reusable_scope_guards_delete<'a>(s: &'a dyn Subject, _ctx: &'a Ctx) -> BoxFut<'a, Outcome> {
+    Box::pin(async move {
+        let del = s.capabilities().into_iter().find_map(|c| match c {
+            PrimitiveCapabilities::Delete(d) => Some(d),
+            _ => None,
+        });
+        match del {
+            None => Outcome::Pass, // delete not offered: the obligation does not arise
+            Some(d) if d.if_match || d.precondition => Outcome::Pass,
+            Some(_) => Outcome::Fail(
+                "scope declares idModel: reusable and offers delete, but advertises NEITHER \
+                 ifRevision NOR precondition on delete — so a client has no safe way to retry a \
+                 delete, and cannot learn that from a failure, because the unsafe retry SUCCEEDS"
+                    .into(),
+            ),
+        }
+    })
+}
+
 // ---- the suite slice ---------------------------------------------------------
 
 pub fn cases() -> Vec<Case> {
@@ -359,6 +447,16 @@ pub fn cases() -> Vec<Case> {
             id: "errors/no-change-delete-mints-nothing",
             requires: Requirements::new(&[Delete, Put, Get]),
             run: no_change_delete_mints_nothing,
+        },
+        Case {
+            id: "errors/never-existed-delete-404",
+            requires: Requirements::new(&[Delete, Get]).retirement_record(),
+            run: never_existed_delete_faults_404,
+        },
+        Case {
+            id: "errors/reusable-scope-guards-delete",
+            requires: Requirements::new(&[Delete]).no_tombstones(),
+            run: reusable_scope_guards_delete,
         },
         Case {
             id: "errors/list-over-limit-condition",

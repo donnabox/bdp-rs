@@ -149,8 +149,9 @@ enum Bd {
     Apply { #[arg(long)] file: String },
     /// changes — the scope changefeed.
     Changes { #[arg(long)] limit: Option<u32> },
-    /// caps — what this store advertises. Worth reading first: it is what says whether a guard, a
-    /// pinned read or a 410-on-retired will be honored.
+    /// caps — what this store advertises, both levels: the per-primitive set under `core` and the
+    /// scope-wide traits (`revisionModel`, `idModel`) under `scope`. Worth reading first: it says
+    /// whether a guard, a pinned read, or a 410-on-retired will be honored.
     Caps,
     /// walk — traversal (a graph capability, routed through `evaluate`).
     Walk { reference: String },
@@ -306,7 +307,13 @@ async fn run_bd<S: BdpScope>(scope: &S, cmd: Bd) -> Result<()> {
                 Err(e) => Err(be(e)),
             }
         }
-        Bd::Caps => print_json(&wire::caps_to_wire(&scope.capabilities())),
+        // BOTH levels. The scope-wide traits are the half worth reading first: they say whether to
+        // expect pinned refs, and whether a retired id answers 410 or 404 — facts every other answer
+        // has to be read against. Printing only the primitive list would hide them.
+        Bd::Caps => print_json(&wire::WireCapabilitiesDoc {
+            core: wire::caps_to_wire(&scope.capabilities()),
+            scope: wire::WireScopeCapabilities::from_trait(&scope.scope_capabilities()),
+        }),
         Bd::Walk { reference } => {
             let body = p::RawJson(Bytes::from(
                 format!(r#"{{"from":"{reference}","direction":"forward"}}"#).into_bytes(),

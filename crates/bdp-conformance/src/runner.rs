@@ -14,7 +14,7 @@ use crate::subject::Subject;
 /// Run the full conformance pass against one subject: capability checks + all gated cases.
 pub async fn run_subject(name: impl Into<String>, s: &dyn Subject, cases: &[Case]) -> SubjectReport {
     let name = name.into();
-    let caps = CapSet::from_caps(&s.capabilities());
+    let caps = CapSet::from_caps(&s.capabilities(), &s.scope_capabilities());
 
     let probe_ctx = Ctx::new(format!("probe-{name}"));
     let cap_checks = capability_checks(s, &caps, &probe_ctx).await;

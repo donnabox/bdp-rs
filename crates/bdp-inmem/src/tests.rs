@@ -68,17 +68,26 @@ async fn delete_then_erased() {
     assert!(matches!(got, Err(BdpError::Erased { .. })), "got {got:?}");
 }
 
-/// 0.2.3: DELETION IS TERMINAL. A retired id is never reused and never revived, so a `put` over a
-/// tombstone faults `IdentityTaken` instead of resurrecting the identity as a fresh create (which
-/// is what this backend did pre-0.2.3). The id stays retired and still reads as `Erased` (410).
+/// 0.2.3: DELETION IS TERMINAL, and the 409/410 SPLIT on `put` turns on the GUARD, not the
+/// operation. Every `put` is id-rooted, so rooting cannot discriminate: a BARE put TARGETS the
+/// resource, so a retired target is `Erased` (410) — the same answer `get` gives; a put under
+/// `ifAbsent` CLAIMS the name, so a spent id is `IdentityTaken` (409), as a `create` collision is.
+/// Either way the identity is never revived, which is what this backend did wrong pre-0.2.3.
 #[tokio::test]
-async fn put_after_delete_is_identity_taken() {
+async fn put_after_delete_splits_410_from_409_on_the_guard() {
     let s = scope();
     let id = Id("rev1".into());
     s.put(ResourceId::head(Scope::This, id.clone()), body("Task", r#"{"n":1}"#), Guards::default()).await.unwrap();
     s.delete(ResourceId::head(Scope::This, id.clone()), Guards::default()).await.unwrap();
-    let got = s.put(ResourceId::head(Scope::This, id.clone()), body("Task", r#"{"n":2}"#), Guards::default()).await;
-    assert!(matches!(got, Err(BdpError::IdentityTaken(_))), "no resurrection; got {got:?}");
+    // BARE put over the tombstone: the resource is gone, so 410.
+    let bare = s.put(ResourceId::head(Scope::This, id.clone()), body("Task", r#"{"n":2}"#), Guards::default()).await;
+    assert!(matches!(bare, Err(BdpError::Erased { .. })), "bare put over a tombstone is Erased; got {bare:?}");
+    // The SAME write under `ifAbsent` claims the name instead, so it is id-taken, not gone.
+    let claiming = s.put(ResourceId::head(Scope::This, id.clone()), body("Task", r#"{"n":2}"#), Guards::if_absent()).await;
+    assert!(
+        matches!(claiming, Err(BdpError::IdentityTaken(_))),
+        "put under ifAbsent over a spent id is IdentityTaken; got {claiming:?}"
+    );
     // still retired, and distinguishable from a never-used id (410 vs 404).
     let read = s.get(&ResourceId::head(Scope::This, id.clone()), None).await;
     assert!(matches!(read, Err(BdpError::Erased { .. })), "stays a tombstone; got {read:?}");

@@ -414,18 +414,26 @@ impl PgScope {
                 let scope = self.scope_str(&target.scope);
                 let id_s = target.id.0.to_string();
                 let head = self.head(&scope, &id_s).await?;
-                // 0.2.3 DELETION IS TERMINAL: a put over a retired id must NOT resurrect it. The
-                // pre-0.2.3 code classified a tombstone head as a fresh "create", reviving the
-                // identity — the resurrection vestige the spec removed.
-                if let Some(h) = &head {
-                    if h.op == "delete" {
+                // THE 409/410 SPLIT ON `put` — the GUARD discriminates, not the operation.
+                // Every `put` is id-rooted (`PUT /{id}`), so rooting cannot tell these apart; what
+                // does is whether the caller asserted the id was free. Under `ifAbsent` the put
+                // CLAIMS the name, so a spent id — live or retired — is `IdentityTaken` (409), the
+                // same code as a `create` collision. A BARE put TARGETS the resource, so a retired
+                // target is `Erased` (410), the same answer `get` gives. The guard is tested FIRST,
+                // because under `ifAbsent` a tombstone is a taken name rather than a gone resource.
+                if guards.if_absent {
+                    if head.is_some() {
                         return Err(BdpError::IdentityTaken(target.clone()));
                     }
-                }
-                // `ifAbsent` / `If-None-Match: *` — create-if-absent, put-only. A live resource
-                // faults with the SAME code as a create collision (one id-taken handler).
-                if guards.if_absent && head.is_some() {
-                    return Err(BdpError::IdentityTaken(target.clone()));
+                } else if let Some(h) = &head {
+                    if h.op == "delete" {
+                        // Terminal deletion: a bare put does not resurrect. Replaces the
+                        // pre-0.2.3 vestige that classified a tombstone head as a fresh create.
+                        return Err(BdpError::Erased {
+                            id: target.clone(),
+                            at: Rev(h.rev.clone().into()),
+                        });
+                    }
                 }
                 self.check_guards(&scope, &id_s, target, head.as_ref().map(|h| h.rev.as_str()), guards).await?;
                 let (op, prev, created_at) = match &head {
@@ -468,7 +476,14 @@ impl PgScope {
                 // declared idempotent, which argues for the quiet no-op. Routed rather than guessed —
                 // the no-op is correct under EITHER reading, and the change is one line once ruled.
                 match &head {
-                    None => return Ok(ResourceId::head(target.scope.clone(), target.id.clone())),
+                    // NOW FAULTS 404 (Donna's ruling): `delete` of an id that never existed is `NotFound`, and
+                    // still mints nothing. The quiet no-op was my own reading of "idempotent" and she ruled
+                    // against it — an absent target is not a resource to retire, so there is nothing for
+                    // `delete` to act on, and the declared 404 has no other natural producer. Reachable here
+                    // because this scope retains a retirement record and so CAN tell never-existed from
+                    // already-retired; a scope that retains neither (unversioned + reusable) cannot, and
+                    // answers the idempotent success instead.
+                    None => return Err(BdpError::NotFound(target.clone())),
                     Some(h) if h.op == "delete" => {
                         // Already a tombstone: report the revision it is retired AT, truthfully,
                         // without minting a new one. Idempotent — a retry gets the same answer.
@@ -925,22 +940,15 @@ impl BdpScope for PgScope {
                 if_match: true,
                 if_none_match: true,
                 precondition: true,
-                envelope_spill: false,
             }),
             PrimitiveCapabilities::Patch(PatchCaps {
                 if_match: true,
                 precondition: true,
-                envelope_spill: false,
             }),
             PrimitiveCapabilities::Delete(DeleteCaps {
                 if_match: true,
                 precondition: true,
-                envelope_spill: false,
             }),
-            // Deletion is TERMINAL here: the tombstone revision is kept, an unpinned read of a
-            // retired id faults Erased (410) and a create/put over it faults IdentityTaken. A scope
-            // that cannot keep a tombstone revision (bdp-fs) leaves this out instead.
-            PrimitiveCapabilities::Tombstones(TombstonesCaps {}),
             PrimitiveCapabilities::Apply(ApplyCaps { max_writes: None, acyclicity: true }),
             PrimitiveCapabilities::Export(ExportCaps { revisions: true }),
             PrimitiveCapabilities::Import(ImportCaps { history_restore: false }),
@@ -958,6 +966,18 @@ impl BdpScope for PgScope {
                 max_limit: None,
             }),
         ]
+    }
+
+    /// Versioned and PERMANENT: the append-only revision log is the source of truth, so every
+    /// change mints a revision and the tombstone is kept — a retired id is never reused. Durable.
+    fn scope_capabilities(&self) -> ScopeCapabilities {
+        ScopeCapabilities {
+            storage_classes: vec![StorageClass::Durable],
+            revision_model: RevisionModel::Versioned,
+            id_model: IdModel::Permanent,
+            aliases: None,
+            body_form_spill: false,
+        }
     }
 
     async fn get(&self, r: &ResourceId, _selector: Option<&Selector>) -> Result<BdpResult<Resource>, BdpError> {
@@ -1319,14 +1339,22 @@ mod tests {
     /// (what this backend did pre-0.2.3). The id stays retired and still reads `Erased` (410),
     /// distinct from a never-used id's `NotFound` (404).
     #[tokio::test]
-    async fn put_after_delete_is_identity_taken() {
+    async fn put_after_delete_splits_410_from_409_on_the_guard() {
         let s = scope().await;
         let id = Id("rev1".into());
         let t = || ResourceId::head(Scope::This, id.clone());
         s.put(t(), body("Task", r#"{"n":1}"#), Guards::default()).await.unwrap();
         s.delete(t(), Guards::default()).await.unwrap();
-        let got = s.put(t(), body("Task", r#"{"n":2}"#), Guards::default()).await;
-        assert!(matches!(got, Err(BdpError::IdentityTaken(_))), "no resurrection; got {got:?}");
+        // BARE put over the tombstone: the resource is gone, so 410.
+        let bare = s.put(t(), body("Task", r#"{"n":2}"#), Guards::default()).await;
+        assert!(matches!(bare, Err(BdpError::Erased { .. })), "bare put over a tombstone is Erased; got {bare:?}");
+        // The SAME write under `ifAbsent` claims the name, so it is id-taken rather than gone — the
+        // guard discriminates, not the operation.
+        let claiming = s.put(t(), body("Task", r#"{"n":2}"#), Guards::if_absent()).await;
+        assert!(
+            matches!(claiming, Err(BdpError::IdentityTaken(_))),
+            "put under ifAbsent over a spent id is IdentityTaken; got {claiming:?}"
+        );
         let read = s.get(&t(), None).await;
         assert!(matches!(read, Err(BdpError::Erased { .. })), "stays a tombstone; got {read:?}");
         let missing = s.get(&ResourceId::head(Scope::This, Id("never-used".into())), None).await;

@@ -166,10 +166,17 @@ async fn deletion_is_terminal_across_the_wire() {
             Err(p::BdpError::NotFound(_)) => {}
             other => panic!("an unused id must read NotFound (404); got {other:?}"),
         }
-        // And the identity is not revivable: a `put` over it is identity-taken, not a resurrection.
+        // And the identity is not revivable. Which FAULT you get turns on the guard, not the
+        // operation: a bare `put` targets the resource, so a retired target is Erased (410) — the
+        // same answer `get` gives; a `put` under ifAbsent claims the name, so a spent id is
+        // IdentityTaken (409), as a `create` collision is. Both cross the wire intact.
         match remote.put(rid("doomed"), body("issue", "{}"), p::Guards::default()).await {
+            Err(p::BdpError::Erased { .. }) => {}
+            other => panic!("a BARE put over a retired id must be Erased (410); got {other:?}"),
+        }
+        match remote.put(rid("doomed"), body("issue", "{}"), p::Guards::if_absent()).await {
             Err(p::BdpError::IdentityTaken(r)) => assert_eq!(&*r.id.0, "doomed"),
-            other => panic!("put over a retired id must be IdentityTaken; got {other:?}"),
+            other => panic!("a put under ifAbsent over a spent id must be IdentityTaken (409); got {other:?}"),
         }
     })
     .await;
@@ -256,19 +263,26 @@ async fn patch_is_root_addressed_over_the_wire() {
 }
 
 #[tokio::test]
-async fn capabilities_proxy_the_backend_including_the_scope_wide_markers() {
+async fn the_scope_record_proxies_verbatim_while_the_op_set_is_filtered() {
     with_remote(|remote| async move {
+        // THE SCOPE-WIDE TRAITS PROXY VERBATIM. inmem is versioned and permanent, and a client must
+        // read every answer against those: `versioned` says to expect pinned refs, `permanent` says
+        // a retired id is 410 rather than 404. Losing or guessing one is worse than losing an op.
+        let sc = remote.scope_capabilities();
+        assert_eq!(sc.revision_model, p::RevisionModel::Versioned);
+        assert_eq!(sc.id_model, p::IdModel::Permanent);
+        assert!(sc.retains_retirement_record(), "so its never-existed 404 is reachable");
+
+        // THE OP SET, by contrast, IS filtered to what this client forwards — `apply` is a trait
+        // convenience and not a 0.2.3 primitive, so RemoteScope must not advertise it even though
+        // inmem does. Two different rules for two different kinds of thing.
         let caps = remote.capabilities();
-        // inmem is versioned AND terminal, so it advertises Tombstones and NOT Unversioned. A client
-        // reads these to know whether to expect pinned refs and 410s — so they must cross the wire.
         assert!(
-            caps.iter().any(|c| matches!(c, p::PrimitiveCapabilities::Tombstones(_))),
-            "Tombstones must proxy over the wire: {caps:?}"
+            !caps.iter().any(|c| matches!(c, p::PrimitiveCapabilities::Apply(_))),
+            "RemoteScope must not advertise an op it does not forward"
         );
-        assert!(
-            !caps.iter().any(|c| matches!(c, p::PrimitiveCapabilities::Unversioned(_))),
-            "inmem is versioned; Unversioned must not be invented"
-        );
+        assert!(matches!(remote.apply(&[]).await, Ok(r) if r.not_implemented));
+
         // The guard flags the server really has, not a guess.
         let put = caps
             .iter()
@@ -278,14 +292,6 @@ async fn capabilities_proxy_the_backend_including_the_scope_wide_markers() {
             })
             .expect("put advertised");
         assert!(put.if_match && put.if_none_match && put.precondition);
-
-        // ...and the client does NOT advertise what it cannot forward. `apply` is a trait
-        // convenience, not a 0.2.3 primitive, so it is filtered out even though inmem has it.
-        assert!(
-            !caps.iter().any(|c| matches!(c, p::PrimitiveCapabilities::Apply(_))),
-            "RemoteScope must not advertise an op it does not forward"
-        );
-        assert!(matches!(remote.apply(&[]).await, Ok(r) if r.not_implemented));
     })
     .await;
 }
@@ -347,7 +353,13 @@ async fn the_discovery_floor_is_at_its_fixed_paths() {
 
         let caps = raw(&host, "GET", "/sys/capabilities", None, "").await;
         assert_eq!(caps.status, 200);
-        assert!(caps.json().is_array());
+        // Two levels: the per-primitive set under `core`, the scope-wide traits under `scope`.
+        let j = caps.json();
+        assert!(j.get("core").and_then(Value::as_array).is_some(), "core level: {j}");
+        let sc = j.get("scope").expect("scope level");
+        // Stated outright, never implied by presence — a client reads every answer against these.
+        assert!(sc.get("revisionModel").and_then(Value::as_str).is_some(), "revisionModel stated");
+        assert!(sc.get("idModel").and_then(Value::as_str).is_some(), "idModel stated");
     })
     .await;
 }
@@ -501,15 +513,11 @@ async fn an_unadvertised_body_form_spill_is_refused_not_half_served() {
         .await;
         assert_eq!((spill.status, spill.code().as_str()), (413, "request-too-large"));
 
+        // `bodyFormSpill` is a SCOPE-WIDE trait, not a per-op one — it describes the whole scope's
+        // willingness to accept a spilled body, so it moved to the scope level with the model traits.
         let caps = raw(&host, "GET", "/sys/capabilities", None, "").await.json();
-        let put = caps
-            .as_array()
-            .unwrap()
-            .iter()
-            .find_map(|c| c.get("put"))
-            .expect("put advertised");
         assert_eq!(
-            put.get("bodyFormSpill").and_then(Value::as_bool),
+            caps.get("scope").and_then(|s| s.get("bodyFormSpill")).and_then(Value::as_bool),
             Some(false),
             "the refusal matches the advertisement"
         );
@@ -546,11 +554,12 @@ async fn protocol_over_protocol_is_transparent() {
     let inner_addr = inner_l.local_addr().unwrap();
     let backend = InMemScope::new("test");
     let caps = backend.capabilities();
+    let scope_caps = backend.scope_capabilities();
     let inner = Server::new(backend);
 
     let outer_l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let outer_addr = outer_l.local_addr().unwrap();
-    let outer = Server::new(RemoteScope::with_capabilities(inner_addr.to_string(), caps));
+    let outer = Server::new(RemoteScope::with_capabilities(inner_addr.to_string(), caps, scope_caps));
 
     let mut done = false;
     tokio::select! {

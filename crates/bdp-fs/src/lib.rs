@@ -101,23 +101,37 @@ impl BdpScope for FsScope {
                 if_match: false,
                 if_none_match: true,
                 precondition: true,
-                envelope_spill: false,
             }),
-            PrimitiveCapabilities::Patch(PatchCaps { if_match: false, precondition: true, envelope_spill: false }),
-            PrimitiveCapabilities::Delete(DeleteCaps { if_match: false, precondition: true, envelope_spill: false }),
+            PrimitiveCapabilities::Patch(PatchCaps { if_match: false, precondition: true }),
+            PrimitiveCapabilities::Delete(DeleteCaps { if_match: false, precondition: true }),
             PrimitiveCapabilities::Apply(ApplyCaps { max_writes: None, acyclicity: false }),
-            // NOTE the ABSENCE of `Tombstones` — deliberate, and the point of the capability. This
-            // scope does not keep tombstones: a delete unlinks the file and frees the id, so a later
-            // read is `NotFound` (404, never 410) and a re-`create` at that id succeeds. See the
-            // `store.rs` module note for the spec basis and the open question it leaves.
-            // Non-versioned scope: git owns history, so every write ref is unpinned (rev: None) and
-            // all revision-dependent behavior (pinned-rev get, a revision-bearing changefeed) is
-            // relaxed scope-wide. This is the marker that sanctions the unpinned write refs above.
-            PrimitiveCapabilities::Unversioned(UnversionedCaps {}),
             // Changefeed = `git log` over the store repo (one commit = one transaction). Windowed
             // vec, no streaming (sse/jsonl) and no filter/selector in this cut.
             PrimitiveCapabilities::Changes(ChangesCaps { sse: false, jsonl: false, filter: false, selector: false }),
         ]
+    }
+
+    /// UNVERSIONED and REUSABLE, both stated outright rather than inferred.
+    ///
+    /// `Unversioned` because git owns history: this store mints no revisions, so write refs are
+    /// unpinned and every revision-dependent behaviour relaxes scope-wide. `Reusable` follows from
+    /// it — a tombstone IS a revision, so a scope minting none cannot keep one; a delete unlinks the
+    /// file and frees the id, and a later read is `NotFound` (404, never 410).
+    ///
+    /// The id model obliges a guard: a `Reusable` scope offering `delete` MUST advertise
+    /// `ifRevision` or `precondition` ON `delete`, because the hazard is a delete RETRY against an
+    /// id recycled in between — and a client cannot learn of it from a failure, since the unsafe
+    /// retry SUCCEEDS. This scope satisfies it with `precondition`, which is the only one available
+    /// to it: `ifRevision` needs revision identity it does not have. `precondition` pins by CONTENT
+    /// instead, which is exactly why the rule accepts it.
+    fn scope_capabilities(&self) -> ScopeCapabilities {
+        ScopeCapabilities {
+            storage_classes: vec![StorageClass::Durable],
+            revision_model: RevisionModel::Unversioned,
+            id_model: IdModel::Reusable,
+            aliases: None,
+            body_form_spill: false,
+        }
     }
 
     async fn get(

@@ -75,6 +75,7 @@ where
 {
     let name = name.into();
     let caps = backend.capabilities(); // capture before the move into the inner server
+    let scope_caps = backend.scope_capabilities();
 
     let inner_listener = TcpListener::bind("127.0.0.1:0").await.expect("bind inner");
     let inner_addr = inner_listener.local_addr().expect("inner addr");
@@ -82,7 +83,7 @@ where
 
     let outer_listener = TcpListener::bind("127.0.0.1:0").await.expect("bind outer");
     let outer_addr = outer_listener.local_addr().expect("outer addr");
-    let outer = Server::new(RemoteScope::with_capabilities(inner_addr.to_string(), caps));
+    let outer = Server::new(RemoteScope::with_capabilities(inner_addr.to_string(), caps, scope_caps));
 
     let mut report = None;
     tokio::select! {

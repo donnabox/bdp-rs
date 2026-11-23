@@ -102,12 +102,13 @@ fn put_then_get() {
 fn advertises_unversioned_capability() {
     let dir = tmp();
     let s = scope(&dir);
-    // fs is a non-versioned scope (git owns history): it must advertise Unversioned, which is what
-    // sanctions returning unpinned (rev: None) write refs from the pinned base signatures.
-    assert!(
-        s.capabilities().iter().any(|c| matches!(c, PrimitiveCapabilities::Unversioned(_))),
-        "fs must advertise the Unversioned capability",
-    );
+    // fs states its scope-wide traits OUTRIGHT rather than by a presence marker: unversioned,
+    // because git owns history, and reusable, because a tombstone IS a revision and a scope minting
+    // none cannot keep one. Both are required fields now, so a backend cannot forget to say.
+    let sc = s.scope_capabilities();
+    assert_eq!(sc.revision_model, RevisionModel::Unversioned, "git owns history");
+    assert_eq!(sc.id_model, IdModel::Reusable, "no tombstone revision to keep");
+    assert!(!sc.retains_retirement_record(), "retains neither record, so its never-existed 404 is unreachable");
 }
 
 #[test]
@@ -694,22 +695,30 @@ fn deleting_a_structural_endpoint_cascades_to_the_relationship() {
 }
 
 #[test]
-fn no_tombstones_is_advertised_and_frees_the_id() {
-    // This scope does NOT advertise `Tombstones`, and that absence is the contract: a delete frees
-    // the id, so a later read is NotFound (never Erased/410) and a re-create at that id succeeds.
-    // The versioned backends advertise it and are terminal instead.
+fn reusable_id_model_is_declared_and_frees_the_id() {
     let dir = tmp();
     let s = scope(&dir);
-    assert!(
-        !s.capabilities().iter().any(|c| matches!(c, PrimitiveCapabilities::Tombstones(_))),
-        "fs must not advertise Tombstones"
-    );
+    // This scope declares `idModel: reusable`, and that declaration IS the contract: a delete frees
+    // the id, so a later read is NotFound (404, never 410) and a re-create at that id succeeds. The
+    // versioned backends declare `permanent` and are terminal instead.
+    assert_eq!(s.scope_capabilities().id_model, IdModel::Reusable, "fs declares reusable");
+    // And the id model obliges a guard ON delete, which this scope satisfies with `precondition` —
+    // the only one available to it, since `ifRevision` needs revision identity it does not have.
+    let del = s
+        .capabilities()
+        .into_iter()
+        .find_map(|c| match c {
+            PrimitiveCapabilities::Delete(d) => Some(d),
+            _ => None,
+        })
+        .expect("delete advertised");
+    assert!(del.precondition, "a reusable scope offering delete must advertise a guard ON delete");
 
     block_on(s.put(rid("gone"), body("issue", json!({"v": 1}), json!({})), Guards::default())).unwrap();
     block_on(s.delete(rid("gone"), Guards::default())).unwrap();
     match block_on(s.get(&rid("gone"), None)) {
         Err(BdpError::NotFound(_)) => {}
-        other => panic!("without Tombstones a deleted id reads as NotFound, not Erased; got {other:?}"),
+        other => panic!("under `reusable` a deleted id reads as NotFound, not Erased; got {other:?}"),
     }
     // The id is free again — the cost of the relaxation, and why it is advertised.
     block_on(s.create(Some(Id("gone".into())), body("issue", json!({"v": 2}), json!({})))).unwrap();

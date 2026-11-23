@@ -351,18 +351,29 @@ fn apply_one(store: &mut Store, scope_name: &str, w: &Write, txn: &str, journal:
             let scope = scope_str_of(scope_name, &target.scope);
             let id_s = target.id.0.to_string();
             let head = store.head(&scope, &id_s).cloned();
-            // 0.2.3 DELETION IS TERMINAL: a put over a retired id must NOT resurrect it. The
-            // pre-0.2.3 code classified a tombstone head as a fresh "create", which revived the
-            // identity; that is the resurrection vestige the spec removed.
-            if let Some(h) = &head {
-                if h.op == "delete" {
+            // THE 409/410 SPLIT ON `put` — the GUARD discriminates, not the operation.
+            //
+            // Every `put` is id-rooted (`PUT /{id}`), so rooting cannot tell these apart; what does
+            // is whether the caller asserted the id was free:
+            //   * `put` under `ifAbsent` (`If-None-Match: *`) CLAIMS the name, so a spent id — live
+            //     or retired — is `IdentityTaken` (409), the same code as a `create` collision, which
+            //     keeps one id-taken handler for the whole claiming path;
+            //   * a BARE `put` TARGETS the resource, so a retired target is `Erased` (410) — the
+            //     same answer `get` gives, which is the distinction the write side previously could
+            //     not express at all (it collapsed into 409 and lost it).
+            // Order matters: the guard is tested first, because under `ifAbsent` a tombstone is a
+            // taken name rather than a gone resource.
+            if guards.if_absent {
+                if head.is_some() {
                     return Err(BdpError::IdentityTaken(target.clone()));
                 }
-            }
-            // `ifAbsent` / `If-None-Match: *` — create-if-absent, put-only. A live resource here
-            // faults with the SAME code as a create collision, so a client has one id-taken handler.
-            if guards.if_absent && head.is_some() {
-                return Err(BdpError::IdentityTaken(target.clone()));
+            } else if let Some(h) = &head {
+                if h.op == "delete" {
+                    // Terminal deletion: a bare put over a retired id does not resurrect it. The
+                    // pre-0.2.3 code classified a tombstone head as a fresh "create" and revived the
+                    // identity; that was the resurrection vestige, and this is its replacement.
+                    return Err(BdpError::Erased { id: target.clone(), at: Rev(h.rev.clone().into()) });
+                }
             }
             check_guards(&head, target, guards)?;
             let (op, prev, created_at) = match &head {
@@ -420,7 +431,14 @@ fn apply_one(store: &mut Store, scope_name: &str, w: &Write, txn: &str, journal:
             // guess into three implementations — so it is routed, and the no-op below is the
             // behaviour that is correct under EITHER reading.
             match &head {
-                None => return Ok(ResourceId::head(target.scope.clone(), target.id.clone())),
+                // NOW FAULTS 404 (Donna's ruling): `delete` of an id that never existed is `NotFound`, and
+                // still mints nothing. The quiet no-op was my own reading of "idempotent" and she ruled
+                // against it — an absent target is not a resource to retire, so there is nothing for
+                // `delete` to act on, and the declared 404 has no other natural producer. Reachable here
+                // because this scope retains a retirement record and so CAN tell never-existed from
+                // already-retired; a scope that retains neither (unversioned + reusable) cannot, and
+                // answers the idempotent success instead.
+                None => return Err(BdpError::NotFound(target.clone())),
                 Some(h) if h.op == "delete" => {
                     // Already a tombstone: report the revision it is retired AT, truthfully, without
                     // minting a new one. Idempotent — a retry gets the same answer.
@@ -1086,23 +1104,16 @@ impl BdpScope for InMemScope {
                 if_match: true,
                 if_none_match: true,
                 precondition: true,
-                envelope_spill: false,
             }),
             PrimitiveCapabilities::Patch(PatchCaps {
                 if_match: true,
                 precondition: true,
-                envelope_spill: false,
             }),
             PrimitiveCapabilities::Delete(DeleteCaps {
                 if_match: true,
                 precondition: true,
-                envelope_spill: false,
             }),
             // acyclicity ON: edges derived + family-scoped cycle check on write (§80 bare refs).
-            // Deletion is TERMINAL here: the tombstone revision is kept, an unpinned read of a
-            // retired id faults Erased (410) and a create/put over it faults IdentityTaken. A scope
-            // that cannot keep a tombstone revision (bdp-fs) leaves this out instead.
-            PrimitiveCapabilities::Tombstones(TombstonesCaps {}),
             PrimitiveCapabilities::Apply(ApplyCaps { max_writes: None, acyclicity: true }),
             PrimitiveCapabilities::Export(ExportCaps { revisions: true }),
             PrimitiveCapabilities::Import(ImportCaps { history_restore: false }),
@@ -1120,6 +1131,22 @@ impl BdpScope for InMemScope {
                 max_limit: None,
             }),
         ]
+    }
+
+    /// Versioned and PERMANENT: it mints a revision per change and keeps the tombstone, so a
+    /// retired id is never reused and an unpinned read of one faults `Erased` (410). Ephemeral
+    /// storage — volatile and local, never a durable source.
+    fn scope_capabilities(&self) -> ScopeCapabilities {
+        ScopeCapabilities {
+            // Qualified: this crate declares its OWN inherent `StorageClass` (with a
+            // `Durable { versioned }` arm), which shadows the trait's. Two types, one name —
+            // worth knowing about, and not this change's job to reconcile.
+            storage_classes: vec![bdp_primitives::StorageClass::Ephemeral],
+            revision_model: RevisionModel::Versioned,
+            id_model: IdModel::Permanent,
+            aliases: None,
+            body_form_spill: false,
+        }
     }
 
     async fn get(&self, r: &ResourceId, _selector: Option<&Selector>) -> Result<BdpResult<Resource>, BdpError> {

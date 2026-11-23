@@ -733,19 +733,16 @@ pub enum WireCapability {
         #[serde(rename = "ifMatch", default)] if_match: bool,
         #[serde(rename = "ifNoneMatch", default)] if_none_match: bool,
         #[serde(default)] precondition: bool,
-        #[serde(rename = "bodyFormSpill", default)] body_form_spill: bool,
     },
     #[serde(rename = "patch")]
     Patch {
         #[serde(rename = "ifMatch", default)] if_match: bool,
         #[serde(default)] precondition: bool,
-        #[serde(rename = "bodyFormSpill", default)] body_form_spill: bool,
     },
     #[serde(rename = "delete")]
     Delete {
         #[serde(rename = "ifMatch", default)] if_match: bool,
         #[serde(default)] precondition: bool,
-        #[serde(rename = "bodyFormSpill", default)] body_form_spill: bool,
     },
     #[serde(rename = "apply")]
     Apply {
@@ -764,15 +761,6 @@ pub enum WireCapability {
     },
     #[serde(rename = "call")]
     Call { #[serde(rename = "asyncSupported", default)] async_supported: bool },
-    #[serde(rename = "aliases")]
-    Aliases { #[serde(default)] indexed: bool },
-    /// Terminal deletion: the tombstone is kept, a retired id reads 410 and re-creating it is
-    /// `identity-taken`. Its ABSENCE is the advertised relaxation, so it must survive the wire
-    /// intact — a client that saw it drop would expect 410 from a scope that answers 404.
-    #[serde(rename = "tombstones")]
-    Tombstones {},
-    #[serde(rename = "unversioned")]
-    Unversioned {},
 }
 
 fn condition_to_str(c: &p::ConditionKind) -> &'static str {
@@ -825,17 +813,14 @@ impl WireCapability {
                 if_match: x.if_match,
                 if_none_match: x.if_none_match,
                 precondition: x.precondition,
-                body_form_spill: x.envelope_spill,
             },
             C::Patch(x) => WireCapability::Patch {
                 if_match: x.if_match,
                 precondition: x.precondition,
-                body_form_spill: x.envelope_spill,
             },
             C::Delete(x) => WireCapability::Delete {
                 if_match: x.if_match,
                 precondition: x.precondition,
-                body_form_spill: x.envelope_spill,
             },
             C::Apply(x) => WireCapability::Apply { max_writes: x.max_writes, acyclicity: x.acyclicity },
             C::Import(x) => WireCapability::Import { history_restore: x.history_restore },
@@ -843,9 +828,6 @@ impl WireCapability {
                 bdp_ast: x.bdp_ast, bdp_text: x.bdp_text, lumen_ast: x.lumen_ast, lumen_text: x.lumen_text, stg_specific: x.stg_specific,
             },
             C::Call(x) => WireCapability::Call { async_supported: x.async_supported },
-            C::Aliases(a) => WireCapability::Aliases { indexed: a.indexed },
-            C::Tombstones(_) => WireCapability::Tombstones {},
-            C::Unversioned(_) => WireCapability::Unversioned {},
             _ => return None,
         })
     }
@@ -865,14 +847,14 @@ impl WireCapability {
             WireCapability::Pull { sse, jsonl, filter, selector } => PrimitiveCapabilities::Pull(PullCaps { sse, jsonl, filter, selector }),
             WireCapability::Export { revisions } => PrimitiveCapabilities::Export(ExportCaps { revisions }),
             WireCapability::Create { server_allocates_id, client_proposed_id } => PrimitiveCapabilities::Create(CreateCaps { server_allocates_id, client_proposed_id }),
-            WireCapability::Put { if_match, if_none_match, precondition, body_form_spill } => {
-                PrimitiveCapabilities::Put(PutCaps { if_match, if_none_match, precondition, envelope_spill: body_form_spill })
+            WireCapability::Put { if_match, if_none_match, precondition } => {
+                PrimitiveCapabilities::Put(PutCaps { if_match, if_none_match, precondition })
             }
-            WireCapability::Patch { if_match, precondition, body_form_spill } => {
-                PrimitiveCapabilities::Patch(PatchCaps { if_match, precondition, envelope_spill: body_form_spill })
+            WireCapability::Patch { if_match, precondition } => {
+                PrimitiveCapabilities::Patch(PatchCaps { if_match, precondition })
             }
-            WireCapability::Delete { if_match, precondition, body_form_spill } => {
-                PrimitiveCapabilities::Delete(DeleteCaps { if_match, precondition, envelope_spill: body_form_spill })
+            WireCapability::Delete { if_match, precondition } => {
+                PrimitiveCapabilities::Delete(DeleteCaps { if_match, precondition })
             }
             WireCapability::Apply { max_writes, acyclicity } => PrimitiveCapabilities::Apply(ApplyCaps { max_writes, acyclicity }),
             WireCapability::Import { history_restore } => PrimitiveCapabilities::Import(ImportCaps { history_restore }),
@@ -880,10 +862,91 @@ impl WireCapability {
                 bdp_ast, bdp_text, lumen_ast, lumen_text, stg_specific,
             }),
             WireCapability::Call { async_supported } => PrimitiveCapabilities::Call(CallCaps { async_supported }),
-            WireCapability::Aliases { indexed } => PrimitiveCapabilities::Aliases(AliasesCaps { indexed }),
-            WireCapability::Tombstones {} => PrimitiveCapabilities::Tombstones(TombstonesCaps {}),
-            WireCapability::Unversioned {} => PrimitiveCapabilities::Unversioned(UnversionedCaps {}),
         }
+    }
+}
+
+// ---- the capabilities DOCUMENT: two levels, per core.lumen#Capabilities ------------------------
+//
+// `Capabilities = { core: CoreCapabilities, scope: ScopeCapabilities, packs? }`. The scope level is
+// added here because scope-wide TRAITS are not per-primitive capabilities and flattening them into
+// one list is what produced the polarity confusion this change removes.
+//
+// SHAPE GAP, stated rather than silently left: the spec's `core` half is a RECORD keyed by primitive
+// (`{get: …, list?: …}`), while this serializes the trait's `Vec<PrimitiveCapabilities>` as a list of
+// singleton objects (`[{"get": …}, {"list": …}]`). Re-shaping it is adjacent to this change and was
+// not part of it, so the level is added and the core half is left as it was.
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WireScopeCapabilities {
+    #[serde(rename = "storageClasses")]
+    pub storage_classes: Vec<String>,
+    /// `"versioned" | "unversioned"` — stated outright, never inferred.
+    #[serde(rename = "revisionModel")]
+    pub revision_model: String,
+    /// `"permanent" | "reusable"` — likewise stated outright. A required field rather than a
+    /// capability marker, because it is a guarantee TIER and not a feature: silence would otherwise
+    /// have to mean something, and both readings are dangerous.
+    #[serde(rename = "idModel")]
+    pub id_model: String,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub aliases: Option<WireAliasCaps>,
+    #[serde(rename = "bodyFormSpill", skip_serializing_if = "Option::is_none", default)]
+    pub body_form_spill: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WireAliasCaps {
+    #[serde(default)]
+    pub indexed: bool,
+}
+
+/// The whole advertisement, as `GET /sys/capabilities` returns it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WireCapabilitiesDoc {
+    pub core: Vec<WireCapability>,
+    pub scope: WireScopeCapabilities,
+}
+
+impl WireScopeCapabilities {
+    pub fn from_trait(sc: &p::ScopeCapabilities) -> Self {
+        Self {
+            storage_classes: sc.storage_classes.iter().map(|c| storage_class_str(*c).to_string()).collect(),
+            revision_model: match sc.revision_model {
+                p::RevisionModel::Versioned => "versioned",
+                p::RevisionModel::Unversioned => "unversioned",
+            }
+            .to_string(),
+            id_model: match sc.id_model {
+                p::IdModel::Permanent => "permanent",
+                p::IdModel::Reusable => "reusable",
+            }
+            .to_string(),
+            aliases: sc.aliases.as_ref().map(|a| WireAliasCaps { indexed: a.indexed }),
+            body_form_spill: Some(sc.body_form_spill),
+        }
+    }
+
+    /// `None` when a required field carries a value this peer does not know. A scope-wide guarantee
+    /// tier must NOT be guessed: defaulting an unrecognized `idModel` to either value would hand the
+    /// caller a guarantee the server never made, which is exactly the failure a required field with
+    /// no implicit default exists to prevent.
+    pub fn to_trait(&self) -> Option<p::ScopeCapabilities> {
+        Some(p::ScopeCapabilities {
+            storage_classes: self.storage_classes.iter().filter_map(|s| storage_class_from(s)).collect(),
+            revision_model: match self.revision_model.as_str() {
+                "versioned" => p::RevisionModel::Versioned,
+                "unversioned" => p::RevisionModel::Unversioned,
+                _ => return None,
+            },
+            id_model: match self.id_model.as_str() {
+                "permanent" => p::IdModel::Permanent,
+                "reusable" => p::IdModel::Reusable,
+                _ => return None,
+            },
+            aliases: self.aliases.as_ref().map(|a| p::AliasCaps { indexed: a.indexed }),
+            body_form_spill: self.body_form_spill.unwrap_or(false),
+        })
     }
 }
 
@@ -1163,44 +1226,52 @@ mod tests {
     }
 
     #[test]
-    fn capabilities_roundtrip_including_the_scope_wide_markers() {
+    fn the_capabilities_document_carries_both_levels_and_refuses_to_guess() {
         use p::*;
-        let caps = vec![
+        let core = vec![
             PrimitiveCapabilities::Get(GetCaps { selector: true }),
-            PrimitiveCapabilities::Create(CreateCaps { server_allocates_id: true, client_proposed_id: false }),
-            PrimitiveCapabilities::Put(PutCaps {
-                if_match: true,
-                if_none_match: true,
-                precondition: true,
-                envelope_spill: false,
-            }),
-            PrimitiveCapabilities::Apply(ApplyCaps { max_writes: Some(100), acyclicity: true }),
-            PrimitiveCapabilities::List(ListCaps {
-                conditions: vec![ConditionKind::Compare, ConditionKind::IsType],
-                selector: false,
-                sort: true,
-                max_limit: Some(500),
-            }),
-            PrimitiveCapabilities::Tombstones(TombstonesCaps {}),
-            PrimitiveCapabilities::Unversioned(UnversionedCaps {}),
-            PrimitiveCapabilities::Aliases(AliasesCaps { indexed: true }),
+            PrimitiveCapabilities::Put(PutCaps { if_match: true, if_none_match: true, precondition: true }),
+            PrimitiveCapabilities::Delete(DeleteCaps { if_match: false, precondition: true }),
         ];
-        let bytes = serde_json::to_vec(&caps_to_wire(&caps)).unwrap();
-        let back = caps_from_wire(serde_json::from_slice(&bytes).unwrap());
+        let scope = ScopeCapabilities {
+            storage_classes: vec![StorageClass::Durable],
+            revision_model: RevisionModel::Unversioned,
+            id_model: IdModel::Reusable,
+            aliases: None,
+            body_form_spill: false,
+        };
+        let doc = WireCapabilitiesDoc {
+            core: caps_to_wire(&core),
+            scope: WireScopeCapabilities::from_trait(&scope),
+        };
+        let json = serde_json::to_string(&doc).unwrap();
+        // Both levels present, and the scope-wide traits are STATED, not implied by presence.
+        assert!(json.contains(r#""revisionModel":"unversioned""#), "{json}");
+        assert!(json.contains(r#""idModel":"reusable""#), "{json}");
 
-        // The scope-wide markers decide how a client reads EVERY answer, so losing one is worse than
-        // losing an op: `Unversioned` makes unpinned refs look pinned, and `Tombstones` makes a 404
-        // scope look like a 410 one.
-        assert!(back.iter().any(|c| matches!(c, PrimitiveCapabilities::Unversioned(_))), "Unversioned lost");
-        assert!(back.iter().any(|c| matches!(c, PrimitiveCapabilities::Tombstones(_))), "Tombstones lost");
+        let back: WireCapabilitiesDoc = serde_json::from_str(&json).unwrap();
+        let sc = back.scope.to_trait().expect("known values decode");
+        assert_eq!(sc.revision_model, RevisionModel::Unversioned);
+        assert_eq!(sc.id_model, IdModel::Reusable);
+        assert!(!sc.retains_retirement_record(), "retains neither record");
+        // The delete guard the id model obliges survived the wire.
+        let del = caps_from_wire(back.core)
+            .into_iter()
+            .find_map(|c| match c {
+                PrimitiveCapabilities::Delete(d) => Some(d),
+                _ => None,
+            })
+            .expect("delete advertised");
+        assert!(del.precondition, "a reusable scope's delete guard must cross the wire");
 
-        let put = back.iter().find_map(|c| match c { PrimitiveCapabilities::Put(x) => Some(x), _ => None }).unwrap();
-        assert!(put.if_match && put.if_none_match && put.precondition && !put.envelope_spill);
-        let apply = back.iter().find_map(|c| match c { PrimitiveCapabilities::Apply(a) => Some(a), _ => None }).unwrap();
-        assert_eq!(apply.max_writes, Some(100));
-        let list = back.iter().find_map(|c| match c { PrimitiveCapabilities::List(l) => Some(l), _ => None }).unwrap();
-        assert_eq!(list.conditions, vec![ConditionKind::Compare, ConditionKind::IsType]);
-        assert_eq!(list.max_limit, Some(500));
+        // AN UNKNOWN SCOPE-WIDE VALUE IS A HARD FAILURE, not a default. Guessing would hand the
+        // caller a guarantee the server never made — the reason these are required fields.
+        let mut bad = back.scope.clone();
+        bad.id_model = "something-new".to_string();
+        assert!(bad.to_trait().is_none(), "an unrecognized idModel must refuse to decode");
+        let mut bad2 = back.scope.clone();
+        bad2.revision_model = "eventually".to_string();
+        assert!(bad2.to_trait().is_none(), "an unrecognized revisionModel must refuse to decode");
     }
 
     #[test]

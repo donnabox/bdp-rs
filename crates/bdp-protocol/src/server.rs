@@ -143,8 +143,15 @@ impl<S: BdpScope> Server<S> {
     /// them. Advertising the wrapped scope's REAL set is what makes advertised⟹implemented
     /// checkable, and what lets a `RemoteScope` proxy instead of guess.
     fn do_capabilities(&self) -> HttpResponse {
-        let wire = crate::wire::caps_to_wire(&self.scope.capabilities());
-        HttpResponse::json(200, serde_json::to_vec(&wire).unwrap())
+        // TWO LEVELS, per core.lumen#Capabilities: the per-primitive set under `core`, and the
+        // scope-wide traits under `scope`. The scope half is what tells a client whether to expect
+        // pinned refs and whether a retired id is 410 or 404 — facts it must read EVERY answer
+        // against, which is why they are required fields here rather than presence markers.
+        let doc = crate::wire::WireCapabilitiesDoc {
+            core: crate::wire::caps_to_wire(&self.scope.capabilities()),
+            scope: crate::wire::WireScopeCapabilities::from_trait(&self.scope.scope_capabilities()),
+        };
+        HttpResponse::json(200, serde_json::to_vec(&doc).unwrap())
     }
 
     /// `GET /bdp/openapi` — the static contract. This binding does not ship the generated document

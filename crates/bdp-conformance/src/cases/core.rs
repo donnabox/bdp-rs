@@ -63,7 +63,7 @@ macro_rules! tri {
 }
 
 fn unversioned(s: &dyn Subject) -> bool {
-    CapSet::from_caps(&s.capabilities()).unversioned
+    CapSet::from_caps(&s.capabilities(), &s.scope_capabilities()).unversioned()
 }
 
 // ---- the cases ---------------------------------------------------------------
