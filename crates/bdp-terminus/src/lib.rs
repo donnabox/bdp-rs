@@ -14,8 +14,8 @@
 //! - `S  bdp:createdAt "<rfc3339>"`                 (value)
 //! - `S  bdp:properties "<raw json>"`               (value — lossless blob)
 //! - `S  bdp:metadata   "<raw json>"`               (value — lossless blob)
-//! - for every top-level ref-property `k = {"$ref":{"id":T,...}}`:
-//!   `S  prop:k  T`                                 (**node** edge → the referent)
+//! - for every top-level ref-property `k = {scope?, "id":T, rev?}` (a **bare** ResourceId,
+//!   BDP §80 — no `{$ref}` wrapper): `S  prop:k  T`  (**node** edge → the referent)
 //!
 //! The JSON blobs make the round-trip lossless; the `bdp:type` / `prop:*` **node**
 //! edges are the real demonstration — refs become native graph edges a WOQL/Datalog
@@ -511,7 +511,14 @@ fn typed_entry_to_string(entry: &TypedDictEntry) -> String {
 
 // ---- ref-property extraction ----------------------------------------------------
 
-/// Top-level properties shaped `k: {"$ref": {"id": "...", ...}}` → `(k, id)`.
+/// Top-level ref-properties → `(k, referent-id)`. A ref value is a **bare** ResourceId
+/// `{scope?, id, rev?}` on the wire (BDP §80 — no `{$ref}` wrapper).
+///
+/// Detection here is an *interim* structural proxy (`as_bare_ref`): the Type, not the value
+/// shape, is the real authority on ref-ness — a bare `{id}` is indistinguishable from a
+/// record that merely has an `id` field without consulting the declared property schema, and
+/// that's fine by design. Post-§76 this one function swaps structural sniffing for a
+/// schema lookup; keep ref-detection in this single spot so that stays a one-place change.
 fn ref_properties(props: &Bytes) -> Result<Vec<(String, String)>, BdpError> {
     if props.is_empty() {
         return Ok(Vec::new());
@@ -524,13 +531,26 @@ fn ref_properties(props: &Bytes) -> Result<Vec<(String, String)>, BdpError> {
     };
     let mut out = Vec::new();
     for (k, val) in obj {
-        if let Some(reff) = val.get("$ref") {
-            if let Some(id) = reff.get("id").and_then(|i| i.as_str()) {
-                out.push((k.clone(), id.to_string()));
-            }
+        if let Some(id) = as_bare_ref(val) {
+            out.push((k.clone(), id));
         }
     }
     Ok(out)
+}
+
+/// Interim structural proxy for "this property value is a bare ResourceId ref": an object
+/// carrying a string `id` whose keys are all in {scope, id, rev}. Returns the referent id.
+/// The edge target is the bare `id`; `scope`/`rev` are tolerated in the shape but not yet
+/// modeled into the edge. Replaced by a declared-schema lookup post-§76 — do NOT re-add a
+/// value-level marker to rescue sniffing (the §76/§80 divergence was exactly that).
+fn as_bare_ref(val: &serde_json::Value) -> Option<String> {
+    let obj = val.as_object()?;
+    let id = obj.get("id")?.as_str()?;
+    if obj.keys().all(|k| matches!(k.as_str(), "scope" | "id" | "rev")) {
+        Some(id.to_string())
+    } else {
+        None
+    }
 }
 
 fn bytes_to_str(b: &Bytes) -> Result<String, BdpError> {

@@ -29,7 +29,8 @@ async fn put_then_get_roundtrips() {
     let body = cb(
         "issue",
         "BeadType:issue",
-        r#"{"status":"open","prio":3,"owner":{"$ref":{"id":"person:ada"}}}"#,
+        // `owner` is a ref: a BARE ResourceId `{scope?, id, rev?}` (BDP §80 — no `$ref` wrapper).
+        r#"{"status":"open","prio":3,"owner":{"id":"person:ada"}}"#,
         r#"{"author":"ada"}"#,
     );
     // Write return is now the pinned ref (rev = minted revision); create-vs-update

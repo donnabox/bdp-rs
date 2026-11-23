@@ -2,7 +2,7 @@
 
 **From:** conformance workstream (session 69d6d7) · **Date:** 2026-11-13
 **Spec pin:** `gastownhall/bdp` spec/nolinks @ `b555931c` (resource-model.md §7-8)
-**Code:** `crates/bdp-conformance` on branch `cleanroom-conformance` (merged `cleanroom` 0a3cabb — all fixes + AlreadyExists + LimitExceeded emit-wave in)
+**Code:** `crates/bdp-conformance` on branch `cleanroom-conformance` (merged `cleanroom-inmem` efca678 — all fixes + AlreadyExists + LimitExceeded emit-wave + inmem backend in)
 **Scope:** local only — nothing pushed, nothing outward. Companion: `DESIGN.md` (same directory).
 **Run it:** `cargo test -p bdp-conformance --test conformance -- --nocapture`
 
@@ -33,20 +33,22 @@ driven through every transport, so the trait and the wire are checked to agree.
   *during* an advertised op is a **Fail** (the advertised ⟹ implemented rule); a `BdpError` is a
   semantic outcome a case asserts on.
 
-## 2. The grid (28 cases × 12 subjects — 4 backends × Direct/Protocol/Mixed)
+## 2. The grid (28 cases × 13 subjects — 4 backends × Direct/Protocol/Mixed + inmem Direct)
 
 14 core + 6 query + 3 revision + 5 error-shape cases, plus a per-subject capability-check pass
 (advertised ⟹ implemented AND unadvertised ⟹ not_implemented — Donna's Q1/Q2, §6).
 
 FINAL grid — all fixes integrated + the 409 existence-conflict code (`AlreadyExists`, Lydia §71-72)
 and the over-limit code (`LimitExceeded{capability:"list"}`) wired across pg/fs/dolt, with the
-transitional `Unprocessable` stand-in retired. **FULLY CLEAN, ZERO WAIVERS, ZERO TRANSITIONAL ARMS.**
+transitional `Unprocessable` stand-in retired; plus **inmem** (in-memory Ephemeral substrate) as a
+Direct-only 5th backend. **FULLY CLEAN, ZERO WAIVERS, ZERO TRANSITIONAL ARMS.**
 
 | subject | pass | fail | skip | reading |
 |---|---:|---:|---:|---|
 | **fs · direct** | 33 | 0 | 5 | clean; revision + versioned-only cases relaxed (Unversioned) |
 | fs · protocol | 24 | 0 | 14 | clean |
 | fs · mixed | 24 | 0 | 14 | clean |
+| **inmem · direct** | 37 | 0 | 1 | clean — versioned Ephemeral; mirrors pg/dolt Direct (full non-graph surface) |
 | **terminus · direct** | 17 | 0 | 21 | clean; skips = ops terminus doesn't advertise (incl. create-already-exists) |
 | terminus · protocol | 15 | 0 | 23 | clean (unsupported ops now read as not_implemented over the wire) |
 | terminus · mixed | 15 | 0 | 23 | clean |
@@ -56,12 +58,15 @@ transitional `Unprocessable` stand-in retired. **FULLY CLEAN, ZERO WAIVERS, ZERO
 | **dolt · direct** | 37 | 0 | 1 | clean — mirrors postgres exactly (versioned SQL + graph) |
 | dolt · protocol | 28 | 0 | 10 | clean |
 | dolt · mixed | 28 | 0 | 10 | clean |
-| **TOTAL** | **314** | **0** | **142** | — |
+| **TOTAL** | **351** | **0** | **143** | — |
 
-**Every column is clean — all four backends, trait and wire, homogeneous and mixed.** Zero failures,
+**Every column is clean — five backends, trait and wire, homogeneous and mixed.** Zero failures,
 zero harness errors, zero waivers (asserted). The Skips are capability-gating working as designed (a
 scope is tested only on what it advertises). dolt mirrors postgres cell-for-cell (both versioned SQL
-with a graph surface).
+with a graph surface); inmem mirrors them on Direct (versioned, full surface MINUS graph — it advertises
+`Apply{acyclicity:false}` and no walk, so the future Conflict/edges family will skip it by advertisement).
+inmem is **Direct only** — no protocol server is wired for it yet (Portia follow-on), so it has no
+Protocol/Mixed column.
 
 **The conformance loop closed end to end:** the harness found findings 1-5 → Donna ruled on the
 capability-boundary semantics → Portia and the backend authors fixed them → this suite re-ran and
@@ -164,18 +169,19 @@ Conflict shapes (uniqueness/cycle, which need the edges/graph surface) remain fo
   support `apply`, a failing write-set must roll back whole.
 - **How to point the tool at your service:** your endpoint fronted by a `RemoteScope` (or your own
   `BdpScope` client) is just another *subject* — add it as a column and the same 28 cases run against
-  it over the wire. The four reference backends show the range: fs (near-full, Unversioned/git),
-  terminus (minimal Get/Put/Changes, versioned), and postgres + dolt (full versioned SQL with a graph).
+  it over the wire. The five reference backends show the range: fs (near-full, Unversioned/git),
+  terminus (minimal Get/Put/Changes, versioned), postgres + dolt (full versioned SQL with a graph), and
+  inmem (versioned Ephemeral, full surface minus graph — Direct only until a protocol server is wired).
 
 ## 8. Status & next
 
 - **Done:** harness + transport matrix; core (14), query (6), revision (3), error-shape (5) case
   families; the capability checks both ways (Q1 advertised⟹implemented + Q2 unadvertised⟹not_implemented);
   the 409 existence-conflict code (`AlreadyExists`) and the over-limit code (`LimitExceeded`, per-backend
-  probe) across pg/fs/dolt — **no transitional arms left**; 12-subject local runner (4 backends × 3
-  transports). **All findings 1-5 closed; the grid is fully clean (314/0/142), zero waivers, zero
-  transitional arms, and the acceptance asserts it. The capability-boundary story — absent / over-limit /
-  the 409 family — is now closed across the whole grid.**
+  probe) across pg/fs/dolt — **no transitional arms left**; 13-subject local runner (5 backends: pg/fs/dolt
+  × Direct/Protocol/Mixed, terminus likewise, inmem Direct-only). **All findings 1-5 closed; the grid is
+  fully clean (351/0/143), zero waivers, zero transitional arms, and the acceptance asserts it. The
+  capability-boundary story — absent / over-limit / the 409 family — is now closed across the whole grid.**
 - **Observation (not a finding, pre-existing):** `RemoteScope` does not advertise `list` over the wire, so
   every `list`/`query` case (incl. `list-over-limit-condition`) runs only on each backend's Direct column
   and Skips on Protocol/Mixed. Wire coverage of `list` would need the caps-proxy to carry `ListCaps`; a

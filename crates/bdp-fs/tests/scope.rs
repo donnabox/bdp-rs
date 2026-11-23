@@ -763,3 +763,67 @@ fn an_unscoped_ref_resolves_to_the_holders_scope() {
 fn scope_key_of_this() -> String {
     String::new()
 }
+
+// ---------------------------------------------------------------------------------------------
+// §80/§82, ported VERBATIM IN SUBSTANCE from `cleanroom` during the v0.2.3 merge.
+//
+// Both of these existed on `cleanroom` and NEITHER had a counterpart on this branch. That is the
+// whole reason they are here rather than being dropped as "already covered":
+//
+//   * `the_old_ref_wrapper_is_not_a_reference` — the NEGATIVE half of §80. Nothing on this branch
+//     asserted that the dropped `{"$ref": …}` prototype wrapper is now an ordinary record. The
+//     parser happens to get it right (it reads a top-level `id`, which the wrapper has not), but
+//     "happens to" is not a test, and a future rewrite has no way to learn the rule.
+//   * `an_unscoped_ref_in_a_named_scope_takes_that_scope` — the STRONG form of §82. This branch's
+//     own version uses a `This`-scoped store, whose on-disk key is the EMPTY STRING, so its
+//     assertion cannot tell "resolved to the holder's scope" from "left unresolved" — which is
+//     precisely the bug §82 fixed. A named scope gives the key a value that differs from the
+//     failure mode, so the assertion can actually fail.
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn the_old_ref_wrapper_is_not_a_reference() {
+    let dir = tmp();
+    let s = scope(&dir);
+    block_on(s.put(
+        rid("holder"),
+        body(
+            "task",
+            json!({
+                // §80: a bare `ResourceId` (`scope` optional) IS a reference, so it derives an edge.
+                "assignee": {"scope": "people", "id": "ada"},
+                // The dropped prototype wrapper is a plain record now, so it derives NOTHING.
+                "legacy": {"$ref": {"id": "task-2"}},
+            }),
+            json!({}),
+        ),
+        Guards::default(),
+    ))
+    .unwrap();
+
+    let edges = s.edges_for("holder");
+    assert_eq!(edges.len(), 1, "only the bare ref is an edge; the old wrapper is not: {edges:?}");
+    assert_eq!(edges[0].fromprop, "assignee");
+    assert_eq!(edges[0].to_scope, "people", "an explicit scope on a bare ref is carried");
+    assert_eq!(edges[0].to_id, "ada");
+}
+
+#[test]
+fn an_unscoped_ref_in_a_named_scope_takes_that_scope() {
+    let dir = tmp();
+    // A NAMED scope, deliberately: its on-disk key is "team", which is distinguishable from the
+    // empty string a failure would leave behind.
+    let s = FsScope::open(dir.0.clone(), Scope::Named(ScopeName("team".into()))).unwrap();
+    block_on(s.put(
+        // `rid` is `Scope::This`, which is in-scope for any store.
+        rid("mgr"),
+        body("person", json!({"reports_to": {"id": "boss"}}), json!({})),
+        Guards::default(),
+    ))
+    .unwrap();
+
+    let edges = s.edges_for("mgr");
+    assert_eq!(edges.len(), 1, "the unscoped bare ref derived an edge: {edges:?}");
+    assert_eq!(edges[0].to_id, "boss");
+    assert_eq!(edges[0].to_scope, "team", "unscoped bare ref takes the HOLDER's scope, not \"\"");
+}
