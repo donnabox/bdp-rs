@@ -304,10 +304,12 @@ fn apply_one(store: &mut Store, scope_name: &str, w: &Write, txn: &str, journal:
         Write::Create { id, body } => {
             let scope = scope_name.to_string();
             let id_s = id.clone().map(|i| i.0.to_string()).unwrap_or_else(|| Uuid::new_v4().to_string());
-            // a client-proposed id that already exists is an EXISTENCE conflict (409); a generated
-            // uuid is fresh and can't collide.
+            // A client-proposed id that is already claimed is an EXISTENCE conflict (409
+            // `identity-taken`); a generated uuid is fresh and can't collide. `store.head` returns
+            // a TOMBSTONE row too, so this also covers an id that was used and retired — 0.2.3
+            // deletion is terminal, and a retired id is never reused.
             if id.is_some() && store.head(&scope, &id_s).is_some() {
-                return Err(BdpError::AlreadyExists(ResourceId::head(
+                return Err(BdpError::IdentityTaken(ResourceId::head(
                     Scope::Named(ScopeName(scope.into())),
                     Id(id_s.into()),
                 )));
@@ -315,70 +317,75 @@ fn apply_one(store: &mut Store, scope_name: &str, w: &Write, txn: &str, journal:
             journal_touch(store, journal, &(scope.clone(), id_s.clone()));
             let rev = Uuid::new_v4().to_string();
             let now = now_rfc3339();
-            let (ts, ti) = ref_parts(&body.r#type);
+            let (ts, ti) = authority_parts(body.authority.as_ref());
             store.append(Row {
                 ordinal: (store.log.len() + 1) as u64,
                 scope: scope.clone(),
                 id: id_s.clone(),
                 rev: rev.clone(),
-                kind: body.kind.0.to_string(),
+                kind: body.r#type.0.to_string(),
                 type_scope: ts,
                 type_id: ti,
-                properties: Some(json_str(&body.properties)),
-                metadata: Some(json_str(&body.metadata)),
+                properties: Some(json_str(&body.body)),
+                metadata: Some(metadata_str(body.metadata.as_ref())),
                 op: "create".into(),
                 prev_rev: None,
                 transaction: txn.into(),
                 created_at: now.clone(),
                 committed_at: now,
             });
-            rederive_edges(store, &scope, &id_s, &body.properties)?;
+            rederive_edges(store, &scope, &id_s, &body.body)?;
             Ok(ResourceId::pinned(Scope::Named(ScopeName(scope.into())), Id(id_s.into()), Rev(rev.into())))
         }
-        Write::Put { target, body } => {
+        Write::Put { target, body, guards } => {
             let scope = scope_str_of(scope_name, &target.scope);
             let id_s = target.id.0.to_string();
             let head = store.head(&scope, &id_s).cloned();
+            // 0.2.3 DELETION IS TERMINAL: a put over a retired id must NOT resurrect it. The
+            // pre-0.2.3 code classified a tombstone head as a fresh "create", which revived the
+            // identity; that is the resurrection vestige the spec removed.
+            if let Some(h) = &head {
+                if h.op == "delete" {
+                    return Err(BdpError::IdentityTaken(target.clone()));
+                }
+            }
+            // `ifAbsent` / `If-None-Match: *` — create-if-absent, put-only. A live resource here
+            // faults with the SAME code as a create collision, so a client has one id-taken handler.
+            if guards.if_absent && head.is_some() {
+                return Err(BdpError::IdentityTaken(target.clone()));
+            }
+            check_guards(&head, target, guards)?;
             let (op, prev, created_at) = match &head {
                 None => ("create", None, now_rfc3339()),
-                Some(h) if h.op == "delete" => ("create", None, now_rfc3339()),
                 Some(h) => ("update", Some(h.rev.clone()), h.created_at.clone()),
             };
             journal_touch(store, journal, &(scope.clone(), id_s.clone()));
             let rev = Uuid::new_v4().to_string();
-            let (ts, ti) = ref_parts(&body.r#type);
+            let (ts, ti) = authority_parts(body.authority.as_ref());
             store.append(Row {
                 ordinal: (store.log.len() + 1) as u64,
                 scope: scope.clone(),
                 id: id_s.clone(),
                 rev: rev.clone(),
-                kind: body.kind.0.to_string(),
+                kind: body.r#type.0.to_string(),
                 type_scope: ts,
                 type_id: ti,
-                properties: Some(json_str(&body.properties)),
-                metadata: Some(json_str(&body.metadata)),
+                properties: Some(json_str(&body.body)),
+                metadata: Some(metadata_str(body.metadata.as_ref())),
                 op: op.into(),
                 prev_rev: prev,
                 transaction: txn.into(),
                 created_at,
                 committed_at: now_rfc3339(),
             });
-            rederive_edges(store, &scope, &id_s, &body.properties)?;
+            rederive_edges(store, &scope, &id_s, &body.body)?;
             Ok(ResourceId::pinned(target.scope.clone(), target.id.clone(), Rev(rev.into())))
         }
-        Write::Delete { target, if_rev } => {
+        Write::Delete { target, guards } => {
             let scope = scope_str_of(scope_name, &target.scope);
             let id_s = target.id.0.to_string();
             let head = store.head(&scope, &id_s).cloned();
-            if let (Some(want), Some(h)) = (if_rev, &head) {
-                if want.0.as_ref() != h.rev {
-                    return Err(BdpError::RevisionMismatch {
-                        id: target.clone(),
-                        expected: want.clone(),
-                        found: Some(Rev(h.rev.clone().into())),
-                    });
-                }
-            }
+            check_guards(&head, target, guards)?;
             journal_touch(store, journal, &(scope.clone(), id_s.clone()));
             let rev = Uuid::new_v4().to_string();
             let prev = head.as_ref().map(|h| h.rev.clone());
@@ -404,38 +411,56 @@ fn apply_one(store: &mut Store, scope_name: &str, w: &Write, txn: &str, journal:
             store.edges.remove(&(scope, id_s));
             Ok(ResourceId::pinned(target.scope.clone(), target.id.clone(), Rev(rev.into())))
         }
-        Write::Patch { target, patch, if_rev } => {
+        Write::Patch { target, patch, guards } => {
             let scope = scope_str_of(scope_name, &target.scope);
             let id_s = target.id.0.to_string();
             let head = store.head(&scope, &id_s).cloned().ok_or_else(|| BdpError::NotFound(target.clone()))?;
             if head.op == "delete" {
+                // 0.2.3: an update of a tombstone is 410 Gone, distinct from a missing id's 404.
                 return Err(BdpError::Erased { id: target.clone(), at: Rev(head.rev.into()) });
             }
-            if let Some(want) = if_rev {
-                if want.0.as_ref() != head.rev {
-                    return Err(BdpError::RevisionMismatch {
-                        id: target.clone(),
-                        expected: want.clone(),
-                        found: Some(Rev(head.rev.clone().into())),
-                    });
-                }
-            }
-            // apply the RFC 6902 delta over a {properties, metadata} doc — the SAME shared applier
-            // pg/fs/dolt use, so patch semantics can't diverge by backend.
-            let cur_props = head.properties.clone().unwrap_or_else(|| "{}".into());
+            check_guards(&Some(head.clone()), target, guards)?;
+            // 0.2.3 ROOT-ADDRESSED patch: the delta applies over the representation itself, so the
+            // patchable roots are /body, /metadata, /type and /authority. (Pre-0.2.3 the doc was
+            // {properties, metadata} and type/authority were unreachable.) The immutable envelope —
+            // id, createdAt, provenance — is read-only and is not part of the doc at all. Same
+            // shared applier pg/fs/dolt use, so patch semantics can't diverge by backend.
+            let cur_body = head.properties.clone().unwrap_or_else(|| "{}".into());
             let cur_meta = head.metadata.clone().unwrap_or_else(|| "{}".into());
-            let props_v: serde_json::Value = serde_json::from_str(&cur_props)
-                .map_err(|e| BdpError::Unprocessable(format!("patch: current properties not json: {e}")))?;
+            let body_v: serde_json::Value = serde_json::from_str(&cur_body)
+                .map_err(|e| BdpError::Unprocessable(format!("patch: current body not json: {e}")))?;
             let meta_v: serde_json::Value = serde_json::from_str(&cur_meta)
                 .map_err(|e| BdpError::Unprocessable(format!("patch: current metadata not json: {e}")))?;
-            let mut doc = serde_json::json!({ "properties": props_v, "metadata": meta_v });
+            let auth_v = match (&head.type_scope, &head.type_id) {
+                (s, Some(tid)) if !tid.is_empty() => serde_json::json!({ "scope": s, "id": tid }),
+                _ => serde_json::Value::Null,
+            };
+            let mut doc = serde_json::json!({
+                "body": body_v,
+                "metadata": meta_v,
+                "type": head.kind.clone(),
+                "authority": auth_v,
+            });
             let patch_v: serde_json::Value = serde_json::from_slice(patch.0 .0.as_ref())
                 .map_err(|e| BdpError::Unprocessable(format!("patch: patch document not json: {e}")))?;
             bdp_jsonpatch::apply_patch(&mut doc, &patch_v).map_err(BdpError::Unprocessable)?;
-            let props_s = serde_json::to_string(doc.get("properties").unwrap_or(&serde_json::Value::Null))
+            let body_s = serde_json::to_string(doc.get("body").unwrap_or(&serde_json::Value::Null))
                 .map_err(|e| BdpError::Unprocessable(e.to_string()))?;
             let meta_s = serde_json::to_string(doc.get("metadata").unwrap_or(&serde_json::Value::Null))
                 .map_err(|e| BdpError::Unprocessable(e.to_string()))?;
+            // /type and /authority are now mutable through patch — this is the ONLY way they move.
+            let type_s = doc
+                .get("type")
+                .and_then(|v| v.as_str())
+                .unwrap_or(head.kind.as_str())
+                .to_string();
+            let (ts, ti) = match doc.get("authority") {
+                Some(serde_json::Value::Object(o)) => (
+                    o.get("scope").and_then(|v| v.as_str()).map(str::to_string),
+                    o.get("id").and_then(|v| v.as_str()).map(str::to_string),
+                ),
+                _ => (None, None),
+            };
 
             journal_touch(store, journal, &(scope.clone(), id_s.clone()));
             let rev = Uuid::new_v4().to_string();
@@ -444,10 +469,10 @@ fn apply_one(store: &mut Store, scope_name: &str, w: &Write, txn: &str, journal:
                 scope: scope.clone(),
                 id: id_s.clone(),
                 rev: rev.clone(),
-                kind: head.kind.clone(), // kind/type carry over (patch is a props+metadata delta)
-                type_scope: head.type_scope.clone(),
-                type_id: head.type_id.clone(),
-                properties: Some(props_s.clone()),
+                kind: type_s,
+                type_scope: ts,
+                type_id: ti,
+                properties: Some(body_s.clone()),
                 metadata: Some(meta_s),
                 op: "update".into(),
                 prev_rev: Some(head.rev.clone()),
@@ -455,7 +480,7 @@ fn apply_one(store: &mut Store, scope_name: &str, w: &Write, txn: &str, journal:
                 created_at: head.created_at.clone(),
                 committed_at: now_rfc3339(),
             });
-            rederive_edges(store, &scope, &id_s, &RawJson(Bytes::from(props_s.into_bytes())))?;
+            rederive_edges(store, &scope, &id_s, &RawJson(Bytes::from(body_s.into_bytes())))?;
             Ok(ResourceId::pinned(target.scope.clone(), target.id.clone(), Rev(rev.into())))
         }
     }
@@ -496,8 +521,73 @@ fn json_str(r: &RawJson) -> String {
     }
 }
 
-/// A non-delete row → the unified `Resource` (v0.2.2). Shared by `get`, `changes` and `export`.
-/// `type_id`→`authority` (absent ⇒ ad-hoc), `properties`→`body`; this scope is `Ephemeral`.
+/// `authority?` → the stored (type_scope, type_id) pair. Absent ⇒ ad-hoc / duck-typed.
+fn authority_parts(a: Option<&ResourceId>) -> (Option<String>, Option<String>) {
+    match a {
+        Some(r) => ref_parts(r),
+        None => (None, None),
+    }
+}
+
+/// `metadata?` → the stored string. Absent ⇒ `{}` (no metadata).
+fn metadata_str(m: Option<&RawJson>) -> String {
+    m.map(json_str).unwrap_or_else(|| "{}".to_string())
+}
+
+/// The 0.2.3 write guards, evaluated against the CURRENT head. Guards are preconditions: a failing
+/// guard makes no change at all.
+///
+/// `if_revision` is optimistic concurrency — a stale rev, or an If-Match against an id that is not
+/// there, faults `RevisionMismatch` (412). `precondition` is a STATE guard in the same flat-AND
+/// `Filter` grammar `list` uses, so it runs through the same `matches_condition` predicate and
+/// cannot diverge from list semantics. (`if_absent` is put-only and is handled at that call site.)
+fn check_guards(head: &Option<Row>, target: &ResourceId, guards: &Guards) -> Result<(), BdpError> {
+    if let Some(want) = &guards.if_revision {
+        match head {
+            Some(h) if want.0.as_ref() == h.rev => {}
+            Some(h) => {
+                return Err(BdpError::RevisionMismatch {
+                    id: target.clone(),
+                    expected: want.clone(),
+                    found: Some(Rev(h.rev.clone().into())),
+                })
+            }
+            None => {
+                return Err(BdpError::RevisionMismatch {
+                    id: target.clone(),
+                    expected: want.clone(),
+                    found: None,
+                })
+            }
+        }
+    }
+    if let Some(Filter(conds)) = &guards.precondition {
+        let Some(h) = head else {
+            return Err(BdpError::PreconditionFailed {
+                id: target.clone(),
+                detail: "precondition: no current resource to test".into(),
+            });
+        };
+        let props: serde_json::Value =
+            serde_json::from_str(h.properties.as_deref().unwrap_or("{}")).unwrap_or(serde_json::Value::Null);
+        let meta: serde_json::Value =
+            serde_json::from_str(h.metadata.as_deref().unwrap_or("{}")).unwrap_or(serde_json::Value::Null);
+        for cond in conds {
+            if !matches_condition(&props, &meta, &h.kind, cond)? {
+                return Err(BdpError::PreconditionFailed {
+                    id: target.clone(),
+                    detail: "precondition: filter not satisfied by the current resource".into(),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A non-delete row → a `Resource` (= `rep<any>`, v0.2.3). Shared by `get`, `changes` and `export`.
+/// `type_id`→`authority` (absent ⇒ ad-hoc), the stored `properties`→`body`; this scope is
+/// `Ephemeral`. Only `id`, `type` and `body` are always present — the rest is optional, so absent
+/// metadata stays absent rather than becoming an empty object.
 fn resource_from_row(scope: &Scope, id: &Id, row: &Row) -> Resource {
     let authority = row.type_id.clone().filter(|t| !t.is_empty()).map(|tid| ResourceId {
         scope: scope_from_opt(row.type_scope.clone()),
@@ -509,9 +599,13 @@ fn resource_from_row(scope: &Scope, id: &Id, row: &Row) -> Resource {
         authority,
         r#type: Kind(row.kind.clone().into()),
         body: RawJson(Bytes::from(row.properties.clone().unwrap_or_default().into_bytes())),
-        metadata: RawJson(Bytes::from(row.metadata.clone().unwrap_or_default().into_bytes())),
-        provenance: provenance_of(row),
-        created_at: Timestamp(row.created_at.clone().into()),
+        metadata: row
+            .metadata
+            .clone()
+            .filter(|m| !m.is_empty())
+            .map(|m| RawJson(Bytes::from(m.into_bytes()))),
+        provenance: Some(provenance_of(row)),
+        created_at: Some(Timestamp(row.created_at.clone().into())),
         // per-resource StorageClass (spec §1.6), distinct from the scope-discovery enum above.
         storage_class: Some(bdp_primitives::StorageClass::Ephemeral),
     }
@@ -803,9 +897,24 @@ impl BdpScope for InMemScope {
             PrimitiveCapabilities::Get(GetCaps { selector: false }),
             PrimitiveCapabilities::Resolve(ResolveCaps { selector: false, max_batch: None }),
             PrimitiveCapabilities::Create(CreateCaps { server_allocates_id: true, client_proposed_id: true }),
-            PrimitiveCapabilities::Put(PutCaps {}),
-            PrimitiveCapabilities::Patch(PatchCaps { if_match: true }),
-            PrimitiveCapabilities::Delete(DeleteCaps { if_match: true }),
+            // 0.2.3 guards: all three are honored on the ops that carry them. `envelope_spill` is
+            // OFF — an over-budget guard faults `RequestTooLarge` rather than spilling to a body.
+            PrimitiveCapabilities::Put(PutCaps {
+                if_match: true,
+                if_none_match: true,
+                precondition: true,
+                envelope_spill: false,
+            }),
+            PrimitiveCapabilities::Patch(PatchCaps {
+                if_match: true,
+                precondition: true,
+                envelope_spill: false,
+            }),
+            PrimitiveCapabilities::Delete(DeleteCaps {
+                if_match: true,
+                precondition: true,
+                envelope_spill: false,
+            }),
             // acyclicity ON: edges derived + family-scoped cycle check on write (§80 bare refs).
             PrimitiveCapabilities::Apply(ApplyCaps { max_writes: None, acyclicity: true }),
             PrimitiveCapabilities::Export(ExportCaps { revisions: true }),
@@ -867,18 +976,24 @@ impl BdpScope for InMemScope {
         Ok(one(r))
     }
 
-    async fn put(&self, target: ResourceId, body: CreateBody) -> Result<BdpResult<ResourceId>, BdpError> {
-        let r = self.commit(&[Write::Put { target, body }])?.pop().unwrap();
+    async fn put(&self, target: ResourceId, body: CreateBody, guards: Guards) -> Result<BdpResult<ResourceId>, BdpError> {
+        let r = self.commit(&[Write::Put { target, body, guards }])?.pop().unwrap();
         Ok(one(r))
     }
 
-    async fn delete(&self, target: ResourceId, if_rev: Option<Rev>) -> Result<BdpResult<ResourceId>, BdpError> {
-        let r = self.commit(&[Write::Delete { target, if_rev }])?.pop().unwrap();
+    async fn delete(&self, target: ResourceId, guards: Guards) -> Result<BdpResult<ResourceId>, BdpError> {
+        if guards.if_absent {
+            return Err(BdpError::Unprocessable("delete: ifAbsent is a put-only guard".into()));
+        }
+        let r = self.commit(&[Write::Delete { target, guards }])?.pop().unwrap();
         Ok(one(r))
     }
 
-    async fn patch(&self, target: ResourceId, patch: JsonPatch, if_rev: Option<Rev>) -> Result<BdpResult<ResourceId>, BdpError> {
-        let r = self.commit(&[Write::Patch { target, patch, if_rev }])?.pop().unwrap();
+    async fn patch(&self, target: ResourceId, patch: JsonPatch, guards: Guards) -> Result<BdpResult<ResourceId>, BdpError> {
+        if guards.if_absent {
+            return Err(BdpError::Unprocessable("patch: ifAbsent is a put-only guard".into()));
+        }
+        let r = self.commit(&[Write::Patch { target, patch, guards }])?.pop().unwrap();
         Ok(one(r))
     }
 
@@ -888,8 +1003,8 @@ impl BdpScope for InMemScope {
     }
 
     /// list — current resources in THIS scope (latest-rev-per-id, not deleted) matching a flat
-    /// `ListFilter`, as pinned refs, ordered by id. Mirrors pg's current-state projection.
-    async fn list(&self, filter: &ListFilter, page: Page) -> Result<BdpResult<Vec<ResourceId>>, BdpError> {
+    /// `Filter`, as pinned refs, ordered by id. Mirrors pg's current-state projection.
+    async fn list(&self, filter: &Filter, page: Page) -> Result<BdpResult<Vec<ResourceId>>, BdpError> {
         let store = self.store.read().unwrap();
         let mut heads: Vec<&Row> = store
             .by_id
@@ -931,7 +1046,7 @@ impl BdpScope for InMemScope {
     /// (exclusive) XOR `from` an ordinal (inclusive); `head` = caught up to the live edge. Each log
     /// row is one committed change; create/update carry the full post-image, delete carries
     /// top-level provenance (no body). Mirrors pg.
-    async fn changes(&self, page: Page, _filter: Option<&ListFilter>, _selector: Option<&Selector>)
+    async fn changes(&self, page: Page, _filter: Option<&Filter>, _selector: Option<&Selector>)
         -> Result<BdpResult<Vec<ChangeEvent>>, BdpError> {
         let store = self.store.read().unwrap();
         let after: u64 = match (&page.after, &page.from) {
@@ -991,7 +1106,7 @@ impl BdpScope for InMemScope {
     /// `revisions=false` emits each current representation; `revisions=true` emits every non-tombstone
     /// revision oldest-first. Mirrors pg. (EPHEMERAL "never exported" reading routed to Lydia; here
     /// export = a RAM snapshot, useful to seed a cache / hybrid substrate.)
-    async fn export(&self, filter: &ListFilter, selector: Option<&Selector>, revisions: bool, page: Page)
+    async fn export(&self, filter: &Filter, selector: Option<&Selector>, revisions: bool, page: Page)
         -> Result<BdpResult<Vec<ExportRecord>>, BdpError> {
         let cur_ord = {
             let store = self.store.read().unwrap();
@@ -1040,19 +1155,18 @@ impl BdpScope for InMemScope {
                             Scope::Named(ScopeName(self.scope_name.clone().into())),
                             res.id.id.clone(),
                         );
-                        // authority→CreateBody.r#type; absent ⇒ an empty ref (round-trips to ad-hoc).
-                        let type_ref = res
-                            .authority
-                            .clone()
-                            .unwrap_or_else(|| ResourceId::head(Scope::This, Id("".into())));
+                        // The envelope round-trips 1:1 now that CreateBody IS the rep envelope —
+                        // `authority` stays `Option`, so an absent authority no longer has to be
+                        // smuggled through an empty-ref sentinel to mean ad-hoc.
                         writes.push(Write::Put {
                             target,
                             body: CreateBody {
-                                kind: res.r#type.clone(),
-                                r#type: type_ref,
-                                properties: res.body.clone(),
+                                authority: res.authority.clone(),
+                                r#type: res.r#type.clone(),
+                                body: res.body.clone(),
                                 metadata: res.metadata.clone(),
                             },
+                            guards: Guards::default(),
                         });
                     }
                 }

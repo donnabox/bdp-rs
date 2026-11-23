@@ -4,12 +4,14 @@
 
 use super::*;
 
+/// A v0.2.3 write envelope: `type` is the type PATH, `authority` names who defines it, and the
+/// payload goes in `body` (pre-0.2.3 these were `kind` / a type-ref `type` / `properties`).
 fn body(kind: &str, props: &str) -> CreateBody {
     CreateBody {
-        kind: Kind(kind.into()),
-        r#type: ResourceId::head(Scope::Named(ScopeName("types".into())), Id(kind.into())),
-        properties: RawJson(Bytes::from(props.to_string())),
-        metadata: RawJson::default(),
+        authority: Some(ResourceId::head(Scope::Named(ScopeName("types".into())), Id(kind.into()))),
+        r#type: Kind(kind.into()),
+        body: RawJson(Bytes::from(props.to_string())),
+        metadata: None,
     }
 }
 
@@ -25,7 +27,7 @@ fn ids(v: Vec<ResourceId>) -> Vec<String> {
 async fn put_get_roundtrip() {
     let s = scope();
     let id = Id("t1".into());
-    let w = s.put(ResourceId::head(Scope::This, id.clone()), body("Task", r#"{"status":"open"}"#)).await.unwrap();
+    let w = s.put(ResourceId::head(Scope::This, id.clone()), body("Task", r#"{"status":"open"}"#), Guards::default()).await.unwrap();
     assert!(w.value.is_some() && !w.not_implemented);
     assert!(w.value.unwrap().rev.is_some(), "write returns a pinned ref (minted rev)");
     let got = s.get(&ResourceId::head(Scope::This, id.clone()), None).await.unwrap();
@@ -53,31 +55,105 @@ async fn create_existing_id_is_already_exists() {
     let id = Id("dup".into());
     s.create(Some(id.clone()), body("Task", "{}")).await.unwrap();
     let again = s.create(Some(id.clone()), body("Task", "{}")).await;
-    assert!(matches!(again, Err(BdpError::AlreadyExists(_))), "re-create same id -> AlreadyExists; got {again:?}");
+    assert!(matches!(again, Err(BdpError::IdentityTaken(_))), "re-create same id -> AlreadyExists; got {again:?}");
 }
 
 #[tokio::test]
 async fn delete_then_erased() {
     let s = scope();
     let id = Id("d1".into());
-    s.put(ResourceId::head(Scope::This, id.clone()), body("Task", "{}")).await.unwrap();
-    s.delete(ResourceId::head(Scope::This, id.clone()), None).await.unwrap();
+    s.put(ResourceId::head(Scope::This, id.clone()), body("Task", "{}"), Guards::default()).await.unwrap();
+    s.delete(ResourceId::head(Scope::This, id.clone()), Guards::default()).await.unwrap();
     let got = s.get(&ResourceId::head(Scope::This, id.clone()), None).await;
     assert!(matches!(got, Err(BdpError::Erased { .. })), "got {got:?}");
 }
 
+/// 0.2.3: DELETION IS TERMINAL. A retired id is never reused and never revived, so a `put` over a
+/// tombstone faults `IdentityTaken` instead of resurrecting the identity as a fresh create (which
+/// is what this backend did pre-0.2.3). The id stays retired and still reads as `Erased` (410).
 #[tokio::test]
-async fn put_after_delete_revives_as_create() {
+async fn put_after_delete_is_identity_taken() {
     let s = scope();
     let id = Id("rev1".into());
-    s.put(ResourceId::head(Scope::This, id.clone()), body("Task", r#"{"n":1}"#)).await.unwrap();
-    s.delete(ResourceId::head(Scope::This, id.clone()), None).await.unwrap();
-    // a put over a tombstone is a fresh create (new lifecycle), readable again
-    s.put(ResourceId::head(Scope::This, id.clone()), body("Task", r#"{"n":2}"#)).await.unwrap();
+    s.put(ResourceId::head(Scope::This, id.clone()), body("Task", r#"{"n":1}"#), Guards::default()).await.unwrap();
+    s.delete(ResourceId::head(Scope::This, id.clone()), Guards::default()).await.unwrap();
+    let got = s.put(ResourceId::head(Scope::This, id.clone()), body("Task", r#"{"n":2}"#), Guards::default()).await;
+    assert!(matches!(got, Err(BdpError::IdentityTaken(_))), "no resurrection; got {got:?}");
+    // still retired, and distinguishable from a never-used id (410 vs 404).
+    let read = s.get(&ResourceId::head(Scope::This, id.clone()), None).await;
+    assert!(matches!(read, Err(BdpError::Erased { .. })), "stays a tombstone; got {read:?}");
+    let missing = s.get(&ResourceId::head(Scope::This, Id("never-used".into())), None).await;
+    assert!(matches!(missing, Err(BdpError::NotFound(_))), "unused id is 404; got {missing:?}");
+}
+
+/// 0.2.3: `create` over a RETIRED id is the same fault as a create collision — one id-taken handler.
+#[tokio::test]
+async fn create_over_retired_id_is_identity_taken() {
+    let s = scope();
+    let id = Id("gone".into());
+    s.put(ResourceId::head(Scope::This, id.clone()), body("Task", "{}"), Guards::default()).await.unwrap();
+    s.delete(ResourceId::head(Scope::This, id.clone()), Guards::default()).await.unwrap();
+    let got = s.create(Some(id.clone()), body("Task", "{}")).await;
+    assert!(matches!(got, Err(BdpError::IdentityTaken(_))), "got {got:?}");
+}
+
+/// 0.2.3 guard: `ifAbsent` (`If-None-Match: *`) is create-if-absent, and a live resource faults with
+/// the SAME code as a create collision. It is put-only — patch/delete refuse it.
+#[tokio::test]
+async fn if_absent_guard_is_create_if_absent_and_put_only() {
+    let s = scope();
+    let id = Id("ia".into());
+    let t = || ResourceId::head(Scope::This, id.clone());
+    // nothing there → the guarded put applies
+    s.put(t(), body("Task", r#"{"n":1}"#), Guards::if_absent()).await.unwrap();
+    // now occupied → same fault as a create collision
+    let got = s.put(t(), body("Task", r#"{"n":2}"#), Guards::if_absent()).await;
+    assert!(matches!(got, Err(BdpError::IdentityTaken(_))), "got {got:?}");
+    // put-only
+    let p = JsonPatch(RawJson(Bytes::from(r#"[]"#.as_bytes().to_vec())));
+    assert!(s.patch(t(), p, Guards::if_absent()).await.is_err(), "ifAbsent is refused on patch");
+    assert!(s.delete(t(), Guards::if_absent()).await.is_err(), "ifAbsent is refused on delete");
+}
+
+/// 0.2.3 guard: `precondition` is a STATE guard in the same flat-AND `Filter` grammar `list` uses —
+/// the write applies only if the current resource satisfies it, else `PreconditionFailed` (412) and
+/// NO change is made.
+#[tokio::test]
+async fn precondition_state_guard_gates_the_write() {
+    let s = scope();
+    let id = Id("pc".into());
+    let t = || ResourceId::head(Scope::This, id.clone());
+    s.put(t(), body("Task", r#"{"status":"open"}"#), Guards::default()).await.unwrap();
+    let guard = |want: &str| Guards {
+        precondition: Some(Filter(vec![ListCondition::Compare {
+            field: FieldPath(vec!["status".into()]),
+            op: CompareOp::Eq,
+            value: RawJson(Bytes::from(format!("\"{want}\""))),
+        }])),
+        ..Default::default()
+    };
+    // guard holds → applies
+    s.put(t(), body("Task", r#"{"status":"closed"}"#), guard("open")).await.unwrap();
+    // guard no longer holds → 412, and the resource is untouched
+    let got = s.put(t(), body("Task", r#"{"status":"reopened"}"#), guard("open")).await;
+    assert!(matches!(got, Err(BdpError::PreconditionFailed { .. })), "got {got:?}");
+    let now = s.get(&t(), None).await.unwrap().value.unwrap();
+    assert!(String::from_utf8_lossy(&now.body.0).contains("closed"), "no change on a failed guard");
+}
+
+/// 0.2.3: patch is ROOT-ADDRESSED, so `/type` is mutable through it — and that is the only way it
+/// moves (there is no distinct argument for it any more).
+#[tokio::test]
+async fn patch_can_retype_through_root_addressing() {
+    let s = scope();
+    let id = Id("rt".into());
+    s.put(ResourceId::head(Scope::This, id.clone()), body("Task", "{}"), Guards::default()).await.unwrap();
+    let patch = JsonPatch(RawJson(Bytes::from(
+        r#"[{"op":"replace","path":"/type","value":"issue/bug"}]"#.as_bytes().to_vec(),
+    )));
+    s.patch(ResourceId::head(Scope::This, id.clone()), patch, Guards::default()).await.unwrap();
     let got = s.get(&ResourceId::head(Scope::This, id.clone()), None).await.unwrap().value.unwrap();
-    match got {
-        Resource { body: properties, .. } => assert!(String::from_utf8_lossy(&properties.0).contains("2")),
-    }
+    assert_eq!(got.r#type.0.as_ref(), "issue/bug", "/type is patchable");
 }
 
 #[tokio::test]
@@ -85,9 +161,9 @@ async fn resolve_batch_present_absent_erased() {
     let s = scope();
     let present = Id("r-present".into());
     let erased = Id("r-erased".into());
-    s.put(ResourceId::head(Scope::This, present.clone()), body("Task", r#"{"status":"open"}"#)).await.unwrap();
-    s.put(ResourceId::head(Scope::This, erased.clone()), body("Task", "{}")).await.unwrap();
-    s.delete(ResourceId::head(Scope::This, erased.clone()), None).await.unwrap();
+    s.put(ResourceId::head(Scope::This, present.clone()), body("Task", r#"{"status":"open"}"#), Guards::default()).await.unwrap();
+    s.put(ResourceId::head(Scope::This, erased.clone()), body("Task", "{}"), Guards::default()).await.unwrap();
+    s.delete(ResourceId::head(Scope::This, erased.clone()), Guards::default()).await.unwrap();
     let refs = vec![
         ResourceId::head(Scope::This, present.clone()),
         ResourceId::head(Scope::This, Id("r-missing".into())),
@@ -105,10 +181,10 @@ async fn apply_is_atomic_and_rolls_back() {
     let s = scope();
     let good = Id("a-good".into());
     let dup = Id("a-dup".into());
-    s.put(ResourceId::head(Scope::This, dup.clone()), body("Task", "{}")).await.unwrap();
+    s.put(ResourceId::head(Scope::This, dup.clone()), body("Task", "{}"), Guards::default()).await.unwrap();
     // a write-set whose SECOND write fails (create of an existing id) must leave the first unwritten
     let writes = vec![
-        Write::Put { target: ResourceId::head(Scope::This, good.clone()), body: body("Task", "{}") },
+        Write::Put { target: ResourceId::head(Scope::This, good.clone()), body: body("Task", "{}"), guards: Guards::default() },
         Write::Create { id: Some(dup.clone()), body: body("Task", "{}") },
     ];
     let r = s.apply(&writes).await;
@@ -130,19 +206,19 @@ async fn apply_multi_write_commits_together() {
     let refs = s.apply(&writes).await.unwrap().value.unwrap();
     assert_eq!(refs.len(), 2);
     assert!(refs.iter().all(|r| r.rev.is_some()));
-    assert_eq!(s.list(&ListFilter::default(), Page::default()).await.unwrap().value.unwrap().len(), 2);
+    assert_eq!(s.list(&Filter::default(), Page::default()).await.unwrap().value.unwrap().len(), 2);
 }
 
 #[tokio::test]
 async fn patch_applies_delta_bumps_rev_keeps_kind() {
     let s = scope();
     let id = Id("p1".into());
-    let r0 = s.put(ResourceId::head(Scope::This, id.clone()), body("Task", r#"{"status":"open","n":1}"#)).await.unwrap().value.unwrap();
+    let r0 = s.put(ResourceId::head(Scope::This, id.clone()), body("Task", r#"{"status":"open","n":1}"#), Guards::default()).await.unwrap().value.unwrap();
     let rev0 = r0.rev.clone().unwrap();
     let patch = JsonPatch(RawJson(Bytes::from(
-        r#"[{"op":"replace","path":"/properties/status","value":"closed"},{"op":"add","path":"/properties/assignee","value":"ada"}]"#.as_bytes().to_vec(),
+        r#"[{"op":"replace","path":"/body/status","value":"closed"},{"op":"add","path":"/body/assignee","value":"ada"}]"#.as_bytes().to_vec(),
     )));
-    let r1 = s.patch(ResourceId::head(Scope::This, id.clone()), patch, None).await.unwrap().value.unwrap();
+    let r1 = s.patch(ResourceId::head(Scope::This, id.clone()), patch, Guards::default()).await.unwrap().value.unwrap();
     assert_ne!(r1.rev.unwrap().0.as_ref(), rev0.0.as_ref(), "patch mints a new rev");
     match s.get(&ResourceId::head(Scope::This, id.clone()), None).await.unwrap().value.unwrap() {
         Resource { r#type: kind, body: properties, .. } => {
@@ -157,17 +233,17 @@ async fn patch_applies_delta_bumps_rev_keeps_kind() {
 async fn patch_if_rev_guards() {
     let s = scope();
     let id = Id("p2".into());
-    s.put(ResourceId::head(Scope::This, id.clone()), body("Task", r#"{"n":1}"#)).await.unwrap();
-    let patch = JsonPatch(RawJson(Bytes::from(r#"[{"op":"replace","path":"/properties/n","value":2}]"#.as_bytes().to_vec())));
-    let r = s.patch(ResourceId::head(Scope::This, id.clone()), patch, Some(Rev("stale-rev".into()))).await;
+    s.put(ResourceId::head(Scope::This, id.clone()), body("Task", r#"{"n":1}"#), Guards::default()).await.unwrap();
+    let patch = JsonPatch(RawJson(Bytes::from(r#"[{"op":"replace","path":"/body/n","value":2}]"#.as_bytes().to_vec())));
+    let r = s.patch(ResourceId::head(Scope::This, id.clone()), patch, Guards::if_revision(Rev("stale-rev".into()))).await;
     assert!(matches!(r, Err(BdpError::RevisionMismatch { .. })), "stale if_rev must be rejected; got {r:?}");
 }
 
 #[tokio::test]
 async fn patch_missing_is_not_found() {
     let s = scope();
-    let patch = JsonPatch(RawJson(Bytes::from(r#"[{"op":"add","path":"/properties/x","value":1}]"#.as_bytes().to_vec())));
-    let r = s.patch(ResourceId::head(Scope::This, Id("ghost".into())), patch, None).await;
+    let patch = JsonPatch(RawJson(Bytes::from(r#"[{"op":"add","path":"/body/x","value":1}]"#.as_bytes().to_vec())));
+    let r = s.patch(ResourceId::head(Scope::This, Id("ghost".into())), patch, Guards::default()).await;
     assert!(matches!(r, Err(BdpError::NotFound(_))), "patch of a never-created id -> NotFound; got {r:?}");
 }
 
@@ -175,8 +251,8 @@ async fn patch_missing_is_not_found() {
 async fn delete_if_rev_guards() {
     let s = scope();
     let id = Id("d2".into());
-    s.put(ResourceId::head(Scope::This, id.clone()), body("Task", "{}")).await.unwrap();
-    let r = s.delete(ResourceId::head(Scope::This, id.clone()), Some(Rev("stale".into()))).await;
+    s.put(ResourceId::head(Scope::This, id.clone()), body("Task", "{}"), Guards::default()).await.unwrap();
+    let r = s.delete(ResourceId::head(Scope::This, id.clone()), Guards::if_revision(Rev("stale".into()))).await;
     assert!(matches!(r, Err(BdpError::RevisionMismatch { .. })), "stale if_rev on delete rejected; got {r:?}");
 }
 
@@ -186,9 +262,9 @@ async fn delete_if_rev_guards() {
 async fn pinned_rev_get_is_time_travel() {
     let s = scope();
     let id = Id("tt".into());
-    let r0 = s.put(ResourceId::head(Scope::This, id.clone()), body("Task", r#"{"n":1}"#)).await.unwrap().value.unwrap();
+    let r0 = s.put(ResourceId::head(Scope::This, id.clone()), body("Task", r#"{"n":1}"#), Guards::default()).await.unwrap().value.unwrap();
     let rev0 = r0.rev.clone().unwrap();
-    s.put(ResourceId::head(Scope::This, id.clone()), body("Task", r#"{"n":2}"#)).await.unwrap();
+    s.put(ResourceId::head(Scope::This, id.clone()), body("Task", r#"{"n":2}"#), Guards::default()).await.unwrap();
     // head reads the latest
     let head = s.get(&ResourceId::head(Scope::This, id.clone()), None).await.unwrap().value.unwrap();
     match head { Resource { body: properties, .. } => assert!(String::from_utf8_lossy(&properties.0).contains("2")) }
@@ -200,11 +276,11 @@ async fn pinned_rev_get_is_time_travel() {
 #[tokio::test]
 async fn volatility_fresh_scope_is_empty_and_scopes_isolate() {
     let s1 = InMemScope::new("alpha");
-    s1.put(ResourceId::head(Scope::This, Id("x".into())), body("Task", "{}")).await.unwrap();
-    assert_eq!(s1.list(&ListFilter::default(), Page::default()).await.unwrap().value.unwrap().len(), 1);
+    s1.put(ResourceId::head(Scope::This, Id("x".into())), body("Task", "{}"), Guards::default()).await.unwrap();
+    assert_eq!(s1.list(&Filter::default(), Page::default()).await.unwrap().value.unwrap().len(), 1);
     // a separate scope (= a separate RAM store) sees nothing — ephemeral, local, isolated
     let s2 = InMemScope::new("beta");
-    assert!(s2.list(&ListFilter::default(), Page::default()).await.unwrap().value.unwrap().is_empty());
+    assert!(s2.list(&Filter::default(), Page::default()).await.unwrap().value.unwrap().is_empty());
     assert!(matches!(s2.get(&ResourceId::head(Scope::This, Id("x".into())), None).await, Err(BdpError::NotFound(_))));
 }
 
@@ -219,13 +295,13 @@ async fn storage_class_is_ephemeral() {
 #[tokio::test]
 async fn list_empty_and_compare() {
     let s = scope();
-    s.put(ResourceId::head(Scope::This, Id("a".into())), body("Task", r#"{"status":"open"}"#)).await.unwrap();
-    s.put(ResourceId::head(Scope::This, Id("b".into())), body("Task", r#"{"status":"closed"}"#)).await.unwrap();
-    s.put(ResourceId::head(Scope::This, Id("c".into())), body("Task", r#"{"status":"open"}"#)).await.unwrap();
-    let all = s.list(&ListFilter::default(), Page::default()).await.unwrap().value.unwrap();
+    s.put(ResourceId::head(Scope::This, Id("a".into())), body("Task", r#"{"status":"open"}"#), Guards::default()).await.unwrap();
+    s.put(ResourceId::head(Scope::This, Id("b".into())), body("Task", r#"{"status":"closed"}"#), Guards::default()).await.unwrap();
+    s.put(ResourceId::head(Scope::This, Id("c".into())), body("Task", r#"{"status":"open"}"#), Guards::default()).await.unwrap();
+    let all = s.list(&Filter::default(), Page::default()).await.unwrap().value.unwrap();
     assert_eq!(all.len(), 3);
     assert!(all.iter().all(|r| r.rev.is_some()), "list returns pinned refs");
-    let f = ListFilter(vec![ListCondition::Compare {
+    let f = Filter(vec![ListCondition::Compare {
         field: FieldPath(vec!["properties".into(), "status".into()]),
         op: CompareOp::Eq,
         value: RawJson(Bytes::from(r#""open""#.to_string())),
@@ -236,39 +312,39 @@ async fn list_empty_and_compare() {
 #[tokio::test]
 async fn list_excludes_deleted_and_shows_latest() {
     let s = scope();
-    s.put(ResourceId::head(Scope::This, Id("a".into())), body("Task", r#"{"status":"open"}"#)).await.unwrap();
-    s.put(ResourceId::head(Scope::This, Id("a".into())), body("Task", r#"{"status":"closed"}"#)).await.unwrap(); // update
-    s.put(ResourceId::head(Scope::This, Id("b".into())), body("Task", "{}")).await.unwrap();
-    s.delete(ResourceId::head(Scope::This, Id("b".into())), None).await.unwrap(); // tombstoned
-    let open = ListFilter(vec![ListCondition::Compare {
+    s.put(ResourceId::head(Scope::This, Id("a".into())), body("Task", r#"{"status":"open"}"#), Guards::default()).await.unwrap();
+    s.put(ResourceId::head(Scope::This, Id("a".into())), body("Task", r#"{"status":"closed"}"#), Guards::default()).await.unwrap(); // update
+    s.put(ResourceId::head(Scope::This, Id("b".into())), body("Task", "{}"), Guards::default()).await.unwrap();
+    s.delete(ResourceId::head(Scope::This, Id("b".into())), Guards::default()).await.unwrap(); // tombstoned
+    let open = Filter(vec![ListCondition::Compare {
         field: FieldPath(vec!["properties".into(), "status".into()]),
         op: CompareOp::Eq,
         value: RawJson(Bytes::from(r#""closed""#.to_string())),
     }]);
     // a's latest is closed (matches); b is deleted (excluded)
     assert_eq!(ids(s.list(&open, Page::default()).await.unwrap().value.unwrap()), vec!["a".to_string()]);
-    assert_eq!(ids(s.list(&ListFilter::default(), Page::default()).await.unwrap().value.unwrap()), vec!["a".to_string()]);
+    assert_eq!(ids(s.list(&Filter::default(), Page::default()).await.unwrap().value.unwrap()), vec!["a".to_string()]);
 }
 
 #[tokio::test]
 async fn list_has_missing_matches_type_limit() {
     let s = scope();
-    s.put(ResourceId::head(Scope::This, Id("x".into())), body("Task", r#"{"assignee":"kai","title":"Fix the Login"}"#)).await.unwrap();
-    s.put(ResourceId::head(Scope::This, Id("y".into())), body("Bug", "{}")).await.unwrap();
-    let has = ListFilter(vec![ListCondition::Has { field: FieldPath(vec!["properties".into(), "assignee".into()]) }]);
+    s.put(ResourceId::head(Scope::This, Id("x".into())), body("Task", r#"{"assignee":"kai","title":"Fix the Login"}"#), Guards::default()).await.unwrap();
+    s.put(ResourceId::head(Scope::This, Id("y".into())), body("Bug", "{}"), Guards::default()).await.unwrap();
+    let has = Filter(vec![ListCondition::Has { field: FieldPath(vec!["properties".into(), "assignee".into()]) }]);
     assert_eq!(ids(s.list(&has, Page::default()).await.unwrap().value.unwrap()), vec!["x".to_string()]);
-    let missing = ListFilter(vec![ListCondition::Missing { field: FieldPath(vec!["properties".into(), "assignee".into()]) }]);
+    let missing = Filter(vec![ListCondition::Missing { field: FieldPath(vec!["properties".into(), "assignee".into()]) }]);
     assert_eq!(ids(s.list(&missing, Page::default()).await.unwrap().value.unwrap()), vec!["y".to_string()]);
-    let is_bug = ListFilter(vec![ListCondition::IsType { r#type: RelativeId("Bug".into()), exact: false }]);
+    let is_bug = Filter(vec![ListCondition::IsType { r#type: RelativeId("Bug".into()), exact: false }]);
     assert_eq!(ids(s.list(&is_bug, Page::default()).await.unwrap().value.unwrap()), vec!["y".to_string()]);
     // case-insensitive substring match
-    let m = ListFilter(vec![ListCondition::Matches {
+    let m = Filter(vec![ListCondition::Matches {
         field: FieldPath(vec!["properties".into(), "title".into()]),
         pattern: "login".into(),
         using: MatchKind::Substring,
     }]);
     assert_eq!(ids(s.list(&m, Page::default()).await.unwrap().value.unwrap()), vec!["x".to_string()]);
-    let limited = s.list(&ListFilter::default(), Page { limit: Some(1), ..Default::default() }).await.unwrap().value.unwrap();
+    let limited = s.list(&Filter::default(), Page { limit: Some(1), ..Default::default() }).await.unwrap().value.unwrap();
     assert_eq!(limited.len(), 1);
 }
 
@@ -279,24 +355,24 @@ async fn istype_subtype_prefix() {
     let mut writes = Vec::with_capacity(n);
     for i in 0..n {
         let kind = if i % 2 == 0 { "bead/issue/bug" } else { "bead/task" };
-        writes.push(Write::Put { target: ResourceId::head(Scope::This, Id(format!("k{i}").into())), body: body(kind, "{}") });
+        writes.push(Write::Put { target: ResourceId::head(Scope::This, Id(format!("k{i}").into())), body: body(kind, "{}"), guards: Guards::default() });
     }
     s.apply(&writes).await.unwrap();
-    let sub = ListFilter(vec![ListCondition::IsType { r#type: RelativeId("bead/issue".into()), exact: false }]);
+    let sub = Filter(vec![ListCondition::IsType { r#type: RelativeId("bead/issue".into()), exact: false }]);
     assert_eq!(s.list(&sub, Page::default()).await.unwrap().value.unwrap().len(), n / 2, "subtype prefix matched every bead/issue/*");
-    let leaf = ListFilter(vec![ListCondition::IsType { r#type: RelativeId("bead/issue/bug".into()), exact: true }]);
+    let leaf = Filter(vec![ListCondition::IsType { r#type: RelativeId("bead/issue/bug".into()), exact: true }]);
     assert_eq!(s.list(&leaf, Page::default()).await.unwrap().value.unwrap().len(), n / 2, "exact leaf");
-    let interior = ListFilter(vec![ListCondition::IsType { r#type: RelativeId("bead/issue".into()), exact: true }]);
+    let interior = Filter(vec![ListCondition::IsType { r#type: RelativeId("bead/issue".into()), exact: true }]);
     assert_eq!(s.list(&interior, Page::default()).await.unwrap().value.unwrap().len(), 0, "exact interior matches no stored bead");
 }
 
 #[tokio::test]
 async fn list_unadvertised_condition_is_limit_exceeded() {
     let s = scope();
-    s.put(ResourceId::head(Scope::This, Id("a".into())), body("Task", r#"{"tags":["x"]}"#)).await.unwrap();
+    s.put(ResourceId::head(Scope::This, Id("a".into())), body("Task", r#"{"tags":["x"]}"#), Guards::default()).await.unwrap();
     // in-mem advertises Compare/Matches/Has/Missing/IsType — NOT Contains. A Contains condition is
     // within the advertised `list` op but exceeds its advertised condition set → over-limit.
-    let filter = ListFilter(vec![ListCondition::Contains {
+    let filter = Filter(vec![ListCondition::Contains {
         field: FieldPath(vec!["properties".into(), "tags".into()]),
         value: RawJson(Bytes::from(b"\"x\"".to_vec())),
     }]);
@@ -309,10 +385,10 @@ async fn list_unadvertised_condition_is_limit_exceeded() {
 #[tokio::test]
 async fn changes_reads_the_append_log() {
     let s = scope();
-    s.put(ResourceId::head(Scope::This, Id("x".into())), body("Task", r#"{"n":1}"#)).await.unwrap(); // create
-    s.put(ResourceId::head(Scope::This, Id("x".into())), body("Task", r#"{"n":2}"#)).await.unwrap(); // update
-    s.put(ResourceId::head(Scope::This, Id("y".into())), body("Task", "{}")).await.unwrap(); // create
-    s.delete(ResourceId::head(Scope::This, Id("y".into())), None).await.unwrap(); // delete
+    s.put(ResourceId::head(Scope::This, Id("x".into())), body("Task", r#"{"n":1}"#), Guards::default()).await.unwrap(); // create
+    s.put(ResourceId::head(Scope::This, Id("x".into())), body("Task", r#"{"n":2}"#), Guards::default()).await.unwrap(); // update
+    s.put(ResourceId::head(Scope::This, Id("y".into())), body("Task", "{}"), Guards::default()).await.unwrap(); // create
+    s.delete(ResourceId::head(Scope::This, Id("y".into())), Guards::default()).await.unwrap(); // delete
 
     let res = s.changes(Page::default(), None, None).await.unwrap();
     let events = res.value.unwrap();
@@ -333,7 +409,7 @@ async fn changes_reads_the_append_log() {
 async fn changes_paging_cursor_and_head() {
     let s = scope();
     for i in 0..5 {
-        s.put(ResourceId::head(Scope::This, Id(format!("n{i}").into())), body("Task", "{}")).await.unwrap();
+        s.put(ResourceId::head(Scope::This, Id(format!("n{i}").into())), body("Task", "{}"), Guards::default()).await.unwrap();
     }
     // first page of 2: not caught up (head=false)
     let p1 = s.changes(Page { limit: Some(2), ..Default::default() }, None, None).await.unwrap();
@@ -353,10 +429,10 @@ async fn changes_paging_cursor_and_head() {
 #[tokio::test]
 async fn export_import_roundtrip_set_current() {
     let a = scope();
-    a.put(ResourceId::head(Scope::This, Id("x".into())), body("Task", r#"{"status":"open"}"#)).await.unwrap();
-    a.put(ResourceId::head(Scope::This, Id("y".into())), body("Note", r#"{"text":"hi"}"#)).await.unwrap();
+    a.put(ResourceId::head(Scope::This, Id("x".into())), body("Task", r#"{"status":"open"}"#), Guards::default()).await.unwrap();
+    a.put(ResourceId::head(Scope::This, Id("y".into())), body("Note", r#"{"text":"hi"}"#), Guards::default()).await.unwrap();
 
-    let exp = a.export(&ListFilter::default(), None, false, Page::default()).await.unwrap().value.unwrap();
+    let exp = a.export(&Filter::default(), None, false, Page::default()).await.unwrap().value.unwrap();
     assert!(matches!(exp.first(), Some(ExportRecord::Begin(_))), "starts with Begin");
     assert!(matches!(exp.last(), Some(ExportRecord::End(ExportEnd { count })) if *count == 2), "ends with End(2)");
     assert_eq!(exp.iter().filter(|r| matches!(r, ExportRecord::Record(_))).count(), 2);
@@ -364,7 +440,7 @@ async fn export_import_roundtrip_set_current() {
     let b = scope();
     let rep = b.import(&exp, ImportStrategy::SetCurrent).await.unwrap();
     assert!(rep.value.is_some() && !rep.not_implemented, "import reported");
-    assert_eq!(b.list(&ListFilter::default(), Page::default()).await.unwrap().value.unwrap().len(), 2, "both beads imported");
+    assert_eq!(b.list(&Filter::default(), Page::default()).await.unwrap().value.unwrap().len(), 2, "both beads imported");
     match b.get(&ResourceId::head(Scope::This, Id("x".into())), None).await.unwrap().value.unwrap() {
         Resource { r#type: kind, body: properties, .. } => {
             assert_eq!(kind.0.as_ref(), "Task", "kind survived the round-trip");
@@ -377,11 +453,11 @@ async fn export_import_roundtrip_set_current() {
 async fn export_revisions_includes_history() {
     let s = scope();
     let id = ResourceId::head(Scope::This, Id("h".into()));
-    s.put(id.clone(), body("Task", r#"{"n":1}"#)).await.unwrap();
-    s.put(id.clone(), body("Task", r#"{"n":2}"#)).await.unwrap();
-    let cur = s.export(&ListFilter::default(), None, false, Page::default()).await.unwrap().value.unwrap();
+    s.put(id.clone(), body("Task", r#"{"n":1}"#), Guards::default()).await.unwrap();
+    s.put(id.clone(), body("Task", r#"{"n":2}"#), Guards::default()).await.unwrap();
+    let cur = s.export(&Filter::default(), None, false, Page::default()).await.unwrap().value.unwrap();
     assert_eq!(cur.iter().filter(|r| matches!(r, ExportRecord::Record(_))).count(), 1, "current-state: one record");
-    let hist = s.export(&ListFilter::default(), None, true, Page::default()).await.unwrap().value.unwrap();
+    let hist = s.export(&Filter::default(), None, true, Page::default()).await.unwrap().value.unwrap();
     let recs: Vec<String> = hist.iter().filter_map(|r| if let ExportRecord::Record(Resource { body: properties, .. }) = r {
         Some(String::from_utf8_lossy(&properties.0).into_owned())
     } else { None }).collect();
@@ -399,11 +475,11 @@ fn dep(to: &str) -> CreateBody {
 #[tokio::test]
 async fn edges_derived_from_bare_ref_property() {
     let s = scope();
-    s.put(ResourceId::head(Scope::This, Id("A".into())), dep("B")).await.unwrap();
+    s.put(ResourceId::head(Scope::This, Id("A".into())), dep("B"), Guards::default()).await.unwrap();
     assert_eq!(s.edges_from("A"), vec![("dependsOn".to_string(), "B".to_string(), "dependsOn".to_string())]);
     // an array of refs → one edge per element, deduped on (fromprop,to_id)
     s.put(ResourceId::head(Scope::This, Id("M".into())),
-        body("Task", r#"{"blockedBy":[{"id":"B"},{"id":"C"},{"id":"B"}]}"#)).await.unwrap();
+        body("Task", r#"{"blockedBy":[{"id":"B"},{"id":"C"},{"id":"B"}]}"#), Guards::default()).await.unwrap();
     let e = s.edges_from("M");
     assert_eq!(e, vec![("blockedBy".to_string(), "B".to_string(), "blockedBy".to_string()),
                        ("blockedBy".to_string(), "C".to_string(), "blockedBy".to_string())]);
@@ -412,7 +488,7 @@ async fn edges_derived_from_bare_ref_property() {
 #[tokio::test]
 async fn self_loop_rejected_and_rolled_back() {
     let s = scope();
-    let r = s.put(ResourceId::head(Scope::This, Id("X".into())), dep("X")).await;
+    let r = s.put(ResourceId::head(Scope::This, Id("X".into())), dep("X"), Guards::default()).await;
     assert!(matches!(r, Err(BdpError::Conflict(ConstraintViolation::Cycle { .. }))), "got {r:?}");
     // the write rolled back: X was never committed, and no edges / log row linger
     assert!(matches!(s.get(&ResourceId::head(Scope::This, Id("X".into())), None).await, Err(BdpError::NotFound(_))));
@@ -423,11 +499,11 @@ async fn self_loop_rejected_and_rolled_back() {
 #[tokio::test]
 async fn cycle_rejected_and_rolled_back() {
     let s = scope();
-    s.put(ResourceId::head(Scope::This, Id("A".into())), dep("B")).await.unwrap();
-    s.put(ResourceId::head(Scope::This, Id("B".into())), dep("C")).await.unwrap();
-    s.put(ResourceId::head(Scope::This, Id("C".into())), body("Task", "{}")).await.unwrap();
+    s.put(ResourceId::head(Scope::This, Id("A".into())), dep("B"), Guards::default()).await.unwrap();
+    s.put(ResourceId::head(Scope::This, Id("B".into())), dep("C"), Guards::default()).await.unwrap();
+    s.put(ResourceId::head(Scope::This, Id("C".into())), body("Task", "{}"), Guards::default()).await.unwrap();
     // C -> A would close A -> B -> C -> A
-    let r = s.put(ResourceId::head(Scope::This, Id("C".into())), dep("A")).await;
+    let r = s.put(ResourceId::head(Scope::This, Id("C".into())), dep("A"), Guards::default()).await;
     assert!(matches!(r, Err(BdpError::Conflict(ConstraintViolation::Cycle { .. }))), "got {r:?}");
     // C's failed write rolled back: no edge from C, and C's head is still the empty-props version
     assert!(s.edges_from("C").is_empty());
@@ -440,17 +516,17 @@ async fn cycle_rejected_and_rolled_back() {
 async fn apply_rollback_restores_edges_and_allocated_ids() {
     let s = scope();
     // pre-existing holder A -> B with an edge
-    s.put(ResourceId::head(Scope::This, Id("A".into())), dep("B")).await.unwrap();
+    s.put(ResourceId::head(Scope::This, Id("A".into())), dep("B"), Guards::default()).await.unwrap();
     // a write-set: a server-allocated create (fresh uuid), then a self-loop that must fail.
     let writes = vec![
         Write::Create { id: None, body: body("Task", "{}") },
-        Write::Put { target: ResourceId::head(Scope::This, Id("A".into())), body: dep("A") }, // self-loop -> Cycle
+        Write::Put { target: ResourceId::head(Scope::This, Id("A".into())), body: dep("A"), guards: Guards::default() }, // self-loop -> Cycle
     ];
     let r = s.apply(&writes).await;
     assert!(matches!(r, Err(BdpError::Conflict(ConstraintViolation::Cycle { .. }))), "got {r:?}");
     // FULL rollback: the allocated-id create is gone (no dangling index), A's edge is still A->B,
     // and the changefeed holds only the original put.
-    assert_eq!(s.list(&ListFilter::default(), Page::default()).await.unwrap().value.unwrap().len(), 1, "only A survives");
+    assert_eq!(s.list(&Filter::default(), Page::default()).await.unwrap().value.unwrap().len(), 1, "only A survives");
     assert_eq!(s.edges_from("A"), vec![("dependsOn".to_string(), "B".to_string(), "dependsOn".to_string())], "A's edge restored to A->B");
     assert_eq!(s.changes(Page::default(), None, None).await.unwrap().value.unwrap().len(), 1, "only the original put in the log");
 }
@@ -458,20 +534,20 @@ async fn apply_rollback_restores_edges_and_allocated_ids() {
 #[tokio::test]
 async fn delete_drops_edges() {
     let s = scope();
-    s.put(ResourceId::head(Scope::This, Id("A".into())), dep("B")).await.unwrap();
+    s.put(ResourceId::head(Scope::This, Id("A".into())), dep("B"), Guards::default()).await.unwrap();
     assert!(!s.edges_from("A").is_empty());
-    s.delete(ResourceId::head(Scope::This, Id("A".into())), None).await.unwrap();
+    s.delete(ResourceId::head(Scope::This, Id("A".into())), Guards::default()).await.unwrap();
     assert!(s.edges_from("A").is_empty(), "tombstone drops the holder's edges");
 }
 
 #[tokio::test]
 async fn patch_updates_edges() {
     let s = scope();
-    s.put(ResourceId::head(Scope::This, Id("A".into())), dep("B")).await.unwrap();
+    s.put(ResourceId::head(Scope::This, Id("A".into())), dep("B"), Guards::default()).await.unwrap();
     // repoint A's dependsOn from B to C via patch → edge re-derived
     let patch = JsonPatch(RawJson(Bytes::from(
-        r#"[{"op":"replace","path":"/properties/dependsOn","value":{"id":"C"}}]"#.as_bytes().to_vec())));
-    s.patch(ResourceId::head(Scope::This, Id("A".into())), patch, None).await.unwrap();
+        r#"[{"op":"replace","path":"/body/dependsOn","value":{"id":"C"}}]"#.as_bytes().to_vec())));
+    s.patch(ResourceId::head(Scope::This, Id("A".into())), patch, Guards::default()).await.unwrap();
     assert_eq!(s.edges_from("A"), vec![("dependsOn".to_string(), "C".to_string(), "dependsOn".to_string())]);
 }
 
@@ -479,9 +555,9 @@ async fn patch_updates_edges() {
 async fn walk_forward_reverse_and_depth() {
     let s = scope();
     for (id, to) in [("a", "b"), ("b", "c"), ("c", "d")] {
-        s.put(ResourceId::head(Scope::This, Id(id.into())), dep(to)).await.unwrap();
+        s.put(ResourceId::head(Scope::This, Id(id.into())), dep(to), Guards::default()).await.unwrap();
     }
-    s.put(ResourceId::head(Scope::This, Id("d".into())), body("Task", "{}")).await.unwrap();
+    s.put(ResourceId::head(Scope::This, Id("d".into())), body("Task", "{}"), Guards::default()).await.unwrap();
     let a = ResourceId::head(Scope::This, Id("a".into()));
     let d = ResourceId::head(Scope::This, Id("d".into()));
     let names = |mut v: Vec<ResourceId>| { v.sort_by(|x, y| x.id.0.cmp(&y.id.0)); v.iter().map(|r| r.id.0.to_string()).collect::<Vec<_>>() };
@@ -522,11 +598,11 @@ async fn current_state_accessors_feed_the_evaluator() {
     // The sync current-state seam for bdp-eval's EvalSource: scan() sees live heads only, and
     // resource() hands back the /-split kind-path + parsed properties — latest-rev, tombstone-aware.
     let s = scope();
-    s.put(ResourceId::head(Scope::This, Id("a".into())), body("bead/issue", r#"{"status":"open"}"#)).await.unwrap();
-    s.put(ResourceId::head(Scope::This, Id("a".into())), body("bead/issue", r#"{"status":"closed","p":3}"#)).await.unwrap(); // update → latest wins
-    s.put(ResourceId::head(Scope::This, Id("b".into())), body("bead/task", "{}")).await.unwrap();
-    s.put(ResourceId::head(Scope::This, Id("c".into())), body("bead/issue", "{}")).await.unwrap();
-    s.delete(ResourceId::head(Scope::This, Id("c".into())), None).await.unwrap(); // tombstoned → excluded
+    s.put(ResourceId::head(Scope::This, Id("a".into())), body("bead/issue", r#"{"status":"open"}"#), Guards::default()).await.unwrap();
+    s.put(ResourceId::head(Scope::This, Id("a".into())), body("bead/issue", r#"{"status":"closed","p":3}"#), Guards::default()).await.unwrap(); // update → latest wins
+    s.put(ResourceId::head(Scope::This, Id("b".into())), body("bead/task", "{}"), Guards::default()).await.unwrap();
+    s.put(ResourceId::head(Scope::This, Id("c".into())), body("bead/issue", "{}"), Guards::default()).await.unwrap();
+    s.delete(ResourceId::head(Scope::This, Id("c".into())), Guards::default()).await.unwrap(); // tombstoned → excluded
 
     assert_eq!(s.current_ids(), vec!["a".to_string(), "b".to_string()], "live heads only, sorted; deleted excluded");
 
