@@ -12,6 +12,11 @@
 //! store repo, one commit per `apply`). Everything else keeps the trait's not-implemented default;
 //! `pull`/`export`/`import`/`evaluate`/`call` are future cuts. fs also advertises `Unversioned`
 //! (write refs are unpinned; revision-dependent behavior is relaxed — git owns history).
+//!
+//! Two ADVERTISED LIMITATIONS distinguish fs from the versioned backends, and both are visible in
+//! `capabilities()` rather than assumed: it does not advertise `Tombstones` (a delete frees the id;
+//! see `store.rs`), and it advertises `if_match: false` on every write guard (it mints no revisions,
+//! so there is no revision to match).
 
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -87,11 +92,24 @@ impl BdpScope for FsScope {
                 max_limit: None,
             }),
             PrimitiveCapabilities::Create(CreateCaps { server_allocates_id: true, client_proposed_id: true }),
-            PrimitiveCapabilities::Put(PutCaps {}),
-            // if_match (revision guard) is unsupported without revisioning.
-            PrimitiveCapabilities::Patch(PatchCaps { if_match: false }),
-            PrimitiveCapabilities::Delete(DeleteCaps { if_match: false }),
+            // 0.2.3 guards: `if_match` (ifRevision) is unsupported without revisioning, so a request
+            // carrying one is refused `LimitExceeded` rather than silently passing. `if_none_match`
+            // (ifAbsent) and `precondition` need no revision identity, so both are honored —
+            // `precondition` through fs's OWN list lowering, so the state guard cannot diverge from
+            // `list`. `envelope_spill` is not offered: an over-budget guard gets `request-too-large`.
+            PrimitiveCapabilities::Put(PutCaps {
+                if_match: false,
+                if_none_match: true,
+                precondition: true,
+                envelope_spill: false,
+            }),
+            PrimitiveCapabilities::Patch(PatchCaps { if_match: false, precondition: true, envelope_spill: false }),
+            PrimitiveCapabilities::Delete(DeleteCaps { if_match: false, precondition: true, envelope_spill: false }),
             PrimitiveCapabilities::Apply(ApplyCaps { max_writes: None, acyclicity: false }),
+            // NOTE the ABSENCE of `Tombstones` — deliberate, and the point of the capability. This
+            // scope does not keep tombstones: a delete unlinks the file and frees the id, so a later
+            // read is `NotFound` (404, never 410) and a re-`create` at that id succeeds. See the
+            // `store.rs` module note for the spec basis and the open question it leaves.
             // Non-versioned scope: git owns history, so every write ref is unpinned (rev: None) and
             // all revision-dependent behavior (pinned-rev get, a revision-bearing changefeed) is
             // relaxed scope-wide. This is the marker that sanctions the unpinned write refs above.
@@ -106,7 +124,7 @@ impl BdpScope for FsScope {
         &self,
         r: &ResourceId,
         _selector: Option<&Selector>,
-    ) -> Result<BdpResult<Representation>, BdpError> {
+    ) -> Result<BdpResult<Resource>, BdpError> {
         let rep = self.lock().get(r)?;
         Ok(BdpResult::ok(rep))
     }
@@ -115,14 +133,14 @@ impl BdpScope for FsScope {
         &self,
         refs: &[ResourceId],
         _selector: Option<&Selector>,
-    ) -> Result<BdpResult<Vec<ResolvedRepresentation>>, BdpError> {
+    ) -> Result<BdpResult<Vec<ResolvedResource>>, BdpError> {
         let resolved = self.lock().resolve(refs);
         Ok(BdpResult::ok(resolved))
     }
 
     async fn list(
         &self,
-        filter: &ListFilter,
+        filter: &Filter,
         page: Page,
     ) -> Result<BdpResult<Vec<ResourceId>>, BdpError> {
         let ids = self.lock().list(filter, &page)?;
@@ -143,9 +161,10 @@ impl BdpScope for FsScope {
         &self,
         target: ResourceId,
         body: CreateBody,
+        guards: Guards,
     ) -> Result<BdpResult<ResourceId>, BdpError> {
         let mut inner = self.lock();
-        let mut results = inner.commit(&[Write::Put { target, body }])?;
+        let mut results = inner.commit(&[Write::Put { target, body, guards }])?;
         Ok(Self::single(results.remove(0)))
     }
 
@@ -153,20 +172,20 @@ impl BdpScope for FsScope {
         &self,
         target: ResourceId,
         patch: JsonPatch,
-        if_rev: Option<Rev>,
+        guards: Guards,
     ) -> Result<BdpResult<ResourceId>, BdpError> {
         let mut inner = self.lock();
-        let mut results = inner.commit(&[Write::Patch { target, patch, if_rev }])?;
+        let mut results = inner.commit(&[Write::Patch { target, patch, guards }])?;
         Ok(Self::single(results.remove(0)))
     }
 
     async fn delete(
         &self,
         target: ResourceId,
-        if_rev: Option<Rev>,
+        guards: Guards,
     ) -> Result<BdpResult<ResourceId>, BdpError> {
         let mut inner = self.lock();
-        let mut results = inner.commit(&[Write::Delete { target, if_rev }])?;
+        let mut results = inner.commit(&[Write::Delete { target, guards }])?;
         Ok(Self::single(results.remove(0)))
     }
 
@@ -180,7 +199,7 @@ impl BdpScope for FsScope {
     async fn changes(
         &self,
         page: Page,
-        _filter: Option<&ListFilter>,
+        _filter: Option<&Filter>,
         _selector: Option<&Selector>,
     ) -> Result<BdpResult<Vec<ChangeEvent>>, BdpError> {
         let (events, cursor, head) = self.lock().changes(&page)?;

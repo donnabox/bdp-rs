@@ -1,18 +1,20 @@
-//! Evaluate a flat `ListFilter` (a conjunction of `ListCondition`s) against a resource's query
-//! document. The document is `{ id, kind, type, created_at, rev, properties, metadata }`, so a
-//! `FieldPath` like `["properties","status"]` navigates from the root. Each condition maps to one
-//! predicate; this is the low-bar `list`/`changes` surface (the full `filter`/AST is `evaluate`'s).
+//! Evaluate a flat `Filter` (a conjunction of `ListCondition`s) against a resource's query
+//! document. v0.2.3 is ROOT-ADDRESSED: the document is the representation —
+//! `{ id, type, authority, createdAt, body, metadata }` — so a `FieldPath` like `["body","status"]`
+//! navigates from the root exactly as the JSON Pointer `/body/status` would. Each condition maps to
+//! one predicate; this is the low-bar `list`/`changes` surface (the full `filter`/AST is
+//! `evaluate`'s), and (0.2.3) the same grammar a `precondition` write guard is expressed in.
 
 use std::cmp::Ordering;
 
 use bdp_primitives::{
-    CompareOp, FieldPath, ListCondition, ListFilter, MatchKind, RelativeId,
+    CompareOp, FieldPath, ListCondition, Filter, MatchKind, RelativeId,
 };
 use serde_json::Value;
 
 /// `true` iff every condition holds (empty filter => everything matches). `Err` for a condition we
 /// recognize but cannot evaluate (e.g. regex, which this backend does not implement).
-pub fn matches(doc: &Value, filter: &ListFilter) -> Result<bool, String> {
+pub fn matches(doc: &Value, filter: &Filter) -> Result<bool, String> {
     for cond in &filter.0 {
         if !eval(doc, cond)? {
             return Ok(false);
@@ -28,7 +30,7 @@ pub fn matches(doc: &Value, filter: &ListFilter) -> Result<bool, String> {
 /// maps to `BdpError::LimitExceeded`, never a payload error or not_implemented. Returns a detail
 /// string for the first offending condition, else `None`. Checked up front so the verdict does not
 /// depend on whether any stored resource happens to match the field.
-pub fn over_limit(filter: &ListFilter) -> Option<String> {
+pub fn over_limit(filter: &Filter) -> Option<String> {
     for cond in &filter.0 {
         if let ListCondition::Matches { using: MatchKind::Regex, .. } = cond {
             return Some(
@@ -141,16 +143,17 @@ fn contains(field: Option<&Value>, needle: &Value) -> bool {
     }
 }
 
-/// Match the resource's `kind` (or `type.id`) against a relative type id. Without the Type layer
-/// wired, `exact` and non-exact both resolve to equality (no family/supertype widening yet).
-fn is_type(doc: &Value, want: &RelativeId, _exact: bool) -> bool {
-    let kind_hit = doc.get("kind").and_then(Value::as_str) == Some(want.0.as_str());
-    let type_hit = doc
-        .get("type")
-        .and_then(|t| t.get("id"))
-        .and_then(Value::as_str)
-        == Some(want.0.as_str());
-    kind_hit || type_hit
+/// Match the resource's type PATH against a relative type id. The path IS the meaning (`issue/task`
+/// is a task, which is an issue), so a non-exact test is a path-PREFIX test and `exact` is equality.
+/// Mirrors pg's and inmem's lowering so the three backends cannot diverge.
+fn is_type(doc: &Value, want: &RelativeId, exact: bool) -> bool {
+    let Some(path) = doc.get("type").and_then(Value::as_str) else { return false };
+    let want = want.0.as_str();
+    if exact {
+        path == want
+    } else {
+        path == want || path.starts_with(&format!("{want}/"))
+    }
 }
 
 /// A minimal glob: `*` = any run, `?` = any one char. No character classes.
@@ -184,26 +187,26 @@ mod tests {
 
     #[test]
     fn compare_and_matches() {
-        let doc = json!({"kind":"issue","properties":{"status":"open","prio":3,"tags":["a","b"]}});
-        let f = ListFilter(vec![
-            ListCondition::Compare { field: fp(&["properties","status"]), op: CompareOp::Eq, value: raw(json!("open")) },
-            ListCondition::Compare { field: fp(&["properties","prio"]), op: CompareOp::Ge, value: raw(json!(2)) },
-            ListCondition::Contains { field: fp(&["properties","tags"]), value: raw(json!("b")) },
-            ListCondition::Matches { field: fp(&["properties","status"]), pattern: "op*".into(), using: MatchKind::Glob },
+        let doc = json!({"type":"issue","body":{"status":"open","prio":3,"tags":["a","b"]}});
+        let f = Filter(vec![
+            ListCondition::Compare { field: fp(&["body","status"]), op: CompareOp::Eq, value: raw(json!("open")) },
+            ListCondition::Compare { field: fp(&["body","prio"]), op: CompareOp::Ge, value: raw(json!(2)) },
+            ListCondition::Contains { field: fp(&["body","tags"]), value: raw(json!("b")) },
+            ListCondition::Matches { field: fp(&["body","status"]), pattern: "op*".into(), using: MatchKind::Glob },
         ]);
         assert!(matches(&doc, &f).unwrap());
 
-        let no = ListFilter(vec![ListCondition::Compare {
-            field: fp(&["properties","status"]), op: CompareOp::Eq, value: raw(json!("closed")),
+        let no = Filter(vec![ListCondition::Compare {
+            field: fp(&["body","status"]), op: CompareOp::Eq, value: raw(json!("closed")),
         }]);
         assert!(!matches(&doc, &no).unwrap());
     }
 
     #[test]
     fn has_missing_istype() {
-        let doc = json!({"kind":"issue","type":{"id":"issue"},"properties":{"a":1}});
-        assert!(matches(&doc, &ListFilter(vec![ListCondition::Has { field: fp(&["properties","a"]) }])).unwrap());
-        assert!(matches(&doc, &ListFilter(vec![ListCondition::Missing { field: fp(&["properties","z"]) }])).unwrap());
-        assert!(matches(&doc, &ListFilter(vec![ListCondition::IsType { r#type: RelativeId("issue".into()), exact: true }])).unwrap());
+        let doc = json!({"type":"issue","body":{"a":1}});
+        assert!(matches(&doc, &Filter(vec![ListCondition::Has { field: fp(&["body","a"]) }])).unwrap());
+        assert!(matches(&doc, &Filter(vec![ListCondition::Missing { field: fp(&["body","z"]) }])).unwrap());
+        assert!(matches(&doc, &Filter(vec![ListCondition::IsType { r#type: RelativeId("issue".into()), exact: true }])).unwrap());
     }
 }

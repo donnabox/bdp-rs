@@ -664,13 +664,19 @@ fn civil_from_days(z0: i64) -> (i64, u32, u32) {
 
 // ---- list filter evaluation (in-RAM, mirroring pg's #>> text semantics) ----------------------
 
-/// Resolve a `FieldPath` against a row's {properties, metadata}. First segment selects the doc
-/// (`metadata`/`properties`, default `properties`); the rest walks object keys / array indices.
+/// Resolve a `FieldPath` against a row's {body, metadata}. ROOT-ADDRESSED (0.2.3): the first segment
+/// selects the envelope member — `body` or `metadata` — exactly as the JSON Pointer `/body/status`
+/// does, and the rest walks object keys / array indices. A path with no recognized root member is
+/// read against `body`, which is where a domain field lives.
+///
+/// (Pre-0.2.3 the root member was spelled `properties`. The 0.2.2 pass renamed the trait field but
+/// not the filter grammar, so this rooting was the last place the old spelling was externally
+/// visible; the storage column keeps the old name, which is internal and mapped at the boundary.)
 fn field_value(props: &serde_json::Value, meta: &serde_json::Value, field: &FieldPath) -> Option<serde_json::Value> {
     let segs = &field.0;
     let (doc, rest): (&serde_json::Value, &[String]) = match segs.first().map(String::as_str) {
         Some("metadata") => (meta, &segs[1..]),
-        Some("properties") => (props, &segs[1..]),
+        Some("body") => (props, &segs[1..]),
         _ => (props, &segs[..]),
     };
     let mut cur = doc;
@@ -1056,6 +1062,10 @@ impl BdpScope for InMemScope {
                 envelope_spill: false,
             }),
             // acyclicity ON: edges derived + family-scoped cycle check on write (§80 bare refs).
+            // Deletion is TERMINAL here: the tombstone revision is kept, an unpinned read of a
+            // retired id faults Erased (410) and a create/put over it faults IdentityTaken. A scope
+            // that cannot keep a tombstone revision (bdp-fs) leaves this out instead.
+            PrimitiveCapabilities::Tombstones(TombstonesCaps {}),
             PrimitiveCapabilities::Apply(ApplyCaps { max_writes: None, acyclicity: true }),
             PrimitiveCapabilities::Export(ExportCaps { revisions: true }),
             PrimitiveCapabilities::Import(ImportCaps { history_restore: false }),

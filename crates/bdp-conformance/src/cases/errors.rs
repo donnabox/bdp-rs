@@ -160,12 +160,12 @@ fn list_over_limit_condition<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a,
         let filter = match kind_candidates.into_iter().find(|c| !advertised.contains(c)) {
             // advertises a subset of kinds → an unadvertised kind is over-limit
             Some(_) => Filter(vec![ListCondition::Contains {
-                field: FieldPath(vec!["properties".into(), "tags".into()]),
+                field: FieldPath(vec!["body".into(), "tags".into()]),
                 value: RawJson(Bytes::from(serde_json::to_vec(&json!("x")).unwrap())),
             }]),
             // advertises every kind → an over-limit MODE within an advertised kind: a Regex `Matches`
             None => Filter(vec![ListCondition::Matches {
-                field: FieldPath(vec!["properties".into(), "title".into()]),
+                field: FieldPath(vec!["body".into(), "title".into()]),
                 pattern: "x.*".into(),
                 using: MatchKind::Regex,
             }]),

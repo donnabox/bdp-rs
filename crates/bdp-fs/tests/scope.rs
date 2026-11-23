@@ -49,12 +49,14 @@ fn scope(dir: &TmpDir) -> FsScope {
     FsScope::open(dir.0.clone(), Scope::This).unwrap()
 }
 
-fn body(kind: &str, properties: Value, metadata: Value) -> CreateBody {
+/// The v0.2.3 `CreateBody` IS the rep envelope minus the identity: `type` is the type PATH, the
+/// domain payload is `body`, and the type's namer is `authority`.
+fn body(type_path: &str, body: Value, metadata: Value) -> CreateBody {
     CreateBody {
-        kind: Kind(kind.into()),
-        r#type: ResourceId::head(Scope::This, Id(format!("BeadType:{kind}").into())),
-        properties: RawJson(Bytes::from(serde_json::to_vec(&properties).unwrap())),
-        metadata: RawJson(Bytes::from(serde_json::to_vec(&metadata).unwrap())),
+        r#type: Kind(type_path.into()),
+        authority: Some(ResourceId::head(Scope::This, Id(format!("pkg:{type_path}").into()))),
+        body: RawJson(Bytes::from(serde_json::to_vec(&body).unwrap())),
+        metadata: Some(RawJson(Bytes::from(serde_json::to_vec(&metadata).unwrap()))),
     }
 }
 
@@ -62,17 +64,11 @@ fn rid(id: &str) -> ResourceId {
     ResourceId::head(Scope::This, Id(id.into()))
 }
 
-fn props(rep: &Representation) -> Value {
-    match rep {
-        Representation::Bead { properties, .. } => serde_json::from_slice(properties.0.as_ref()).unwrap(),
-        _ => panic!("expected a bead"),
-    }
+fn props(rep: &Resource) -> Value {
+    serde_json::from_slice(rep.body.0.as_ref()).unwrap()
 }
-fn kind_of(rep: &Representation) -> String {
-    match rep {
-        Representation::Bead { kind, .. } => kind.0.to_string(),
-        _ => panic!("expected a bead"),
-    }
+fn kind_of(rep: &Resource) -> String {
+    rep.r#type.0.to_string()
 }
 
 fn sid(r: &ResourceId) -> String {
@@ -86,7 +82,7 @@ fn put_then_get() {
     let dir = tmp();
     let s = scope(&dir);
     let b = body("issue", json!({"status": "open", "prio": 3}), json!({"source": "test"}));
-    let w = block_on(s.put(rid("issue-1"), b)).unwrap();
+    let w = block_on(s.put(rid("issue-1"), b, Guards::default())).unwrap();
     assert_eq!(w.value.unwrap(), rid("issue-1"), "put returns the written ref (unpinned for fs)");
 
     let got = block_on(s.get(&rid("issue-1"), None)).unwrap();
@@ -96,7 +92,7 @@ fn put_then_get() {
 
     // put again = full-state replace. (create-vs-update now lives on the changefeed's ChangeEvent.op,
     // not the write return, so it is verified by the state below, not a flag on the result.)
-    let w2 = block_on(s.put(rid("issue-1"), body("issue", json!({"status": "closed"}), json!({})))).unwrap();
+    let w2 = block_on(s.put(rid("issue-1"), body("issue", json!({"status": "closed"}), json!({})), Guards::default())).unwrap();
     assert_eq!(w2.value.unwrap(), rid("issue-1"), "replace returns the same ref");
     let rep2 = block_on(s.get(&rid("issue-1"), None)).unwrap().value.unwrap();
     assert_eq!(props(&rep2), json!({"status": "closed"}));
@@ -119,15 +115,15 @@ fn changefeed_replays_writes_in_order() {
     let dir = tmp();
     let s = scope(&dir);
     // Four applies -> four git commits -> four change events.
-    block_on(s.put(rid("alpha"), body("issue", json!({"n": 1}), json!({})))).unwrap();
-    block_on(s.put(rid("beta"), body("note", json!({"n": 2}), json!({})))).unwrap();
+    block_on(s.put(rid("alpha"), body("issue", json!({"n": 1}), json!({})), Guards::default())).unwrap();
+    block_on(s.put(rid("beta"), body("note", json!({"n": 2}), json!({})), Guards::default())).unwrap();
     block_on(s.patch(
         rid("alpha"),
-        JsonPatch(RawJson(Bytes::from_static(br#"[{"op":"replace","path":"/properties/n","value":9}]"#))),
-        None,
+        JsonPatch(RawJson(Bytes::from_static(br#"[{"op":"replace","path":"/body/n","value":9}]"#))),
+        Guards::default(),
     ))
     .unwrap();
-    block_on(s.delete(rid("beta"), None)).unwrap();
+    block_on(s.delete(rid("beta"), Guards::default())).unwrap();
 
     let feed = block_on(s.changes(Page::default(), None, None)).unwrap();
     let evs = feed.value.unwrap();
@@ -167,7 +163,7 @@ fn changefeed_paging_resumes_after_cursor() {
     let dir = tmp();
     let s = scope(&dir);
     for i in 0..3 {
-        block_on(s.put(rid(&format!("r{i}")), body("note", json!({"i": i}), json!({})))).unwrap();
+        block_on(s.put(rid(&format!("r{i}")), body("note", json!({"i": i}), json!({})), Guards::default())).unwrap();
     }
 
     // Page 1: one commit's worth of events; not yet at the live edge.
@@ -201,16 +197,16 @@ fn create_allocates_id_and_resolve_batch() {
         .value
         .unwrap();
     assert_eq!(resolved.len(), 3);
-    assert!(matches!(resolved[0], ResolvedRepresentation::Present(_)));
-    assert!(matches!(resolved[1], ResolvedRepresentation::Present(_)));
-    assert!(matches!(resolved[2], ResolvedRepresentation::Absent));
+    assert!(matches!(resolved[0], ResolvedResource::Present(_)));
+    assert!(matches!(resolved[1], ResolvedResource::Present(_)));
+    assert!(matches!(resolved[2], ResolvedResource::Absent));
 
     // creating the same client id again is an existence conflict → AlreadyExists (Lydia §72:
     // 409 already-exists, distinct from a payload error), carrying the conflicting id.
     let dup = block_on(s.create(Some(Id("note-x".into())), body("note", json!({}), json!({}))));
     match dup {
-        Err(BdpError::AlreadyExists(r)) => assert_eq!(r.id.0.to_string(), "note-x"),
-        other => panic!("re-create same id -> AlreadyExists; got {other:?}"),
+        Err(BdpError::IdentityTaken(r)) => assert_eq!(r.id.0.to_string(), "note-x"),
+        other => panic!("re-create same id -> IdentityTaken; got {other:?}"),
     }
 }
 
@@ -218,23 +214,23 @@ fn create_allocates_id_and_resolve_batch() {
 fn patch_then_get() {
     let dir = tmp();
     let s = scope(&dir);
-    block_on(s.put(rid("issue-7"), body("issue", json!({"status": "open", "tags": ["a"]}), json!({})))).unwrap();
+    block_on(s.put(rid("issue-7"), body("issue", json!({"status": "open", "tags": ["a"]}), json!({})), Guards::default())).unwrap();
 
     let patch = JsonPatch(RawJson(Bytes::from(
         serde_json::to_vec(&json!([
-            {"op": "replace", "path": "/properties/status", "value": "closed"},
-            {"op": "add", "path": "/properties/tags/-", "value": "b"},
+            {"op": "replace", "path": "/body/status", "value": "closed"},
+            {"op": "add", "path": "/body/tags/-", "value": "b"},
             {"op": "add", "path": "/metadata/closedBy", "value": "ada"}
         ]))
         .unwrap(),
     )));
-    block_on(s.patch(rid("issue-7"), patch, None)).unwrap();
+    block_on(s.patch(rid("issue-7"), patch, Guards::default())).unwrap();
 
     let rep = block_on(s.get(&rid("issue-7"), None)).unwrap().value.unwrap();
     assert_eq!(props(&rep), json!({"status": "closed", "tags": ["a", "b"]}));
 
     // patch of a missing target is an error
-    let bad = block_on(s.patch(rid("nope"), JsonPatch(RawJson(Bytes::from_static(b"[]"))), None));
+    let bad = block_on(s.patch(rid("nope"), JsonPatch(RawJson(Bytes::from_static(b"[]"))), Guards::default()));
     assert!(matches!(bad, Err(BdpError::NotFound(_))));
 }
 
@@ -242,11 +238,11 @@ fn patch_then_get() {
 fn delete_then_get_is_not_found() {
     let dir = tmp();
     let s = scope(&dir);
-    block_on(s.put(rid("d1"), body("issue", json!({}), json!({})))).unwrap();
-    block_on(s.delete(rid("d1"), None)).unwrap();
+    block_on(s.put(rid("d1"), body("issue", json!({}), json!({})), Guards::default())).unwrap();
+    block_on(s.delete(rid("d1"), Guards::default())).unwrap();
     assert!(matches!(block_on(s.get(&rid("d1"), None)), Err(BdpError::NotFound(_))));
     // idempotent: deleting again is a no-op success
-    assert!(block_on(s.delete(rid("d1"), None)).is_ok());
+    assert!(block_on(s.delete(rid("d1"), Guards::default())).is_ok());
 }
 
 // ---- list filtering ----------------------------------------------------------
@@ -255,25 +251,25 @@ fn delete_then_get_is_not_found() {
 fn list_filtering_and_paging() {
     let dir = tmp();
     let s = scope(&dir);
-    block_on(s.put(rid("i-open-1"), body("issue", json!({"status": "open", "prio": 1}), json!({})))).unwrap();
-    block_on(s.put(rid("i-open-2"), body("issue", json!({"status": "open", "prio": 5}), json!({})))).unwrap();
-    block_on(s.put(rid("i-closed"), body("issue", json!({"status": "closed", "prio": 9}), json!({})))).unwrap();
+    block_on(s.put(rid("i-open-1"), body("issue", json!({"status": "open", "prio": 1}), json!({})), Guards::default())).unwrap();
+    block_on(s.put(rid("i-open-2"), body("issue", json!({"status": "open", "prio": 5}), json!({})), Guards::default())).unwrap();
+    block_on(s.put(rid("i-closed"), body("issue", json!({"status": "closed", "prio": 9}), json!({})), Guards::default())).unwrap();
 
     let fp = |p: &[&str]| FieldPath(p.iter().map(|s| s.to_string()).collect());
     let raw = |v: Value| RawJson(Bytes::from(serde_json::to_vec(&v).unwrap()));
 
     // status == open AND prio >= 2  -> only i-open-2
-    let filter = ListFilter(vec![
-        ListCondition::Compare { field: fp(&["properties", "status"]), op: CompareOp::Eq, value: raw(json!("open")) },
-        ListCondition::Compare { field: fp(&["properties", "prio"]), op: CompareOp::Ge, value: raw(json!(2)) },
+    let filter = Filter(vec![
+        ListCondition::Compare { field: fp(&["body", "status"]), op: CompareOp::Eq, value: raw(json!("open")) },
+        ListCondition::Compare { field: fp(&["body", "prio"]), op: CompareOp::Ge, value: raw(json!(2)) },
     ]);
     let ids = block_on(s.list(&filter, Page::default())).unwrap().value.unwrap();
     assert_eq!(ids.len(), 1);
     assert_eq!(&*ids[0].id.0, "i-open-2");
 
     // all open, paged by limit
-    let open = ListFilter(vec![ListCondition::Compare {
-        field: fp(&["properties", "status"]),
+    let open = Filter(vec![ListCondition::Compare {
+        field: fp(&["body", "status"]),
         op: CompareOp::Eq,
         value: raw(json!("open")),
     }]);
@@ -289,8 +285,8 @@ fn apply_commits_all_writes() {
     let dir = tmp();
     let s = scope(&dir);
     let writes = vec![
-        Write::Put { target: rid("a"), body: body("issue", json!({"n": 1}), json!({})) },
-        Write::Put { target: rid("b"), body: body("issue", json!({"n": 2}), json!({})) },
+        Write::Put { target: rid("a"), body: body("issue", json!({"n": 1}), json!({})), guards: Guards::default() },
+        Write::Put { target: rid("b"), body: body("issue", json!({"n": 2}), json!({})), guards: Guards::default() },
         Write::Create { id: Some(Id("c".into())), body: body("issue", json!({"n": 3}), json!({})) },
     ];
     let res = block_on(s.apply(&writes)).unwrap().value.unwrap();
@@ -304,13 +300,13 @@ fn apply_commits_all_writes() {
 fn apply_is_all_or_nothing_on_failure() {
     let dir = tmp();
     let s = scope(&dir);
-    block_on(s.put(rid("keep"), body("issue", json!({"v": "orig"}), json!({})))).unwrap();
+    block_on(s.put(rid("keep"), body("issue", json!({"v": "orig"}), json!({})), Guards::default())).unwrap();
 
     // A write-set that mutates `keep`, adds `new`, then fails on a patch of a missing target.
     let writes = vec![
-        Write::Put { target: rid("keep"), body: body("issue", json!({"v": "changed"}), json!({})) },
-        Write::Put { target: rid("new"), body: body("issue", json!({"v": "x"}), json!({})) },
-        Write::Patch { target: rid("ghost"), patch: JsonPatch(RawJson(Bytes::from_static(b"[]"))), if_rev: None },
+        Write::Put { target: rid("keep"), body: body("issue", json!({"v": "changed"}), json!({})), guards: Guards::default() },
+        Write::Put { target: rid("new"), body: body("issue", json!({"v": "x"}), json!({})), guards: Guards::default() },
+        Write::Patch { target: rid("ghost"), patch: JsonPatch(RawJson(Bytes::from_static(b"[]"))), guards: Guards::default() },
     ];
     let err = block_on(s.apply(&writes));
     assert!(matches!(err, Err(BdpError::NotFound(_))), "write-set should fail");
@@ -329,11 +325,11 @@ fn reopen_reloads_state_from_disk() {
     {
         let s = scope(&dir);
         block_on(s.apply(&[
-            Write::Put { target: rid("p1"), body: body("issue", json!({"status": "open"}), json!({})) },
-            Write::Put { target: rid("p2"), body: body("issue", json!({"status": "done"}), json!({})) },
+            Write::Put { target: rid("p1"), body: body("issue", json!({"status": "open"}), json!({})), guards: Guards::default() },
+            Write::Put { target: rid("p2"), body: body("issue", json!({"status": "done"}), json!({})), guards: Guards::default() },
         ]))
         .unwrap();
-        block_on(s.delete(rid("p2"), None)).unwrap();
+        block_on(s.delete(rid("p2"), Guards::default())).unwrap();
     }
     // Fresh handle on the same root: p1 present, p2 gone.
     let s2 = scope(&dir);
@@ -369,7 +365,7 @@ fn markdown_file_projected_as_bead() {
     );
 
     // it also shows up in list
-    let ids = block_on(s.list(&ListFilter::default(), Page::default())).unwrap().value.unwrap();
+    let ids = block_on(s.list(&Filter::default(), Page::default())).unwrap().value.unwrap();
     assert_eq!(ids.len(), 1);
     assert_eq!(&*ids[0].id.0, "note-1");
 }
@@ -378,7 +374,7 @@ fn markdown_file_projected_as_bead() {
 fn markdown_projection_can_be_disabled() {
     let dir = tmp();
     write_md(&dir, "note-off", "---\nk: v\n---\nbody");
-    let s = FsScope::open_with(dir.0.clone(), Scope::This, FsOptions { markdown: false, markdown_kind: "note".into() }).unwrap();
+    let s = FsScope::open_with(dir.0.clone(), Scope::This, FsOptions { markdown: false, markdown_type: "note".into() }).unwrap();
     assert!(matches!(block_on(s.get(&rid("note-off"), None)), Err(BdpError::NotFound(_))));
 }
 
@@ -390,7 +386,7 @@ fn mutating_markdown_bead_stays_markdown() {
     {
         let s = scope(&dir);
         // md writes are lossless now, so a mutation stays markdown (no promotion to json)
-        block_on(s.put(rid("m1"), body("task", json!({"status": "done", "body": "new body"}), json!({})))).unwrap();
+        block_on(s.put(rid("m1"), body("task", json!({"status": "done", "body": "new body"}), json!({})), Guards::default())).unwrap();
     }
     assert!(res.join("m1.md").exists(), "md should remain after mutation");
     assert!(!res.join("m1.json").exists(), "no json shadow");
@@ -420,22 +416,20 @@ fn write_roundtrips_through_markdown() {
         block_on(s.put(
             rid("rt"),
             body("issue", json!({"status": "open", "tags": ["a", "b"], "body": "# Notes\n\ndetail"}), json!({"src": "api"})),
+            Guards::default(),
         ))
         .unwrap();
     }
-    // reopen and confirm kind, type, properties (incl. body), and metadata all survived the md write
+    // Reopen and confirm the whole envelope — type path, authority, body (incl. the prose) and
+    // metadata — survived the markdown write.
     let s2 = scope(&dir);
     let rep = block_on(s2.get(&rid("rt"), None)).unwrap().value.unwrap();
     assert_eq!(kind_of(&rep), "issue");
     assert_eq!(props(&rep), json!({"status": "open", "tags": ["a", "b"], "body": "# Notes\n\ndetail"}));
-    match &rep {
-        Representation::Bead { r#type, metadata, .. } => {
-            assert_eq!(&*r#type.id.0, "BeadType:issue");
-            let m: serde_json::Value = serde_json::from_slice(metadata.0.as_ref()).unwrap();
-            assert_eq!(m, json!({"src": "api"}));
-        }
-        _ => panic!("expected bead"),
-    }
+    assert_eq!(&*rep.authority.as_ref().expect("authority").id.0, "pkg:issue");
+    let m: serde_json::Value =
+        serde_json::from_slice(rep.metadata.as_ref().expect("metadata").0.as_ref()).unwrap();
+    assert_eq!(m, json!({"src": "api"}));
 }
 
 #[test]
@@ -443,8 +437,8 @@ fn json_wins_over_markdown_for_same_id() {
     let dir = tmp();
     // force a json-backed bead (markdown off), then drop a competing .md with the same id
     {
-        let s = FsScope::open_with(dir.0.clone(), Scope::This, FsOptions { markdown: false, markdown_kind: "note".into() }).unwrap();
-        block_on(s.put(rid("dup"), body("issue", json!({"src": "json"}), json!({})))).unwrap();
+        let s = FsScope::open_with(dir.0.clone(), Scope::This, FsOptions { markdown: false, markdown_type: "note".into() }).unwrap();
+        block_on(s.put(rid("dup"), body("issue", json!({"src": "json"}), json!({})), Guards::default())).unwrap();
     }
     write_md(&dir, "dup", "---\nsrc: markdown\n---\nbody");
     let s2 = scope(&dir); // markdown on
@@ -461,6 +455,7 @@ fn edges_are_derived_on_write() {
     block_on(s.put(
         rid("task-1"),
         body("task", json!({"blocks": {"$ref": {"id": "task-2"}}, "owner": {"$ref": {"id": "alice"}}}), json!({})),
+        Guards::default(),
     ))
     .unwrap();
     let mut edges = s.edges_for("task-1");
@@ -477,13 +472,13 @@ fn list_over_limit_condition_is_limit_exceeded() {
     let dir = tmp();
     let s = scope(&dir);
     // A resource that WOULD match, to prove the verdict is up front and not data-dependent.
-    block_on(s.put(rid("n1"), body("note", json!({"text": "hello"}), json!({})))).unwrap();
+    block_on(s.put(rid("n1"), body("note", json!({"text": "hello"}), json!({})), Guards::default())).unwrap();
 
     // fs advertises `Matches` = Substring + Glob, NOT Regex. A Regex matcher is an over-limit
     // request (advertised `list` op, beyond advertised condition limits) → LimitExceeded, not
     // Unprocessable and not not_implemented (Donna's capability ruling; mirrors pg).
-    let f = ListFilter(vec![ListCondition::Matches {
-        field: FieldPath(vec!["properties".into(), "text".into()]),
+    let f = Filter(vec![ListCondition::Matches {
+        field: FieldPath(vec!["body".into(), "text".into()]),
         pattern: "hel.o".into(),
         using: MatchKind::Regex,
     }]);
@@ -497,4 +492,227 @@ fn list_over_limit_condition_is_limit_exceeded() {
         }
         other => panic!("regex matcher -> LimitExceeded; got {other:?}"),
     }
+}
+
+// ---- v0.2.3: write guards, root-addressed patch, relationships ----------------
+
+#[test]
+fn if_absent_guard_is_create_if_absent_and_put_only() {
+    let dir = tmp();
+    let s = scope(&dir);
+    // Nothing there: the guard passes and the write lands.
+    block_on(s.put(rid("g1"), body("issue", json!({"v": 1}), json!({})), Guards::if_absent())).unwrap();
+    // Now something is: the same guarded put collides with ONE id-taken code.
+    match block_on(s.put(rid("g1"), body("issue", json!({"v": 2}), json!({})), Guards::if_absent())) {
+        Err(BdpError::IdentityTaken(r)) => assert_eq!(&*r.id.0, "g1"),
+        other => panic!("guarded put over a live id -> IdentityTaken; got {other:?}"),
+    }
+    // The refused write changed nothing.
+    let rep = block_on(s.get(&rid("g1"), None)).unwrap().value.unwrap();
+    assert_eq!(props(&rep), json!({"v": 1}));
+
+    // ifAbsent is a `put` guard: patch and delete must refuse it rather than ignore it.
+    let patch = JsonPatch(RawJson(Bytes::from_static(b"[]")));
+    assert!(matches!(
+        block_on(s.patch(rid("g1"), patch, Guards::if_absent())),
+        Err(BdpError::Unprocessable(_))
+    ));
+    assert!(matches!(
+        block_on(s.delete(rid("g1"), Guards::if_absent())),
+        Err(BdpError::Unprocessable(_))
+    ));
+}
+
+#[test]
+fn precondition_state_guard_gates_the_write() {
+    let dir = tmp();
+    let s = scope(&dir);
+    block_on(s.put(rid("p-1"), body("issue", json!({"status": "open"}), json!({})), Guards::default())).unwrap();
+
+    let fp = |p: &[&str]| FieldPath(p.iter().map(|s| s.to_string()).collect());
+    let raw = |v: Value| RawJson(Bytes::from(serde_json::to_vec(&v).unwrap()));
+    let want = |status: &str| Guards {
+        precondition: Some(Filter(vec![ListCondition::Compare {
+            field: fp(&["body", "status"]),
+            op: CompareOp::Eq,
+            value: raw(json!(status)),
+        }])),
+        ..Default::default()
+    };
+
+    // A guard the current state does not satisfy: 412, and NO change.
+    match block_on(s.put(rid("p-1"), body("issue", json!({"status": "done"}), json!({})), want("closed"))) {
+        Err(BdpError::PreconditionFailed { id, .. }) => assert_eq!(&*id.id.0, "p-1"),
+        other => panic!("missed precondition -> PreconditionFailed; got {other:?}"),
+    }
+    let rep = block_on(s.get(&rid("p-1"), None)).unwrap().value.unwrap();
+    assert_eq!(props(&rep), json!({"status": "open"}), "a refused write leaves the state alone");
+
+    // A guard it does satisfy: the write lands.
+    block_on(s.put(rid("p-1"), body("issue", json!({"status": "done"}), json!({})), want("open"))).unwrap();
+    let rep = block_on(s.get(&rid("p-1"), None)).unwrap().value.unwrap();
+    assert_eq!(props(&rep), json!({"status": "done"}));
+
+    // Delete carries the state guard too.
+    assert!(matches!(
+        block_on(s.delete(rid("p-1"), want("open"))),
+        Err(BdpError::PreconditionFailed { .. })
+    ));
+    block_on(s.delete(rid("p-1"), want("done"))).unwrap();
+    assert!(matches!(block_on(s.get(&rid("p-1"), None)), Err(BdpError::NotFound(_))));
+}
+
+#[test]
+fn if_revision_guard_is_refused_as_over_limit() {
+    // fs advertises `if_match: false` on every write guard — it mints no revisions, so there is no
+    // revision to match. A request carrying one is OVER-LIMIT, never a silent pass.
+    let dir = tmp();
+    let s = scope(&dir);
+    block_on(s.put(rid("r-1"), body("issue", json!({"v": 1}), json!({})), Guards::default())).unwrap();
+    match block_on(s.put(
+        rid("r-1"),
+        body("issue", json!({"v": 2}), json!({})),
+        Guards::if_revision(Rev("whatever".into())),
+    )) {
+        Err(BdpError::LimitExceeded { capability, limit, .. }) => {
+            assert_eq!(capability, "put");
+            assert_eq!(limit, "ifMatch");
+        }
+        other => panic!("ifRevision on an unversioned scope -> LimitExceeded; got {other:?}"),
+    }
+    // And the advertised set says so, so a client can tell before asking.
+    let caps = s.capabilities();
+    let put = caps
+        .iter()
+        .find_map(|c| match c {
+            PrimitiveCapabilities::Put(p) => Some(p),
+            _ => None,
+        })
+        .expect("put advertised");
+    assert!(!put.if_match, "fs must advertise if_match:false");
+    assert!(put.if_none_match && put.precondition, "ifAbsent + precondition ARE honored");
+}
+
+#[test]
+fn patch_can_retype_through_root_addressing() {
+    // 0.2.3: `/type` and `/authority` are mutated by the root-addressed patch and nothing else —
+    // there are no distinct arguments for them.
+    let dir = tmp();
+    let s = scope(&dir);
+    block_on(s.put(rid("t-1"), body("issue", json!({"v": 1}), json!({})), Guards::default())).unwrap();
+    let patch = JsonPatch(RawJson(Bytes::from(
+        serde_json::to_vec(&json!([
+            {"op": "replace", "path": "/type", "value": "issue/bug"},
+            {"op": "replace", "path": "/authority", "value": {"id": "pkg:issue/bug"}}
+        ]))
+        .unwrap(),
+    )));
+    block_on(s.patch(rid("t-1"), patch, Guards::default())).unwrap();
+    let rep = block_on(s.get(&rid("t-1"), None)).unwrap().value.unwrap();
+    assert_eq!(kind_of(&rep), "issue/bug");
+    assert_eq!(&*rep.authority.as_ref().expect("authority").id.0, "pkg:issue/bug");
+    assert_eq!(props(&rep), json!({"v": 1}), "the body is untouched by an envelope patch");
+}
+
+#[test]
+fn is_type_filter_tests_the_type_path_by_prefix() {
+    // The type path IS the meaning: `issue/bug` is a bug, which is an issue. Non-exact is a prefix
+    // test, exact is equality — the same lowering pg and inmem use.
+    let dir = tmp();
+    let s = scope(&dir);
+    block_on(s.put(rid("k-bug"), body("issue/bug", json!({}), json!({})), Guards::default())).unwrap();
+    block_on(s.put(rid("k-note"), body("note", json!({}), json!({})), Guards::default())).unwrap();
+
+    let ids = |f: Filter| {
+        let mut v: Vec<String> = block_on(s.list(&f, Page::default()))
+            .unwrap()
+            .value
+            .unwrap()
+            .iter()
+            .map(|r| r.id.0.to_string())
+            .collect();
+        v.sort();
+        v
+    };
+    let sub = Filter(vec![ListCondition::IsType { r#type: RelativeId("issue".into()), exact: false }]);
+    assert_eq!(ids(sub), vec!["k-bug"], "a subtype matches its supertype prefix");
+    let interior = Filter(vec![ListCondition::IsType { r#type: RelativeId("issue".into()), exact: true }]);
+    assert!(ids(interior).is_empty(), "exact does not widen to subtypes");
+    let leaf = Filter(vec![ListCondition::IsType { r#type: RelativeId("issue/bug".into()), exact: true }]);
+    assert_eq!(ids(leaf), vec!["k-bug"]);
+}
+
+#[test]
+fn relationship_resource_yields_source_to_target_adjacency() {
+    // A body carrying a structural source/target PAIR is a relationship: ONE row, tail = source,
+    // head = target, so a single hop over it IS the relationship step.
+    let dir = tmp();
+    let s = scope(&dir);
+    let rel = body(
+        "Dependency",
+        json!({"source": {"$ref": {"id": "issue-a"}}, "target": {"$ref": {"id": "issue-b"}}}),
+        json!({}),
+    );
+    block_on(s.put(rid("dep-1"), rel, Guards::default())).unwrap();
+
+    let rows = s.edges_for("dep-1");
+    assert_eq!(rows.len(), 1, "a relationship contributes exactly one row, not two");
+    assert_eq!(rows[0].from_id.as_deref(), Some("issue-a"), "tail IS the source");
+    assert_eq!(rows[0].to_id, "issue-b", "head IS the target");
+    assert_eq!(rows[0].edge_id.as_deref(), Some("dep-1"), "keyed by the relationship's own id");
+    assert_eq!(rows[0].family, "Dependency", "the relationship type is the traversal family");
+}
+
+#[test]
+fn deleting_a_structural_endpoint_cascades_to_the_relationship() {
+    let dir = tmp();
+    let s = scope(&dir);
+    block_on(s.put(rid("issue-a"), body("issue", json!({}), json!({})), Guards::default())).unwrap();
+    block_on(s.put(rid("issue-b"), body("issue", json!({}), json!({})), Guards::default())).unwrap();
+    block_on(s.put(
+        rid("dep-1"),
+        body(
+            "Dependency",
+            json!({"source": {"$ref": {"id": "issue-a"}}, "target": {"$ref": {"id": "issue-b"}}}),
+            json!({}),
+        ),
+        Guards::default(),
+    ))
+    .unwrap();
+    // A SOFT reference at the same target, for contrast.
+    block_on(s.put(
+        rid("note-1"),
+        body("note", json!({"about": {"$ref": {"id": "issue-b"}}}), json!({})),
+        Guards::default(),
+    ))
+    .unwrap();
+    assert_eq!(s.edges_for("dep-1").len(), 1);
+
+    block_on(s.delete(rid("issue-b"), Guards::default())).unwrap();
+    assert!(s.edges_for("dep-1").is_empty(), "a relationship never outlives a structural endpoint");
+    assert_eq!(s.edges_for("note-1").len(), 1, "a soft reference tolerates a dangling target");
+}
+
+#[test]
+fn no_tombstones_is_advertised_and_frees_the_id() {
+    // This scope does NOT advertise `Tombstones`, and that absence is the contract: a delete frees
+    // the id, so a later read is NotFound (never Erased/410) and a re-create at that id succeeds.
+    // The versioned backends advertise it and are terminal instead.
+    let dir = tmp();
+    let s = scope(&dir);
+    assert!(
+        !s.capabilities().iter().any(|c| matches!(c, PrimitiveCapabilities::Tombstones(_))),
+        "fs must not advertise Tombstones"
+    );
+
+    block_on(s.put(rid("gone"), body("issue", json!({"v": 1}), json!({})), Guards::default())).unwrap();
+    block_on(s.delete(rid("gone"), Guards::default())).unwrap();
+    match block_on(s.get(&rid("gone"), None)) {
+        Err(BdpError::NotFound(_)) => {}
+        other => panic!("without Tombstones a deleted id reads as NotFound, not Erased; got {other:?}"),
+    }
+    // The id is free again — the cost of the relaxation, and why it is advertised.
+    block_on(s.create(Some(Id("gone".into())), body("issue", json!({"v": 2}), json!({})))).unwrap();
+    let rep = block_on(s.get(&rid("gone"), None)).unwrap().value.unwrap();
+    assert_eq!(props(&rep), json!({"v": 2}));
 }

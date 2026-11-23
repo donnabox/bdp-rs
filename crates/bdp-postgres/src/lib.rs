@@ -626,13 +626,19 @@ fn json_str(r: &RawJson) -> String {
     }
 }
 
-/// A `FieldPath` -> (jsonb column, postgres text-array path literal). First segment selects the
-/// column (`properties`/`metadata`); the rest is the jsonb path for `#>>`/`#>`.
+/// A `FieldPath` -> (jsonb column, postgres text-array path literal). ROOT-ADDRESSED (0.2.3): the
+/// first segment names the envelope member — `body` or `metadata` — exactly as the JSON Pointer
+/// `/body/status` does, and the rest is the jsonb path for `#>>`/`#>`. A path with no recognized
+/// root member is read against the body, which is where a domain field lives.
+///
+/// The `body` member lives in the `properties` COLUMN: that spelling is pre-0.2.3 and stays, because
+/// it is internal and mapped at the trait boundary. The filter grammar's root was the last place the
+/// old spelling was externally visible — the 0.2.2 pass renamed the trait field but not this.
 fn pg_path(field: &FieldPath) -> (&'static str, String) {
     let segs = &field.0;
     let (col, rest): (&'static str, &[String]) = match segs.first().map(String::as_str) {
         Some("metadata") => ("metadata", &segs[1..]),
-        Some("properties") => ("properties", &segs[1..]),
+        Some("body") => ("properties", &segs[1..]),
         _ => ("properties", &segs[..]),
     };
     // cleanroom: path segments are structural identifiers from a trusted filter DU; a production
@@ -865,6 +871,10 @@ impl BdpScope for PgScope {
                 precondition: true,
                 envelope_spill: false,
             }),
+            // Deletion is TERMINAL here: the tombstone revision is kept, an unpinned read of a
+            // retired id faults Erased (410) and a create/put over it faults IdentityTaken. A scope
+            // that cannot keep a tombstone revision (bdp-fs) leaves this out instead.
+            PrimitiveCapabilities::Tombstones(TombstonesCaps {}),
             PrimitiveCapabilities::Apply(ApplyCaps { max_writes: None, acyclicity: true }),
             PrimitiveCapabilities::Export(ExportCaps { revisions: true }),
             PrimitiveCapabilities::Import(ImportCaps { history_restore: false }),
@@ -1284,7 +1294,7 @@ mod tests {
         s.put(t(), body("Task", r#"{"status":"open"}"#), Guards::default()).await.unwrap();
         let guard = |want: &str| Guards {
             precondition: Some(Filter(vec![ListCondition::Compare {
-                field: FieldPath(vec!["properties".into(), "status".into()]),
+                field: FieldPath(vec!["body".into(), "status".into()]),
                 op: CompareOp::Eq,
                 value: RawJson(Bytes::from(format!("\"{want}\""))),
             }])),
@@ -1557,7 +1567,7 @@ mod tests {
         // within the advertised `list` op but exceeds its advertised condition set → over-limit
         // (LimitExceeded), not not_implemented and not a generic Unprocessable.
         let filter = Filter(vec![ListCondition::Contains {
-            field: FieldPath(vec!["properties".into(), "tags".into()]),
+            field: FieldPath(vec!["body".into(), "tags".into()]),
             value: RawJson(Bytes::from(b"\"x\"".to_vec())),
         }]);
         let r = s.list(&filter, Page::default()).await;
@@ -1634,7 +1644,7 @@ mod tests {
         assert!(all.iter().all(|r| r.rev.is_some()), "list returns pinned refs");
         // status == "open" -> a, c (ordered by id)
         let f = Filter(vec![ListCondition::Compare {
-            field: FieldPath(vec!["properties".into(), "status".into()]),
+            field: FieldPath(vec!["body".into(), "status".into()]),
             op: CompareOp::Eq,
             value: RawJson(Bytes::from(r#""open""#.to_string())),
         }]);
@@ -1649,9 +1659,9 @@ mod tests {
         s.put(ResourceId::head(Scope::This, Id("x".into())), body("Task", r#"{"assignee":"kai"}"#), Guards::default()).await.unwrap();
         s.put(ResourceId::head(Scope::This, Id("y".into())), body("Bug", "{}"), Guards::default()).await.unwrap();
         let ids = |v: Vec<ResourceId>| v.iter().map(|r| r.id.0.to_string()).collect::<Vec<_>>();
-        let has = Filter(vec![ListCondition::Has { field: FieldPath(vec!["properties".into(), "assignee".into()]) }]);
+        let has = Filter(vec![ListCondition::Has { field: FieldPath(vec!["body".into(), "assignee".into()]) }]);
         assert_eq!(ids(s.list(&has, Page::default()).await.unwrap().value.unwrap()), vec!["x".to_string()]);
-        let missing = Filter(vec![ListCondition::Missing { field: FieldPath(vec!["properties".into(), "assignee".into()]) }]);
+        let missing = Filter(vec![ListCondition::Missing { field: FieldPath(vec!["body".into(), "assignee".into()]) }]);
         assert_eq!(ids(s.list(&missing, Page::default()).await.unwrap().value.unwrap()), vec!["y".to_string()]);
         let is_bug = Filter(vec![ListCondition::IsType { r#type: RelativeId("Bug".into()), exact: false }]);
         assert_eq!(ids(s.list(&is_bug, Page::default()).await.unwrap().value.unwrap()), vec!["y".to_string()]);

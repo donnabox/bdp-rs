@@ -550,6 +550,26 @@ pub enum PrimitiveCapabilities {
     /// universal above-trait fallback (`list` kind=alias + `get`). Storage is alias-as-bead via the
     /// normal writes, so this is a READ capability only; the `get` floor is untouched.
     Aliases(AliasesCaps),
+    /// `tombstones` — the scope implements TERMINAL DELETION: a `delete` keeps the retired id
+    /// accounted for, an unpinned read of it faults `Erased` (410, distinct from `NotFound`), and a
+    /// `create`/`put` over it faults `IdentityTaken`. PRESENT ⇒ honored; ABSENT ⇒ the scope does not
+    /// keep tombstones, so a `delete` frees the id: reading it is `NotFound` (404) and re-creating it
+    /// succeeds.
+    ///
+    /// NOTE THE POLARITY: this is an ordinary capability, so PRESENCE means supported and absence is
+    /// the weaker, safe default — the opposite of the [`PrimitiveCapabilities::Unversioned`] marker
+    /// below, whose presence signals the RELAXATION. `Unversioned` keeps that polarity because it
+    /// mirrors the spec's own `revisionModel` enum.
+    ///
+    /// WHY IT IS A CAPABILITY AT ALL (Donna, 2026-11-23): core.lumen:1118 is normative on `delete`
+    /// and Appendix E.14 is store-wide, but a tombstone IS a revision (`delete -> Rev`), and
+    /// `RevisionModel.unversioned` (core.lumen:1564) relaxes "every revision-dependent behaviour
+    /// scope-wide". So an unversioned scope has a spec basis for keeping no tombstone. What that
+    /// rule does NOT reach is the second half of the same sentence — "the id is never reused" — which
+    /// is not revision-dependent. Separating the two needs its own advertisement, which is this.
+    /// OPEN FOR LYDIA: is id-permanence relaxable independently of the tombstone revision, and is
+    /// this the right flag to carry it?
+    Tombstones(TombstonesCaps),
     /// Scope-level revision model (the precision-principle relaxation). ABSENT ⇒ the scope is
     /// versioned: write primitives return PINNED refs (`rev = Some`, the minted revision), and
     /// conformance expects that. PRESENT ⇒ the scope has **no revision identity** at all — it
@@ -632,6 +652,12 @@ pub struct CallCaps { pub async_supported: bool }
 #[derive(Clone, Debug, Default)]
 pub struct AliasesCaps { pub indexed: bool }
 
+/// Marker: presence in `capabilities()` means the scope keeps tombstones, so deletion is terminal.
+/// Empty for now (presence is the signal); may grow — e.g. whether a `purge` is offered — without
+/// breaking advertisers.
+#[derive(Clone, Debug, Default)]
+pub struct TombstonesCaps {}
+
 /// Marker: presence in `capabilities()` means the scope is non-versioned — its write refs are
 /// unpinned (`rev = None`). Empty for now (presence is the signal); may grow (e.g. which ops
 /// relax) without breaking advertisers.
@@ -649,6 +675,9 @@ pub enum BdpError {
     /// The id EXISTS but is retired (a tombstone). 0.2.3: an unpinned read or `update` of a
     /// tombstone faults here, DISTINCT from `NotFound` — history stays readable, so a PINNED read of
     /// a pre-delete revision still succeeds. Wire: 410 `Gone`.
+    ///
+    /// Only a scope advertising [`PrimitiveCapabilities::Tombstones`] ever raises this for a deleted
+    /// resource; one that does not keep tombstones answers `NotFound` instead.
     Erased { id: ResourceId, at: Rev },
     /// The name is already claimed. 0.2.3 unifies THREE cases under one code so a client has one
     /// id-taken handler: a `create` fail-if-exists collision; a `create`/`put` over an id that was
@@ -761,7 +790,10 @@ pub trait BdpScope: Send + Sync {
         Ok(BdpResult::not_implemented())
     }
 
-    /// delete — tombstone revision; idempotent. TERMINAL: the id is never reused or revived.
+    /// delete — tombstone revision; idempotent. TERMINAL where the scope advertises
+    /// [`PrimitiveCapabilities::Tombstones`]: the id is then never reused or revived. A scope that
+    /// does NOT advertise it frees the id instead (a later read is `NotFound`, a re-`create`
+    /// succeeds) — the sanctioned relaxation for a store with no revision identity to keep.
     /// Carries `if_revision` and `precondition`; `if_absent` is refused here.
     async fn delete(&self, _target: ResourceId, _guards: Guards)
         -> Result<BdpResult<ResourceId>, BdpError> {

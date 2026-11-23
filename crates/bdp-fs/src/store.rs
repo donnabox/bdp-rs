@@ -7,10 +7,22 @@
 //! ```text
 //!   resources/<encoded-id>.json   one file per resource = its current state (1:1 with the id)
 //! ```
-//! A write replaces (or removes) a resource file via temp-then-rename (atomic per file). An
-//! `apply` write-set validates every write against an in-memory snapshot BEFORE touching disk, so
-//! a write-set that fails validation leaves the store untouched. Writes are serialized by the
-//! `Mutex` around `Inner` in `lib.rs`.
+//! A write replaces a resource file via temp-then-rename (atomic per file). An `apply` write-set
+//! validates every write against an in-memory snapshot BEFORE touching disk, so a write-set that
+//! fails validation leaves the store untouched. Writes are serialized by the `Mutex` around `Inner`
+//! in `lib.rs`.
+//!
+//! v0.2.3 (pin `aa439827`): the stored record IS the `rep<T>` envelope — `{id, type, authority?,
+//! body, metadata, provenance, createdAt}`.
+//!
+//! THIS SCOPE KEEPS NO TOMBSTONES, and says so by not advertising `Tombstones` (Donna's ruling,
+//! 2026-11-23). A `delete` unlinks the file and frees the id: a later read is `NotFound` (404, never
+//! `Erased`/410) and a re-`create` at the same id succeeds. The spec basis is that a tombstone IS a
+//! revision (`delete -> Rev`) and `RevisionModel.unversioned` relaxes every revision-dependent
+//! behaviour scope-wide — fs mints no revisions, so it has no tombstone revision to keep. The cost
+//! is id-permanence, which that rule does not itself reach, which is why the relaxation is
+//! ADVERTISED rather than assumed; git history still records that the id was once used. The
+//! versioned backends (pg, inmem) do advertise `Tombstones` and are terminal.
 
 use std::collections::HashMap;
 use std::fs;
@@ -29,39 +41,65 @@ use crate::util::*;
 // On-disk serde model — one record per resource, current state only
 // =============================================================================
 
+/// The stored `rep<T>` envelope. On-disk keys are the wire spelling (`type`, `authority`, `body`,
+/// `createdAt`), so a resource file reads as the representation it is.
 #[derive(Clone, Serialize, Deserialize)]
-pub struct StoredBead {
+pub struct StoredRep {
     pub id: String,
-    pub kind: String,
-    pub type_scope: Option<String>,
-    pub type_id: Option<String>,
-    pub type_rev: Option<String>,
+    /// The type PATH (`PathString`) — "issue/task" for a bead, "text/plain" for content.
+    #[serde(rename = "type")]
+    pub type_path: String,
+    /// Who names `type`; absent ⇒ ad-hoc / server-resolved.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub authority: Option<StoredRef>,
+    #[serde(rename = "createdAt")]
     pub created_at: String,
+    #[serde(rename = "updatedAt")]
     pub updated_at: String,
-    pub properties: Box<RawValue>,
+    pub body: Box<RawValue>,
     pub metadata: Box<RawValue>,
     pub provenance: StoredProvenance,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
+pub struct StoredRef {
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub scope: Option<String>,
+    pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub rev: Option<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
 pub struct StoredProvenance {
     pub principals: Vec<Value>,
-    pub inception: String, // "create" | "import" | "revive" | "unknown"
+    /// 0.2.3 dropped the `"revive"` basis with the resurrection vestige: `"create" | "import" |
+    /// "unknown"`. An older file carrying `"revive"` reads back as `"unknown"`.
+    pub inception: String,
+    #[serde(rename = "committedAt")]
     pub committed_at: String,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
     pub message: Option<String>,
 }
 
-/// A derived edge row (the traversal + constraint surface). Prototype convention: a ref is a
-/// property value shaped `{"$ref": {"scope"?: null|string, "id": string}}`; the relationship
-/// `family` is the property's leaf name until the Type layer supplies super-families. Rebuilt from
-/// a bead's properties on every write (kept in memory; git-free, revision-free).
+/// A derived edge row (the traversal + constraint surface). Two sorts, matching pg/inmem:
+///   * a RELATIONSHIP row — the record's `body` carries a structural `source`/`target` pair, so the
+///     row's tail IS its `source` and its head IS its `target`, and `edge_id` is the relationship's
+///     own id. One hop over this row IS the relationship step.
+///   * a §80 HOLDER row — an ordinary ref-shaped body property; `edge_id` is `None` and the tail is
+///     the holder itself. The known-ambiguous structural-detection stopgap the pin authorizes.
+/// Rebuilt from a record's `body` on every write (kept in memory; git-free, revision-free).
 #[derive(Clone, Debug, PartialEq)]
 pub struct EdgeRow {
     pub fromprop: String,
+    /// `None` ⇒ the holder is the tail; `Some` ⇒ the relationship's `source`.
+    pub from_id: Option<String>,
     pub to_scope: String,
     pub to_id: String,
     pub idx: Option<u32>,
     pub family: String,
+    /// The relationship resource's own id; `None` for a holder ref-property edge.
+    pub edge_id: Option<String>,
 }
 
 // =============================================================================
@@ -69,20 +107,20 @@ pub struct EdgeRow {
 // =============================================================================
 
 /// Open-time knobs. `markdown` projection is ON by default: `.md` files with front matter are read
-/// as beads (front matter -> properties, body -> `properties.body`).
+/// as resources (front matter -> body, prose -> `body.body`).
 #[derive(Clone, Debug)]
 pub struct Options {
     pub markdown: bool,
-    pub markdown_kind: String,
+    pub markdown_type: String,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { markdown: true, markdown_kind: "note".to_string() }
+        Options { markdown: true, markdown_type: "note".to_string() }
     }
 }
 
-/// Which on-disk form a bead currently takes. Writes are format-preserving.
+/// Which on-disk form a record currently takes. Writes are format-preserving.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Format {
     Json,
@@ -95,7 +133,7 @@ pub struct Inner {
     rel: String,      // this scope's resources dir, repo-relative: "<scope-dir>/resources"
     git: bool,        // is the store git-backed? (false => writes still work; changes() unavailable)
     res_dir: PathBuf, // root/<scope-dir>/resources
-    beads: HashMap<String, StoredBead>,
+    reps: HashMap<String, StoredRep>,
     edges: HashMap<String, Vec<EdgeRow>>,
     formats: HashMap<String, Format>,
     alloc_counter: u64,
@@ -115,7 +153,7 @@ impl Inner {
         let git = init_git(root);
         let rel = format!("{sub}/resources");
 
-        let mut beads = HashMap::new();
+        let mut reps = HashMap::new();
         let mut edges = HashMap::new();
         let mut formats = HashMap::new();
         let mut md_paths = Vec::new();
@@ -125,13 +163,13 @@ impl Inner {
             match path.extension().and_then(|e| e.to_str()) {
                 Some("json") => {
                     let bytes = fs::read(&path).map_err(io("read resource file"))?;
-                    let bead: StoredBead = serde_json::from_slice(&bytes).map_err(|e| {
+                    let rep: StoredRep = serde_json::from_slice(&bytes).map_err(|e| {
                         BdpError::Backend(format!("resource {} corrupt: {e}", path.display()))
                     })?;
-                    let id = bead.id.clone();
-                    edges.insert(id.clone(), derive_edges(&bead));
+                    let id = rep.id.clone();
+                    edges.insert(id.clone(), derive_edges(&id, &rep));
                     formats.insert(id.clone(), Format::Json);
-                    beads.insert(id, bead);
+                    reps.insert(id, rep);
                 }
                 Some("md") if opts.markdown => md_paths.push(path),
                 _ => {} // skip .tmp and anything else
@@ -142,16 +180,16 @@ impl Inner {
         for path in md_paths {
             let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else { continue };
             let id = decode_id(stem);
-            if beads.contains_key(&id) {
+            if reps.contains_key(&id) {
                 continue; // json wins
             }
-            let bead = md_bead(&path, &id, &opts.markdown_kind)?;
-            edges.insert(id.clone(), derive_edges(&bead));
+            let rep = md_rep(&path, &id, &opts.markdown_type)?;
+            edges.insert(id.clone(), derive_edges(&id, &rep));
             formats.insert(id.clone(), Format::Markdown);
-            beads.insert(id, bead);
+            reps.insert(id, rep);
         }
 
-        Ok(Inner { scope, root: root.to_path_buf(), rel, git, res_dir, beads, edges, formats, alloc_counter: 0, opts })
+        Ok(Inner { scope, root: root.to_path_buf(), rel, git, res_dir, reps, edges, formats, alloc_counter: 0, opts })
     }
 
     fn default_format(&self) -> Format {
@@ -175,26 +213,28 @@ impl Inner {
     // Reads
     // -------------------------------------------------------------------------
 
-    pub fn get(&self, r: &ResourceId) -> Result<Representation, BdpError> {
+    pub fn get(&self, r: &ResourceId) -> Result<Resource, BdpError> {
         if !self.in_scope(&r.scope) {
             return Err(BdpError::NotFound(r.clone()));
         }
         // Pinned revisions are a git concern; this cut tracks current state only.
-        let bead = self.beads.get(&*r.id.0).ok_or_else(|| BdpError::NotFound(r.clone()))?;
-        Ok(representation(bead, &self.scope))
+        let rep = self.reps.get(&*r.id.0).ok_or_else(|| BdpError::NotFound(r.clone()))?;
+        Ok(resource_of(rep, &self.scope))
     }
 
-    pub fn resolve(&self, refs: &[ResourceId]) -> Vec<ResolvedRepresentation> {
+    /// Every slot is `Present` or `Absent`. `Erased` never appears: this scope keeps no tombstones,
+    /// so a deleted id is indistinguishable from one never used.
+    pub fn resolve(&self, refs: &[ResourceId]) -> Vec<ResolvedResource> {
         refs.iter()
-            .map(|r| match (self.in_scope(&r.scope), self.beads.get(&*r.id.0)) {
-                (true, Some(b)) => ResolvedRepresentation::Present(representation(b, &self.scope)),
-                _ => ResolvedRepresentation::Absent,
+            .map(|r| match (self.in_scope(&r.scope), self.reps.get(&*r.id.0)) {
+                (true, Some(rep)) => ResolvedResource::Present(resource_of(rep, &self.scope)),
+                _ => ResolvedResource::Absent,
             })
             .collect()
     }
 
     /// Enumerate resources matching `filter`, ordered by id, paged. Returns head refs (rev = None).
-    pub fn list(&self, filter: &ListFilter, page: &Page) -> Result<Vec<ResourceId>, BdpError> {
+    pub fn list(&self, filter: &Filter, page: &Page) -> Result<Vec<ResourceId>, BdpError> {
         // A condition beyond the advertised limits (e.g. the Regex matcher fs doesn't advertise) is
         // an OVER-LIMIT request → LimitExceeded, not Unprocessable or not_implemented (Donna's
         // capability ruling). Decided up front so the verdict is independent of the stored data.
@@ -209,7 +249,7 @@ impl Inner {
                 detail,
             });
         }
-        let mut ids: Vec<&String> = self.beads.keys().collect();
+        let mut ids: Vec<&String> = self.reps.keys().collect();
         ids.sort();
 
         let start = page_start(page, &ids);
@@ -220,8 +260,8 @@ impl Inner {
             if out.len() >= limit {
                 break;
             }
-            let bead = &self.beads[id];
-            if crate::filter::matches(&query_doc(bead), filter).map_err(BdpError::Unprocessable)? {
+            let rep = &self.reps[id];
+            if crate::filter::matches(&query_doc(rep), filter).map_err(BdpError::Unprocessable)? {
                 out.push(ResourceId::head(self.scope.clone(), Id(id.as_str().into())));
             }
         }
@@ -235,15 +275,15 @@ impl Inner {
     pub fn commit(&mut self, writes: &[Write]) -> Result<Vec<CommittedWrite>, BdpError> {
         // Stage against a snapshot so later writes observe earlier ones, and nothing hits disk
         // until the whole set validates (all-or-nothing on validation failure).
-        let mut staged: HashMap<String, Option<StoredBead>> = HashMap::new(); // Some=upsert, None=delete
+        let mut staged: HashMap<String, Option<StoredRep>> = HashMap::new(); // Some=upsert, None=delete
         let mut results: Vec<CommittedWrite> = Vec::new();
         let now = now_rfc3339();
 
         for w in writes {
             let outcome = self.plan_write(w, &now, &staged)?;
             match outcome {
-                Planned::Upsert { bead, result } => {
-                    staged.insert(bead.id.clone(), Some(bead));
+                Planned::Upsert { rep, result } => {
+                    staged.insert(rep.id.clone(), Some(rep));
                     results.push(result);
                 }
                 Planned::Delete { id, result } => {
@@ -255,27 +295,28 @@ impl Inner {
         }
 
         // Persist: writes first, then removals (both via atomic per-file ops). Writes are
-        // format-preserving (an md-backed bead stays md; a new bead takes the default format); the
-        // other format's file is cleared so an id never has two backing files. Delete removes both.
+        // format-preserving (an md-backed record stays md; a new one takes the default format); the
+        // other format's file is cleared so an id never has two backing files. Delete removes both,
+        // which is what frees the id — see the module note on the advertised relaxation.
         for (id, state) in &staged {
             match state {
-                Some(bead) => {
+                Some(rep) => {
                     let fmt = self.formats.get(id).copied().unwrap_or_else(|| self.default_format());
                     match fmt {
                         Format::Json => {
-                            self.write_bead_file(bead)?;
+                            self.write_rep_file(rep)?;
                             if self.opts.markdown {
                                 self.remove_file(&self.md_path(id))?;
                             }
                         }
                         Format::Markdown => {
-                            self.write_md_file(bead)?;
-                            self.remove_file(&self.bead_path(id))?;
+                            self.write_md_file(rep)?;
+                            self.remove_file(&self.rep_path(id))?;
                         }
                     }
                 }
                 None => {
-                    self.remove_file(&self.bead_path(id))?;
+                    self.remove_file(&self.rep_path(id))?;
                     if self.opts.markdown {
                         self.remove_file(&self.md_path(id))?;
                     }
@@ -285,21 +326,27 @@ impl Inner {
 
         // Advance in-memory state only after disk succeeds.
         let committed_ids: Vec<String> = staged.keys().cloned().collect();
+        let mut deleted: Vec<String> = Vec::new();
         for (id, state) in staged {
             match state {
-                Some(bead) => {
+                Some(rep) => {
                     let fmt = self.formats.get(&id).copied().unwrap_or_else(|| self.default_format());
-                    self.edges.insert(id.clone(), derive_edges(&bead));
+                    self.edges.insert(id.clone(), derive_edges(&id, &rep));
                     self.formats.insert(id.clone(), fmt);
-                    self.beads.insert(id, bead);
+                    self.reps.insert(id, rep);
                 }
                 None => {
-                    self.beads.remove(&id);
+                    self.reps.remove(&id);
                     self.edges.remove(&id);
                     self.formats.remove(&id);
+                    deleted.push(id);
                 }
             }
         }
+        // Deleting a STRUCTURAL endpoint cascades to the relationship bound to it: a relationship
+        // never outlives its `source`/`target`. Soft refs are NOT cascaded — they tolerate a dangling
+        // target (and, in a scope that keeps tombstones, resolve to it).
+        self.cascade_structural(&deleted);
 
         // Record this whole write-set as ONE git commit (one transaction = one commit). History is
         // git's; `changes()` reads it back. A write-set that changed nothing on disk makes no commit.
@@ -309,28 +356,97 @@ impl Inner {
         Ok(results)
     }
 
-    fn effective<'a>(&'a self, staged: &'a HashMap<String, Option<StoredBead>>, id: &str) -> Option<&'a StoredBead> {
-        match staged.get(id) {
-            Some(Some(b)) => Some(b),
-            Some(None) => None, // staged for deletion
-            None => self.beads.get(id),
+    /// Drop every relationship row structurally bound to a just-deleted id. The relationship
+    /// RESOURCE is left alone (deleting it is a write, not a derived effect) — what goes is its
+    /// traversability, so a hop never lands on a deleted endpoint.
+    fn cascade_structural(&mut self, deleted: &[String]) {
+        if deleted.is_empty() {
+            return;
         }
+        for rows in self.edges.values_mut() {
+            rows.retain(|row| match &row.edge_id {
+                // A relationship row: structural on BOTH ends, so either endpoint going takes it.
+                Some(_) => {
+                    !row.from_id.as_ref().map(|f| deleted.contains(f)).unwrap_or(false)
+                        && !deleted.contains(&row.to_id)
+                }
+                // A §80 holder row is a SOFT reference: a dangling target is tolerated.
+                None => true,
+            });
+        }
+    }
+
+    fn effective<'a>(&'a self, staged: &'a HashMap<String, Option<StoredRep>>, id: &str) -> Option<&'a StoredRep> {
+        match staged.get(id) {
+            Some(Some(r)) => Some(r),
+            Some(None) => None, // staged for deletion
+            None => self.reps.get(id),
+        }
+    }
+
+    /// Apply the 0.2.3 write guards. Preconditions, never body — each rides the request line.
+    ///
+    /// `if_revision` is REFUSED: fs advertises `if_match: false` (it mints no revisions, so there is
+    /// nothing to compare), and a guard past an advertised bound is `LimitExceeded`, not a silent
+    /// pass. `precondition` goes through fs's OWN list lowering (`filter::matches` over the same
+    /// query doc `list` filters), so the state guard cannot diverge from `list`.
+    fn check_guards(
+        &self,
+        op: &str,
+        target: &ResourceId,
+        current: Option<&StoredRep>,
+        guards: &Guards,
+    ) -> Result<(), BdpError> {
+        if guards.if_revision.is_some() {
+            return Err(BdpError::LimitExceeded {
+                capability: op.into(),
+                limit: "ifMatch".into(),
+                detail: "fs is an unversioned scope and advertises ifMatch:false — it mints no \
+                         revisions, so there is no revision to match"
+                    .into(),
+            });
+        }
+        if guards.if_absent {
+            if op != "put" {
+                return Err(BdpError::Unprocessable(format!(
+                    "ifAbsent (If-None-Match: *) is a `put` guard; {op} must not carry it"
+                )));
+            }
+            if current.is_some() {
+                return Err(BdpError::IdentityTaken(target.clone()));
+            }
+        }
+        if let Some(filter) = &guards.precondition {
+            let ok = match current {
+                Some(rep) => crate::filter::matches(&query_doc(rep), filter)
+                    .map_err(BdpError::Unprocessable)?,
+                // No current resource to satisfy the guard.
+                None => false,
+            };
+            if !ok {
+                return Err(BdpError::PreconditionFailed {
+                    id: target.clone(),
+                    detail: "the current resource does not satisfy the precondition filter".into(),
+                });
+            }
+        }
+        Ok(())
     }
 
     fn plan_write(
         &self,
         w: &Write,
         now: &str,
-        staged: &HashMap<String, Option<StoredBead>>,
+        staged: &HashMap<String, Option<StoredRep>>,
     ) -> Result<Planned, BdpError> {
         match w {
             Write::Create { id, body } => {
                 let id = match id {
                     Some(given) => {
+                        // A LIVE resource at the name is the only claimant here: this scope keeps no
+                        // tombstones, so a deleted id is free again (advertised — see the module note).
                         if self.effective(staged, &given.0).is_some() {
-                            // Create-of-existing is an existence conflict (Lydia §72): 409
-                            // already-exists, distinct from a payload error — matches pg/terminus.
-                            return Err(BdpError::AlreadyExists(ResourceId::head(
+                            return Err(BdpError::IdentityTaken(ResourceId::head(
                                 self.scope.clone(),
                                 given.clone(),
                             )));
@@ -339,44 +455,70 @@ impl Inner {
                     }
                     None => self.alloc_id(staged),
                 };
-                let bead = self.make_bead(&id, body, now, now, "create")?;
-                let result = CommittedWrite::minted(&bead, &self.scope);
-                Ok(Planned::Upsert { bead, result })
+                let rep = self.make_rep(&id, body, now, now, "create")?;
+                let result = CommittedWrite::minted(&rep, &self.scope);
+                Ok(Planned::Upsert { rep, result })
             }
-            Write::Put { target, body } => {
+            Write::Put { target, body, guards } => {
                 self.require_scope(target)?;
                 let id = target.id.0.to_string();
                 let existing = self.effective(staged, &id);
+                self.check_guards("put", target, existing, guards)?;
                 let created = existing.is_none();
-                let birth = existing.map(|b| b.created_at.clone()).unwrap_or_else(|| now.to_string());
+                let birth = existing.map(|r| r.created_at.clone()).unwrap_or_else(|| now.to_string());
                 let inception = if created { "create" } else { "unknown" };
-                let bead = self.make_bead(&id, body, &birth, now, inception)?;
-                let result = CommittedWrite::minted(&bead, &self.scope);
-                Ok(Planned::Upsert { bead, result })
+                let rep = self.make_rep(&id, body, &birth, now, inception)?;
+                let result = CommittedWrite::minted(&rep, &self.scope);
+                Ok(Planned::Upsert { rep, result })
             }
-            Write::Patch { target, patch, if_rev: _ } => {
-                // if_rev is a revision guard; unsupported in the no-revision cut (capabilities say so).
+            Write::Patch { target, patch, guards } => {
                 self.require_scope(target)?;
                 let id = target.id.0.to_string();
                 let cur = self.effective(staged, &id).cloned();
                 let Some(cur) = cur else { return Err(BdpError::NotFound(target.clone())) };
+                self.check_guards("patch", target, Some(&cur), guards)?;
 
+                // ROOT-ADDRESSED patch (0.2.3): the document is the representation, so a pointer
+                // names `/body/…`, `/metadata/…`, `/type` or `/authority`. This is the ONLY way
+                // `type` and `authority` are mutated. The immutable envelope (`id`, `createdAt`,
+                // `provenance`) is not in the document, so a pointer into it cannot resolve.
                 let mut doc = Value::Object(serde_json::Map::new());
-                doc["properties"] = raw_to_value(&cur.properties);
+                doc["body"] = raw_to_value(&cur.body);
                 doc["metadata"] = raw_to_value(&cur.metadata);
+                doc["type"] = Value::String(cur.type_path.clone());
+                doc["authority"] = match &cur.authority {
+                    Some(a) => serde_json::to_value(a).unwrap_or(Value::Null),
+                    None => Value::Null,
+                };
                 let patch_val: Value = serde_json::from_slice(patch.0 .0.as_ref())
                     .map_err(|e| BdpError::Unprocessable(format!("patch is not valid JSON: {e}")))?;
                 bdp_jsonpatch::apply_patch(&mut doc, &patch_val).map_err(BdpError::Unprocessable)?;
 
-                let bead = StoredBead {
+                let type_path = match doc.get("type") {
+                    Some(Value::String(s)) => s.clone(),
+                    Some(Value::Null) | None => {
+                        return Err(BdpError::Unprocessable("patch removed /type, which is required".into()))
+                    }
+                    Some(other) => {
+                        return Err(BdpError::Unprocessable(format!(
+                            "/type must be a type path string, got {other}"
+                        )))
+                    }
+                };
+                let authority = match doc.get("authority") {
+                    Some(Value::Null) | None => None,
+                    Some(v) => Some(serde_json::from_value::<StoredRef>(v.clone()).map_err(|e| {
+                        BdpError::Unprocessable(format!("/authority is not a resource ref: {e}"))
+                    })?),
+                };
+
+                let rep = StoredRep {
                     id: id.clone(),
-                    kind: cur.kind.clone(),
-                    type_scope: cur.type_scope.clone(),
-                    type_id: cur.type_id.clone(),
-                    type_rev: cur.type_rev.clone(),
+                    type_path,
+                    authority,
                     created_at: cur.created_at.clone(),
                     updated_at: now.to_string(),
-                    properties: value_to_raw(doc.get("properties").cloned().unwrap_or(Value::Null)),
+                    body: value_to_raw(doc.get("body").cloned().unwrap_or(Value::Null)),
                     metadata: value_to_raw(doc.get("metadata").cloned().unwrap_or(Value::Null)),
                     provenance: StoredProvenance {
                         principals: vec![],
@@ -385,15 +527,17 @@ impl Inner {
                         message: None,
                     },
                 };
-                let result = CommittedWrite::minted(&bead, &self.scope);
-                Ok(Planned::Upsert { bead, result })
+                let result = CommittedWrite::minted(&rep, &self.scope);
+                Ok(Planned::Upsert { rep, result })
             }
-            Write::Delete { target, if_rev: _ } => {
+            Write::Delete { target, guards } => {
                 self.require_scope(target)?;
                 let id = target.id.0.to_string();
                 let reference = ResourceId::head(self.scope.clone(), Id(id.as_str().into()));
                 let result = CommittedWrite { reference, rev: None };
-                if self.effective(staged, &id).is_some() {
+                let cur = self.effective(staged, &id).cloned();
+                self.check_guards("delete", target, cur.as_ref(), guards)?;
+                if cur.is_some() {
                     Ok(Planned::Delete { id, result })
                 } else {
                     // Idempotent: deleting an absent resource is a no-op success.
@@ -403,24 +547,25 @@ impl Inner {
         }
     }
 
-    fn make_bead(
+    fn make_rep(
         &self,
         id: &str,
         body: &CreateBody,
         birth: &str,
         now: &str,
         inception: &str,
-    ) -> Result<StoredBead, BdpError> {
-        Ok(StoredBead {
+    ) -> Result<StoredRep, BdpError> {
+        Ok(StoredRep {
             id: id.to_string(),
-            kind: body.kind.0.to_string(),
-            type_scope: Some(scope_key(&body.r#type.scope)),
-            type_id: Some(body.r#type.id.0.to_string()),
-            type_rev: body.r#type.rev.as_ref().map(|r| r.0.to_string()),
+            type_path: body.r#type.0.to_string(),
+            authority: body.authority.as_ref().map(stored_ref),
             created_at: birth.to_string(),
             updated_at: now.to_string(),
-            properties: raw_from_bytes(&body.properties.0, "{}")?,
-            metadata: raw_from_bytes(&body.metadata.0, "{}")?,
+            body: raw_from_bytes(body.body.0.as_ref(), "{}")?,
+            metadata: match &body.metadata {
+                Some(m) => raw_from_bytes(m.0.as_ref(), "{}")?,
+                None => RawValue::from_string("{}".to_string()).unwrap(),
+            },
             provenance: StoredProvenance {
                 principals: vec![],
                 inception: inception.to_string(),
@@ -438,12 +583,12 @@ impl Inner {
         }
     }
 
-    fn alloc_id(&self, staged: &HashMap<String, Option<StoredBead>>) -> String {
+    fn alloc_id(&self, staged: &HashMap<String, Option<StoredRep>>) -> String {
         let mut n = self.alloc_counter;
         loop {
             n += 1;
             let candidate = format!("b-{n:08x}");
-            let taken = matches!(staged.get(&candidate), Some(Some(_))) || self.beads.contains_key(&candidate);
+            let taken = matches!(staged.get(&candidate), Some(Some(_))) || self.reps.contains_key(&candidate);
             if !taken {
                 return candidate;
             }
@@ -454,7 +599,7 @@ impl Inner {
     // Disk IO (atomic per file via temp-then-rename)
     // -------------------------------------------------------------------------
 
-    fn bead_path(&self, id: &str) -> PathBuf {
+    fn rep_path(&self, id: &str) -> PathBuf {
         self.res_dir.join(format!("{}.json", encode_id(id)))
     }
 
@@ -462,16 +607,16 @@ impl Inner {
         self.res_dir.join(format!("{}.md", encode_id(id)))
     }
 
-    fn write_bead_file(&self, bead: &StoredBead) -> Result<(), BdpError> {
-        let bytes = serde_json::to_vec_pretty(bead)
+    fn write_rep_file(&self, rep: &StoredRep) -> Result<(), BdpError> {
+        let bytes = serde_json::to_vec_pretty(rep)
             .map_err(|e| BdpError::Backend(format!("serialize resource: {e}")))?;
-        atomic_write(&self.bead_path(&bead.id), &bytes)
+        atomic_write(&self.rep_path(&rep.id), &bytes)
     }
 
-    fn write_md_file(&self, bead: &StoredBead) -> Result<(), BdpError> {
-        let (front, body) = bead_to_frontmatter(bead);
+    fn write_md_file(&self, rep: &StoredRep) -> Result<(), BdpError> {
+        let (front, body) = rep_to_frontmatter(rep);
         let text = crate::markdown::emit(&front, &body);
-        atomic_write(&self.md_path(&bead.id), text.as_bytes())
+        atomic_write(&self.md_path(&rep.id), text.as_bytes())
     }
 
     fn remove_file(&self, path: &Path) -> Result<(), BdpError> {
@@ -627,17 +772,11 @@ impl Inner {
         let subject = ResourceId::head(self.scope.clone(), Id(id.into()));
         let at_ts = Timestamp(at.into());
         if op == ChangeOp::Delete {
-            // Tombstone: provenance rides top-level, no post-image (the file is gone in this commit).
-            let prov = Provenance {
-                principals: vec![],
-                inception: Inception::Unknown,
-                committed_at: at_ts.clone(),
-                message: None,
-                previous_revision: None,
-            };
+            // The file is gone in this commit, so there is no post-image; a delete carries its
+            // provenance explicitly instead.
             return Ok(ChangeEvent {
                 ordinal: Ordinal(ord),
-                at: at_ts,
+                at: at_ts.clone(),
                 subject,
                 subject_kind: None,
                 op,
@@ -645,26 +784,31 @@ impl Inner {
                 transaction: Transaction(sha.into()),
                 cause: None,
                 caused_by: None,
-                provenance: Some(prov),
+                provenance: Some(Provenance {
+                    principals: vec![],
+                    inception: Inception::Unknown,
+                    committed_at: at_ts,
+                    message: None,
+                    previous_revision: None,
+                }),
             });
         }
         // Post-image = the file's content as of this commit, projected the same way the live store does.
         let bytes = git_capture(&self.root, &["show", &format!("{sha}:{path}")])?;
-        let bead = if is_md {
+        let rep = if is_md {
             let content = String::from_utf8_lossy(&bytes).into_owned();
-            md_bead_from_str(&content, id, &self.opts.markdown_kind, at)
+            md_rep_from_str(&content, id, &self.opts.markdown_type, at)
         } else {
-            serde_json::from_slice::<StoredBead>(&bytes)
+            serde_json::from_slice::<StoredRep>(&bytes)
                 .map_err(|e| BdpError::Backend(format!("post-image {id} corrupt at {sha}: {e}")))?
         };
-        let kind = Kind(bead.kind.as_str().into());
         Ok(ChangeEvent {
             ordinal: Ordinal(ord),
             at: at_ts,
             subject,
-            subject_kind: Some(kind),
+            subject_kind: Some(Kind(rep.type_path.as_str().into())),
             op,
-            content: Some(ChangeContent::Full { representation: representation(&bead, &self.scope) }),
+            content: Some(ChangeContent::Full { representation: resource_of(&rep, &self.scope) }),
             transaction: Transaction(sha.into()),
             cause: None,
             caused_by: None,
@@ -723,25 +867,25 @@ fn id_from_path(path: &str) -> Option<(String, bool)> {
     Some((decode_id(stem), is_md))
 }
 
-/// Build a bead by projecting a markdown file: front matter -> `properties`, body -> `properties.body`.
+/// Build a record by projecting a markdown file: front matter -> `body`, prose -> `body.body`.
 /// A reserved `bdp:` front-matter key (written by this store for round-trip fidelity) carries the
-/// structural fields — `kind`, `type`, `created_at`, `metadata`, `provenance` — and is hoisted out
-/// of `properties`. A hand-authored file with no `bdp:` key gets defaults (`kind` = configured
+/// envelope fields — `type`, `authority`, `createdAt`, `metadata`, `provenance` — and is hoisted out
+/// of `body`. A hand-authored file with no `bdp:` key gets defaults (`type` = the configured
 /// default, timestamps from the file's mtime, inception `import`).
-fn md_bead(path: &Path, id: &str, default_kind: &str) -> Result<StoredBead, BdpError> {
+fn md_rep(path: &Path, id: &str, default_type: &str) -> Result<StoredRep, BdpError> {
     let content = fs::read_to_string(path).map_err(io("read markdown file"))?;
     // A hand-authored file with no `bdp:` key falls back to the file's mtime for timestamps.
     let mtime = fs::metadata(path)
         .and_then(|m| m.modified())
         .map(rfc3339_from_system)
         .unwrap_or_else(|_| now_rfc3339());
-    Ok(md_bead_from_str(&content, id, default_kind, &mtime))
+    Ok(md_rep_from_str(&content, id, default_type, &mtime))
 }
 
 /// The projection core, over raw markdown text with a `fallback_ts` for timestamps absent from a
-/// `bdp:` key. Reused by [`md_bead`] (fallback = file mtime) and by `changes()` (fallback = the
+/// `bdp:` key. Reused by [`md_rep`] (fallback = file mtime) and by `changes()` (fallback = the
 /// commit date) so a historical post-image projects exactly like the live file.
-fn md_bead_from_str(content: &str, id: &str, default_kind: &str, fallback_ts: &str) -> StoredBead {
+fn md_rep_from_str(content: &str, id: &str, default_type: &str, fallback_ts: &str) -> StoredRep {
     let (front, body) = crate::markdown::parse(content);
     let mut props = match front {
         Value::Object(m) => m,
@@ -749,21 +893,22 @@ fn md_bead_from_str(content: &str, id: &str, default_kind: &str, fallback_ts: &s
     };
     let structural = props.remove("bdp");
 
-    let (kind, type_scope, type_id, type_rev, created_at, updated_at, metadata, provenance) =
+    let (type_path, authority, created_at, updated_at, metadata, provenance) =
         match structural {
             Some(Value::Object(s)) => {
-                let kind = s.get("kind").and_then(Value::as_str).unwrap_or(default_kind).to_string();
-                let (ts_c, ti, tr) = parse_type(s.get("type"));
-                let created = s.get("created_at").and_then(Value::as_str).unwrap_or(fallback_ts).to_string();
-                let updated = s.get("updated_at").and_then(Value::as_str).unwrap_or(&created).to_string();
+                let type_path =
+                    s.get("type").and_then(Value::as_str).unwrap_or(default_type).to_string();
+                let authority = s
+                    .get("authority")
+                    .and_then(|v| serde_json::from_value::<StoredRef>(v.clone()).ok());
+                let created = s.get("createdAt").and_then(Value::as_str).unwrap_or(fallback_ts).to_string();
+                let updated = s.get("updatedAt").and_then(Value::as_str).unwrap_or(&created).to_string();
                 let metadata = value_to_raw(s.get("metadata").cloned().unwrap_or_else(|| Value::Object(serde_json::Map::new())));
                 let provenance = parse_prov(s.get("provenance"), &created);
-                (kind, ts_c, ti, tr, created, updated, metadata, provenance)
+                (type_path, authority, created, updated, metadata, provenance)
             }
             _ => (
-                default_kind.to_string(),
-                None,
-                None,
+                default_type.to_string(),
                 None,
                 fallback_ts.to_string(),
                 fallback_ts.to_string(),
@@ -776,58 +921,50 @@ fn md_bead_from_str(content: &str, id: &str, default_kind: &str, fallback_ts: &s
         props.insert("body".to_string(), Value::String(body));
     }
 
-    StoredBead {
+    StoredRep {
         id: id.to_string(),
-        kind,
-        type_scope,
-        type_id,
-        type_rev,
+        type_path,
+        authority,
         created_at,
         updated_at,
-        properties: value_to_raw(Value::Object(props)),
+        body: value_to_raw(Value::Object(props)),
         metadata,
         provenance,
     }
 }
 
-/// Serialize a bead to a markdown front-matter object + body: user properties stay top-level, the
-/// `body` property becomes the markdown body, and structural fields go under the reserved `bdp:` key.
-fn bead_to_frontmatter(bead: &StoredBead) -> (serde_json::Map<String, Value>, String) {
-    let mut props = match raw_to_value(&bead.properties) {
+/// Serialize a record to a markdown front-matter object + prose: body properties stay top-level, the
+/// `body` property becomes the markdown prose, and envelope fields go under the reserved `bdp:` key.
+fn rep_to_frontmatter(rep: &StoredRep) -> (serde_json::Map<String, Value>, String) {
+    let mut props = match raw_to_value(&rep.body) {
         Value::Object(m) => m,
         _ => serde_json::Map::new(),
     };
     let body = match props.remove("body") {
         Some(Value::String(s)) => s,
         Some(other) => {
-            props.insert("body".to_string(), other); // non-string body stays a property
+            props.insert("body".to_string(), other); // a non-string body stays a body property
             String::new()
         }
         None => String::new(),
     };
 
     let mut bdp = serde_json::Map::new();
-    bdp.insert("kind".to_string(), Value::String(bead.kind.clone()));
-    if bead.type_id.is_some() || bead.type_scope.is_some() {
-        let mut t = serde_json::Map::new();
-        t.insert("scope".to_string(), bead.type_scope.clone().map(Value::String).unwrap_or(Value::Null));
-        t.insert("id".to_string(), bead.type_id.clone().map(Value::String).unwrap_or(Value::Null));
-        if let Some(r) = &bead.type_rev {
-            t.insert("rev".to_string(), Value::String(r.clone()));
-        }
-        bdp.insert("type".to_string(), Value::Object(t));
+    bdp.insert("type".to_string(), Value::String(rep.type_path.clone()));
+    if let Some(a) = &rep.authority {
+        bdp.insert("authority".to_string(), serde_json::to_value(a).unwrap_or(Value::Null));
     }
-    bdp.insert("created_at".to_string(), Value::String(bead.created_at.clone()));
-    bdp.insert("updated_at".to_string(), Value::String(bead.updated_at.clone()));
-    let meta = raw_to_value(&bead.metadata);
+    bdp.insert("createdAt".to_string(), Value::String(rep.created_at.clone()));
+    bdp.insert("updatedAt".to_string(), Value::String(rep.updated_at.clone()));
+    let meta = raw_to_value(&rep.metadata);
     if !matches!(&meta, Value::Object(m) if m.is_empty()) && !meta.is_null() {
         bdp.insert("metadata".to_string(), meta);
     }
     let mut prov = serde_json::Map::new();
-    prov.insert("principals".to_string(), Value::Array(bead.provenance.principals.clone()));
-    prov.insert("inception".to_string(), Value::String(bead.provenance.inception.clone()));
-    prov.insert("committed_at".to_string(), Value::String(bead.provenance.committed_at.clone()));
-    if let Some(m) = &bead.provenance.message {
+    prov.insert("principals".to_string(), Value::Array(rep.provenance.principals.clone()));
+    prov.insert("inception".to_string(), Value::String(rep.provenance.inception.clone()));
+    prov.insert("committedAt".to_string(), Value::String(rep.provenance.committed_at.clone()));
+    if let Some(m) = &rep.provenance.message {
         prov.insert("message".to_string(), Value::String(m.clone()));
     }
     bdp.insert("provenance".to_string(), Value::Object(prov));
@@ -836,23 +973,16 @@ fn bead_to_frontmatter(bead: &StoredBead) -> (serde_json::Map<String, Value>, St
     (props, body)
 }
 
-fn parse_type(v: Option<&Value>) -> (Option<String>, Option<String>, Option<String>) {
-    match v {
-        Some(Value::Object(t)) => (
-            t.get("scope").and_then(Value::as_str).map(str::to_string),
-            t.get("id").and_then(Value::as_str).map(str::to_string),
-            t.get("rev").and_then(Value::as_str).map(str::to_string),
-        ),
-        _ => (None, None, None),
-    }
-}
-
 fn parse_prov(v: Option<&Value>, created: &str) -> StoredProvenance {
     match v {
         Some(Value::Object(p)) => StoredProvenance {
             principals: p.get("principals").and_then(Value::as_array).cloned().unwrap_or_default(),
             inception: p.get("inception").and_then(Value::as_str).unwrap_or("import").to_string(),
-            committed_at: p.get("committed_at").and_then(Value::as_str).unwrap_or(created).to_string(),
+            committed_at: p
+                .get("committedAt")
+                .and_then(Value::as_str)
+                .unwrap_or(created)
+                .to_string(),
             message: p.get("message").and_then(Value::as_str).map(str::to_string),
         },
         _ => StoredProvenance { principals: vec![], inception: "import".into(), committed_at: created.to_string(), message: None },
@@ -860,7 +990,7 @@ fn parse_prov(v: Option<&Value>, created: &str) -> StoredProvenance {
 }
 
 enum Planned {
-    Upsert { bead: StoredBead, result: CommittedWrite },
+    Upsert { rep: StoredRep, result: CommittedWrite },
     Delete { id: String, result: CommittedWrite },
     Noop { result: CommittedWrite },
 }
@@ -873,9 +1003,9 @@ pub struct CommittedWrite {
 }
 
 impl CommittedWrite {
-    fn minted(bead: &StoredBead, scope: &Scope) -> Self {
+    fn minted(rep: &StoredRep, scope: &Scope) -> Self {
         CommittedWrite {
-            reference: ResourceId::head(scope.clone(), Id(bead.id.as_str().into())),
+            reference: ResourceId::head(scope.clone(), Id(rep.id.as_str().into())),
             rev: None,
         }
     }
@@ -885,60 +1015,116 @@ impl CommittedWrite {
 // Free helpers
 // =============================================================================
 
-fn representation(bead: &StoredBead, scope: &Scope) -> Representation {
-    Representation::Bead {
-        id: ResourceId::head(scope.clone(), Id(bead.id.as_str().into())),
-        kind: Kind(bead.kind.as_str().into()),
-        r#type: ResourceId {
-            scope: bead.type_scope.as_deref().map(scope_from_key).unwrap_or(Scope::This),
-            id: Id(bead.type_id.clone().unwrap_or_default().into()),
-            rev: bead.type_rev.as_ref().map(|r| Rev(r.as_str().into())),
+fn stored_ref(r: &ResourceId) -> StoredRef {
+    StoredRef {
+        scope: match &r.scope {
+            Scope::This => None,
+            other => Some(scope_key(other)),
         },
-        created_at: Timestamp(bead.created_at.as_str().into()),
-        properties: raw_json(&bead.properties),
-        metadata: raw_json(&bead.metadata),
-        provenance: Provenance {
-            principals: bead.provenance.principals.iter().map(|v| Principal(value_to_rawjson(v))).collect(),
-            inception: match bead.provenance.inception.as_str() {
-                "create" => Inception::Create,
-                "import" => Inception::Import,
-                "revive" => Inception::Revive,
-                _ => Inception::Unknown,
-            },
-            committed_at: Timestamp(bead.provenance.committed_at.as_str().into()),
-            message: bead.provenance.message.clone(),
-            previous_revision: None,
-        },
+        id: r.id.0.to_string(),
+        rev: r.rev.as_ref().map(|v| v.0.to_string()),
     }
 }
 
-/// The document `list` filters navigate.
-fn query_doc(bead: &StoredBead) -> Value {
+fn resource_id_of(r: &StoredRef) -> ResourceId {
+    ResourceId {
+        scope: r.scope.as_deref().map(scope_from_key).unwrap_or(Scope::This),
+        id: Id(r.id.as_str().into()),
+        rev: r.rev.as_ref().map(|v| Rev(v.as_str().into())),
+    }
+}
+
+/// The `rep<any>` a read returns. `metadata`/`provenance`/`createdAt` are OPTIONAL on the envelope;
+/// only `id`, `type` and `body` are always present.
+fn resource_of(rep: &StoredRep, scope: &Scope) -> Resource {
+    Resource {
+        id: ResourceId::head(scope.clone(), Id(rep.id.as_str().into())),
+        authority: rep.authority.as_ref().map(resource_id_of),
+        r#type: Kind(rep.type_path.as_str().into()),
+        body: raw_json(&rep.body),
+        metadata: Some(raw_json(&rep.metadata)),
+        provenance: Some(Provenance {
+            principals: rep.provenance.principals.iter().map(|v| Principal(value_to_rawjson(v))).collect(),
+            inception: match rep.provenance.inception.as_str() {
+                "create" => Inception::Create,
+                "import" => Inception::Import,
+                // 0.2.3 dropped `"revive"`; an older file carrying it reads back as Unknown.
+                _ => Inception::Unknown,
+            },
+            committed_at: Timestamp(rep.provenance.committed_at.as_str().into()),
+            message: rep.provenance.message.clone(),
+            previous_revision: None,
+        }),
+        created_at: Some(Timestamp(rep.created_at.as_str().into())),
+        // fs persists every record it holds; it has no ephemeral or intrinsic tier.
+        storage_class: Some(StorageClass::Durable),
+    }
+}
+
+/// The document `list` filters navigate — ROOT-ADDRESSED (0.2.3), so a `FieldPath` names
+/// `["body","status"]`, `["metadata",…]` or `["type"]` exactly as a JSON Pointer would.
+fn query_doc(rep: &StoredRep) -> Value {
     serde_json::json!({
-        "id": bead.id,
-        "kind": bead.kind,
-        "type": { "scope": bead.type_scope, "id": bead.type_id, "rev": bead.type_rev },
-        "created_at": bead.created_at,
-        "properties": raw_to_value(&bead.properties),
-        "metadata": raw_to_value(&bead.metadata),
+        "id": rep.id,
+        "type": rep.type_path,
+        "authority": rep.authority.as_ref().and_then(|a| serde_json::to_value(a).ok()),
+        "createdAt": rep.created_at,
+        "body": raw_to_value(&rep.body),
+        "metadata": raw_to_value(&rep.metadata),
     })
 }
 
-/// Derive edge rows from a bead's ref-shaped properties (prototype `$ref` convention).
-fn derive_edges(bead: &StoredBead) -> Vec<EdgeRow> {
+/// Derive edge rows from a record's `body`.
+///
+/// A body carrying a structural `source`/`target` ref PAIR is a RELATIONSHIP: it contributes exactly
+/// ONE row, tail = `source`, head = `target`, `edge_id` = the relationship's own id, family = its
+/// type path. So a single hop over the row IS the relationship step — no two-hop join through the
+/// edge resource. Any other ref-shaped body property is a §80 holder edge (the interim structural
+/// detection the pin authorizes): tail = the holder, `edge_id` = `None`.
+fn derive_edges(self_id: &str, rep: &StoredRep) -> Vec<EdgeRow> {
     let mut out = Vec::new();
-    let Value::Object(map) = raw_to_value(&bead.properties) else { return out };
+    let Value::Object(map) = raw_to_value(&rep.body) else { return out };
+
+    if let (Some(src), Some(tgt)) = (map.get("source").and_then(as_ref), map.get("target").and_then(as_ref)) {
+        out.push(EdgeRow {
+            fromprop: REL_FROMPROP.to_string(),
+            from_id: Some(src.1),
+            to_scope: tgt.0,
+            to_id: tgt.1,
+            idx: None,
+            family: rep.type_path.clone(),
+            edge_id: Some(self_id.to_string()),
+        });
+        return out;
+    }
+
     for (prop, val) in map {
         match &val {
             Value::Object(_) => {
                 if let Some((scope, id)) = as_ref(&val) {
-                    out.push(EdgeRow { fromprop: prop.clone(), to_scope: scope, to_id: id, idx: None, family: prop });
+                    out.push(EdgeRow {
+                        fromprop: prop.clone(),
+                        from_id: None,
+                        to_scope: scope,
+                        to_id: id,
+                        idx: None,
+                        family: prop,
+                        edge_id: None,
+                    });
                 }
             }
             Value::Array(items) => {
                 for (i, item) in items.iter().enumerate() {
                     if let Some((scope, id)) = as_ref(item) {
-                        out.push(EdgeRow { fromprop: prop.clone(), to_scope: scope, to_id: id, idx: Some(i as u32), family: prop.clone() });
+                        out.push(EdgeRow {
+                            fromprop: prop.clone(),
+                            from_id: None,
+                            to_scope: scope,
+                            to_id: id,
+                            idx: Some(i as u32),
+                            family: prop.clone(),
+                            edge_id: None,
+                        });
                     }
                 }
             }
@@ -947,6 +1133,10 @@ fn derive_edges(bead: &StoredBead) -> Vec<EdgeRow> {
     }
     out
 }
+
+/// The synthetic `fromprop` a relationship row carries: its tail comes from `source`, not from a
+/// property of the holder, so there is no holder property to name.
+const REL_FROMPROP: &str = "@rel";
 
 fn as_ref(v: &Value) -> Option<(String, String)> {
     let inner = v.get("$ref")?;
@@ -957,8 +1147,7 @@ fn as_ref(v: &Value) -> Option<(String, String)> {
 
 // ---- RawValue / RawJson / Value bridges --------------------------------------
 
-fn raw_from_bytes(bytes: &Bytes, default: &str) -> Result<Box<RawValue>, BdpError> {
-    let slice = bytes.as_ref();
+fn raw_from_bytes(slice: &[u8], default: &str) -> Result<Box<RawValue>, BdpError> {
     if slice.is_empty() || slice.iter().all(|b| b.is_ascii_whitespace()) {
         return Ok(RawValue::from_string(default.to_string()).unwrap());
     }
