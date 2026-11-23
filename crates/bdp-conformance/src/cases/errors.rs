@@ -15,8 +15,8 @@
 
 use bdp_primitives::{
     Guards,
-    BdpError, ConditionKind, FieldPath, ListCondition, Filter, MatchKind, Page,
-    PrimitiveCapabilities, RawJson, Rev,
+    BdpError, ConditionKind, FieldPath, JsonPatch, ListCondition, Filter, MatchKind, Page,
+    PrimitiveCapabilities, RawJson, Resource, Rev,
 };
 use bytes::Bytes;
 use serde_json::json;
@@ -43,6 +43,22 @@ fn need<T>(
         Ok(br) if br.not_implemented => Err(Outcome::Fail(format!("{op}: advertised but returned not_implemented"))),
         Ok(br) => br.value.ok_or_else(|| Outcome::Fail(format!("{op}: ok but no value"))),
         Err(e) => Err(Outcome::Fail(format!("{op}: unexpected error {e:?}"))),
+    }
+}
+
+/// The rep's `body` as JSON. `errors.rs` carries its own `tri!`/`need`, and `core.rs`'s `eqp` and
+/// `bead_props` are private to that module, so the guard cases here read the body directly.
+fn body_json(rep: &Resource) -> Result<serde_json::Value, Outcome> {
+    serde_json::from_slice(rep.body.0.as_ref())
+        .map_err(|e| Outcome::Fail(format!("rep body is not JSON: {e}")))
+}
+
+fn body_is(rep: &Resource, want: &serde_json::Value, what: &str) -> Result<(), Outcome> {
+    let got = body_json(rep)?;
+    if &got == want {
+        Ok(())
+    } else {
+        Err(Outcome::Fail(format!("{what}: expected {want}, got {got}")))
     }
 }
 
@@ -87,6 +103,79 @@ fn delete_if_rev_mismatch<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Ou
         }
         // the correct rev deletes
         tri!(need(s.delete(rid.clone(), Guards::if_revision(good)).await, "delete(correct if_rev)"));
+        Outcome::Pass
+    })
+}
+
+/// `patch` with a non-matching `if_rev` is rejected as `RevisionMismatch`, and `patch` with the
+/// correct rev applies. The MIRROR of `errors/delete-if-rev-mismatch`, and it did not exist until
+/// now: `patch` advertises `if_match` in [[core.lumen#PatchCaps]] exactly as `delete` does, and
+/// nothing asserted it. `CapSet::patch_if_match` was captured for this and read by nothing, so the
+/// flag was dead because the TEST was missing, not because the flag was spurious.
+///
+/// Why a stale guard must fault rather than quietly win: optimistic concurrency on `patch` is the
+/// only thing standing between two concurrent readers-modifiers and a lost update. `put` overwrites
+/// wholesale and the loser can at least see its own value gone; a `patch` that ignores its guard
+/// merges into a state the caller never read, and the result is a document neither writer intended
+/// with both writes reporting success.
+///
+/// THE FINAL READ IS THE LOAD-BEARING ASSERTION, and that is measured rather than asserted. Three
+/// mutations, each run against inmem's three columns:
+///
+/// ```text
+///   A  guard ignored entirely          -> FAIL "wrong if_rev patch unexpectedly succeeded"
+///                                         (the status check catches this one)
+///   B  fault correctly, apply anyway   -> NO FAILURE. Not because the assertion is weak: inmem's
+///                                         `commit` keeps an undo journal and rolls back
+///                                         all-or-nothing, so the bug is UNREACHABLE there.
+///   B' same, plus the rollback disabled -> FAIL "body after a refused guarded patch: expected
+///                                         {"v":1}, got {"v":2}" on all three columns, while the
+///                                         STATUS check passed, because the fault was correct.
+/// ```
+///
+/// So the read catches exactly the class a status-only check cannot see, and B shows the class is
+/// excluded today by transactionality rather than by this case. Its standing job is therefore to
+/// catch a REGRESSION in that rollback — and it does, which is worth more than it first appears:
+///
+/// `core/apply-atomic-rollback` and `core/apply-all-or-nothing` cover atomicity directly, but both
+/// SKIP on the Protocol and Mixed transports, since `apply` is not forwarded over the wire. They
+/// run on 3 of 9 columns. This case runs on all 6 versioned columns, so over the wire **it is the
+/// only thing in the suite that would notice a broken rollback at all** — B' failed here on
+/// `protocol` and `mixed` where the dedicated atomicity cases were skipped.
+fn patch_if_rev_mismatch<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome> {
+    Box::pin(async move {
+        let rid = ctx.rid("pifr");
+        let w = tri!(need(
+            s.put(rid.clone(), ctx.body("issue", json!({"v": 1}), json!({})), Guards::default()).await,
+            "put"
+        ));
+        let good = match w.rev {
+            Some(r) => r,
+            None => return Outcome::Fail("versioned put returned no rev to guard on".into()),
+        };
+
+        let patch = |to: i32| {
+            JsonPatch(RawJson(Bytes::from(
+                serde_json::to_vec(&json!([{"op": "replace", "path": "/body/v", "value": to}])).unwrap(),
+            )))
+        };
+
+        let wrong = Rev("conformance-definitely-not-a-real-rev".into());
+        match s.patch(rid.clone(), patch(2), Guards::if_revision(wrong)).await {
+            Err(BdpError::RevisionMismatch { .. }) => {}
+            Err(e) => return Outcome::Fail(format!("wrong if_rev patch: expected RevisionMismatch, got {e:?}")),
+            Ok(_) => return Outcome::Fail("wrong if_rev patch unexpectedly succeeded".into()),
+        }
+
+        // REFUSED MEANS NOT APPLIED. A fault with the mutation already written is the lost update
+        // this guard exists to prevent, and it is invisible to a check that only reads the status.
+        let rep = tri!(need(s.get(&rid, None).await, "get(after refused patch)"));
+        tri!(body_is(&rep, &json!({"v": 1}), "body after a refused guarded patch"));
+
+        // And the correct rev applies.
+        tri!(need(s.patch(rid.clone(), patch(3), Guards::if_revision(good)).await, "patch(correct if_rev)"));
+        let rep = tri!(need(s.get(&rid, None).await, "get(after accepted patch)"));
+        tri!(body_is(&rep, &json!({"v": 3}), "body after an accepted guarded patch"));
         Outcome::Pass
     })
 }
@@ -459,6 +548,11 @@ pub fn cases() -> Vec<Case> {
             id: "errors/create-already-exists",
             requires: Requirements::new(&[Create, Get]),
             run: create_already_exists,
+        },
+        Case {
+            id: "errors/patch-if-rev-mismatch",
+            requires: Requirements::new(&[Patch, Put, Get]).versioned().patch_if_match(),
+            run: patch_if_rev_mismatch,
         },
         Case {
             id: "errors/delete-if-rev-mismatch",

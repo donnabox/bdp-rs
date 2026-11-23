@@ -98,6 +98,10 @@ pub struct CapSet {
     /// Does `create` accept a client-proposed id? Gates `core/create-client-id`, which calls
     /// `create(Some(id), ..)`.
     create_client_id: bool,
+    /// Does `patch` advertise the `if_match` revision guard? Gates `errors/patch-if-rev-mismatch`.
+    /// This flag was here before, dead, because that case did not exist; it is back WITH the case,
+    /// which is the order the note it replaced asked for.
+    patch_if_match: bool,
     delete_if_match: bool,
 }
 
@@ -113,6 +117,7 @@ impl Default for CapSet {
             retains_retirement_record: true,
             create_server_id: false,
             create_client_id: false,
+            patch_if_match: false,
             delete_if_match: false,
         }
     }
@@ -138,12 +143,10 @@ impl CapSet {
                     s.create_client_id = cc.client_proposed_id;
                 }
                 PC::Put(_) => s.present.push(CapKind::Put),
-                // `PatchCaps.if_match` is deliberately NOT captured. It was, as `patch_if_match`,
-                // and nothing read it — because there is no patch-guard case to gate. `delete` has
-                // one (`needs_delete_if_match`); `patch` has none, so capturing the flag would
-                // model a gate that does not exist. If a patch-guard case is ever added, the flag
-                // comes back WITH it, not before it.
-                PC::Patch(_) => s.present.push(CapKind::Patch),
+                PC::Patch(pc) => {
+                    s.present.push(CapKind::Patch);
+                    s.patch_if_match = pc.if_match;
+                }
                 PC::Delete(dc) => {
                     s.present.push(CapKind::Delete);
                     s.delete_if_match = dc.if_match;
@@ -172,6 +175,9 @@ impl CapSet {
     }
     pub(crate) fn create_client_id(&self) -> bool {
         self.create_client_id
+    }
+    pub(crate) fn patch_if_match(&self) -> bool {
+        self.patch_if_match
     }
     pub(crate) fn delete_if_match(&self) -> bool {
         self.delete_if_match
@@ -207,6 +213,8 @@ pub struct Requirements {
     pub needs_versioned: bool,
     /// Case needs `delete` to advertise the `if_match` revision guard.
     pub needs_delete_if_match: bool,
+    /// Case needs `patch` to advertise the `if_match` revision guard.
+    pub needs_patch_if_match: bool,
     /// Case needs terminal deletion — the `Tombstones` capability. Skipped on a scope that frees
     /// the id, where the same read is a 404 rather than a 410.
     pub needs_tombstones: bool,
@@ -236,6 +244,10 @@ impl Requirements {
     // It comes back WITH such a case, not before one.
     pub(crate) fn delete_if_match(mut self) -> Self {
         self.needs_delete_if_match = true;
+        self
+    }
+    pub(crate) fn patch_if_match(mut self) -> Self {
+        self.needs_patch_if_match = true;
         self
     }
     pub(crate) fn tombstones(mut self) -> Self {
@@ -287,6 +299,9 @@ pub fn gate(req: &Requirements, caps: &CapSet) -> Option<String> {
     }
     if req.needs_delete_if_match && !caps.delete_if_match() {
         return Some("unsupported: delete does not advertise if_match".to_string());
+    }
+    if req.needs_patch_if_match && !caps.patch_if_match() {
+        return Some("unsupported: patch does not advertise if_match".to_string());
     }
     if req.needs_tombstones && caps.id_model() != IdModel::Permanent {
         return Some("relaxed: scope declares idModel: reusable (a delete frees the id)".to_string());
