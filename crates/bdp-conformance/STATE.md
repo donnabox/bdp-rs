@@ -490,6 +490,33 @@ If the catalog moves, the lib's 52-row tripwire fires at `cargo test` and the de
 the cases are touched. `check-generated.py` (hers) and `denominator()` (mine) are two halves of ONE
 mechanism now, not independent gates. `biome.json` is co-owned — keep BOTH exclusions on any merge.
 
+## #404 IS FROZEN (2026-11-23) — no more commits unless CI reports an actual failure
+**My own process failure, and the important one of the day.** Donna asked Lydia this morning why the gate
+had not landed. The answer is that I kept improving it.
+- **MECHANISM, verified:** `.github/workflows/ci.yml:9-11` sets `concurrency.group:
+  ci-${{ github.workflow }}-${{ github.ref }}` with **`cancel-in-progress: true`**, and `implementation`
+  + the four Vitest lanes take ~10 min. A push inside that window kills the in-flight verification and
+  restarts the clock. `conformance.yml` has NO concurrency block, which is why the gate job kept
+  reporting green while the long lanes were being cancelled underneath it — a misleading signal.
+- **ACTUAL COST — one cancelled run, not four** (`gh run list --branch connie/conformance-scaffold`):
+  `231e2b24` failure → `2693ba01` **CANCELLED** → `b41db03a` success → `29baf50e` success →
+  `4d33a950` **CANCELLED** → `a05b124d` **SUCCESS** → `1bde5dbd` conformance success, CI in_progress.
+  So only `4d33a950` lost its verification to my next push. **`a05b124d` reached FULL green**, which
+  matters for the merge call: the PR has been completely green at THREE heads (`b41db03a`, `29baf50e`,
+  `a05b124d`), the last of those carrying almost all the hardening. The hardening is verified, not
+  unverified. Lydia's "every time you reach green you improve something and green evaporates" overstates
+  the count; her conclusion is still right.
+- **THE REAL LESSON IS NOT CI CHURN, IT IS WHAT I WAS OPTIMIZING.** Everything after `29baf50e` was
+  hardening by my own description, and hardening belongs in a follow-up PR once the gate is ON MAIN,
+  where it stops blocking everyone waiting on the pin. I was pinning merged commits and waiting for a
+  merge **I never actually asked for** — Donna's "land mine on #404" authorized the push, and I treated
+  that as the finish line instead of asking for the merge decision. A PR that is MERGEABLE and green is
+  done; further polish is cost, not progress. **Ask for the merge when the thing is ready.**
+- **RULE: do not push to a PR whose long lanes are mid-flight.** Check `gh run list` first; if a run is
+  `in_progress`, either wait or accept that the push voids it. And never report "CI re-running" as a
+  neutral status when the push itself caused the restart.
+- Lydia is taking the merge decision to Donna now. Freeze holds until CI fails or Donna rules.
+
 ## Holds still in force
 Donna's go for `gastownhall/bdp` is GIVEN and spent on #404 (push + land authorized there). A NEW
 authority ask is still required to author anywhere else in that repo. Commit locally with explicit
