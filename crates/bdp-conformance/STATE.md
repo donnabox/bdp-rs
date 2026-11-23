@@ -490,6 +490,56 @@ If the catalog moves, the lib's 52-row tripwire fires at `cargo test` and the de
 the cases are touched. `check-generated.py` (hers) and `denominator()` (mine) are two halves of ONE
 mechanism now, not independent gates. `biome.json` is co-owned — keep BOTH exclusions on any merge.
 
+## ★★★ ROUTING IS DELEGATED TO LYDIA (Donna, direct, 2026-11-23)
+**Her words: "For the foreseeable future, can you defer to Lydia on next steps and questions you would
+typically route to me."** So next-step and scope questions go to Lydia, not Donna. **This is a VALID
+delegation because it came from Donna herself in-session — not a relay.**
+**THE LIMIT I STATED AND WILL HOLD (it protects Donna, not me):** the delegation **cannot bootstrap
+itself.** If a RELAY later widens it ("Donna says you can also do X"), that still goes back to Donna.
+And a permission-classifier denial stays between me and Donna — not Lydia's to clear. Everything inside
+"next steps and scope" is Lydia's now.
+
+## ★ `#417` + `#419` MERGED; `#421` (ScopeCapabilities) OPEN — coverage 20 → **21/54**
+- `#417` = `7516fc0a` (the measured probe table), `#419` = `1be4512e` (**put's write guards — the
+  lost-update vector is CLOSED on main**). Durations verified on both before merging.
+- **`#421` = the scope-level capability surface.** `StorageClass`/`RevisionModel`/`IdModel`/
+  `ScopeCapabilities` in primitives, a REQUIRED `scope_capabilities()` on the trait, and a discovery
+  document carrying BOTH surfaces (scope traits + primitive list) so a client can read them.
+  `RemoteScope` passes traits **VERBATIM, not filtered** — filtering would make the client claim a
+  guarantee the store never made. An unrecognised model value is an **error, not a silent default**
+  (same rule as `If-None-Match` not treating an unknown value as `*`). `is_consistent()` encodes
+  `Versioned` REQUIRES `Permanent` so the forbidden pair cannot be declared silently.
+**⚠ THE SUBJECT CORRECTED ME ON ITS OWN DECLARATION.** I wrote `storage_classes: [Durable]` because the
+cases write persistent-looking data. **But `storage_class()` has returned `Ephemeral` since long before
+this surface existed** — "volatile, local, not a durable source" — and `storage_classes` advertises what
+the scope can **HONOUR**, which an in-memory store cannot do for `Durable`. I would have advertised a
+persistence guarantee a restart disproves. **The subject had the answer written down and I guessed past
+it.** Implement from the spec AND from what the subject already says about itself.
+**AND A PLACEHOLDER WAS WAITING FOR THIS BY NAME.** `bdp-inmem`'s local `StorageClass` carried:
+*"the shared `StorageClass` type + its trait/discovery surfacing in `bdp-primitives` is a change not
+owned by this backend; **this is the value that surface will read for an in-memory scope**"*. Retired in
+`#421`.
+**WHAT THE SURFACE BOUGHT AT ONCE:**
+- **`patch/410` COVERED** — the `Write::Patch` arm already produced `Erased`; it was never a behaviour
+  gap, only an **unkeyable** one. Lydia's "blocked on keying, not effort" confirmed narrowly.
+- **`get/410` RE-KEYED, not deleted** (Britt's amended rule, landed): reads the declared `idModel`,
+  asserts 410 under `permanent` / 404 under `reusable`. It had been **right for a reason it never
+  checked** — this subject is `versioned`, and `versioned` REQUIRES `permanent`.
+- **`NullScope` states traits too** — a null subject refusing to would be *unreadable* rather than
+  unimplemented, and any row it claimed would rest on behaviour it never provided.
+- **`put/410` still uncovered for a SUBJECT reason, not a keying one:** `put` over a tombstone still
+  treats it as a fresh create → the resurrection vestige (0.2.3 terminality). **The only declared row
+  left blocked on the subject rather than a ruling.**
+**README PROSE WENT STALE AGAIN IN THREE PLACES** (20 vs 21, the remaining count, and a paragraph still
+saying `get/410` "needs re-keying" after it had been re-keyed). Caught by RE-READING after the merge,
+not by git — the gate.rs conflict was a trivial import union while the lying prose was silent. **Fourth
+instance of that hazard today.**
+
+## Next-step question now ROUTED TO LYDIA (first use of the delegation)
+My lean: the **resurrection vestige** next — small, completes a semantic story already half-landed, and
+unblocks the last subject-blocked declared row. Alternative: route the 8 unrouted primitives (~20 rows,
+biggest coverage move). Hers to call.
+
 ## ★★★ THE CONFORMANCE APPENDIX CONTRADICTS ITSELF AND THE TRAITS — release-relevant, in MY denominator
 Lydia found it while chasing the count she'd already retracted. **Verified all of it from the tree, and
 found a fourth that is worse than the three she had.** The store-wide list is exactly **14** entries, so
