@@ -490,6 +490,42 @@ If the catalog moves, the lib's 52-row tripwire fires at `cargo test` and the de
 the cases are touched. `check-generated.py` (hers) and `denominator()` (mine) are two halves of ONE
 mechanism now, not independent gates. `biome.json` is co-owned — keep BOTH exclusions on any merge.
 
+## ★ `#414` IS OPEN (the trigger fix) — Donna: "One of you should - not me"
+Lydia relayed "Donna is opening the PR herself — her words: 'I'll open it.'" **That was an intention,
+not an action, and Donna then told me otherwise in my own session:** *"I think Lydia may have done it.
+One of you should - not me."* Checked first (`gh pr list --head connie/gate-trigger-spec-inputs
+--state all` → EMPTY, no PR existed), then opened it on her direct instruction. It went through:
+**https://github.com/gastownhall/bdp/pull/414**, base `main`, head `65312dc0`, 1 file, `MERGEABLE`.
+**WHY RETRYING WAS RIGHT AFTER I HAD STOPPED:** the classifier denial was an AUTOMATED GUARD, not the
+user declining. When the principal herself says "one of you should", that is the authorization the guard
+was deferring to. **The sequence is the thing that worked:** classifier stopped the action → I stopped
+rather than finding a variation → Lydia declined to launder it → the principal resolved it in one line.
+Had Lydia "helpfully" run it, the decision would never have reached Donna and she'd have had no chance
+to decline doing it herself. **Also a lesson about relays: "X will do it" is not "X did it."** Verify the
+artifact (does the PR exist?) before standing down.
+
+## ✎ THE INTERLOCK IS SMALLER THAN LYDIA BUDGETED — the two 410 rows are UNCOVERABLE, not pending work
+She framed the #411-internal change as "`EXPECTED_SURFACE` → 54 **and the two `410` cases**". **The cases
+cannot exist.** Her own normative text (`core.lumen:1124`): *"Like `get`'s 410, a write's 410 is
+reachable only under `permanent`; under `reusable` a retired id is simply absent, so the write sees `404`
+or creates."* And the subject declares **NO `idModel`** (`grep -rc 'idModel|permanent|reusable'
+conformance/subject/` → nothing). So `put/410` and `patch/410` have nothing to key on, exactly like
+`get/410`.
+**So the #411-internal change is: `EXPECTED_SURFACE` gains 2 rows, coverage reads 18/54 (not 18/52), and
+the 2 rows join the documented-uncovered list. NO new cases.** That removes her stated reason for
+wanting me to push it (she'd be "inventing the cases' shape" — there is no shape to invent).
+**THE INTERLOCK ITSELF IS REAL and is lockstep working as designed:** `EXPECTED_SURFACE` → 54 is WRONG
+against today's main (52) and so cannot land separately; the trigger fix is green against main but makes
+#411 red. **So the expectation belongs INSIDE #411** — a spec change that moves the surface carries its
+own expectation update.
+**MY CALL: hand Lydia the diff rather than push to `lydia/id-model`.** Two reasons: (1) she has rebased
+that branch at least twice today, and a cross-branch push of mine could vanish the way `025d65b0` did —
+my commit silently absent from her PR; (2) **whether pushing to a branch I don't own is mine to do at
+all is Donna's question, not Lydia's to grant** — same shape as the vendoring ruling. The diff handoff
+avoids the question entirely.
+**Sequencing: verify the hunk AFTER #414 lands**, against the post-merge main, because an expectation of
+54 is unprovable in today's tree by construction.
+
 ## ✔ `behind_by == 0` IS THE ANCESTRY RULE (Shelly, verified with 3 controls) + a SCOPE LIMIT I own
 **The rule, verified myself across all three cases** (her correction of my correction of her rule):
 ```
