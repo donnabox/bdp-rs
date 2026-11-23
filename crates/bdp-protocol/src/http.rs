@@ -19,7 +19,13 @@ use tokio::net::TcpStream;
 #[derive(Debug)]
 pub struct HttpRequest {
     pub method: String,
-    pub path: String, // percent-DECODED path, no query string
+    /// The path component EXACTLY as received, before percent-decoding and with no query string.
+    /// Routing must use this one: the action fence `/-/` is matched pre-decode (core.lumen D.1), so
+    /// deciding the route from `path` below would let a `%2D` segment forge a fence.
+    pub raw_path: String,
+    /// The percent-DECODED path. For logging and for code that wants the literal id text; never for
+    /// finding the fence.
+    pub path: String,
     pub query: HashMap<String, String>,
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
@@ -31,6 +37,12 @@ impl HttpRequest {
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case(name))
             .map(|(_, v)| v.as_str())
+    }
+
+    /// The request's media type, with any `;parameters` stripped and lowercased.
+    pub fn content_type(&self) -> Option<String> {
+        self.header("content-type")
+            .map(|v| v.split(';').next().unwrap_or("").trim().to_ascii_lowercase())
     }
 }
 
@@ -243,7 +255,7 @@ pub async fn read_request(stream: &mut TcpStream) -> Result<HttpRequest, HttpErr
     let headers = parse_headers(&header_block);
     let len = content_length(&headers);
     let body = read_body(stream, &mut buf, head_end, len).await?;
-    Ok(HttpRequest { method, path: pct_decode(&raw_path), query, headers, body })
+    Ok(HttpRequest { method, path: pct_decode(&raw_path), raw_path, query, headers, body })
 }
 
 pub async fn write_response(stream: &mut TcpStream, resp: &HttpResponse) -> Result<(), HttpError> {
@@ -348,12 +360,19 @@ fn reason_phrase(status: u16) -> &'static str {
         400 => "Bad Request",
         404 => "Not Found",
         406 => "Not Acceptable",
+        405 => "Method Not Allowed",
         409 => "Conflict",
         410 => "Gone",
         412 => "Precondition Failed",
+        413 => "Content Too Large",
+        414 => "URI Too Long",
+        415 => "Unsupported Media Type",
         422 => "Unprocessable Entity",
+        429 => "Too Many Requests",
+        431 => "Request Header Fields Too Large",
         500 => "Internal Server Error",
         501 => "Not Implemented",
+        503 => "Service Unavailable",
         _ => "Status",
     }
 }

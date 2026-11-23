@@ -1,9 +1,19 @@
-//! Wire DTOs (serde) mirroring the BDP JSON rep at pin `b555931c`, plus conversions to/from
-//! the runtime-native `bdp_primitives` types. The conversions are where trait↔wire friction
-//! shows up — each awkward spot is tagged `FRICTION:` and logged in `NOTES.md`.
+//! Wire DTOs (serde) for the BDP JSON representation at pin `aa439827` (v0.2.3), plus conversions
+//! to and from the runtime-native `bdp_primitives` types.
 //!
-//! DTOs live HERE, not in `bdp-primitives`: the shared trait stays free of serde/wire concerns,
-//! and this crate owns the whole impedance-matching layer.
+//! DTOs live HERE, not in `bdp-primitives`: the shared trait stays free of serde/wire concerns, and
+//! this crate owns the whole impedance-matching layer.
+//!
+//! The v0.2.3 wire is ROOT-ADDRESSED and the envelope is FIXED AND CLOSED. A representation is
+//! `rep<T>`: `{id, type, body, …}` with `authority`, `metadata`, `provenance`, `createdAt` and
+//! `storageClass` optional. There is no `Bead | Generic` discrimination any more — that was the
+//! pre-0.2.2 shape, and the externally-tagged wrapper it forced (`{"Bead": …}`) was never
+//! conformant. One shape serves every resource, which is the whole point of the uniform envelope.
+//!
+//! Three friction points the old spike carried are GONE, and it is worth saying why:
+//!   * the `Bead`/`Generic` tag — the envelope is uniform, so there is nothing to tag;
+//!   * the fabricated `storageClass` — it is a real optional envelope member now;
+//!   * `properties` vs `body` — the body is `body`, at the root, with no remapping.
 
 use std::sync::Arc;
 
@@ -26,12 +36,28 @@ fn value_to_raw(v: &RawValue) -> p::RawJson {
     p::RawJson(Bytes::copy_from_slice(v.get().as_bytes()))
 }
 
-fn opt_raw_to_value(r: &p::RawJson) -> Option<Box<RawValue>> {
-    if r.0.is_empty() {
-        None
-    } else {
-        Some(raw_to_value(r))
+fn opt_raw_to_value(r: &Option<p::RawJson>) -> Option<Box<RawValue>> {
+    match r {
+        Some(j) if !j.0.is_empty() => Some(raw_to_value(j)),
+        _ => None,
     }
+}
+
+// Inside an INTERNALLY-TAGGED enum (`#[serde(tag = "kind")]`) serde buffers the content before
+// dispatching on the tag, and that buffer cannot reproduce a `RawValue` — deserializing one fails
+// with "invalid type: newtype struct". So the tagged arms below carry `serde_json::Value` instead of
+// raw bytes. The round-trip stays faithful for what they hold (filter operands and JSON Patch
+// documents): only byte-level formatting is lost, never structure or order of the patch ops.
+
+fn raw_to_json(r: &p::RawJson) -> serde_json::Value {
+    if r.0.is_empty() {
+        return serde_json::Value::Null;
+    }
+    serde_json::from_slice(&r.0).unwrap_or(serde_json::Value::Null)
+}
+
+fn json_to_raw(v: &serde_json::Value) -> p::RawJson {
+    p::RawJson(Bytes::from(serde_json::to_vec(v).unwrap_or_else(|_| b"null".to_vec())))
 }
 
 // ---- ResourceId <-> { scope?, id, rev? } ---------------------------------------
@@ -48,9 +74,11 @@ pub struct WireResourceId {
 impl WireResourceId {
     pub fn from_trait(r: &p::ResourceId) -> Self {
         Self {
+            // `Scope::This` has no wire token: absence means the operating scope, which is exactly
+            // the spec's `null` arm of the Scope decoder ring.
             scope: match &r.scope {
-                p::Scope::This => None, // FRICTION: `This` has no wire token; absence = operating scope
-                p::Scope::Web => Some("web".to_string()),
+                p::Scope::This => None,
+                p::Scope::Web => Some("uri".to_string()),
                 p::Scope::Named(n) => Some(n.0.to_string()),
             },
             id: r.id.0.to_string(),
@@ -61,7 +89,8 @@ impl WireResourceId {
         p::ResourceId {
             scope: match self.scope.as_deref() {
                 None => p::Scope::This,
-                Some("web") => p::Scope::Web,
+                // The literal `"uri"` arm: the id is itself an absolute URI.
+                Some("uri") | Some("web") | Some("WEB") => p::Scope::Web,
                 Some(other) => p::Scope::Named(p::ScopeName(Arc::from(other))),
             },
             id: p::Id(Arc::from(self.id.as_str())),
@@ -70,51 +99,12 @@ impl WireResourceId {
     }
 }
 
-// ---- CreateRequest (body of create/put) ----------------------------------------
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct WireCreateRequest {
-    pub kind: String,
-    #[serde(rename = "type")]
-    pub r#type: WireResourceId,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub id: Option<WireResourceId>, // caller-proposed identity (unpinned)
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub properties: Option<Box<RawValue>>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub metadata: Option<Box<RawValue>>,
-}
-
-impl WireCreateRequest {
-    pub fn from_body(id: Option<&p::Id>, body: &p::CreateBody) -> Self {
-        Self {
-            kind: body.kind.0.to_string(),
-            r#type: WireResourceId::from_trait(&body.r#type),
-            id: id.map(|i| WireResourceId { scope: None, id: i.0.to_string(), rev: None }),
-            properties: opt_raw_to_value(&body.properties),
-            metadata: opt_raw_to_value(&body.metadata),
-        }
-    }
-    /// The proposed id (if any) and the CreateBody. FRICTION: the wire carries `id` inside the
-    /// body AND (for put) in the URL; the trait splits `create(Option<Id>, CreateBody)` vs
-    /// `put(ResourceId, CreateBody)`, so the id lives in different places per op.
-    pub fn into_body(self) -> (Option<p::Id>, p::CreateBody) {
-        let proposed = self.id.map(|w| p::Id(Arc::from(w.id.as_str())));
-        let body = p::CreateBody {
-            kind: p::Kind(Arc::from(self.kind.as_str())),
-            r#type: self.r#type.to_trait(),
-            properties: self.properties.as_deref().map(value_to_raw).unwrap_or_default(),
-            metadata: self.metadata.as_deref().map(value_to_raw).unwrap_or_default(),
-        };
-        (proposed, body)
-    }
-}
-
 // ---- Provenance -----------------------------------------------------------------
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WireProvenance {
     pub principals: Vec<Box<RawValue>>,
+    /// 0.2.3 dropped the `"revive"` basis with the resurrection vestige.
     pub inception: String,
     #[serde(rename = "committedAt")]
     pub committed_at: String,
@@ -131,7 +121,6 @@ impl WireProvenance {
             inception: match pr.inception {
                 p::Inception::Create => "create",
                 p::Inception::Import => "import",
-                p::Inception::Revive => "revive",
                 p::Inception::Unknown => "unknown",
             }
             .to_string(),
@@ -146,7 +135,7 @@ impl WireProvenance {
             inception: match self.inception.as_str() {
                 "create" => p::Inception::Create,
                 "import" => p::Inception::Import,
-                "revive" => p::Inception::Revive,
+                // An older peer may still send `"revive"`; it reads back as Unknown.
                 _ => p::Inception::Unknown,
             },
             committed_at: p::Timestamp(Arc::from(self.committed_at.as_str())),
@@ -156,135 +145,331 @@ impl WireProvenance {
     }
 }
 
-// ---- representation (get response: Bead | Generic) ------------------------------
+// ---- rep<any> — the one representation shape ------------------------------------
 
+/// `rep<any>` on the wire. The members are FIXED and CLOSED: a domain type contributes only `body`,
+/// never a new envelope member. `id`, `type` and `body` are always present; the rest is optional and
+/// omitted when absent, so a reader can tell "no metadata" from "empty metadata".
 #[derive(Debug, Clone, Serialize, Deserialize)]
-// Externally tagged (`{"Bead": {...}}` / `{"Generic": {...}}`). FRICTION: (a) the spec
-// discriminates Bead|Generic STRUCTURALLY (by shape / `kind`), not by an envelope tag — a
-// conformant decoder wouldn't see this wrapper; (b) serde's *internally* tagged form can't
-// round-trip the raw-JSON (`RawValue`) property/metadata bodies, which forced this choice.
-pub enum WireRepresentation {
-    Bead(WireBead),
-    Generic(WireGeneric),
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct WireBead {
-    pub kind: String,
+pub struct WireRep {
     pub id: WireResourceId,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub authority: Option<WireResourceId>,
+    /// The type PATH (`PathString`) — `issue/task` for a bead, `text/plain` for content.
     #[serde(rename = "type")]
-    pub r#type: WireResourceId,
-    #[serde(rename = "storageClass")]
-    pub storage_class: Box<RawValue>, // FRICTION: trait Representation::Bead has NO storageClass;
-                                      // the server fabricates one here and the client drops it.
-    pub properties: Box<RawValue>,
-    pub metadata: Box<RawValue>,
-    pub provenance: WireProvenance,
-    #[serde(rename = "createdAt")]
-    pub created_at: String,
+    pub r#type: String,
+    pub body: Box<RawValue>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub metadata: Option<Box<RawValue>>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub provenance: Option<WireProvenance>,
+    #[serde(rename = "createdAt", skip_serializing_if = "Option::is_none", default)]
+    pub created_at: Option<String>,
+    #[serde(rename = "storageClass", skip_serializing_if = "Option::is_none", default)]
+    pub storage_class: Option<String>,
+}
+
+fn storage_class_str(sc: p::StorageClass) -> &'static str {
+    match sc {
+        p::StorageClass::Durable => "durable",
+        p::StorageClass::Ephemeral => "ephemeral",
+        p::StorageClass::Intrinsic => "intrinsic",
+    }
+}
+
+fn storage_class_from(s: &str) -> Option<p::StorageClass> {
+    match s {
+        "durable" => Some(p::StorageClass::Durable),
+        "ephemeral" => Some(p::StorageClass::Ephemeral),
+        "intrinsic" => Some(p::StorageClass::Intrinsic),
+        _ => None, // an unknown class is dropped rather than guessed
+    }
+}
+
+impl WireRep {
+    pub fn from_trait(r: &p::Resource) -> Self {
+        Self {
+            id: WireResourceId::from_trait(&r.id),
+            authority: r.authority.as_ref().map(WireResourceId::from_trait),
+            r#type: r.r#type.0.to_string(),
+            body: raw_to_value(&r.body),
+            metadata: opt_raw_to_value(&r.metadata),
+            provenance: r.provenance.as_ref().map(WireProvenance::from_trait),
+            created_at: r.created_at.as_ref().map(|t| t.0.to_string()),
+            storage_class: r.storage_class.map(|sc| storage_class_str(sc).to_string()),
+        }
+    }
+
+    pub fn to_trait(&self) -> p::Resource {
+        p::Resource {
+            id: self.id.to_trait(),
+            authority: self.authority.as_ref().map(|a| a.to_trait()),
+            r#type: p::Kind(Arc::from(self.r#type.as_str())),
+            body: value_to_raw(&self.body),
+            metadata: self.metadata.as_deref().map(value_to_raw),
+            provenance: self.provenance.as_ref().map(|pr| pr.to_trait()),
+            created_at: self.created_at.as_ref().map(|s| p::Timestamp(Arc::from(s.as_str()))),
+            storage_class: self.storage_class.as_deref().and_then(storage_class_from),
+        }
+    }
+}
+
+// ---- CreateBody — the create/put request body -----------------------------------
+
+/// The `create` / `put` body: the rep envelope minus the identity (which rides the request line).
+/// `create` input is CLOSED — an envelope member Core does not define is REFUSED, not ignored, which
+/// `deny_unknown_fields` enforces here. That does not reach inside `body`/`metadata`, which Core
+/// does not interpret.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireCreateBody {
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub authority: Option<WireResourceId>,
+    #[serde(rename = "type")]
+    pub r#type: String,
+    pub body: Box<RawValue>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub metadata: Option<Box<RawValue>>,
+}
+
+impl WireCreateBody {
+    pub fn from_trait(b: &p::CreateBody) -> Self {
+        Self {
+            authority: b.authority.as_ref().map(WireResourceId::from_trait),
+            r#type: b.r#type.0.to_string(),
+            body: raw_to_value(&b.body),
+            metadata: opt_raw_to_value(&b.metadata),
+        }
+    }
+    pub fn into_trait(self) -> p::CreateBody {
+        p::CreateBody {
+            authority: self.authority.as_ref().map(|a| a.to_trait()),
+            r#type: p::Kind(Arc::from(self.r#type.as_str())),
+            body: value_to_raw(&self.body),
+            metadata: self.metadata.as_deref().map(value_to_raw),
+        }
+    }
+}
+
+// ---- the write Envelope — the ONE place an envelope appears on a write -----------
+
+/// The OPTIONAL, advertised body-form spill (`POST /{id}/-/{put|patch|delete}`, media type
+/// `application/vnd.bdp.envelope+json`). It exists only for a guard too large for the URL budget,
+/// and it is the ONE place a write carries an envelope around its payload. For `put` it carries the
+/// FULL representation, never a bare body. The `If-Match`/`If-None-Match` guards keep riding their
+/// headers even here — only `precondition` spills.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WireEnvelope {
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub precondition: Option<Box<RawValue>>,
+    /// `put` only — the full representation.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub representation: Option<WireCreateBody>,
+    /// `patch` only — the JSON Patch.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub patch: Option<Box<RawValue>>,
+}
+
+/// `application/vnd.bdp.envelope+json` — the body-form spill media type.
+pub const ENVELOPE_MEDIA_TYPE: &str = "application/vnd.bdp.envelope+json";
+/// `application/json-patch+json` — REQUIRED for a direct `patch`; another type faults 415, so RFC
+/// 7396 merge-patch is never silently applied.
+pub const JSON_PATCH_MEDIA_TYPE: &str = "application/json-patch+json";
+
+// ---- ServiceDescriptor — the discovery signpost (GET /) -------------------------
+
+/// A thin signpost: the protocol version and typed links to the rest. The fixed PATHS are
+/// load-bearing; these links are the optional convenience that mirrors them.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WireServiceDescriptor {
+    /// The protocol version this service speaks.
+    pub bdp: String,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub scope: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub base: Option<String>,
+    pub links: Vec<WireLink>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct WireGeneric {
-    pub kind: String,
-    pub id: WireResourceId,
-    #[serde(rename = "contentType")]
-    pub content_type: String,
-    pub body: Box<RawValue>,
-    pub provenance: WireProvenance,
+pub struct WireLink {
+    pub rel: String,
+    pub href: String,
 }
 
-fn synth_storage_class() -> Box<RawValue> {
-    RawValue::from_string(r#"{"durable":{"versioned":true}}"#.to_string()).unwrap()
+/// The relation names D.2 fixes. `service-desc` and `service-meta` are the RFC 8631 registered
+/// relations; the changefeed uses the BDP extension relation, never a bare `changes` token.
+pub const REL_SERVICE_DESC: &str = "service-desc";
+pub const REL_SERVICE_META: &str = "service-meta";
+pub const REL_CHANGES: &str = "tag:bdp.dev,2026:rel/changes";
+
+// ---- Filter — the flat-AND grammar, on the query string -------------------------
+// `list.where` and the `precondition` write guard are the SAME grammar (0.2.3 renamed `ListFilter`
+// to `Filter` for exactly this reason), so one lowering serves both: URL-encoded JSON in a query
+// parameter. Encoding it once here is what keeps the read filter and the state guard from drifting.
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind")]
+pub enum WireCondition {
+    #[serde(rename = "compare")]
+    Compare { field: Vec<String>, op: String, value: serde_json::Value },
+    #[serde(rename = "matches")]
+    Matches { field: Vec<String>, pattern: String, using: String },
+    #[serde(rename = "has")]
+    Has { field: Vec<String> },
+    #[serde(rename = "missing")]
+    Missing { field: Vec<String> },
+    #[serde(rename = "contains")]
+    Contains { field: Vec<String>, value: serde_json::Value },
+    #[serde(rename = "containsAny")]
+    ContainsAny { field: Vec<String>, values: Vec<serde_json::Value> },
+    #[serde(rename = "excludes")]
+    Excludes { field: Vec<String>, value: serde_json::Value },
+    #[serde(rename = "isType")]
+    IsType { r#type: String, exact: bool },
 }
 
-impl WireRepresentation {
-    pub fn from_trait(rep: &p::Representation) -> Self {
-        match rep {
-            p::Representation::Bead {
-                id, kind, r#type, created_at, properties, metadata, provenance,
-            } => WireRepresentation::Bead(WireBead {
-                kind: kind.0.to_string(),
-                id: WireResourceId::from_trait(id),
-                r#type: WireResourceId::from_trait(r#type),
-                storage_class: synth_storage_class(),
-                properties: raw_to_value(properties),
-                metadata: raw_to_value(metadata),
-                provenance: WireProvenance::from_trait(provenance),
-                created_at: created_at.0.to_string(),
-            }),
-            p::Representation::Resource { id, content_type, body, provenance } => {
-                let body_json = match body {
-                    p::Body::Text(t) => RawValue::from_string(
-                        serde_json::to_string(t).unwrap_or_else(|_| "\"\"".to_string()),
-                    )
-                    .unwrap(),
-                    p::Body::Binary(b) => RawValue::from_string(
-                        serde_json::to_string(&String::from_utf8_lossy(b).into_owned())
-                            .unwrap_or_else(|_| "\"\"".to_string()),
-                    )
-                    .unwrap(),
-                };
-                WireRepresentation::Generic(WireGeneric {
-                    kind: "generic".to_string(),
-                    id: WireResourceId::from_trait(id),
-                    content_type: content_type.0.to_string(),
-                    body: body_json,
-                    provenance: WireProvenance::from_trait(provenance),
-                })
+fn op_str(op: p::CompareOp) -> &'static str {
+    match op {
+        p::CompareOp::Eq => "eq",
+        p::CompareOp::Ne => "ne",
+        p::CompareOp::Lt => "lt",
+        p::CompareOp::Le => "le",
+        p::CompareOp::Gt => "gt",
+        p::CompareOp::Ge => "ge",
+        p::CompareOp::In => "in",
+    }
+}
+
+fn op_from(s: &str) -> Option<p::CompareOp> {
+    Some(match s {
+        "eq" => p::CompareOp::Eq,
+        "ne" => p::CompareOp::Ne,
+        "lt" => p::CompareOp::Lt,
+        "le" => p::CompareOp::Le,
+        "gt" => p::CompareOp::Gt,
+        "ge" => p::CompareOp::Ge,
+        "in" => p::CompareOp::In,
+        _ => return None,
+    })
+}
+
+fn match_str(m: p::MatchKind) -> &'static str {
+    match m {
+        p::MatchKind::Substring => "substring",
+        p::MatchKind::Glob => "glob",
+        p::MatchKind::Regex => "regex",
+    }
+}
+
+fn match_from(s: &str) -> Option<p::MatchKind> {
+    Some(match s {
+        "substring" => p::MatchKind::Substring,
+        "glob" => p::MatchKind::Glob,
+        "regex" => p::MatchKind::Regex,
+        _ => return None,
+    })
+}
+
+impl WireCondition {
+    pub fn from_trait(c: &p::ListCondition) -> Self {
+        use p::ListCondition as C;
+        let f = |fp: &p::FieldPath| fp.0.clone();
+        match c {
+            C::Compare { field, op, value } => WireCondition::Compare {
+                field: f(field),
+                op: op_str(*op).to_string(),
+                value: raw_to_json(value),
+            },
+            C::Matches { field, pattern, using } => WireCondition::Matches {
+                field: f(field),
+                pattern: pattern.clone(),
+                using: match_str(*using).to_string(),
+            },
+            C::Has { field } => WireCondition::Has { field: f(field) },
+            C::Missing { field } => WireCondition::Missing { field: f(field) },
+            C::Contains { field, value } => {
+                WireCondition::Contains { field: f(field), value: raw_to_json(value) }
             }
-            // FRICTION: `Representation` is `#[non_exhaustive]`; a variant added upstream has no
-            // wire mapping until this crate learns it. The spike degrades to an empty Generic.
-            other => WireRepresentation::Generic(WireGeneric {
-                kind: "unknown".to_string(),
-                id: WireResourceId::from_trait(other.id()),
-                content_type: "application/octet-stream".to_string(),
-                body: RawValue::from_string("null".to_string()).unwrap(),
-                provenance: WireProvenance {
-                    principals: vec![],
-                    inception: "unknown".to_string(),
-                    committed_at: String::new(),
-                    previous_revision: None,
-                    message: None,
-                },
-            }),
+            C::ContainsAny { field, values } => WireCondition::ContainsAny {
+                field: f(field),
+                values: values.iter().map(raw_to_json).collect(),
+            },
+            C::Excludes { field, value } => {
+                WireCondition::Excludes { field: f(field), value: raw_to_json(value) }
+            }
+            C::IsType { r#type, exact } => {
+                WireCondition::IsType { r#type: r#type.0.clone(), exact: *exact }
+            }
         }
     }
 
-    pub fn to_trait(self) -> p::Representation {
-        match self {
-            WireRepresentation::Bead(b) => p::Representation::Bead {
-                id: b.id.to_trait(),
-                kind: p::Kind(Arc::from(b.kind.as_str())),
-                r#type: b.r#type.to_trait(),
-                created_at: p::Timestamp(Arc::from(b.created_at.as_str())),
-                properties: value_to_raw(&b.properties),
-                metadata: value_to_raw(&b.metadata),
-                provenance: b.provenance.to_trait(),
-                // b.storage_class intentionally dropped — no home on the trait.
+    /// `None` for a condition this crate cannot represent faithfully — dropped rather than
+    /// mis-encoded, since a silently-weakened filter would return rows the caller excluded.
+    pub fn into_trait(self) -> Option<p::ListCondition> {
+        use p::ListCondition as C;
+        let fp = p::FieldPath;
+        Some(match self {
+            WireCondition::Compare { field, op, value } => C::Compare {
+                field: fp(field),
+                op: op_from(&op)?,
+                value: json_to_raw(&value),
             },
-            WireRepresentation::Generic(g) => p::Representation::Resource {
-                id: g.id.to_trait(),
-                content_type: p::MediaType(Arc::from(g.content_type.as_str())),
-                body: p::Body::Text(g.body.get().to_string()),
-                provenance: g.provenance.to_trait(),
+            WireCondition::Matches { field, pattern, using } => C::Matches {
+                field: fp(field),
+                pattern,
+                using: match_from(&using)?,
             },
-        }
+            WireCondition::Has { field } => C::Has { field: fp(field) },
+            WireCondition::Missing { field } => C::Missing { field: fp(field) },
+            WireCondition::Contains { field, value } => {
+                C::Contains { field: fp(field), value: json_to_raw(&value) }
+            }
+            WireCondition::ContainsAny { field, values } => C::ContainsAny {
+                field: fp(field),
+                values: values.iter().map(json_to_raw).collect(),
+            },
+            WireCondition::Excludes { field, value } => {
+                C::Excludes { field: fp(field), value: json_to_raw(&value) }
+            }
+            WireCondition::IsType { r#type, exact } => {
+                C::IsType { r#type: p::RelativeId(r#type), exact }
+            }
+        })
     }
 }
 
-// ---- BDP-* protocol-meta headers (Lydia's provisional envelope convention) -------
-// The `BdpResult` envelope splits payload (body) from protocol-meta. Lydia's scheme: protocol
-// meta → `BDP-*` response headers, data → body, outcome → status. This prototypes the header
-// half so the envelope actually ROUND-TRIPS (NOTES §E: previously dropped). Extends the
-// appendix's existing `BDP-Cause/Provenance/Transaction/Metadata` header family.
+/// Encode a `Filter` as the compact JSON that rides a query parameter (`?where=`, `?precondition=`).
+/// The caller percent-encodes it.
+pub fn filter_to_json(f: &p::Filter) -> String {
+    let wire: Vec<WireCondition> = f.0.iter().map(WireCondition::from_trait).collect();
+    serde_json::to_string(&wire).unwrap_or_else(|_| "[]".to_string())
+}
+
+/// Decode a query parameter back to a `Filter`. A condition this crate cannot represent makes the
+/// whole decode fail rather than silently widen the filter.
+pub fn filter_from_json(s: &str) -> Result<p::Filter, String> {
+    let wire: Vec<WireCondition> =
+        serde_json::from_str(s).map_err(|e| format!("filter is not valid: {e}"))?;
+    let mut out = Vec::with_capacity(wire.len());
+    for c in wire {
+        match c.into_trait() {
+            Some(cond) => out.push(cond),
+            None => return Err("filter carries a condition this peer cannot represent".into()),
+        }
+    }
+    Ok(p::Filter(out))
+}
+
+// ---- BDP-* protocol-meta headers (D.5 / D.6) ------------------------------------
+// The body is the value alone; the context rides in the headers. One header per member, each at
+// most once, hyphens never underscores.
 
 pub fn protocol_to_headers(meta: &p::ProtocolMeta) -> Vec<(String, String)> {
     let mut h = Vec::new();
-    // (a) RATIFIED: rev rides as the entity `ETag` (quoted) — rev IS an ETag by construction
-    // (opaque, equality-only, = content hash), so standard HTTP caching / If-Match just works.
-    // BDP-Rev is dropped as redundant. (A rev that is NOT the response entity's own would need a
-    // distinct header — not hit in this spike; flagged in BINDING.md.)
+    // D.6: the resource's Rev is a STRONG entity-tag, double-quoted, so `If-Match: "<Rev>"` is a
+    // conformant ETag check. A `rev` IS an ETag by construction (opaque, equality-only), which is
+    // why there is no BDP-Rev beside it.
     if let Some(rev) = &meta.rev {
         h.push(("ETag".into(), format!("\"{}\"", rev.0)));
     }
@@ -294,11 +479,11 @@ pub fn protocol_to_headers(meta: &p::ProtocolMeta) -> Vec<(String, String)> {
     if let Some(txn) = &meta.transaction {
         h.push(("BDP-Transaction".into(), txn.0.to_string()));
     }
-    // (c) RATIFIED: base64url (no padding) — same encoding works in the header and in `?after=`.
+    // base64url (no padding): the same encoding works in the header and in `?after=`.
     if let Some(cur) = &meta.cursor {
         h.push(("BDP-Cursor".into(), crate::http::b64url_encode(&cur.0)));
     }
-    // (b) RATIFIED: one `BDP-Warning` header line per warning (HTTP multi-value; no comma-ambiguity).
+    // One `BDP-Warning` line per warning (HTTP multi-value; no comma ambiguity).
     for w in &meta.warnings {
         h.push(("BDP-Warning".into(), format!("{}: {}", w.code, w.detail)));
     }
@@ -330,92 +515,29 @@ pub fn protocol_from_headers(resp: &crate::http::HttpResponse) -> p::ProtocolMet
     m
 }
 
-// ---- Write (apply write-set arm) ------------------------------------------------
-// Externally tagged with the spec's arm names (bCreate/bPut/bPatch/bDelete). 1:1 with the
-// trait's `Write` enum — a clean seam (NOTES §F noted this alignment).
+// ---- Problem (RFC 9457) ---------------------------------------------------------
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub enum WireWrite {
-    #[serde(rename = "bCreate")]
-    Create { draft: WireCreateRequest },
-    #[serde(rename = "bPut")]
-    Put { resource: WireResourceId, body: WireCreateRequest },
-    #[serde(rename = "bPatch")]
-    Patch {
-        resource: WireResourceId,
-        patch: Box<RawValue>,
-        #[serde(rename = "ifMatch", skip_serializing_if = "Option::is_none", default)]
-        if_match: Option<String>,
-    },
-    #[serde(rename = "bDelete")]
-    Delete {
-        resource: WireResourceId,
-        #[serde(rename = "ifMatch", skip_serializing_if = "Option::is_none", default)]
-        if_match: Option<String>,
-    },
+/// The problem-type URI for a BDP problem code (D.9): one stable `tag:` URI per code. A `tag:` URI
+/// (RFC 4151) identifies without being dereferenceable, which RFC 9457 §3.1.1 permits — so this is
+/// NOT an `https://` URL that would imply a fetchable document.
+pub fn problem_type_uri(code: &str) -> String {
+    format!("tag:bdp.dev,2026:problem/{code}")
 }
-
-impl WireWrite {
-    pub fn from_trait(w: &p::Write) -> Self {
-        match w {
-            p::Write::Create { id, body } => WireWrite::Create {
-                draft: WireCreateRequest::from_body(id.as_ref(), body),
-            },
-            p::Write::Put { target, body } => WireWrite::Put {
-                resource: WireResourceId::from_trait(target),
-                body: WireCreateRequest::from_body(None, body),
-            },
-            p::Write::Patch { target, patch, if_rev } => WireWrite::Patch {
-                resource: WireResourceId::from_trait(target),
-                patch: raw_to_value(&patch.0),
-                if_match: if_rev.as_ref().map(|r| r.0.to_string()),
-            },
-            p::Write::Delete { target, if_rev } => WireWrite::Delete {
-                resource: WireResourceId::from_trait(target),
-                if_match: if_rev.as_ref().map(|r| r.0.to_string()),
-            },
-        }
-    }
-
-    pub fn into_trait(self) -> p::Write {
-        match self {
-            WireWrite::Create { draft } => {
-                let (id, body) = draft.into_body();
-                p::Write::Create { id, body }
-            }
-            WireWrite::Put { resource, body } => {
-                let (_id, body) = body.into_body();
-                p::Write::Put { target: resource.to_trait(), body }
-            }
-            WireWrite::Patch { resource, patch, if_match } => p::Write::Patch {
-                target: resource.to_trait(),
-                patch: p::JsonPatch(value_to_raw(&patch)),
-                if_rev: if_match.map(|s| p::Rev(Arc::from(s.as_str()))),
-            },
-            WireWrite::Delete { resource, if_match } => p::Write::Delete {
-                target: resource.to_trait(),
-                if_rev: if_match.map(|s| p::Rev(Arc::from(s.as_str()))),
-            },
-        }
-    }
-}
-
-// ---- Problem (RFC 9457 error body) ----------------------------------------------
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WireProblem {
+    /// The stable problem-type URI (RFC 9457 standard member).
     pub r#type: String,
     pub title: String,
     pub status: u16,
+    /// BDP EXTENSION member — the machine-readable code a client branches on.
     pub code: String,
+    /// BDP EXTENSION member.
     pub retry: String,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub detail: Option<String>,
-    // RFC 9457 extension members. Populated per problem type so a client can branch on the general
-    // `code` yet still see the specifics (not just a prose `detail`):
-    //   - `limit-exceeded`: which advertised bound (`capability`/`limit`);
-    //   - `constraint-violation`: which constraint (`constraint` discriminator, e.g. "uniqueness"),
-    //     plus `property` and the existing holder (`conflicts_with`) for uniqueness (Lydia §70).
+    // Further extension members, populated per problem type so a client can branch on the general
+    // `code` yet still see the specifics instead of parsing prose out of `detail`.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub capability: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
@@ -426,91 +548,137 @@ pub struct WireProblem {
     pub property: Option<String>,
     #[serde(rename = "conflictsWith", skip_serializing_if = "Option::is_none", default)]
     pub conflicts_with: Option<String>,
+    /// For `revision-mismatch`: the revision the request expected.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub expected: Option<String>,
 }
 
 impl WireProblem {
-    /// Map a `BdpError` to (http status, Problem body). Structured extension members
-    /// (`capability`/`limit`, `property`/`conflicts_with`) are set per problem type — one `code`
-    /// for the mechanism, precision in the fields (Lydia §69).
+    /// A Problem with just a code and detail — for faults raised by the binding itself (a bad route,
+    /// a wrong media type) rather than by a scope.
+    pub fn of(status: u16, code: &str, title: &str, detail: Option<String>) -> Self {
+        Self {
+            r#type: problem_type_uri(code),
+            title: title.to_string(),
+            status,
+            code: code.to_string(),
+            retry: "never".to_string(),
+            detail,
+            capability: None,
+            limit: None,
+            constraint: None,
+            property: None,
+            conflicts_with: None,
+            expected: None,
+        }
+    }
+
+    /// Map a `BdpError` to its (HTTP status, Problem body) per D.8/D.9. Every code here is from the
+    /// closed D.9 vocabulary — the pre-0.2.3 ad-hoc spellings (`not-found`, `already-exists`,
+    /// `erased`, `unprocessable`, `backend`) are gone.
     pub fn from_error(e: &p::BdpError) -> (u16, Self) {
-        let (mut capability, mut limit, mut constraint, mut property, mut conflicts_with) =
-            (None, None, None, None, None);
+        let mut out;
         let (status, code, title, detail) = match e {
-            p::BdpError::NotFound(id) => (404, "not-found", "Resource not found", Some(format!("{:?}", id))),
-            p::BdpError::Erased { id, at } => (410, "erased", "Resource erased", Some(format!("{:?} at {:?}", id, at))),
-            // Lydia §71: create-fail-if-exists is an EXISTENCE conflict, NOT a declared constraint —
-            // its own 409 code, never `constraint-violation`.
-            p::BdpError::AlreadyExists(id) => (409, "already-exists", "Resource already exists", Some(format!("{:?}", id))),
-            p::BdpError::RevisionMismatch { expected, found, .. } => (
-                412,
-                "revision-mismatch",
-                "Revision precondition failed",
-                Some(format!("expected {:?}, found {:?}", expected, found)),
+            p::BdpError::NotFound(id) => {
+                (404, "resource-not-found", "Resource not found", Some(id_text(id)))
+            }
+            // 410 Gone for a RETIRED id, distinct from 404 for one never used.
+            p::BdpError::Erased { id, at } => (
+                410,
+                "resource-erased",
+                "Resource erased",
+                Some(format!("{} retired at revision {}", id_text(id), at.0)),
             ),
-            // Lydia §70: the whole ConstraintViolation family shares ONE problem code
-            // `constraint-violation` (409, the kebab of the enum category); the specific constraint
-            // is a structured discriminator field, so new constraint types ride the same code
-            // instead of proliferating codes. Uniqueness carries the blessed `property`/`conflictsWith`
-            // (branch point for a client); cycle/cardinality carry the discriminator + detail (their
-            // richer structured fields await the Types co-design with Donna).
+            // ONE id-taken status for all three claims: a `create` collision, a retired id, and a
+            // live alias name — so a client has one id-taken handler.
+            p::BdpError::IdentityTaken(id) => {
+                (409, "identity-taken", "Identity already taken", Some(id_text(id)))
+            }
+            p::BdpError::RevisionMismatch { id, expected, found } => {
+                out = Self::of(412, "revision-mismatch", "Revision precondition failed", None);
+                out.expected = Some(expected.0.to_string());
+                out.detail = Some(format!(
+                    "{}: expected revision {}, found {}",
+                    id_text(id),
+                    expected.0,
+                    found.as_ref().map(|r| r.0.to_string()).unwrap_or_else(|| "none".into())
+                ));
+                return (412, out);
+            }
+            p::BdpError::PreconditionFailed { id, detail } => (
+                412,
+                "precondition-failed",
+                "Precondition failed",
+                Some(format!("{}: {detail}", id_text(id))),
+            ),
+            // 413: an over-budget guard where the scope does not advertise the body-form spill.
+            p::BdpError::RequestTooLarge { capability, detail } => {
+                out = Self::of(413, "request-too-large", "Request too large", Some(detail.clone()));
+                out.capability = Some(capability.clone());
+                return (413, out);
+            }
             p::BdpError::Conflict(c) => {
+                // One `validation-failed` code for the declared-constraint family; the specific
+                // constraint is a structured discriminator, so a new constraint type rides the same
+                // code instead of proliferating codes.
+                out = Self::of(409, "validation-failed", "Constraint violation", None);
                 let msg = match c {
                     p::ConstraintViolation::Uniqueness { fromprop, to } => {
-                        constraint = Some("uniqueness".to_string());
-                        property = Some(fromprop.clone());
-                        conflicts_with = Some(to.id.0.to_string());
+                        out.constraint = Some("uniqueness".to_string());
+                        out.property = Some(fromprop.clone());
+                        out.conflicts_with = Some(to.id.0.to_string());
                         format!("property '{fromprop}' value already held by {}", to.id.0)
                     }
                     p::ConstraintViolation::Cycle { family, from, to } => {
-                        constraint = Some("cycle".to_string());
+                        out.constraint = Some("cycle".to_string());
                         format!("cycle in '{family}': {} -> {}", from.id.0, to.id.0)
                     }
                     p::ConstraintViolation::Cardinality { fromprop, detail } => {
-                        constraint = Some("cardinality".to_string());
-                        property = Some(fromprop.clone());
+                        out.constraint = Some("cardinality".to_string());
+                        out.property = Some(fromprop.clone());
                         format!("{fromprop}: {detail}")
                     }
                 };
-                (409, "constraint-violation", "Constraint violation", Some(msg))
+                out.detail = Some(msg);
+                return (409, out);
             }
-            p::BdpError::Unprocessable(m) => (422, "unprocessable", "Unprocessable request", Some(m.clone())),
-            // Donna-ruled: advertised op, request over its advertised limits → 422 `limit-exceeded`
-            // (NOT 501/not-implemented). Distinct from generic `unprocessable` by the problem code.
-            p::BdpError::LimitExceeded { capability: cap, limit: lim, detail } => {
-                capability = Some(cap.clone());
-                limit = Some(lim.clone());
-                (422, "limit-exceeded", "Request exceeds advertised limits", Some(detail.clone()))
+            p::BdpError::Unprocessable(m) => {
+                (422, "malformed-request", "Malformed request", Some(m.clone()))
             }
-            p::BdpError::CursorExpired(_) => (410, "cursor-expired", "Cursor expired", None),
-            p::BdpError::Backend(m) => (500, "backend", "Backend error", Some(m.clone())),
+            // An advertised op, a request past its advertised bounds: a REJECTION the client fixes
+            // by adjusting the request. Distinct from `capability-not-supported` (not advertised)
+            // and from `malformed-request` (not over-bound).
+            p::BdpError::LimitExceeded { capability, limit, detail } => {
+                out = Self::of(422, "limit-exceeded", "Request exceeds advertised limits", Some(detail.clone()));
+                out.capability = Some(capability.clone());
+                out.limit = Some(limit.clone());
+                return (422, out);
+            }
+            p::BdpError::CursorExpired(_) => {
+                (410, "cursor-expired", "Cursor expired", None)
+            }
+            p::BdpError::Backend(m) => {
+                (503, "temporarily-unavailable", "Service temporarily unavailable", Some(m.clone()))
+            }
         };
-        (
-            status,
-            Self {
-                r#type: format!("https://bdp.dev/problems/{}", code),
-                title: title.to_string(),
-                status,
-                code: code.to_string(),
-                retry: "never".to_string(),
-                detail,
-                capability,
-                limit,
-                constraint,
-                property,
-                conflicts_with,
-            },
-        )
+        (status, Self::of(status, code, title, detail))
     }
 }
 
-// ---- Capabilities (discovery: GET /:capabilities) -------------------------------
-// Externally tagged, lowercase op keys (`{"get":{"selector":false}}`, `{"unversioned":{}}`).
-// Mirrors `bdp_primitives::PrimitiveCapabilities` so the server can advertise its scope's REAL
-// `capabilities()` and a `RemoteScope` can PROXY them. Per Donna's advertised⟹implemented ruling,
-// the wire must faithfully carry the advertised set — INCLUDING the `Unversioned` flag, else an
-// unversioned scope's unpinned refs (`rev = None`) look pinned to the client (Connie finding #1).
+fn id_text(id: &p::ResourceId) -> String {
+    match &id.rev {
+        Some(r) => format!("{}@{}", id.id.0, r.0),
+        None => id.id.0.to_string(),
+    }
+}
+
+// ---- Capabilities (discovery: GET /sys/capabilities) ----------------------------
+// Externally tagged, lowercase op keys. Mirrors `bdp_primitives::PrimitiveCapabilities` so a server
+// advertises its scope's REAL `capabilities()` and a `RemoteScope` can PROXY them. The wire must
+// carry the advertised set faithfully — including the scope-wide markers, else an unversioned
+// scope's unpinned refs look pinned to the client.
 // `PrimitiveCapabilities` is `#[non_exhaustive]`: an unknown future variant has no wire arm and is
-// dropped (`from_trait` returns `None`) rather than silently mis-encoded.
+// DROPPED (`from_trait` returns `None`) rather than mis-encoded.
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum WireCapability {
@@ -539,12 +707,28 @@ pub enum WireCapability {
         #[serde(rename = "serverAllocatesId", default)] server_allocates_id: bool,
         #[serde(rename = "clientProposedId", default)] client_proposed_id: bool,
     },
+    // The 0.2.3 guards, advertised per write op: `ifMatch` = ifRevision, `ifNoneMatch` = ifAbsent
+    // (put only), `precondition` = the Filter state guard, `bodyFormSpill` = the optional body-form
+    // for an over-budget guard.
     #[serde(rename = "put")]
-    Put {},
+    Put {
+        #[serde(rename = "ifMatch", default)] if_match: bool,
+        #[serde(rename = "ifNoneMatch", default)] if_none_match: bool,
+        #[serde(default)] precondition: bool,
+        #[serde(rename = "bodyFormSpill", default)] body_form_spill: bool,
+    },
     #[serde(rename = "patch")]
-    Patch { #[serde(rename = "ifMatch", default)] if_match: bool },
+    Patch {
+        #[serde(rename = "ifMatch", default)] if_match: bool,
+        #[serde(default)] precondition: bool,
+        #[serde(rename = "bodyFormSpill", default)] body_form_spill: bool,
+    },
     #[serde(rename = "delete")]
-    Delete { #[serde(rename = "ifMatch", default)] if_match: bool },
+    Delete {
+        #[serde(rename = "ifMatch", default)] if_match: bool,
+        #[serde(default)] precondition: bool,
+        #[serde(rename = "bodyFormSpill", default)] body_form_spill: bool,
+    },
     #[serde(rename = "apply")]
     Apply {
         #[serde(rename = "maxWrites", skip_serializing_if = "Option::is_none", default)] max_writes: Option<u32>,
@@ -564,6 +748,11 @@ pub enum WireCapability {
     Call { #[serde(rename = "asyncSupported", default)] async_supported: bool },
     #[serde(rename = "aliases")]
     Aliases { #[serde(default)] indexed: bool },
+    /// Terminal deletion: the tombstone is kept, a retired id reads 410 and re-creating it is
+    /// `identity-taken`. Its ABSENCE is the advertised relaxation, so it must survive the wire
+    /// intact — a client that saw it drop would expect 410 from a scope that answers 404.
+    #[serde(rename = "tombstones")]
+    Tombstones {},
     #[serde(rename = "unversioned")]
     Unversioned {},
 }
@@ -593,7 +782,7 @@ fn condition_from_str(s: &str) -> Option<p::ConditionKind> {
         "containsAny" => K::ContainsAny,
         "excludes" => K::Excludes,
         "isType" => K::IsType,
-        _ => return None, // unknown condition kind: drop it rather than invent one
+        _ => return None, // an unknown condition kind: drop it rather than invent one
     })
 }
 
@@ -614,9 +803,22 @@ impl WireCapability {
             C::Pull(x) => WireCapability::Pull { sse: x.sse, jsonl: x.jsonl, filter: x.filter, selector: x.selector },
             C::Export(x) => WireCapability::Export { revisions: x.revisions },
             C::Create(x) => WireCapability::Create { server_allocates_id: x.server_allocates_id, client_proposed_id: x.client_proposed_id },
-            C::Put(_) => WireCapability::Put {},
-            C::Patch(x) => WireCapability::Patch { if_match: x.if_match },
-            C::Delete(x) => WireCapability::Delete { if_match: x.if_match },
+            C::Put(x) => WireCapability::Put {
+                if_match: x.if_match,
+                if_none_match: x.if_none_match,
+                precondition: x.precondition,
+                body_form_spill: x.envelope_spill,
+            },
+            C::Patch(x) => WireCapability::Patch {
+                if_match: x.if_match,
+                precondition: x.precondition,
+                body_form_spill: x.envelope_spill,
+            },
+            C::Delete(x) => WireCapability::Delete {
+                if_match: x.if_match,
+                precondition: x.precondition,
+                body_form_spill: x.envelope_spill,
+            },
             C::Apply(x) => WireCapability::Apply { max_writes: x.max_writes, acyclicity: x.acyclicity },
             C::Import(x) => WireCapability::Import { history_restore: x.history_restore },
             C::Evaluate(x) => WireCapability::Evaluate {
@@ -624,6 +826,7 @@ impl WireCapability {
             },
             C::Call(x) => WireCapability::Call { async_supported: x.async_supported },
             C::Aliases(a) => WireCapability::Aliases { indexed: a.indexed },
+            C::Tombstones(_) => WireCapability::Tombstones {},
             C::Unversioned(_) => WireCapability::Unversioned {},
             _ => return None,
         })
@@ -644,9 +847,15 @@ impl WireCapability {
             WireCapability::Pull { sse, jsonl, filter, selector } => PrimitiveCapabilities::Pull(PullCaps { sse, jsonl, filter, selector }),
             WireCapability::Export { revisions } => PrimitiveCapabilities::Export(ExportCaps { revisions }),
             WireCapability::Create { server_allocates_id, client_proposed_id } => PrimitiveCapabilities::Create(CreateCaps { server_allocates_id, client_proposed_id }),
-            WireCapability::Put {} => PrimitiveCapabilities::Put(PutCaps {}),
-            WireCapability::Patch { if_match } => PrimitiveCapabilities::Patch(PatchCaps { if_match }),
-            WireCapability::Delete { if_match } => PrimitiveCapabilities::Delete(DeleteCaps { if_match }),
+            WireCapability::Put { if_match, if_none_match, precondition, body_form_spill } => {
+                PrimitiveCapabilities::Put(PutCaps { if_match, if_none_match, precondition, envelope_spill: body_form_spill })
+            }
+            WireCapability::Patch { if_match, precondition, body_form_spill } => {
+                PrimitiveCapabilities::Patch(PatchCaps { if_match, precondition, envelope_spill: body_form_spill })
+            }
+            WireCapability::Delete { if_match, precondition, body_form_spill } => {
+                PrimitiveCapabilities::Delete(DeleteCaps { if_match, precondition, envelope_spill: body_form_spill })
+            }
             WireCapability::Apply { max_writes, acyclicity } => PrimitiveCapabilities::Apply(ApplyCaps { max_writes, acyclicity }),
             WireCapability::Import { history_restore } => PrimitiveCapabilities::Import(ImportCaps { history_restore }),
             WireCapability::Evaluate { bdp_ast, bdp_text, lumen_ast, lumen_text, stg_specific } => PrimitiveCapabilities::Evaluate(EvaluateCaps {
@@ -654,6 +863,7 @@ impl WireCapability {
             }),
             WireCapability::Call { async_supported } => PrimitiveCapabilities::Call(CallCaps { async_supported }),
             WireCapability::Aliases { indexed } => PrimitiveCapabilities::Aliases(AliasesCaps { indexed }),
+            WireCapability::Tombstones {} => PrimitiveCapabilities::Tombstones(TombstonesCaps {}),
             WireCapability::Unversioned {} => PrimitiveCapabilities::Unversioned(UnversionedCaps {}),
         }
     }
@@ -669,17 +879,283 @@ pub fn caps_from_wire(wire: Vec<WireCapability>) -> Vec<p::PrimitiveCapabilities
     wire.into_iter().map(WireCapability::into_trait).collect()
 }
 
+// ---- ChangeEvent ----------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WireChangeEvent {
+    pub ordinal: u64,
+    pub at: String,
+    pub subject: WireResourceId,
+    #[serde(rename = "subjectType", skip_serializing_if = "Option::is_none", default)]
+    pub subject_type: Option<String>,
+    pub op: String,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub content: Option<WireChangeContent>,
+    pub transaction: String,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub cause: Option<String>,
+    #[serde(rename = "causedBy", skip_serializing_if = "Option::is_none", default)]
+    pub caused_by: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub provenance: Option<WireProvenance>,
+}
+
+/// The change payload for an Updated event — the ENCODING axis, orthogonal to lifecycle: a full
+/// post-image or a patch delta.
+///
+/// Written as a struct with an explicit `kind` discriminator rather than a `#[serde(tag = "kind")]`
+/// enum, because serde's internal tagging buffers the arm's whole content before dispatching and
+/// that buffer cannot reproduce a nested `RawValue` — and `WireRep.body` is one. The buffering is
+/// TRANSITIVE, so moving the raw bytes one level down does not escape it. The emitted JSON is
+/// byte-identical to the internally-tagged form (`{"kind":"full","representation":{…}}`), which is
+/// what the binding actually specifies; only the Rust encoding differs.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WireChangeContent {
+    /// `"full"` | `"patch"`.
+    pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub representation: Option<WireRep>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub patch: Option<serde_json::Value>,
+}
+
+impl WireChangeContent {
+    fn full(rep: WireRep) -> Self {
+        Self { kind: "full".into(), representation: Some(rep), patch: None }
+    }
+    fn patch(patch: serde_json::Value) -> Self {
+        Self { kind: "patch".into(), representation: None, patch: Some(patch) }
+    }
+}
+
+fn op_to_str(op: p::ChangeOp) -> &'static str {
+    match op {
+        p::ChangeOp::Create => "created",
+        p::ChangeOp::Update => "updated",
+        p::ChangeOp::Delete => "deleted",
+    }
+}
+
+fn op_from_str(s: &str) -> p::ChangeOp {
+    match s {
+        "created" => p::ChangeOp::Create,
+        "deleted" => p::ChangeOp::Delete,
+        _ => p::ChangeOp::Update,
+    }
+}
+
+impl WireChangeEvent {
+    pub fn from_trait(e: &p::ChangeEvent) -> Self {
+        Self {
+            ordinal: e.ordinal.0,
+            at: e.at.0.to_string(),
+            subject: WireResourceId::from_trait(&e.subject),
+            subject_type: e.subject_kind.as_ref().map(|k| k.0.to_string()),
+            op: op_to_str(e.op).to_string(),
+            content: e.content.as_ref().map(|c| match c {
+                p::ChangeContent::Full { representation } => {
+                    WireChangeContent::full(WireRep::from_trait(representation))
+                }
+                p::ChangeContent::Patch { patch } => WireChangeContent::patch(raw_to_json(&patch.0)),
+            }),
+            transaction: e.transaction.0.to_string(),
+            cause: e.cause.as_ref().map(|c| c.0.to_string()),
+            caused_by: e.caused_by.as_ref().map(|c| c.0.to_string()),
+            provenance: e.provenance.as_ref().map(WireProvenance::from_trait),
+        }
+    }
+
+    pub fn into_trait(self) -> p::ChangeEvent {
+        p::ChangeEvent {
+            ordinal: p::Ordinal(self.ordinal),
+            at: p::Timestamp(Arc::from(self.at.as_str())),
+            subject: self.subject.to_trait(),
+            subject_kind: self.subject_type.as_deref().map(|s| p::Kind(Arc::from(s))),
+            op: op_from_str(&self.op),
+            // The `kind` discriminator decides the arm; a payload that does not match it is
+            // dropped rather than guessed at, since a wrong arm would be read as real content.
+            content: self.content.and_then(|c| match (c.kind.as_str(), c.representation, c.patch) {
+                ("full", Some(rep), _) => {
+                    Some(p::ChangeContent::Full { representation: rep.to_trait() })
+                }
+                ("patch", _, Some(patch)) => {
+                    Some(p::ChangeContent::Patch { patch: p::JsonPatch(json_to_raw(&patch)) })
+                }
+                _ => None,
+            }),
+            transaction: p::Transaction(Arc::from(self.transaction.as_str())),
+            cause: self.cause.as_deref().map(|c| p::Cause(Arc::from(c))),
+            caused_by: self.caused_by.as_deref().map(|c| p::Cause(Arc::from(c))),
+            provenance: self.provenance.as_ref().map(|pr| pr.to_trait()),
+        }
+    }
+}
+
+/// `delete` returns a bare `Rev`, and the normative rule is that it lowers to a minimal
+/// self-describing object `{"rev": <Rev>}`, NOT a raw JSON string.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WireRev {
+    pub rev: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::http::HttpResponse;
 
+    fn raw(s: &str) -> p::RawJson {
+        p::RawJson(Bytes::from(s.as_bytes().to_vec()))
+    }
+
+    fn sample() -> p::Resource {
+        p::Resource {
+            id: p::ResourceId::pinned(p::Scope::This, p::Id(Arc::from("note-1")), p::Rev(Arc::from("rev-3"))),
+            authority: Some(p::ResourceId::head(p::Scope::This, p::Id(Arc::from("pkg:issue")))),
+            r#type: p::Kind(Arc::from("issue/task")),
+            body: raw(r#"{"status":"open"}"#),
+            metadata: Some(raw(r#"{"src":"test"}"#)),
+            provenance: Some(p::Provenance {
+                principals: vec![],
+                inception: p::Inception::Create,
+                committed_at: p::Timestamp(Arc::from("2026-11-23T00:00:00Z")),
+                message: None,
+                previous_revision: None,
+            }),
+            created_at: Some(p::Timestamp(Arc::from("2026-11-23T00:00:00Z"))),
+            storage_class: Some(p::StorageClass::Durable),
+        }
+    }
+
     #[test]
-    fn capabilities_roundtrip_through_wire_incl_unversioned_and_limits() {
+    fn rep_is_one_root_addressed_shape_with_no_arm_tag() {
+        let json = serde_json::to_string(&WireRep::from_trait(&sample())).unwrap();
+        // Root-addressed: `type` and `body` sit at the root, with no `Bead`/`Generic` wrapper and no
+        // `properties` remapping.
+        assert!(json.starts_with('{'), "no externally-tagged arm wrapper: {json}");
+        assert!(!json.contains("\"Bead\"") && !json.contains("\"Generic\""));
+        assert!(!json.contains("properties"));
+        assert!(json.contains(r#""type":"issue/task""#));
+        assert!(json.contains(r#""body":{"status":"open"}"#));
+        assert!(json.contains(r#""storageClass":"durable""#));
+
+        let back: WireRep = serde_json::from_str(&json).unwrap();
+        let r = back.to_trait();
+        assert_eq!(&*r.r#type.0, "issue/task");
+        assert_eq!(&*r.id.id.0, "note-1");
+        assert_eq!(r.id.rev.as_ref().unwrap().0.as_ref(), "rev-3");
+        assert_eq!(&*r.authority.unwrap().id.0, "pkg:issue");
+        assert_eq!(r.storage_class, Some(p::StorageClass::Durable));
+    }
+
+    #[test]
+    fn optional_envelope_members_are_omitted_not_defaulted() {
+        // "absent" and "empty" are different: a reader must be able to tell.
+        let mut r = sample();
+        r.metadata = None;
+        r.provenance = None;
+        r.created_at = None;
+        r.storage_class = None;
+        r.authority = None;
+        let json = serde_json::to_string(&WireRep::from_trait(&r)).unwrap();
+        for absent in ["metadata", "provenance", "createdAt", "storageClass", "authority"] {
+            assert!(!json.contains(absent), "{absent} must be omitted, got {json}");
+        }
+        let back: WireRep = serde_json::from_str(&json).unwrap();
+        assert!(back.to_trait().metadata.is_none());
+    }
+
+    #[test]
+    fn create_body_is_closed_and_refuses_an_unknown_envelope_member() {
+        // `create` input is CLOSED: an envelope member Core does not define is refused, not ignored.
+        let ok = r#"{"type":"issue","body":{"a":1}}"#;
+        assert!(serde_json::from_str::<WireCreateBody>(ok).is_ok());
+        let bad = r#"{"type":"issue","body":{"a":1},"kind":"issue"}"#;
+        assert!(
+            serde_json::from_str::<WireCreateBody>(bad).is_err(),
+            "an unknown envelope member must be refused"
+        );
+        // ...but the closure does NOT reach inside `body`, which Core does not interpret.
+        let nested = r#"{"type":"issue","body":{"anything":{"at":"all"}}}"#;
+        assert!(serde_json::from_str::<WireCreateBody>(nested).is_ok());
+    }
+
+    #[test]
+    fn problem_codes_are_the_closed_d9_vocabulary_with_tag_uris() {
+        let cases: Vec<(p::BdpError, u16, &str)> = vec![
+            (p::BdpError::NotFound(rid("x")), 404, "resource-not-found"),
+            (p::BdpError::Erased { id: rid("x"), at: p::Rev(Arc::from("r1")) }, 410, "resource-erased"),
+            (p::BdpError::IdentityTaken(rid("x")), 409, "identity-taken"),
+            (
+                p::BdpError::RevisionMismatch { id: rid("x"), expected: p::Rev(Arc::from("r1")), found: None },
+                412,
+                "revision-mismatch",
+            ),
+            (
+                p::BdpError::PreconditionFailed { id: rid("x"), detail: "no".into() },
+                412,
+                "precondition-failed",
+            ),
+            (
+                p::BdpError::RequestTooLarge { capability: "put".into(), detail: "big".into() },
+                413,
+                "request-too-large",
+            ),
+            (p::BdpError::Unprocessable("bad".into()), 422, "malformed-request"),
+            (p::BdpError::Backend("down".into()), 503, "temporarily-unavailable"),
+        ];
+        // The D.9 list, as the spec spells it.
+        let vocabulary = [
+            "malformed-request", "invalid-parameter", "unauthenticated", "forbidden",
+            "resource-not-found", "resource-pruned", "resource-erased", "revision-mismatch",
+            "precondition-failed", "identity-taken", "validation-failed", "type-not-installed",
+            "cursor-expired", "request-too-large", "limit-exceeded", "rate-limited",
+            "temporarily-unavailable", "capability-not-supported", "callable-not-found",
+            "callable-unavailable", "mode-not-supported", "mode-refused",
+        ];
+        for (err, want_status, want_code) in cases {
+            let (status, prob) = WireProblem::from_error(&err);
+            assert_eq!(status, want_status, "{want_code}");
+            assert_eq!(prob.code, want_code);
+            assert!(vocabulary.contains(&prob.code.as_str()), "{} is not a D.9 code", prob.code);
+            // A stable `tag:` URI per code — never a dereferenceable https URL.
+            assert_eq!(prob.r#type, format!("tag:bdp.dev,2026:problem/{want_code}"));
+            assert!(!prob.r#type.starts_with("http"));
+        }
+    }
+
+    #[test]
+    fn id_taken_and_revision_mismatch_keep_distinct_statuses() {
+        // One id-taken handler (409) vs optimistic concurrency (412) vs the state guard (412 with a
+        // different code) — a client must be able to tell all three apart.
+        let (s1, p1) = WireProblem::from_error(&p::BdpError::IdentityTaken(rid("a")));
+        let (s2, p2) = WireProblem::from_error(&p::BdpError::RevisionMismatch {
+            id: rid("a"),
+            expected: p::Rev(Arc::from("r1")),
+            found: None,
+        });
+        let (s3, p3) = WireProblem::from_error(&p::BdpError::PreconditionFailed {
+            id: rid("a"),
+            detail: "x".into(),
+        });
+        assert_eq!((s1, p1.code.as_str()), (409, "identity-taken"));
+        assert_eq!((s2, p2.code.as_str()), (412, "revision-mismatch"));
+        assert_eq!((s3, p3.code.as_str()), (412, "precondition-failed"));
+        assert_eq!(p2.expected.as_deref(), Some("r1"), "the expected revision is structured");
+        assert_ne!(p2.code, p3.code, "both are 412; the code is what distinguishes them");
+    }
+
+    #[test]
+    fn capabilities_roundtrip_including_the_scope_wide_markers() {
         use p::*;
         let caps = vec![
             PrimitiveCapabilities::Get(GetCaps { selector: true }),
             PrimitiveCapabilities::Create(CreateCaps { server_allocates_id: true, client_proposed_id: false }),
+            PrimitiveCapabilities::Put(PutCaps {
+                if_match: true,
+                if_none_match: true,
+                precondition: true,
+                envelope_spill: false,
+            }),
             PrimitiveCapabilities::Apply(ApplyCaps { max_writes: Some(100), acyclicity: true }),
             PrimitiveCapabilities::List(ListCaps {
                 conditions: vec![ConditionKind::Compare, ConditionKind::IsType],
@@ -687,94 +1163,64 @@ mod tests {
                 sort: true,
                 max_limit: Some(500),
             }),
-            // The flag whose loss is Connie finding #1 — it MUST survive the wire.
+            PrimitiveCapabilities::Tombstones(TombstonesCaps {}),
             PrimitiveCapabilities::Unversioned(UnversionedCaps {}),
-            // aliases capability (resource-model.md §65), with its `indexed` perf hint.
             PrimitiveCapabilities::Aliases(AliasesCaps { indexed: true }),
         ];
-        // Round-trip through the JSON wire form a server would send and a client would parse.
         let bytes = serde_json::to_vec(&caps_to_wire(&caps)).unwrap();
         let back = caps_from_wire(serde_json::from_slice(&bytes).unwrap());
 
-        assert!(back.iter().any(|c| matches!(c, PrimitiveCapabilities::Unversioned(_))), "Unversioned lost over the wire");
-        // limits preserved, not flattened to booleans
+        // The scope-wide markers decide how a client reads EVERY answer, so losing one is worse than
+        // losing an op: `Unversioned` makes unpinned refs look pinned, and `Tombstones` makes a 404
+        // scope look like a 410 one.
+        assert!(back.iter().any(|c| matches!(c, PrimitiveCapabilities::Unversioned(_))), "Unversioned lost");
+        assert!(back.iter().any(|c| matches!(c, PrimitiveCapabilities::Tombstones(_))), "Tombstones lost");
+
+        let put = back.iter().find_map(|c| match c { PrimitiveCapabilities::Put(x) => Some(x), _ => None }).unwrap();
+        assert!(put.if_match && put.if_none_match && put.precondition && !put.envelope_spill);
         let apply = back.iter().find_map(|c| match c { PrimitiveCapabilities::Apply(a) => Some(a), _ => None }).unwrap();
         assert_eq!(apply.max_writes, Some(100));
-        assert!(apply.acyclicity);
         let list = back.iter().find_map(|c| match c { PrimitiveCapabilities::List(l) => Some(l), _ => None }).unwrap();
         assert_eq!(list.conditions, vec![ConditionKind::Compare, ConditionKind::IsType]);
         assert_eq!(list.max_limit, Some(500));
-        let get = back.iter().find_map(|c| match c { PrimitiveCapabilities::Get(g) => Some(g), _ => None }).unwrap();
-        assert!(get.selector);
-        let aliases = back.iter().find_map(|c| match c { PrimitiveCapabilities::Aliases(a) => Some(a), _ => None }).unwrap();
-        assert!(aliases.indexed, "aliases.indexed lost over the wire");
     }
 
     #[test]
-    fn limit_exceeded_maps_to_422_with_code_and_extension_members() {
-        let e = p::BdpError::LimitExceeded {
-            capability: "list".into(),
-            limit: "conditions".into(),
-            detail: "condition kind `containsAny` not advertised".into(),
-        };
-        let (status, prob) = WireProblem::from_error(&e);
-        assert_eq!(status, 422);
-        assert_eq!(prob.code, "limit-exceeded");
-        assert_eq!(prob.capability.as_deref(), Some("list"));
-        assert_eq!(prob.limit.as_deref(), Some("conditions"));
-        // Distinct from generic unprocessable at the SAME status — keyed by the problem code.
-        let (gen_status, gen) = WireProblem::from_error(&p::BdpError::Unprocessable("bad".into()));
-        assert_eq!(gen_status, 422);
-        assert_eq!(gen.code, "unprocessable");
-        assert!(gen.capability.is_none() && gen.limit.is_none());
+    fn a_filter_roundtrips_through_its_query_string_form() {
+        // One lowering serves `list.where` AND the `precondition` guard — that is why 0.2.3 renamed
+        // `ListFilter` to `Filter`, and why drift here would desynchronize the two.
+        let f = p::Filter(vec![
+            p::ListCondition::Compare {
+                field: p::FieldPath(vec!["body".into(), "status".into()]),
+                op: p::CompareOp::Eq,
+                value: raw(r#""open""#),
+            },
+            p::ListCondition::IsType { r#type: p::RelativeId("issue".into()), exact: false },
+            p::ListCondition::Has { field: p::FieldPath(vec!["metadata".into(), "src".into()]) },
+        ]);
+        let encoded = filter_to_json(&f);
+        let back = filter_from_json(&encoded).expect("decodes");
+        assert_eq!(back.0.len(), 3);
+        match &back.0[0] {
+            p::ListCondition::Compare { field, op, .. } => {
+                assert_eq!(field.0, vec!["body".to_string(), "status".to_string()]);
+                assert_eq!(*op, p::CompareOp::Eq);
+            }
+            other => panic!("expected Compare, got {other:?}"),
+        }
+        match &back.0[1] {
+            p::ListCondition::IsType { r#type, exact } => {
+                assert_eq!(r#type.0, "issue");
+                assert!(!exact);
+            }
+            other => panic!("expected IsType, got {other:?}"),
+        }
+        // A filter this peer cannot represent FAILS rather than silently widening.
+        assert!(filter_from_json(r#"[{"kind":"compare","field":["a"],"op":"nonesuch","value":1}]"#).is_err());
     }
 
     #[test]
-    fn uniqueness_conflict_maps_to_constraint_violation_with_discriminator() {
-        use std::sync::Arc;
-        let e = p::BdpError::Conflict(p::ConstraintViolation::Uniqueness {
-            fromprop: "name".into(),
-            to: p::ResourceId::head(p::Scope::This, p::Id(Arc::from("alias-doc-1"))),
-        });
-        let (status, prob) = WireProblem::from_error(&e);
-        assert_eq!(status, 409);
-        // Lydia §70: ONE code for the constraint family; the constraint is a structured discriminator.
-        assert_eq!(prob.code, "constraint-violation");
-        assert_eq!(prob.constraint.as_deref(), Some("uniqueness"));
-        assert_eq!(prob.property.as_deref(), Some("name"));
-        assert_eq!(prob.conflicts_with.as_deref(), Some("alias-doc-1"));
-        // Another constraint in the family rides the SAME code, discriminated by `constraint`
-        // (no separate `conflict` code) — uniqueness-only fields stay unset.
-        let (_, card) = WireProblem::from_error(&p::BdpError::Conflict(p::ConstraintViolation::Cardinality {
-            fromprop: "owner".into(),
-            detail: "too many".into(),
-        }));
-        assert_eq!(card.code, "constraint-violation");
-        assert_eq!(card.constraint.as_deref(), Some("cardinality"));
-        assert!(card.conflicts_with.is_none());
-    }
-
-    #[test]
-    fn existence_and_concurrency_conflicts_keep_their_own_codes() {
-        use std::sync::Arc;
-        // Lydia §71 guardrails: these are NOT declared-constraint violations, so they must NOT
-        // fold into `constraint-violation`.
-        let (s1, exists) = WireProblem::from_error(&p::BdpError::AlreadyExists(
-            p::ResourceId::head(p::Scope::This, p::Id(Arc::from("note-2"))),
-        ));
-        assert_eq!((s1, exists.code.as_str()), (409, "already-exists"));
-        assert!(exists.constraint.is_none());
-
-        let (s2, rev) = WireProblem::from_error(&p::BdpError::RevisionMismatch {
-            id: p::ResourceId::head(p::Scope::This, p::Id(Arc::from("x"))),
-            expected: p::Rev(Arc::from("rev-1")),
-            found: None,
-        });
-        assert_eq!((s2, rev.code.as_str()), (412, "revision-mismatch"));
-    }
-
-    #[test]
-    fn protocol_envelope_roundtrips_through_headers() {
+    fn protocol_context_roundtrips_through_headers() {
         let meta = p::ProtocolMeta {
             rev: Some(p::Rev(Arc::from("rev-9"))),
             head: Some(true),
@@ -786,19 +1232,53 @@ mod tests {
             ],
         };
         let headers = protocol_to_headers(&meta);
-        // (a) rev → ETag (quoted), no BDP-Rev; (b) one BDP-Warning line per warning.
+        // The rev rides as a STRONG, quoted ETag, so `If-Match: "<Rev>"` is a conformant check.
         assert!(headers.iter().any(|(k, v)| k == "ETag" && v == "\"rev-9\""));
-        assert!(!headers.iter().any(|(k, _)| k == "BDP-Rev"));
+        assert!(!headers.iter().any(|(k, _)| k == "BDP-Rev"), "no redundant BDP-Rev");
         assert_eq!(headers.iter().filter(|(k, _)| k == "BDP-Warning").count(), 2);
+        // Header names use hyphens, never underscores.
+        assert!(headers.iter().all(|(k, _)| !k.contains('_')));
 
         let resp = HttpResponse { status: 200, headers, body: vec![] };
         let back = protocol_from_headers(&resp);
         assert_eq!(back.rev.unwrap().0.as_ref(), "rev-9");
         assert_eq!(back.head, Some(true));
         assert_eq!(back.transaction.unwrap().0.as_ref(), "txn-1");
-        assert_eq!(back.cursor.unwrap().0.as_ref(), b"\x00\xffcur"); // (c) base64url round-trips
+        assert_eq!(back.cursor.unwrap().0.as_ref(), b"\x00\xffcur");
         assert_eq!(back.warnings.len(), 2);
-        assert_eq!(back.warnings[0].code, "a");
-        assert_eq!(back.warnings[1].detail, "two");
+    }
+
+    #[test]
+    fn change_events_roundtrip_with_their_lifecycle_and_content_axes() {
+        let ev = p::ChangeEvent {
+            ordinal: p::Ordinal(7),
+            at: p::Timestamp(Arc::from("2026-11-23T00:00:00Z")),
+            subject: rid("note-1"),
+            subject_kind: Some(p::Kind(Arc::from("issue/task"))),
+            op: p::ChangeOp::Update,
+            content: Some(p::ChangeContent::Full { representation: sample() }),
+            transaction: p::Transaction(Arc::from("txn-1")),
+            cause: Some(p::Cause(Arc::from("cause-1"))),
+            caused_by: None,
+            provenance: None,
+        };
+        let json = serde_json::to_string(&WireChangeEvent::from_trait(&ev)).unwrap();
+        assert!(json.contains(r#""op":"updated""#));
+        assert!(json.contains(r#""kind":"full""#), "the content axis is tagged: {json}");
+        let back: WireChangeEvent = serde_json::from_str(&json).unwrap();
+        let e = back.into_trait();
+        assert_eq!(e.op, p::ChangeOp::Update);
+        assert_eq!(e.ordinal.0, 7);
+        assert!(matches!(e.content, Some(p::ChangeContent::Full { .. })));
+
+        // A delete carries explicit provenance and NO post-image.
+        let del = p::ChangeEvent { op: p::ChangeOp::Delete, content: None, ..ev };
+        let json = serde_json::to_string(&WireChangeEvent::from_trait(&del)).unwrap();
+        assert!(json.contains(r#""op":"deleted""#));
+        assert!(!json.contains("content"));
+    }
+
+    fn rid(id: &str) -> p::ResourceId {
+        p::ResourceId::head(p::Scope::This, p::Id(Arc::from(id)))
     }
 }

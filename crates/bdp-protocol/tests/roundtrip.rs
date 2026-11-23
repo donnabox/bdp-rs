@@ -1,181 +1,119 @@
-//! Spike acceptance: stand a `Server` over an in-memory stub `BdpScope` and round-trip
-//! `put` → `get` (plus `create`, a pinned `get`, a missing `get`, and `delete`) through
-//! `RemoteScope` over REAL HTTP on localhost. If a remote scope is drop-in for a local one,
-//! these calls read exactly like local trait calls.
+//! End-to-end wire acceptance for the v0.2.3 HTTP binding (pin `aa439827`).
+//!
+//! These tests stand a [`Server`] over a REAL backend — `bdp-inmem`, the 0.2.3 reference
+//! implementation — and drive it through [`RemoteScope`] over actual HTTP on loopback. That matters:
+//! the old spike tested the wire against a hand-rolled stub, which could only ever prove the wire
+//! agreed with the stub. Here the backend is the same one the Direct conformance column runs, so a
+//! disagreement between Direct and Protocol is a real binding bug rather than a stub artefact.
+//!
+//! Two layers are asserted, because each can be right while the other is wrong:
+//!   * THE TRAIT ROUND-TRIP — `RemoteScope` is a `BdpScope`, so a remote call reads exactly like a
+//!     local one and must produce the same values and the same `BdpError`s.
+//!   * THE WIRE ITSELF — raw HTTP against the server, checking the things the trait hides: the
+//!     method and path (the `/-/` action fence), the status codes, `ETag`, `Location`, the
+//!     `application/problem+json` body and its D.9 `code`. A trait-level assertion cannot catch a
+//!     409 masquerading as a 412.
+//!
+//! Every server runs inside a `tokio::select!` beside the client work, on ONE task, so the trait's
+//! non-`Send` futures are never required to be `Send`.
 
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use bytes::Bytes;
-use tokio::sync::Mutex;
-
+use bdp_inmem::InMemScope;
 use bdp_primitives as p;
 use bdp_primitives::BdpScope;
+use bdp_protocol::http::{send, Outgoing};
 use bdp_protocol::{RemoteScope, Server};
+use bytes::Bytes;
+use serde_json::Value;
 
-// ---- an in-memory stub scope: get / create / put / delete -----------------------
+// ---- harness --------------------------------------------------------------------
 
-#[derive(Default)]
-struct StubScope {
-    store: Mutex<HashMap<String, p::Representation>>,
-    seq: AtomicU64,
+/// Stand a server over a fresh `InMemScope` and run `f` against a connected `RemoteScope`.
+async fn with_remote<F, Fut>(f: F)
+where
+    F: FnOnce(RemoteScope) -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = Server::new(InMemScope::new("test"));
+    let mut done = false;
+    tokio::select! {
+        r = server.serve(listener) => { let _ = r; }
+        () = async {
+            let remote = RemoteScope::connect(addr.to_string()).await.expect("connect");
+            f(remote).await;
+        } => { done = true; }
+    }
+    assert!(done, "the server loop ended before the client work finished");
 }
 
-impl StubScope {
-    fn next_rev(&self) -> p::Rev {
-        let n = self.seq.fetch_add(1, Ordering::SeqCst) + 1;
-        p::Rev(Arc::from(format!("rev-{n}").as_str()))
+/// Stand a server over a fresh `InMemScope` and run `f` against its raw host:port, for assertions
+/// about the wire that the trait deliberately hides.
+async fn with_raw<F, Fut>(f: F)
+where
+    F: FnOnce(String) -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = Server::new(InMemScope::new("test"));
+    let mut done = false;
+    tokio::select! {
+        r = server.serve(listener) => { let _ = r; }
+        () = async {
+            f(addr.to_string()).await;
+            done = true;
+        } => {}
     }
-
-    fn make_bead(&self, id: &p::Id, body: &p::CreateBody, rev: p::Rev) -> p::Representation {
-        p::Representation::Bead {
-            id: p::ResourceId { scope: p::Scope::This, id: id.clone(), rev: Some(rev) },
-            kind: body.kind.clone(),
-            r#type: body.r#type.clone(),
-            created_at: p::Timestamp(Arc::from("2026-11-13T00:00:00Z")),
-            properties: body.properties.clone(),
-            metadata: body.metadata.clone(),
-            provenance: p::Provenance {
-                principals: vec![],
-                inception: p::Inception::Create,
-                committed_at: p::Timestamp(Arc::from("2026-11-13T00:00:00Z")),
-                message: None,
-                previous_revision: None,
-            },
-        }
-    }
-
-    async fn write(&self, id: p::Id, body: p::CreateBody) -> p::BdpResult<p::ResourceId> {
-        let rev = self.next_rev();
-        let rep = self.make_bead(&id, &body, rev.clone());
-        self.store.lock().await.insert(id.0.to_string(), rep);
-        // Write return IS the pinned ref — rev = the minted revision.
-        let reference = p::ResourceId { scope: p::Scope::This, id, rev: Some(rev.clone()) };
-        let mut res = p::BdpResult::ok(reference);
-        res.protocol.rev = Some(rev);
-        res
-    }
+    assert!(done, "the server loop ended before the client work finished");
 }
 
-impl BdpScope for StubScope {
-    fn capabilities(&self) -> Vec<p::PrimitiveCapabilities> {
-        use p::*;
-        // What the stub actually implements below: get/create/put/delete/apply + list. NOT patch —
-        // so a faithful client must not advertise patch (the old hardcoded RemoteScope wrongly did).
-        vec![
-            PrimitiveCapabilities::Get(GetCaps { selector: false }),
-            PrimitiveCapabilities::Create(CreateCaps { server_allocates_id: true, client_proposed_id: true }),
-            PrimitiveCapabilities::Put(PutCaps {}),
-            PrimitiveCapabilities::Delete(DeleteCaps { if_match: false }),
-            PrimitiveCapabilities::Apply(ApplyCaps { max_writes: None, acyclicity: false }),
-            // An op the SERVER implements but RemoteScope does not forward — must be dropped by the
-            // client's intersection (it can't actually serve list over this spike's RemoteScope).
-            PrimitiveCapabilities::List(ListCaps::default()),
-        ]
-    }
+struct Raw {
+    status: u16,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+}
 
-    async fn get(
-        &self,
-        r: &p::ResourceId,
-        _selector: Option<&p::Selector>,
-    ) -> Result<p::BdpResult<p::Representation>, p::BdpError> {
-        let store = self.store.lock().await;
-        match store.get(&r.id.0.to_string()) {
-            Some(rep) => Ok(p::BdpResult::ok(rep.clone())),
-            None => Err(p::BdpError::NotFound(r.clone())),
-        }
+impl Raw {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
     }
-
-    async fn create(
-        &self,
-        id: Option<p::Id>,
-        body: p::CreateBody,
-    ) -> Result<p::BdpResult<p::ResourceId>, p::BdpError> {
-        let id = id.unwrap_or_else(|| p::Id(Arc::from(format!("auto-{}", self.next_rev().0).as_str())));
-        if self.store.lock().await.contains_key(&id.0.to_string()) {
-            // create-fail-if-exists is an EXISTENCE conflict (Lydia §71), NOT a declared Types
-            // constraint — so AlreadyExists, not Conflict/constraint-violation.
-            return Err(p::BdpError::AlreadyExists(p::ResourceId::head(p::Scope::This, id)));
-        }
-        Ok(self.write(id, body).await)
+    fn json(&self) -> Value {
+        serde_json::from_slice(&self.body).unwrap_or(Value::Null)
     }
-
-    async fn put(
-        &self,
-        target: p::ResourceId,
-        body: p::CreateBody,
-    ) -> Result<p::BdpResult<p::ResourceId>, p::BdpError> {
-        Ok(self.write(target.id, body).await)
-    }
-
-    async fn delete(
-        &self,
-        target: p::ResourceId,
-        _if_rev: Option<p::Rev>,
-    ) -> Result<p::BdpResult<p::ResourceId>, p::BdpError> {
-        self.store.lock().await.remove(&target.id.0.to_string());
-        let rev = self.next_rev();
-        let reference = p::ResourceId { scope: p::Scope::This, id: target.id, rev: Some(rev.clone()) };
-        let mut res = p::BdpResult::ok(reference);
-        res.protocol.rev = Some(rev);
-        Ok(res)
-    }
-
-    async fn list(
-        &self,
-        _filter: &p::ListFilter,
-        _page: p::Page,
-    ) -> Result<p::BdpResult<Vec<p::ResourceId>>, p::BdpError> {
-        let store = self.store.lock().await;
-        let refs = store.values().map(|r| r.id().clone()).collect();
-        Ok(p::BdpResult::ok(refs))
-    }
-
-    async fn apply(
-        &self,
-        writes: &[p::Write],
-    ) -> Result<p::BdpResult<Vec<p::ResourceId>>, p::BdpError> {
-        let mut refs = Vec::new();
-        for w in writes {
-            let r = match w {
-                p::Write::Create { id, body } => {
-                    let id = id.clone().unwrap_or_else(|| {
-                        p::Id(Arc::from(format!("auto-{}", self.next_rev().0).as_str()))
-                    });
-                    self.write(id, body.clone()).await.value.unwrap()
-                }
-                p::Write::Put { target, body } => {
-                    self.write(target.id.clone(), body.clone()).await.value.unwrap()
-                }
-                p::Write::Patch { target, .. } => p::ResourceId {
-                    scope: p::Scope::This,
-                    id: target.id.clone(),
-                    rev: Some(self.next_rev()),
-                },
-                p::Write::Delete { target, .. } => {
-                    self.store.lock().await.remove(&target.id.0.to_string());
-                    p::ResourceId { scope: p::Scope::This, id: target.id.clone(), rev: Some(self.next_rev()) }
-                }
-            };
-            refs.push(r);
-        }
-        let mut res = p::BdpResult::ok(refs);
-        // Envelope fields to prove the BDP-* header round-trip carries more than rev.
-        res.protocol.transaction = Some(p::Transaction(Arc::from("txn-apply")));
-        res.protocol.head = Some(true);
-        Ok(res)
+    /// The RFC 9457 problem `code` — the machine-readable member a client branches on.
+    fn code(&self) -> String {
+        self.json().get("code").and_then(Value::as_str).unwrap_or_default().to_string()
     }
 }
 
-// ---- helpers --------------------------------------------------------------------
+async fn raw(host: &str, method: &str, target: &str, ct: Option<&str>, body: &str) -> Raw {
+    let mut headers = Vec::new();
+    if let Some(ct) = ct {
+        headers.push(("content-type".to_string(), ct.to_string()));
+    }
+    let resp = send(Outgoing { method, host, target, headers, body: body.as_bytes().to_vec() })
+        .await
+        .expect("transport");
+    Raw { status: resp.status, headers: resp.headers, body: resp.body }
+}
 
-fn body(kind: &str, props: &str) -> p::CreateBody {
+async fn raw_h(host: &str, method: &str, target: &str, headers: Vec<(&str, &str)>, body: &str) -> Raw {
+    let headers = headers.into_iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+    let resp = send(Outgoing { method, host, target, headers, body: body.as_bytes().to_vec() })
+        .await
+        .expect("transport");
+    Raw { status: resp.status, headers: resp.headers, body: resp.body }
+}
+
+fn body(type_path: &str, body_json: &str) -> p::CreateBody {
     p::CreateBody {
-        kind: p::Kind(Arc::from(kind)),
-        r#type: p::ResourceId::head(p::Scope::This, p::Id(Arc::from("BeadType/task"))),
-        properties: p::RawJson(Bytes::copy_from_slice(props.as_bytes())),
-        metadata: p::RawJson(Bytes::new()),
+        authority: Some(p::ResourceId::head(p::Scope::This, p::Id(Arc::from("pkg:test")))),
+        r#type: p::Kind(Arc::from(type_path)),
+        body: p::RawJson(Bytes::copy_from_slice(body_json.as_bytes())),
+        metadata: None,
     }
 }
 
@@ -183,394 +121,459 @@ fn rid(id: &str) -> p::ResourceId {
     p::ResourceId::head(p::Scope::This, p::Id(Arc::from(id)))
 }
 
-// ---- the acceptance test --------------------------------------------------------
+fn props(r: &p::Resource) -> Value {
+    serde_json::from_slice(&r.body.0).unwrap()
+}
+
+// ---- the trait round-trip -------------------------------------------------------
 
 #[tokio::test]
-async fn put_then_get_roundtrips_over_http() {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = Server::new(StubScope::default()).with_public_base(format!("http://{addr}"));
-
-    // Run the server loop and the client scenario concurrently on one task (no spawn → the
-    // trait's non-Send async futures are fine); the scenario completes and drops the server.
-    let scenario = async {
-        // 0) CONNECT: RemoteScope fetches + proxies the backing scope's capabilities.
-        let remote = RemoteScope::connect(addr.to_string()).await.expect("connect + proxy caps");
-
-        // 1) PUT a bead, then GET it back — the core round-trip.
+async fn the_rep_envelope_survives_the_wire_intact() {
+    with_remote(|remote| async move {
         let w = remote
-            .put(rid("note-1"), body("task", r#"{"title":"hello","done":false}"#))
+            .put(rid("note-1"), body("issue/task", r#"{"status":"open","prio":3}"#), p::Guards::default())
             .await
-            .expect("put ok");
-        let put_rev = w.protocol.rev.clone().expect("put returns a rev");
-        // The write return IS the pinned ref: its id + minted rev, nothing more.
-        let put_ref = w.value.as_ref().unwrap();
-        assert_eq!(put_ref.id.0.as_ref(), "note-1");
-        assert_eq!(put_ref.rev.as_ref().unwrap().0.as_ref(), put_rev.0.as_ref());
+            .unwrap();
+        let reference = w.value.expect("put returns the pinned ref");
+        assert!(reference.rev.is_some(), "a versioned scope returns a PINNED ref over the wire too");
 
-        let got = remote.get(&rid("note-1"), None).await.expect("get ok");
-        let rep = got.value.expect("get has a value");
-        match &rep {
-            p::Representation::Bead { id, kind, properties, .. } => {
-                assert_eq!(id.id.0.as_ref(), "note-1");
-                assert_eq!(id.rev.as_ref().unwrap().0.as_ref(), put_rev.0.as_ref());
-                assert_eq!(kind.0.as_ref(), "task");
-                let v: serde_json::Value = serde_json::from_slice(&properties.0).unwrap();
-                assert_eq!(v["title"], "hello");
-                assert_eq!(v["done"], false);
-            }
-            other => panic!("expected a Bead, got {other:?}"),
-        }
-
-        // 2) Pinned GET at that exact revision still resolves.
-        let pinned = p::ResourceId::pinned(p::Scope::This, p::Id(Arc::from("note-1")), put_rev.clone());
-        let got2 = remote.get(&pinned, None).await.expect("pinned get ok");
-        assert!(got2.value.is_some());
-
-        // 3) CREATE a fresh bead (server allocates nothing here; client proposes the id).
-        let c = remote
-            .create(Some(p::Id(Arc::from("note-2"))), body("task", r#"{"title":"second"}"#))
-            .await
-            .expect("create ok");
-        let c_ref = c.value.as_ref().unwrap();
-        assert_eq!(c_ref.id.0.as_ref(), "note-2");
-        assert!(c_ref.rev.is_some(), "create returns a pinned ref (minted rev)");
-
-        // 3b) CREATE the SAME id again → AlreadyExists (Lydia §71): an existence conflict with its
-        //     own code, NOT constraint-violation (which is for declared Types constraints only).
-        let dup = remote.create(Some(p::Id(Arc::from("note-2"))), body("task", "{}")).await;
-        assert!(matches!(dup, Err(p::BdpError::AlreadyExists(_))), "create-exists → AlreadyExists, got {dup:?}");
-
-        // 4) GET a missing resource → NotFound maps back across the wire.
-        let missing = remote.get(&rid("does-not-exist"), None).await;
-        assert!(matches!(missing, Err(p::BdpError::NotFound(_))), "got {missing:?}");
-
-        // 5) DELETE then GET → gone.
-        remote.delete(rid("note-1"), None).await.expect("delete ok");
-        let after = remote.get(&rid("note-1"), None).await;
-        assert!(matches!(after, Err(p::BdpError::NotFound(_))), "got {after:?}");
-
-        // 6) APPLY a write-set over the `:verb` custom-method route, and assert the BDP-*
-        //    envelope round-trips (transaction + head come back, not just rev).
-        let writes = vec![
-            p::Write::Create {
-                id: Some(p::Id(Arc::from("note-3"))),
-                body: body("task", r#"{"title":"third"}"#),
-            },
-            p::Write::Put { target: rid("note-4"), body: body("task", r#"{"title":"fourth"}"#) },
-        ];
-        let applied = remote.apply(&writes).await.expect("apply ok");
-        let refs = applied.value.as_ref().expect("apply returns refs");
-        assert_eq!(refs.len(), 2);
-        assert_eq!(refs[0].id.0.as_ref(), "note-3");
-        assert!(refs[0].rev.is_some(), "apply returns pinned refs");
-        // Envelope via BDP-Transaction / BDP-Head headers:
-        assert_eq!(applied.protocol.transaction.as_ref().unwrap().0.as_ref(), "txn-apply");
-        assert_eq!(applied.protocol.head, Some(true));
-        // The applied bead is really there.
-        let g3 = remote.get(&rid("note-3"), None).await.expect("get note-3");
-        assert!(g3.value.is_some());
-
-        // 7) Ratified binding details on a raw create: ETag carries the rev (no BDP-Rev), and
-        //    Location is ABSOLUTE (the server was given its public base URL).
-        let host = addr.to_string();
-        let raw = bdp_protocol::http::send(bdp_protocol::http::Outgoing {
-            method: "POST",
-            host: &host,
-            target: "/",
-            headers: vec![("content-type".into(), "application/json".into())],
-            body: br#"{"kind":"task","type":{"id":"BeadType/task"}}"#.to_vec(),
-        })
-        .await
-        .expect("raw create");
-        assert_eq!(raw.status, 201);
-        let loc = raw.header_value("location").expect("Location header");
-        assert!(loc.starts_with("http://"), "absolute Location, got {loc}");
-        assert!(raw.header_value("etag").is_some(), "ETag carries rev");
-        assert!(raw.header_value("bdp-rev").is_none(), "BDP-Rev dropped (redundant with ETag)");
-
-        // 8) CAPABILITY PROXYING (Donna's advertised⟹implemented ruling). RemoteScope advertises
-        //    the backing scope's REAL caps, not a hardcoded guess.
-        let caps = remote.capabilities();
-        let has = |pred: fn(&p::PrimitiveCapabilities) -> bool| caps.iter().any(pred);
-        // forwarded ops the stub advertises come through:
-        assert!(has(|c| matches!(c, p::PrimitiveCapabilities::Get(_))), "caps: {caps:?}");
-        assert!(has(|c| matches!(c, p::PrimitiveCapabilities::Create(_))));
-        assert!(has(|c| matches!(c, p::PrimitiveCapabilities::Put(_))));
-        assert!(has(|c| matches!(c, p::PrimitiveCapabilities::Delete(_))));
-        assert!(has(|c| matches!(c, p::PrimitiveCapabilities::Apply(_))));
-        // Finding #2: the stub does NOT implement patch, so RemoteScope must NOT advertise it
-        // (the old hardcoded cap set wrongly claimed patch → 501 on an advertised op).
-        assert!(!has(|c| matches!(c, p::PrimitiveCapabilities::Patch(_))), "must not advertise unimplemented patch");
-        // The server advertises `list`, but RemoteScope does not forward it, so it must not
-        // re-advertise it — advertised⟹implemented applied to the client.
-        assert!(!has(|c| matches!(c, p::PrimitiveCapabilities::List(_))), "must not advertise an op it can't forward");
-    };
-
-    tokio::select! {
-        r = server.serve(listener) => { r.unwrap(); }
-        _ = scenario => {}
-    }
+        let got = remote.get(&rid("note-1"), None).await.unwrap().value.expect("get");
+        // Every envelope member, not just the body: the whole point of `rep<T>` is that the
+        // envelope is uniform, so losing one member on the wire is losing it for every type.
+        assert_eq!(&*got.r#type.0, "issue/task");
+        assert_eq!(props(&got), serde_json::json!({"status":"open","prio":3}));
+        assert_eq!(&*got.authority.expect("authority").id.0, "pkg:test");
+        assert!(got.created_at.is_some(), "createdAt survived");
+        assert!(got.provenance.is_some(), "provenance survived");
+        assert_eq!(got.id.rev, reference.rev, "the read resolves to the revision the write minted");
+    })
+    .await;
 }
 
-// ---- Finding #1: an UNVERSIONED scope's flag must survive to the client -----------
+#[tokio::test]
+async fn deletion_is_terminal_across_the_wire() {
+    with_remote(|remote| async move {
+        remote.put(rid("doomed"), body("issue", "{}"), p::Guards::default()).await.unwrap();
+        remote.delete(rid("doomed"), p::Guards::default()).await.unwrap();
 
-#[derive(Default)]
-struct UnversionedStub {
-    store: Mutex<HashMap<String, p::Representation>>,
+        // 410 for a RETIRED id, 404 for one never used — the distinction 0.2.3 introduced, and the
+        // one a client needs to tell "gone" from "never here".
+        match remote.get(&rid("doomed"), None).await {
+            Err(p::BdpError::Erased { .. }) => {}
+            other => panic!("a retired id must read Erased (410) over the wire; got {other:?}"),
+        }
+        match remote.get(&rid("never-existed"), None).await {
+            Err(p::BdpError::NotFound(_)) => {}
+            other => panic!("an unused id must read NotFound (404); got {other:?}"),
+        }
+        // And the identity is not revivable: a `put` over it is identity-taken, not a resurrection.
+        match remote.put(rid("doomed"), body("issue", "{}"), p::Guards::default()).await {
+            Err(p::BdpError::IdentityTaken(r)) => assert_eq!(&*r.id.0, "doomed"),
+            other => panic!("put over a retired id must be IdentityTaken; got {other:?}"),
+        }
+    })
+    .await;
 }
 
-impl BdpScope for UnversionedStub {
-    fn capabilities(&self) -> Vec<p::PrimitiveCapabilities> {
-        use p::*;
-        // No revision identity: rev is None everywhere. The Unversioned flag is the only signal
-        // the client has that unpinned refs are EXPECTED (not a bug).
-        vec![
-            PrimitiveCapabilities::Get(GetCaps { selector: false }),
-            PrimitiveCapabilities::Put(PutCaps {}),
-            PrimitiveCapabilities::Unversioned(UnversionedCaps {}),
-        ]
-    }
+#[tokio::test]
+async fn all_three_guards_ride_the_request_line() {
+    with_remote(|remote| async move {
+        let w = remote
+            .put(rid("g1"), body("issue", r#"{"status":"open"}"#), p::Guards::default())
+            .await
+            .unwrap();
+        let rev = w.value.unwrap().rev.expect("minted rev");
 
-    async fn get(
-        &self,
-        r: &p::ResourceId,
-        _selector: Option<&p::Selector>,
-    ) -> Result<p::BdpResult<p::Representation>, p::BdpError> {
-        let store = self.store.lock().await;
-        match store.get(&r.id.0.to_string()) {
-            Some(rep) => Ok(p::BdpResult::ok(rep.clone())),
-            None => Err(p::BdpError::NotFound(r.clone())),
+        // ifRevision — matching applies, stale is 412 revision-mismatch.
+        remote
+            .put(rid("g1"), body("issue", r#"{"status":"wip"}"#), p::Guards::if_revision(rev.clone()))
+            .await
+            .expect("a matching ifRevision applies");
+        match remote
+            .put(rid("g1"), body("issue", r#"{"status":"nope"}"#), p::Guards::if_revision(rev))
+            .await
+        {
+            Err(p::BdpError::RevisionMismatch { .. }) => {}
+            other => panic!("a stale ifRevision must be RevisionMismatch; got {other:?}"),
         }
-    }
+        // The refused write changed nothing.
+        let got = remote.get(&rid("g1"), None).await.unwrap().value.unwrap();
+        assert_eq!(props(&got), serde_json::json!({"status":"wip"}));
 
-    async fn put(
-        &self,
-        target: p::ResourceId,
-        body: p::CreateBody,
-    ) -> Result<p::BdpResult<p::ResourceId>, p::BdpError> {
-        // Unpinned (rev = None) everywhere — the defining property of an unversioned scope.
-        let rep = p::Representation::Bead {
-            id: p::ResourceId { scope: p::Scope::This, id: target.id.clone(), rev: None },
-            kind: body.kind.clone(),
-            r#type: body.r#type.clone(),
-            created_at: p::Timestamp(Arc::from("2026-11-13T00:00:00Z")),
-            properties: body.properties.clone(),
-            metadata: body.metadata.clone(),
-            provenance: p::Provenance {
-                principals: vec![],
-                inception: p::Inception::Create,
-                committed_at: p::Timestamp(Arc::from("2026-11-13T00:00:00Z")),
-                message: None,
-                previous_revision: None,
-            },
+        // ifAbsent — create-if-absent, colliding with ONE id-taken code.
+        match remote.put(rid("g1"), body("issue", "{}"), p::Guards::if_absent()).await {
+            Err(p::BdpError::IdentityTaken(_)) => {}
+            other => panic!("ifAbsent over a live id must be IdentityTaken; got {other:?}"),
+        }
+        remote
+            .put(rid("g2"), body("issue", "{}"), p::Guards::if_absent())
+            .await
+            .expect("ifAbsent over an absent id applies");
+
+        // precondition — the state guard, in the same Filter grammar `list.where` uses.
+        let want = |status: &str| p::Guards {
+            precondition: Some(p::Filter(vec![p::ListCondition::Compare {
+                field: p::FieldPath(vec!["body".into(), "status".into()]),
+                op: p::CompareOp::Eq,
+                value: p::RawJson(Bytes::from(format!("\"{status}\""))),
+            }])),
+            ..Default::default()
         };
-        self.store.lock().await.insert(target.id.0.to_string(), rep);
-        Ok(p::BdpResult::ok(p::ResourceId { scope: p::Scope::This, id: target.id, rev: None }))
-    }
+        match remote.put(rid("g1"), body("issue", r#"{"status":"x"}"#), want("closed")).await {
+            Err(p::BdpError::PreconditionFailed { .. }) => {}
+            other => panic!("a missed precondition must be PreconditionFailed; got {other:?}"),
+        }
+        remote
+            .put(rid("g1"), body("issue", r#"{"status":"done"}"#), want("wip"))
+            .await
+            .expect("a satisfied precondition applies");
+        let got = remote.get(&rid("g1"), None).await.unwrap().value.unwrap();
+        assert_eq!(props(&got), serde_json::json!({"status":"done"}));
+    })
+    .await;
 }
 
 #[tokio::test]
-async fn unversioned_capability_proxies_over_http() {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = Server::new(UnversionedStub::default());
+async fn patch_is_root_addressed_over_the_wire() {
+    with_remote(|remote| async move {
+        remote
+            .put(rid("p1"), body("issue", r#"{"status":"open","tags":["a"]}"#), p::Guards::default())
+            .await
+            .unwrap();
+        let patch = p::JsonPatch(p::RawJson(Bytes::from_static(
+            br#"[{"op":"replace","path":"/body/status","value":"closed"},
+                 {"op":"add","path":"/body/tags/-","value":"b"},
+                 {"op":"replace","path":"/type","value":"issue/bug"}]"#,
+        )));
+        remote.patch(rid("p1"), patch, p::Guards::default()).await.unwrap();
 
-    let scenario = async {
-        let remote = RemoteScope::connect(addr.to_string()).await.expect("connect + proxy caps");
+        let got = remote.get(&rid("p1"), None).await.unwrap().value.unwrap();
+        assert_eq!(props(&got), serde_json::json!({"status":"closed","tags":["a","b"]}));
+        // `/type` is mutated by the patch and by nothing else — there is no separate argument.
+        assert_eq!(&*got.r#type.0, "issue/bug");
+    })
+    .await;
+}
 
-        // Finding #1: the Unversioned flag survives server → wire → client.
+#[tokio::test]
+async fn capabilities_proxy_the_backend_including_the_scope_wide_markers() {
+    with_remote(|remote| async move {
         let caps = remote.capabilities();
+        // inmem is versioned AND terminal, so it advertises Tombstones and NOT Unversioned. A client
+        // reads these to know whether to expect pinned refs and 410s — so they must cross the wire.
         assert!(
-            caps.iter().any(|c| matches!(c, p::PrimitiveCapabilities::Unversioned(_))),
-            "Unversioned flag lost over the wire: {caps:?}"
+            caps.iter().any(|c| matches!(c, p::PrimitiveCapabilities::Tombstones(_))),
+            "Tombstones must proxy over the wire: {caps:?}"
         );
-        assert!(caps.iter().any(|c| matches!(c, p::PrimitiveCapabilities::Get(_))));
-        assert!(caps.iter().any(|c| matches!(c, p::PrimitiveCapabilities::Put(_))));
-        // The stub has no create/patch/delete/apply → the client must not advertise them.
-        assert!(!caps.iter().any(|c| matches!(c, p::PrimitiveCapabilities::Create(_))));
-        assert!(!caps.iter().any(|c| matches!(c, p::PrimitiveCapabilities::Delete(_))));
+        assert!(
+            !caps.iter().any(|c| matches!(c, p::PrimitiveCapabilities::Unversioned(_))),
+            "inmem is versioned; Unversioned must not be invented"
+        );
+        // The guard flags the server really has, not a guess.
+        let put = caps
+            .iter()
+            .find_map(|c| match c {
+                p::PrimitiveCapabilities::Put(x) => Some(x),
+                _ => None,
+            })
+            .expect("put advertised");
+        assert!(put.if_match && put.if_none_match && put.precondition);
 
-        // And the unpinned ref really comes back unpinned (rev = None), consistent with the flag.
-        let w = remote.put(rid("u-1"), body("task", r#"{"x":1}"#)).await.expect("put ok");
-        assert!(w.value.as_ref().unwrap().rev.is_none(), "unversioned write ref must be unpinned");
-        let got = remote.get(&rid("u-1"), None).await.expect("get ok");
-        match got.value.expect("value") {
-            p::Representation::Bead { id, .. } => assert!(id.rev.is_none(), "unversioned get ref must be unpinned"),
-            other => panic!("expected Bead, got {other:?}"),
-        }
-
-        // Finding 4/3: an op the backing scope does NOT support (this stub is get/put-only) returns
-        // the not_implemented SIGNAL over the wire — Ok(not_implemented), not Err(Backend). RemoteScope
-        // IS a BdpScope, so it mirrors the trait default rather than leaking a 501 as a transport error.
-        let c = remote.create(Some(p::Id(Arc::from("nope"))), body("task", "{}")).await;
-        assert!(matches!(c, Ok(ref r) if r.not_implemented), "unsupported create must decode to not_implemented, got {c:?}");
-        let ap = remote.apply(&[]).await;
-        assert!(matches!(ap, Ok(ref r) if r.not_implemented), "unsupported apply must decode to not_implemented, got {ap:?}");
-        let d = remote.delete(rid("u-1"), None).await;
-        assert!(matches!(d, Ok(ref r) if r.not_implemented), "unsupported delete must decode to not_implemented, got {d:?}");
-    };
-
-    tokio::select! {
-        r = server.serve(listener) => { r.unwrap(); }
-        _ = scenario => {}
-    }
-}
-
-// ---- Over-limit: an ADVERTISED op refusing an over-limit request → LimitExceeded ------
-
-#[derive(Default)]
-struct LimitStub;
-
-impl BdpScope for LimitStub {
-    fn capabilities(&self) -> Vec<p::PrimitiveCapabilities> {
-        use p::*;
-        // apply IS advertised, bounded at one write per call.
-        vec![
-            PrimitiveCapabilities::Get(GetCaps { selector: false }),
-            PrimitiveCapabilities::Apply(ApplyCaps { max_writes: Some(1), acyclicity: false }),
-        ]
-    }
-
-    async fn get(
-        &self,
-        r: &p::ResourceId,
-        _selector: Option<&p::Selector>,
-    ) -> Result<p::BdpResult<p::Representation>, p::BdpError> {
-        Err(p::BdpError::NotFound(r.clone()))
-    }
-
-    async fn apply(
-        &self,
-        writes: &[p::Write],
-    ) -> Result<p::BdpResult<Vec<p::ResourceId>>, p::BdpError> {
-        if writes.len() > 1 {
-            // Advertised op, request past advertised maxWrites → over-limit, NOT not_implemented.
-            return Err(p::BdpError::LimitExceeded {
-                capability: "apply".into(),
-                limit: "maxWrites".into(),
-                detail: format!("{} writes > advertised maxWrites 1", writes.len()),
-            });
-        }
-        Ok(p::BdpResult::ok(vec![]))
-    }
+        // ...and the client does NOT advertise what it cannot forward. `apply` is a trait
+        // convenience, not a 0.2.3 primitive, so it is filtered out even though inmem has it.
+        assert!(
+            !caps.iter().any(|c| matches!(c, p::PrimitiveCapabilities::Apply(_))),
+            "RemoteScope must not advertise an op it does not forward"
+        );
+        assert!(matches!(remote.apply(&[]).await, Ok(r) if r.not_implemented));
+    })
+    .await;
 }
 
 #[tokio::test]
-async fn over_limit_maps_to_limit_exceeded_over_http() {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = Server::new(LimitStub::default());
+async fn list_and_the_changefeed_cross_the_wire() {
+    with_remote(|remote| async move {
+        remote.put(rid("a"), body("issue", r#"{"status":"open"}"#), p::Guards::default()).await.unwrap();
+        remote.put(rid("b"), body("note", r#"{"status":"open"}"#), p::Guards::default()).await.unwrap();
 
-    let scenario = async {
-        let remote = RemoteScope::connect(addr.to_string()).await.expect("connect");
+        // A filter is projected onto the query string and reconstructed server-side; the SAME
+        // grammar carries the precondition guard, so a drift here would desynchronize both.
+        let f = p::Filter(vec![p::ListCondition::IsType {
+            r#type: p::RelativeId("issue".into()),
+            exact: true,
+        }]);
+        let ids = remote.list(&f, p::Page::default()).await.unwrap().value.unwrap();
+        let names: Vec<String> = ids.iter().map(|r| r.id.0.to_string()).collect();
+        assert_eq!(names, vec!["a"], "the filter survived the query string: got {names:?}");
 
-        // apply is advertised (so NOT absent), but two writes exceed the advertised maxWrites=1 →
-        // server answers 422 limit-exceeded; the client decodes it to LimitExceeded with the
-        // structured bound, NOT to not_implemented (501) or a generic Backend error.
-        let writes = vec![
-            p::Write::Put { target: rid("a"), body: body("task", "{}") },
-            p::Write::Put { target: rid("b"), body: body("task", "{}") },
-        ];
-        match remote.apply(&writes).await {
-            Err(p::BdpError::LimitExceeded { capability, limit, detail }) => {
-                assert_eq!(capability, "apply");
-                assert_eq!(limit, "maxWrites");
-                assert!(detail.contains("maxWrites"), "structured detail carried through: {detail}");
+        let evs = remote.changes(p::Page::default(), None, None).await.unwrap().value.unwrap();
+        assert_eq!(evs.len(), 2, "both writes are on the feed");
+        assert!(evs.iter().all(|e| e.op == p::ChangeOp::Create));
+        assert!(evs.windows(2).all(|w| w[0].ordinal < w[1].ordinal), "ordinals increase");
+        // A create carries a full post-image, and it arrives as the rep envelope.
+        match &evs[0].content {
+            Some(p::ChangeContent::Full { representation }) => {
+                assert_eq!(&*representation.r#type.0, "issue");
             }
-            other => panic!("expected LimitExceeded, got {other:?}"),
+            other => panic!("a create should carry a Full post-image; got {other:?}"),
         }
-
-        // A within-limit request (one write) is NOT refused — the op exists and the request fits.
-        let ok = remote.apply(&[p::Write::Put { target: rid("a"), body: body("task", "{}") }]).await;
-        assert!(ok.is_ok() && !ok.as_ref().unwrap().not_implemented, "within-limit apply must succeed: {ok:?}");
-    };
-
-    tokio::select! {
-        r = server.serve(listener) => { r.unwrap(); }
-        _ = scenario => {}
-    }
+    })
+    .await;
 }
 
-// ---- aliases capability: resolve a name → the stored target ref (resource-model.md §65) --------
+// ---- the wire itself ------------------------------------------------------------
 
-struct AliasStub {
-    aliases: HashMap<String, p::ResourceId>,
-}
+#[tokio::test]
+async fn the_discovery_floor_is_at_its_fixed_paths() {
+    with_raw(|host| async move {
+        // These three paths are load-bearing: a client MAY hardcode them.
+        let desc = raw(&host, "GET", "/", None, "").await;
+        assert_eq!(desc.status, 200);
+        assert_eq!(desc.json().get("bdp").and_then(Value::as_str), Some("0.2.3"));
+        // The links mirror the paths as a convenience; the registered relations are RFC 8631's, and
+        // the changefeed uses the BDP extension relation rather than a bare `changes` token.
+        let links = desc.json();
+        let rels: Vec<String> = links
+            .get("links")
+            .and_then(Value::as_array)
+            .unwrap()
+            .iter()
+            .map(|l| l.get("rel").and_then(Value::as_str).unwrap_or_default().to_string())
+            .collect();
+        assert!(rels.contains(&"service-desc".to_string()));
+        assert!(rels.contains(&"service-meta".to_string()));
+        assert!(rels.contains(&"tag:bdp.dev,2026:rel/changes".to_string()));
+        assert!(desc.header("link").is_some(), "the Link header mirrors them");
 
-impl AliasStub {
-    fn new() -> Self {
-        let mut aliases = HashMap::new();
-        // A stored target that is PINNED (its own pinning must be honored → target@rev) ...
-        aliases.insert(
-            "current".to_string(),
-            p::ResourceId::pinned(p::Scope::This, p::Id(Arc::from("doc-1")), p::Rev(Arc::from("rev-7"))),
-        );
-        // ... and one that is UNPINNED (→ latest, rev None).
-        aliases.insert("head".to_string(), p::ResourceId::head(p::Scope::This, p::Id(Arc::from("doc-1"))));
-        Self { aliases }
-    }
-}
-
-impl BdpScope for AliasStub {
-    fn capabilities(&self) -> Vec<p::PrimitiveCapabilities> {
-        use p::*;
-        vec![
-            PrimitiveCapabilities::Get(GetCaps { selector: false }),
-            PrimitiveCapabilities::Aliases(AliasesCaps { indexed: true }),
-        ]
-    }
-
-    async fn get(
-        &self,
-        r: &p::ResourceId,
-        _selector: Option<&p::Selector>,
-    ) -> Result<p::BdpResult<p::Representation>, p::BdpError> {
-        Err(p::BdpError::NotFound(r.clone())) // get is not the focus here
-    }
-
-    async fn resolve_alias(&self, name: &str) -> Result<p::BdpResult<p::ResourceId>, p::BdpError> {
-        match self.aliases.get(name) {
-            Some(target) => Ok(p::BdpResult::ok(target.clone())), // stored ref, pinning intact
-            None => Err(p::BdpError::NotFound(p::ResourceId::head(p::Scope::This, p::Id(Arc::from(name))))),
-        }
-    }
+        let caps = raw(&host, "GET", "/sys/capabilities", None, "").await;
+        assert_eq!(caps.status, 200);
+        assert!(caps.json().is_array());
+    })
+    .await;
 }
 
 #[tokio::test]
-async fn resolve_alias_over_http() {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = Server::new(AliasStub::new());
+async fn the_action_fence_carries_actions_and_an_unknown_one_is_404() {
+    with_raw(|host| async move {
+        // Create is a scope-level action at the fence with an EMPTY left side.
+        let created = raw(
+            &host,
+            "POST",
+            "/-/create?id=fence-1",
+            Some("application/json"),
+            r#"{"type":"issue","body":{}}"#,
+        )
+        .await;
+        assert_eq!(created.status, 201, "create is 201: {:?}", created.json());
+        assert_eq!(created.header("location"), Some("/fence-1"), "Location names the new resource");
 
-    let scenario = async {
-        let remote = RemoteScope::connect(addr.to_string()).await.expect("connect");
+        // An id that merely LOOKS like a verb is an ordinary resource — the ambiguity that killed
+        // the sub-path convention is gone.
+        let r = raw(&host, "PUT", "/export", Some("application/json"), r#"{"type":"issue","body":{}}"#).await;
+        assert_eq!(r.status, 200, "`export` is a perfectly good id");
+        assert_eq!(raw(&host, "GET", "/export", None, "").await.status, 200);
 
-        // The aliases capability is proxied (with its indexed hint).
-        let caps = remote.capabilities();
-        let aliases = caps.iter().find_map(|c| match c {
-            p::PrimitiveCapabilities::Aliases(a) => Some(a),
-            _ => None,
-        });
-        assert!(matches!(aliases, Some(a) if a.indexed), "aliases cap must proxy: {caps:?}");
+        // An unknown action to the right of the fence is a 404 and NOT a resource read.
+        let bogus = raw(&host, "GET", "/fence-1/-/bogus", None, "").await;
+        assert_eq!(bogus.status, 404);
+        assert_eq!(bogus.code(), "resource-not-found");
 
-        // A PINNED stored target resolves to target@rev — the stored ref's own pinning is honored.
-        let r = remote.resolve_alias("current").await.expect("resolve ok");
-        let t = r.value.expect("a target ref");
-        assert_eq!(t.id.0.as_ref(), "doc-1");
-        assert_eq!(t.rev.as_ref().expect("pinned target keeps its rev").0.as_ref(), "rev-7");
+        // A percent-encoded hyphen cannot forge a fence: the match is pre-decode, so this is a read
+        // of the id `a/-/revisions`, which does not exist — 404 from the SCOPE, not a revisions call.
+        let forged = raw(&host, "GET", "/a/%2D/revisions", None, "").await;
+        assert_eq!(forged.status, 404);
+    })
+    .await;
+}
 
-        // An UNPINNED stored target resolves to latest (rev None).
-        let h = remote.resolve_alias("head").await.expect("resolve ok");
-        assert!(h.value.unwrap().rev.is_none(), "unpinned target stays unpinned");
+#[tokio::test]
+async fn the_status_and_problem_codes_are_the_d8_d9_vocabulary() {
+    with_raw(|host| async move {
+        let rep = r#"{"type":"issue","body":{"status":"open"}}"#;
+        let put = raw(&host, "PUT", "/s1", Some("application/json"), rep).await;
+        assert_eq!(put.status, 200);
+        let etag = put.header("etag").expect("a write reports the minted rev as an ETag").to_string();
+        // The rev is a STRONG, double-quoted entity-tag, which is what makes `If-Match` conformant.
+        assert!(etag.starts_with('"') && etag.ends_with('"'), "ETag must be quoted: {etag}");
 
-        // A missing name → NotFound maps back across the wire (the op IS advertised, name absent).
-        let m = remote.resolve_alias("nope").await;
-        assert!(matches!(m, Err(p::BdpError::NotFound(_))), "got {m:?}");
-    };
+        // 404 for an absent resource.
+        let missing = raw(&host, "GET", "/nope", None, "").await;
+        assert_eq!((missing.status, missing.code().as_str()), (404, "resource-not-found"));
+        assert_eq!(
+            missing.header("content-type"),
+            Some("application/problem+json"),
+            "a failing body is an RFC 9457 Problem"
+        );
+        // The problem type is a stable `tag:` URI, not a dereferenceable URL.
+        let ty = missing.json().get("type").and_then(Value::as_str).unwrap_or_default().to_string();
+        assert_eq!(ty, "tag:bdp.dev,2026:problem/resource-not-found");
 
+        // 412 revision-mismatch for a stale If-Match...
+        let stale = raw_h(&host, "PUT", "/s1", vec![("if-match", "\"rev-bogus\""), ("content-type", "application/json")], rep).await;
+        assert_eq!((stale.status, stale.code().as_str()), (412, "revision-mismatch"));
+        // ...and 409 identity-taken for an If-None-Match collision. Both are "the write did not
+        // apply", and the status alone cannot tell them apart — which is why the code exists.
+        let taken = raw_h(&host, "PUT", "/s1", vec![("if-none-match", "*"), ("content-type", "application/json")], rep).await;
+        assert_eq!((taken.status, taken.code().as_str()), (409, "identity-taken"));
+
+        // 415 for a direct patch whose media type is not json-patch+json, so an RFC 7396
+        // merge-patch is never silently applied as though it were RFC 6902.
+        let wrong_ct = raw(
+            &host,
+            "PATCH",
+            "/s1",
+            Some("application/json"),
+            r#"[{"op":"replace","path":"/body/status","value":"x"}]"#,
+        )
+        .await;
+        assert_eq!(wrong_ct.status, 415, "{:?}", wrong_ct.json());
+        // The same patch with the right media type succeeds.
+        let ok_ct = raw(
+            &host,
+            "PATCH",
+            "/s1",
+            Some("application/json-patch+json"),
+            r#"[{"op":"replace","path":"/body/status","value":"x"}]"#,
+        )
+        .await;
+        assert_eq!(ok_ct.status, 200);
+
+        // 410 Gone for a retired id, distinct from the 404 above.
+        assert_eq!(raw(&host, "DELETE", "/s1", None, "").await.status, 200);
+        let gone = raw(&host, "GET", "/s1", None, "").await;
+        assert_eq!((gone.status, gone.code().as_str()), (410, "resource-erased"));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn delete_returns_a_self_describing_rev_not_a_bare_string() {
+    with_raw(|host| async move {
+        raw(&host, "PUT", "/d1", Some("application/json"), r#"{"type":"issue","body":{}}"#).await;
+        let del = raw(&host, "DELETE", "/d1", None, "").await;
+        assert_eq!(del.status, 200);
+        // The normative rule: a bare `Rev` return lowers to `{"rev": <Rev>}`, never a raw JSON
+        // string — so a reader never has to guess what an unlabelled string meant.
+        let j = del.json();
+        assert!(j.is_object(), "delete must return an object, got {j}");
+        assert!(j.get("rev").and_then(Value::as_str).is_some(), "with a `rev` member: {j}");
+        assert_eq!(del.header("etag").map(|e| e.trim_matches('"').to_string()),
+                   j.get("rev").and_then(Value::as_str).map(str::to_string),
+                   "the ETag mirrors the tombstone rev");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_closed_create_body_refuses_an_unknown_envelope_member() {
+    with_raw(|host| async move {
+        // `create` input is CLOSED: an envelope member Core does not define is REFUSED, not ignored.
+        // Ignoring it would silently drop data the caller believed it had sent.
+        let bad = raw(
+            &host,
+            "POST",
+            "/-/create?id=closed-1",
+            Some("application/json"),
+            r#"{"type":"issue","body":{},"properties":{"legacy":true}}"#,
+        )
+        .await;
+        assert_eq!(bad.status, 400, "{:?}", bad.json());
+        assert_eq!(bad.code(), "malformed-request");
+        // Nothing was created.
+        assert_eq!(raw(&host, "GET", "/closed-1", None, "").await.status, 404);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_unadvertised_body_form_spill_is_refused_not_half_served() {
+    with_raw(|host| async move {
+        // This scope does not advertise `bodyFormSpill`. "An optional feature is never
+        // half-present": the route exists, and it says no with `request-too-large` rather than
+        // quietly accepting a guard the capabilities deny.
+        let spill = raw(
+            &host,
+            "POST",
+            "/x1/-/put",
+            Some("application/vnd.bdp.envelope+json"),
+            r#"{"representation":{"type":"issue","body":{}}}"#,
+        )
+        .await;
+        assert_eq!((spill.status, spill.code().as_str()), (413, "request-too-large"));
+
+        let caps = raw(&host, "GET", "/sys/capabilities", None, "").await.json();
+        let put = caps
+            .as_array()
+            .unwrap()
+            .iter()
+            .find_map(|c| c.get("put"))
+            .expect("put advertised");
+        assert_eq!(
+            put.get("bodyFormSpill").and_then(Value::as_bool),
+            Some(false),
+            "the refusal matches the advertisement"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_unoffered_primitive_says_capability_not_supported() {
+    with_raw(|host| async move {
+        // A primitive this binding does not offer is refused with the spec's code for exactly that
+        // — so a client is told, not left to infer from a 404 or a 500.
+        for (method, target) in [
+            ("GET", "/x/-/revisions"),
+            ("GET", "/-/export"),
+            ("POST", "/-/import"),
+            ("POST", "/x/-/call"),
+            ("POST", "/sys/changes"),
+        ] {
+            let r = raw(&host, method, target, Some("application/json"), "{}").await;
+            assert_eq!(r.status, 501, "{method} {target} -> {:?}", r.json());
+            assert_eq!(r.code(), "capability-not-supported", "{method} {target}");
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn protocol_over_protocol_is_transparent() {
+    // A `RemoteScope` fronted by another `Server`: the boundary is crossed twice over real sockets.
+    // If the binding is faithful, two hops read exactly like none — this is what the conformance
+    // grid's Mixed column rests on.
+    let inner_l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let inner_addr = inner_l.local_addr().unwrap();
+    let backend = InMemScope::new("test");
+    let caps = backend.capabilities();
+    let inner = Server::new(backend);
+
+    let outer_l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let outer_addr = outer_l.local_addr().unwrap();
+    let outer = Server::new(RemoteScope::with_capabilities(inner_addr.to_string(), caps));
+
+    let mut done = false;
     tokio::select! {
-        r = server.serve(listener) => { r.unwrap(); }
-        _ = scenario => {}
+        r = inner.serve(inner_l) => { let _ = r; }
+        r = outer.serve(outer_l) => { let _ = r; }
+        () = async {
+            let remote = RemoteScope::connect(outer_addr.to_string()).await.expect("connect outer");
+            remote
+                .put(rid("m1"), body("issue/task", r#"{"status":"open"}"#), p::Guards::default())
+                .await
+                .unwrap();
+            let got = remote.get(&rid("m1"), None).await.unwrap().value.unwrap();
+            assert_eq!(&*got.r#type.0, "issue/task");
+            assert_eq!(props(&got), serde_json::json!({"status":"open"}));
+            // An error must survive BOTH hops with its identity intact — a 410 that decayed to a
+            // 500 somewhere in the middle is the classic two-hop failure.
+            remote.delete(rid("m1"), p::Guards::default()).await.unwrap();
+            match remote.get(&rid("m1"), None).await {
+                Err(p::BdpError::Erased { .. }) => {}
+                other => panic!("Erased must survive two hops; got {other:?}"),
+            }
+            done = true;
+        } => {}
     }
+    assert!(done, "a server loop ended before the client work finished");
 }

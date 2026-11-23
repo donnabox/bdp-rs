@@ -1,121 +1,171 @@
-//! Routing prototype for Lydia's provisional HTTP binding (RECONCILE §5). The spec gives abstract
-//! `pathItem`s (`scope`/`resource`/…) + a projection rule, and several ops collide on one
-//! (method, pathItem) pair — `create`/`apply`/`eval`/`import` all POST `scope`; `list`/`export`
-//! both GET `scope`; `get`/`revisions` both GET `resource`. Something must disambiguate the route.
+//! Routing for the BDP HTTP binding, v0.2.3 (pin `aa439827`, core.lumen Appendix D.1).
 //!
-//! Two candidate conventions, BOTH parsed here so the spike can compare them head-to-head:
-//!   * **custom-method suffix** (AIP-style): `POST /{scope}:apply`, `GET /{scope}/{id}:revisions`.
-//!   * **sub-path**:                          `POST /{scope}/apply`, `GET /{scope}/{id}/revisions`.
+//! THE SPIKE'S RECOMMENDATION WAS REJECTED, and this file is the rewrite. The earlier prototype
+//! compared a `:verb` custom-method suffix against a `/verb` sub-path and recommended `:verb`,
+//! because a sub-path verb is ambiguous with a resource id (`GET /export` could be `get` of a
+//! resource whose id is `export`). 0.2.3 rules for neither: actions ride an explicit ACTION FENCE,
+//! a bare `-` segment separating the resource id (left) from the action (right). The spec's reasons
+//! are better than the spike's: an id is a free, slash-bearing string, a `:` carries URL-reference
+//! scheme ambiguity, and real-world ids already contain colons.
 //!
-//! Finding (see BINDING.md): the sub-path form is AMBIGUOUS with resource ids — `GET /{scope}/export`
-//! is indistinguishable from `get` of a resource whose id is `export`, and sub-path verbs steal
-//! those ids. The `:verb` suffix carries no such collision (`:` is not an id character here). That
-//! asymmetry is the recommendation.
+//! The three parts of the URL space:
+//!   * an ID SPACE — a resource is `/{id}`, `{id}` a free string that may contain `/`.
+//!   * NOUN ROOTS — `/sys/*` are in-band system RESOURCES (get-addressable beads: `/sys/changes`,
+//!     `/sys/capabilities`, `/sys/aliases/*`); `/bdp/*` are the protocol's own fixed routes.
+//!   * the ACTION FENCE `/-/` — `/{id}/-/revisions`, `/{opPath}/-/call`,
+//!     `/{asyncResultId}/-/cancel`; at the scope root the left side is empty, giving `/-/list`,
+//!     `/-/create`, `/-/export`, `/-/import`.
+//!
+//! The PARSE RULE is normative and this module implements it exactly: match the fence on the RAW
+//! path (PRE-decode) as the LAST `/-/`, then validate the right side against a CLOSED, fence-free
+//! action set — an unknown action is a 404, never a resource read. Because the match is pre-decode,
+//! a percent-encoded `%2D` segment can never forge a fence; an id segment that is a bare `-` is
+//! therefore unrepresentable, and a write minting one is refused (see [`id_segment_is_bare_fence`]).
 
-/// A resolved route. `{id}` segments are percent-decoded by the HTTP layer before parsing.
+/// A resolved route.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Route {
-    ScopeCreate,            // POST /
-    ScopeList,              // GET  /
-    ScopeApply,             // POST /:apply   | POST /apply
-    ScopeEval,              // POST /:eval    | POST /eval
-    ScopeImport,            // POST /:import  | POST /import
-    ScopeExport,            // GET  /:export  | GET  /export
-    ScopeCapabilities,      // GET  /:capabilities | GET /capabilities  (discovery)
-    ScopeResolveAlias,      // GET  /:resolve-alias?name=NAME  (aliases capability)
-    Get(String),            // GET /{id}
-    Revisions(String),      // GET /{id}:revisions | GET /{id}/revisions
-    Put(String),            // PUT /{id}
-    Patch(String),          // PATCH /{id}
-    Delete(String),         // DELETE /{id}
+    // ---- discovery floor (fixed, well-known paths a client MAY hardcode) ----
+    ServiceDescriptor, // GET /
+    Capabilities,      // GET /sys/capabilities
+    OpenApi,           // GET /bdp/openapi
+
+    // ---- the ID space ----
+    Get(String),       // GET    /{id}
+    Put(String),       // PUT    /{id}
+    Patch(String),     // PATCH  /{id}
+    Delete(String),    // DELETE /{id}
+    Revisions(String), // GET    /{id}/-/revisions
+
+    // ---- the changefeed channel (a `/sys` noun root, not an action) ----
+    Pull, // GET  /sys/changes
+    Push, // POST /sys/changes
+
+    // ---- scope-level actions (empty left side of the fence) ----
+    Create, // POST /-/create
+    List,   // GET  /-/list
+    Export, // GET  /-/export
+    Import, // POST /-/import
+
+    // ---- operations ----
+    Call(String),   // POST /{opPath}/-/call
+    Cancel(String), // POST /{asyncResultId}/-/cancel
+
+    // ---- the OPTIONAL advertised body-form spill (D.3/D.4) ----
+    /// `POST /{id}/-/{put|patch|delete}` — an over-budget guard spilled into an `Envelope`.
+    SpillWrite { id: String, op: SpillOp },
+    /// `POST /-/list` / `POST /{id}/-/get` — an over-budget read re-sent as a body-form.
+    SpillList,
+    SpillGet(String),
+
+    /// The path matched no route. The caller answers 404 — including for an unknown action to the
+    /// right of the fence, which must NOT fall back to reading a resource by that name.
     Unroutable,
 }
 
-/// Which syntactic convention matched — tracked so the prototype can report on each.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Style {
-    Restful,       // plain method on scope/resource, no custom verb
-    CustomMethod,  // `:verb` suffix
-    SubPath,       // `/verb` extra segment (ambiguous — see module docs)
-    None,
+pub enum SpillOp {
+    Put,
+    Patch,
+    Delete,
 }
 
-const SCOPE_VERBS: &[&str] = &["apply", "eval", "import", "export"];
-const RES_VERBS: &[&str] = &["revisions"];
+/// The fence: a bare `-` path segment.
+const FENCE: &str = "/-/";
 
-/// Parse `(method, decoded-path)` into a route + the convention that matched.
-pub fn parse(method: &str, path: &str) -> (Route, Style) {
-    let p = path.trim_start_matches('/');
+/// The CLOSED action set to the right of the fence. Fence-free by construction, and closed so an
+/// unrecognized action 404s instead of being read as part of an id.
+const ACTIONS: &[&str] = &[
+    "revisions", "call", "cancel", "create", "list", "export", "import", "get", "put", "patch",
+    "delete",
+];
 
-    // 1) Scope root.
+/// Parse `(method, raw_path)` into a route. `raw_path` is the request target's path component
+/// BEFORE percent-decoding, with no query string — the fence match is normatively pre-decode, so
+/// passing an already-decoded path here would let `%2D` forge a fence.
+pub fn parse(method: &str, raw_path: &str) -> Route {
+    // 1) The fence, matched on the RAW path as the LAST `/-/`.
+    if let Some(at) = raw_path.rfind(FENCE) {
+        let (left_raw, action) = (&raw_path[..at], &raw_path[at + FENCE.len()..]);
+        // A fence-free, closed action set: anything else is a 404, never a resource read.
+        if !ACTIONS.contains(&action) {
+            return Route::Unroutable;
+        }
+        let left = crate::http::pct_decode(left_raw.trim_start_matches('/'));
+        return parse_action(method, &left, action);
+    }
+
+    // 2) No fence: a noun root or the id space.
+    let decoded = crate::http::pct_decode(raw_path);
+    let p = decoded.trim_start_matches('/');
+
     if p.is_empty() {
-        return match method {
-            "GET" => (Route::ScopeList, Style::Restful),
-            "POST" => (Route::ScopeCreate, Style::Restful),
-            _ => (Route::Unroutable, Style::None),
-        };
+        // `GET /` is the service descriptor. The scope root takes no other method: creating is
+        // `POST /-/create`, listing is `GET /-/list`.
+        return if method == "GET" { Route::ServiceDescriptor } else { Route::Unroutable };
     }
 
-    // 2) Custom-method suffix anywhere in the (single) last segment: "id:verb" or ":verb".
-    if !p.contains('/') {
-        if let Some((base, verb)) = p.rsplit_once(':') {
-            return parse_custom(method, base, verb);
-        }
-        // 3) Plain single segment: a resource id, OR a sub-path scope verb (the ambiguous case).
-        return parse_plain(method, p);
+    match (method, p) {
+        // The `/sys` and `/bdp` noun roots, which are reserved first path segments.
+        ("GET", "sys/capabilities") => return Route::Capabilities,
+        ("GET", "bdp/openapi") => return Route::OpenApi,
+        ("GET", "sys/changes") => return Route::Pull,
+        ("POST", "sys/changes") => return Route::Push,
+        _ => {}
+    }
+    // `/bdp/*` holds static artifacts only — nothing else under it is a resource.
+    if p == "bdp" || p.starts_with("bdp/") {
+        return Route::Unroutable;
     }
 
-    // 4) Two segments "id/rest": sub-path resource verb (ambiguous with a child resource).
-    if let Some((id, rest)) = p.split_once('/') {
-        if method == "GET" && RES_VERBS.contains(&rest) {
-            return (Route::Revisions(id.to_string()), Style::SubPath);
-        }
-    }
-    (Route::Unroutable, Style::None)
-}
-
-fn parse_custom(method: &str, base: &str, verb: &str) -> (Route, Style) {
-    if base.is_empty() {
-        // scope-level custom method: "/:verb"
-        return match (method, verb) {
-            ("POST", "apply") => (Route::ScopeApply, Style::CustomMethod),
-            ("POST", "eval") => (Route::ScopeEval, Style::CustomMethod),
-            ("POST", "import") => (Route::ScopeImport, Style::CustomMethod),
-            ("GET", "export") => (Route::ScopeExport, Style::CustomMethod),
-            ("GET", "capabilities") => (Route::ScopeCapabilities, Style::CustomMethod),
-            ("GET", "resolve-alias") => (Route::ScopeResolveAlias, Style::CustomMethod),
-            _ => (Route::Unroutable, Style::None),
-        };
-    }
-    // resource-level custom method: "/{id}:verb"
-    match (method, verb) {
-        ("GET", "revisions") => (Route::Revisions(base.to_string()), Style::CustomMethod),
-        _ => (Route::Unroutable, Style::None),
-    }
-}
-
-fn parse_plain(method: &str, seg: &str) -> (Route, Style) {
-    // AMBIGUITY: with the sub-path convention a bare segment under a POST/GET could be a scope
-    // verb OR a resource id. We resolve verbs-first for the reserved set, which is exactly the
-    // collision: it steals the ids `apply`/`export`/… from the resource namespace.
+    // The id space. `{id}` is free and may contain `/`, so everything left is an id.
     match method {
-        "POST" if SCOPE_VERBS.contains(&seg) && seg != "export" => {
-            let r = match seg {
-                "apply" => Route::ScopeApply,
-                "eval" => Route::ScopeEval,
-                "import" => Route::ScopeImport,
-                _ => Route::Unroutable,
-            };
-            (r, Style::SubPath)
-        }
-        "GET" if seg == "export" => (Route::ScopeExport, Style::SubPath), // collides with Get("export")
-        "GET" if seg == "capabilities" => (Route::ScopeCapabilities, Style::SubPath), // collides with Get("capabilities")
-        "GET" => (Route::Get(seg.to_string()), Style::Restful),
-        "PUT" => (Route::Put(seg.to_string()), Style::Restful),
-        "PATCH" => (Route::Patch(seg.to_string()), Style::Restful),
-        "DELETE" => (Route::Delete(seg.to_string()), Style::Restful),
-        _ => (Route::Unroutable, Style::None),
+        "GET" => Route::Get(p.to_string()),
+        "PUT" => Route::Put(p.to_string()),
+        "PATCH" => Route::Patch(p.to_string()),
+        "DELETE" => Route::Delete(p.to_string()),
+        _ => Route::Unroutable,
     }
+}
+
+fn parse_action(method: &str, left: &str, action: &str) -> Route {
+    // Scope-level actions have an EMPTY left side (`/-/list`).
+    if left.is_empty() {
+        return match (method, action) {
+            ("POST", "create") => Route::Create,
+            ("GET", "list") => Route::List,
+            ("POST", "list") => Route::SpillList, // the advertised body-form read
+            ("GET", "export") => Route::Export,
+            ("POST", "import") => Route::Import,
+            _ => Route::Unroutable,
+        };
+    }
+    // Resource-level actions carry the id on the left.
+    match (method, action) {
+        ("GET", "revisions") => Route::Revisions(left.to_string()),
+        ("POST", "call") => Route::Call(left.to_string()),
+        ("POST", "cancel") => Route::Cancel(left.to_string()),
+        // The OPTIONAL, advertised body-form spill for an over-budget guard or read.
+        ("POST", "get") => Route::SpillGet(left.to_string()),
+        ("POST", "put") => Route::SpillWrite { id: left.to_string(), op: SpillOp::Put },
+        ("POST", "patch") => Route::SpillWrite { id: left.to_string(), op: SpillOp::Patch },
+        ("POST", "delete") => Route::SpillWrite { id: left.to_string(), op: SpillOp::Delete },
+        _ => Route::Unroutable,
+    }
+}
+
+/// Does `id` contain a segment that is a bare `-`? Such an id cannot be addressed: a bare `-`
+/// segment IS the fence, and the fence is matched pre-decode, so `%2D` would not round-trip as an
+/// id either. A write minting one is refused rather than silently stored unreachable.
+pub fn id_segment_is_bare_fence(id: &str) -> bool {
+    id.split('/').any(|seg| seg == "-")
+}
+
+/// Build the request target for a resource id, percent-encoding each segment but KEEPING the `/`
+/// separators — `{id}` is a slash-bearing string, so its slashes are path structure.
+pub fn id_target(id: &str) -> String {
+    let encoded: Vec<String> = id.split('/').map(crate::http::pct_encode).collect();
+    format!("/{}", encoded.join("/"))
 }
 
 #[cfg(test)]
@@ -123,27 +173,94 @@ mod tests {
     use super::*;
 
     #[test]
-    fn both_conventions_resolve_the_same_route() {
-        assert_eq!(parse("POST", "/:apply").0, Route::ScopeApply);
-        assert_eq!(parse("POST", "/apply").0, Route::ScopeApply);
-        assert_eq!(parse("GET", "/note-1:revisions").0, Route::Revisions("note-1".into()));
-        assert_eq!(parse("GET", "/note-1/revisions").0, Route::Revisions("note-1".into()));
-        assert_eq!(parse("GET", "/:export").0, Route::ScopeExport);
-        // capabilities discovery resolves under both conventions too.
-        assert_eq!(parse("GET", "/:capabilities").0, Route::ScopeCapabilities);
-        assert_eq!(parse("GET", "/capabilities").0, Route::ScopeCapabilities);
-        // alias resolution (custom-method; name rides as ?name=). An id `resolve-alias` stays
-        // reachable via get (`GET /resolve-alias` → Get), since the verb is only the `:` suffix form.
-        assert_eq!(parse("GET", "/:resolve-alias").0, Route::ScopeResolveAlias);
-        assert_eq!(parse("GET", "/resolve-alias").0, Route::Get("resolve-alias".into()));
+    fn the_fence_carries_actions_at_both_levels() {
+        assert_eq!(parse("POST", "/-/create"), Route::Create);
+        assert_eq!(parse("GET", "/-/list"), Route::List);
+        assert_eq!(parse("GET", "/-/export"), Route::Export);
+        assert_eq!(parse("POST", "/-/import"), Route::Import);
+        assert_eq!(parse("GET", "/note-1/-/revisions"), Route::Revisions("note-1".into()));
+        assert_eq!(parse("POST", "/ops/rollup/-/call"), Route::Call("ops/rollup".into()));
+        assert_eq!(parse("POST", "/async-7/-/cancel"), Route::Cancel("async-7".into()));
     }
 
     #[test]
-    fn subpath_collides_with_ids_but_custom_method_does_not() {
-        // The id "export" is UNREACHABLE for `get` under the sub-path convention...
-        assert_eq!(parse("GET", "/export").0, Route::ScopeExport); // wanted Get("export")!
-        // ...but the custom-method convention keeps the id namespace clean:
-        assert_eq!(parse("GET", "/export:revisions").0, Route::Revisions("export".into()));
-        assert_eq!(parse("GET", "/note-1").0, Route::Get("note-1".into()));
+    fn an_id_may_contain_slashes_and_the_verbs_name() {
+        // The ambiguity that killed the sub-path convention is gone: `export` is a reachable id,
+        // because an action only ever appears to the RIGHT of the fence.
+        assert_eq!(parse("GET", "/export"), Route::Get("export".into()));
+        assert_eq!(parse("GET", "/list"), Route::Get("list".into()));
+        assert_eq!(parse("GET", "/issue/task/42"), Route::Get("issue/task/42".into()));
+        assert_eq!(parse("DELETE", "/a/b/c"), Route::Delete("a/b/c".into()));
+        // ...and an id containing a colon is unremarkable, which `:verb` could not promise.
+        assert_eq!(parse("GET", "/urn:x:1"), Route::Get("urn:x:1".into()));
+    }
+
+    #[test]
+    fn the_last_fence_wins_so_an_id_may_contain_one_in_encoded_form() {
+        // LAST `/-/`: an id whose own text contains the action-looking tail still routes by the
+        // final fence.
+        assert_eq!(
+            parse("GET", "/a/-/revisions/-/revisions"),
+            Route::Revisions("a/-/revisions".into())
+        );
+    }
+
+    #[test]
+    fn an_unknown_action_is_a_404_never_a_resource_read() {
+        // The closed action set is what stops `/{id}/-/whatever` from degrading into a `get`.
+        assert_eq!(parse("GET", "/note-1/-/bogus"), Route::Unroutable);
+        assert_eq!(parse("GET", "/-/bogus"), Route::Unroutable);
+        // Right action, wrong method: also unroutable, not a fallback read.
+        assert_eq!(parse("DELETE", "/-/list"), Route::Unroutable);
+        assert_eq!(parse("PUT", "/note-1/-/revisions"), Route::Unroutable);
+    }
+
+    #[test]
+    fn pct_encoded_hyphen_cannot_forge_the_fence() {
+        // The fence is matched PRE-decode, so `%2D` is just a character in an id — it never becomes
+        // a fence. (Were the match post-decode, this would route as `Revisions("a")`.)
+        assert_eq!(parse("GET", "/a/%2D/revisions"), Route::Get("a/-/revisions".into()));
+        // And a bare `-` segment in an id is refused at the write, since it is unaddressable.
+        assert!(id_segment_is_bare_fence("a/-/b"));
+        assert!(id_segment_is_bare_fence("-"));
+        assert!(!id_segment_is_bare_fence("a/-b/c"));
+        assert!(!id_segment_is_bare_fence("note-1"));
+    }
+
+    #[test]
+    fn discovery_paths_are_fixed_and_load_bearing() {
+        assert_eq!(parse("GET", "/"), Route::ServiceDescriptor);
+        assert_eq!(parse("GET", "/sys/capabilities"), Route::Capabilities);
+        assert_eq!(parse("GET", "/bdp/openapi"), Route::OpenApi);
+        // The changefeed is a `/sys` RESOURCE read with pull/push, not an action.
+        assert_eq!(parse("GET", "/sys/changes"), Route::Pull);
+        assert_eq!(parse("POST", "/sys/changes"), Route::Push);
+        // `/bdp/*` is static artifacts only.
+        assert_eq!(parse("GET", "/bdp/anything-else"), Route::Unroutable);
+        // A `/sys` bead that is not a well-known route is still an ordinary resource read.
+        assert_eq!(parse("GET", "/sys/aliases/nickname"), Route::Get("sys/aliases/nickname".into()));
+    }
+
+    #[test]
+    fn the_body_form_spill_rides_the_fence_too() {
+        assert_eq!(
+            parse("POST", "/note-1/-/put"),
+            Route::SpillWrite { id: "note-1".into(), op: SpillOp::Put }
+        );
+        assert_eq!(
+            parse("POST", "/note-1/-/delete"),
+            Route::SpillWrite { id: "note-1".into(), op: SpillOp::Delete }
+        );
+        assert_eq!(parse("POST", "/note-1/-/get"), Route::SpillGet("note-1".into()));
+        assert_eq!(parse("POST", "/-/list"), Route::SpillList);
+    }
+
+    #[test]
+    fn id_target_encodes_segments_but_keeps_the_structure() {
+        assert_eq!(id_target("issue/task/42"), "/issue/task/42");
+        assert_eq!(id_target("urn:x:1"), "/urn%3Ax%3A1");
+        assert_eq!(id_target("with space"), "/with%20space");
+        // Round-trips through the parser.
+        assert_eq!(parse("GET", &id_target("a b/c:d")), Route::Get("a b/c:d".into()));
     }
 }

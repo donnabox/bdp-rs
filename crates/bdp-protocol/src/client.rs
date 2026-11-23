@@ -1,15 +1,17 @@
-//! The CLIENT: `RemoteScope` IS a `BdpScope`, calling a `Server` over HTTP. The symmetry is the
-//! point — a remote scope substitutes for a local one at the same trait. It forwards only the
-//! primitives the spike maps (get/create/put/patch/delete/apply + resolve_alias); every other
-//! primitive inherits the trait's `not_implemented` default.
+//! The CLIENT: `RemoteScope` IS a `BdpScope`, calling a [`Server`](crate::Server) over the v0.2.3
+//! HTTP binding. The symmetry is the point — a remote scope substitutes for a local one at the same
+//! trait, which is what lets the conformance suite run the identical cases over the wire.
 //!
 //! `capabilities()` PROXIES the backing scope's advertised set (fetched once at `connect`), so the
-//! wire faithfully represents the real scope — Donna's ruling makes advertised⟹implemented a
-//! conformance requirement, and a fixed, guessed cap set violates it two ways (Connie findings
-//! 1 & 2): it drops the `Unversioned` flag (unpinned refs look pinned) and advertises ops the
-//! backend lacks (501 on an advertised op). The proxied set is INTERSECTED with the ops this
-//! `RemoteScope` actually forwards, so it never advertises something it would itself answer
-//! `not_implemented` for (the same rule, applied to the client).
+//! wire faithfully represents the real scope. A fixed, guessed set violates advertised⟹implemented
+//! two ways: it drops the scope-wide markers (`Unversioned` makes unpinned refs look pinned;
+//! `Tombstones` makes a 404 scope look like a 410 one) and it advertises ops the backend lacks. The
+//! proxied set is then INTERSECTED with what this client actually forwards, so it never advertises
+//! something it would itself refuse — the same rule, applied to the client.
+//!
+//! `resolve` and `apply` are NOT forwarded: they are trait conveniences, not 0.2.3 primitives (see
+//! the `server` module note), so they keep the trait's not-implemented default and are filtered out
+//! of the advertised set rather than being answered over an invented route.
 
 use std::sync::Arc;
 
@@ -17,7 +19,11 @@ use bdp_primitives as p;
 use bdp_primitives::BdpScope;
 
 use crate::http::{pct_encode, send, Outgoing};
-use crate::wire::{WireCapability, WireCreateRequest, WireProblem, WireRepresentation, WireResourceId, WireWrite};
+use crate::route::id_target;
+use crate::wire::{
+    WireCapability, WireChangeEvent, WireCreateBody, WireProblem, WireRep, WireResourceId, WireRev,
+    JSON_PATCH_MEDIA_TYPE,
+};
 
 pub struct RemoteScope {
     host: String, // "127.0.0.1:PORT"
@@ -26,21 +32,29 @@ pub struct RemoteScope {
     caps: Vec<p::PrimitiveCapabilities>,
 }
 
-/// The ops `RemoteScope` actually forwards over the wire, plus scope-level flags it passes through
-/// faithfully (`Unversioned`). Anything else the backend advertises is NOT re-advertised, because
-/// this client would answer `not_implemented` for it — advertised⟹implemented, applied to the client.
+/// The ops `RemoteScope` forwards over the wire, plus the scope-wide markers it must pass through
+/// faithfully. Anything else the backend advertises is NOT re-advertised, because this client would
+/// refuse it.
 fn remote_forwards(cap: &p::PrimitiveCapabilities) -> bool {
     use p::PrimitiveCapabilities as C;
     matches!(
         cap,
-        C::Get(_) | C::Create(_) | C::Put(_) | C::Patch(_) | C::Delete(_) | C::Apply(_) | C::Aliases(_) | C::Unversioned(_)
+        C::Get(_)
+            | C::List(_)
+            | C::Changes(_)
+            | C::Create(_)
+            | C::Put(_)
+            | C::Patch(_)
+            | C::Delete(_)
+            | C::Aliases(_)
+            // Scope-wide markers: not ops, and dropping one changes how every answer reads.
+            | C::Tombstones(_)
+            | C::Unversioned(_)
     )
 }
 
 impl RemoteScope {
-    /// Connect to a `Server` at `host` ("ip:port") and PROXY its scope's advertised capabilities,
-    /// so this `RemoteScope` faithfully represents the backing scope. (A full impl would take the
-    /// scope's base URL and read `discovery`; the spike pins one scope == one server root.)
+    /// Connect to a `Server` at `host` ("ip:port") and PROXY its scope's advertised capabilities.
     pub async fn connect(host: impl Into<String>) -> Result<Self, p::BdpError> {
         let host = host.into();
         let caps = fetch_capabilities(&host).await?;
@@ -65,12 +79,19 @@ impl RemoteScope {
     }
 }
 
-/// Fetch the server scope's advertised capabilities (`GET /:capabilities`), decoded to the trait
-/// form, so `RemoteScope` can proxy them. A free fn so `connect` can call it before `Self` exists.
+/// Fetch the server scope's advertised capabilities from the FIXED discovery path. `GET
+/// /sys/capabilities` is one of the three paths a client may hardcode, which is what makes this
+/// handshake possible without first parsing a descriptor.
 async fn fetch_capabilities(host: &str) -> Result<Vec<p::PrimitiveCapabilities>, p::BdpError> {
-    let resp = send(Outgoing { method: "GET", host, target: "/:capabilities", headers: vec![], body: vec![] })
-        .await
-        .map_err(|e| p::BdpError::Backend(format!("transport: {e}")))?;
+    let resp = send(Outgoing {
+        method: "GET",
+        host,
+        target: "/sys/capabilities",
+        headers: vec![],
+        body: vec![],
+    })
+    .await
+    .map_err(|e| p::BdpError::Backend(format!("transport: {e}")))?;
     if resp.status == 200 {
         let wire: Vec<WireCapability> = serde_json::from_slice(&resp.body)
             .map_err(|e| p::BdpError::Backend(format!("bad capabilities response: {e}")))?;
@@ -81,30 +102,51 @@ async fn fetch_capabilities(host: &str) -> Result<Vec<p::PrimitiveCapabilities>,
 }
 
 fn target_for(id: &p::Id, rev: Option<&p::Rev>) -> String {
+    let base = id_target(&id.0);
     match rev {
-        Some(r) => format!("/{}?revision={}", pct_encode(&id.0), pct_encode(&r.0)),
-        None => format!("/{}", pct_encode(&id.0)),
+        Some(r) => format!("{base}?revision={}", pct_encode(&r.0)),
+        None => base,
     }
 }
 
-/// Decode a non-2xx response into a `BdpError`, using the Problem `code` when present.
+/// Render the guards onto the request line: two headers and a query parameter, never the body.
+/// Returns `(extra headers, query suffix)`.
+fn guards_onto_request(guards: &p::Guards) -> (Vec<(String, String)>, String) {
+    let mut headers = Vec::new();
+    if let Some(rev) = &guards.if_revision {
+        // A double-quoted STRONG entity-tag, so this is a conformant ETag check.
+        headers.push(("if-match".into(), format!("\"{}\"", rev.0)));
+    }
+    if guards.if_absent {
+        headers.push(("if-none-match".into(), "*".into()));
+    }
+    let query = match &guards.precondition {
+        Some(f) => format!("?precondition={}", pct_encode(&crate::wire::filter_to_json(f))),
+        None => String::new(),
+    };
+    (headers, query)
+}
+
+/// Decode a non-2xx response into a `BdpError`, keyed on the Problem `code` — the machine-readable
+/// member, not the status, because several codes share a status (409 `identity-taken` vs
+/// `validation-failed`; 412 `revision-mismatch` vs `precondition-failed`).
 fn error_from(status: u16, body: &[u8], rid: &p::ResourceId) -> p::BdpError {
     let prob = serde_json::from_slice::<WireProblem>(body).ok();
     let code = prob.as_ref().map(|pb| pb.code.as_str());
+    let detail = prob.as_ref().and_then(|pb| pb.detail.clone()).unwrap_or_default();
     match (status, code) {
         (404, _) => p::BdpError::NotFound(rid.clone()),
         (410, Some("cursor-expired")) => p::BdpError::CursorExpired(p::Cursor(bytes::Bytes::new())),
-        (410, _) => p::BdpError::Erased { id: rid.clone(), at: rid.rev.clone().unwrap_or(p::Rev(Arc::from(""))) },
-        (412, _) => p::BdpError::RevisionMismatch {
+        (410, _) => p::BdpError::Erased {
             id: rid.clone(),
-            expected: rid.rev.clone().unwrap_or(p::Rev(Arc::from(""))),
-            found: None,
+            at: rid.rev.clone().unwrap_or(p::Rev(Arc::from(""))),
         },
-        // Lydia §70: a `constraint-violation` 409 reconstructs the specific ConstraintViolation from
-        // the `constraint` discriminator. Uniqueness is the blessed, fully-structured case
-        // (property + existing holder); others degrade to a generic Cardinality carrier.
-        (409, Some("constraint-violation")) => {
+        (409, Some("identity-taken")) => p::BdpError::IdentityTaken(rid.clone()),
+        (409, Some("validation-failed")) => {
             let pb = prob.as_ref().expect("code came from a parsed problem");
+            // Reconstruct the specific violation from the `constraint` discriminator. Uniqueness is
+            // the fully-structured case (property + existing holder); the others carry the
+            // discriminator and detail.
             match pb.constraint.as_deref() {
                 Some("uniqueness") => p::BdpError::Conflict(p::ConstraintViolation::Uniqueness {
                     fromprop: pb.property.clone().unwrap_or_default(),
@@ -113,44 +155,60 @@ fn error_from(status: u16, body: &[u8], rid: &p::ResourceId) -> p::BdpError {
                         p::Id(Arc::from(pb.conflicts_with.clone().unwrap_or_default().as_str())),
                     ),
                 }),
+                Some("cycle") => p::BdpError::Conflict(p::ConstraintViolation::Cycle {
+                    family: String::new(),
+                    from: rid.clone(),
+                    to: rid.clone(),
+                }),
                 other => p::BdpError::Conflict(p::ConstraintViolation::Cardinality {
                     fromprop: pb.property.clone().unwrap_or_default(),
-                    detail: format!("constraint {:?}: {}", other, pb.detail.clone().unwrap_or_default()),
+                    detail: format!("constraint {other:?}: {detail}"),
                 }),
             }
         }
-        // Lydia §71: create-fail-if-exists is an existence conflict with its own code, distinct from
-        // a declared constraint.
-        (409, Some("already-exists")) => p::BdpError::AlreadyExists(rid.clone()),
-        (409, _) => p::BdpError::Conflict(p::ConstraintViolation::Cardinality {
-            fromprop: String::new(),
-            detail: format!("server returned 409 {:?}", code),
-        }),
-        // Donna-ruled over-limit: reconstruct the structured rejection from the Problem's extension
-        // members, so a caller sees WHICH advertised bound it exceeded (distinct from Unprocessable).
+        (412, Some("precondition-failed")) => {
+            p::BdpError::PreconditionFailed { id: rid.clone(), detail }
+        }
+        (412, _) => {
+            let expected = prob
+                .as_ref()
+                .and_then(|pb| pb.expected.clone())
+                .map(|s| p::Rev(Arc::from(s.as_str())))
+                .or_else(|| rid.rev.clone())
+                .unwrap_or(p::Rev(Arc::from("")));
+            p::BdpError::RevisionMismatch { id: rid.clone(), expected, found: None }
+        }
+        (413, _) => p::BdpError::RequestTooLarge {
+            capability: prob.as_ref().and_then(|pb| pb.capability.clone()).unwrap_or_default(),
+            detail,
+        },
         (422, Some("limit-exceeded")) => {
             let pb = prob.as_ref().expect("code came from a parsed problem");
             p::BdpError::LimitExceeded {
                 capability: pb.capability.clone().unwrap_or_default(),
                 limit: pb.limit.clone().unwrap_or_default(),
-                detail: pb.detail.clone().unwrap_or_default(),
+                detail,
             }
         }
-        (422, _) => p::BdpError::Unprocessable(format!("server returned 422 {:?}", code)),
-        (s, c) => p::BdpError::Backend(format!("http {s} {:?}", c)),
+        (400, _) | (415, _) | (422, _) => p::BdpError::Unprocessable(if detail.is_empty() {
+            format!("http {status} {code:?}")
+        } else {
+            detail
+        }),
+        (503, _) => p::BdpError::Backend(if detail.is_empty() {
+            "service temporarily unavailable".into()
+        } else {
+            detail
+        }),
+        (s, c) => p::BdpError::Backend(format!("http {s} {c:?}")),
     }
 }
 
-/// Decode a write response (the bare pinned ref body) into the trait's write return. RESOLVED
-/// (RECONCILE §1): the write return is now just the pinned `ResourceId` (rev = minted revision),
-/// so `RemoteScope` reproduces it faithfully — no `created`/`op` synthesis. Create-vs-update is
-/// read from the changefeed (`ChangeEvent.op`) when a caller needs it.
+/// Decode a write response — the bare pinned ref — into the trait's write return.
 fn write_result(resp: &crate::http::HttpResponse) -> Result<p::BdpResult<p::ResourceId>, p::BdpError> {
     let wref: WireResourceId = serde_json::from_slice(&resp.body)
         .map_err(|e| p::BdpError::Backend(format!("bad write response: {e}")))?;
-    let reference = wref.to_trait();
-    let mut res = p::BdpResult::ok(reference);
-    // Envelope round-trips via BDP-* headers; fall back to the ref's own rev.
+    let mut res = p::BdpResult::ok(wref.to_trait());
     res.protocol = crate::wire::protocol_from_headers(resp);
     if res.protocol.rev.is_none() {
         res.protocol.rev = res.value.as_ref().and_then(|r| r.rev.clone());
@@ -158,10 +216,15 @@ fn write_result(resp: &crate::http::HttpResponse) -> Result<p::BdpResult<p::Reso
     Ok(res)
 }
 
+/// A 501 from the server means the backing scope does not offer this primitive. `RemoteScope` IS a
+/// `BdpScope`, so it answers with the not-implemented SIGNAL (an `Ok`), mirroring the trait default,
+/// rather than a transport error — which also stops a 501 drifting into a 500 one hop out.
+fn not_implemented<T>() -> Result<p::BdpResult<T>, p::BdpError> {
+    Ok(p::BdpResult::not_implemented())
+}
+
 impl BdpScope for RemoteScope {
     fn capabilities(&self) -> Vec<p::PrimitiveCapabilities> {
-        // Proxy the backing scope's advertised caps (incl. the Unversioned flag), filtered to the
-        // ops this client forwards — never advertise what RemoteScope itself can't do.
         self.caps.iter().filter(|c| remote_forwards(c)).cloned().collect()
     }
 
@@ -169,73 +232,76 @@ impl BdpScope for RemoteScope {
         &self,
         r: &p::ResourceId,
         _selector: Option<&p::Selector>,
-    ) -> Result<p::BdpResult<p::Representation>, p::BdpError> {
+    ) -> Result<p::BdpResult<p::Resource>, p::BdpError> {
         let target = target_for(&r.id, r.rev.as_ref());
         let resp = self.request("GET", &target, vec![], vec![]).await?;
         if resp.status == 200 {
-            let wire: WireRepresentation = serde_json::from_slice(&resp.body)
+            let wire: WireRep = serde_json::from_slice(&resp.body)
                 .map_err(|e| p::BdpError::Backend(format!("bad representation: {e}")))?;
             let rep = wire.to_trait();
             let mut res = p::BdpResult::ok(rep.clone());
-            // Envelope round-trips via BDP-* headers; fall back to the representation's own rev.
             res.protocol = crate::wire::protocol_from_headers(&resp);
             if res.protocol.rev.is_none() {
-                res.protocol.rev = rep.id().rev.clone();
+                res.protocol.rev = rep.id.rev.clone();
             }
             Ok(res)
         } else if resp.status == 501 {
-            // The backing scope doesn't support this op. RemoteScope IS a BdpScope, so it answers
-            // with the not_implemented SIGNAL (Ok), not a transport error — mirroring the trait
-            // default (Connie finding 4; also stops 501→500 drift one hop out, finding 3).
-            Ok(p::BdpResult::not_implemented())
+            not_implemented()
         } else {
             Err(error_from(resp.status, &resp.body, r))
         }
     }
 
-    async fn resolve_alias(
+    async fn list(
         &self,
-        name: &str,
-    ) -> Result<p::BdpResult<p::ResourceId>, p::BdpError> {
-        // aliases capability: GET /:resolve-alias?name=<pct>. The body is the stored target ref
-        // (with its own pinning). A 501 means the scope doesn't advertise it → not_implemented.
-        let target = format!("/:resolve-alias?name={}", pct_encode(name));
+        filter: &p::Filter,
+        page: p::Page,
+    ) -> Result<p::BdpResult<Vec<p::ResourceId>>, p::BdpError> {
+        let mut q = Vec::new();
+        if !filter.0.is_empty() {
+            q.push(format!("where={}", pct_encode(&crate::wire::filter_to_json(filter))));
+        }
+        q.extend(page_query(&page));
+        let target = with_query("/-/list", &q);
         let resp = self.request("GET", &target, vec![], vec![]).await?;
         if resp.status == 200 {
-            let wref: WireResourceId = serde_json::from_slice(&resp.body)
-                .map_err(|e| p::BdpError::Backend(format!("bad resolve-alias response: {e}")))?;
-            let mut res = p::BdpResult::ok(wref.to_trait());
+            let wire: Vec<WireResourceId> = serde_json::from_slice(&resp.body)
+                .map_err(|e| p::BdpError::Backend(format!("bad list response: {e}")))?;
+            let mut res = p::BdpResult::ok(wire.iter().map(|w| w.to_trait()).collect());
             res.protocol = crate::wire::protocol_from_headers(&resp);
             Ok(res)
         } else if resp.status == 501 {
-            Ok(p::BdpResult::not_implemented())
+            not_implemented()
         } else {
-            let rid = p::ResourceId::head(p::Scope::This, p::Id(Arc::from(name)));
-            Err(error_from(resp.status, &resp.body, &rid))
+            Err(error_from(resp.status, &resp.body, &scopeless()))
         }
     }
 
-    async fn apply(
+    async fn changes(
         &self,
-        writes: &[p::Write],
-    ) -> Result<p::BdpResult<Vec<p::ResourceId>>, p::BdpError> {
-        let wwrites: Vec<WireWrite> = writes.iter().map(WireWrite::from_trait).collect();
-        let payload = serde_json::to_vec(&wwrites).unwrap();
-        let headers = vec![("content-type".into(), "application/json".into())];
-        // Recommended route: the custom-method form (unambiguous — see route.rs / BINDING.md).
-        let resp = self.request("POST", "/:apply", headers, payload).await?;
+        page: p::Page,
+        filter: Option<&p::Filter>,
+        _selector: Option<&p::Selector>,
+    ) -> Result<p::BdpResult<Vec<p::ChangeEvent>>, p::BdpError> {
+        let mut q = Vec::new();
+        if let Some(f) = filter {
+            if !f.0.is_empty() {
+                q.push(format!("where={}", pct_encode(&crate::wire::filter_to_json(f))));
+            }
+        }
+        q.extend(page_query(&page));
+        let target = with_query("/sys/changes", &q);
+        let resp = self.request("GET", &target, vec![], vec![]).await?;
         if resp.status == 200 {
-            let wrefs: Vec<WireResourceId> = serde_json::from_slice(&resp.body)
-                .map_err(|e| p::BdpError::Backend(format!("bad apply response: {e}")))?;
-            let refs = wrefs.into_iter().map(|w| w.to_trait()).collect();
-            let mut res = p::BdpResult::ok(refs);
+            let wire: Vec<WireChangeEvent> = serde_json::from_slice(&resp.body)
+                .map_err(|e| p::BdpError::Backend(format!("bad changefeed response: {e}")))?;
+            let mut res = p::BdpResult::ok(wire.into_iter().map(|w| w.into_trait()).collect());
             res.protocol = crate::wire::protocol_from_headers(&resp);
             Ok(res)
         } else if resp.status == 501 {
-            Ok(p::BdpResult::not_implemented())
+            not_implemented()
         } else {
-            let rid = p::ResourceId::head(p::Scope::This, p::Id(Arc::from("")));
-            Err(error_from(resp.status, &resp.body, &rid))
+            Err(error_from(resp.status, &resp.body, &scopeless()))
         }
     }
 
@@ -244,14 +310,19 @@ impl BdpScope for RemoteScope {
         id: Option<p::Id>,
         body: p::CreateBody,
     ) -> Result<p::BdpResult<p::ResourceId>, p::BdpError> {
-        let wreq = WireCreateRequest::from_body(id.as_ref(), &body);
-        let payload = serde_json::to_vec(&wreq).unwrap();
+        let payload = serde_json::to_vec(&WireCreateBody::from_trait(&body)).unwrap();
         let headers = vec![("content-type".into(), "application/json".into())];
-        let resp = self.request("POST", "/", headers, payload).await?;
+        // The proposed id rides the query string: the body is only ever the representation, so
+        // there is nowhere in it for an identity to live.
+        let target = match &id {
+            Some(i) => format!("/-/create?id={}", pct_encode(&i.0)),
+            None => "/-/create".to_string(),
+        };
+        let resp = self.request("POST", &target, headers, payload).await?;
         if resp.status == 201 {
             write_result(&resp)
         } else if resp.status == 501 {
-            Ok(p::BdpResult::not_implemented())
+            not_implemented()
         } else {
             let rid = p::ResourceId::head(p::Scope::This, id.unwrap_or(p::Id(Arc::from(""))));
             Err(error_from(resp.status, &resp.body, &rid))
@@ -262,16 +333,17 @@ impl BdpScope for RemoteScope {
         &self,
         target: p::ResourceId,
         body: p::CreateBody,
+        guards: p::Guards,
     ) -> Result<p::BdpResult<p::ResourceId>, p::BdpError> {
-        let wreq = WireCreateRequest::from_body(None, &body);
-        let payload = serde_json::to_vec(&wreq).unwrap();
-        let headers = vec![("content-type".into(), "application/json".into())];
-        let t = target_for(&target.id, None);
+        let payload = serde_json::to_vec(&WireCreateBody::from_trait(&body)).unwrap();
+        let (mut headers, query) = guards_onto_request(&guards);
+        headers.push(("content-type".into(), "application/json".into()));
+        let t = format!("{}{query}", id_target(&target.id.0));
         let resp = self.request("PUT", &t, headers, payload).await?;
         if resp.status == 200 {
             write_result(&resp)
         } else if resp.status == 501 {
-            Ok(p::BdpResult::not_implemented())
+            not_implemented()
         } else {
             Err(error_from(resp.status, &resp.body, &target))
         }
@@ -281,18 +353,17 @@ impl BdpScope for RemoteScope {
         &self,
         target: p::ResourceId,
         patch: p::JsonPatch,
-        if_rev: Option<p::Rev>,
+        guards: p::Guards,
     ) -> Result<p::BdpResult<p::ResourceId>, p::BdpError> {
-        let mut headers = vec![("content-type".into(), "application/json-patch+json".into())];
-        if let Some(rev) = &if_rev {
-            headers.push(("if-match".into(), rev.0.to_string()));
-        }
-        let t = target_for(&target.id, None);
+        let (mut headers, query) = guards_onto_request(&guards);
+        // REQUIRED for a direct patch: a different media type is a 415, never a silent merge-patch.
+        headers.push(("content-type".into(), JSON_PATCH_MEDIA_TYPE.into()));
+        let t = format!("{}{query}", id_target(&target.id.0));
         let resp = self.request("PATCH", &t, headers, patch.0 .0.to_vec()).await?;
         if resp.status == 200 {
             write_result(&resp)
         } else if resp.status == 501 {
-            Ok(p::BdpResult::not_implemented())
+            not_implemented()
         } else {
             Err(error_from(resp.status, &resp.body, &target))
         }
@@ -301,20 +372,55 @@ impl BdpScope for RemoteScope {
     async fn delete(
         &self,
         target: p::ResourceId,
-        if_rev: Option<p::Rev>,
+        guards: p::Guards,
     ) -> Result<p::BdpResult<p::ResourceId>, p::BdpError> {
-        let mut headers = vec![];
-        if let Some(rev) = &if_rev {
-            headers.push(("if-match".into(), rev.0.to_string()));
-        }
-        let t = target_for(&target.id, None);
+        let (headers, query) = guards_onto_request(&guards);
+        let t = format!("{}{query}", id_target(&target.id.0));
         let resp = self.request("DELETE", &t, headers, vec![]).await?;
         if resp.status == 200 {
-            write_result(&resp)
+            // `delete` returns the tombstone Rev as `{"rev": …}`. The trait's return is the written
+            // ref, so the rev is folded back onto the target's identity.
+            let rev: WireRev = serde_json::from_slice(&resp.body)
+                .map_err(|e| p::BdpError::Backend(format!("bad delete response: {e}")))?;
+            let mut reference = target.clone();
+            reference.rev = if rev.rev.is_empty() { None } else { Some(p::Rev(Arc::from(rev.rev.as_str()))) };
+            let mut res = p::BdpResult::ok(reference);
+            res.protocol = crate::wire::protocol_from_headers(&resp);
+            if res.protocol.rev.is_none() {
+                res.protocol.rev = res.value.as_ref().and_then(|r| r.rev.clone());
+            }
+            Ok(res)
         } else if resp.status == 501 {
-            Ok(p::BdpResult::not_implemented())
+            not_implemented()
         } else {
             Err(error_from(resp.status, &resp.body, &target))
         }
     }
+}
+
+fn page_query(page: &p::Page) -> Vec<String> {
+    let mut q = Vec::new();
+    if let Some(c) = &page.after {
+        q.push(format!("after={}", pct_encode(&crate::http::b64url_encode(&c.0))));
+    }
+    if let Some(o) = &page.from {
+        q.push(format!("from={}", o.0));
+    }
+    if let Some(l) = page.limit {
+        q.push(format!("limit={l}"));
+    }
+    q
+}
+
+fn with_query(path: &str, q: &[String]) -> String {
+    if q.is_empty() {
+        path.to_string()
+    } else {
+        format!("{path}?{}", q.join("&"))
+    }
+}
+
+/// A placeholder identity for a scope-level fault, which names no single resource.
+fn scopeless() -> p::ResourceId {
+    p::ResourceId::head(p::Scope::This, p::Id(Arc::from("")))
 }
