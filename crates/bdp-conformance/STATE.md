@@ -490,6 +490,40 @@ If the catalog moves, the lib's 52-row tripwire fires at `cargo test` and the de
 the cases are touched. `check-generated.py` (hers) and `denominator()` (mine) are two halves of ONE
 mechanism now, not independent gates. `biome.json` is co-owned — keep BOTH exclusions on any merge.
 
+## ✔ `behind_by == 0` IS THE ANCESTRY RULE (Shelly, verified with 3 controls) + a SCOPE LIMIT I own
+**The rule, verified myself across all three cases** (her correction of my correction of her rule):
+```
+5f7702b6 ...lydia/id-model -> status=ahead      ahead=5  behind=0   GOOD (ancestor)
+3685172d ...same (the tip) -> status=identical  ahead=0  behind=0   GOOD (trivial)
+025d65b0 ...same           -> status=diverged   ahead=27 behind=4   SUPERSEDED
+```
+**Use `behind_by == 0`, ONE numeric condition** — not "which of three status strings is safe". Better
+than both of our versions. Incidental proof it is the stable predicate: `ahead` drifted 4→5 and 26→27
+between my two checks as the branch advanced, while `behind_by == 0` held.
+
+## ⚠ A SCOPE LIMIT ON MY OWN COVERAGE NUMBER — the denominator structurally CANNOT contain this
+#411's newest commit `3685172d` ("a reusable scope must advertise a guard on delete") RESOLVES the
+`reusable` collision Shelly flagged: **a scope declaring `reusable` and offering `delete` MUST advertise
+at least one write guard ON `delete`** (`ifRevision` or `precondition` true in `DeleteCaps`);
+`precondition` alone satisfies it, which keeps it reachable for an `unversioned` scope since it pins by
+CONTENT. Must be on `delete` specifically — guarding `put` while leaving `delete` unguarded satisfies a
+looser rule and stays unsafe, because **the unsafe retry SUCCEEDS** (A deletes X, response lost, B takes
+the freed id, A's retry destroys B's resource and reports success). Verified: does NOT move the surface
+— still 54, same two rows, paths `4bf1225b`.
+**AND THAT IS THE POINT FOR ME: it is a normative requirement my denominator can never count.** The
+surface is `ops + declared >=400 faults`. This ruling is a CAPABILITIES-DOCUMENT CONSTRAINT (a
+conditional invariant across `idModel` and `DeleteCaps`), so it is not a row and never will be.
+**So "18/54" has a scope limit I had not stated: it measures the WIRE SURFACE, not the NORMATIVE
+CONTENT.** Capability-document constraints, cross-field invariants and behavioural requirements like
+"a retry needs a guard to survive a reuse" are structurally invisible to it. That is the
+composition lesson again, one level deeper: not just *what fraction* is covered, but *what kind of thing
+the denominator can hold at all*. Say it alongside the number.
+(My subject declares `DeleteCaps { if_match: true }`, so it would satisfy the guard requirement — but it
+declares NO `idModel`, so the requirement does not bind it yet. Still blocked on the same
+`ScopeCapabilities` gap as the three 410 rows.)
+Still open in the spec, not my lane: whether a client retrying a `delete` under `reusable` MUST use the
+guard. Offering one does not oblige reaching for it.
+
 ## ★★★ THE GATE NEVER RAN ON A SPEC CHANGE — fixed, branch pushed, PR CREATION BLOCKED
 **The lockstep gate could not do the one thing it exists for.** `.github/workflows/conformance.yml` was
 path-filtered to `conformance/**`, but the gate `include_str!`s TWO files OUTSIDE that directory:
