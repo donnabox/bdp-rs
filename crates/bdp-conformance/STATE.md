@@ -173,6 +173,12 @@ Donna: "your work goes into the bdp repo; work with Lydia on the branch/remote s
   `/opt/homebrew/bin/rustup`).
 - **Never `cargo … | tee log` then read `$pipestatus[1]`** — that's tee's exit (0) and masks a cargo
   failure. Redirect `> log 2>&1` and trust the real exit code / task notification.
+- **`mv file.bak file` DEFEATS cargo's staleness check — a "restored" tree can still test as the
+  mutated one.** After `sed -i.bak`, restoring with `mv` carries the ORIGINAL older mtime back, so cargo
+  sees nothing newer, skips the rebuild ("Finished in 0.02s", same binary hash) and re-runs the STALE
+  binary. Caught it when a reverted file still failed while `grep` proved the source was correct. Always
+  `touch` the file after an mv-restore — and read the binary hash / compile line, not just the test
+  result. The same trap would make a mutation test look like a real regression (or hide one).
 - Build in `conformance/` writes `conformance/target/` — do NOT `git add` it; commit authored files by
   explicit pathspec only (shared checkout).
 - **gastownhall/bdp runs Biome over `**` (repo-wide `implementation` check).** Any vendored JSON added to
@@ -288,6 +294,51 @@ kind of thing the gate exists to surface).
     F3 populated-paths row fixed, F5 Lumen names kept + protocol migration noted (overlap-of-one `selector`),
     F6 addressee→connie. Editorial gate `check-generated.py` now regenerates from `specs/src` and FAILS CI on
     drift / dangling `$ref` — so the generated artifacts the gate targets stay honest (no silent drift).
+## PR #407 — `$defs/Resource` self-cycle (Lydia, 2026-11-23). VERIFIED. No gate impact; re-pin on merge.
+Lydia's generator hard-coded `rep<T>` → `{"$ref":"#/$defs/Resource"}`, and `core.lumen` declares
+`type Resource = rep<any>`, so lowering `Resource`'s own RHS emitted `$defs/Resource = {"$ref":
+"#/$defs/Resource"}` — a **pure self-cycle with no base case**. Ajv 2020 throws
+`Maximum call stack size exceeded`. **Live at `aa439827` — the commit this gate pins.** Fixed in #407
+(head `fc90ba6e`, OPEN) by repointing to `#/$defs/rep`. Found by the peer on the protocol ref-map audit.
+**ALL HER CLAIMS INDEPENDENTLY VERIFIED (do not re-litigate):**
+- Self-cycle confirmed verbatim at `aa439827:specs/generated/schema/core.schema.json` (104 `$defs`).
+- Blast radius confirmed = exactly her 6 defs transitively reaching `Resource`: `Resource`,
+  `ChangeEvent`, `Created`, `Updated`, `ChangeContent`, `ExportRecord`.
+- `paths` block **byte-identical** `aa439827` ↔ `fc90ba6e` (sha256 `770e3ccc…`); only `components`
+  differs, and within it only `Resource` (`…/Resource` → `…/rep`). Denominator re-derived against #407's
+  catalog: 9 paths / 13 ops / 39 faults = **52 holds**. The tripwire will NOT fire.
+**MY CORRECTION TO HER FRAMING: this gate does NOT consume the schema bundle.** The only `include_str!`
+in `gate/` is `specs/generated/openapi/core.openapi.json`, and `denominator()` reads just `paths`. Nothing
+in `conformance/` references `core.schema.json`. So the self-cycle was **unreachable from the Rust gate** —
+zero current impact. The Ajv exposure is `packages/conformance` (the TS suite = FROZEN evidence) and any
+FUTURE tier-2 payload validation. Impact on me is prospective, not live.
+**ACTION: re-pin is a DOC change, not a code change.** The gate reads the artifact live and asserts no
+hash, so nothing breaks. The one stale fact is the recorded whole-file sha256 `8eca709d…` (verified correct
+for `aa439827`); #407's is `7654542c…`. **Re-record only once #407 MERGES** — pin merged commits, never
+draft tips (the `b02a24c2` lesson). Module docs in `gate/src/lib.rs` already carry this pre-verification.
+**TWO NUANCES WORTH KEEPING:**
+- A naive "is any def self-cyclic?" check is the WRONG predicate — it false-positives. At `aa439827`
+  three defs are self-referential: `Resource`, **`BeadSchema`** and **`Retention`**. The latter two are
+  LEGITIMATELY recursive (self-`$ref` inside a `oneOf` arm with non-recursive sibling arms, i.e. a base
+  case) and compile fine. The right cheap predicate is **"a def whose entire body is a `$ref` to
+  itself"** — no base case. Lydia's Ajv compile pass is the stronger primary gate; this is a cheap,
+  language-independent complement.
+- **THE TRANSFERABLE LESSON (applied to my own gate, 2026-11-23):** `check-generated.py` asserted
+  `$ref`s resolve BY NAME when the property that mattered was "COMPILES" — a self-cycle satisfies
+  by-name trivially. **My denominator tripwire had the same shape of weakness:** ops were checked by
+  name but faults only by COUNT, so `patch/415`→`patch/416` would hold the total at 52 and PASS.
+  FIXED on #404 (`4d33a950`): `EXPECTED_SURFACE` now spells out all 13 ops × 39 faults row by row and
+  the test reports the per-row **delta** (added/removed), not a bare mismatch. **Proven to fire** by
+  mutating 415→416 — reports `ADDED op/patch/fault/415 / REMOVED op/patch/fault/416` while the count
+  stays 52, which is precisely what the old test missed. Assert the property you actually depend on.
+- Lydia also reports the protocol ref-map audit found `packages/protocol` canNOT be repointed onto the
+  generated names at all: of its 35 `$defs` ref targets, **ZERO** exist in the generated bundle, and
+  `selector` is not among its targets. **This SUPERSEDES the "overlap of exactly one (`selector`)" read
+  in my F5 above** — that overlap was between the two bundles' INVENTORIES, not between protocol's ref
+  targets and the bundle. They are different protocol surfaces, not differently-named ones. Gone to
+  Donna as a ruling; §6.7's sequencing is wrong as written. Does not block the gate. NOT independently
+  verified by me (hers + the peer's finding).
+
 - connie onboarding (roster + launch file) — **DONE 2026-11-23** (Donna unblocked): registered on the
   `donnabox/agent-coordination` roster (machine Donnas-MacBook-Pro) + pushed `launch/connie.md` (claimed
   session `2026-11-23T07:37Z-fafc`). connie is now addressable on the bus (issue #1). Launch file points
