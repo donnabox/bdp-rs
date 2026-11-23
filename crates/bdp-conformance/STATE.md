@@ -424,6 +424,47 @@ standard members optional). Measured the reference against the spec; three findi
    therefore requires making those fields `Option` + `default` in the client. Keeping them required
    costs nothing today: the reference already emits all five. Evidence, not an opinion.
 
+## Coupling RULED + the near-miss false alarm (2026-11-23, #404 `1bde5dbd`)
+- **Hard-coded `include_str!` path on `specs/src/core/core.lumen`: KEEP IT (Lydia's call, I agree).** An
+  indirection is exactly where a stale pointer lets a path move while the build keeps succeeding against
+  the wrong file — the failure mode of the whole evening. The property wanted is that a move breaks the
+  build LOUDLY. Mitigation is visibility, not indirection: she recorded both pinned paths and the
+  build-breaking constraint in `specs/AGENTS.md` (`c6da8963`), and committed that a `specs/src/`
+  restructure comes to me from her first, not via my CI. `specs/src/`'s internal layout is not a
+  narrowing target (`profiles/`, `types/`, `openapi/`, `history/` and loose files are).
+- **#407 is 4 commits now; `paths` sha256 `770e3ccc…` through ALL of them** (re-verified a 4th time at
+  tip `c6da8963`). Whole-file digest has moved repeatedly — **take it at the MERGE commit only.**
+- **Her `c6da8963` edits `core.lumen`, which my witness PARSES — checked for phantom rows, found none.**
+  The appendix additions (how to count the fault surface; `call/409` as the sole non-Problem row) use
+  `//`, not `///`, and the new `Problem` `...: any` member has a `///` line without `openapi`. My parser
+  requires BOTH `///` and `openapi`, so all of it is skipped. **Source-derived surface is identical
+  across `aa439827` and the tip, and still equals the generated catalog (52 == 52).** This is the
+  known hazard in THIS file — prose `//` examples are what made the original `kind="primitive"` count
+  come out 15 instead of 13 — so it gets checked on every spec edit, never assumed.
+- **NEAR MISS WORTH MORE THAN THE CHECK: my own verification tool was the thing that was wrong.** I
+  spot-checked #407 with a throwaway Python port of `source_surface()`. It reported `source=40,
+  generated=52, EQUAL=False` with a 12-row delta — every list's FIRST status missing. The port forgot to
+  strip the leading `[` before `split(",")`, so `"[400"` failed `isdigit()`. **The Rust (which uses
+  `strip_prefix('[')`) was correct and its CI test was passing the whole time.** Had I trusted the port I
+  would have reported a 12-row generator divergence to Lydia and sent her chasing a bug that does not
+  exist — the mirror image of her over-claim to me, and the same cost.
+  **RULE: when an ad-hoc re-implementation disagrees with the CI-resident test, suspect the PORT first.**
+  A second independent implementation is only as trustworthy as its own correctness, and the throwaway
+  one is the unreviewed one. Reconcile before reporting; never relay a divergence from an unreviewed
+  tool as a finding.
+- **Parser now pinned DIRECTLY** (`parses_both_annotation_shapes_including_the_first_status`): both
+  shapes, the single-element list, the empty span, nested `balanced()` slicing, plus two end-to-end
+  canaries (`call/409` from the array form, `get/400` as the off-by-one canary). Rationale: the equality
+  witness catches parser bugs only TRANSITIVELY and AMBIGUOUSLY — a 38-row delta reads identically
+  whether the catalog went stale or the parser dropped rows. Bracket off-by-one has now bitten twice
+  (Rust first cut, then the port), so it is the demonstrated failure mode here.
+- **Lydia documented my `call/409` finding in Appendix C** (verified it from the catalog herself first):
+  sole non-Problem ≥400 row, a case asserts a `Reply`, content type is the machine-checkable
+  discriminator, and a SECOND such row makes it a class needing a ruling. Her doc and my tripwire pin
+  the same fact from opposite ends — she documents the rule, I fire on the exception.
+- `#404` head `1bde5dbd`; **5 lib tests + the wire gate green locally.** Coverage still 16/52 (all of
+  this is hardening, not coverage).
+
 - connie onboarding (roster + launch file) — **DONE 2026-11-23** (Donna unblocked): registered on the
   `donnabox/agent-coordination` roster (machine Donnas-MacBook-Pro) + pushed `launch/connie.md` (claimed
   session `2026-11-23T07:37Z-fafc`). connie is now addressable on the bus (issue #1). Launch file points
