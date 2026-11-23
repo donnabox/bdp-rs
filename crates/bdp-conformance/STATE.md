@@ -4,9 +4,12 @@
 role — onboarding held on Donna. This is the durable state meanwhile.)
 
 ## Pins (locked)
-- **BDP spec:** `gastownhall/bdp` main @**`ca298b04`** (v0.2.2; #400 rel-as-resource + scrub, #401
-  change-event CallId frames — both merged; `ca298b04` is the #401 merge commit). Tag lineage: v0.2.1
-  was `bdp-0.2.1`@665fd50e. Verified my v0.2.2 delta against ca298b04 (faithful).
+- **BDP spec:** **RE-PINNED to v0.2.3 (Donna, 2026-11-23)** = the `#405` (`lydia/spec-structure-cleanup`)
+  MERGE commit once it lands (pin merged commits, NOT the draft tip `cb42e730`). The gate now tracks the
+  v0.2.3 **generated** artifacts (`specs/generated/`: OpenAPI 3.1.1 + JSON Schema 2020-12) as its reference.
+  SUPERSEDES the old pin **v0.2.2 @`ca298b04`** (the #401 merge; now frozen v0.2.2 history). Tag lineage:
+  v0.2.1 = `bdp-0.2.1`@665fd50e. Follow-ups from the re-pin: #404 README/PR pin line (says @ca298b04) needs
+  updating when the gate re-pins; denominator re-derives off the v0.2.3 OpenAPI (below).
 - **Lumen grammar:** `donnabox/lumen` `docs/spec/syntax.lumen` @`20901c0`.
 - **lumendoc:** `donnabox/lumen` crate `lumen-grammar`, bin `lumendoc.rs` @`05f7622` (branch
   rachel/lumendoc). Pure Rust, serde-only.
@@ -163,15 +166,16 @@ Donna: "your work goes into the bdp repo; work with Lydia on the branch/remote s
   3.1.1 / info.version 0.2.3, all 13 core primitives as real path-operations with ≥400 fault sets
   (call=409); core.schema.json draft 2020-12, 104 `$defs`, self-contained, cross-bundle `$ref`s resolve;
   per-pack bundles + callable catalogs (pack error-sets = tier-2 surface). KEY FINDINGS:
-  - **F1 version skew — DECISION PENDING (Donna):** gate pins v0.2.2 @`ca298b04` but artifacts are v0.2.3.
-    Re-pin gate to 0.2.3 (track generated artifacts, one source) OR keep v0.2.2 + generator emits a v0.2.2
-    bundle too. The tier-1 denominator depends on this.
+  - **F1 version skew — RESOLVED (Donna, 2026-11-23): RE-PIN to 0.2.3.** Gate tracks the v0.2.3 generated
+    artifacts; v0.2.2 @`ca298b04` retired as the reference. Protocol ref-map migration (F5) now sits on the
+    0.2.3 cutover path.
   - **F5 `$defs` names:** generated (104, Lumen Pascal-case) vs legacy `bdp-v0.1` (218, camelCase) overlap =
     **1** (`selector`); `typeSummary` is legacy-only. GATE takes the Lumen names (clean, no legacy dep). But
     `packages/protocol` ref-maps won't resolve against the generated bundle → protocol migration at the 0.2.3
     cutover (not a gate blocker; ties to F1). CORRECTS my earlier glib "preserve the names" Q2 read.
-  - **F4 denominator:** OpenAPI = 13 ops + 39 faults = 52 rows vs Rachel `--to surfaces`@`ca298b04` = 51;
-    likely the v0.2.2→v0.2.3 delta (405s on pull/push), reconcile once F1 lands.
+  - **F4 denominator — SETTLED by the re-pin:** tier-1 denominator IS the v0.2.3 surface = **13 ops + 39
+    ≥400 fault rows = 52 rows** (from the v0.2.3 OpenAPI). Rachel's 51 was @`ca298b04`/v0.2.2 — the 1-row gap
+    is the version delta, not a bug. Re-run `--to surfaces` against the v0.2.3 source to confirm 52.
   - **F2:** scope §4.1/§6.1 still mandate byte-stability though the header adopted the fresh seal — relax to
     structural (frees Lydia's Node-vs-Python arch call). F3: OpenAPI paths populated though §2 says "empty".
 - connie onboarding (roster + launch file) — **DONE 2026-11-23** (Donna unblocked): registered on the
