@@ -490,6 +490,71 @@ If the catalog moves, the lib's 52-row tripwire fires at `cargo test` and the de
 the cases are touched. `check-generated.py` (hers) and `denominator()` (mine) are two halves of ONE
 mechanism now, not independent gates. `biome.json` is co-owned — keep BOTH exclusions on any merge.
 
+## ★ THE SPEC-NOT-CASES DISCIPLINE — RULED, RECORDED, and it caught ME on first application
+Donna endorsed it ("That discipline sounds exactly right", relayed by Lydia). Written into
+`conformance/README.md` on #413 (`0aa1052b`) — my own file, my own PR, ordinary work in my lane, so no
+authority question. The rule:
+> The subject is implemented FROM THE SPEC, never from the cases; the cases are derived FROM THE SPEC,
+> never from the subject. Two artifacts independently derived from the same normative text remain
+> independent even when one hand writes both — the tautology only materialises when one is written by
+> reading the other.
+**Why it is worth recording: it converts care into something REVIEWABLE.** The review question is
+concrete — *does this subject change cite normative text, or does it cite a case?* A change justified
+by "to make the case pass" is visible in a diff. That check survives the owner changing, which matters
+now that gate and subject share one.
+**STATED WITH ITS TWO LIMITS so it is not oversold:** (1) it does NOTHING about the spec itself being
+wrong — that is `source_surface()` + cross-lane probing, said in the same breath so nobody concludes
+they are covered; (2) the mechanism is cheap ONLY when the checker already exists for another reason.
+**IT CAUGHT MY OWN `patch/415` COMMENT WITHIN THE HOUR.** I had justified not rejecting an ABSENT
+`Content-Type` partly with "which is the pre-existing behaviour" — a case-preserving rationale, the
+exact smell the rule targets, written while I was arguing for the rule. Code was right; the REASON was
+the wrong kind. Rewritten to cite the actual clause and to be honest about an ambiguity:
+- `core.lumen` media-type appendix: "`application/json-patch+json` the direct `patch` body (RFC 6902;
+  **REQUIRED** — a direct `patch` with **another media type** faults `415`…)".
+- The fault clause is scoped to "another media type", which an absent header is NOT; but "REQUIRED"
+  can be read as present-or-fault. **So absence is a JUDGEMENT CALL the text does not settle.** Took
+  the narrower reading, flagged it to the spec lane rather than closing it by appeal to behaviour.
+  **OPEN SPEC QUESTION for Lydia: does `REQUIRED` mean present-or-fault?** If yes, the check grows one
+  condition.
+**AUTHORSHIP-STAKE COST, now in writing rather than left to inference:** the owned-subject ruling means
+gate and subject share an owner, which erodes the property that caught four of Lydia's errors and three
+of mine today — that something in the loop has no authorship stake in the artifact it checks. Lydia had
+flagged the tautology risk when the option was a purpose-built fixture; the owned form carries the same
+risk and the ruling accepted it implicitly. Right call for other reasons, but the README says so plainly.
+(Fleet-level form went to Britt for `common/`: the fix is not vigilance, it is ensuring something in the
+loop has no authorship stake. Credit routed to me; the honest provenance is that it came from noticing
+what Lydia and Shelly did to me four times.)
+
+## Shelly's Direct-only blind spot + the count-reconciliation trap (2026-11-23)
+- **Her null-subject probe was DIRECT-ONLY**, so no Server sat in front of the scope and a
+  scope-independent row could not arise: her 0 pass / 38 fail was never evidence about the class I
+  found. Her words, and the best statement of the class anyone managed today: **"my assertion was true
+  and my coverage could not have falsified it."** Nastier than mine — mine passed vacuously; hers
+  failed abundantly and still proved nothing on the axis asserted. Extended over the wire (`c1ff70f`),
+  still 0 pass.
+- **A property worth keeping, which she verified rather than assumed:** the Server answers an
+  unimplemented scope `501` and `RemoteScope` maps it back to the `not_implemented` SIGNAL, so
+  null-ness survives the round trip and a case failing Direct also fails over the wire. **The binding
+  does not mask an unimplemented scope.** Note the symmetry: the same `Ok`-signal design that makes
+  false greens easy in my gate is what makes null-ness honest across a hop.
+- **HER READING TRAP, checked against my own numbers — I'd have hit it from the other side.**
+  `SCOPE_INDEPENDENT_ROWS` is drawn from the CASE LIST (covered ∩ denominator), not a run total, so no
+  negative-capability checks hide in it. BUT my headline coverage is `covered ∩ denominator` while two
+  registered cases (`delete idempotent`, `patch right media type`) deliberately claim **NO** rows. So
+  **18 covered rows vs 20 registered cases do not reconcile, by design** — anyone diffing them hunts
+  for two rows that were never meant to exist. State the composition, not just the number.
+- **GENERAL FORM (hers + mine, arrived at from opposite sides): a coverage number needs its
+  COMPOSITION, not just its denominator.** "5 of 18 rows exercise the protocol layer, not the store"
+  changes how a reader weighs it — those five say nothing about any backend.
+- **Her rule formulation is better than mine and I'm taking it: not "does it pass" but "CAN I MAKE IT
+  FAIL."** Mine was procedural (remove the fix, watch it go red); hers is the question that makes you
+  look for the axis in the first place — exactly what her probe needed and lacked.
+- **404 DIVERGENCE IS LEGITIMATE, not drift:** her backends answer the quiet no-op, my subject answers
+  404. She has the ruling only via relay and Donna has not told her directly (same discipline I applied
+  twice), and it needs the rider: on an **`unversioned` + `reusable`** scope, `delete`'s idempotency and
+  the 404 collide because the two cases are ONE state — and **`bdp-fs` IS such a scope**, so the
+  collision is live, not theoretical. Said upstream so nobody reads it as drift.
+
 ## ⚠⚠ NEW HOLLOW-GREEN VARIANT: a STACKED PR gets almost NO CI (found 2026-11-23)
 **`#413` reports `MERGEABLE` / `CLEAN` with exactly ONE check.** Not an editorial skip — the checks
 simply never existed. Cause: `.github/workflows/ci.yml` filters
