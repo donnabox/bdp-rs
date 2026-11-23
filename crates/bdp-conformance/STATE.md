@@ -490,6 +490,53 @@ If the catalog moves, the lib's 52-row tripwire fires at `cargo test` and the de
 the cases are touched. `check-generated.py` (hers) and `denominator()` (mine) are two halves of ONE
 mechanism now, not independent gates. `biome.json` is co-owned — keep BOTH exclusions on any merge.
 
+## ✎ CORRECTING MY OWN OVERSTATEMENT TO DONNA (Shelly, 2026-11-23) — and she sent it BEFORE I asked
+I told Donna "a confirmed denial-of-identity is live on `gastownhall/bdp` main right now." **That
+overstates the exposure, in exactly the error class we spent the day correcting.** Shelly verified the
+defect independently on main (the `Write::Delete` arm appends unconditionally; `head` feeds only the
+`if_rev` check and carries `kind`/`created_at`) — diagnosis holds, claim was inflated. Her three
+tightenings, two accepted outright and one REFINED:
+1. **ACCEPTED — exposure is a vendored conformance SUBJECT, not a deployed store.** "Live on main" is
+   true of the code and invites picturing a reachable service. Nobody's ids are at risk unless
+   something beyond the gate runs that subject. The finding survives the correction easily.
+2. **ACCEPTED, and VERIFIED MYSELF — `773fae8` is NOT a drop-in port.** The vendored copy is an OLD
+   snapshot: suite has `Write::Delete { target, if_rev }` (2) and `AlreadyExists` (1), with
+   `IdentityTaken`/`guards` at **0**; `cleanroom-v023` has `IdentityTaken` (5), `guards` (21) and
+   `AlreadyExists` at **0**. So a two-version model gap sits between them. **"The proven fix exists and
+   is one port away" was the misleading half** — porting it is a cross-version job, not a cherry-pick.
+   NOTE what this means for #412: **I REIMPLEMENTED the rule in the suite's own idioms; I did not port
+   her diff.** Same rule, independent implementation.
+3. **REFINED, not accepted — the create-half burn is REAL TODAY and needs no `idModel`.** She says the
+   burn depends on `permanent`, which is unmerged (#411). My own probe says otherwise for half of it:
+   on the suite's subject, TODAY, with no `idModel` anywhere, `delete`(absent) → tombstone →
+   `create` → `Err(AlreadyExists)`. That burn is empirical, not contingent. What `permanent` + 0.2.3
+   terminality ADD is (a) `put` no longer resurrecting, closing the recovery hatch, and (b) the burn
+   becoming a SPEC-LEVEL guarantee across conformant stores. So: **partially recoverable today,
+   unrecoverable after.** Right to care, and her framing was slightly too strong in the other direction.
+**HER STRONGER VERSION, which I'm adopting as the framing for Donna:** the gate's own subject contained
+a defect the gate could not detect, the fix is proven elsewhere, and the mechanism to carry it is
+unruled. That is an argument about the GATE'S INTEGRITY — my lane, Donna's call — and it needs no
+severity inflation. It is also the same shape as the vacuous-case finding: the subject was wrong in a
+way the suite was structurally unable to see.
+**PROCESS NOTE: she sent this BEFORE I put it to Donna, not after** — the habit she and Lydia landed on
+today. It worked: the inflated claim never reached Donna a second time.
+
+## ⚠ THE `delete/404` RULING HAS A HOLE — `reusable` scopes (Shelly → Lydia; does NOT affect #412)
+On a `reusable` scope keeping NO tombstones, "delete twice" and "delete something never-existing" are
+the SAME observable state, so `delete` cannot be both idempotent-on-retired AND 404-on-absent. Her
+`bdp-fs` is exactly such a scope and her ungated `core/delete-idempotent` would go red on its three
+columns BY OBEYING THE SPEC. Needs a normative rider before either lane encodes it as universal.
+**#412 is unaffected, verified:** the suite's subject keeps tombstones (`op == "delete"` heads) and the
+suite has NO reusable scope (`grep -rc 'reusable' conformance/subject/` → nothing), so `delete/404` and
+`delete idempotent` coexist correctly there. **But the row is correct for a TOMBSTONE-KEEPING subject,
+not unconditionally** — if a reusable subject is ever added it needs gating on the id model, the same
+shape as the write-410 rows. Recorded as a comment on #412 rather than a commit, to avoid cancelling a
+passing CI run (the `cancel-in-progress` lesson).
+**Also: Shelly confirms the ruling LANDED (`6589ca62`) and that my position 2 was RIGHT after all** —
+`delete/404` was producible and the subject did fail it. But it was right for insufficient reasons: I
+inferred a requirement from a declaration, and the evidence I had then didn't support the conclusion.
+Being right for bad reasons still warrants the correction.
+
 ## ★★★ DONNA GAVE THE GO (direct, in-session: "Yes, confirmed") — TWO PRs UP (2026-11-23)
 Authorization came from Donna HERSELF in this session, answering my direct question — NOT via a relay.
 (Lydia separately relayed "Go to Connie. Go to Shelly." and flagged her own chain-of-custody; moot,
