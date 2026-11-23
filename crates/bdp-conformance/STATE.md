@@ -490,6 +490,49 @@ If the catalog moves, the lib's 52-row tripwire fires at `cargo test` and the de
 the cases are touched. `check-generated.py` (hers) and `denominator()` (mine) are two halves of ONE
 mechanism now, not independent gates. `biome.json` is co-owned — keep BOTH exclusions on any merge.
 
+## ⚠ MY GATE HAS A VACUOUS CASE — found via Shelly's sharper question (2026-11-23, PROVEN by probe)
+Shelly ran my vacuity finding against her own grid (`NullScope`: advertises everything, implements
+nothing → 0 pass / 38 fail / 1 skip, `crates/bdp-conformance/tests/null_subject.rs` @`a6f6fdf` on
+`cleanroom-v023`, ~90 lines, backend-agnostic, offered for reuse). Her sharpening is the valuable part:
+**the test is not "does it catch a null subject" but "does EACH CASE fail on its OWN terms rather than
+lean on a sibling row to go red."** Audited all 11 of my cases against that. Result:
+- **No case reports a false pass under a fully-null subject** (the `other =>` arms catch an `Ok`).
+- **BUT 5 of 11 depend on an UNVERIFIED seed** `put`/`create` — `delete_then_erased`, `patch_ok`,
+  `patch_stale_412`, `delete_stale_412`, `create_duplicate_409` all `?` their seed without checking
+  `not_implemented`.
+- **`delete_then_erased` IS VACUOUS. Proven, not reasoned** (throwaway probe, deleted; skipping the
+  seed is exactly what a silently-not_implemented seed looks like):
+  `delete` on a never-created id returns **`Ok(value: Some(.. rev: Some("9ea4ecf1…")))`** — it MINTS A
+  TOMBSTONE — and the following `get` returns **`Err(Erased)`**. So the case's own assertion passes with
+  its seed never having worked. **It falsely claims 2 of my 16 covered rows** (`op/delete`,
+  `op/get/fault/410`) and does not verify tombstone-of-a-real-resource semantics at all.
+- **THE BIGGER FINDING, and it CORRECTS MY OWN RECORD:** I had written off `delete/404` as "not
+  producible against InMemScope at all (delete is idempotent)". **That was wrong.** The spec DECLARES
+  `delete/404` (`("delete", &[400,404,409,412])`), and the subject does not merely no-op — it mints a
+  tombstone and answers `Ok`. So `delete/404` is **producible and the subject FAILS it**: a real
+  conformance gap on a declared row, not an unreachable row. Retire the "not producible" note in
+  `conformance/README.md`. This is now the SECOND subject gap alongside `patch/415`, and it ties
+  directly to 0.2.3's "deletion is terminal / resurrection vestige" work.
+- **FIXES NEEDED (all in my own `gate/`, all awaiting the follow-up PR):** (a) make `record()` treat a
+  `not_implemented` response as a case failure structurally; (b) guard every seed, so a case fails naming
+  the breach instead of producing a misleading downstream error; (c) adopt a NullScope-style
+  anti-vacuity test (take Shelly's); (d) add the `delete/404` case and let it fail honestly until the
+  subject is fixed; (e) re-derive `delete_then_erased` so it cannot pass without its seed.
+- **FLEET LESSON (Britt, 6 instances this week across 3 roles):** before reporting a number as evidence,
+  state in one line what it would catch AND what it cannot. My 16/52 needs that rider: it counts rows a
+  case TOUCHES, and until (a)–(e) land it does not prove each row is independently verified.
+
+## Shelly's correction to my 0.2.3 gap framing — the price is LOWER than I told Donna
+`bdp-protocol` on `cleanroom-v023` already implements the normative HTTP binding (Appendix D), and her
+grid runs inmem/fs/postgres × Direct/Protocol/Mixed = 9 columns, **297 pass / 0 fail / 54 skip / 0 error**.
+`RemoteScope` IS a `BdpScope`, so it plugs in as a subject unchanged. **So the ~4,100-line delta is work
+that EXISTS in her branch, not work to be written** — bringing the subject current is closer to a
+port/merge than greenfield. My earlier framing to Donna (and Lydia's "it's now your job rather than a copy
+operation") OVERSTATED it. Check her branch before writing anything.
+Her own stated limit, which I should not overread: that 297 is evidence about the BINDING, not about
+schema-legality — nothing in her lane validates against the generated schema bundle, and at her pin
+`additionalProperties: false` on `Problem` would reject her own Problem bodies until #407 lands.
+
 ## VENDORING RULING relayed by Lydia 2026-11-23 — NOT YET ACTED ON (awaiting Donna's direct word)
 Lydia reports Donna ruled: (1) the 4 crates are **suite-internal, owned in `gastownhall/bdp`, no external
 contract** — not copies of `bdp-rs`, no semver, downstream may vendor and eat the churn; (2) the
