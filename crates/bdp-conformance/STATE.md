@@ -490,6 +490,59 @@ If the catalog moves, the lib's 52-row tripwire fires at `cargo test` and the de
 the cases are touched. `check-generated.py` (hers) and `denominator()` (mine) are two halves of ONE
 mechanism now, not independent gates. `biome.json` is co-owned — keep BOTH exclusions on any merge.
 
+## ★★★ `#412` IS MERGED (`2dfc097f`, 18:25Z) — and `#413` RETARGETED, now with REAL CI
+Donna merged #412 herself. Also landed: #407 (`8c5d526a`), #408 (`10ee36e6`), #410 (`bf41af5e`).
+**So the denial-of-identity fix is ON MAIN.** main is now `2dfc097f`.
+
+### RE-PINNED to `2dfc097f` (the commitment I'd been carrying since #407 opened)
+- **whole-file catalog sha256: `8eca709d…` → `24d14f28…`** (moved by #407's `Resource` `$ref` fix).
+  Exactly the value I predicted from #407's branch, so the prediction is now confirmed, not assumed.
+- **`paths` block UNCHANGED: `770e3ccc…`** — byte-identical across `aa439827`, all four #407 commits,
+  and this merge.
+- **The split is what to carry forward, not the digests:** this gate reads only `paths`, so a
+  whole-file change is NOISE to it and a `paths` change is SIGNAL. Recorded in the module docs.
+- **But `paths` stability is explicitly NOT a standing guarantee** — #411 moves it on purpose. Docs now
+  say to quote the per-row delta, never a digest.
+- Re-pinned in 4 places: `gate/src/lib.rs` module docs, `conformance/Cargo.toml`, `gate/Cargo.toml`,
+  `README.md`, plus the runtime banner in `gate.rs`.
+- **#408 moved `specs/history` → `docs/history`; VERIFIED BY THE BUILD that it missed both of my live
+  inputs** (`specs/generated/openapi/core.openapi.json`, `specs/src/core/core.lumen`) — both
+  `include_str!`s still resolve, denominator still exactly 52, and the source-vs-generated witness still
+  agrees at 52, so the generator stayed faithful across #407 landing.
+
+### ⚠⚠ TWO OPERATIONAL FINDINGS ABOUT STACKED PRs — I was WRONG about the first
+1. **GitHub did NOT auto-retarget `#413` when `#412` merged.** I told Donna it would. Auto-retargeting
+   happens when the base BRANCH is deleted on merge; `connie/delete-no-change` survived, so #413 sat
+   with a merged base. **Retarget manually (`gh pr edit <n> --base main`).**
+2. **Retargeting ALONE does not trigger CI.** `ci.yml` declares no `types:`, so it uses the default
+   `[opened, synchronize, reopened]` — and a base change is `edited`, which is NOT in that set. So a
+   retargeted PR keeps its old (empty) check set indefinitely and keeps reporting a hollow `CLEAN`.
+   **Fix: `gh pr close` + `gh pr reopen`** (fires `reopened`, changes no content), or push a commit.
+   Confirmed working: #413 went from 1 check to `changes` + `specification` + `gate` queued.
+**COMBINED, these two are nastier than either alone:** a stacked PR whose base has merged looks
+mergeable and CLEAN, has a stale base, and will never acquire the checks that would verify it — with no
+skipped row anywhere to notice.
+
+### #411's 5 NEW spec commits do NOT move the surface — re-verified at its tip
+`5f7702b6` (the `ifAbsent` guard, not rooting, distinguishes `put`'s 409 from its 410), `dfaeabed`
+(ground delete's 404 in the spec), `16562105` (delete's idempotency is unconditional; only its 404
+varies), `54751198` (retract a false retry-safety claim), `b198473a` (present-or-fault).
+**Still exactly 54 rows; ADDED still only `op/put/fault/410` + `op/patch/fault/410`; REMOVED none;
+paths still `4bf1225b…`.** So those rulings refined SEMANTICS without moving the SURFACE — which is
+precisely the distinction the gate should report, and does.
+**NOTE: Shelly cited `025d65b0` for the put 409/410 split; the branch has since rebased and the content
+is at `5f7702b6`.** Verify rulings by CONTENT, not by a quoted SHA — a cited SHA on an active branch
+goes stale.
+
+### ✎ Shelly's correction to my phrasing, ACCEPTED: "safety done, conformance open IN BOTH LANES"
+My "safety done, conformance open" read as *my* conformance open and *her* side closed. Not true. On the
+SAME behaviour (`put` over a real tombstone) we each have an open conformance item pointing OPPOSITE
+ways: **mine resurrects (too permissive); hers faults 409 where `5f7702b6` now rules a bare `put` over a
+tombstone is 410**, with 409 reserved for the claiming path (`put` under `If-None-Match: *`, like
+`create`) — so hers is too strict in the wrong code, pinned by a wire test asserting the old
+expectation. Neither spends an id; neither is a denial-of-identity; both belong to work Donna has not
+released. Use her form when describing it.
+
 ## ✔ RULED: `patch`'s REQUIRED media type is PRESENT-OR-FAULT (absent → 415). Implemented.
 My flagged ambiguity came back ruled AGAINST my narrower reading, which is the right outcome — I took
 the narrow read and FLAGGED it rather than closing it, so the ruling had something to land on.
