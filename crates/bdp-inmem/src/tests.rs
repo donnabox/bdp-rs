@@ -141,6 +141,77 @@ async fn precondition_state_guard_gates_the_write() {
     assert!(String::from_utf8_lossy(&now.body.0).contains("closed"), "no change on a failed guard");
 }
 
+/// A relationship RESOURCE: its body carries the structural source/target pair, which is the only
+/// thing that distinguishes a relationship (core.lumen §rel).
+fn rel(kind: &str, source: &str, target: &str) -> CreateBody {
+    CreateBody {
+        authority: Some(ResourceId::head(Scope::Named(ScopeName("types".into())), Id(kind.into()))),
+        r#type: Kind(kind.into()),
+        body: RawJson(Bytes::from(format!(
+            r#"{{"source":{{"id":"{source}"}},"target":{{"id":"{target}"}}}}"#
+        ))),
+        metadata: None,
+    }
+}
+
+/// 0.2.3 REL-AS-RESOURCE. A relationship resource contributes ONE adjacency row whose tail is its
+/// `source` and whose head is its `target`, so a single-hop pivot is the relationship step. Kept
+/// identical to the pg case on purpose: these two backends must not diverge on graph semantics.
+#[tokio::test]
+async fn relationship_resource_yields_source_to_target_adjacency() {
+    let s = scope();
+    for (eid, kind, src, tgt) in [
+        ("e1", "issue/blocks", "A", "B"),
+        ("e2", "issue/blocks", "B", "C"),
+        ("e3", "issue/relates", "A", "Z"),
+    ] {
+        s.put(ResourceId::head(Scope::This, Id(eid.into())), rel(kind, src, tgt), Guards::default())
+            .await
+            .unwrap();
+    }
+    // the adjacency's tail is the SOURCE, not the relationship resource
+    let from_a = s.edges_from("A");
+    assert!(
+        from_a.iter().any(|(fp, to, fam)| fp == REL_FROMPROP && to == "B" && fam == "issue/blocks"),
+        "A should have a source->target row to B; got {from_a:?}"
+    );
+    assert!(s.edges_from("e1").is_empty(), "the edge resource itself is not a tail");
+
+    let a = ResourceId::head(Scope::This, Id("A".into()));
+    assert_eq!(ids(s.walk(&a, None, Some("issue/blocks"), Direction::Forward, Some(1)).unwrap()), vec!["B"]);
+    assert_eq!(ids(s.walk(&a, None, Some("issue/blocks"), Direction::Forward, None).unwrap()), vec!["B", "C"]);
+    // the family scopes the walk — `relates` does not leak in
+    assert_eq!(ids(s.walk(&a, None, Some("issue/relates"), Direction::Forward, None).unwrap()), vec!["Z"]);
+    // reverse pivots target->source
+    let c = ResourceId::head(Scope::This, Id("C".into()));
+    let mut back = ids(s.walk(&c, None, Some("issue/blocks"), Direction::Reverse, None).unwrap());
+    back.sort();
+    assert_eq!(back, vec!["A", "B"], "reverse closure");
+}
+
+/// Retiring a STRUCTURAL endpoint cascades to the relationship bound to it — core.lumen §rel: "a
+/// relationship never outlives a structural endpoint".
+#[tokio::test]
+async fn retiring_a_structural_endpoint_cascades_to_the_relationship() {
+    let s = scope();
+    s.put(ResourceId::head(Scope::This, Id("e1".into())), rel("issue/blocks", "A", "B"), Guards::default())
+        .await
+        .unwrap();
+    assert_eq!(s.edges_from("A").len(), 1);
+    // retire the TARGET endpoint: the relationship cannot outlive it
+    s.delete(ResourceId::head(Scope::This, Id("B".into())), Guards::default()).await.unwrap();
+    assert!(s.edges_from("A").is_empty(), "endpoint retirement cascaded");
+
+    // retiring the relationship resource itself drops just its own row
+    let s2 = scope();
+    s2.put(ResourceId::head(Scope::This, Id("e9".into())), rel("issue/blocks", "P", "Q"), Guards::default())
+        .await
+        .unwrap();
+    assert_eq!(s2.edges_from("P").len(), 1);
+    s2.delete(ResourceId::head(Scope::This, Id("e9".into())), Guards::default()).await.unwrap();
+    assert!(s2.edges_from("P").is_empty(), "the relationship's own row is gone");
+}
+
 /// 0.2.3: patch is ROOT-ADDRESSED, so `/type` is mutable through it — and that is the only way it
 /// moves (there is no distinct argument for it any more).
 #[tokio::test]

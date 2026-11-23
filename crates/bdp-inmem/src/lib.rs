@@ -62,15 +62,25 @@ pub enum Direction {
     Reverse,
 }
 
-/// A derived edge — the runtime form of one ref-property. `family` groups edges for traversal +
-/// the acyclicity boundary (leaf == super for now; real family grouping arrives with Types).
+/// The reserved `fromprop` marker on an adjacency row derived from a RELATIONSHIP RESOURCE rather
+/// than from a holder's ref-property. Mirrors pg's marker exactly.
+const REL_FROMPROP: &str = "@rel";
+
+/// A derived adjacency row. Either the runtime form of one holder ref-property (§80), or the single
+/// `source -> target` row a relationship resource contributes (0.2.3). `family` groups rows for
+/// traversal + the acyclicity boundary; for a relationship it is the relationship's TYPE.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Edge {
     fromprop: String,
+    /// The adjacency's tail. `None` ⇒ the holder itself (a §80 ref-property edge). `Some` ⇒ the
+    /// relationship's `source`, which is NOT the resource the edge was derived from.
+    from_id: Option<String>,
     to_scope: String,
     to_id: String,
     idx: Option<i32>,
     family: String,
+    /// The relationship resource's OWN id, when derived from one; `None` for a holder-ref edge.
+    edge_id: Option<String>,
 }
 
 /// The in-RAM store. `log` is the global append-only revision log (ordinal = index + 1) and is the
@@ -334,7 +344,7 @@ fn apply_one(store: &mut Store, scope_name: &str, w: &Write, txn: &str, journal:
                 created_at: now.clone(),
                 committed_at: now,
             });
-            rederive_edges(store, &scope, &id_s, &body.body)?;
+            rederive_edges(store, journal, &scope, &id_s, body.r#type.0.as_ref(), &body.body)?;
             Ok(ResourceId::pinned(Scope::Named(ScopeName(scope.into())), Id(id_s.into()), Rev(rev.into())))
         }
         Write::Put { target, body, guards } => {
@@ -378,7 +388,7 @@ fn apply_one(store: &mut Store, scope_name: &str, w: &Write, txn: &str, journal:
                 created_at,
                 committed_at: now_rfc3339(),
             });
-            rederive_edges(store, &scope, &id_s, &body.body)?;
+            rederive_edges(store, journal, &scope, &id_s, body.r#type.0.as_ref(), &body.body)?;
             Ok(ResourceId::pinned(target.scope.clone(), target.id.clone(), Rev(rev.into())))
         }
         Write::Delete { target, guards } => {
@@ -407,8 +417,7 @@ fn apply_one(store: &mut Store, scope_name: &str, w: &Write, txn: &str, journal:
                 created_at,
                 committed_at: now_rfc3339(),
             });
-            // tombstone drops the holder's edges (its ref-properties are gone).
-            store.edges.remove(&(scope, id_s));
+            retire_edges(store, journal, &scope, &id_s);
             Ok(ResourceId::pinned(target.scope.clone(), target.id.clone(), Rev(rev.into())))
         }
         Write::Patch { target, patch, guards } => {
@@ -469,7 +478,7 @@ fn apply_one(store: &mut Store, scope_name: &str, w: &Write, txn: &str, journal:
                 scope: scope.clone(),
                 id: id_s.clone(),
                 rev: rev.clone(),
-                kind: type_s,
+                kind: type_s.clone(),
                 type_scope: ts,
                 type_id: ti,
                 properties: Some(body_s.clone()),
@@ -480,7 +489,7 @@ fn apply_one(store: &mut Store, scope_name: &str, w: &Write, txn: &str, journal:
                 created_at: head.created_at.clone(),
                 committed_at: now_rfc3339(),
             });
-            rederive_edges(store, &scope, &id_s, &RawJson(Bytes::from(body_s.into_bytes())))?;
+            rederive_edges(store, journal, &scope, &id_s, &type_s, &RawJson(Bytes::from(body_s.into_bytes())))?;
             Ok(ResourceId::pinned(target.scope.clone(), target.id.clone(), Rev(rev.into())))
         }
     }
@@ -764,14 +773,112 @@ fn matches_condition(
 /// then a reachability check per touched family). Runs inside `apply_one`, so a cycle `Err` rolls
 /// the whole write-set back. (Cross-holder uniqueness is deferred with the Types/constraint layer,
 /// exactly as in pg — within a holder, derivation dedups on (fromprop, to_id).)
-fn rederive_edges(store: &mut Store, scope: &str, id: &str, props: &RawJson) -> Result<(), BdpError> {
-    let edges = derive_edges(scope, props);
+/// Retire every adjacency row a tombstoned resource touches. Three things go at once, mirroring pg:
+///   1. its own row, if it IS a relationship (keyed under its source, so found by owner);
+///   2. its §80 holder rows, plus any relationship rows SOURCED here — both are keyed under its own
+///      id, and neither survives it;
+///   3. every relationship pointing AT it, because core.lumen §rel cascades a structural endpoint's
+///      retirement: "a relationship never outlives a structural endpoint". This is why the target
+///      direction is swept too, not just the source.
+/// A SOFT reference is deliberately NOT cascaded — it tolerates a retired target and resolves to
+/// the tombstone.
+fn retire_edges(store: &mut Store, journal: &mut Vec<Undo>, scope: &str, id: &str) {
+    remove_rows_owned_by(store, journal, scope, id);
+    let own = (scope.to_string(), id.to_string());
+    journal_touch(store, journal, &own);
+    store.edges.remove(&own);
+    let inbound: Vec<(String, String)> = store
+        .edges
+        .iter()
+        .filter(|((s, _), rows)| {
+            s == scope && rows.iter().any(|e| e.edge_id.is_some() && e.to_id == id)
+        })
+        .map(|(k, _)| k.clone())
+        .collect();
+    for key in inbound {
+        journal_touch(store, journal, &key);
+        if let Some(rows) = store.edges.get_mut(&key) {
+            rows.retain(|e| !(e.edge_id.is_some() && e.to_id == id));
+            if rows.is_empty() {
+                store.edges.remove(&key);
+            }
+        }
+    }
+}
+
+/// Drop every adjacency row owned by the relationship resource `edge_id`, wherever it is keyed —
+/// its `source` may have moved since the last revision, so the row is found by owner, not by key.
+/// The map is small and in RAM, so a scan is the right trade here; pg does this with an index.
+fn remove_rows_owned_by(store: &mut Store, journal: &mut Vec<Undo>, scope: &str, edge_id: &str) {
+    let hits: Vec<(String, String)> = store
+        .edges
+        .iter()
+        .filter(|((s, _), rows)| s == scope && rows.iter().any(|e| e.edge_id.as_deref() == Some(edge_id)))
+        .map(|(k, _)| k.clone())
+        .collect();
+    for key in hits {
+        journal_touch(store, journal, &key);
+        if let Some(rows) = store.edges.get_mut(&key) {
+            rows.retain(|e| e.edge_id.as_deref() != Some(edge_id));
+            if rows.is_empty() {
+                store.edges.remove(&key);
+            }
+        }
+    }
+}
+
+/// Re-derive the adjacency this resource owns, then run the family-scoped acyclicity check.
+///
+/// Ownership splits the same way it does in pg: a RELATIONSHIP resource owns its one
+/// `source -> target` row (found by `edge_id`, keyed under its source), while a holder owns its §80
+/// ref-property rows (keyed under itself). That is why the holder path replaces only the rows with
+/// no `edge_id` — without it, rewriting a resource would wipe the relationship rows in which it
+/// merely happens to be the source.
+fn rederive_edges(
+    store: &mut Store,
+    journal: &mut Vec<Undo>,
+    scope: &str,
+    id: &str,
+    type_path: &str,
+    props: &RawJson,
+) -> Result<(), BdpError> {
+    let edges = derive_edges(scope, id, type_path, props);
+
+    if edges.first().is_some_and(|e| e.edge_id.is_some()) {
+        remove_rows_owned_by(store, journal, scope, id);
+        let e = edges.into_iter().next().expect("a relationship derives exactly one row");
+        let tail = e.from_id.clone().expect("a relationship row carries its source");
+        let family = e.family.clone();
+        let key = (scope.to_string(), tail.clone());
+        // The row lands under the SOURCE's key, so that is the entry the journal must snapshot for
+        // rollback — not the relationship's own.
+        journal_touch(store, journal, &key);
+        store.edges.entry(key).or_default().push(e);
+        // The cycle origin is the adjacency's TAIL: asking whether the relationship's own id reaches
+        // itself would test a node that is not even in the graph.
+        if reaches_self(store, scope, &tail, &family) {
+            return Err(BdpError::Conflict(ConstraintViolation::Cycle {
+                family,
+                from: ResourceId::head(Scope::Named(ScopeName(scope.into())), Id(tail.clone().into())),
+                to: ResourceId::head(Scope::Named(ScopeName(scope.into())), Id(tail.into())),
+            }));
+        }
+        return Ok(());
+    }
+
     let families: std::collections::BTreeSet<String> = edges.iter().map(|e| e.family.clone()).collect();
     let key = (scope.to_string(), id.to_string());
-    if edges.is_empty() {
+    // Keep the relationship rows that merely happen to be keyed here; replace only this holder's own.
+    let mut rows: Vec<Edge> = store
+        .edges
+        .get(&key)
+        .map(|v| v.iter().filter(|e| e.edge_id.is_some()).cloned().collect())
+        .unwrap_or_default();
+    rows.extend(edges);
+    if rows.is_empty() {
         store.edges.remove(&key);
     } else {
-        store.edges.insert(key, edges);
+        store.edges.insert(key, rows);
     }
     for fam in &families {
         if reaches_self(store, scope, id, fam) {
@@ -822,10 +929,35 @@ fn reaches_self(store: &Store, scope: &str, id: &str, family: &str) -> bool {
 /// TypeDescriptor lands, `as_ref` swaps from shape-sniffing to reading the declared schema — the
 /// one-spot change this function is isolated to enable. No value-level marker is added to rescue
 /// standalone sniffing (deliberately).
-fn derive_edges(scope_name: &str, props: &RawJson) -> Vec<Edge> {
+fn derive_edges(scope_name: &str, self_id: &str, type_path: &str, props: &RawJson) -> Vec<Edge> {
     let v: serde_json::Value = serde_json::from_slice(&props.0).unwrap_or(serde_json::Value::Null);
     let mut out: Vec<Edge> = Vec::new();
     let mut seen: std::collections::BTreeSet<(String, String)> = std::collections::BTreeSet::new();
+
+    // 0.2.3 REL-AS-RESOURCE, mirroring pg exactly so the two backends cannot diverge. A resource
+    // whose body carries a structural source/target pair IS a relationship, and the adjacency it
+    // contributes is `source -> target` — not holder -> referent — so a single-hop pivot is the
+    // relationship step. core.lumen §rel: nothing else distinguishes a relationship, and a bare ref
+    // in any other body field is data, not an edge, so the rest of the body is NOT emitted here.
+    if let serde_json::Value::Object(map) = &v {
+        if let (Some(src), Some(tgt)) = (map.get("source"), map.get("target")) {
+            if let (Some(s), Some(t)) = (
+                as_ref("source", src, None, scope_name),
+                as_ref("target", tgt, None, scope_name),
+            ) {
+                return vec![Edge {
+                    fromprop: REL_FROMPROP.to_string(),
+                    from_id: Some(s.to_id),
+                    to_scope: t.to_scope,
+                    to_id: t.to_id,
+                    idx: None,
+                    family: type_path.to_string(),
+                    edge_id: Some(self_id.to_string()),
+                }];
+            }
+        }
+    }
+
     if let serde_json::Value::Object(map) = v {
         for (k, val) in map {
             match &val {
@@ -858,7 +990,15 @@ fn as_ref(prop: &str, val: &serde_json::Value, idx: Option<i32>, scope_name: &st
     let obj = val.as_object()?;
     let id = obj.get("id")?.as_str()?;
     let to_scope = obj.get("scope").and_then(|s| s.as_str()).unwrap_or(scope_name).to_string();
-    Some(Edge { fromprop: prop.to_string(), to_scope, to_id: id.to_string(), idx, family: prop.to_string() })
+    Some(Edge {
+        fromprop: prop.to_string(),
+        from_id: None,
+        to_scope,
+        to_id: id.to_string(),
+        idx,
+        family: prop.to_string(),
+        edge_id: None,
+    })
 }
 
 /// One hop from `node` within `scope`, filtered by `prop` (fromprop) and/or `family`. Forward =
