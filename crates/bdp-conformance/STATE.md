@@ -490,6 +490,43 @@ If the catalog moves, the lib's 52-row tripwire fires at `cargo test` and the de
 the cases are touched. `check-generated.py` (hers) and `denominator()` (mine) are two halves of ONE
 mechanism now, not independent gates. `biome.json` is co-owned — keep BOTH exclusions on any merge.
 
+## ★★★ THE PACK FAULT SURFACE IS STRUCTURALLY INVISIBLE TO A WIRE-SURFACE DENOMINATOR
+Not "unenumerable because the codes sit in prose" (Lydia's first framing), and not "needs deduplication
+against core" (her refinement). **The unit cannot hold it.** Four verified facts:
+1. **My denominator counts `(op, status)` pairs** from declared `>=400` responses. That is all it counts.
+2. **Problem CODES do not appear in the OpenAPI catalog at all — not even core's own.** Occurrences in
+   `core.openapi.json`: `not-found` **0**, `revision-mismatch` **0**, `capability-not-supported` **0**,
+   `limit-exceeded` 1 (in prose). So codes were never in my denominator, core's included.
+3. **`call` declares exactly `[200, 201, 202, 409]`** — one fault row, the domain-failure arm.
+4. **`call`'s FAULT status is OPEN-ENDED BY DESIGN.** `core.lumen`, verbatim: *"The HTTP status aligns
+   (200 success · 409 the domain failure · **the Problem's own status for a fault** · 202 for an async
+   `AsyncResult`)"*.
+**⇒ Every pack fault, whatever its code, arrives through `op/call` as a Problem carrying a status the
+catalog does not enumerate — and cannot, because the spec leaves it open.** So the pack fault surface
+has NO REPRESENTATION in this denominator's unit. My tripwire would never flag it, since it only
+compares DECLARED rows against DECLARED rows.
+**CONSEQUENCE FOR LYDIA'S PROPOSED GENERATOR FIX:** annotating the 7 pack codes so the generator can
+extract them would make them **enumerable as CODES** — necessary for a code-level denominator, and still
+**insufficient** to fold packs into mine, because a code is not an `(op, status)` pair.
+**⇒ TWO DENOMINATORS, NOT ONE.** A pack-level suite needs its own instrument in its own unit (callables
+× declared domain arms × declared Problem codes). It is not an extension of the wire surface. **Neither
+substitutes for the other, and that — not a number — is the honest answer to "can this gate replace the
+estate".**
+**Her dedup finding, verified:** `limit-exceeded` occurs 3× in `core.lumen`, `capability-not-supported`
+5×, `config-key-protected` **0** — so 2 of the 7 stdlib/ops codes are **core codes being reused**
+(deliberately: one `limit-exceeded` handler for a client, not a `batch-*` twin), and only
+`config-key-protected` is genuinely pack-specific. So "core + pack" also double-counts. Both her point
+and mine hold; mine is the deeper one.
+**Her own unit error, which she caught:** `grep -rl | wc -l` counts FILES, not occurrences — her
+"lumen:1" was one file where I counted 3 and 2 occurrences. Both right, mislabelled unit. Same failure
+she had been quoting at people all afternoon.
+**HONEST SHAPE of the pack figure (hers, and I agree it is unwieldy — which is itself the finding):**
+*"42 callables / 9 domain arms at `c511f88c`, plus 7 prose-declared Problem codes of which 2 are core
+reuses, pack total not derivable."*
+**`op/call` and `op/call/fault/409` remain in core's denominator, enumerable, with the source-side
+witness.** Route it and report those honestly; the open-ended fault statuses are a separate, unreportable
+surface.
+
 ## ★★★ "ROUTE `call`" IS REALLY A THREE-LAYER BINDING PORT — scoped, not started (tree clean)
 Started `call` and found the increment is not what either Lydia or I thought. **Three layers, each a
 prerequisite for the next.**
