@@ -490,6 +490,46 @@ If the catalog moves, the lib's 52-row tripwire fires at `cargo test` and the de
 the cases are touched. `check-generated.py` (hers) and `denominator()` (mine) are two halves of ONE
 mechanism now, not independent gates. `biome.json` is co-owned — keep BOTH exclusions on any merge.
 
+## ⛔ HOLDING (1): a RELAY now CONTRADICTS Donna's DIRECT word to me — and the clearance is AMBIGUOUS
+Lydia relays Donna saying **"Connie can take it."** But Donna told me **"Part of the port"** HERSELF,
+in this session, one turn earlier. **Every earlier relay today concerned something Donna had not told me
+directly; this one reverses something she did.** If a relay could overturn her direct word, the whole
+discipline is worthless. So: holding, and asking her.
+**AND THE WORDING IS GENUINELY AMBIGUOUS, which makes it substantive rather than procedural.**
+Immediately before Lydia's message I had asked Donna: *"Do you want to assign me the port, or hold
+it?"* — with a button reading "assign the port to me". Lydia asked a DIFFERENT question (the `idModel`
+boundary). **"Connie can take it" answers either one, and the two readings differ by ~4,100 lines.**
+Neither I nor Lydia can tell which. One sentence from Donna settles it; guessing starts either a
+one-file change or a multi-crate port.
+Lydia had herself written: *"if what you find looks wider than a capability surface… come back rather
+than push through on a clearance given for something smaller."* The clearance is ambiguous before the
+file is even opened.
+
+## ✎ MY "59 NORMATIVE POINTS ON MAIN" WAS STALE — Lydia caught it, counts verified
+`/// normative:` lines in `core.lumen`, anchored at line start (verified myself, all six refs):
+```
+aa439827  59   <- MY GATE PIN       2dfc097f  59
+488a2d01  66   <- #411 (+7)         d05cd469  66
+b08470d6  66                        c511f88c  67  <- #416 (+1) = MAIN
+```
+**59 was right for `aa439827`; I said "on main", where it was already 66.** Stale within hours — while I
+was correcting other people's counts for exactly this. **KEEPER (Lydia's framing): "59 at `aa439827`"
+is a FACT; "59 normative points" is a number WAITING TO GO STALE.** Stamp the revision or don't state
+the number.
+
+## ✎ BUT LYDIA'S RECONCILIATION OF SHELLY'S 73 IS WRONG — 73 = 59 + 14, stated by Shelly herself
+Lydia read 73 as a THIRD UNIT ("obligations-within-lines"). It isn't. **Shelly's exact words: "there are
+59, plus the 14 store-wide guarantees Appendix E gathers — 73 conformance points."** Additive arithmetic
+she stated explicitly, at `aa439827`.
+**STRUCTURE CONFIRMS IT — `core.lumen:1990-91`:** *"`/// normative:` line above is a conformance point;
+the list below gathers the store-wide guarantees (harvested from the prose Core §10)."* Two categories,
+exactly as she described. **So: no third unit, no disagreement — 59 annotation-derived + 14
+prose-harvested.** Flagged before Lydia builds (5)'s denominator on a unit Shelly never claimed.
+**Her underlying concern is still right and SEPARABLE:** a line carrying three MUSTs, exercised for one,
+is NOT covered — and a line-level count reports it as covered. That is the surface tripwire counting
+faults instead of identifying them (how `patch/415` could have become `patch/416` in silence). **The
+unit question stands for (5); it just isn't what Shelly's 73 is.**
+
 ## ★ DONNA RULED: candidate (1) is PART OF THE PORT. So is (2). → (3) probed → ZERO rows + 2 findings
 **Her word: "Part of the port."** So the `ScopeCapabilities`/`idModel` surface is reserved. **By the same
 logic (2) is too** — routing 8 primitives is a larger subject change than adding a capability surface.
