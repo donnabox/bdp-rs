@@ -47,7 +47,22 @@ impl PgScope {
         tokio::spawn(async move {
             let _ = connection.await;
         });
-        Ok(Self { client, scope_name: scope_name.into() })
+        let me = Self { client, scope_name: scope_name.into() };
+        me.migrate().await?;
+        Ok(me)
+    }
+
+    /// Apply the embedded schema migrations. Every statement is `if not exists`, so this is
+    /// idempotent and safe to run on each connect; it keeps a checkout self-sufficient against a
+    /// bare database instead of relying on the schema having been loaded out of band.
+    async fn migrate(&self) -> Result<(), BdpError> {
+        for sql in [
+            include_str!("../migrations/0001_init.sql"),
+            include_str!("../migrations/0002_rel_as_resource.sql"),
+        ] {
+            self.client.batch_execute(sql).await.map_err(be)?;
+        }
+        Ok(())
     }
 
     fn scope_str(&self, s: &Scope) -> String {
@@ -75,20 +90,28 @@ impl PgScope {
     /// then run the family-scoped acyclicity reachability check (model §6). Delete-then-insert =
     /// the "current" projection. A uniqueness clash -> `Conflict(Uniqueness)`; a cycle ->
     /// `Conflict(Cycle)`. This is the advertised GRAPH capability, enforced on write.
-    async fn rederive_edges(&self, scope: &str, id: &str, props: &RawJson, rev: &str) -> Result<(), BdpError> {
-        self.client
-            .execute("delete from edges where scope=$1 and from_id=$2", &[&scope, &id])
-            .await
-            .map_err(be)?;
-        let edges = derive_edges(scope, props);
-        let mut families: BTreeSet<String> = BTreeSet::new();
+    async fn rederive_edges(&self, scope: &str, id: &str, type_path: &str, props: &RawJson, rev: &str) -> Result<(), BdpError> {
+        let edges = derive_edges(scope, id, type_path, props);
+        // Re-derivation is keyed by what OWNS the rows. A relationship resource owns its one
+        // `source -> target` row, found by `edge_id`; a holder owns its §80 ref-property rows, found
+        // by `from_id`. Scoping the holder delete to `edge_id is null` matters: without it, rewriting
+        // a resource would wipe the relationship rows in which it merely happens to be the source.
+        let sql = if edges.first().is_some_and(|e| e.edge_id.is_some()) {
+            "delete from edges where scope=$1 and edge_id=$2"
+        } else {
+            "delete from edges where scope=$1 and from_id=$2 and edge_id is null"
+        };
+        self.client.execute(sql, &[&scope, &id]).await.map_err(be)?;
+        let mut families: BTreeSet<(String, String)> = BTreeSet::new();
         for e in &edges {
+            // A relationship's tail is its `source`; a holder's is the holder itself.
+            let from_id: &str = e.from_id.as_deref().unwrap_or(id);
             let r = self
                 .client
                 .execute(
-                    "insert into edges (scope,fromprop,from_id,to_scope,to_id,idx,family,rev) \
-                     values ($1,$2,$3,$4,$5,$6,$7,$8)",
-                    &[&scope, &e.fromprop, &id, &e.to_scope, &e.to_id, &e.idx, &e.family, &rev],
+                    "insert into edges (scope,fromprop,from_id,to_scope,to_id,idx,family,rev,edge_id) \
+                     values ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+                    &[&scope, &e.fromprop, &from_id, &e.to_scope, &e.to_id, &e.idx, &e.family, &rev, &e.edge_id],
                 )
                 .await;
             if let Err(err) = r {
@@ -100,43 +123,113 @@ impl PgScope {
                 }
                 return Err(be(err));
             }
-            families.insert(e.family.clone());
+            // The cycle origin is the adjacency's TAIL, not the resource we derived from: a
+            // relationship's row starts at its `source`, so asking whether the relationship's own
+            // id reaches itself would check a node that is not even in the graph.
+            families.insert((e.family.clone(), from_id.to_string()));
         }
-        for fam in &families {
-            if self.reaches_self(scope, id, fam).await? {
+        for (fam, origin) in &families {
+            if self.reaches_self(scope, origin, fam).await? {
                 return Err(BdpError::Conflict(ConstraintViolation::Cycle {
                     family: fam.clone(),
-                    from: ResourceId::head(Scope::Named(ScopeName(scope.into())), Id(id.into())),
-                    to: ResourceId::head(Scope::Named(ScopeName(scope.into())), Id(id.into())),
+                    from: ResourceId::head(Scope::Named(ScopeName(scope.into())), Id(origin.clone().into())),
+                    to: ResourceId::head(Scope::Named(ScopeName(scope.into())), Id(origin.clone().into())),
                 }));
             }
         }
         Ok(())
     }
 
+    /// Breadth-first reachability over the indexed `edges` projection — the ONE traversal primitive
+    /// `walk` and the acyclicity check both go through.
+    ///
+    /// This replaces the recursive CTE both used to run, which did not scale. A recursive CTE
+    /// carries no global visited set: on a DAG where a node is reachable by K distinct paths its
+    /// out-edges are re-expanded once per path, so the frontier explodes. Measured on the 0.2.2
+    /// profiler: a 1200-node forward closure materialized **615,603** recursive rows for 1,199
+    /// distinct results and touched 2.5M buffers (~1.2s), and N=2400 ran past 100s — super-linear,
+    /// worse than quadratic. A path-array / `CYCLE` guard does NOT fix that; it only cuts cycles,
+    /// not the diamond re-expansion, because each recursive branch sees only its own path.
+    ///
+    /// So the closure is iterative instead: one indexed probe per LEVEL over the whole frontier
+    /// (`<col> = any($2)`), with the visited set held here. Round trips = the graph's diameter
+    /// (small), and each node's out-edges are read at most once, so work is O(V+E) rather than
+    /// O(paths). This also mirrors what the in-memory backend does, so the two cannot diverge.
+    ///
+    /// `depth` = None is the full transitive closure. The seed is NOT in the result unless the
+    /// graph actually reaches back to it (which is exactly how a self-cycle is detected).
+    async fn bfs_reach(
+        &self,
+        scope: &str,
+        seed: &str,
+        prop: &str,
+        family: &str,
+        direction: Direction,
+        depth: Option<u32>,
+    ) -> Result<BTreeSet<String>, BdpError> {
+        // Forward follows source -> target; reverse pivots the same rows the other way.
+        let (seed_col, want_col) = match direction {
+            Direction::Forward => ("from_id", "to_id"),
+            Direction::Reverse => ("to_id", "from_id"),
+        };
+        // `($3 = '' or …)` keeps one prepared shape whether or not a filter is supplied; the
+        // (scope, family, from_id/to_id) indexes cover the family-filtered probe in both directions.
+        let sql = format!(
+            "select distinct {want_col} from edges \
+               where scope = $1 and {seed_col} = any($2) \
+                 and ($3 = '' or fromprop = $3) and ($4 = '' or family = $4)"
+        );
+        let mut visited: BTreeSet<String> = BTreeSet::new();
+        let mut frontier: Vec<String> = vec![seed.to_string()];
+        let mut hops: u32 = 0;
+        while !frontier.is_empty() {
+            if let Some(max) = depth {
+                if hops >= max {
+                    break;
+                }
+            }
+            let rows = self
+                .client
+                .query(&sql, &[&scope, &frontier, &prop, &family])
+                .await
+                .map_err(be)?;
+            let mut next: Vec<String> = Vec::new();
+            for r in &rows {
+                let node: String = r.get(0);
+                // The visited set is what bounds the work: a node is expanded at most once,
+                // however many paths reach it.
+                if visited.insert(node.clone()) {
+                    next.push(node);
+                }
+            }
+            frontier = next;
+            hops += 1;
+        }
+        Ok(visited)
+    }
+
     /// Family-scoped reachability: can `id` reach itself following `family` edges? (A cycle.) The
-    /// one constraint that is a graph query in the write path (model §6) — a recursive CTE.
+    /// one constraint that is a graph query in the write path (model §6).
+    ///
+    /// NOTE (0.2.3, flagged not fixed): core.lumen narrows `acyclic` to a HOMOGENEOUS relationship
+    /// graph — only the Issue->Issue subset can carry it. This check is still family-scoped over
+    /// every edge in the family, which is broader than the spec licenses. Correct once the Types
+    /// layer can tell us an edge type's endpoints; routed to Lydia/Britt with the endpoint-narrowing
+    /// question rather than guessed at here.
     async fn reaches_self(&self, scope: &str, id: &str, family: &str) -> Result<bool, BdpError> {
-        let row = self
-            .client
-            .query_opt(
-                "with recursive reach(node) as ( \
-                    select to_id from edges where scope=$1 and from_id=$2 and family=$3 \
-                    union \
-                    select e.to_id from edges e join reach r on e.from_id = r.node \
-                      where e.scope=$1 and e.family=$3 \
-                 ) select 1 from reach where node=$2 limit 1",
-                &[&scope, &id, &family],
-            )
-            .await
-            .map_err(be)?;
-        Ok(row.is_some())
+        let seen = self.bfs_reach(scope, id, "", family, Direction::Forward, None).await?;
+        Ok(seen.contains(id))
     }
 
     /// walk — the edges-backed traversal (the BDPAst walk-op lowering target). From `from`, follow
     /// the relationship (filtered by `prop` and/or `family`) in `direction`, up to `depth` hops
-    /// (None = full transitive closure), returning the reachable ids. One recursive CTE; forward
-    /// pivots from->to, reverse to->from. (Cross-scope targets return under this scope for now.)
+    /// (None = full transitive closure), returning the reachable ids.
+    ///
+    /// Forward pivots source->target, reverse target->source. Under 0.2.3 rel-as-resource a
+    /// relationship resource contributes ONE adjacency row source->target, so this single-hop pivot
+    /// is the real relationship step — it no longer needs a join through the edge resource.
+    /// (Cross-scope targets return under this scope for now.) See [`Self::bfs_reach`] for why this
+    /// is iterative rather than a recursive CTE.
     pub async fn walk(
         &self,
         from: &ResourceId,
@@ -149,37 +242,19 @@ impl PgScope {
             return Err(BdpError::Unprocessable("walk: prop or family required".into()));
         }
         let scope = self.scope_str(&from.scope);
-        let from_id = from.id.0.to_string();
-        let prop_s = prop.unwrap_or("").to_string();
-        let fam_s = family.unwrap_or("").to_string();
-        let depth_i = depth.map(|d| d as i32);
-        let (seed_key, seed_val, step_join, step_val) = match direction {
-            Direction::Forward => ("from_id", "to_id", "e.from_id = r.node", "e.to_id"),
-            Direction::Reverse => ("to_id", "from_id", "e.to_id = r.node", "e.from_id"),
-        };
-        let depth_clause = if depth_i.is_some() { " and r.d < $5" } else { "" };
-        // $3/$4 filter on prop/family; an empty string disables that side. The recursive step
-        // re-applies the same relationship filter, so a walk stays within one relationship family.
-        let sql = format!(
-            "with recursive reach(node, d) as ( \
-                select {seed_val}, 1 from edges \
-                  where scope = $1 and {seed_key} = $2 \
-                    and ($3 = '' or fromprop = $3) and ($4 = '' or family = $4) \
-                union \
-                select {step_val}, r.d + 1 from edges e join reach r on {step_join} \
-                  where e.scope = $1 \
-                    and ($3 = '' or e.fromprop = $3) and ($4 = '' or e.family = $4){depth_clause} \
-             ) select distinct node from reach"
-        );
-        let mut params: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> =
-            vec![&scope, &from_id, &prop_s, &fam_s];
-        if let Some(d) = &depth_i {
-            params.push(d);
-        }
-        let rows = self.client.query(&sql, &params).await.map_err(be)?;
-        Ok(rows
-            .iter()
-            .map(|r| ResourceId::head(Scope::Named(ScopeName(scope.clone().into())), Id(r.get::<_, String>(0).into())))
+        let reached = self
+            .bfs_reach(
+                &scope,
+                &from.id.0.to_string(),
+                prop.unwrap_or(""),
+                family.unwrap_or(""),
+                direction,
+                depth,
+            )
+            .await?;
+        Ok(reached
+            .into_iter()
+            .map(|n| ResourceId::head(Scope::Named(ScopeName(scope.clone().into())), Id(n.into())))
             .collect())
     }
 
@@ -332,7 +407,7 @@ impl PgScope {
                 let (props, meta) = (json_str(&body.body), metadata_str(body.metadata.as_ref()));
                 self.insert(&scope, &id_s, &rev, body.r#type.0.as_ref(), ts.as_deref(), ti.as_deref(),
                     Some(&props), Some(&meta), "create", &prov, None, txn, None).await?;
-                self.rederive_edges(&scope, &id_s, &body.body, &rev).await?;
+                self.rederive_edges(&scope, &id_s, body.r#type.0.as_ref(), &body.body, &rev).await?;
                 Ok(ResourceId::pinned(Scope::Named(ScopeName(scope.into())), Id(id_s.into()), Rev(rev.into())))
             }
             Write::Put { target, body, guards } => {
@@ -363,7 +438,7 @@ impl PgScope {
                 let (props, meta) = (json_str(&body.body), metadata_str(body.metadata.as_ref()));
                 self.insert(&scope, &id_s, &rev, body.r#type.0.as_ref(), ts.as_deref(), ti.as_deref(),
                     Some(&props), Some(&meta), op, &prov, prev.as_deref(), txn, created_at.as_deref()).await?;
-                self.rederive_edges(&scope, &id_s, &body.body, &rev).await?;
+                self.rederive_edges(&scope, &id_s, body.r#type.0.as_ref(), &body.body, &rev).await?;
                 Ok(ResourceId::pinned(target.scope.clone(), target.id.clone(), Rev(rev.into())))
             }
             Write::Delete { target, guards } => {
@@ -378,9 +453,24 @@ impl PgScope {
                 let prov = prov_json("delete", prev.as_deref());
                 self.insert(&scope, &id_s, &rev, &kind, None, None, None, None, "delete", &prov,
                     prev.as_deref(), txn, created_at.as_deref()).await?;
-                // tombstone drops the holder's edges (the ref-properties are gone)
+                // Retirement drops three things at once:
+                //   1. this resource's own §80 ref-property rows (its refs are gone);
+                //   2. its row, if it IS a relationship (`edge_id`);
+                //   3. every relationship bound to it as a STRUCTURAL endpoint — core.lumen §rel
+                //      cascades an endpoint's retirement to the relationship, because "a
+                //      relationship never outlives a structural endpoint". That is why `to_id`
+                //      is included here and not just `from_id`.
+                // A SOFT reference is deliberately NOT cascaded: it tolerates a retired target and
+                // resolves to the tombstone.
                 self.client
-                    .execute("delete from edges where scope=$1 and from_id=$2", &[&scope, &id_s])
+                    .execute(
+                        "delete from edges where scope=$1 and ( \
+                            edge_id = $2 \
+                            or (edge_id is null and from_id = $2) \
+                            or (edge_id is not null and (from_id = $2 or to_id = $2)) \
+                         )",
+                        &[&scope, &id_s],
+                    )
                     .await
                     .map_err(be)?;
                 Ok(ResourceId::pinned(target.scope.clone(), target.id.clone(), Rev(rev.into())))
@@ -451,7 +541,7 @@ impl PgScope {
                 let prov = prov_json("update", Some(&cur_rev));
                 self.insert(&scope, &id_s, &rev, &type_s, ts2.as_deref(), ti2.as_deref(),
                     Some(&body_s), Some(&meta_s), "update", &prov, Some(&cur_rev), txn, Some(&created_at)).await?;
-                self.rederive_edges(&scope, &id_s, &RawJson(Bytes::from(body_s.into_bytes())), &rev).await?;
+                self.rederive_edges(&scope, &id_s, &type_s, &RawJson(Bytes::from(body_s.into_bytes())), &rev).await?;
                 Ok(ResourceId::pinned(target.scope.clone(), target.id.clone(), Rev(rev.into())))
             }
         }
@@ -633,12 +723,24 @@ fn prov_json(inception: &str, prev: Option<&str>) -> String {
 }
 
 /// A derived edge — the runtime form of one `edges` row (scope/from/rev filled at insert time).
+/// The reserved `fromprop` marker on an adjacency row that came from a RELATIONSHIP RESOURCE rather
+/// than from a holder's ref-property. A relationship is traversed by `family` (its type), never by
+/// a property name, so this value only has to be distinct from any real property path.
+const REL_FROMPROP: &str = "@rel";
+
 struct Edge {
     fromprop: String,
+    /// The adjacency's tail. `None` ⇒ the holder itself (a §80 ref-property edge). `Some` ⇒ the
+    /// relationship's `source`, which is NOT the resource the edge was derived from.
+    from_id: Option<String>,
     to_scope: String,
     to_id: String,
     idx: Option<i32>,
     family: String,
+    /// The relationship resource's OWN id, when this row was derived from one. `None` for a
+    /// holder-ref edge. This is what keys re-derivation and retirement for a relationship, because
+    /// its adjacency is `source -> target` and so is not keyed by the resource that owns it.
+    edge_id: Option<String>,
 }
 
 /// Re-derive a bead's ref-property edges from its `properties`. A ref is a natural-JSON
@@ -646,10 +748,46 @@ struct Edge {
 /// that is a ref -> one edge; an array of refs -> one edge per element (carrying `idx`). `family`
 /// defaults to the property name (leaf == super for now; real family grouping arrives with Types).
 /// Set semantics: deduped on (fromprop, to_id).
-fn derive_edges(scope_name: &str, props: &RawJson) -> Vec<Edge> {
+fn derive_edges(scope_name: &str, self_id: &str, type_path: &str, props: &RawJson) -> Vec<Edge> {
     let v: serde_json::Value = serde_json::from_slice(&props.0).unwrap_or(serde_json::Value::Null);
     let mut out: Vec<Edge> = Vec::new();
     let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
+
+    // 0.2.3 REL-AS-RESOURCE. A resource whose body carries a structural `source`/`target` pair IS a
+    // relationship, and the adjacency it contributes is `source -> target` — NOT holder -> referent.
+    // This is the fix for the gap the 0.2.2 profiler masked: derived as holder refs, a Dependency
+    // produced two rows (dep->source, dep->target) and a real A->B step needed a two-hop join
+    // through the edge resource, so `walk`'s single-hop pivot was traversing the pre-0.2.2 model.
+    // Materialized this way the single-hop pivot IS the relationship step.
+    //
+    // core.lumen §rel: "Nothing distinguishes a relationship but its structural source/target pair —
+    // a bare ref<T> in any other body field is data, not a relationship." So when this fires, the
+    // body's other refs are deliberately NOT emitted as edges.
+    //
+    // Structural detection is the same §80 known-ambiguous interim the pin authorizes for ref-ness:
+    // without the Types layer a bare `{id}` is indistinguishable from a record that has an `id`.
+    // When TypeDescriptor lands, both this and `as_ref` read the declared schema instead.
+    if let serde_json::Value::Object(map) = &v {
+        if let (Some(src), Some(tgt)) = (map.get("source"), map.get("target")) {
+            if let (Some(s), Some(t)) = (
+                as_ref("source", src, None, scope_name),
+                as_ref("target", tgt, None, scope_name),
+            ) {
+                return vec![Edge {
+                    fromprop: REL_FROMPROP.to_string(),
+                    from_id: Some(s.to_id),
+                    to_scope: t.to_scope,
+                    to_id: t.to_id,
+                    idx: None,
+                    // The relationship TYPE is the traversal family, so a walk can scope to one
+                    // relationship type without touching another between the same endpoints.
+                    family: type_path.to_string(),
+                    edge_id: Some(self_id.to_string()),
+                }];
+            }
+        }
+    }
+
     if let serde_json::Value::Object(map) = v {
         for (k, val) in map {
             match &val {
@@ -680,7 +818,15 @@ fn as_ref(prop: &str, val: &serde_json::Value, idx: Option<i32>, scope_name: &st
     let obj = val.as_object()?;
     let id = obj.get("id")?.as_str()?;
     let to_scope = obj.get("scope").and_then(|s| s.as_str()).unwrap_or(scope_name).to_string();
-    Some(Edge { fromprop: prop.to_string(), to_scope, to_id: id.to_string(), idx, family: prop.to_string() })
+    Some(Edge {
+        fromprop: prop.to_string(),
+        from_id: None,
+        to_scope,
+        to_id: id.to_string(),
+        idx,
+        family: prop.to_string(),
+        edge_id: None,
+    })
 }
 
 fn scope_from_str(s: &str) -> Scope {
@@ -1151,6 +1297,92 @@ mod tests {
         assert!(String::from_utf8_lossy(&now.body.0).contains("closed"), "no change on a failed guard");
     }
 
+    /// A relationship RESOURCE: its body carries the structural source/target pair, which is the
+    /// only thing that distinguishes a relationship (core.lumen §rel).
+    fn rel(kind: &str, source: &str, target: &str) -> CreateBody {
+        CreateBody {
+            authority: Some(ResourceId::head(Scope::Named(ScopeName("types".into())), Id(kind.into()))),
+            r#type: Kind(kind.into()),
+            body: RawJson(Bytes::from(format!(
+                r#"{{"source":{{"id":"{source}"}},"target":{{"id":"{target}"}}}}"#
+            ))),
+            metadata: None,
+        }
+    }
+
+    /// 0.2.3 REL-AS-RESOURCE — the gap the 0.2.2 profiler masked. A relationship resource must
+    /// contribute ONE adjacency row whose tail is its `source` and whose head is its `target`, so
+    /// `walk`'s single-hop pivot is the relationship step. Derived as holder refs it instead
+    /// produced dep->source and dep->target, and A->B needed a two-hop join.
+    ///
+    /// Also pins that the relationship TYPE is the traversal family, so one relationship type does
+    /// not leak into a walk scoped to another between the same endpoints.
+    #[tokio::test]
+    async fn relationship_resource_yields_source_to_target_adjacency() {
+        let s = scope().await;
+        // A blocks-chain A -> B -> C, each hop its own relationship resource, plus an unrelated
+        // relationship type out of the same source.
+        for (eid, kind, src, tgt) in [
+            ("e1", "issue/blocks", "A", "B"),
+            ("e2", "issue/blocks", "B", "C"),
+            ("e3", "issue/relates", "A", "Z"),
+        ] {
+            s.put(
+                ResourceId::head(Scope::This, Id(eid.into())),
+                rel(kind, src, tgt),
+                Guards::default(),
+            )
+            .await
+            .unwrap();
+        }
+
+        // the adjacency's tail is the SOURCE, not the relationship resource
+        let from_a = s.edges_from("A").await.unwrap();
+        assert!(
+            from_a.iter().any(|(fp, to, fam)| fp == REL_FROMPROP && to == "B" && fam == "issue/blocks"),
+            "A should have a source->target row to B; got {from_a:?}"
+        );
+        assert!(s.edges_from("e1").await.unwrap().is_empty(), "the edge resource itself is not a tail");
+
+        // one hop of `blocks` from A reaches B; the closure reaches C
+        let a = ResourceId::head(Scope::This, Id("A".into()));
+        let one = s.walk(&a, None, Some("issue/blocks"), Direction::Forward, Some(1)).await.unwrap();
+        assert_eq!(sorted_ids(one), vec!["B"], "single hop is the relationship step");
+        let all = s.walk(&a, None, Some("issue/blocks"), Direction::Forward, None).await.unwrap();
+        assert_eq!(sorted_ids(all), vec!["B", "C"], "closure follows source->target transitively");
+        // the family scopes the walk — `relates` does not leak in
+        let rel_only = s.walk(&a, None, Some("issue/relates"), Direction::Forward, None).await.unwrap();
+        assert_eq!(sorted_ids(rel_only), vec!["Z"]);
+        // reverse pivots target->source
+        let c = ResourceId::head(Scope::This, Id("C".into()));
+        let back = s.walk(&c, None, Some("issue/blocks"), Direction::Reverse, None).await.unwrap();
+        assert_eq!(sorted_ids(back), vec!["A", "B"], "reverse closure");
+    }
+
+    /// Retiring a STRUCTURAL endpoint cascades to the relationship bound to it — core.lumen §rel:
+    /// "a relationship never outlives a structural endpoint". Retiring the relationship itself drops
+    /// only its own row and leaves its endpoints alone.
+    #[tokio::test]
+    async fn retiring_a_structural_endpoint_cascades_to_the_relationship() {
+        let s = scope().await;
+        s.put(ResourceId::head(Scope::This, Id("e1".into())), rel("issue/blocks", "A", "B"), Guards::default())
+            .await
+            .unwrap();
+        assert_eq!(s.edges_from("A").await.unwrap().len(), 1);
+        // retire the TARGET endpoint: the relationship cannot outlive it
+        s.delete(ResourceId::head(Scope::This, Id("B".into())), Guards::default()).await.unwrap();
+        assert!(s.edges_from("A").await.unwrap().is_empty(), "endpoint retirement cascaded");
+
+        // and retiring the relationship resource itself drops just its row
+        let s2 = scope().await;
+        s2.put(ResourceId::head(Scope::This, Id("e9".into())), rel("issue/blocks", "P", "Q"), Guards::default())
+            .await
+            .unwrap();
+        assert_eq!(s2.edges_from("P").await.unwrap().len(), 1);
+        s2.delete(ResourceId::head(Scope::This, Id("e9".into())), Guards::default()).await.unwrap();
+        assert!(s2.edges_from("P").await.unwrap().is_empty(), "the relationship's own row is gone");
+    }
+
     /// 0.2.3: patch is ROOT-ADDRESSED, so `/type` is mutable through it — the only way it moves.
     #[tokio::test]
     async fn patch_can_retype_through_root_addressing() {
@@ -1453,6 +1685,51 @@ mod tests {
         // reverse from d (what leads to d) -> a, b, c
         let r = s.walk(&d, Some("dependsOn"), None, Direction::Reverse, None).await.unwrap();
         assert_eq!(sorted_ids(r), vec!["a", "b", "c"]);
+    }
+
+    /// The regression guard for the 0.2.2 closure finding. A CHAIN cannot reproduce it: the blowup
+    /// needs a DAG where a node is reachable by many distinct paths, so this seeds the profiler's
+    /// shape — a backbone plus forward cross-links i->i+1, i+2, i+7.
+    ///
+    /// Baseline with the recursive CTE (no global visited set): 1200 nodes materialized 615,603
+    /// recursive rows / 2.5M buffers in ~1.2s, and N=2400 ran past 100s. With the breadth-first
+    /// closure each node is expanded at most once, so it should be roughly linear in N.
+    ///
+    /// Ignored by default (it seeds thousands of rows); run with
+    /// `BDP_PG_N=2400 cargo test -p bdp-postgres -- --ignored --nocapture closure_scaling`.
+    #[tokio::test]
+    #[ignore = "perf measurement; seeds a large DAG"]
+    async fn closure_scaling_on_a_dense_dag() {
+        let s = scope().await;
+        let n: usize = std::env::var("BDP_PG_N").ok().and_then(|v| v.parse().ok()).unwrap_or(1200);
+        let seed = std::time::Instant::now();
+        for i in 0..n {
+            let targets: Vec<String> = [1usize, 2, 7]
+                .iter()
+                .map(|d| i + d)
+                .filter(|j| *j < n)
+                .map(|j| format!(r#"{{"id":"n{j}"}}"#))
+                .collect();
+            let props = format!(r#"{{"blocks":[{}]}}"#, targets.join(","));
+            let b = CreateBody {
+                authority: Some(ResourceId::head(Scope::Named(ScopeName("types".into())), Id("issue".into()))),
+                r#type: Kind("issue/task".into()),
+                body: RawJson(Bytes::from(props)),
+                metadata: None,
+            };
+            s.put(ResourceId::head(Scope::This, Id(format!("n{i}").into())), b, Guards::default())
+                .await
+                .unwrap();
+        }
+        let seeded = seed.elapsed();
+        let t = std::time::Instant::now();
+        let reached = s
+            .walk(&ResourceId::head(Scope::This, Id("n0".into())), Some("blocks"), None, Direction::Forward, None)
+            .await
+            .unwrap();
+        let elapsed = t.elapsed();
+        println!("closure: N={n} seeded in {seeded:?}; unbounded forward closure = {} nodes in {elapsed:?}", reached.len());
+        assert_eq!(reached.len(), n - 1, "every node but the seed is reachable");
     }
 
     #[tokio::test]
