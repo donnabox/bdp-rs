@@ -41,20 +41,35 @@ pub enum CapKind {
 /// run could not have told anyone. `patch_if_match` was dead the same way. TWO instances of one
 /// defect in this struct, both found by hand, by reading code for an unrelated reason.
 ///
-/// TWO things hid them, and only the second is fixable here. A `pub` field in a lib crate is exempt
-/// from `dead_code` — it is public API, so an outside caller must be assumed. But making the fields
-/// private is NOT enough on its own, and I verified that rather than assuming it: with the fields
-/// private, deleting `gate`'s read of `create_client_id` still produced **no warning**, because this
-/// struct derives `Debug`, and the generated `Debug` impl reads every field. Field-level
-/// `dead_code` cannot see past a `Debug` derive.
+/// WHY FIELD-LEVEL `dead_code` NEVER CATCHES THEM, established by experiment and not by reasoning —
+/// I got this wrong twice before measuring it, so the finding is stated with its evidence:
 ///
-/// What works is the ACCESSOR level. Every flag is private and reached only through a `pub(crate)`
-/// accessor, `gate` included, so a flag that stops being gated on leaves its accessor uncalled —
-/// and an uncalled `pub(crate)` method IS reported, `Debug` notwithstanding. Verified both ways:
-/// removing the runner's one call made the compiler name `create_server_id`, and switching these
-/// from `pub` to `pub(crate)` immediately exposed a THIRD dead item, `versioned()`, and then a
-/// fourth in `Requirements`. Four dead items in this file in all: two found by a person, two by the
-/// compiler within seconds of the check existing.
+/// **rustc counts an ASSIGNMENT as a use.** Every flag here is populated by `from_caps` writing
+/// `s.flag = ..`, and that write alone marks the field used. A field written and never read is NOT
+/// reported. Two probe fields added to this very struct settle it — one merely constructed, one also
+/// assigned, neither ever read:
+///
+/// ```text
+///   constructed, never read, never assigned   -> warning: field is never read
+///   constructed, ASSIGNED, never read         -> NO WARNING
+/// ```
+///
+/// Reduced to 14 lines outside this workspace (rustc 1.97.1, editions 2021 and 2024) with the same
+/// result. So for a struct of this shape, field privacy buys nothing: `delete_guarded` and
+/// `patch_if_match` were invisible because they were assigned, and they would have stayed invisible
+/// had they been private from birth.
+///
+/// Two explanations to NOT believe, both of which were offered and both wrong: that `derive(Debug)`
+/// or `derive(Clone)` suppresses the lint (it does not — the probes above carry both), and that the
+/// `pub` on the fields was the whole problem (the probe field was private and still silent).
+///
+/// What DOES work is the ACCESSOR level. Every flag is private and reached only through a
+/// `pub(crate)` accessor that `gate` itself calls, so a flag that stops being gated on leaves its
+/// accessor UNCALLED — and an uncalled `pub(crate)` method is reported, since `pub(crate)` is not
+/// public API. Verified in both directions: removing the runner's one call made the compiler name
+/// `create_server_id`, and the `pub` → `pub(crate)` switch immediately exposed a THIRD dead item,
+/// `versioned()`, then a fourth in `Requirements`. Four dead items here in all — two found by a
+/// person, two by the compiler within seconds of the check existing.
 ///
 /// So "zero warnings" here now carries information it did not carry before. Keep it that way: a new
 /// gate goes in as a private field PLUS a `pub(crate)` accessor that `gate` calls, never as a `pub`
