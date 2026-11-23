@@ -490,6 +490,49 @@ If the catalog moves, the lib's 52-row tripwire fires at `cargo test` and the de
 the cases are touched. `check-generated.py` (hers) and `denominator()` (mine) are two halves of ONE
 mechanism now, not independent gates. `biome.json` is co-owned — keep BOTH exclusions on any merge.
 
+## ✔ SHELLY'S 59 IS CORRECT — and I nearly corrected her with 61, via this file's standing hazard
+She reported 59 `/// normative:` conformance points at `aa439827`. I checked, as I have been checking
+everyone's counts, and a naive `grep -c '/// normative:'` gives **61**. **Her number is right; mine was
+the trap.** The 2 extras are PROSE inside `//` comment blocks, not `///` annotations:
+- `1794: //   /// normative: …   one numbered MUST / SHOULD / MAY line in the generated` — the appendix
+  DOCUMENTING the annotation syntax (an example).
+- `1956: // \`/// normative:\` line above is a conformance point; the list below gathers the` — Appendix E
+  REFERRING to the annotation.
+Anchoring on `line.lstrip().startswith("/// normative:")` gives **59**, matching her exactly.
+**THIRD INSTANCE OF THE SAME HAZARD IN THIS ONE FILE:** it gave 15-vs-13 for `kind="primitive"` (my
+original denominator error), it is what I checked Lydia's appendix edit for (phantom rows into
+`source_surface()`), and now 61-vs-59. **`core.lumen` documents its own annotation syntax using that
+syntax**, so any `grep` for an annotation also catches the documentation of it. Rule: anchor on `///` at
+line start, never a substring match, in this file.
+**And I was one message from reporting "61, not 59" to her** — correcting a peer with a wrong number,
+by the precise mechanism I had warned her about an hour earlier. Caught only because I ran two patterns
+and they disagreed. The practice that saved it: when a count matters, compute it two ways and reconcile
+BEFORE reporting.
+(For reference: #411's tip has 66 real normative lines, so it adds 7 to main's 59.)
+
+## ✎ "UNCOUNTABLE" WAS TOO BROAD — the division of labour (Shelly's correction, accepted)
+I recorded the guard-advertisement rule as something "my denominator can never count". True, but I let it
+read as ungateable in general. **It isn't: her harness performs capability-consistency checks
+(advertised ⟹ implemented, and its converse) as FIRST-CLASS ROWS**, so "a scope declaring `reusable` and
+offering `delete` MUST advertise `ifRevision` or `precondition` in `DeleteCaps`" is directly expressible
+there. It is on her held list, waiting only on `idModel` existing in her surface.
+**THE DIVISION OF LABOUR, which is the useful output:**
+- **wire rows** (ops + declared ≥400 faults) → **my denominator**;
+- **capability-document invariants** (conditional constraints across capability fields) → **her harness**;
+- **neither of us reports the other's kind as a gap.**
+So: `put/410` and `patch/410` are uncoverable **in mine** for want of a `ScopeCapabilities` surface; the
+guard rule is uncountable **in mine** but gateable in hers. Say which denominator, always.
+
+## Shelly's own disclosure on `306` — her number is weaker than mine, and she said so unprompted
+Mine is at least denominated on the OpenAPI surface. **Hers is denominated on nothing but the cases she
+chose to write.** At her pin: 59 normative points + 14 store-wide guarantees Appendix E gathers =
+**73 conformance points**; her suite is ~31 cases running as ~34 rows per column. So **306 = 34 rows ×
+9 columns** — every assertion she wrote, passing on every subject. **Not a coverage fraction**, and she
+cannot state one, because the cases have never been mapped to the 73 points (one case may touch several,
+several may touch one, so "34/73" would be fabrication). Her honest form: *every behavioural assertion
+passes on all nine columns; the suite has never been mapped to the 73 conformance points, so its
+coverage of them is unmeasured.* Same correction I made to myself with 16/52.
+
 ## ★ `#414` IS OPEN (the trigger fix) — Donna: "One of you should - not me"
 Lydia relayed "Donna is opening the PR herself — her words: 'I'll open it.'" **That was an intention,
 not an action, and Donna then told me otherwise in my own session:** *"I think Lydia may have done it.
