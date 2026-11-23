@@ -21,6 +21,27 @@
 //! Skip is expected and reported — it is the suite declining to test what a scope does not claim,
 //! which is the opposite of a waiver. The two kinds are counted separately in the report so a Skip
 //! can never quietly stand in for a pass.
+//!
+//! WHAT THESE NINE COLUMNS DO **NOT** COVER — the subject matrix is DIAGONAL. A scope declares two
+//! independent scope-wide models, and the three subjects here occupy only two of the four pairs:
+//!
+//! ```text
+//!                    idModel: permanent     idModel: reusable
+//!   versioned        inmem, postgres        (NO SUBJECT)
+//!   unversioned      (NO SUBJECT)           fs
+//! ```
+//!
+//! So any rule whose condition is `versioned OR permanent` is indistinguishable here from the
+//! narrower `permanent`: on the diagonal the two agree on every subject, and a suite that is green
+//! under the wrong one stays green. That is not hypothetical — `versioned OR permanent` is the
+//! corrected key for the never-existed-faults-404 rule, and both Lydia and I first proposed the
+//! narrow `permanent`; had it been keyed that way, these nine columns would have reported clean and
+//! told us nothing.
+//!
+//! Covering it needs a SYNTHETIC subject at an off-diagonal pair, which the harness can already
+//! express (see `tests/null_subject.rs` for a subject that advertises an arbitrary capability set
+//! without a backend behind it). Until one exists, read a green grid as evidence about these three
+//! implementations, NOT about the model matrix they sit in.
 
 use std::path::PathBuf;
 
