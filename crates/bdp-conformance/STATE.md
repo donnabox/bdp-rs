@@ -490,6 +490,57 @@ If the catalog moves, the lib's 52-row tripwire fires at `cargo test` and the de
 the cases are touched. `check-generated.py` (hers) and `denominator()` (mine) are two halves of ONE
 mechanism now, not independent gates. `biome.json` is co-owned — keep BOTH exclusions on any merge.
 
+## ★★★★ ALL THREE MERGED — the gate is complete on main and the LOCKSTEP IS PROVEN (2026-11-23)
+Donna approved the order **#414 → #411 → #413** and it executed clean. Main is now `d05cd469`.
+| PR | merge | what |
+|---|---|---|
+| **#414** | `345be247` | the gate triggers on its live spec inputs (the latent-hole fix) |
+| **#411** | `488a2d01` | the spec: `idModel`, `put/410` + `patch/410`, delete's 404, the reusable guard — **surface 52 → 54**, carrying my hunk `69aec6ad` |
+| **#413** | `d05cd469` | `subject/` ownership, no-contract position, `patch/415`, the anti-vacuity backstop |
+**VERIFIED ON MAIN AFTER EACH MERGE, not assumed:** after #411, green at 54 with coverage 17/54; after
+#413, **5 lib tests + wire gate + anti-vacuity backstop + reference liveness ALL GREEN, pin
+`488a2d01`, coverage `18/54`.** Checked every PR's durations before merging (real runs, never
+`skipped`): #414 impl 2m36s, #411 impl 3m16s / gate 16s at 54, #413 impl 2m20s / gate 18s.
+**★ THE LOCKSTEP INTERLOCK IS NOW DEMONSTRATED, not described.** #411 moved the wire surface; the
+tripwire fired naming EXACTLY `op/put/fault/410` + `op/patch/fault/410`, nothing added or removed; the
+expectation moved with the spec IN THE SAME PR; **main never went red at any point.** Every green before
+today was consistent with the mechanism being decorative. It isn't.
+Note the accident worth remembering: #411 got its gate run because my hunk touched `conformance/`,
+tripping the OLD filter — not because #414 had landed. The general hole was real regardless (a spec-only
+PR still wouldn't have fired), but the first true end-to-end lockstep run happened on Lydia's PR.
+
+## ⚠ THE AUTO-MERGE HAZARD — git flagged the harmless conflict and silently merged the dangerous one
+**Trial-merged #411 into #413 BEFORE doing it for real**, which is what caught this:
+- `conformance/README.md` → **CONFLICT** (both edited the coverage figure). Loud, trivial.
+- `conformance/gate/src/lib.rs` → **AUTO-MERGED.** Code correct (54, both 410 rows) — but it left a
+  module-doc line reading *"9 paths / 13 ops / 39 faults = 52, unchanged"*. **Tests pass, prose lies.**
+**Git's conflict detection is not a correctness signal.** It flagged the line both sides edited and
+stayed silent on the line only ONE side should have edited. Same class as my 16/52 stale figure, and it
+would have landed invisibly. **RULE: after any merge that touches a file carrying derived figures,
+re-read the prose — a clean auto-merge is not evidence.**
+Resolved by REWRITING the doc block, which now says the opposite of what it did: **the `paths` block HAS
+moved** (`770e3ccc…` → `4bf1225b…`), and that is the point. Its byte-stability from `aa439827` through
+four PRs was tempting to read as a guarantee. **Record the per-row delta, never a digest** — the
+whole-file digest moved 3× for reasons this gate ignores, `paths` once for the reason it exists.
+Re-pinned to `488a2d01` in all five places (module docs, both Cargo.toml headers, README, runtime banner).
+
+## Where the gate stands on main (`d05cd469`)
+- **Coverage 18/54 TOUCHED; 36 uncovered with recorded reasons.** Say "touched", not "verified" — and say
+  which denominator: this one is the WIRE SURFACE (ops + declared ≥400 faults), so capability-document
+  invariants and behavioural requirements are uncountable in it, not merely uncovered (Shelly's harness
+  holds those).
+- **Subject fixes landed:** no-change `delete` mints nothing (the denial-of-identity), `patch/415`
+  present-or-fault, `delete/404` producible and passing.
+- **Hardening landed:** exact-row surface tripwire with per-row delta; parser pinned directly; the
+  standing `core.lumen` generator witness; `call/409` non-Problem tripwire; `SCOPE_INDEPENDENT_ROWS`
+  asserted both ways; verified seeds; NullScope anti-vacuity backstop; the spec-not-cases discipline and
+  "flagging beats resolving" recorded in the README.
+- **STILL OPEN (Donna's):** who closes the ~4,100-line 0.2.3 subject port; the `put`-over-tombstone
+  resurrection vestige at `subject/bdp-inmem` lib.rs:230 (conformance gap, NOT safety — the burn vector
+  is closed); the three `410` rows + the guard-advertisement rule, all blocked on the subject having a
+  scope-level `ScopeCapabilities`/`idModel` surface; flipping `fail-if-no-coverage` from
+  `BDP_GATE_STRICT` to blocking once coverage justifies it.
+
 ## ★ THE #411 HUNK IS READY: cherry-pick `9a4024e2` from `connie/411-surface-hunk` (pushed)
 Lydia agreed to carry it rather than have me push to her branch (my reasons: her rebases could drop my
 commit, and whether I may push to a branch I don't own is Donna's question, not hers to grant).
