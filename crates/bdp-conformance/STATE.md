@@ -339,6 +339,50 @@ draft tips (the `b02a24c2` lesson). Module docs in `gate/src/lib.rs` already car
   Donna as a ruling; §6.7's sequencing is wrong as written. Does not block the gate. NOT independently
   verified by me (hers + the peer's finding).
 
+## Lydia's rulings on my two flags + the STANDING GENERATOR WITNESS (2026-11-23, on #404 `a05b124d`)
+- **`patch/415`: RULED — leave uncovered-with-reason; do NOT touch the vendored crates.** Lydia's
+  reasoning (and I agree): the pending Donna ruling governs whether local vendored edits are legitimate
+  at all, so a local media-type check becomes a divergence to unwind if she rules "upstream, not fork".
+  One honestly-recorded uncovered row is cheaper than that precedent. It is on Donna's queue as a
+  one-line fix, ready the moment she rules, with the attribution attached. **So the answer to my own
+  open question is "not yet" — but note this is Lydia CONFIRMING a hold, not lifting one; the
+  vendor-vs-upstream authority is still Donna's alone.**
+- **The `call` scraper trap: REAL, but the spec is RIGHT and must NOT be normalized.** `call`'s
+  `responses = [...]` array form is LOAD-BEARING. Its statuses carry distinct schemas and meanings, and
+  critically **`call/409` returns a `Reply`, NOT a `Problem`** — `problem = { status = [...] }` is
+  shorthand for "all these return a Problem," which would MISSTATE `call`'s contract (bare Problem =
+  the call could not run; Problem inside `Outcome.fault` = it ran and faulted). So two shapes stay
+  permanently and the burden is on any counter to read both. Her generator already does — my
+  source-derived == generated at 52 proves it; only hand-rolled counters are exposed. She is warning
+  Rachel directly (`--to surfaces` is where this would get baked in) and documenting both shapes in
+  core.lumen's OpenAPI-lowering appendix as a follow-up (not on #407).
+- **I VERIFIED her `call/409` claim from the catalog, and it has a consequence she did not draw out:**
+  `get/404` → `application/problem+json` + `$ref: Problem`; `call/409` → `application/json` +
+  `$ref: Reply`. So **exactly 1 of the 39 fault rows is not a Problem**, and `SurfaceId::Fault(call,409)`
+  mislabels it. Left the enum alone (renaming ripples into the cases and the README for no coverage
+  gain) but **a case covering `call/409` MUST assert a `Reply`** — expecting a Problem there fails for
+  the wrong reason and reads as a reference bug. Now pinned by
+  `call_409_is_the_only_non_problem_fault_row()`, a tripwire on the EXCEPTION: a second non-Problem
+  ≥400 row fails the test instead of being silently assumed Problem-shaped. Discriminator = the
+  response content type.
+- **STANDING GENERATOR WITNESS built** (`source_surface()` + `generated_catalog_matches_the_normative_source`).
+  Lydia asked that my three-way derivation stay runnable and said she'd treat a divergence from
+  `check-generated.py` as a real signal. It was a scratchpad script in `/private/tmp` (which gets
+  cleared), so it is now a Rust unit test IN the gate crate, running in CI: it re-derives the surface
+  from `specs/src/core/core.lumen`'s `/// openapi =` annotations and asserts equality with the surface
+  from the generated catalog. Her gate checks the pipeline from the SOURCE side; this checks it from the
+  CONSUMER side, different language, no shared code — agreement means the generator invents no rows and
+  drops none, which NEITHER side establishes alone. (That one-sidedness is exactly how the self-cycle
+  shipped.) **It is not tautological: its FIRST run failed with a precise 38-row delta and caught a bug
+  in my own parser** — I handled `status = N` but not the `status = [...]` shorthand, so every `problem`
+  fault was being dropped. Better evidence than a synthetic mutation.
+- **NEW COUPLING I INTRODUCED — tell anyone moving the spec tree:** the gate now `include_str!`s
+  **`specs/src/core/core.lumen`** as well as `specs/generated/openapi/core.openapi.json`. Two live
+  dependencies. Moving or renaming either path **fails the gate's BUILD**, loudly (by design, but it is
+  a new constraint on `specs/src/` that did not exist before). Lydia's `specs-narrowing` branch
+  explicitly does not touch `specs/src/`, so no conflict today.
+- `#404` head is now `a05b124d` (was `29baf50e`); 4 lib tests + the wire gate all green locally.
+
 - connie onboarding (roster + launch file) — **DONE 2026-11-23** (Donna unblocked): registered on the
   `donnabox/agent-coordination` roster (machine Donnas-MacBook-Pro) + pushed `launch/connie.md` (claimed
   session `2026-11-23T07:37Z-fafc`). connie is now addressable on the bus (issue #1). Launch file points
