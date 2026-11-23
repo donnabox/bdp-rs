@@ -180,7 +180,14 @@ Donna: "your work goes into the bdp repo; work with Lydia on the branch/remote s
   arrays) unless excluded. `conformance/` is excluded via `biome.json` `files.includes` `"!!conformance/**"`
   (commit b41db03a), mirroring their pinned-artifact exclusion `!!docs/design/evidence/read-cohort/*.json`.
   Keep that exclusion when adding more vendored artifacts. After it, **#404 is 10/10 green + MERGEABLE/CLEAN**
-  (gate, implementation, verify, 5× Full Vitest, changes, specification).
+  (gate, implementation, verify, 5× Full Vitest, changes, specification). **Re-confirmed after merging
+  `origin/main` (head `29baf50e`, 2026-11-23): 9/9 `success`, `mergeStateStatus: CLEAN`.**
+- **A stale Auto-fix conflict event is a real failure mode.** Auto-fix reported "merge conflicts with base
+  main" for head `b41db03a` — the head BEFORE my merge commit `fba3dda9`. Verify before re-merging: a
+  redundant merge on an already-clean branch is the wrong move. The three cheap checks are
+  `gh pr view <n> --json headRefOid,mergeable` (does the event's head match the PR's?), and
+  `git merge-base --is-ancestor origin/main HEAD` (is base already in?). `UNSTABLE` means pending checks,
+  NOT conflicts — only `DIRTY` means conflicts.
 - **The cleanroom's top-level `conformance/` scaffold was DELETED (Donna, 2026-11-23).** It was the
   pre-push local scaffold (Cargo.toml + README + `reference/` only — no `gate/`, no `vendor/`), strictly
   behind the canonical copy and a divergence hazard. Its `reference/src/main.rs` and `tests/liveness.rs`
@@ -259,8 +266,29 @@ Donna: "your work goes into the bdp repo; work with Lydia on the branch/remote s
   session `2026-11-23T07:37Z-fafc`). connie is now addressable on the bus (issue #1). Launch file points
   deep state here (this STATE.md). Lydia can onboard connie's work now.
 
+## Upstream in flight — the denominator's RISK WINDOW (Lydia, 2026-11-23)
+`main` is stable right now; the risk opens only when one of Lydia's four branches (all off `aa439827`,
+all review-gated) lands. The gate reads `specs/generated/openapi/core.openapi.json` LIVE, so:
+- **`lydia/memory-lumen-prep` is the ONE that can move my denominator** — it regenerates
+  `specs/generated/`. Instructed to diff the catalog against `aa439827` and SHOW the diff is empty rather
+  than assert it, and escalate to connie + Donna BEFORE merge if it is not. Expected inert (core's 13
+  primitives vs a pack edit) but the generators embed schema bundles into `components/schemas`, so pack
+  edits are not assumed inert.
+- `lydia/protocol-refmap` — the F5 §4.2/§8 migration (218 legacy camelCase → 104 Lumen names, overlap of
+  one, `selector`). Regenerates nothing. Blocker on retiring `specs/profiles/` + `specs/types/`.
+- `lydia/specs-narrowing` — `specs/history/` → `docs/`; explicitly does NOT touch `specs/src`,
+  `specs/generated`, `profiles/` or `types/`.
+- `lydia/perf-trends-flake` — the `reference-trends.node-test.mjs:167` flake, with instructions NOT to
+  just loosen the assertion. **Lydia owns this; do not duplicate the investigation.** If it turns out to
+  be a genuine shutdown-ordering defect in the reference runner she passes it on (it would affect any impl
+  driving that lifecycle — including the gate's reference).
+If the catalog moves, the lib's 52-row tripwire fires at `cargo test` and the delta gets reviewed before
+the cases are touched. `check-generated.py` (hers) and `denominator()` (mine) are two halves of ONE
+mechanism now, not independent gates. `biome.json` is co-owned — keep BOTH exclusions on any merge.
+
 ## Holds still in force
-No push + no files in `gastownhall/bdp` UNTIL Donna's direct go (blocked #1) — scheme settled, authority
-pending. No mass case buildout until the pin is settled (blocked #3) and the gate is stood up. Commit
-locally with explicit pathspec (shared checkout). Never author into `bdp-spec-mat` (read-only verification
-checkout; currently on branch spec/core-v0.2 — do not disturb).
+Donna's go for `gastownhall/bdp` is GIVEN and spent on #404 (push + land authorized there). A NEW
+authority ask is still required to author anywhere else in that repo. Commit locally with explicit
+pathspec (shared checkout). Never author into `bdp-spec-mat` (read-only verification checkout; currently
+on branch spec/core-v0.2 — do not disturb). Reference-routing decision (vendor fork vs upstream+re-vendor)
+is ASKED and UNANSWERED — do not pick one unilaterally; coverage stays at 16/52 until it is ruled.
