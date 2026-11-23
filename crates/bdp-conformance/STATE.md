@@ -383,6 +383,47 @@ draft tips (the `b02a24c2` lesson). Module docs in `gate/src/lib.rs` already car
   explicitly does not touch `specs/src/`, so no conflict today.
 - `#404` head is now `a05b124d` (was `29baf50e`); 4 lib tests + the wire gate all green locally.
 
+## `Problem.retry` — EVIDENCE for Donna's RFC-9457 ruling (connie, 2026-11-23). Not mine to rule.
+Lydia queued "should `title`/`status` stay required on `Problem`?" to Donna (RFC 9457 §3.1 makes the
+standard members optional). Measured the reference against the spec; three findings, all verified:
+1. **`paths` invariant RE-VERIFIED across all of #407**, including the two commits after the one I first
+   checked: `aa439827`, `fc90ba6e`, `2ef05e70`, `d5ca1d24` all carry paths sha256 `770e3ccc…`. Whole-file
+   moved twice (`8eca709d` → `7654542c` → `24d14f28`, stable across the last two). Denominator unmoved.
+   Her claim held; checked it anyway because she had just over-claimed once.
+2. **`required` is `["type","title","status","code","retry"]` — note `code` and `retry` are the two BDP
+   EXTENSION members.** So BDP requires 3 RFC-standard + 2 extension members. Requiring an *extension*
+   is the larger deviation from RFC 9457 than requiring `title`/`status`, and it is the part not yet on
+   Donna's queue. (`2ef05e70` fixed `additionalProperties: false` → `true`; `required` untouched.)
+3. **THE REAL DEFECT: `retry` is REQUIRED but its value is UNDERSPECIFIED, so it is stubbed.**
+   `specs/src/core/core.lumen:837-838` declares `retry: "never" | "after-state-change" | "after-delay"`,
+   described "Whether a retry can help." There is **no normative fault→retry mapping anywhere in
+   core.lumen** (grepped). The reference therefore hard-codes `retry: "never"` at BOTH construction
+   sites — `wire.rs:494` in `WireProblem::from_error`, the main path for **all 9 `BdpError` variants**,
+   and `server.rs:265` in `problem_body`. It is **false for at least 4 of the 9**: `RevisionMismatch`
+   (412 — re-read and retry demonstrably works, the canonical after-state-change case), `AlreadyExists`
+   (409), `Conflict`/`ConstraintViolation` (409 — a uniqueness conflict clears when the holder changes),
+   and arguably `Backend` (500 — often transient, i.e. after-delay).
+   **Schema-conformant, semantically false.** Required field present, valid enum member — a payload
+   validator passes it. So this is NOT a conformance violation I can assert (no normative table to
+   violate); it is *unenforceable as specified*.
+   **Donna's choice, and the status quo is the one bad combination:** (a) keep it required and add the
+   normative fault→retry mapping (Appendix D.9 already pairs `code`↔type-URI; retry could ride that same
+   table) — then it becomes testable and the reference is non-conformant today; or (b) make it optional,
+   where absent honestly means "no hint" — then the blanket "never" is a wrong assertion the reference
+   should stop making. Required-but-unmapped guarantees a meaningless field, because the cheapest
+   compliant choice is a constant and that is exactly what happened.
+   **GATE LESSON (tier-2 design):** this is a different gap class from `patch/415`. `patch/415` =
+   behaviour absent (a probe catches it). `retry` = field present, value meaningless (**no schema-level
+   check can ever catch it**). So validating payloads against the schema bundle is necessary but NOT
+   sufficient; some normative content needs semantic cases that assert the *value*, not the shape.
+4. **CONCRETE COST OF RELAXING, for the `title`/`status` question specifically:** `WireProblem`'s five
+   required fields are **non-`Option` with no `#[serde(default)]`** (`wire.rs:406-411`), and
+   `client.rs:92` decodes with `serde_json::from_slice::<WireProblem>(body).ok()`. So if the spec relaxes
+   any of the five and a conformant impl omits it, the decode returns `None` and `error_from` falls back
+   to a generic `Backend("http …")` — **silently losing the typed error on EVERY fault**. Relaxing
+   therefore requires making those fields `Option` + `default` in the client. Keeping them required
+   costs nothing today: the reference already emits all five. Evidence, not an opinion.
+
 - connie onboarding (roster + launch file) — **DONE 2026-11-23** (Donna unblocked): registered on the
   `donnabox/agent-coordination` roster (machine Donnas-MacBook-Pro) + pushed `launch/connie.md` (claimed
   session `2026-11-23T07:37Z-fafc`). connie is now addressable on the bus (issue #1). Launch file points
