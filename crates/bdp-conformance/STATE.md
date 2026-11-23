@@ -490,6 +490,44 @@ If the catalog moves, the lib's 52-row tripwire fires at `cargo test` and the de
 the cases are touched. `check-generated.py` (hers) and `denominator()` (mine) are two halves of ONE
 mechanism now, not independent gates. `biome.json` is co-owned — keep BOTH exclusions on any merge.
 
+## #416 MERGED (`c511f88c`) — and the #414 trigger fix has now fired on TWO spec-only PRs
+`versioned` + `reusable` is forbidden on main. **Verified myself:** main green, 5 lib tests + 2 gate
+tests, **54 rows, coverage 18/54** — quiet for the gate as predicted.
+**SECOND PROOF OF #414, which is the part worth recording.** Both #415 and #416 touched ONLY
+`specs/generated/core.md` + `specs/src/core/core.lumen` — zero `conformance/` files — and both ran the
+gate: `#415 gate success 25s`, `#416 gate success 14s`. **Before #414 each would have had NO gate check
+at all.** Two consecutive instances of the exact case the fix was built for, neither of which is the
+accidental #411 trip.
+**STATE UNCHANGED IN SUBSTANCE: one blocker, not two.** Lydia has stopped calling the re-key unblocked
+and carries my correction. The subject declares no `idModel`, so the re-key, `put/410`, `patch/410` and
+the `delete_then_erased` conflation all still wait on the same capability surface.
+
+## ⛔ BLOCKED ON DONNA: is candidate (1) inside the port she reserved?
+**Lydia routed me to (1)** — give the subject a scope-level `ScopeCapabilities` with `idModel` — as the
+only item unblocking more than one thing (now four). **But she explicitly declined to rule it outside
+the reserved 0.2.3 port**, saying that boundary is Donna's and that she has over-reached on this exact
+shape before. Correct, and I asked Donna rather than taking the routing as the word.
+**WHAT (1) ACTUALLY REQUIRES — checked on main, not assumed:** there is **NO scope-level capabilities
+type in the subject at all.** `BdpScope::capabilities()` returns a flat `Vec<PrimitiveCapabilities>`;
+the wire shape is the per-primitive `WireCapability` enum. So adding `idModel` is not adding a field —
+it introduces a construct that does not exist, changing **the trait signature, the wire capabilities
+document, and the client's `fetch_capabilities`/`connect` path.** That is a model change of exactly the
+shape the ~4,100-line port contains.
+**MY READ: probably INSIDE the reserved port.** Two supports: (a) the change is structural, not
+additive; (b) **Shelly has "`ScopeCapabilities` struct" explicitly held behind Donna on her side**, so
+treating it as free on mine would be inconsistent across lanes. Awaiting Donna's word; nothing started,
+tree clean.
+**Also held:** (5) is live again and is LYDIA'S — she surfaced Donna's rider herself and said she lost
+it rather than that I dropped it; when it runs I produce the `/// normative:` deltas and she rules the
+wording, but not until Donna reorders it against (1). (6) spec-relative coverage is her highest-value /
+least-ready call: it needs Shelly's 73 points mapped, and doing it before (1) means mapping a surface
+about to gain a capability dimension.
+**And she declined to write my conflation mechanism into normative text** — the obligation is
+behavioural, my revision-based mechanism is CORRECT for a versioned subject rather than lucky, and the
+finding belongs in the pinning case's rationale. *Spec carries the rule; the suite carries the evidence
+it was needed.* She sent my find and Shelly's `head`-row find to Donna as ONE item, being the same
+latent dependency from opposite sides.
+
 ## ★ #414 IS PROVEN ON ITS REAL CASE (#415) — and `versioned`+`reusable` is FORBIDDEN (#416, open)
 **#415 (`b08470d6`, MERGED) touched ONLY `specs/generated/core.md` + `specs/src/core/core.lumen` — no
 `conformance/` files — and the gate RAN: `gate | success | 19:18:02 -> 19:18:27` (25s).** Before #414
