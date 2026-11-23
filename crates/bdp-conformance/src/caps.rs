@@ -38,8 +38,8 @@ pub enum CapKind {
 /// ZERO reads. It looked like the id model's guard obligation was modelled, while the obligation was
 /// actually enforced by the `errors/reusable-scope-guards-delete` case reading `capabilities()`
 /// itself — so narrowing the field for bdp#416 was an edit with no observable effect, and a green
-/// run could not have told anyone. `patch_if_match` was dead the same way. Three instances of one
-/// defect in this struct alone.
+/// run could not have told anyone. `patch_if_match` was dead the same way. TWO instances of one
+/// defect in this struct, both found by hand, by reading code for an unrelated reason.
 ///
 /// TWO things hid them, and only the second is fixable here. A `pub` field in a lib crate is exempt
 /// from `dead_code` — it is public API, so an outside caller must be assumed. But making the fields
@@ -52,7 +52,9 @@ pub enum CapKind {
 /// accessor, `gate` included, so a flag that stops being gated on leaves its accessor uncalled —
 /// and an uncalled `pub(crate)` method IS reported, `Debug` notwithstanding. Verified both ways:
 /// removing the runner's one call made the compiler name `create_server_id`, and switching these
-/// from `pub` to `pub(crate)` immediately exposed a fourth dead item, `versioned()`.
+/// from `pub` to `pub(crate)` immediately exposed a THIRD dead item, `versioned()`, and then a
+/// fourth in `Requirements`. Four dead items in this file in all: two found by a person, two by the
+/// compiler within seconds of the check existing.
 ///
 /// So "zero warnings" here now carries information it did not carry before. Keep it that way: a new
 /// gate goes in as a private field PLUS a `pub(crate)` accessor that `gate` calls, never as a `pub`
@@ -169,8 +171,8 @@ impl CapSet {
     // NO `versioned()` accessor. `gate` expresses both revision arms through `unversioned()`
     // (`needs_versioned` skips when unversioned; `needs_unversioned` skips when not), so a positive
     // form would be a second way to ask one question. It EXISTED and was dead, and the compiler
-    // reported it the moment these became `pub(crate)` — the fourth dead item in this struct, and
-    // the first one the machinery caught instead of a person.
+    // reported it the moment these became `pub(crate)` — the THIRD dead item in this file, and the
+    // first one the machinery caught instead of a person.
 
     pub(crate) fn unversioned(&self) -> bool {
         self.revision_model == RevisionModel::Unversioned
@@ -215,7 +217,7 @@ impl Requirements {
     // NO `unversioned()` BUILDER. It existed and NO CASE EVER CALLED IT — there is no
     // unversioned-specific case to gate, so the flag, its builder and its `gate` arm modelled a
     // requirement nothing asked for. Found by the compiler the moment these became `pub(crate)`:
-    // the FIFTH dead item in this file, and the second the machinery caught rather than a person.
+    // the FOURTH dead item in this file, and the second the machinery caught rather than a person.
     // It comes back WITH such a case, not before one.
     pub(crate) fn delete_if_match(mut self) -> Self {
         self.needs_delete_if_match = true;
