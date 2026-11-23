@@ -490,6 +490,56 @@ If the catalog moves, the lib's 52-row tripwire fires at `cargo test` and the de
 the cases are touched. `check-generated.py` (hers) and `denominator()` (mine) are two halves of ONE
 mechanism now, not independent gates. `biome.json` is co-owned — keep BOTH exclusions on any merge.
 
+## ★★★ "ROUTE `call`" IS REALLY A THREE-LAYER BINDING PORT — scoped, not started (tree clean)
+Started `call` and found the increment is not what either Lydia or I thought. **Three layers, each a
+prerequisite for the next.**
+
+### Layer 1 — the 0.2.3 binding uses an ACTION FENCE the router does not implement at all
+`specs/generated/openapi/core.openapi.json` paths on main:
+| path | ops |
+|---|---|
+| `/{id}` | get, put, patch, delete |
+| `/{channel}` | pull, push |
+| `/{opPath}/-/call` | **call** |
+| `/{asyncResultId}/-/cancel` | cancel |
+| `/-/create` | **create** |
+| `/-/list` | list |
+| `/{id}/-/revisions` | revisions |
+| `/-/export` | export |
+| `/-/import` | import |
+**6 of the 8 unrouted primitives are fenced** (call, cancel, list, revisions, export, import);
+`pull`/`push` need a `/{channel}` route. **`grep '/-/' route.rs` → ZERO hits.** So they are NOT 8
+independent increments: they share one prerequisite.
+**AND `create` IS CURRENTLY MIS-BOUND:** the subject routes `POST /` → ScopeCreate, but 0.2.3 says
+`POST /-/create`. So an ALREADY-COVERED primitive is on a non-conformant path.
+**The router is a pre-0.2.3 BINDING-CONVENTION PROTOTYPE** — it deliberately implements three competing
+conventions (`:verb`, sub-path, restful), tracks which matched via `Style` so "the prototype can report
+on each", and its module doc recommends `:verb`. 0.2.3 settled the question with the fence, which is
+none of the three. This is Shelly's `7f2ee18` "port bdp-protocol to the normative HTTP binding
+(Appendix D)".
+
+### Layer 2 — the fence has precise normative rules, several independently testable
+From `core.lumen`: a bare `-` segment is reserved everywhere; it separates a **possibly slash-bearing**
+id on its left from a protocol action on its right; it is **the LAST `/-/` in the path**; the right side
+is validated against a **closed, fence-free set** of actions and **an unknown action faults `404`**; no
+id segment may be a bare `-`, and a literal hyphen-only segment MUST be `%2D`.
+
+### ⚠ Layer 3 — THE HTTP LAYER DESTROYS THE INFORMATION THE FENCE RULE DEPENDS ON
+The rule says the fence is **matched on the RAW path, BEFORE percent-decoding** — explicitly *"so a
+crafted `%2D` never forges the fence and the id/action split is deterministic."*
+**But `http.rs:246` does `path: pct_decode(&raw_path)`, and `HttpRequest.path` is documented
+"percent-DECODED path".** The router only ever sees a decoded path. **So implementing the fence on
+`req.path` would make a crafted `%2D` forge the fence — the exact attack the spec forbids.**
+Same class as the `put` guard gap: **the plumbing cannot express what the spec requires.** Fixing it
+means `HttpRequest` must retain the raw path alongside the decoded one, and that must land WITH the
+fence, not after.
+**NOT STARTED — tree clean.** A three-layer change (http raw-path + fence parser + rebind 9 paths +
+server dispatch + client targets + my raw-case paths) is not something to begin half-way through a long
+turn; a partly-implemented fence that silently mis-splits ids is the worst possible outcome here.
+**Order when it runs:** (1) `HttpRequest` keeps the raw path; (2) fence parser + closed action set +
+`%2D`/last-fence rules, with unit tests; (3) rebind all 9 paths incl. fixing `create`; (4) client
+targets + my raw-case paths; (5) THEN the per-primitive scope methods as small follow-ups.
+
 ## ★★★ THE PACK SURFACE MEASURED: ~51 rows, ALL gated behind ONE uncovered primitive (`call`)
 Lydia said the four v0.2.3 packs have **structural validation only** (`check-generated.py` regenerates
 catalogs and asserts well-formed JSON with resolving `$ref`s; nothing checks behaviour). **Measured it
