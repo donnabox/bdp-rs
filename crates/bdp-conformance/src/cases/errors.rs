@@ -168,8 +168,18 @@ fn notfound_without_tombstones<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'
             Ok(_) => return Outcome::Fail("deleted resource still readable".into()),
         }
         // The id is reusable — the cost of the relaxation, and why it must be advertised.
+        //
+        // `not_implemented` is a FAIL here, not a pass: this case requires `Put`, so the subject
+        // advertised it, and answering the absent signal is the advertised-implies-implemented
+        // breach. Passing on it would make the case report "relaxation verified" having verified
+        // nothing — a vacuous pass. The runner's capability check would also catch this, but a case
+        // must fail on its own terms rather than lean on a sibling row to go red.
         match s.put(rid.clone(), ctx.body("issue", json!({"v": 2}), json!({})), Guards::default()).await {
-            Ok(br) if br.not_implemented => Outcome::Pass,
+            Ok(br) if br.not_implemented => Outcome::Fail(
+                "put is advertised (this case requires it) but answered not_implemented, so the \
+                 id-reuse half of the relaxation went untested"
+                    .into(),
+            ),
             Ok(_) => Outcome::Pass,
             Err(e) => Outcome::Fail(format!(
                 "without Tombstones a deleted id is free again, so re-writing it must succeed; got {e:?}"
