@@ -254,7 +254,34 @@ Donna: "your work goes into the bdp repo; work with Lydia on the branch/remote s
     cutover (not a gate blocker; ties to F1). CORRECTS my earlier glib "preserve the names" Q2 read.
   - **F4 denominator — SETTLED by the re-pin:** tier-1 denominator IS the v0.2.3 surface = **13 ops + 39
     ≥400 fault rows = 52 rows** (from the v0.2.3 OpenAPI). Rachel's 51 was @`ca298b04`/v0.2.2 — the 1-row gap
-    is the version delta, not a bug. Re-run `--to surfaces` against the v0.2.3 source to confirm 52.
+    is the version delta, not a bug.
+
+## 52-vs-51 ATTRIBUTED (connie, 2026-11-23) — the delta is exactly one row: `patch/415`
+Lydia assigned this. Derived the surface three ways and they agree, so neither number was ever wrong:
+- **Generated v0.2.3 catalog** (`specs/generated/openapi/core.openapi.json` @`aa439827`) = 13 ops,
+  39 faults, **52**. Matches `denominator()` exactly.
+- **Source-derived v0.2.3** (`specs/src/core/core.lumen` @`aa439827`) = **52**. So the generator invents
+  no rows and drops none — the catalog is faithful to the `/// openapi` annotations.
+- **Source-derived v0.2.2** (@`ca298b04`) = **51** = Rachel's number. Correct for its pin.
+**The single delta: `patch` gained `415`.** v0.2.2 `patch` declared `[400,404,409,412,422]`; v0.2.3
+declares `[400,404,409,412,415,422]`. Attributed to the named 0.2.3 change "**`patch` is root-addressed**"
+(specs/src/CHANGELOG.md), which pins `patch`'s request to `application/json-patch+json` and therefore
+declares `415` for any other media type — core.lumen is explicit that RFC 7396 merge-patch is the excluded
+case. No op was added or removed; no other op's fault set moved.
+**SCRAPER TRAP (for Rachel's `--to surfaces` and anyone else counting):** 12 of the 13 ops declare faults
+as `success = {...}, problem = { status = [...] }`, but **`call` alone uses `responses = [ {status=...},
+… ]`** — an array of response objects, carrying `409` as its only ≥400 row. A scraper that only knows the
+`problem = {status=[…]}` form silently undercounts by one and reports **50/51** instead of **51/52**.
+`grep -c 'responses = \['` is 1 in both versions, so `call` is the only special case today.
+**AND THE NEW ROW IS A REFERENCE GAP, not a case gap:** `patch/415` is **not producible** against the
+vendored reference — `conformance/vendor/bdp-protocol/src/` contains no `415` and no server-side
+content-type check at all. The client sends the correct `application/json-patch+json` (client.rs:286) but
+the Server never validates it, so a wrong media type is accepted rather than refused. The reference has
+not caught up with the 0.2.3 change that created the row. Covering `patch/415` therefore needs a reference
+fix (one media-type check in the patch route), not a new case — it belongs with the ~16 "more raw-HTTP
+probing" rows, and it is NOT blocked by the vendor-fork-vs-upstream routing decision. **Flagged to Lydia**
+(she owns whether the reference or the spec moves; a spec-declared fault no implementation enforces is the
+kind of thing the gate exists to surface).
   - **F2:** scope §4.1/§6.1 still mandate byte-stability though the header adopted the fresh seal — relax to
     structural (frees Lydia's Node-vs-Python arch call). F3: OpenAPI paths populated though §2 says "empty".
   - **Lydia ADOPTED all flags** in scope §8 (#405 @`1ad7a7cd`): F2 fresh-seal/structural + Python toolchain,
