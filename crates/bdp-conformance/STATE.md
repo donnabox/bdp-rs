@@ -101,6 +101,18 @@ Donna: "your work goes into the bdp repo; work with Lydia on the branch/remote s
    Rust `conformance/` won't path-collide, but must NOT silently shadow it. OPTION worth raising: the JSON
    catalogs/fixtures could be the SHARED case corpus my Rust harness consumes (don't rebuild cases), Rust +
    TS as two runners over one corpus — makes supersede-vs-coexist moot. Donna rules direction.
+   **PARTIAL RULING (Donna, 2026-11-23): the TS read-cohort / bd-baseline apparatus is KEPT AS FROZEN
+   EVIDENCE — NOT retired.** Context: Lydia's #405 folds in the real-Beads bridge retirement (deletes
+   `packages/adapter-bd`, `apps/bdpbd`, the `Full Vitest / realbd` lane) — producer-only; she does NOT
+   touch `packages/conformance/`. I confirmed #404 has ZERO dependency on bdpbd / adapter-bd / the realbd
+   lane / read-cohort fixtures / bd-baseline, and needs no regeneration capability. So: fixtures,
+   `cohort-verification.ts` and the cohort tests STAY and keep passing on captured evidence; the `bdpbd`
+   cohort becomes frozen historical evidence (no longer regenerable). `scripts/generate-read-cohort.mts`
+   and `scripts/bd-baseline.mjs` go vestigial but are NOT to be cut — "keep as frozen" means the apparatus
+   stays; any dead-code hygiene on those two is a separate, later ask. **#404 does NOT subsume or retire
+   this apparatus** (wire-level surface coverage ≠ sha-256 baseline bound to a real bd executable), and its
+   landing must not be read as settling it. The BROADER corpus disposition (shared case corpus / two
+   runners) is still open.
 3. **Live spec pin — ca298b04 vs `spec/core-v0.2`@b02a24c2.** The spec checkout sits on branch
    `spec/core-v0.2` @ b02a24c2, DIVERGED from anchor ca298b04 (NOT an ancestor), rewriting core.lumen HARD
    (−356/+131: "decoder-ring scope, §1.4/1.5 reorder, fault model, bodySchema, retire old core.md"). Very
