@@ -1,14 +1,24 @@
-//! `lumen` — a hand-driving CLI facade over the shared `BdpScope` trait.
+//! `lumen` — a hand-driving CLI facade over the shared `BdpScope` trait, at v0.2.3 (pin
+//! `aa439827`).
 //!
-//! Sibling to the HTTP facade (`bdp-protocol`): same trait, different front end. The canonical
-//! bead CLI is mounted under `lumen bd …` (the `lumen` umbrella leaves room for other groups).
-//! A `--store` flag picks which backend to drive — `fs:` (default, embedded), `pg:`, `terminus:`
-//! — and each verb maps to a trait primitive. Output is the JSON wire rep (reusing
-//! `bdp-protocol`'s wire DTOs), so results are testable and identical to the HTTP facade's.
+//! Sibling to the HTTP facade (`bdp-protocol`): same trait, different front end. A `--store` flag
+//! picks what to drive, and every verb maps to a trait primitive. Output is the JSON wire
+//! representation (reusing `bdp-protocol`'s DTOs), so what the CLI prints is byte-for-byte what the
+//! HTTP facade would return — one less place for the two front ends to drift.
 //!
-//! Ops a store doesn't support surface cleanly as "not implemented" (exit 3) — each backend
-//! declares its set via `capabilities()`, e.g. terminus does get/put only, and no backend yet
-//! implements `changes`.
+//! STORES: `inmem:` | `fs:<path>` | `pg[:<conn>]` | `remote:<host:port>`. The last one is new and is
+//! the point of the binding being real: `remote:` drives a BDP SERVICE over HTTP through
+//! `RemoteScope`, which is itself a `BdpScope`, so every command below works against a remote scope
+//! unchanged. `terminus:` is gone from this list — that backend is another lane and still pre-0.2.2;
+//! it will come back when it is ported.
+//!
+//! An op a store does not support surfaces as "not implemented" and exits 3 — distinct from a real
+//! error (exit 1), because "this store doesn't do that" is a different thing for a script to handle
+//! than "that went wrong". Each backend declares its set via `capabilities()`, which `caps` prints.
+//!
+//! NAMING, left alone deliberately: the binary is still `lumen` with the bead CLI under `lumen bd`.
+//! The anointed client is to be `bdp`, but the CLI surface is an in-flight design owned by another
+//! lane, so renaming it here would be this lane deciding someone else's question.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -26,7 +36,7 @@ use bdp_protocol::wire;
 #[derive(Parser)]
 #[command(name = "lumen", about = "Drive a BdpScope backend by hand (CLI facade over the BDP trait)")]
 struct Cli {
-    /// Backend to drive: `fs:<path>` (default) | `pg[:<conn>]` | `terminus:<path>`.
+    /// Backend to drive: `inmem:` | `fs:<path>` (default) | `pg[:<conn>]` | `remote:<host:port>`.
     #[arg(long, global = true, default_value = "fs:./lumen-store")]
     store: String,
     #[command(subcommand)]
@@ -35,59 +45,137 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Group {
-    /// The canonical bead CLI, mapped onto the BdpScope primitives.
+    /// The bead CLI, mapped onto the BdpScope primitives.
     Bd {
         #[command(subcommand)]
         cmd: Bd,
     },
+    /// Serve `--store` as a BDP service over HTTP, so another `lumen --store remote:<addr>` (or any
+    /// BDP client) can drive it. The two front ends are the same trait, so what this serves and what
+    /// `bd` prints locally are the same answers.
+    Serve {
+        #[arg(long, default_value = "127.0.0.1:8080")]
+        bind: String,
+    },
+}
+
+/// The 0.2.3 write guards, shared by `put`, `patch` and `delete`. They are request-line
+/// preconditions on the wire, and flags here, so the body stays exactly the payload either way.
+#[derive(clap::Args, Clone, Debug, Default)]
+struct GuardArgs {
+    /// ifRevision → `If-Match`. Apply only if this is the current revision.
+    #[arg(long)]
+    if_revision: Option<String>,
+    /// ifAbsent → `If-None-Match: *`. Apply only if nothing is there (`put` only).
+    #[arg(long)]
+    if_absent: bool,
+    /// precondition → `?precondition=`. Apply only if the current resource satisfies this Filter
+    /// (the same JSON a `--where` filter takes).
+    #[arg(long)]
+    precondition: Option<String>,
+}
+
+impl GuardArgs {
+    fn to_guards(&self) -> Result<p::Guards> {
+        Ok(p::Guards {
+            if_revision: self.if_revision.clone().map(rev_of),
+            if_absent: self.if_absent,
+            precondition: match &self.precondition {
+                Some(s) => Some(parse_filter(s).context("`--precondition`")?),
+                None => None,
+            },
+        })
+    }
 }
 
 #[derive(Subcommand)]
 enum Bd {
     /// get — read a resource (optionally a pinned `--revision`).
     Show { reference: String, #[arg(long)] revision: Option<String> },
-    /// list — current resources in the scope.
-    List,
-    /// create — admit a new bead (store allocates the id when `--id` is omitted).
+    /// list — current resources in the scope, optionally filtered.
+    List {
+        /// A Filter as JSON, e.g. `[{"kind":"isType","type":"issue","exact":false}]`.
+        #[arg(long)]
+        r#where: Option<String>,
+        #[arg(long)]
+        limit: Option<u32>,
+    },
+    /// create — admit a new resource (the store allocates the id when `--id` is omitted).
     Create {
-        #[arg(long)] kind: String,
-        #[arg(long = "type")] type_: String,
-        #[arg(long)] id: Option<String>,
-        #[arg(long, default_value = "{}")] properties: String,
+        /// The type PATH, e.g. `issue/task` or `text/plain`.
+        #[arg(long = "type")]
+        type_: String,
+        /// Who names the type; omitted ⇒ ad-hoc, or resolved by the store.
+        #[arg(long)]
+        authority: Option<String>,
+        #[arg(long)]
+        id: Option<String>,
+        /// The typed body, as JSON.
+        #[arg(long, default_value = "{}")]
+        body: String,
+        #[arg(long)]
+        metadata: Option<String>,
     },
     /// put — full-state upsert at `<id>`.
     Put {
         id: String,
-        #[arg(long)] kind: String,
-        #[arg(long = "type")] type_: String,
-        #[arg(long, default_value = "{}")] properties: String,
+        #[arg(long = "type")]
+        type_: String,
+        #[arg(long)]
+        authority: Option<String>,
+        #[arg(long, default_value = "{}")]
+        body: String,
+        #[arg(long)]
+        metadata: Option<String>,
+        #[command(flatten)]
+        guards: GuardArgs,
     },
-    /// patch — JSON Patch (array) over /properties + /metadata.
-    Patch { id: String, #[arg(long)] patch: String, #[arg(long)] if_revision: Option<String> },
-    /// delete — tombstone `<id>`.
-    Delete { id: String, #[arg(long)] if_revision: Option<String> },
-    /// apply — atomic write-set from a JSON file (array of wire Writes).
+    /// patch — a ROOT-ADDRESSED JSON Patch over `/body`, `/metadata`, `/type`, `/authority`.
+    Patch {
+        id: String,
+        #[arg(long)]
+        patch: String,
+        #[command(flatten)]
+        guards: GuardArgs,
+    },
+    /// delete — retire `<id>`.
+    Delete {
+        id: String,
+        #[command(flatten)]
+        guards: GuardArgs,
+    },
+    /// apply — one atomic write-set from a JSON file. NOT a protocol operation: `batch` is deferred,
+    /// so this file shape is CLI-LOCAL and will change when the spec settles.
     Apply { #[arg(long)] file: String },
     /// changes — the scope changefeed.
     Changes { #[arg(long)] limit: Option<u32> },
-    /// walk — traversal (graph capability; routed through `evaluate`).
+    /// caps — what this store advertises. Worth reading first: it is what says whether a guard, a
+    /// pinned read or a 410-on-retired will be honored.
+    Caps,
+    /// walk — traversal (a graph capability, routed through `evaluate`).
     Walk { reference: String },
 }
 
 // ---- backend selection ----------------------------------------------------------
 
 enum Backend {
+    InMem(bdp_inmem::InMemScope),
     Fs(bdp_fs::FsScope),
     Pg(bdp_postgres::PgScope),
-    Terminus(bdp_terminus::TerminusScope),
+    Remote(bdp_protocol::RemoteScope),
 }
 
 async fn open_store(spec: &str) -> Result<Backend> {
+    // `pg:` and `inmem:` are the natural ways to ask for a store's default, and they split to an
+    // EMPTY rest rather than an absent one — so empty is treated as absent, or `pg:` would hand
+    // tokio-postgres an empty connection string and fail with "invalid configuration".
     let (kind, rest) = match spec.split_once(':') {
+        Some((k, "")) => (k, None),
         Some((k, r)) => (k, Some(r)),
         None => (spec, None),
     };
     match kind {
+        "inmem" => Ok(Backend::InMem(bdp_inmem::InMemScope::new(rest.unwrap_or("bdp")))),
         "fs" => {
             let path = rest.unwrap_or("./lumen-store");
             Ok(Backend::Fs(bdp_fs::FsScope::open(PathBuf::from(path), p::Scope::This).map_err(be)?))
@@ -98,11 +186,15 @@ async fn open_store(spec: &str) -> Result<Backend> {
                 .unwrap_or_else(|| "host=localhost port=5433 dbname=bdp user=postgres password=bdp".to_string());
             Ok(Backend::Pg(bdp_postgres::PgScope::connect(&conn, "bdp").await.map_err(be)?))
         }
-        "terminus" => {
-            let path = rest.unwrap_or("./lumen-terminus");
-            Ok(Backend::Terminus(bdp_terminus::TerminusScope::open(PathBuf::from(path))))
+        "remote" => {
+            let host = rest.ok_or_else(|| anyhow!("remote: needs a host, e.g. remote:127.0.0.1:8080"))?;
+            // `connect` reads the service's advertised capabilities from the fixed discovery path,
+            // so `caps` over a remote store reports the REAL backing scope, not a guess.
+            Ok(Backend::Remote(bdp_protocol::RemoteScope::connect(host).await.map_err(be)?))
         }
-        other => Err(anyhow!("unknown store '{other}' (expected fs:<path> | pg[:<conn>] | terminus:<path>)")),
+        other => Err(anyhow!(
+            "unknown store '{other}' (expected inmem: | fs:<path> | pg[:<conn>] | remote:<host:port>)"
+        )),
     }
 }
 
@@ -110,14 +202,42 @@ async fn open_store(spec: &str) -> Result<Backend> {
 async fn main() -> Result<()> {
     let cli = Cli::parse();
     let backend = open_store(&cli.store).await?;
-    let Group::Bd { cmd } = cli.group;
-    // Dispatch is generic over the trait — one command implementation, any backend (the "drop-in
-    // over the same trait" point, mirroring RemoteScope on the HTTP side).
-    match backend {
-        Backend::Fs(s) => run_bd(&s, cmd).await,
-        Backend::Pg(s) => run_bd(&s, cmd).await,
-        Backend::Terminus(s) => run_bd(&s, cmd).await,
+    match cli.group {
+        // Dispatch is generic over the trait — one command implementation, any backend, local or
+        // remote. That a `remote:` store needs no special case here is the whole "drop-in over the
+        // same trait" claim, demonstrated rather than asserted.
+        Group::Bd { cmd } => match backend {
+            Backend::InMem(s) => run_bd(&s, cmd).await,
+            Backend::Fs(s) => run_bd(&s, cmd).await,
+            Backend::Pg(s) => run_bd(&s, cmd).await,
+            Backend::Remote(s) => run_bd(&s, cmd).await,
+        },
+        Group::Serve { bind } => match backend {
+            Backend::InMem(s) => serve(s, &bind).await,
+            Backend::Fs(s) => serve(s, &bind).await,
+            Backend::Pg(s) => serve(s, &bind).await,
+            // Serving a remote store would make this a proxy. It works — `RemoteScope` is a
+            // `BdpScope` like any other — and the conformance grid's Mixed column is exactly that
+            // shape, so there is no reason to forbid it here.
+            Backend::Remote(s) => serve(s, &bind).await,
+        },
     }
+}
+
+async fn serve<S: BdpScope>(scope: S, bind: &str) -> Result<()> {
+    let listener = tokio::net::TcpListener::bind(bind)
+        .await
+        .with_context(|| format!("binding {bind}"))?;
+    let addr = listener.local_addr().with_context(|| format!("local addr for {bind}"))?;
+    // stderr, so stdout stays machine-readable for anything piping this process.
+    eprintln!("serving BDP {} on http://{addr}", bdp_protocol::server::BDP_VERSION);
+    eprintln!("  discovery: GET http://{addr}/  ·  capabilities: GET http://{addr}/sys/capabilities");
+    bdp_protocol::Server::new(scope)
+        .with_public_base(format!("http://{addr}"))
+        .serve(listener)
+        .await
+        .context("serving")?;
+    Ok(())
 }
 
 // ---- command dispatch (generic over any BdpScope) -------------------------------
@@ -128,40 +248,45 @@ async fn run_bd<S: BdpScope>(scope: &S, cmd: Bd) -> Result<()> {
             let rid = rid_of(&reference, revision);
             match scope.get(&rid, None).await {
                 Ok(res) if res.not_implemented => unimpl("show/get"),
-                Ok(res) => {
-                    match res.value {
-                        Some(rep) => print_json(&wire::WireRepresentation::from_trait(&rep)),
-                        None => ok_null(),
-                    }
-                }
+                Ok(res) => match res.value {
+                    Some(rep) => print_json(&wire::WireRep::from_trait(&rep)),
+                    None => ok_null(),
+                },
                 Err(e) => Err(be(e)),
             }
         }
-        Bd::List => match scope.list(&p::ListFilter::default(), p::Page::default()).await {
-            Ok(res) if res.not_implemented => unimpl("list"),
-            Ok(res) => print_refs(res.value.unwrap_or_default()),
-            Err(e) => Err(be(e)),
-        },
-        Bd::Create { kind, type_, id, properties } => {
-            let body = create_body(&kind, &type_, &properties)?;
-            write_out(scope.create(id.map(id_of), body).await, "create")
+        Bd::List { r#where, limit } => {
+            let filter = match &r#where {
+                Some(s) => parse_filter(s).context("`--where`")?,
+                None => p::Filter::default(),
+            };
+            let page = p::Page { after: None, from: None, limit };
+            match scope.list(&filter, page).await {
+                Ok(res) if res.not_implemented => unimpl("list"),
+                Ok(res) => print_refs(res.value.unwrap_or_default()),
+                Err(e) => Err(be(e)),
+            }
         }
-        Bd::Put { id, kind, type_, properties } => {
-            let body = create_body(&kind, &type_, &properties)?;
-            write_out(scope.put(rid_of(&id, None), body).await, "put")
+        Bd::Create { type_, authority, id, body, metadata } => {
+            let cb = create_body(&type_, authority.as_deref(), &body, metadata.as_deref())?;
+            write_out(scope.create(id.map(id_of), cb).await, "create")
         }
-        Bd::Patch { id, patch, if_revision } => {
-            serde_json::from_str::<serde_json::Value>(&patch).context("`--patch` must be JSON (a JSON Patch array)")?;
+        Bd::Put { id, type_, authority, body, metadata, guards } => {
+            let cb = create_body(&type_, authority.as_deref(), &body, metadata.as_deref())?;
+            write_out(scope.put(rid_of(&id, None), cb, guards.to_guards()?).await, "put")
+        }
+        Bd::Patch { id, patch, guards } => {
+            serde_json::from_str::<serde_json::Value>(&patch)
+                .context("`--patch` must be JSON (a JSON Patch array)")?;
             let jp = p::JsonPatch(p::RawJson(Bytes::from(patch.into_bytes())));
-            write_out(scope.patch(rid_of(&id, None), jp, if_revision.map(rev_of)).await, "patch")
+            write_out(scope.patch(rid_of(&id, None), jp, guards.to_guards()?).await, "patch")
         }
-        Bd::Delete { id, if_revision } => {
-            write_out(scope.delete(rid_of(&id, None), if_revision.map(rev_of)).await, "delete")
+        Bd::Delete { id, guards } => {
+            write_out(scope.delete(rid_of(&id, None), guards.to_guards()?).await, "delete")
         }
         Bd::Apply { file } => {
             let text = std::fs::read_to_string(&file).with_context(|| format!("reading {file}"))?;
-            let wwrites: Vec<wire::WireWrite> = serde_json::from_str(&text).context("parsing write-set (array of wire Writes)")?;
-            let writes: Vec<p::Write> = wwrites.into_iter().map(|w| w.into_trait()).collect();
+            let writes = parse_write_set(&text)?;
             match scope.apply(&writes).await {
                 Ok(res) if res.not_implemented => unimpl("apply"),
                 Ok(res) => print_refs(res.value.unwrap_or_default()),
@@ -172,18 +297,25 @@ async fn run_bd<S: BdpScope>(scope: &S, cmd: Bd) -> Result<()> {
             let page = p::Page { after: None, from: None, limit };
             match scope.changes(page, None, None).await {
                 Ok(res) if res.not_implemented => unimpl("changes"),
-                Ok(res) => print_changes(&res.value.unwrap_or_default()),
+                Ok(res) => {
+                    let evs = res.value.unwrap_or_default();
+                    let wire: Vec<wire::WireChangeEvent> =
+                        evs.iter().map(wire::WireChangeEvent::from_trait).collect();
+                    print_json(&wire)
+                }
                 Err(e) => Err(be(e)),
             }
         }
+        Bd::Caps => print_json(&wire::caps_to_wire(&scope.capabilities())),
         Bd::Walk { reference } => {
-            let body = p::RawJson(Bytes::from(format!(r#"{{"from":"{reference}","direction":"forward"}}"#).into_bytes()));
+            let body = p::RawJson(Bytes::from(
+                format!(r#"{{"from":"{reference}","direction":"forward"}}"#).into_bytes(),
+            ));
             match scope.evaluate(p::Expr::Other { kind: "walk", body }).await {
                 Ok(res) if res.not_implemented => unimpl("walk/evaluate (graph capability)"),
                 Ok(res) => match res.value {
                     Some(v) => {
-                        let raw = v.0;
-                        println!("{}", String::from_utf8_lossy(&raw.0));
+                        println!("{}", String::from_utf8_lossy(&v.0 .0));
                         Ok(())
                     }
                     None => ok_null(),
@@ -206,17 +338,83 @@ fn rid_of(reference: &str, rev: Option<String>) -> p::ResourceId {
     p::ResourceId { scope: p::Scope::This, id: p::Id(Arc::from(reference)), rev: rev.map(rev_of) }
 }
 
-fn create_body(kind: &str, type_: &str, properties: &str) -> Result<p::CreateBody> {
-    serde_json::from_str::<serde_json::Value>(properties).context("`--properties` must be JSON")?;
+/// A Filter from the same JSON the wire carries, so `--where` and `--precondition` take one syntax
+/// and it is the protocol's own — not a CLI dialect that would then need its own spec.
+fn parse_filter(s: &str) -> Result<p::Filter> {
+    wire::filter_from_json(s).map_err(|e| anyhow!("{e} (expected a JSON array of conditions)"))
+}
+
+fn create_body(
+    type_: &str,
+    authority: Option<&str>,
+    body: &str,
+    metadata: Option<&str>,
+) -> Result<p::CreateBody> {
+    serde_json::from_str::<serde_json::Value>(body).context("`--body` must be JSON")?;
+    if let Some(m) = metadata {
+        serde_json::from_str::<serde_json::Value>(m).context("`--metadata` must be JSON")?;
+    }
     Ok(p::CreateBody {
-        kind: p::Kind(Arc::from(kind)),
-        r#type: p::ResourceId::head(p::Scope::This, p::Id(Arc::from(type_))),
-        properties: p::RawJson(Bytes::from(properties.as_bytes().to_vec())),
-        metadata: p::RawJson(Bytes::new()),
+        r#type: p::Kind(Arc::from(type_)),
+        authority: authority.map(|a| p::ResourceId::head(p::Scope::This, p::Id(Arc::from(a)))),
+        body: p::RawJson(Bytes::from(body.as_bytes().to_vec())),
+        metadata: metadata.map(|m| p::RawJson(Bytes::from(m.as_bytes().to_vec()))),
     })
 }
 
-/// Common write-op output: the pinned ref (with the minted rev folded in), or a clean unimpl.
+/// Parse a CLI-LOCAL write-set file: an array of `{op, id?, type?, authority?, body?, metadata?,
+/// patch?}`. This is not a protocol shape — `batch` is deferred, so there is no wire form to reuse,
+/// and inventing one here would be inventing protocol. Guards are not accepted: a write-set is one
+/// transaction, and per-write guards inside one are part of the deferred design.
+fn parse_write_set(text: &str) -> Result<Vec<p::Write>> {
+    let items: Vec<serde_json::Value> =
+        serde_json::from_str(text).context("a write-set is a JSON array")?;
+    let mut out = Vec::with_capacity(items.len());
+    for (i, item) in items.iter().enumerate() {
+        let at = || format!("write {i}");
+        let op = item
+            .get("op")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| anyhow!("{}: missing `op` (create|put|patch|delete)", at()))?;
+        let id = item.get("id").and_then(serde_json::Value::as_str);
+        let json_of = |k: &str, default: &str| -> String {
+            item.get(k).map(|v| v.to_string()).unwrap_or_else(|| default.to_string())
+        };
+        let cb = || -> Result<p::CreateBody> {
+            let type_ = item
+                .get("type")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| anyhow!("{}: `{op}` needs a `type`", at()))?;
+            create_body(
+                type_,
+                item.get("authority").and_then(serde_json::Value::as_str),
+                &json_of("body", "{}"),
+                item.get("metadata").map(|_| json_of("metadata", "{}")).as_deref(),
+            )
+        };
+        out.push(match op {
+            "create" => p::Write::Create { id: id.map(|s| id_of(s.to_string())), body: cb()? },
+            "put" => p::Write::Put {
+                target: rid_of(id.ok_or_else(|| anyhow!("{}: `put` needs an `id`", at()))?, None),
+                body: cb()?,
+                guards: p::Guards::default(),
+            },
+            "patch" => p::Write::Patch {
+                target: rid_of(id.ok_or_else(|| anyhow!("{}: `patch` needs an `id`", at()))?, None),
+                patch: p::JsonPatch(p::RawJson(Bytes::from(json_of("patch", "[]").into_bytes()))),
+                guards: p::Guards::default(),
+            },
+            "delete" => p::Write::Delete {
+                target: rid_of(id.ok_or_else(|| anyhow!("{}: `delete` needs an `id`", at()))?, None),
+                guards: p::Guards::default(),
+            },
+            other => return Err(anyhow!("{}: unknown op '{other}'", at())),
+        });
+    }
+    Ok(out)
+}
+
+/// Common write-op output: the pinned ref, with the minted rev folded in.
 fn write_out(r: Result<p::BdpResult<p::ResourceId>, p::BdpError>, op: &str) -> Result<()> {
     match r {
         Ok(res) if res.not_implemented => unimpl(op),
@@ -241,20 +439,6 @@ fn print_refs(refs: Vec<p::ResourceId>) -> Result<()> {
     print_json(&w)
 }
 
-fn print_changes(evs: &[p::ChangeEvent]) -> Result<()> {
-    let arr: Vec<serde_json::Value> = evs
-        .iter()
-        .map(|e| {
-            serde_json::json!({
-                "ordinal": e.ordinal.0,
-                "op": format!("{:?}", e.op),
-                "subject": e.subject.id.0.as_ref(),
-            })
-        })
-        .collect();
-    print_json(&arr)
-}
-
 fn print_json<T: serde::Serialize>(v: &T) -> Result<()> {
     println!("{}", serde_json::to_string_pretty(v)?);
     Ok(())
@@ -265,12 +449,18 @@ fn ok_null() -> Result<()> {
     Ok(())
 }
 
+/// Render a `BdpError` the way the wire would, so the CLI's failure text carries the same
+/// machine-readable `code` a client would branch on rather than a Rust debug dump.
 fn be(e: p::BdpError) -> anyhow::Error {
-    anyhow!("{e:?}")
+    let (status, prob) = wire::WireProblem::from_error(&e);
+    match prob.detail {
+        Some(d) => anyhow!("{} ({status} {}): {d}", prob.title, prob.code),
+        None => anyhow!("{} ({status} {})", prob.title, prob.code),
+    }
 }
 
-/// A store that doesn't support this op: report cleanly and exit 3 (distinct from a real error).
+/// A store that doesn't support this op: report cleanly and exit 3, distinct from a real error.
 fn unimpl(op: &str) -> Result<()> {
-    eprintln!("{op}: not implemented by this store");
+    eprintln!("{op}: not implemented by this store (see `caps` for what it advertises)");
     std::process::exit(3);
 }

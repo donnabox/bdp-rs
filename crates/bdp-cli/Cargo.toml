@@ -15,9 +15,9 @@ path = "src/main.rs"
 [dependencies]
 bdp-primitives = { path = "../bdp-primitives" }
 bdp-protocol = { path = "../bdp-protocol" }
+bdp-inmem = { path = "../bdp-inmem" }
 bdp-fs = { path = "../bdp-fs" }
 bdp-postgres = { path = "../bdp-postgres" }
-bdp-terminus = { path = "../bdp-terminus" }
 clap = { version = "4", features = ["derive"] }
 serde = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }

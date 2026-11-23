@@ -577,3 +577,40 @@ async fn protocol_over_protocol_is_transparent() {
     }
     assert!(done, "a server loop ended before the client work finished");
 }
+
+#[tokio::test]
+async fn a_fault_crosses_the_wire_without_losing_its_structured_fields() {
+    // The failure this guards against is SILENT: a client that recovers a fault's fields by parsing
+    // `detail` cannot, so it rebuilds the error with them empty and the caller sees a less
+    // informative fault than the server raised — a Direct-vs-Protocol divergence with nothing
+    // failing anywhere. So the fields are structured Problem members, and this asserts they arrive.
+    with_remote(|remote| async move {
+        let w = remote.put(rid("f1"), body("issue", "{}"), p::Guards::default()).await.unwrap();
+        let current = w.value.unwrap().rev.expect("minted rev");
+
+        match remote
+            .put(rid("f1"), body("issue", "{}"), p::Guards::if_revision(p::Rev(Arc::from("rev-stale"))))
+            .await
+        {
+            Err(p::BdpError::RevisionMismatch { expected, found, .. }) => {
+                assert_eq!(&*expected.0, "rev-stale", "the expected rev survived");
+                assert_eq!(
+                    found.map(|r| r.0.to_string()),
+                    Some(current.0.to_string()),
+                    "the FOUND rev survived too — this is the field a detail-parsing client loses"
+                );
+            }
+            other => panic!("expected RevisionMismatch; got {other:?}"),
+        }
+
+        remote.delete(rid("f1"), p::Guards::default()).await.unwrap();
+        match remote.get(&rid("f1"), None).await {
+            Err(p::BdpError::Erased { at, .. }) => {
+                // An UNPINNED read carries no rev, so `at` can only have come from the Problem.
+                assert!(!at.0.is_empty(), "the tombstone revision survived the wire");
+            }
+            other => panic!("expected Erased; got {other:?}"),
+        }
+    })
+    .await;
+}

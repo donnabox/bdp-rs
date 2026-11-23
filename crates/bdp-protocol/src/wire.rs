@@ -551,6 +551,17 @@ pub struct WireProblem {
     /// For `revision-mismatch`: the revision the request expected.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub expected: Option<String>,
+    /// For `revision-mismatch`: the revision actually current, when there is one.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub found: Option<String>,
+    /// For `resource-erased`: the tombstone revision the id was retired at.
+    ///
+    /// `expected`/`found`/`revision` are structured for a reason the wire port made plain: a client
+    /// that has to recover them by parsing `detail` cannot, so it reconstructs the error with the
+    /// fields empty and the peer sees a LESS informative fault than the server raised. That is a
+    /// silent Direct-vs-Protocol divergence, which is exactly what this binding exists to rule out.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub revision: Option<String>,
 }
 
 impl WireProblem {
@@ -570,6 +581,8 @@ impl WireProblem {
             property: None,
             conflicts_with: None,
             expected: None,
+            found: None,
+            revision: None,
         }
     }
 
@@ -583,12 +596,16 @@ impl WireProblem {
                 (404, "resource-not-found", "Resource not found", Some(id_text(id)))
             }
             // 410 Gone for a RETIRED id, distinct from 404 for one never used.
-            p::BdpError::Erased { id, at } => (
-                410,
-                "resource-erased",
-                "Resource erased",
-                Some(format!("{} retired at revision {}", id_text(id), at.0)),
-            ),
+            p::BdpError::Erased { id, at } => {
+                out = Self::of(
+                    410,
+                    "resource-erased",
+                    "Resource erased",
+                    Some(format!("{} retired at revision {}", id_text(id), at.0)),
+                );
+                out.revision = Some(at.0.to_string());
+                return (410, out);
+            }
             // ONE id-taken status for all three claims: a `create` collision, a retired id, and a
             // live alias name — so a client has one id-taken handler.
             p::BdpError::IdentityTaken(id) => {
@@ -597,6 +614,7 @@ impl WireProblem {
             p::BdpError::RevisionMismatch { id, expected, found } => {
                 out = Self::of(412, "revision-mismatch", "Revision precondition failed", None);
                 out.expected = Some(expected.0.to_string());
+                out.found = found.as_ref().map(|r| r.0.to_string());
                 out.detail = Some(format!(
                     "{}: expected revision {}, found {}",
                     id_text(id),

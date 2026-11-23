@@ -137,9 +137,17 @@ fn error_from(status: u16, body: &[u8], rid: &p::ResourceId) -> p::BdpError {
     match (status, code) {
         (404, _) => p::BdpError::NotFound(rid.clone()),
         (410, Some("cursor-expired")) => p::BdpError::CursorExpired(p::Cursor(bytes::Bytes::new())),
+        // The tombstone revision comes from the Problem's structured `revision`, not from the
+        // request: an unpinned read carries no rev, so reconstructing `at` from `rid` would hand the
+        // caller an empty one where the server knew the real value.
         (410, _) => p::BdpError::Erased {
             id: rid.clone(),
-            at: rid.rev.clone().unwrap_or(p::Rev(Arc::from(""))),
+            at: prob
+                .as_ref()
+                .and_then(|pb| pb.revision.clone())
+                .map(|s| p::Rev(Arc::from(s.as_str())))
+                .or_else(|| rid.rev.clone())
+                .unwrap_or(p::Rev(Arc::from(""))),
         },
         (409, Some("identity-taken")) => p::BdpError::IdentityTaken(rid.clone()),
         (409, Some("validation-failed")) => {
@@ -176,7 +184,11 @@ fn error_from(status: u16, body: &[u8], rid: &p::ResourceId) -> p::BdpError {
                 .map(|s| p::Rev(Arc::from(s.as_str())))
                 .or_else(|| rid.rev.clone())
                 .unwrap_or(p::Rev(Arc::from("")));
-            p::BdpError::RevisionMismatch { id: rid.clone(), expected, found: None }
+            let found = prob
+                .as_ref()
+                .and_then(|pb| pb.found.clone())
+                .map(|s| p::Rev(Arc::from(s.as_str())));
+            p::BdpError::RevisionMismatch { id: rid.clone(), expected, found }
         }
         (413, _) => p::BdpError::RequestTooLarge {
             capability: prob.as_ref().and_then(|pb| pb.capability.clone()).unwrap_or_default(),

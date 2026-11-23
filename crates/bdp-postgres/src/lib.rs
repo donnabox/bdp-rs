@@ -609,11 +609,11 @@ fn resource_from_row(scope: &Scope, id: &Id, row: &tokio_postgres::Row) -> Resou
         provenance: Some(Provenance {
             principals: vec![],
             inception: if op == "create" { Inception::Create } else { Inception::Unknown },
-            committed_at: Timestamp(committed_at.into()),
+            committed_at: Timestamp(rfc3339(committed_at.as_str()).into()),
             message: None,
             previous_revision: prev.map(|p| Rev(p.into())),
         }),
-        created_at: Some(Timestamp(created_at.into())),
+        created_at: Some(Timestamp(rfc3339(created_at.as_str()).into())),
         storage_class: Some(StorageClass::Durable),
     }
 }
@@ -624,6 +624,37 @@ fn json_str(r: &RawJson) -> String {
     } else {
         String::from_utf8_lossy(&r.0).to_string()
     }
+}
+
+/// Postgres renders a `timestamptz` as `2026-11-23 17:17:01.352115+00` — ISO-ish, but not RFC 3339:
+/// a space where the date-time separator should be `T`, and a bare `+00` offset. `Timestamp` is
+/// specified as RFC 3339, and this is the boundary where a stored value becomes one, so it is
+/// normalized here rather than at each of the five construction sites.
+///
+/// Found by driving the CLI against pg and reading what came out — the kind of thing no round-trip
+/// test catches, because a value that is wrong in the same way going both directions still matches
+/// itself.
+fn rfc3339(ts: &str) -> String {
+    let t = ts.trim();
+    if t.is_empty() {
+        return String::new();
+    }
+    // Already RFC 3339 (or something this function should not second-guess).
+    if t.contains('T') {
+        return t.to_string();
+    }
+    let t = t.replacen(' ', "T", 1);
+    // `+00` / `-05` need the minutes RFC 3339 requires; a bare UTC offset is better spelled `Z`.
+    if let Some(pos) = t.rfind(['+', '-']).filter(|&p| p > 10) {
+        let (stamp, offset) = t.split_at(pos);
+        return match offset {
+            "+00" | "+0000" | "+00:00" => format!("{stamp}Z"),
+            o if o.len() == 3 => format!("{stamp}{o}:00"),
+            o => format!("{stamp}{o}"),
+        };
+    }
+    // No offset at all: the column is UTC, so say so explicitly rather than leaving it floating.
+    format!("{t}Z")
 }
 
 /// A `FieldPath` -> (jsonb column, postgres text-array path literal). ROOT-ADDRESSED (0.2.3): the
@@ -1147,7 +1178,7 @@ impl BdpScope for PgScope {
             let prov = Provenance {
                 principals: vec![],
                 inception: if op_s == "create" { Inception::Create } else { Inception::Unknown },
-                committed_at: Timestamp(committed_at.clone().into()),
+                committed_at: Timestamp(rfc3339(committed_at.as_str()).into()),
                 message: None,
                 previous_revision: prev.map(|p| Rev(p.into())),
             };
@@ -1166,14 +1197,14 @@ impl BdpScope for PgScope {
                         .filter(|m| !m.is_empty() && m != "{}")
                         .map(|m| RawJson(Bytes::from(m.into_bytes()))),
                     provenance: Some(prov), // rides in the post-image
-                    created_at: Some(Timestamp(created_at.into())),
+                    created_at: Some(Timestamp(rfc3339(created_at.as_str()).into())),
                     storage_class: Some(StorageClass::Durable),
                 };
                 (Some(ChangeContent::Full { representation: rep }), None)
             };
             events.push(ChangeEvent {
                 ordinal: Ordinal(ordinal as u64),
-                at: Timestamp(committed_at.into()),
+                at: Timestamp(rfc3339(committed_at.as_str()).into()),
                 subject,
                 subject_kind: Some(kind_k),
                 op,
@@ -1785,5 +1816,25 @@ mod tests {
         assert!(res.protocol.cursor.is_some() && res.protocol.head == Some(true));
         let resumed = s.changes(Page { after: res.protocol.cursor.clone(), ..Default::default() }, None, None).await.unwrap();
         assert!(resumed.value.unwrap().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod ts_tests {
+    use super::rfc3339;
+
+    #[test]
+    fn postgres_timestamps_are_normalized_to_rfc3339() {
+        // What postgres actually hands back for a timestamptz.
+        assert_eq!(rfc3339("2026-11-23 17:17:01.352115+00"), "2026-11-23T17:17:01.352115Z");
+        assert_eq!(rfc3339("2026-11-23 17:17:01+00"), "2026-11-23T17:17:01Z");
+        // A non-UTC offset keeps its sign and gains the minutes RFC 3339 requires.
+        assert_eq!(rfc3339("2026-11-23 12:17:01-05"), "2026-11-23T12:17:01-05:00");
+        assert_eq!(rfc3339("2026-11-23 12:17:01+05:30"), "2026-11-23T12:17:01+05:30");
+        // No offset: the column is UTC, so make it explicit rather than leaving it floating.
+        assert_eq!(rfc3339("2026-11-23 17:17:01"), "2026-11-23T17:17:01Z");
+        // Already conformant, and the empty case, both pass through untouched.
+        assert_eq!(rfc3339("2026-11-23T17:17:01Z"), "2026-11-23T17:17:01Z");
+        assert_eq!(rfc3339(""), "");
     }
 }
