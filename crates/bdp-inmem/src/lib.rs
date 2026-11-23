@@ -396,6 +396,43 @@ fn apply_one(store: &mut Store, scope_name: &str, w: &Write, txn: &str, journal:
             let id_s = target.id.0.to_string();
             let head = store.head(&scope, &id_s).cloned();
             check_guards(&head, target, guards)?;
+
+            // A NO-CHANGE DELETE MINTS NOTHING — no revision, no tombstone, no change event.
+            // Appendix E.9 is explicit: a durable change record per resource per commit, "none for a
+            // failed or no-change request". Two deletes are no-change:
+            //
+            //   (a) the id never existed. Minting a tombstone here would retire an identity that was
+            //       never admitted — and under `idModel: permanent` that burns the id FOREVER, so any
+            //       caller could permanently consume any unused id just by deleting it. It also made a
+            //       later read answer 410 `resource-erased` for something that never existed, where
+            //       404 `resource-not-found` is the truthful answer.
+            //   (b) the resource is ALREADY retired. A second tombstone is a second revision and a
+            //       second Deleted event for one logical change, which is the same E.9 breach.
+            //
+            // Found by Connie against the conformance suite's older copy, verified live here: this
+            // also falsely satisfied her `op/delete` and `op/get/fault/410` rows, since a case could
+            // delete a never-created id and still see a 410. Same family as the resurrection vestige.
+            //
+            // OPEN, NOT DECIDED HERE: whether (a) should instead FAULT `NotFound` (404). The spec
+            // declares 404 on `delete` and this is its only natural producer, which argues for it;
+            // `delete` is also declared idempotent, which argues for the quiet no-op. Both readings
+            // are live, the fix is one line in each backend once ruled, and guessing would bake a
+            // guess into three implementations — so it is routed, and the no-op below is the
+            // behaviour that is correct under EITHER reading.
+            match &head {
+                None => return Ok(ResourceId::head(target.scope.clone(), target.id.clone())),
+                Some(h) if h.op == "delete" => {
+                    // Already a tombstone: report the revision it is retired AT, truthfully, without
+                    // minting a new one. Idempotent — a retry gets the same answer.
+                    return Ok(ResourceId::pinned(
+                        target.scope.clone(),
+                        target.id.clone(),
+                        Rev(h.rev.clone().into()),
+                    ));
+                }
+                Some(_) => {}
+            }
+
             journal_touch(store, journal, &(scope.clone(), id_s.clone()));
             let rev = Uuid::new_v4().to_string();
             let prev = head.as_ref().map(|h| h.rev.clone());

@@ -194,6 +194,15 @@ async fn relationship_resource_yields_source_to_target_adjacency() {
 #[tokio::test]
 async fn retiring_a_structural_endpoint_cascades_to_the_relationship() {
     let s = scope();
+    // The endpoints must EXIST to be retired. This test used to delete a `B` that had never been
+    // created, and passed only because a delete of a never-created id wrongly minted a tombstone and
+    // ran the cascade — so it was asserting the cascade via a path a real store never takes. You
+    // cannot retire what was never admitted.
+    for e in ["A", "B"] {
+        s.put(ResourceId::head(Scope::This, Id(e.into())), body("issue", "{}"), Guards::default())
+            .await
+            .unwrap();
+    }
     s.put(ResourceId::head(Scope::This, Id("e1".into())), rel("issue/blocks", "A", "B"), Guards::default())
         .await
         .unwrap();
@@ -204,6 +213,11 @@ async fn retiring_a_structural_endpoint_cascades_to_the_relationship() {
 
     // retiring the relationship resource itself drops just its own row
     let s2 = scope();
+    for e in ["P", "Q"] {
+        s2.put(ResourceId::head(Scope::This, Id(e.into())), body("issue", "{}"), Guards::default())
+            .await
+            .unwrap();
+    }
     s2.put(ResourceId::head(Scope::This, Id("e9".into())), rel("issue/blocks", "P", "Q"), Guards::default())
         .await
         .unwrap();

@@ -446,6 +446,41 @@ impl PgScope {
                 let id_s = target.id.0.to_string();
                 let head = self.head(&scope, &id_s).await?;
                 self.check_guards(&scope, &id_s, target, head.as_ref().map(|h| h.rev.as_str()), guards).await?;
+
+                // A NO-CHANGE DELETE MINTS NOTHING — no revision, no tombstone, no change event.
+                // Appendix E.9: a durable change record per resource per commit, "none for a failed
+                // or no-change request". Two deletes are no-change:
+                //
+                //   (a) the id never existed. Minting a tombstone retires an identity that was never
+                //       admitted — and under `idModel: permanent` that burns the id FOREVER, so any
+                //       caller could permanently consume any unused id just by deleting it. It also
+                //       made a later read answer 410 `resource-erased` for something that never
+                //       existed, where 404 `resource-not-found` is the truthful answer.
+                //   (b) the resource is ALREADY retired. A second tombstone is a second revision and
+                //       a second Deleted event for one logical change — the same E.9 breach.
+                //
+                // Found by Connie against the suite's older copy and verified live on this branch in
+                // BOTH this backend and inmem; bdp-fs was already correct. Same family as the
+                // resurrection vestige.
+                //
+                // OPEN, NOT DECIDED HERE: whether (a) should instead FAULT `NotFound` (404). The spec
+                // declares 404 on `delete` and this is its only natural producer; `delete` is also
+                // declared idempotent, which argues for the quiet no-op. Routed rather than guessed —
+                // the no-op is correct under EITHER reading, and the change is one line once ruled.
+                match &head {
+                    None => return Ok(ResourceId::head(target.scope.clone(), target.id.clone())),
+                    Some(h) if h.op == "delete" => {
+                        // Already a tombstone: report the revision it is retired AT, truthfully,
+                        // without minting a new one. Idempotent — a retry gets the same answer.
+                        return Ok(ResourceId::pinned(
+                            target.scope.clone(),
+                            target.id.clone(),
+                            Rev(h.rev.clone().into()),
+                        ));
+                    }
+                    Some(_) => {}
+                }
+
                 let rev = Uuid::new_v4().to_string();
                 let prev = head.as_ref().map(|h| h.rev.clone());
                 let kind = head.as_ref().map(|h| h.kind.clone()).unwrap_or_default();
@@ -1406,6 +1441,15 @@ mod tests {
     #[tokio::test]
     async fn retiring_a_structural_endpoint_cascades_to_the_relationship() {
         let s = scope().await;
+        // The endpoints must EXIST to be retired. This test used to delete a `B` that had never been
+        // created, and passed only because a delete of a never-created id wrongly minted a tombstone
+        // and ran the cascade — asserting the cascade via a path a real store never takes. You cannot
+        // retire what was never admitted.
+        for e in ["A", "B"] {
+            s.put(ResourceId::head(Scope::This, Id(e.into())), body("issue", "{}"), Guards::default())
+                .await
+                .unwrap();
+        }
         s.put(ResourceId::head(Scope::This, Id("e1".into())), rel("issue/blocks", "A", "B"), Guards::default())
             .await
             .unwrap();
@@ -1416,6 +1460,11 @@ mod tests {
 
         // and retiring the relationship resource itself drops just its row
         let s2 = scope().await;
+        for e in ["P", "Q"] {
+            s2.put(ResourceId::head(Scope::This, Id(e.into())), body("issue", "{}"), Guards::default())
+                .await
+                .unwrap();
+        }
         s2.put(ResourceId::head(Scope::This, Id("e9".into())), rel("issue/blocks", "P", "Q"), Guards::default())
             .await
             .unwrap();

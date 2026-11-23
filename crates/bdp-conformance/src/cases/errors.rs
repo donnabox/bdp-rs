@@ -257,6 +257,75 @@ fn list_over_limit_condition<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a,
     })
 }
 
+/// A NO-CHANGE delete mints nothing: no revision, no tombstone, no change event. Appendix E.9 is
+/// explicit — a durable change record per resource per commit, "none for a failed or no-change
+/// request" — and two deletes are no-change: one on an id that never existed, and a second on an
+/// already-retired resource.
+///
+/// This case exists because the defect it catches was INVISIBLE to the suite and actively corrupted
+/// it. A delete of a never-created id minted a tombstone, so a later `get` answered 410 — which
+/// meant a case could "verify" tombstone semantics with its seed `put` never having run, and claim
+/// both a delete row and a 410 row while testing neither (Connie's finding, 2026-11-23). It is also
+/// a live hazard under `idModel: permanent`: retiring an id that was never admitted burns it
+/// forever, so any caller could consume any unused id just by deleting it.
+///
+/// The RESPONSE to a delete of a never-created id is deliberately NOT asserted — whether it is a
+/// quiet no-op success or a `NotFound` fault is an open spec question (404 is declared on `delete`
+/// and this is its only natural producer; `delete` is also declared idempotent). What this asserts is
+/// the part true under either reading: nothing is minted and nothing is published.
+fn no_change_delete_mints_nothing<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome> {
+    Box::pin(async move {
+        let ghost = ctx.rid("ghost");
+
+        // (a) An id that never existed. Either answer is acceptable; a 410 afterwards is not.
+        match s.delete(ghost.clone(), Guards::default()).await {
+            Ok(br) if br.not_implemented => {
+                return Outcome::Fail("delete is advertised but returned not_implemented".into())
+            }
+            Ok(_) | Err(BdpError::NotFound(_)) => {}
+            Err(e) => {
+                return Outcome::Fail(format!(
+                    "delete of a never-created id should be a no-op success or NotFound, got {e:?}"
+                ))
+            }
+        }
+        // The decisive assertion: it must not have become a tombstone. 410 here means an identity
+        // that was never admitted is now retired.
+        match s.get(&ghost, None).await {
+            Err(BdpError::NotFound(_)) => {}
+            Err(BdpError::Erased { .. }) => {
+                return Outcome::Fail(
+                    "deleting an id that NEVER existed minted a tombstone: the later read answered \
+                     Erased (410) instead of NotFound (404), so an identity never admitted is now \
+                     retired — and under idModel: permanent that id is burned forever"
+                        .into(),
+                )
+            }
+            Err(e) => return Outcome::Fail(format!("expected NotFound for a never-created id, got {e:?}")),
+            Ok(br) if br.not_implemented => return Outcome::Fail("get is the floor but answered not_implemented".into()),
+            Ok(_) => return Outcome::Fail("a never-created id is readable".into()),
+        }
+
+        // (b) A real resource, deleted twice. The second delete is a no-change request, so it must
+        //     mint no second revision — the tombstone revision must not move.
+        let rid = ctx.rid("nochg");
+        tri!(need(s.put(rid.clone(), ctx.body("issue", json!({}), json!({})), Guards::default()).await, "put"));
+        let first = tri!(need(s.delete(rid.clone(), Guards::default()).await, "delete#1"));
+        let second = tri!(need(s.delete(rid.clone(), Guards::default()).await, "delete#2"));
+        // Only comparable where the scope mints revisions at all; an unversioned scope reports none.
+        if let (Some(a), Some(b)) = (first.rev.as_ref(), second.rev.as_ref()) {
+            if a.0 != b.0 {
+                return Outcome::Fail(format!(
+                    "a second delete minted a NEW revision ({} -> {}): one logical change, so the \
+                     second is a no-change request and must mint nothing",
+                    a.0, b.0
+                ));
+            }
+        }
+        Outcome::Pass
+    })
+}
+
 // ---- the suite slice ---------------------------------------------------------
 
 pub fn cases() -> Vec<Case> {
@@ -285,6 +354,11 @@ pub fn cases() -> Vec<Case> {
             id: "errors/notfound-without-tombstones",
             requires: Requirements::new(&[Delete, Put, Get]).no_tombstones(),
             run: notfound_without_tombstones,
+        },
+        Case {
+            id: "errors/no-change-delete-mints-nothing",
+            requires: Requirements::new(&[Delete, Put, Get]),
+            run: no_change_delete_mints_nothing,
         },
         Case {
             id: "errors/list-over-limit-condition",
