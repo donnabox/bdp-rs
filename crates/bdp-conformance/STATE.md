@@ -4,12 +4,18 @@
 role — onboarding held on Donna. This is the durable state meanwhile.)
 
 ## Pins (locked)
-- **BDP spec:** **RE-PINNED to v0.2.3 (Donna, 2026-11-23)** = the `#405` (`lydia/spec-structure-cleanup`)
-  MERGE commit once it lands (pin merged commits, NOT the draft tip `cb42e730`). The gate now tracks the
-  v0.2.3 **generated** artifacts (`specs/generated/`: OpenAPI 3.1.1 + JSON Schema 2020-12) as its reference.
-  SUPERSEDES the old pin **v0.2.2 @`ca298b04`** (the #401 merge; now frozen v0.2.2 history). Tag lineage:
-  v0.2.1 = `bdp-0.2.1`@665fd50e. Follow-ups from the re-pin: #404 README/PR pin line (says @ca298b04) needs
-  updating when the gate re-pins; denominator re-derives off the v0.2.3 OpenAPI (below).
+- **BDP spec:** **v0.2.3 @`aa439827`** — the `#405` MERGE commit (merged 2026-11-23T10:42:32Z; I verified
+  it is both `merge_commit_sha` and the tip of `main`, not taken on relay). SUPERSEDES v0.2.2 @`ca298b04`
+  (the #401 merge; now frozen history). Tag lineage: v0.2.1 = `bdp-0.2.1`@665fd50e.
+  **The gate no longer vendors a snapshot — `denominator()` `include_str!`s
+  `specs/generated/openapi/core.openapi.json` LIVE** (Donna's F1 ruling: the gate TRACKS the generated
+  artifacts, one source of truth). That is what makes it lockstep: a spec surface change moves the
+  denominator and the 52-row unit test tripwires so the delta gets reviewed, where a frozen copy would
+  silently stop catching spec changes. Verified the merged catalog is byte-identical (sha256 `8eca709d…`)
+  to the draft copy the gate was built against, so the surface is unchanged by the merge (13 ops / 52 rows
+  still assert, coverage holds at 16/52); and verified the dependency is real — removing the artifact fails
+  the build loudly. Landed in #404 @`29baf50e`, which also merged `origin/main` into the branch (biome.json
+  conflict resolved by keeping BOTH `!!specs/generated` and `!!conformance/**`).
 - **Lumen grammar:** `donnabox/lumen` `docs/spec/syntax.lumen` @`20901c0`.
 - **lumendoc:** `donnabox/lumen` crate `lumen-grammar`, bin `lumendoc.rs` @`05f7622` (branch
   rachel/lumendoc). Pure Rust, serde-only.
