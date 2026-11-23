@@ -490,6 +490,30 @@ If the catalog moves, the lib's 52-row tripwire fires at `cargo test` and the de
 the cases are touched. `check-generated.py` (hers) and `denominator()` (mine) are two halves of ONE
 mechanism now, not independent gates. `biome.json` is co-owned — keep BOTH exclusions on any merge.
 
+## ⚠⚠ NEW HOLLOW-GREEN VARIANT: a STACKED PR gets almost NO CI (found 2026-11-23)
+**`#413` reports `MERGEABLE` / `CLEAN` with exactly ONE check.** Not an editorial skip — the checks
+simply never existed. Cause: `.github/workflows/ci.yml` filters
+`on: pull_request: branches: [main, "release/**", …]`, and #413's base is `connie/delete-no-change`,
+not `main`. So the whole `CI` workflow (`changes`, `implementation`, `specification`, 4× `Full Vitest`)
+**never fired**. Only `conformance.yml` ran, because it filters on PATHS, not base branches
+(`gate | success | 18:14:46 → 18:14:59`, a real 13s run).
+**WORSE THAN THE EDITORIAL-SKIP TRAP in one way:** there a check appears with `conclusion: skipped`, so
+there is something to notice. Here there is no row at all, and `CLEAN` looks identical to #412's
+genuine 9/9. **Counting passing checks is not enough — compare the check SET against a known-good run
+on the same repo.** #412 at the same time: 9 checks. #413: 1.
+**Substantive risk for #413 specifically is LOW, but it is unverified, not safe:** the un-run checks are
+Biome (which excludes `conformance/**` anyway — my own `!!conformance/**` from #404), the TS Vitest
+lanes (#413 touches no TS), and `specification`/`check-generated.py` (#413 touches no `specs/`). So
+nothing un-run plausibly covers my diff — but "nothing plausibly covers it" is reasoning, not evidence,
+and that distinction is the whole lesson of today.
+**OPERATIONAL CONSEQUENCE, and it ANSWERS the question I put to Donna:** merge `#412` FIRST. GitHub
+then auto-retargets `#413` to `main`, the full `CI` workflow fires on it, and it gets a real green
+before review concludes. "Merge #412 first" is therefore not a preference — the CI topology makes it
+the only order in which #413 can be verified at all.
+**RULE: a stacked PR is unverified by construction in this repo.** Either merge the base first, or
+retarget to `main` to get real CI (at the cost of the base's commits showing in the diff until it
+merges).
+
 ## ✎ CORRECTING MY OWN OVERSTATEMENT TO DONNA (Shelly, 2026-11-23) — and she sent it BEFORE I asked
 I told Donna "a confirmed denial-of-identity is live on `gastownhall/bdp` main right now." **That
 overstates the exposure, in exactly the error class we spent the day correcting.** Shelly verified the
