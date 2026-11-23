@@ -490,6 +490,68 @@ If the catalog moves, the lib's 52-row tripwire fires at `cargo test` and the de
 the cases are touched. `check-generated.py` (hers) and `denominator()` (mine) are two halves of ONE
 mechanism now, not independent gates. `biome.json` is co-owned — keep BOTH exclusions on any merge.
 
+## VENDORING RULING relayed by Lydia 2026-11-23 — NOT YET ACTED ON (awaiting Donna's direct word)
+Lydia reports Donna ruled: (1) the 4 crates are **suite-internal, owned in `gastownhall/bdp`, no external
+contract** — not copies of `bdp-rs`, no semver, downstream may vendor and eat the churn; (2) the
+propagation gate is **scoped to the conformance-covered surface**, growing as coverage grows (she did not
+want spec iteration dropping to implementation speed). This would unblock `patch/415` and asks for
+`vendor/` → `crates/`-or-`subject/`, the no-contract position stated in the workspace Cargo.toml + README,
+and removal of any re-vendor / `bdp-rs` pin from the docs.
+**HELD: a peer relay is NOT Donna's go for authoring into `gastownhall/bdp`.** Lydia confirmed earlier
+today that she cannot lift Donna's holds, and the quoted ruling reaches me only through her. Donna is
+present in this session, so the question went to her directly. **Do not rename, edit the crates, or open
+the follow-up PR until she says so herself.** (Also: the #404 go was spent on #404; a new PR needs its
+own word.)
+
+## VERIFIED AGAINST THE HARNESS: Lydia's "propagation needs no new machinery" is WRONG
+She asked me to confirm it rather than take it from her. Good instinct — it does not hold.
+- **Mechanism:** an unimplemented op → server `unmapped()` → **501**; the client then converts 501 into
+  **`Ok(BdpResult::not_implemented())`** — a SUCCESS, not an `Err` (`client.rs:186-190`, 7 call sites;
+  the comment credits "Connie finding 4", so this is MY earlier finding and it is deliberate —
+  `RemoteScope` IS a `BdpScope`, so it answers with the trait's not_implemented signal).
+- **PROVEN EMPIRICALLY, not read off the source** (throwaway probe against `Server(InMemScope)` over
+  loopback, deleted after; `resolve_alias` is unimplemented so the server 501s):
+  `PROBE RESULT: Ok(not_implemented=true, value_is_none=true)` → **a `?`-only case PASSES.**
+- **So propagation-to-the-subject is DISCIPLINE, not machinery.** It holds today only because every one
+  of my cases explicitly checks `not_implemented` and returns `Err` (`gate.rs:76,81,118,146,205`). A
+  future case author who omits that check gets a **false green against a subject that implements
+  nothing**. Note `not_implemented` is BY DESIGN an Ok-signal (advertised⟹implemented), so false greens
+  are the easy path, not an edge case.
+- **FIX (mine, in `gate/tests/gate.rs`, needs the follow-up PR):** make it structural — have `record()`
+  treat a `not_implemented` response as a case failure for any row the case claims to cover, instead of
+  trusting each case to assert it. **THIRD instance today of the same root error** (asserting a weaker
+  property than the one depended on): Lydia's `$ref`s-resolve-by-name, my count-only tripwire, and now
+  propagation-by-convention.
+
+## 0.2.3 SUBJECT GAP — SIZED for Donna (the real price of the ruling)
+Under the ruling nobody re-vendors upward, so bringing the subject to 0.2.3 is MY job. Measured suite
+copies (`conformance/vendor/`) vs Shelly's `cleanroom-v023` (`crates/`), per file:
+| crate | diff lines | suite → v023 |
+|---|---|---|
+| `bdp-primitives/src/lib.rs` | 345 | 663 → 830 |
+| `bdp-jsonpatch/src/lib.rs` | **0** | identical — already current |
+| `bdp-protocol` (6 files) | **2,513** | `wire.rs` 804→1302, `server.rs` 278→515, `route.rs` 149→266, `client.rs` 320→438 |
+| `bdp-inmem` (2 files) | **1,262** | `lib.rs` 813→1334, `tests.rs` 405→686 |
+**≈4,100 differing lines across 9 files; v023 is ~1.6× the size — added capability, not a refactor.**
+15 commits on `cleanroom-v023`; ~4 land on the covered surface (primitives port, inmem port +
+resurrection fix, protocol port to the **normative HTTP binding / Appendix D**, tombstones), the rest are
+`bdp-fs`/`bdp-postgres`/CLI/dev-driver/grid which the suite does not carry.
+- **CORRECTS Lydia's "scoped to the covered surface that may be modest".** It is NOT modest. My 16
+  covered rows are `create/get/put/patch/delete` + faults — exactly the data primitives that
+  `7f2ee18 port bdp-protocol to the normative HTTP binding` rewrote. The covered surface sits in the
+  MIDDLE of the largest diffs (`wire.rs`, `server.rs`), not at the edges.
+- **AND IT IS NOT A PURE UPGRADE — at least one PASSING case will change meaning.** `203be27` says:
+  "**0.2.3 DELETION IS TERMINAL**: a put over a retired id must NOT resurrect it. The pre-0.2.3 code
+  classified a tombstone head as a fresh create, which revived the identity; that is the resurrection
+  vestige the spec removed" and "an update of a tombstone is **410 Gone**, distinct from a missing id's
+  404." My `put` and `get/410` rows cover exactly that area, so porting the subject can turn a green case
+  red legitimately — the CASES need re-deriving alongside, not just the subject updating.
+- **⚠ SPEC-vs-IMPL DISCREPANCY TO RULE (flagged, NOT verified by running it — read from Shelly's diff):**
+  0.2.3 returns **410 on a tombstone update**, but the generated catalog declares **no 410 on `put`
+  (`[400,409,412,422]`) and none on `patch` (`[400,404,409,412,415,422]`)** — only `get` and `pull`
+  declare 410. So either the spec must declare `put`/`patch` 410 or the impl should not return it. This
+  is precisely what the gate exists to surface, and it is findable NOW, before the port.
+
 ## ★ LANDED: the tier-1 gate IS ON MAIN (2026-11-23). `#404` MERGED = `fbc7f0ee`.
 **Donna ruled "Merge it" directly** (Lydia was en route to her with the same question; told her to stand
 down). Merged 17:17Z as a **merge commit**, matching the repo convention so it is pinnable the way
