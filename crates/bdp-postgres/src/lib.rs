@@ -246,57 +246,131 @@ impl PgScope {
         Ok(out)
     }
 
+    /// The 0.2.3 write guards, evaluated against the current in-transaction head. Guards are
+    /// preconditions: a failing guard makes no change at all.
+    ///
+    /// `if_revision` is optimistic concurrency — a stale rev, or an If-Match against an id that is
+    /// not there, faults `RevisionMismatch` (412). `precondition` is a STATE guard in the same
+    /// flat-AND `Filter` grammar `list` uses, and it is lowered through `list_condition_sql` — the
+    /// SAME lowering `list` itself uses — so the guard cannot diverge from list semantics.
+    /// (`if_absent` is put-only and is handled at that call site.)
+    async fn check_guards(
+        &self,
+        scope: &str,
+        id_s: &str,
+        target: &ResourceId,
+        head_rev: Option<&str>,
+        guards: &Guards,
+    ) -> Result<(), BdpError> {
+        if let Some(want) = &guards.if_revision {
+            match head_rev {
+                Some(cur) if want.0.as_ref() == cur => {}
+                Some(cur) => {
+                    return Err(BdpError::RevisionMismatch {
+                        id: target.clone(),
+                        expected: want.clone(),
+                        found: Some(Rev(cur.into())),
+                    })
+                }
+                None => {
+                    return Err(BdpError::RevisionMismatch {
+                        id: target.clone(),
+                        expected: want.clone(),
+                        found: None,
+                    })
+                }
+            }
+        }
+        if let Some(Filter(conds)) = &guards.precondition {
+            if head_rev.is_none() {
+                return Err(BdpError::PreconditionFailed {
+                    id: target.clone(),
+                    detail: "precondition: no current resource to test".into(),
+                });
+            }
+            // $1 = scope, $2 = id; the conditions append $3.. through list's own lowering.
+            let mut params: Vec<String> = vec![scope.to_string(), id_s.to_string()];
+            let mut where_sql = String::new();
+            for cond in conds {
+                where_sql.push_str(" and ");
+                where_sql.push_str(&list_condition_sql(cond, &mut params)?);
+            }
+            let sql = format!(
+                "with current as ( \
+                    select distinct on (id) id, rev, op, properties, metadata, kind \
+                    from resources where scope = $1 and id = $2 order by id, ordinal desc \
+                 ) select 1 from current where op <> 'delete'{where_sql}"
+            );
+            let refs: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> =
+                params.iter().map(|s| s as &(dyn tokio_postgres::types::ToSql + Sync)).collect();
+            if self.client.query_opt(&sql, &refs).await.map_err(be)?.is_none() {
+                return Err(BdpError::PreconditionFailed {
+                    id: target.clone(),
+                    detail: "precondition: filter not satisfied by the current resource".into(),
+                });
+            }
+        }
+        Ok(())
+    }
+
     async fn apply_one(&self, w: &Write, txn: &str) -> Result<ResourceId, BdpError> {
         match w {
             Write::Create { id, body } => {
                 let scope = self.scope_name.clone();
                 let id_s = id.clone().map(|i| i.0.to_string()).unwrap_or_else(|| Uuid::new_v4().to_string());
+                // `head` returns a TOMBSTONE row too, so this also covers an id that was used and
+                // retired — 0.2.3 deletion is terminal and a retired id is never reused.
                 if id.is_some() && self.head(&scope, &id_s).await?.is_some() {
-                    return Err(BdpError::AlreadyExists(ResourceId::head(
+                    return Err(BdpError::IdentityTaken(ResourceId::head(
                         Scope::Named(ScopeName(scope.clone().into())),
                         Id(id_s.clone().into()),
                     )));
                 }
                 let rev = Uuid::new_v4().to_string();
-                let (ts, ti) = ref_parts(&body.r#type);
+                let (ts, ti) = authority_parts(body.authority.as_ref());
                 let prov = prov_json("create", None);
-                let (props, meta) = (json_str(&body.properties), json_str(&body.metadata));
-                self.insert(&scope, &id_s, &rev, body.kind.0.as_ref(), ts.as_deref(), ti.as_deref(),
+                let (props, meta) = (json_str(&body.body), metadata_str(body.metadata.as_ref()));
+                self.insert(&scope, &id_s, &rev, body.r#type.0.as_ref(), ts.as_deref(), ti.as_deref(),
                     Some(&props), Some(&meta), "create", &prov, None, txn, None).await?;
-                self.rederive_edges(&scope, &id_s, &body.properties, &rev).await?;
+                self.rederive_edges(&scope, &id_s, &body.body, &rev).await?;
                 Ok(ResourceId::pinned(Scope::Named(ScopeName(scope.into())), Id(id_s.into()), Rev(rev.into())))
             }
-            Write::Put { target, body } => {
+            Write::Put { target, body, guards } => {
                 let scope = self.scope_str(&target.scope);
                 let id_s = target.id.0.to_string();
                 let head = self.head(&scope, &id_s).await?;
+                // 0.2.3 DELETION IS TERMINAL: a put over a retired id must NOT resurrect it. The
+                // pre-0.2.3 code classified a tombstone head as a fresh "create", reviving the
+                // identity — the resurrection vestige the spec removed.
+                if let Some(h) = &head {
+                    if h.op == "delete" {
+                        return Err(BdpError::IdentityTaken(target.clone()));
+                    }
+                }
+                // `ifAbsent` / `If-None-Match: *` — create-if-absent, put-only. A live resource
+                // faults with the SAME code as a create collision (one id-taken handler).
+                if guards.if_absent && head.is_some() {
+                    return Err(BdpError::IdentityTaken(target.clone()));
+                }
+                self.check_guards(&scope, &id_s, target, head.as_ref().map(|h| h.rev.as_str()), guards).await?;
                 let (op, prev, created_at) = match &head {
                     None => ("create", None, None),
-                    Some(h) if h.op == "delete" => ("create", None, None),
                     Some(h) => ("update", Some(h.rev.clone()), Some(h.created_at.clone())),
                 };
                 let rev = Uuid::new_v4().to_string();
-                let (ts, ti) = ref_parts(&body.r#type);
+                let (ts, ti) = authority_parts(body.authority.as_ref());
                 let prov = prov_json(op, prev.as_deref());
-                let (props, meta) = (json_str(&body.properties), json_str(&body.metadata));
-                self.insert(&scope, &id_s, &rev, body.kind.0.as_ref(), ts.as_deref(), ti.as_deref(),
+                let (props, meta) = (json_str(&body.body), metadata_str(body.metadata.as_ref()));
+                self.insert(&scope, &id_s, &rev, body.r#type.0.as_ref(), ts.as_deref(), ti.as_deref(),
                     Some(&props), Some(&meta), op, &prov, prev.as_deref(), txn, created_at.as_deref()).await?;
-                self.rederive_edges(&scope, &id_s, &body.properties, &rev).await?;
+                self.rederive_edges(&scope, &id_s, &body.body, &rev).await?;
                 Ok(ResourceId::pinned(target.scope.clone(), target.id.clone(), Rev(rev.into())))
             }
-            Write::Delete { target, if_rev } => {
+            Write::Delete { target, guards } => {
                 let scope = self.scope_str(&target.scope);
                 let id_s = target.id.0.to_string();
                 let head = self.head(&scope, &id_s).await?;
-                if let (Some(want), Some(h)) = (if_rev, &head) {
-                    if want.0.as_ref() != h.rev {
-                        return Err(BdpError::RevisionMismatch {
-                            id: target.clone(),
-                            expected: want.clone(),
-                            found: Some(Rev(h.rev.clone().into())),
-                        });
-                    }
-                }
+                self.check_guards(&scope, &id_s, target, head.as_ref().map(|h| h.rev.as_str()), guards).await?;
                 let rev = Uuid::new_v4().to_string();
                 let prev = head.as_ref().map(|h| h.rev.clone());
                 let kind = head.as_ref().map(|h| h.kind.clone()).unwrap_or_default();
@@ -311,7 +385,7 @@ impl PgScope {
                     .map_err(be)?;
                 Ok(ResourceId::pinned(target.scope.clone(), target.id.clone(), Rev(rev.into())))
             }
-            Write::Patch { target, patch, if_rev } => {
+            Write::Patch { target, patch, guards } => {
                 let scope = self.scope_str(&target.scope);
                 let id_s = target.id.0.to_string();
                 // Read the current head in-transaction (its full state, not just head()'s summary).
@@ -329,15 +403,7 @@ impl PgScope {
                 if op0 == "delete" {
                     return Err(BdpError::Erased { id: target.clone(), at: Rev(cur_rev.into()) });
                 }
-                if let Some(want) = if_rev {
-                    if want.0.as_ref() != cur_rev {
-                        return Err(BdpError::RevisionMismatch {
-                            id: target.clone(),
-                            expected: want.clone(),
-                            found: Some(Rev(cur_rev.clone().into())),
-                        });
-                    }
-                }
+                self.check_guards(&scope, &id_s, target, Some(cur_rev.as_str()), guards).await?;
                 let kind: String = row.get(2);
                 let type_scope: Option<String> = row.get(3);
                 let type_id: Option<String> = row.get(4);
@@ -345,31 +411,64 @@ impl PgScope {
                 let cur_meta: String = row.get(6);
                 let created_at: String = row.get(7);
 
-                // Apply the RFC 6902 delta over a {properties, metadata} doc — the SAME shape and the
-                // SAME shared applier the fs backend uses, so patch semantics can't diverge by backend.
-                let props_v: serde_json::Value = serde_json::from_str(&cur_props)
-                    .map_err(|e| BdpError::Unprocessable(format!("patch: current properties not json: {e}")))?;
+                // 0.2.3 ROOT-ADDRESSED patch: the delta applies over the representation, so the
+                // patchable roots are /body, /metadata, /type and /authority. (Pre-0.2.3 the doc was
+                // {properties, metadata} and type/authority were unreachable.) The immutable
+                // envelope — id, createdAt, provenance — is read-only and is not in the doc. Same
+                // shared applier the other backends use, so patch semantics can't diverge.
+                let body_v: serde_json::Value = serde_json::from_str(&cur_props)
+                    .map_err(|e| BdpError::Unprocessable(format!("patch: current body not json: {e}")))?;
                 let meta_v: serde_json::Value = serde_json::from_str(&cur_meta)
                     .map_err(|e| BdpError::Unprocessable(format!("patch: current metadata not json: {e}")))?;
-                let mut doc = serde_json::json!({ "properties": props_v, "metadata": meta_v });
+                let auth_v = match (&type_scope, &type_id) {
+                    (s, Some(tid)) if !tid.is_empty() => serde_json::json!({ "scope": s, "id": tid }),
+                    _ => serde_json::Value::Null,
+                };
+                let mut doc = serde_json::json!({
+                    "body": body_v,
+                    "metadata": meta_v,
+                    "type": kind.clone(),
+                    "authority": auth_v,
+                });
                 let patch_v: serde_json::Value = serde_json::from_slice(patch.0.0.as_ref())
                     .map_err(|e| BdpError::Unprocessable(format!("patch: patch document not json: {e}")))?;
                 bdp_jsonpatch::apply_patch(&mut doc, &patch_v).map_err(BdpError::Unprocessable)?;
-                let props_s = serde_json::to_string(doc.get("properties").unwrap_or(&serde_json::Value::Null))
+                let body_s = serde_json::to_string(doc.get("body").unwrap_or(&serde_json::Value::Null))
                     .map_err(|e| BdpError::Unprocessable(e.to_string()))?;
                 let meta_s = serde_json::to_string(doc.get("metadata").unwrap_or(&serde_json::Value::Null))
                     .map_err(|e| BdpError::Unprocessable(e.to_string()))?;
+                // /type and /authority are mutable through patch — the ONLY way they move now.
+                let type_s = doc.get("type").and_then(|v| v.as_str()).unwrap_or(kind.as_str()).to_string();
+                let (ts2, ti2) = match doc.get("authority") {
+                    Some(serde_json::Value::Object(o)) => (
+                        o.get("scope").and_then(|v| v.as_str()).map(str::to_string),
+                        o.get("id").and_then(|v| v.as_str()).map(str::to_string),
+                    ),
+                    _ => (None, None),
+                };
 
-                // New "update" revision; kind/type carry over (patch is a delta over props+metadata only).
                 let rev = Uuid::new_v4().to_string();
                 let prov = prov_json("update", Some(&cur_rev));
-                self.insert(&scope, &id_s, &rev, &kind, type_scope.as_deref(), type_id.as_deref(),
-                    Some(&props_s), Some(&meta_s), "update", &prov, Some(&cur_rev), txn, Some(&created_at)).await?;
-                self.rederive_edges(&scope, &id_s, &RawJson(Bytes::from(props_s.into_bytes())), &rev).await?;
+                self.insert(&scope, &id_s, &rev, &type_s, ts2.as_deref(), ti2.as_deref(),
+                    Some(&body_s), Some(&meta_s), "update", &prov, Some(&cur_rev), txn, Some(&created_at)).await?;
+                self.rederive_edges(&scope, &id_s, &RawJson(Bytes::from(body_s.into_bytes())), &rev).await?;
                 Ok(ResourceId::pinned(target.scope.clone(), target.id.clone(), Rev(rev.into())))
             }
         }
     }
+}
+
+/// `authority?` → the stored (type_scope, type_id) pair. Absent ⇒ ad-hoc / duck-typed.
+fn authority_parts(a: Option<&ResourceId>) -> (Option<String>, Option<String>) {
+    match a {
+        Some(r) => ref_parts(r),
+        None => (None, None),
+    }
+}
+
+/// `metadata?` → the stored string. Absent ⇒ `{}` (no metadata).
+fn metadata_str(m: Option<&RawJson>) -> String {
+    m.map(json_str).unwrap_or_else(|| "{}".to_string())
 }
 
 fn ref_parts(r: &ResourceId) -> (Option<String>, Option<String>) {
@@ -412,15 +511,19 @@ fn resource_from_row(scope: &Scope, id: &Id, row: &tokio_postgres::Row) -> Resou
         authority,
         r#type: Kind(kind.into()),
         body: RawJson(Bytes::from(properties.into_bytes())),
-        metadata: RawJson(Bytes::from(metadata.into_bytes())),
-        provenance: Provenance {
+        // Only id/type/body are always present (0.2.3) — absent metadata stays absent rather than
+        // becoming an empty object.
+        metadata: Some(metadata)
+            .filter(|m| !m.is_empty() && m != "{}")
+            .map(|m| RawJson(Bytes::from(m.into_bytes()))),
+        provenance: Some(Provenance {
             principals: vec![],
             inception: if op == "create" { Inception::Create } else { Inception::Unknown },
             committed_at: Timestamp(committed_at.into()),
             message: None,
             previous_revision: prev.map(|p| Rev(p.into())),
-        },
-        created_at: Timestamp(created_at.into()),
+        }),
+        created_at: Some(Timestamp(created_at.into())),
         storage_class: Some(StorageClass::Durable),
     }
 }
@@ -598,9 +701,24 @@ impl BdpScope for PgScope {
             PrimitiveCapabilities::Get(GetCaps { selector: false }),
             PrimitiveCapabilities::Resolve(ResolveCaps { selector: false, max_batch: None }),
             PrimitiveCapabilities::Create(CreateCaps { server_allocates_id: true, client_proposed_id: true }),
-            PrimitiveCapabilities::Put(PutCaps {}),
-            PrimitiveCapabilities::Patch(PatchCaps { if_match: true }),
-            PrimitiveCapabilities::Delete(DeleteCaps { if_match: true }),
+            // 0.2.3 guards: all three honored on the ops that carry them. `envelope_spill` is OFF —
+            // an over-budget guard faults `RequestTooLarge` rather than spilling to a body.
+            PrimitiveCapabilities::Put(PutCaps {
+                if_match: true,
+                if_none_match: true,
+                precondition: true,
+                envelope_spill: false,
+            }),
+            PrimitiveCapabilities::Patch(PatchCaps {
+                if_match: true,
+                precondition: true,
+                envelope_spill: false,
+            }),
+            PrimitiveCapabilities::Delete(DeleteCaps {
+                if_match: true,
+                precondition: true,
+                envelope_spill: false,
+            }),
             PrimitiveCapabilities::Apply(ApplyCaps { max_writes: None, acyclicity: true }),
             PrimitiveCapabilities::Export(ExportCaps { revisions: true }),
             PrimitiveCapabilities::Import(ImportCaps { history_restore: false }),
@@ -675,18 +793,24 @@ impl BdpScope for PgScope {
         Ok(one(r))
     }
 
-    async fn put(&self, target: ResourceId, body: CreateBody) -> Result<BdpResult<ResourceId>, BdpError> {
-        let r = self.commit(&[Write::Put { target, body }]).await?.pop().unwrap();
+    async fn put(&self, target: ResourceId, body: CreateBody, guards: Guards) -> Result<BdpResult<ResourceId>, BdpError> {
+        let r = self.commit(&[Write::Put { target, body, guards }]).await?.pop().unwrap();
         Ok(one(r))
     }
 
-    async fn delete(&self, target: ResourceId, if_rev: Option<Rev>) -> Result<BdpResult<ResourceId>, BdpError> {
-        let r = self.commit(&[Write::Delete { target, if_rev }]).await?.pop().unwrap();
+    async fn delete(&self, target: ResourceId, guards: Guards) -> Result<BdpResult<ResourceId>, BdpError> {
+        if guards.if_absent {
+            return Err(BdpError::Unprocessable("delete: ifAbsent is a put-only guard".into()));
+        }
+        let r = self.commit(&[Write::Delete { target, guards }]).await?.pop().unwrap();
         Ok(one(r))
     }
 
-    async fn patch(&self, target: ResourceId, patch: JsonPatch, if_rev: Option<Rev>) -> Result<BdpResult<ResourceId>, BdpError> {
-        let r = self.commit(&[Write::Patch { target, patch, if_rev }]).await?.pop().unwrap();
+    async fn patch(&self, target: ResourceId, patch: JsonPatch, guards: Guards) -> Result<BdpResult<ResourceId>, BdpError> {
+        if guards.if_absent {
+            return Err(BdpError::Unprocessable("patch: ifAbsent is a put-only guard".into()));
+        }
+        let r = self.commit(&[Write::Patch { target, patch, guards }]).await?.pop().unwrap();
         Ok(one(r))
     }
 
@@ -695,7 +819,7 @@ impl BdpScope for PgScope {
     /// resources matching `filter` (current-state): `revisions=false` emits each one's current
     /// representation; `revisions=true` emits every non-tombstone revision oldest-first. (A fully
     /// deleted resource isn't exported — a true full-history backup is a later pass.)
-    async fn export(&self, filter: &ListFilter, selector: Option<&Selector>, revisions: bool, page: Page)
+    async fn export(&self, filter: &Filter, selector: Option<&Selector>, revisions: bool, page: Page)
         -> Result<BdpResult<Vec<ExportRecord>>, BdpError> {
         let scope = self.scope_name.clone();
         let cur_ord: i64 = self.client
@@ -745,19 +869,18 @@ impl BdpScope for PgScope {
                             Scope::Named(ScopeName(self.scope_name.clone().into())),
                             res.id.id.clone(),
                         );
-                        // authority→CreateBody.r#type; absent ⇒ an empty ref (round-trips to ad-hoc).
-                        let type_ref = res
-                            .authority
-                            .clone()
-                            .unwrap_or_else(|| ResourceId::head(Scope::This, Id("".into())));
+                        // The envelope round-trips 1:1 now that CreateBody IS the rep envelope —
+                        // `authority` stays `Option`, so an absent authority no longer has to be
+                        // smuggled through an empty-ref sentinel to mean ad-hoc.
                         writes.push(Write::Put {
                             target,
                             body: CreateBody {
-                                kind: res.r#type.clone(),
-                                r#type: type_ref,
-                                properties: res.body.clone(),
+                                authority: res.authority.clone(),
+                                r#type: res.r#type.clone(),
+                                body: res.body.clone(),
                                 metadata: res.metadata.clone(),
                             },
+                            guards: Guards::default(),
                         });
                     }
                     // Begin/End markers carry no state.
@@ -777,9 +900,9 @@ impl BdpScope for PgScope {
     }
 
     /// list — current resources in this scope (latest-rev-per-id, not deleted) matching a flat
-    /// `ListFilter`, as pinned refs. The filter lowers to one SQL `WHERE` over the current-state
+    /// `Filter`, as pinned refs. The filter lowers to one SQL `WHERE` over the current-state
     /// CTE; `distinct on (id) ... order by ordinal desc` is the latest-rev projection.
-    async fn list(&self, filter: &ListFilter, page: Page) -> Result<BdpResult<Vec<ResourceId>>, BdpError> {
+    async fn list(&self, filter: &Filter, page: Page) -> Result<BdpResult<Vec<ResourceId>>, BdpError> {
         let scope = self.scope_name.clone();
         let mut params: Vec<String> = vec![scope.clone()]; // $1 = scope; conditions append $2..
         let mut where_sql = String::new();
@@ -817,7 +940,7 @@ impl BdpScope for PgScope {
     async fn changes(
         &self,
         page: Page,
-        _filter: Option<&ListFilter>,
+        _filter: Option<&Filter>,
         _selector: Option<&Selector>,
     ) -> Result<BdpResult<Vec<ChangeEvent>>, BdpError> {
         let scope = self.scope_name.clone();
@@ -883,9 +1006,11 @@ impl BdpScope for PgScope {
                     authority,
                     r#type: kind_k.clone(),
                     body: RawJson(Bytes::from(properties.unwrap_or_default().into_bytes())),
-                    metadata: RawJson(Bytes::from(metadata.unwrap_or_default().into_bytes())),
-                    provenance: prov, // rides in the post-image
-                    created_at: Timestamp(created_at.into()),
+                    metadata: metadata
+                        .filter(|m| !m.is_empty() && m != "{}")
+                        .map(|m| RawJson(Bytes::from(m.into_bytes()))),
+                    provenance: Some(prov), // rides in the post-image
+                    created_at: Some(Timestamp(created_at.into())),
                     storage_class: Some(StorageClass::Durable),
                 };
                 (Some(ChangeContent::Full { representation: rep }), None)
@@ -915,12 +1040,14 @@ mod tests {
 
     const CONN: &str = "host=localhost port=5433 user=postgres password=bdp dbname=bdp";
 
+    /// A v0.2.3 write envelope: `type` is the type PATH, `authority` names who defines it, and the
+    /// payload goes in `body` (pre-0.2.3 these were `kind` / a type-ref `type` / `properties`).
     fn body(kind: &str, props: &str) -> CreateBody {
         CreateBody {
-            kind: Kind(kind.into()),
-            r#type: ResourceId::head(Scope::Named(ScopeName("types".into())), Id(kind.into())),
-            properties: RawJson(Bytes::from(props.to_string())),
-            metadata: RawJson::default(),
+            authority: Some(ResourceId::head(Scope::Named(ScopeName("types".into())), Id(kind.into()))),
+            r#type: Kind(kind.into()),
+            body: RawJson(Bytes::from(props.to_string())),
+            metadata: None,
         }
     }
 
@@ -932,7 +1059,7 @@ mod tests {
     async fn put_get_roundtrip() {
         let s = scope().await;
         let id = Id("t1".into());
-        let w = s.put(ResourceId::head(Scope::This, id.clone()), body("Task", r#"{"status":"open"}"#)).await.unwrap();
+        let w = s.put(ResourceId::head(Scope::This, id.clone()), body("Task", r#"{"status":"open"}"#), Guards::default()).await.unwrap();
         assert!(w.value.is_some() && !w.not_implemented);
         let got = s.get(&ResourceId::head(Scope::This, id.clone()), None).await.unwrap();
         match got.value.unwrap() {
@@ -955,22 +1082,95 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn create_existing_id_is_already_exists() {
+    async fn create_existing_id_is_identity_taken() {
         let s = scope().await;
         let id = Id("dup".into());
         s.create(Some(id.clone()), body("Task", "{}")).await.unwrap();
         // re-creating a client-proposed id that already exists is an EXISTENCE conflict (409),
         // not a payload error and not a declared-constraint violation.
         let again = s.create(Some(id.clone()), body("Task", "{}")).await;
-        assert!(matches!(again, Err(BdpError::AlreadyExists(_))), "re-create same id -> AlreadyExists; got {again:?}");
+        assert!(matches!(again, Err(BdpError::IdentityTaken(_))), "re-create same id -> IdentityTaken; got {again:?}");
+    }
+
+    /// 0.2.3: DELETION IS TERMINAL. A retired id is never reused and never revived, so a `put` over
+    /// a tombstone faults `IdentityTaken` instead of resurrecting the identity as a fresh create
+    /// (what this backend did pre-0.2.3). The id stays retired and still reads `Erased` (410),
+    /// distinct from a never-used id's `NotFound` (404).
+    #[tokio::test]
+    async fn put_after_delete_is_identity_taken() {
+        let s = scope().await;
+        let id = Id("rev1".into());
+        let t = || ResourceId::head(Scope::This, id.clone());
+        s.put(t(), body("Task", r#"{"n":1}"#), Guards::default()).await.unwrap();
+        s.delete(t(), Guards::default()).await.unwrap();
+        let got = s.put(t(), body("Task", r#"{"n":2}"#), Guards::default()).await;
+        assert!(matches!(got, Err(BdpError::IdentityTaken(_))), "no resurrection; got {got:?}");
+        let read = s.get(&t(), None).await;
+        assert!(matches!(read, Err(BdpError::Erased { .. })), "stays a tombstone; got {read:?}");
+        let missing = s.get(&ResourceId::head(Scope::This, Id("never-used".into())), None).await;
+        assert!(matches!(missing, Err(BdpError::NotFound(_))), "unused id is 404; got {missing:?}");
+        // create over the retired id is the same fault — one id-taken handler.
+        let c = s.create(Some(id.clone()), body("Task", "{}")).await;
+        assert!(matches!(c, Err(BdpError::IdentityTaken(_))), "got {c:?}");
+    }
+
+    /// 0.2.3 guard: `ifAbsent` (`If-None-Match: *`) is create-if-absent, faulting with the SAME code
+    /// as a create collision. It is put-only — patch/delete refuse it.
+    #[tokio::test]
+    async fn if_absent_guard_is_create_if_absent_and_put_only() {
+        let s = scope().await;
+        let t = || ResourceId::head(Scope::This, Id("ia".into()));
+        s.put(t(), body("Task", r#"{"n":1}"#), Guards::if_absent()).await.unwrap();
+        let got = s.put(t(), body("Task", r#"{"n":2}"#), Guards::if_absent()).await;
+        assert!(matches!(got, Err(BdpError::IdentityTaken(_))), "got {got:?}");
+        let p = JsonPatch(RawJson(Bytes::from(r#"[]"#.as_bytes().to_vec())));
+        assert!(s.patch(t(), p, Guards::if_absent()).await.is_err(), "ifAbsent refused on patch");
+        assert!(s.delete(t(), Guards::if_absent()).await.is_err(), "ifAbsent refused on delete");
+    }
+
+    /// 0.2.3 guard: `precondition` is a STATE guard in the same flat-AND `Filter` grammar `list`
+    /// uses — and it is lowered through list's OWN `list_condition_sql`, so it cannot diverge from
+    /// list semantics. A failed guard changes nothing.
+    #[tokio::test]
+    async fn precondition_state_guard_gates_the_write() {
+        let s = scope().await;
+        let t = || ResourceId::head(Scope::This, Id("pc".into()));
+        s.put(t(), body("Task", r#"{"status":"open"}"#), Guards::default()).await.unwrap();
+        let guard = |want: &str| Guards {
+            precondition: Some(Filter(vec![ListCondition::Compare {
+                field: FieldPath(vec!["properties".into(), "status".into()]),
+                op: CompareOp::Eq,
+                value: RawJson(Bytes::from(format!("\"{want}\""))),
+            }])),
+            ..Default::default()
+        };
+        s.put(t(), body("Task", r#"{"status":"closed"}"#), guard("open")).await.unwrap();
+        let got = s.put(t(), body("Task", r#"{"status":"reopened"}"#), guard("open")).await;
+        assert!(matches!(got, Err(BdpError::PreconditionFailed { .. })), "got {got:?}");
+        let now = s.get(&t(), None).await.unwrap().value.unwrap();
+        assert!(String::from_utf8_lossy(&now.body.0).contains("closed"), "no change on a failed guard");
+    }
+
+    /// 0.2.3: patch is ROOT-ADDRESSED, so `/type` is mutable through it — the only way it moves.
+    #[tokio::test]
+    async fn patch_can_retype_through_root_addressing() {
+        let s = scope().await;
+        let t = || ResourceId::head(Scope::This, Id("rt".into()));
+        s.put(t(), body("Task", "{}"), Guards::default()).await.unwrap();
+        let patch = JsonPatch(RawJson(Bytes::from(
+            r#"[{"op":"replace","path":"/type","value":"issue/bug"}]"#.as_bytes().to_vec(),
+        )));
+        s.patch(t(), patch, Guards::default()).await.unwrap();
+        let got = s.get(&t(), None).await.unwrap().value.unwrap();
+        assert_eq!(got.r#type.0.as_ref(), "issue/bug", "/type is patchable");
     }
 
     #[tokio::test]
     async fn delete_then_erased() {
         let s = scope().await;
         let id = Id("d1".into());
-        s.put(ResourceId::head(Scope::This, id.clone()), body("Task", "{}")).await.unwrap();
-        s.delete(ResourceId::head(Scope::This, id.clone()), None).await.unwrap();
+        s.put(ResourceId::head(Scope::This, id.clone()), body("Task", "{}"), Guards::default()).await.unwrap();
+        s.delete(ResourceId::head(Scope::This, id.clone()), Guards::default()).await.unwrap();
         let got = s.get(&ResourceId::head(Scope::This, id.clone()), None).await;
         assert!(matches!(got, Err(BdpError::Erased { .. })), "got {got:?}");
     }
@@ -980,9 +1180,9 @@ mod tests {
         let s = scope().await;
         let present = Id("r-present".into());
         let erased = Id("r-erased".into());
-        s.put(ResourceId::head(Scope::This, present.clone()), body("Task", r#"{"status":"open"}"#)).await.unwrap();
-        s.put(ResourceId::head(Scope::This, erased.clone()), body("Task", "{}")).await.unwrap();
-        s.delete(ResourceId::head(Scope::This, erased.clone()), None).await.unwrap();
+        s.put(ResourceId::head(Scope::This, present.clone()), body("Task", r#"{"status":"open"}"#), Guards::default()).await.unwrap();
+        s.put(ResourceId::head(Scope::This, erased.clone()), body("Task", "{}"), Guards::default()).await.unwrap();
+        s.delete(ResourceId::head(Scope::This, erased.clone()), Guards::default()).await.unwrap();
         // order is preserved; a never-created id resolves Absent (not an error)
         let refs = vec![
             ResourceId::head(Scope::This, present.clone()),
@@ -1002,10 +1202,10 @@ mod tests {
         let good = Id("a-good".into());
         let dup = Id("a-dup".into());
         // pre-create the id the second write will collide on
-        s.put(ResourceId::head(Scope::This, dup.clone()), body("Task", "{}")).await.unwrap();
+        s.put(ResourceId::head(Scope::This, dup.clone()), body("Task", "{}"), Guards::default()).await.unwrap();
         // a write-set whose SECOND write fails (create of an existing id) must leave the first unwritten
         let writes = vec![
-            Write::Put { target: ResourceId::head(Scope::This, good.clone()), body: body("Task", "{}") },
+            Write::Put { target: ResourceId::head(Scope::This, good.clone()), body: body("Task", "{}"), guards: Guards::default() },
             Write::Create { id: Some(dup.clone()), body: body("Task", "{}") },
         ];
         let r = s.apply(&writes).await;
@@ -1018,12 +1218,12 @@ mod tests {
     async fn patch_applies_delta_bumps_rev_keeps_kind() {
         let s = scope().await;
         let id = Id("p1".into());
-        let r0 = s.put(ResourceId::head(Scope::This, id.clone()), body("Task", r#"{"status":"open","n":1}"#)).await.unwrap().value.unwrap();
+        let r0 = s.put(ResourceId::head(Scope::This, id.clone()), body("Task", r#"{"status":"open","n":1}"#), Guards::default()).await.unwrap().value.unwrap();
         let rev0 = r0.rev.clone().unwrap();
         let patch = JsonPatch(RawJson(Bytes::from(
-            r#"[{"op":"replace","path":"/properties/status","value":"closed"},{"op":"add","path":"/properties/assignee","value":"ada"}]"#.as_bytes().to_vec(),
+            r#"[{"op":"replace","path":"/body/status","value":"closed"},{"op":"add","path":"/body/assignee","value":"ada"}]"#.as_bytes().to_vec(),
         )));
-        let r1 = s.patch(ResourceId::head(Scope::This, id.clone()), patch, None).await.unwrap().value.unwrap();
+        let r1 = s.patch(ResourceId::head(Scope::This, id.clone()), patch, Guards::default()).await.unwrap().value.unwrap();
         assert_ne!(r1.rev.unwrap().0.as_ref(), rev0.0.as_ref(), "patch mints a new rev");
         match s.get(&ResourceId::head(Scope::This, id.clone()), None).await.unwrap().value.unwrap() {
             Resource { r#type: kind, body: properties, .. } => {
@@ -1038,20 +1238,20 @@ mod tests {
     async fn patch_if_rev_guards() {
         let s = scope().await;
         let id = Id("p2".into());
-        s.put(ResourceId::head(Scope::This, id.clone()), body("Task", r#"{"n":1}"#)).await.unwrap();
-        let patch = JsonPatch(RawJson(Bytes::from(r#"[{"op":"replace","path":"/properties/n","value":2}]"#.as_bytes().to_vec())));
-        let r = s.patch(ResourceId::head(Scope::This, id.clone()), patch, Some(Rev("stale-rev".into()))).await;
+        s.put(ResourceId::head(Scope::This, id.clone()), body("Task", r#"{"n":1}"#), Guards::default()).await.unwrap();
+        let patch = JsonPatch(RawJson(Bytes::from(r#"[{"op":"replace","path":"/body/n","value":2}]"#.as_bytes().to_vec())));
+        let r = s.patch(ResourceId::head(Scope::This, id.clone()), patch, Guards::if_revision(Rev("stale-rev".into()))).await;
         assert!(matches!(r, Err(BdpError::RevisionMismatch { .. })), "stale if_rev must be rejected; got {r:?}");
     }
 
     #[tokio::test]
     async fn export_import_roundtrip_set_current() {
         let a = scope().await;
-        a.put(ResourceId::head(Scope::This, Id("x".into())), body("Task", r#"{"status":"open"}"#)).await.unwrap();
-        a.put(ResourceId::head(Scope::This, Id("y".into())), body("Note", r#"{"text":"hi"}"#)).await.unwrap();
+        a.put(ResourceId::head(Scope::This, Id("x".into())), body("Task", r#"{"status":"open"}"#), Guards::default()).await.unwrap();
+        a.put(ResourceId::head(Scope::This, Id("y".into())), body("Note", r#"{"text":"hi"}"#), Guards::default()).await.unwrap();
 
         // export current state: Begin · Record · Record · End(count=2)
-        let exp = a.export(&ListFilter::default(), None, false, Page::default()).await.unwrap().value.unwrap();
+        let exp = a.export(&Filter::default(), None, false, Page::default()).await.unwrap().value.unwrap();
         assert!(matches!(exp.first(), Some(ExportRecord::Begin(_))), "starts with Begin");
         assert!(matches!(exp.last(), Some(ExportRecord::End(ExportEnd { count })) if *count == 2), "ends with End(2)");
         assert_eq!(exp.iter().filter(|r| matches!(r, ExportRecord::Record(_))).count(), 2);
@@ -1060,7 +1260,7 @@ mod tests {
         let b = scope().await;
         let rep = b.import(&exp, ImportStrategy::SetCurrent).await.unwrap();
         assert!(rep.value.is_some() && !rep.not_implemented, "import reported");
-        assert_eq!(b.list(&ListFilter::default(), Page::default()).await.unwrap().value.unwrap().len(), 2, "both beads imported");
+        assert_eq!(b.list(&Filter::default(), Page::default()).await.unwrap().value.unwrap().len(), 2, "both beads imported");
         match b.get(&ResourceId::head(Scope::This, Id("x".into())), None).await.unwrap().value.unwrap() {
             Resource { r#type: kind, body: properties, .. } => {
                 assert_eq!(kind.0.as_ref(), "Task", "kind survived the round-trip");
@@ -1073,12 +1273,12 @@ mod tests {
     async fn export_revisions_includes_history() {
         let s = scope().await;
         let id = ResourceId::head(Scope::This, Id("h".into()));
-        s.put(id.clone(), body("Task", r#"{"n":1}"#)).await.unwrap();
-        s.put(id.clone(), body("Task", r#"{"n":2}"#)).await.unwrap();
+        s.put(id.clone(), body("Task", r#"{"n":1}"#), Guards::default()).await.unwrap();
+        s.put(id.clone(), body("Task", r#"{"n":2}"#), Guards::default()).await.unwrap();
         // current-state export: one record; revisions export: both revisions oldest-first
-        let cur = s.export(&ListFilter::default(), None, false, Page::default()).await.unwrap().value.unwrap();
+        let cur = s.export(&Filter::default(), None, false, Page::default()).await.unwrap().value.unwrap();
         assert_eq!(cur.iter().filter(|r| matches!(r, ExportRecord::Record(_))).count(), 1);
-        let hist = s.export(&ListFilter::default(), None, true, Page::default()).await.unwrap().value.unwrap();
+        let hist = s.export(&Filter::default(), None, true, Page::default()).await.unwrap().value.unwrap();
         let recs: Vec<_> = hist.iter().filter_map(|r| if let ExportRecord::Record(Resource { body: properties, .. }) = r { Some(String::from_utf8_lossy(&properties.0).into_owned()) } else { None }).collect();
         assert_eq!(recs.len(), 2, "both revisions exported");
         assert!(recs[0].contains("\"n\": 1") || recs[0].contains("\"n\":1"), "oldest first: {:?}", recs);
@@ -1095,21 +1295,22 @@ mod tests {
             writes.push(Write::Put {
                 target: ResourceId::head(Scope::This, Id(format!("k{i}").into())),
                 body: body(kind, "{}"),
+                guards: Guards::default(),
             });
         }
         s.apply(&writes).await.unwrap();
 
         // isType(bead/issue, exact:false) = the kind-path PREFIX → every bead/issue/* (indexed range scan)
-        let sub = ListFilter(vec![ListCondition::IsType { r#type: RelativeId("bead/issue".into()), exact: false }]);
+        let sub = Filter(vec![ListCondition::IsType { r#type: RelativeId("bead/issue".into()), exact: false }]);
         let t = std::time::Instant::now();
         let got = s.list(&sub, Page::default()).await.unwrap().value.unwrap();
         let dt = t.elapsed();
         assert_eq!(got.len(), n / 2, "subtype prefix matched every bead/issue/* and no bead/task");
 
         // exact:true on the leaf matches the leaves; exact:true on the interior path matches nothing stored
-        let leaf = ListFilter(vec![ListCondition::IsType { r#type: RelativeId("bead/issue/bug".into()), exact: true }]);
+        let leaf = Filter(vec![ListCondition::IsType { r#type: RelativeId("bead/issue/bug".into()), exact: true }]);
         assert_eq!(s.list(&leaf, Page::default()).await.unwrap().value.unwrap().len(), n / 2, "exact leaf");
-        let interior = ListFilter(vec![ListCondition::IsType { r#type: RelativeId("bead/issue".into()), exact: true }]);
+        let interior = Filter(vec![ListCondition::IsType { r#type: RelativeId("bead/issue".into()), exact: true }]);
         assert_eq!(s.list(&interior, Page::default()).await.unwrap().value.unwrap().len(), 0, "exact interior matches no stored bead");
 
         println!("isType subtype-prefix over {n} beads: {dt:?}");
@@ -1119,11 +1320,11 @@ mod tests {
     #[tokio::test]
     async fn list_unadvertised_condition_is_limit_exceeded() {
         let s = scope().await;
-        s.put(ResourceId::head(Scope::This, Id("a".into())), body("Task", r#"{"tags":["x"]}"#)).await.unwrap();
+        s.put(ResourceId::head(Scope::This, Id("a".into())), body("Task", r#"{"tags":["x"]}"#), Guards::default()).await.unwrap();
         // pg advertises Compare/Matches/Has/Missing/IsType — NOT Contains. A Contains condition is
         // within the advertised `list` op but exceeds its advertised condition set → over-limit
         // (LimitExceeded), not not_implemented and not a generic Unprocessable.
-        let filter = ListFilter(vec![ListCondition::Contains {
+        let filter = Filter(vec![ListCondition::Contains {
             field: FieldPath(vec!["properties".into(), "tags".into()]),
             value: RawJson(Bytes::from(b"\"x\"".to_vec())),
         }]);
@@ -1141,7 +1342,7 @@ mod tests {
     #[tokio::test]
     async fn edges_derived_from_ref_property() {
         let s = scope().await;
-        s.put(ResourceId::head(Scope::This, Id("A".into())), dep("B")).await.unwrap();
+        s.put(ResourceId::head(Scope::This, Id("A".into())), dep("B"), Guards::default()).await.unwrap();
         let edges = s.edges_from("A").await.unwrap();
         assert_eq!(edges, vec![("dependsOn".to_string(), "B".to_string(), "dependsOn".to_string())]);
     }
@@ -1149,7 +1350,7 @@ mod tests {
     #[tokio::test]
     async fn self_loop_rejected() {
         let s = scope().await;
-        let r = s.put(ResourceId::head(Scope::This, Id("X".into())), dep("X")).await;
+        let r = s.put(ResourceId::head(Scope::This, Id("X".into())), dep("X"), Guards::default()).await;
         assert!(matches!(r, Err(BdpError::Conflict(ConstraintViolation::Cycle { .. }))), "got {r:?}");
         // the write rolled back: X was never committed
         let got = s.get(&ResourceId::head(Scope::This, Id("X".into())), None).await;
@@ -1159,11 +1360,11 @@ mod tests {
     #[tokio::test]
     async fn cycle_rejected_and_rolled_back() {
         let s = scope().await;
-        s.put(ResourceId::head(Scope::This, Id("A".into())), dep("B")).await.unwrap();
-        s.put(ResourceId::head(Scope::This, Id("B".into())), dep("C")).await.unwrap();
-        s.put(ResourceId::head(Scope::This, Id("C".into())), body("Task", "{}")).await.unwrap();
+        s.put(ResourceId::head(Scope::This, Id("A".into())), dep("B"), Guards::default()).await.unwrap();
+        s.put(ResourceId::head(Scope::This, Id("B".into())), dep("C"), Guards::default()).await.unwrap();
+        s.put(ResourceId::head(Scope::This, Id("C".into())), body("Task", "{}"), Guards::default()).await.unwrap();
         // C -> A would close A -> B -> C -> A
-        let r = s.put(ResourceId::head(Scope::This, Id("C".into())), dep("A")).await;
+        let r = s.put(ResourceId::head(Scope::This, Id("C".into())), dep("A"), Guards::default()).await;
         assert!(matches!(r, Err(BdpError::Conflict(ConstraintViolation::Cycle { .. }))), "got {r:?}");
         // C's failed write rolled back: no edge from C
         assert!(s.edges_from("C").await.unwrap().is_empty());
@@ -1174,14 +1375,14 @@ mod tests {
         let s = scope().await;
         let n = 200usize;
         for i in 0..n {
-            s.put(ResourceId::head(Scope::This, Id(format!("n{i}").into())), dep(&format!("n{}", i + 1)))
+            s.put(ResourceId::head(Scope::This, Id(format!("n{i}").into())), dep(&format!("n{}", i + 1)), Guards::default())
                 .await
                 .unwrap();
         }
-        s.put(ResourceId::head(Scope::This, Id(format!("n{n}").into())), body("Task", "{}")).await.unwrap();
+        s.put(ResourceId::head(Scope::This, Id(format!("n{n}").into())), body("Task", "{}"), Guards::default()).await.unwrap();
         // close the loop: n{n} -> n0 makes the whole chain cyclic
         let t = std::time::Instant::now();
-        let r = s.put(ResourceId::head(Scope::This, Id(format!("n{n}").into())), dep("n0")).await;
+        let r = s.put(ResourceId::head(Scope::This, Id(format!("n{n}").into())), dep("n0"), Guards::default()).await;
         let elapsed = t.elapsed();
         assert!(matches!(r, Err(BdpError::Conflict(ConstraintViolation::Cycle { .. }))), "got {r:?}");
         println!("acyclicity: a back-edge over a {n}-deep chain was rejected in {elapsed:?}");
@@ -1192,15 +1393,15 @@ mod tests {
     #[tokio::test]
     async fn list_empty_and_compare() {
         let s = scope().await;
-        s.put(ResourceId::head(Scope::This, Id("a".into())), body("Task", r#"{"status":"open"}"#)).await.unwrap();
-        s.put(ResourceId::head(Scope::This, Id("b".into())), body("Task", r#"{"status":"closed"}"#)).await.unwrap();
-        s.put(ResourceId::head(Scope::This, Id("c".into())), body("Task", r#"{"status":"open"}"#)).await.unwrap();
+        s.put(ResourceId::head(Scope::This, Id("a".into())), body("Task", r#"{"status":"open"}"#), Guards::default()).await.unwrap();
+        s.put(ResourceId::head(Scope::This, Id("b".into())), body("Task", r#"{"status":"closed"}"#), Guards::default()).await.unwrap();
+        s.put(ResourceId::head(Scope::This, Id("c".into())), body("Task", r#"{"status":"open"}"#), Guards::default()).await.unwrap();
         // empty filter -> all current
-        let all = s.list(&ListFilter::default(), Page::default()).await.unwrap().value.unwrap();
+        let all = s.list(&Filter::default(), Page::default()).await.unwrap().value.unwrap();
         assert_eq!(all.len(), 3);
         assert!(all.iter().all(|r| r.rev.is_some()), "list returns pinned refs");
         // status == "open" -> a, c (ordered by id)
-        let f = ListFilter(vec![ListCondition::Compare {
+        let f = Filter(vec![ListCondition::Compare {
             field: FieldPath(vec!["properties".into(), "status".into()]),
             op: CompareOp::Eq,
             value: RawJson(Bytes::from(r#""open""#.to_string())),
@@ -1213,16 +1414,16 @@ mod tests {
     #[tokio::test]
     async fn list_has_missing_type_limit() {
         let s = scope().await;
-        s.put(ResourceId::head(Scope::This, Id("x".into())), body("Task", r#"{"assignee":"kai"}"#)).await.unwrap();
-        s.put(ResourceId::head(Scope::This, Id("y".into())), body("Bug", "{}")).await.unwrap();
+        s.put(ResourceId::head(Scope::This, Id("x".into())), body("Task", r#"{"assignee":"kai"}"#), Guards::default()).await.unwrap();
+        s.put(ResourceId::head(Scope::This, Id("y".into())), body("Bug", "{}"), Guards::default()).await.unwrap();
         let ids = |v: Vec<ResourceId>| v.iter().map(|r| r.id.0.to_string()).collect::<Vec<_>>();
-        let has = ListFilter(vec![ListCondition::Has { field: FieldPath(vec!["properties".into(), "assignee".into()]) }]);
+        let has = Filter(vec![ListCondition::Has { field: FieldPath(vec!["properties".into(), "assignee".into()]) }]);
         assert_eq!(ids(s.list(&has, Page::default()).await.unwrap().value.unwrap()), vec!["x".to_string()]);
-        let missing = ListFilter(vec![ListCondition::Missing { field: FieldPath(vec!["properties".into(), "assignee".into()]) }]);
+        let missing = Filter(vec![ListCondition::Missing { field: FieldPath(vec!["properties".into(), "assignee".into()]) }]);
         assert_eq!(ids(s.list(&missing, Page::default()).await.unwrap().value.unwrap()), vec!["y".to_string()]);
-        let is_bug = ListFilter(vec![ListCondition::IsType { r#type: RelativeId("Bug".into()), exact: false }]);
+        let is_bug = Filter(vec![ListCondition::IsType { r#type: RelativeId("Bug".into()), exact: false }]);
         assert_eq!(ids(s.list(&is_bug, Page::default()).await.unwrap().value.unwrap()), vec!["y".to_string()]);
-        let limited = s.list(&ListFilter::default(), Page { limit: Some(1), ..Default::default() }).await.unwrap().value.unwrap();
+        let limited = s.list(&Filter::default(), Page { limit: Some(1), ..Default::default() }).await.unwrap().value.unwrap();
         assert_eq!(limited.len(), 1);
     }
 
@@ -1238,9 +1439,9 @@ mod tests {
         let s = scope().await;
         // chain a -> b -> c -> d (each dependsOn the next)
         for (id, to) in [("a", "b"), ("b", "c"), ("c", "d")] {
-            s.put(ResourceId::head(Scope::This, Id(id.into())), dep(to)).await.unwrap();
+            s.put(ResourceId::head(Scope::This, Id(id.into())), dep(to), Guards::default()).await.unwrap();
         }
-        s.put(ResourceId::head(Scope::This, Id("d".into())), body("Task", "{}")).await.unwrap();
+        s.put(ResourceId::head(Scope::This, Id("d".into())), body("Task", "{}"), Guards::default()).await.unwrap();
         let a = ResourceId::head(Scope::This, Id("a".into()));
         let d = ResourceId::head(Scope::This, Id("d".into()));
         // forward transitive closure from a -> b, c, d
@@ -1259,11 +1460,11 @@ mod tests {
         let s = scope().await;
         let n = 500usize;
         for i in 0..n {
-            s.put(ResourceId::head(Scope::This, Id(format!("n{i}").into())), dep(&format!("n{}", i + 1)))
+            s.put(ResourceId::head(Scope::This, Id(format!("n{i}").into())), dep(&format!("n{}", i + 1)), Guards::default())
                 .await
                 .unwrap();
         }
-        s.put(ResourceId::head(Scope::This, Id(format!("n{n}").into())), body("Task", "{}")).await.unwrap();
+        s.put(ResourceId::head(Scope::This, Id(format!("n{n}").into())), body("Task", "{}"), Guards::default()).await.unwrap();
         let t = std::time::Instant::now();
         let reached = s
             .walk(&ResourceId::head(Scope::This, Id("n0".into())), Some("dependsOn"), None, Direction::Forward, None)
@@ -1279,10 +1480,10 @@ mod tests {
     #[tokio::test]
     async fn changes_reads_the_append_log() {
         let s = scope().await;
-        s.put(ResourceId::head(Scope::This, Id("x".into())), body("Task", r#"{"n":1}"#)).await.unwrap(); // create
-        s.put(ResourceId::head(Scope::This, Id("x".into())), body("Task", r#"{"n":2}"#)).await.unwrap(); // update
-        s.put(ResourceId::head(Scope::This, Id("y".into())), body("Task", "{}")).await.unwrap(); // create
-        s.delete(ResourceId::head(Scope::This, Id("y".into())), None).await.unwrap(); // delete
+        s.put(ResourceId::head(Scope::This, Id("x".into())), body("Task", r#"{"n":1}"#), Guards::default()).await.unwrap(); // create
+        s.put(ResourceId::head(Scope::This, Id("x".into())), body("Task", r#"{"n":2}"#), Guards::default()).await.unwrap(); // update
+        s.put(ResourceId::head(Scope::This, Id("y".into())), body("Task", "{}"), Guards::default()).await.unwrap(); // create
+        s.delete(ResourceId::head(Scope::This, Id("y".into())), Guards::default()).await.unwrap(); // delete
 
         let res = s.changes(Page::default(), None, None).await.unwrap();
         let events = res.value.unwrap();

@@ -29,10 +29,10 @@ const DEFAULT_CONN: &str = "host=localhost port=5433 user=postgres password=bdp 
 
 fn body(kind: &str, props: serde_json::Value) -> CreateBody {
     CreateBody {
-        kind: Kind(kind.into()),
-        r#type: ResourceId::head(Scope::Named(ScopeName("types".into())), Id(kind.into())),
-        properties: RawJson(Bytes::from(serde_json::to_vec(&props).unwrap())),
-        metadata: RawJson::default(),
+        authority: Some(ResourceId::head(Scope::Named(ScopeName("types".into())), Id(kind.into()))),
+        r#type: Kind(kind.into()),
+        body: RawJson(Bytes::from(serde_json::to_vec(&props).unwrap())),
+        metadata: None,
     }
 }
 
@@ -65,7 +65,7 @@ async fn main() {
         let kind = if i % 5 == 0 { "issue/bug" } else { "issue/task" };
         let status = if i % 2 == 0 { "open" } else { "closed" };
         let props = serde_json::json!({ "status": status, "title": format!("issue {i}"), "blocks": blocks });
-        s.put(ResourceId::head(Scope::This, Id(format!("n{i}").into())), body(kind, props))
+        s.put(ResourceId::head(Scope::This, Id(format!("n{i}").into())), body(kind, props), Guards::default())
             .await
             .unwrap_or_else(|e| panic!("put n{i}: {e:?}"));
     }
