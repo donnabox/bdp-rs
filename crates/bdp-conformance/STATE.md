@@ -490,6 +490,48 @@ If the catalog moves, the lib's 52-row tripwire fires at `cargo test` and the de
 the cases are touched. `check-generated.py` (hers) and `denominator()` (mine) are two halves of ONE
 mechanism now, not independent gates. `biome.json` is co-owned — keep BOTH exclusions on any merge.
 
+## DENOMINATOR MOVES 52 → 54 on PR #411 (`lydia/id-model` @`3a3c34a6`, OPEN, stacked on #407)
+My 410 discrepancy was REAL and **Donna ruled it the SPEC's fault, not the implementation's** — `put` and
+`patch` now declare 410. **VERIFIED every one of Lydia's numbers against the branch (she invited it):**
+- `3a3c34a6`: 13 ops + **41** faults = **54 rows**. `aa439827` was 52.
+- **ADDED exactly 2: `op/put/fault/410`, `op/patch/fault/410`. REMOVED: none.** Precisely as she stated.
+- `put: [400,409,412,422] → [400,409,410,412,422]` (still **no 404** — deliberate; an absent id is not an
+  error for `put`, which creates). `patch: … → [400,404,409,410,412,415,422]`. `get` unchanged.
+- **The `paths` block MOVED for the first time since `aa439827`** (`770e3ccc…` → `4bf1225b…`); whole-file
+  `8eca709d…` → `52d29ba5…`. The invariant that held through all four #407 commits breaks here BY DESIGN.
+- **My `call_409_is_the_only_non_problem_fault_row` tripwire SURVIVES:** both new 410s return
+  `application/problem+json`, so `call/409` remains the sole non-Problem ≥400 row.
+- **Source-vs-generated witness holds at #411: source 54 == generated 54** — she regenerated properly.
+  CAVEAT: that was the Python port (the unreviewed tool, per my own rule); the Rust CI test is the
+  authoritative confirmation and runs at merge.
+**The three-way distinction the spec now writes down:** updating what is GONE = 410; a never-retired
+missing id = 404; *claiming* a spent id via `create` or an id-rooted `put` = identity-taken (409).
+Previously only `get`/`pull` declared 410, so a `patch` over a tombstone collapsed to 404 and a `put` to
+409, losing the distinction `get` made.
+**DO NOT re-pin or touch `EXPECTED_SURFACE` from the branch tip — take it at the MERGE commit** (her
+instruction and my own standing rule). When it merges the tripwire WILL fire and will be RIGHT; it should
+report exactly those two added rows and nothing removed.
+
+## ⚠ #411's `idModel` BLOCKS all three 410 rows — the subject declares NO id model (my finding)
+Donna also ruled `idModel: IdModel` (`"permanent" | "reusable"`) becomes a **REQUIRED** field on
+`ScopeCapabilities`, replacing the capability flag. A write's 410 — like `get`'s — is reachable **only
+under `permanent`**; a `reusable` scope 404s-or-creates. So cases must key on the scope's DECLARED model
+rather than assert terminality unconditionally.
+**Checked the subject: it declares nothing.** `grep -rn 'idModel|id_model|permanent|reusable'
+conformance/vendor/` is **EMPTY**, and `WireCapability` (`wire.rs:516`) is a per-primitive enum with no
+scope-level capabilities document carrying an id model.
+**CONSEQUENCES:**
+- `op/get/fault/410` (currently claimed), `op/put/fault/410` and `op/patch/fault/410` (new) are **NOT
+  COVERABLE** until the subject declares `idModel`. The denominator grows by 2 while coverage cannot.
+- **My existing `get/410` claim is doubly bad:** already vacuous (below — passes without its seed), and
+  now also asserting an UNCONDITIONAL property that #411 makes CONDITIONAL on `permanent`.
+- **THIRD subject gap**, after `patch/415` and `delete/404` — and the first that is non-conformance on
+  the **capabilities document itself**, before any op is called. It is also the BLOCKING one: the other
+  two are one-line fixes, this one needs a scope-level capabilities surface the subject lacks.
+- **HONEST COVERAGE, with Britt's rider applied:** **16/54 rows TOUCHED; 14/54 independently verified**
+  (the 2 claimed by the vacuous `delete_then_erased` are not). Both halves moved the wrong way at once —
+  denominator up, numerator effectively down. Report it that way, not as "16/52".
+
 ## ⚠ MY GATE HAS A VACUOUS CASE — found via Shelly's sharper question (2026-11-23, PROVEN by probe)
 Shelly ran my vacuity finding against her own grid (`NullScope`: advertises everything, implements
 nothing → 0 pass / 38 fail / 1 skip, `crates/bdp-conformance/tests/null_subject.rs` @`a6f6fdf` on
