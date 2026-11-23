@@ -61,14 +61,20 @@ build tier-1 directly into this worktree (new `connie/conformance-*` branch → 
 **TIER-1 GATE BUILT (Donna greenlit 2026-11-23) — pushed to #404 (commit 231e2b24).** New `gate` crate in
 the bdp worktree: `bdp_gate::denominator()` parses the vendored pinned v0.2.3 OpenAPI → the 52-row surface
 (13 ops + 39 ≥400 faults; asserts 13 ops & 52 rows). `gate/tests/gate.rs` runs wire-level cases black-box
-over HTTP vs InMemScope, covering **7/52** (op create/get/put/delete + create-409, get-404, get-410); green,
-0 warnings; CI runs `cargo test -p bdp-gate`. `fail-if-no-coverage` gated by `BDP_GATE_STRICT` (non-blocking
-while filling). Pin = v0.2.3 #405 @7aaecec2 (RE-PIN to #405 merge commit when it lands). NEXT (increment 2):
-extend the wire reference to route list/export/import/patch (currently not_implemented over the wire) + add
-raw-HTTP cases for protocol faults (400/405/406/415) + the 5 unimplemented primitives (pull/push/call/cancel/
-revisions); the 52-vs-51 denominator diff (attribute to 0.2.3 deltas) is also mine. Findings this build:
-InMemScope `delete` is idempotent (no delete/404); vendored `bdp-protocol` Server routes only a subset of
-primitives over the wire.
+over HTTP vs InMemScope. Green, 0 warnings; CI runs `cargo test -p bdp-gate`. `fail-if-no-coverage` gated by
+`BDP_GATE_STRICT` (non-blocking while filling). Pin = v0.2.3 #405 @7aaecec2 (RE-PIN to #405 merge commit).
+- **Increment 1 (commit 231e2b24): 7/52.** Increment 2 (commit 2693ba01): **16/52**, three case families —
+  typed happy-path (op create/get/put/patch/delete), typed semantic faults (create/409, get/404, get/410,
+  patch/404, patch/412, delete/412), and RAW-HTTP protocol faults via `bdp_protocol::http::send`
+  (get/400, create/400, put/400, delete/400, patch/422; the Server's wire validation the typed client
+  can't reach).
+- **DECISION POINT to push past ~16/52 (for Donna/Lydia):** ~20 of the remaining 36 rows need the reference
+  to route/implement 8 more primitives (list, export, import, pull, push, call, cancel, revisions) — the
+  Server leaves them "unmapped in the spike" (501) and RemoteScope has no client method. That means FORKING
+  the vendored crates (reopens vendor-vs-purpose-built) OR improving upstream bdp-protocol/bdp-inmem +
+  re-vendoring (backend lane). The other ~16 are faults on routed ops needing more raw-HTTP probes
+  (406/415/other 409s) or not producible (InMemScope `delete` is idempotent → no delete/404).
+- Also mine: the 52-vs-51 denominator diff (attribute to 0.2.3 deltas).
 
 ## Branch / remote (SETTLED with Lydia, 2026-11-19)
 Donna: "your work goes into the bdp repo; work with Lydia on the branch/remote system. Simpler is better."
