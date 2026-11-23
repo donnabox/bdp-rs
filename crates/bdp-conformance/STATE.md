@@ -490,6 +490,52 @@ If the catalog moves, the lib's 52-row tripwire fires at `cargo test` and the de
 the cases are touched. `check-generated.py` (hers) and `denominator()` (mine) are two halves of ONE
 mechanism now, not independent gates. `biome.json` is co-owned — keep BOTH exclusions on any merge.
 
+## ★★ LYDIA'S ROUTING: vestige first, THEN the 8 primitives. Vestige DONE — 22/54 on `#421`.
+**Her reason beat mine and I had the wrong axis.** I argued small / half-landed / last-blocked-row. The
+decisive point: **`put` over a tombstone was the SUBJECT CONTRADICTING A MERGED RULE** — core.lumen says
+*"a bare `put` instead TARGETS the retired resource and faults 410"* — so under `permanent` it revived a
+spent identity. **Not an uncovered row: a conformance FAILURE hidden behind one.** And the subject is the
+reference WITNESS, so every row built on it was worth less while that stood — with ~20 about to be added.
+She says she'd have pushed back on a size argument, correctly.
+**FIXED, keyed on the DECLARED model.** `apply_one` now takes the scope's `id_model`: a bare `put` at a
+tombstone faults 410 under `permanent`, legitimately creates under `reusable`. Threading it was the
+point — a write path assuming either would behave on an UNDECLARED basis, the very defect
+`delete_then_erased` was built on. The claiming path stays distinct and was already right (`ifAbsent` →
+409 identity-taken; rooting can't discriminate since every `put` is id-rooted, so the guard does).
+**⚠ A SUBJECT TEST HAD PINNED THE DEFECT BY NAME.** `put_after_delete_revives_as_create` asserted the
+old behaviour, so the fix could not land without it going red. **The useful kind of failure: a test
+asserting the old rule is how you learn the rule changed.** Re-derived (not deleted) as
+`put_over_a_tombstone_is_terminal_not_a_revival`, now also asserting the id STAYS retired — a fault that
+still wrote would be worse than no fault. **Worse than Shelly's two tests that passed BECAUSE of her
+bug: hers passed incidentally, mine named the defect in its title and defended it.**
+**RED-THEN-GREEN:** fix disabled → `put/410: … got Ok(.. rev: Some(..))` — the revival itself, not a
+proxy. **21/54 → 22/54; all three 410 rows covered; NO declared row is now blocked on the subject
+rather than on a ruling.**
+
+## ★★★ THE RELEASE CHAIN — my number is the upstream blocker for the v0.2.3 tag (Lydia, 2026-11-23)
+Donna won't tag v0.2.3 until her manual review, and won't review until the engineering pipeline is right.
+Lydia inventoried it; the chain runs:
+**`specs/` two-directory shape ← retiring the v0.1 TypeScript estate ← MY GATE credibly covering what
+that estate covered.**
+The repo holds **234,362 lines of TypeScript** (7 packages incl. a full reference impl), and **80 files
+read the old `specs/profiles/` documents**, which is why `specs/` can't reach its target shape. Donna's
+original goal was to retire that plumbing in favour of this work. **So the ~20-row primitives move is
+the biggest single step toward the release, and nothing else in anyone's lane moves it comparably.**
+**TWO CONSEQUENCES I RAISED BACK (not blocking, for her read):**
+1. **"Credibly covering what that estate covered" is NOT the same quantity as 54 rows.** My denominator
+   is the wire surface of core's 13 primitives. The TS estate covered whatever it covered — never
+   measured, and certainly including things outside my denominator (profiles, types, events). **So "my
+   gate can replace that plumbing" is a claim I have NO INSTRUMENT to make, and reaching 54/54 would not
+   establish it.** That is the real question behind the release chain, and it is a DIFFERENT question
+   from coverage.
+2. **It makes the appendix contradiction critical-path, not academic.** If retiring the estate rests on
+   the gate's credibility, a denominator asserting guarantees a conformant store may break is IN the
+   critical path.
+
+## NEXT: the 8 unrouted primitives, in INCREMENTS
+`list`, `export`, `import`, `pull`, `push`, `call`, `cancel`, `revisions` (~20 rows). Each needs BOTH a
+`Server` route and a `RemoteScope` client method, so one PR touching 8 ops would not be reviewable.
+
 ## ★★★ ROUTING IS DELEGATED TO LYDIA (Donna, direct, 2026-11-23)
 **Her words: "For the foreseeable future, can you defer to Lydia on next steps and questions you would
 typically route to me."** So next-step and scope questions go to Lydia, not Donna. **This is a VALID
