@@ -490,6 +490,48 @@ If the catalog moves, the lib's 52-row tripwire fires at `cargo test` and the de
 the cases are touched. `check-generated.py` (hers) and `denominator()` (mine) are two halves of ONE
 mechanism now, not independent gates. `biome.json` is co-owned — keep BOTH exclusions on any merge.
 
+## ★★★ STEPS 3-4 DONE (on `#423`): legacy binding retired. **COST IS 2 ROWS, NOT 4.**
+Lydia routed **(b)** — do it now, record the loss — over my (a). Her reason beat mine: **holding step 3
+does not remove the `:verb` convention from main, only delays it**, so (a) keeps a non-conformant
+binding live AND blocks the fix = (c)'s trade at a slower pace. She poses the spec question to Donna in
+PARALLEL, not as a gate.
+**WHAT WENT:** `POST /` + `GET /` as create/list (both fenced); the `id:verb` convention entirely (a
+`:` is now an ordinary id char); the sub-path convention, which **STOLE IDS** — 6 ids addressable again.
+**WHAT STAYS on `:verb`, deliberately:** discovery, `apply`, `eval`, `resolve-alias`. The generated
+OpenAPI's 9 paths cover the 13 primitives and **bind none of those**, so they are the subject's own
+surface; not moved to a convention the spec never chose for them. (Flagged to Lydia in case she wants
+them moved.)
+**⇒ THE COST IS 2, AND THE DIFFERENCE IS THE LESSON.** `get/400` + `delete/400` lose their producer.
+**`create/400` + `put/400` SURVIVED** — they malform the **BODY** on a valid route (a real producer),
+while the retired two malformed the **ID** (a producer only because of the convention). **I predicted
+4 at risk; RUNNING IT showed 2.** Malformed-body and malformed-id looked like one producer class and
+were two, only one convention-dependent. **20 → 18 on this branch; 22 → 20 once #421 lands.**
+**TWO PROTOTYPE TESTS RE-DERIVED (3rd instance today of a test defending what it documented).** They
+were the convention COMPARISON evidence, and one asserted the collision as a KNOWN defect:
+`assert_eq!(parse("GET","/export").0, Route::ScopeExport); // wanted Get("export")!`
+It knew the convention stole ids, pinned it in a test, and nobody came back. Now assert the resolution.
+
+## ★★★ APPENDIX D.8 IS THE STATUS→PRODUCER TABLE — Lydia's 18 VERIFIED by a route my search missed
+**D.8 names producers for `404`, `405`, `409`, `410`, `412`, `415`. It names NONE for `400`, `406`,
+`422` = 11 + 2 + 5 = 18 rows = 44% of the 41 fault rows.** Her figure exactly, reached independently.
+**MY INSTRUMENT WAS WRONG:** I counted backtick-quoted mentions (`` `412` `` etc.) and got 0 for 412 and
+422 — but D.8 writes statuses UNQUOTED, so I missed the whole table. Her conclusion was right by a route
+my search could not see. (And `406` is the starkest: 2 rows, zero prose, and my own probe found
+`Accept: application/xml` → **200** — declared, undefined AND unimplemented.)
+**TWO THINGS D.8 ALSO SETTLES:**
+1. **My fence's 404-for-unknown-action is directly grounded** — D.8: *"404 … an unknown action to the
+   right of the `/-/` fence."* Implemented from the fence clause; it is in the producer table too.
+2. **Line 1973: *"4xx/5xx — any fault — the body is the Problem, carried at the Problem's own
+   status."*** ⇒ **the open-endedness I found on `call` applies to EVERY operation.** The declared fault
+   lists are a SUBSET of the reachable ones BY DESIGN, so this denominator measures the **declared**
+   surface and structurally cannot measure the **reachable** one. Stronger than my `call`-only version.
+**HER OWN AUDIT'S SELF-CORRECTION, which is sharper than my misfiling:** her first pass computed mention
+counts and printed a VERDICT column saying `400` was GROUNDED on 6 mentions. **Count right, verdict
+wrong — a mention is not a definition** (3 of the 6 were a counting note about `call/409`). The positive
+control proved the SEARCH worked; nothing proved the QUESTION was right. Mine (`SCOPE_INDEPENDENT_ROWS`
+read as "protocol layer" when it meant "produced by a convention") was a true observation under the
+wrong heading; **hers was a working instrument pointed at the wrong predicate.**
+
 ## ★ MERGE AUTHORITY IS **NOT** INSIDE DONNA'S DELEGATION — Lydia declined it, correctly
 She gives the order (**#421 first**) but refuses the merge button. **Her reasoning, and the part that
 makes it binding rather than cautious:** Donna's delegation is *"next steps and questions you would
