@@ -490,6 +490,48 @@ If the catalog moves, the lib's 52-row tripwire fires at `cargo test` and the de
 the cases are touched. `check-generated.py` (hers) and `denominator()` (mine) are two halves of ONE
 mechanism now, not independent gates. `biome.json` is co-owned — keep BOTH exclusions on any merge.
 
+## ★ MERGE AUTHORITY IS **NOT** INSIDE DONNA'S DELEGATION — Lydia declined it, correctly
+She gives the order (**#421 first**) but refuses the merge button. **Her reasoning, and the part that
+makes it binding rather than cautious:** Donna's delegation is *"next steps and questions you would
+typically route to me"* = **which work, in what order**. Merging is outward, hard to reverse, and Donna
+has **personally approved every merge today — four separate times** (#407/#408/#410/#412, #413, #415,
+#416). Four approvals in hours is a pattern, not an omission.
+**And she applied the test in the direction AGAINST her own convenience:** an hour earlier she had acted
+on a relayed standing instruction that *granted* her authority over the storage lane, without checking —
+and it had been **misdelivered**; she issued two rulings before the retraction. The rule she took from
+it: **a relayed instruction that EXPANDS what you may decide gets the same scrutiny as one that
+constrains it**, and the test is *"would I check this if it went the other way."* **I would have
+accepted a merge from her and been wrong to.**
+⇒ **STANDING: merges go to Donna, not Lydia.** Routing/next-steps/scope = Lydia. Merge = Donna.
+Verified #421's lanes MYSELF rather than take her tick — identical: 9/9, all non-zero (`implementation`
+137s, `gate` 16s, Vitest 220/312/336/399s, `specification` 26s, `changes` 7s, `verify` 3s), no skips.
+#423 at 5/8 done, none failed.
+
+## ✎ THE PROTOTYPE FAILURE MODE — generalised (my refinement of her category)
+She: *"a clearly-labelled temporary thing that nothing ever came back for"* — worse than a hidden one,
+because nothing was concealed so there is **no detection mechanism to add**.
+**MY ADDITION: the label actively SUPPRESSED scrutiny.** The `Style` enum made three competing
+conventions look like a deliberate, ongoing comparison — so a reader concluded the ambiguity was
+**known and managed** rather than stale. **A prototype that documents itself as a prototype reads as
+under control.** Nothing came back for it not through oversight but through a **false signal of
+ownership**.
+⇒ **The fix is not detection: closing a question must RETIRE THE ARTEFACT IN THE SAME CHANGE**, or the
+artefact outlives the decision and keeps asserting the old one.
+**THREE INSTANCES OF THE SAME THING TODAY**, all honest descriptions of a temporary state left behind
+after the state changed, still shaping behaviour:
+1. `put_after_delete_revives_as_create` — a test whose title named the defect and defended it;
+2. the `bdp-inmem` `StorageClass` placeholder — it literally said *"this is the value that surface will
+   read"* and then nobody read it;
+3. the `route.rs` binding-convention prototype — three conventions, none of them the one 0.2.3 chose.
+
+## ⛔ STILL OPEN WITH LYDIA: the `400` row-loss call (step 3 blocked on it)
+**(a)** route the 400s to Donna as a spec question, hold step 3 *(my lean — the `delete/404` precedent
+says the answer is a ruling naming the producer, and (b) first means reporting a drop a ruling may
+immediately reverse)*; **(b)** do step 3 now, report **18/54**, four rows → uncovered-with-reason
+*(virtue: the gate stops claiming rows it cannot honestly claim, which by her own standard outweighs the
+count)*; **(c)** keep the `:verb` convention alive to keep four rows green — **argued against**: it is
+the fourth convention beside the three she told me to replace.
+
 ## ★★★ `400` IS DECLARED ON 11 OF 13 OPS AND THE SPEC NAMES A PRODUCER FOR NONE OF THEM
 Found while scoping step 3 (retiring the legacy binding). **This gates step 3 and is bigger than it.**
 - **11 ops declare `400`:** create, delete, export, get, import, list, patch, pull, push, put,
