@@ -471,10 +471,10 @@ impl PgScope {
                 // BOTH this backend and inmem; bdp-fs was already correct. Same family as the
                 // resurrection vestige.
                 //
-                // OPEN, NOT DECIDED HERE: whether (a) should instead FAULT `NotFound` (404). The spec
-                // declares 404 on `delete` and this is its only natural producer; `delete` is also
-                // declared idempotent, which argues for the quiet no-op. Routed rather than guessed —
-                // the no-op is correct under EITHER reading, and the change is one line once ruled.
+                // (a) WAS open — faulting `404` against a quiet no-op — and was routed rather than
+                // guessed. Donna ruled for the fault, and the merged text settles it: "Deleting an
+                // id that NEVER existed is a different case and faults `404`". The arm below is the
+                // ruling, not the no-op this comment used to describe.
                 match &head {
                     // NOW FAULTS 404 (Donna's ruling): `delete` of an id that never existed is `NotFound`, and
                     // still mints nothing. The quiet no-op was my own reading of "idempotent" and she ruled

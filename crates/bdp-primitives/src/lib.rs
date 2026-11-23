@@ -587,18 +587,37 @@ impl ScopeCapabilities {
     /// tell "never existed" from "already retired", and so under which the never-existed `404` is
     /// reachable at all?
     ///
-    /// EITHER trait suffices in principle: `Versioned` keeps the tombstone revision, `Permanent`
-    /// keeps the retired-id accounting. **Whether `Versioned` + `Reusable` is even a legal pair is
-    /// an OPEN ruling** — it appears to contradict `revisions` ("the history of one resource"), since
-    /// a scope keeping a tombstone revision and then re-admitting the id would return the history of
-    /// two unrelated resources. If that pair is forbidden this reduces to `id_model == Permanent`.
+    /// RULED (bdp#416, merged `c511f88c`): the key is `Permanent` ALONE. `delete`'s normative text
+    /// now reads "a `permanent` scope retains a record of every retirement (the retired-id
+    /// accounting) and MUST fault `404` for an id that never existed"; the `versioned` disjunct is
+    /// gone from it, because `versioned` + `reusable` is FORBIDDEN — such a scope would keep a
+    /// tombstone revision and then re-admit the id, so `revisions` at that id would answer with the
+    /// history of two unrelated resources, contradicting its own definition. So `versioned` ⇒
+    /// `permanent`, and the retirement record is always the id accounting.
     ///
-    /// Written as the disjunction deliberately, because it is correct under EITHER answer. Note that
-    /// no subject in this workspace can distinguish the two keys — the three backends sit on the
-    /// DIAGONAL of the model matrix (versioned+permanent, unversioned+reusable), so a green suite
-    /// would confirm the narrow key just as readily. See `bdp-conformance/tests/conformance.rs`.
+    /// This was written as `versioned || permanent` while that pair's legality was an OPEN ruling,
+    /// deliberately, because the disjunction is correct under EITHER answer. The ruling makes it
+    /// correct-but-REDUNDANT, so retiring the disjunct is a simplification and not a behaviour
+    /// change: on each of the three legal cells the two expressions agree —
+    ///
+    /// ```text
+    ///                   versioned || permanent     permanent
+    ///   V + P                  true                 true
+    ///   U + P                  true                 true
+    ///   U + R                  false                false
+    ///   V + R                  FORBIDDEN — not a scope either expression may be asked about
+    /// ```
+    ///
+    /// The disjunct only ever differed on the cell that no longer exists.
+    ///
+    /// STILL UNTESTED, and not fixed by this: no subject in this workspace exercises `U + P`, where
+    /// the id accounting is the ONLY retirement record. The three backends sit on the DIAGONAL
+    /// (`V+P`, `V+P`, `U+R`), so a green suite cannot tell this key from a mechanism that consults
+    /// the revision log — which is exactly how `bdp-inmem` and `bdp-postgres` answer the `404`
+    /// today (no `head` row ⇒ `NotFound`, and `head` is the last revision). That technique does not
+    /// generalise into `U + P` at all. See `bdp-conformance/tests/conformance.rs`.
     pub fn retains_retirement_record(&self) -> bool {
-        self.revision_model == RevisionModel::Versioned || self.id_model == IdModel::Permanent
+        self.id_model == IdModel::Permanent
     }
 }
 

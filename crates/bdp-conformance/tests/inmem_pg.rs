@@ -15,7 +15,6 @@ use bdp_conformance::report::Report;
 use bdp_conformance::transport::run_direct;
 use bdp_conformance::{cases, Subject};
 use bdp_inmem::InMemScope;
-use bdp_primitives::Scope;
 
 const PG_CONN: &str = "host=localhost port=5433 dbname=bdp user=postgres password=bdp";
 const PG_MIGRATION: &str = include_str!("../../bdp-postgres/migrations/0001_init.sql");

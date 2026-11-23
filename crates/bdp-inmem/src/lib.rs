@@ -424,12 +424,11 @@ fn apply_one(store: &mut Store, scope_name: &str, w: &Write, txn: &str, journal:
             // also falsely satisfied her `op/delete` and `op/get/fault/410` rows, since a case could
             // delete a never-created id and still see a 410. Same family as the resurrection vestige.
             //
-            // OPEN, NOT DECIDED HERE: whether (a) should instead FAULT `NotFound` (404). The spec
-            // declares 404 on `delete` and this is its only natural producer, which argues for it;
-            // `delete` is also declared idempotent, which argues for the quiet no-op. Both readings
-            // are live, the fix is one line in each backend once ruled, and guessing would bake a
-            // guess into three implementations — so it is routed, and the no-op below is the
-            // behaviour that is correct under EITHER reading.
+            // (a) WAS open — faulting `404` against a quiet no-op — and was routed rather than
+            // guessed. Donna ruled for the fault, and the merged text settles it: "Deleting an id
+            // that NEVER existed is a different case and faults `404`, because an absent target is
+            // not a resource to retire". The arm below is the ruling, not the no-op this comment
+            // used to describe.
             match &head {
                 // NOW FAULTS 404 (Donna's ruling): `delete` of an id that never existed is `NotFound`, and
                 // still mints nothing. The quiet no-op was my own reading of "idempotent" and she ruled

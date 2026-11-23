@@ -352,11 +352,20 @@ fn no_change_delete_mints_nothing<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFu
 /// `NotFound` (404) — Donna's ruling. An absent target is not a resource to retire, so there is
 /// nothing for `delete` to act on, and the declared 404 has no other natural producer.
 ///
-/// Keyed on `versioned OR permanent`, because EITHER record lets the scope tell never-existed from
-/// already-retired: `versioned` keeps the tombstone revision, `permanent` keeps the retired-id
-/// accounting. A scope retaining NEITHER cannot distinguish them, so the two collapse into one
+/// Keyed on `permanent` ALONE since bdp#416: the retirement record IS the retired-id accounting.
+/// This was keyed on `versioned OR permanent` while `versioned` + `reusable` was still an open
+/// question — that pair is now forbidden, so a scope whose only record is a tombstone revision
+/// cannot exist, and `versioned` ⇒ `permanent` makes the first disjunct redundant rather than
+/// wrong. A `reusable` scope retains no record, so "already retired" and "never existed" are one
 /// state and it answers the idempotent success instead — which is why this is gated rather than
 /// universal, and why `core/delete-idempotent` is NOT gated at all.
+///
+/// WHAT THIS CASE CANNOT TELL YOU: it passes on inmem and postgres, both of which answer the 404 by
+/// finding no `head` row — and `head` is the last entry of the REVISION LOG. So on every subject
+/// here the obligation is discharged by a revision mechanism, not by id accounting, and the case
+/// cannot see the difference. In `unversioned` + `permanent`, legal and unoccupied, there is no
+/// revision log to consult and a separate retired-id set is required; this case would be the thing
+/// that catches a backend lacking one, and today it has no subject to catch it on.
 fn never_existed_delete_faults_404<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome> {
     Box::pin(async move {
         let ghost = ctx.rid("ghost404");
@@ -387,10 +396,21 @@ fn never_existed_delete_faults_404<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxF
     })
 }
 
-/// A scope declaring `idModel: reusable` and offering `delete` MUST advertise a guard ON `delete` —
-/// `ifRevision` or `precondition`. Donna's ruling, and it binds `delete` specifically rather than
-/// the writes in general: the hazard is a delete RETRY against an id recycled in between, so
-/// guarding `put` while leaving `delete` unguarded satisfies a looser rule and stays unsafe.
+/// A scope declaring `idModel: reusable` and offering `delete` MUST advertise `precondition` ON
+/// `delete`. Donna's ruling, NARROWED by bdp#416 (merged `c511f88c`) from "at least one guard —
+/// `ifRevision` or `precondition`" to `precondition` alone: "It cannot discharge this with
+/// `ifRevision`: `reusable` requires `unversioned`, so no revision exists for `If-Match` to carry,
+/// and `precondition` is the only guard such a scope can offer at all."
+///
+/// The obligation binds `delete` specifically rather than the writes in general: the hazard is a
+/// delete RETRY against an id recycled in between, so guarding `put` while leaving `delete`
+/// unguarded satisfies a looser rule and stays unsafe.
+///
+/// No behaviour change on any subject here — fs, the only `reusable` scope, advertises
+/// `precondition: true` and `if_match: false`, so it satisfied both the loose and the narrow form.
+/// The configuration the loose form admitted (discharging with `ifRevision` alone) is now doubly
+/// impossible: such a scope would need to be `reusable` to owe the guard and `versioned` to have a
+/// revision for `If-Match`, and that pair is forbidden outright.
 ///
 /// A capability-document constraint rather than a behavioural one — a conditional invariant across
 /// two advertisements. It is checkable here precisely because this harness is not denominated on the
@@ -403,11 +423,11 @@ fn reusable_scope_guards_delete<'a>(s: &'a dyn Subject, _ctx: &'a Ctx) -> BoxFut
         });
         match del {
             None => Outcome::Pass, // delete not offered: the obligation does not arise
-            Some(d) if d.if_match || d.precondition => Outcome::Pass,
+            Some(d) if d.precondition => Outcome::Pass,
             Some(_) => Outcome::Fail(
-                "scope declares idModel: reusable and offers delete, but advertises NEITHER \
-                 ifRevision NOR precondition on delete — so a client has no safe way to retry a \
-                 delete, and cannot learn that from a failure, because the unsafe retry SUCCEEDS"
+                "scope declares idModel: reusable and offers delete, but does not advertise \
+                 precondition on delete — so a client has no safe way to retry a delete, and \
+                 cannot learn that from a failure, because the unsafe retry SUCCEEDS"
                     .into(),
             ),
         }

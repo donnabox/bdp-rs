@@ -23,25 +23,35 @@
 //! can never quietly stand in for a pass.
 //!
 //! WHAT THESE NINE COLUMNS DO **NOT** COVER — the subject matrix is DIAGONAL. A scope declares two
-//! independent scope-wide models, and the three subjects here occupy only two of the four pairs:
+//! scope-wide models, and bdp#416 forbids one of the four pairs outright, leaving three legal cells.
+//! The three subjects here occupy only two of them:
 //!
 //! ```text
 //!                    idModel: permanent     idModel: reusable
-//!   versioned        inmem, postgres        (NO SUBJECT)
+//!   versioned        inmem, postgres        FORBIDDEN (bdp#416)
 //!   unversioned      (NO SUBJECT)           fs
 //! ```
 //!
-//! So any rule whose condition is `versioned OR permanent` is indistinguishable here from the
-//! narrower `permanent`: on the diagonal the two agree on every subject, and a suite that is green
-//! under the wrong one stays green. That is not hypothetical — `versioned OR permanent` is the
-//! corrected key for the never-existed-faults-404 rule, and both Lydia and I first proposed the
-//! narrow `permanent`; had it been keyed that way, these nine columns would have reported clean and
-//! told us nothing.
+//! The empty cell is `unversioned` + `permanent`, and it is worse than a coverage hole: the
+//! TECHNIQUE the occupied cells use does not port into it. inmem and postgres answer the
+//! never-existed `404` by finding no `head` row, and `head` is the last entry of the revision log —
+//! so on every subject here a rule keyed on ID PERMANENCE is discharged by a REVISION mechanism,
+//! and a green grid cannot tell the two apart. A store minting no revisions has no `head` to
+//! consult and needs a separate retired-id set to answer the same fault.
 //!
-//! Covering it needs a SYNTHETIC subject at an off-diagonal pair, which the harness can already
-//! express (see `tests/null_subject.rs` for a subject that advertises an arbitrary capability set
-//! without a backend behind it). Until one exists, read a green grid as evidence about these three
-//! implementations, NOT about the model matrix they sit in.
+//! Connie reached the same dependency from the other side: her `delete_then_erased` takes its 410
+//! from the TOMBSTONE REVISION, again a revision mechanism standing in for permanence. Two lanes,
+//! two obligations, one latent reliance — invisible while every `permanent` subject is also
+//! `versioned`.
+//!
+//! This is NOT an argument for a spec change, and Lydia declined that route deliberately: the
+//! obligation is behavioural, and how it is discharged is an implementation's business. In a
+//! `versioned` + `permanent` scope the revision log genuinely IS the retirement record, so both
+//! mechanisms are correct rather than lucky. What is missing is a SYNTHETIC subject at the empty
+//! cell — which the harness can already express (see `tests/null_subject.rs` for a subject that
+//! advertises an arbitrary capability set without a backend behind it) — and it would be the only
+//! thing here testing that the obligation is met by the id accounting. Until one exists, read a
+//! green grid as evidence about these three implementations, NOT about the model matrix they sit in.
 
 use std::path::PathBuf;
 

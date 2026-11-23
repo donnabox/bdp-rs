@@ -1,7 +1,12 @@
 //! Capability-gating: reduce a subject's `capabilities()` to a [`CapSet`], and decide per case
 //! whether to run or Skip. A scope is tested only on what it advertises; unsupported ops are
-//! reported as **Skip**, never Fail. The `Unversioned` marker is a scope-wide relaxation, not a
-//! primitive — it flips revision-dependent expectations for the whole subject.
+//! reported as **Skip**, never Fail.
+//!
+//! The revision and id models are NOT primitives and not markers among them: they are scope-wide
+//! traits read from `scope_capabilities()`, where each is a required field stated outright. They
+//! flip revision- and retirement-dependent expectations for the whole subject, so they are gated on
+//! as DECLARED values rather than inferred from a marker's presence — which is why there is no
+//! polarity to remember.
 
 use bdp_primitives::{IdModel, PrimitiveCapabilities as PC, RevisionModel, ScopeCapabilities};
 
@@ -33,21 +38,26 @@ pub struct CapSet {
     pub revision_model: RevisionModel,
     /// The scope's DECLARED id model.
     pub id_model: IdModel,
-    /// Does the scope retain any record of a retirement? EITHER trait suffices, so this is the
-    /// condition under which a `delete` can tell never-existed from already-retired and the
-    /// never-existed `404` is reachable at all.
+    /// Does the scope retain any record of a retirement — the condition under which a `delete` can
+    /// tell never-existed from already-retired, and so under which the never-existed `404` is
+    /// reachable at all? Since bdp#416 this is exactly `id_model == Permanent`: the retirement
+    /// record is the retired-id accounting, and `versioned` + `reusable` is forbidden, so there is
+    /// no scope whose only record is a tombstone revision.
     ///
-    /// NOTE FOR WHOEVER TRUSTS A GREEN RUN: no subject in this workspace can distinguish this key
-    /// from the narrower `id_model == Permanent`, because the three backends sit on the DIAGONAL of
-    /// the model matrix. See the note in `tests/conformance.rs`.
+    /// NOTE FOR WHOEVER TRUSTS A GREEN RUN: no subject here exercises `unversioned` + `permanent`,
+    /// the cell where the id accounting is the ONLY record. The three backends sit on the DIAGONAL
+    /// of the model matrix, so a green run cannot distinguish this key from a mechanism that
+    /// consults the revision log. See the note in `tests/conformance.rs`.
     pub retains_retirement_record: bool,
     pub create_server_id: bool,
     pub create_client_id: bool,
     pub patch_if_match: bool,
     pub delete_if_match: bool,
-    /// Does `delete` advertise a guard (`if_match` or `precondition`)? The id model obliges one
-    /// under `reusable`.
-    pub delete_guarded: bool,
+    // NO `delete_guarded` HERE, deliberately. It existed, was computed from `DeleteCaps`, and was
+    // read by NOTHING — a dead field that looked like the id model's guard obligation was modelled
+    // when the obligation is actually enforced by the `errors/reusable-scope-guards-delete` case,
+    // which reads `capabilities()` itself. Narrowing the dead field for bdp#416 would have been an
+    // edit with no observable effect, and keeping it would leave two places to narrow next time.
 }
 
 impl Default for CapSet {
@@ -64,7 +74,6 @@ impl Default for CapSet {
             create_client_id: false,
             patch_if_match: false,
             delete_if_match: false,
-            delete_guarded: false,
         }
     }
 }
@@ -75,7 +84,6 @@ impl CapSet {
         s.revision_model = scope.revision_model;
         s.id_model = scope.id_model;
         s.retains_retirement_record = scope.retains_retirement_record();
-        s.delete_guarded = false;
         for c in caps {
             match c {
                 PC::Get(_) => s.present.push(CapKind::Get),
@@ -97,9 +105,6 @@ impl CapSet {
                 PC::Delete(dc) => {
                     s.present.push(CapKind::Delete);
                     s.delete_if_match = dc.if_match;
-                    // The id model's guard obligation: a `reusable` scope offering `delete` must
-                    // advertise a guard ON delete specifically.
-                    s.delete_guarded = dc.if_match || dc.precondition;
                 }
                 PC::Apply(_) => s.present.push(CapKind::Apply),
                 PC::Import(_) => s.present.push(CapKind::Import),

@@ -104,7 +104,7 @@ async fn the_harness_fails_a_subject_that_advertises_everything_and_implements_n
 }
 
 #[tokio::test]
-async fn over_the_wire_a_null_scope_exposes_which_rows_the_SERVER_answers() {
+async fn over_the_wire_a_null_scope_exposes_which_rows_the_server_answers() {
     // Connie's finding, applied to my probe rather than taken on trust: a `NullScope` nulls the
     // SCOPE, not the whole subject. Over the Protocol transport there is a `Server` in front of it,
     // and the Server IS implemented — so any case whose assertion is satisfied by Server-level
