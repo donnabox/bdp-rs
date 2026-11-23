@@ -490,6 +490,49 @@ If the catalog moves, the lib's 52-row tripwire fires at `cargo test` and the de
 the cases are touched. `check-generated.py` (hers) and `denominator()` (mine) are two halves of ONE
 mechanism now, not independent gates. `biome.json` is co-owned — keep BOTH exclusions on any merge.
 
+## ★★★ THE PACK SURFACE MEASURED: ~51 rows, ALL gated behind ONE uncovered primitive (`call`)
+Lydia said the four v0.2.3 packs have **structural validation only** (`check-generated.py` regenerates
+catalogs and asserts well-formed JSON with resolving `$ref`s; nothing checks behaviour). **Measured it
+from the generated callable catalogs on main:**
+| pack | callables | declared error arms | safe |
+|---|---|---|---|
+| `issue` | 25 | **9** | 11 |
+| `memory` | **0** | 0 | 0 |
+| `ops` | 8 | 0 | 3 |
+| `stdlib` | 9 | 0 | 8 |
+| **TOTAL** | **42** | **9** | **22** |
+**42 callables + 9 error arms ≈ 51 conformance-relevant rows — COMPARABLE TO CORE'S ENTIRE 54.** So
+"22/54" understates the unverified area by ~half: a pack-counting denominator is **~105**, and I have
+been reporting against the core half without saying so.
+**THE STRUCTURAL FACT THAT SETS THE ORDER: the packs have NO OpenAPI catalog** — only callable catalogs
++ schema bundles (`git ls-tree specs/generated` = 11 files, 1 OpenAPI). **They add no wire paths. All 42
+callables are reached through `op/call`**, one of the 8 unrouted primitives.
+**⇒ `call` is not worth +1 row; it is the PRECONDITION for ~51 more.** Nothing in the pack surface is
+testable until `call` is routed. Stronger ordering argument than "biggest coverage move", so **`call`
+goes first among the 8**, not `list`.
+**TWO INCIDENTAL FINDINGS:**
+- **`memory` declares ZERO callables** (schema bundle only) — squares with Lydia's `memory-lumen-prep`
+  "preparing memory.lumen for implementation". So it is **3 implemented + 1 declared-but-empty**; worth
+  knowing before anyone reports "four packs unverified".
+- **Only `issue` declares error arms (9).** `ops`/`stdlib` declare none — either genuinely faultless or
+  their error-sets are unwritten. Cannot tell from the catalog; a SPEC question, not a gate one.
+
+## ✎ RETIREMENT: Lydia corrected my framing and she is right — "replacement" was the wrong test
+I accepted "credibly covering what the estate covered" and then objected that I had **no instrument** for
+it. Her better answer: **nobody should be making that claim.** The estate covered the **v0.1** surface,
+so the question is RELEVANCE, not equivalence. Her checked mapping: `specs/profiles/` held `callables`,
+`core`, `events`, `transfer`, `types`, `write`; **`events`, `transfer`, `callables` have NO v0.2.3
+successor** (dropped FEATURES, not lost coverage); `core`+`write` → `core.lumen`, whose wire surface IS
+my 54 rows; `types` folded into `core.lumen`'s type system. In #422 (`71b3b945`).
+**HER SEPARATION IS THE KEEPER:** *"we retired the estate and coverage looks thin"* vs *"the packs were
+never verified"* are DIFFERENT problems, and only one is caused by the retirement. **The ~51 above is
+the size of the second.** Retiring the estate does not create it — it makes it VISIBLE, by removing a
+large suite whose presence implied the repo was broadly verified.
+**And my second point landed: `#418` (the appendix contradiction) is CRITICAL PATH, not adjacent.** If
+retirement rests on the gate's credibility, a denominator asserting store-wide guarantees a conformant
+store may legitimately break is a release blocker rather than a prose correction. That is how Lydia is
+now reporting it.
+
 ## ★★ LYDIA'S ROUTING: vestige first, THEN the 8 primitives. Vestige DONE — 22/54 on `#421`.
 **Her reason beat mine and I had the wrong axis.** I argued small / half-landed / last-blocked-row. The
 decisive point: **`put` over a tombstone was the SUBJECT CONTRADICTING A MERGED RULE** — core.lumen says
