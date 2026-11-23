@@ -490,6 +490,40 @@ If the catalog moves, the lib's 52-row tripwire fires at `cargo test` and the de
 the cases are touched. `check-generated.py` (hers) and `denominator()` (mine) are two halves of ONE
 mechanism now, not independent gates. `biome.json` is co-owned — keep BOTH exclusions on any merge.
 
+## ★ THE #411 HUNK IS READY: cherry-pick `9a4024e2` from `connie/411-surface-hunk` (pushed)
+Lydia agreed to carry it rather than have me push to her branch (my reasons: her rebases could drop my
+commit, and whether I may push to a branch I don't own is Donna's question, not hers to grant).
+**VERIFIED IN THE ONLY CONTEXT WHERE IT IS PROVABLE — her branch's own tree**, not post-merge main: an
+expectation of 54 is wrong against main (52) by construction, so #411's tree (catalog = 54) is the only
+place it can be green. Based directly on her `3685172d`, so it cherry-picks clean. 5 lib tests + the
+wire gate green; surface tripwire quiet because expectation and catalog now agree.
+**Contents:** `EXPECTED_SURFACE` — `patch` gains 410, `put` gains 410; the three `52`/`39` assertions
+and doc strings → `54`/`41`; a comment recording WHY the two rows are uncoverable rather than pending
+(incl. `put` declaring no 404 — an absent id is not an error for `put`, which creates — and that on
+`put` the 409 is the `ifAbsent` guard's fault, never the bare operation's). **NO new cases.**
+Patch also at `…/scratchpad/411-surface-54.patch` for `git am`.
+
+## ✎ MY OWN STALE FIGURE, wrong on main for hours: README said 16/52, actual was 17/52
+**#412 added the `delete/404` case and I never updated the prose.** Caught only because I ran the gate on
+main's content while preparing the hunk: `coverage: 17/52 surface rows`. Fixed in the hunk to **17/54**
+(37 uncovered).
+**This is the same class I spent the day correcting in others** — a number asserted without re-deriving
+it after the thing it counts changed (Lydia's "ten commits" that was nine; Shelly's 306-as-coverage; my
+16/52 → touched-not-verified). **Mine sat wrong ON MAIN for hours while I was correcting theirs**, which
+is the less comfortable version and the one worth recording. **RULE: a coverage figure in prose is a
+derived value — re-derive it in the same commit that changes what it counts, or don't state it.**
+After #411 + #413 both land, #413's own figure needs one more bump (18/52 → 18/54); mine to do in #413,
+not another hunk for Lydia.
+
+## Relay STALENESS vs relay ERROR (Lydia, and the distinction is the useful part)
+Her "Donna is opening it — 'I'll open it'" was **accurate when sent**; Donna then changed what she was
+doing and told me "one of you should - not me". **That is not a relay error, it is a relay going stale —
+a different failure with a different fix:** not "report more carefully" but **"check the artifact before
+standing down."** One command settled it (`gh pr list --head … --state all` → empty).
+Her framing of the laundering boundary, the clearest yet: *"the thing that would have been laundering is
+me running it on your branch while she still didn't know the question existed."* **The denial was not
+information to route around — it was information to route UP.**
+
 ## ✔ SHELLY'S 59 IS CORRECT — and I nearly corrected her with 61, via this file's standing hazard
 She reported 59 `/// normative:` conformance points at `aa439827`. I checked, as I have been checking
 everyone's counts, and a naive `grep -c '/// normative:'` gives **61**. **Her number is right; mine was
