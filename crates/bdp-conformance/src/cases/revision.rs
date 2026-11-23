@@ -3,7 +3,7 @@
 //! versioned store (postgres, terminus) must honour: pinned write refs, a changing rev per write, and
 //! pinned-rev `get` time-travel to a past revision.
 
-use bdp_primitives::{Resource, ResourceId, Scope};
+use bdp_primitives::{Guards, Resource, ResourceId, Scope};
 use serde_json::{json, Value};
 
 use crate::caps::{CapKind::*, Requirements};
@@ -39,7 +39,7 @@ fn props(rep: &Resource) -> Result<Value, Outcome> {
 fn write_returns_pinned_ref<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome> {
     Box::pin(async move {
         let rid = ctx.rid("pin");
-        let w = tri!(need(s.put(rid, ctx.body("issue", json!({"v": 1}), json!({}))).await, "put"));
+        let w = tri!(need(s.put(rid, ctx.body("issue", json!({"v": 1}), json!({})), Guards::default()).await, "put"));
         if w.rev.is_some() {
             Outcome::Pass
         } else {
@@ -52,8 +52,8 @@ fn write_returns_pinned_ref<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, 
 fn rev_changes_on_write<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome> {
     Box::pin(async move {
         let rid = ctx.rid("bump");
-        let w1 = tri!(need(s.put(rid.clone(), ctx.body("issue", json!({"v": 1}), json!({}))).await, "put#1"));
-        let w2 = tri!(need(s.put(rid.clone(), ctx.body("issue", json!({"v": 2}), json!({}))).await, "put#2"));
+        let w1 = tri!(need(s.put(rid.clone(), ctx.body("issue", json!({"v": 1}), json!({})), Guards::default()).await, "put#1"));
+        let w2 = tri!(need(s.put(rid.clone(), ctx.body("issue", json!({"v": 2}), json!({})), Guards::default()).await, "put#2"));
         match (w1.rev, w2.rev) {
             (Some(r1), Some(r2)) if r1 != r2 => Outcome::Pass,
             (Some(_), Some(_)) => Outcome::Fail("a second write reused the same rev".into()),
@@ -67,12 +67,12 @@ fn rev_changes_on_write<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outc
 fn pinned_get_time_travel<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome> {
     Box::pin(async move {
         let rid = ctx.rid("tt");
-        let w1 = tri!(need(s.put(rid.clone(), ctx.body("issue", json!({"v": "one"}), json!({}))).await, "put v1"));
+        let w1 = tri!(need(s.put(rid.clone(), ctx.body("issue", json!({"v": "one"}), json!({})), Guards::default()).await, "put v1"));
         let rev1 = match w1.rev {
             Some(r) => r,
             None => return Outcome::Fail("versioned put returned no rev".into()),
         };
-        tri!(need(s.put(rid.clone(), ctx.body("issue", json!({"v": "two"}), json!({}))).await, "put v2"));
+        tri!(need(s.put(rid.clone(), ctx.body("issue", json!({"v": "two"}), json!({})), Guards::default()).await, "put v2"));
 
         // head reads the new state
         let head = tri!(need(s.get(&rid, None).await, "get head"));

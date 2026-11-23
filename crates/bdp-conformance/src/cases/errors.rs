@@ -4,7 +4,7 @@
 //!   NOT `not_implemented`.
 //!
 //! It also pins the 409 taxonomy: an existence conflict (`create` of an already-existing id) must
-//! answer `BdpError::AlreadyExists` (409 `already-exists`, Lydia §71-72), DISTINCT from a declared
+//! answer `BdpError::IdentityTaken` (409 `already-exists`, Lydia §71-72), DISTINCT from a declared
 //! `constraint-violation` (`Conflict`) and from `RevisionMismatch`.
 //!
 //! This module covers the revision-guard and tombstone error shapes, plus the limits-exceeded path:
@@ -14,7 +14,8 @@
 //! boundary is where ITS advertised list caps end) and the transitional `Unprocessable` stand-in is gone.
 
 use bdp_primitives::{
-    BdpError, ConditionKind, FieldPath, ListCondition, ListFilter, MatchKind, Page,
+    Guards,
+    BdpError, ConditionKind, FieldPath, ListCondition, Filter, MatchKind, Page,
     PrimitiveCapabilities, RawJson, Rev,
 };
 use bytes::Bytes;
@@ -48,7 +49,7 @@ fn need<T>(
 // ---- existence conflict (409 taxonomy) ---------------------------------------
 
 /// `create` of an ALREADY-EXISTING id is an EXISTENCE conflict carrying its OWN code —
-/// `BdpError::AlreadyExists` (wire 409 `already-exists`, Lydia §71-72) — kept DISTINCT from a declared
+/// `BdpError::IdentityTaken` (wire 409 `already-exists`, Lydia §71-72) — kept DISTINCT from a declared
 /// `constraint-violation` (`Conflict`) and from `RevisionMismatch` (optimistic concurrency). This is
 /// the stricter sibling of `core/create-duplicate-rejected` (which accepts any principled rejection):
 /// here the specific 409 code is asserted. Needs `create`; terminus (no create) self-gates out.
@@ -59,7 +60,7 @@ fn create_already_exists<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Out
         tri!(need(s.create(Some(id.clone()), ctx.body("note", json!({}), json!({}))).await, "create#1"));
         // the SAME id again is an existence conflict → AlreadyExists specifically (not some other reject)
         match s.create(Some(id.clone()), ctx.body("note", json!({}), json!({}))).await {
-            Err(BdpError::AlreadyExists(_)) => Outcome::Pass,
+            Err(BdpError::IdentityTaken(_)) => Outcome::Pass,
             Err(e) => Outcome::Fail(format!("create-of-existing: expected AlreadyExists (409), got {e:?}")),
             Ok(_) => Outcome::Fail("create of an existing id was accepted; expected AlreadyExists".into()),
         }
@@ -73,19 +74,19 @@ fn create_already_exists<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Out
 fn delete_if_rev_mismatch<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome> {
     Box::pin(async move {
         let rid = ctx.rid("ifr");
-        let w = tri!(need(s.put(rid.clone(), ctx.body("issue", json!({"v": 1}), json!({}))).await, "put"));
+        let w = tri!(need(s.put(rid.clone(), ctx.body("issue", json!({"v": 1}), json!({})), Guards::default()).await, "put"));
         let good = match w.rev {
             Some(r) => r,
             None => return Outcome::Fail("versioned put returned no rev to guard on".into()),
         };
         let wrong = Rev("conformance-definitely-not-a-real-rev".into());
-        match s.delete(rid.clone(), Some(wrong)).await {
+        match s.delete(rid.clone(), Guards::if_revision(wrong)).await {
             Err(BdpError::RevisionMismatch { .. }) => {}
             Err(e) => return Outcome::Fail(format!("wrong if_rev delete: expected RevisionMismatch, got {e:?}")),
             Ok(_) => return Outcome::Fail("wrong if_rev delete unexpectedly succeeded".into()),
         }
         // the correct rev deletes
-        tri!(need(s.delete(rid.clone(), Some(good)).await, "delete(correct if_rev)"));
+        tri!(need(s.delete(rid.clone(), Guards::if_revision(good)).await, "delete(correct if_rev)"));
         Outcome::Pass
     })
 }
@@ -97,8 +98,8 @@ fn delete_if_rev_mismatch<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Ou
 fn erased_on_versioned_delete<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome> {
     Box::pin(async move {
         let rid = ctx.rid("erz");
-        tri!(need(s.put(rid.clone(), ctx.body("issue", json!({}), json!({}))).await, "put"));
-        tri!(need(s.delete(rid.clone(), None).await, "delete"));
+        tri!(need(s.put(rid.clone(), ctx.body("issue", json!({}), json!({})), Guards::default()).await, "put"));
+        tri!(need(s.delete(rid.clone(), Guards::default()).await, "delete"));
         match s.get(&rid, None).await {
             Err(BdpError::Erased { .. }) => Outcome::Pass,
             Err(BdpError::NotFound(_)) => Outcome::Fail("versioned delete read back as NotFound; expected Erased tombstone".into()),
@@ -112,8 +113,8 @@ fn erased_on_versioned_delete<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a
 fn notfound_on_unversioned_delete<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome> {
     Box::pin(async move {
         let rid = ctx.rid("nf");
-        tri!(need(s.put(rid.clone(), ctx.body("issue", json!({}), json!({}))).await, "put"));
-        tri!(need(s.delete(rid.clone(), None).await, "delete"));
+        tri!(need(s.put(rid.clone(), ctx.body("issue", json!({}), json!({})), Guards::default()).await, "put"));
+        tri!(need(s.delete(rid.clone(), Guards::default()).await, "delete"));
         match s.get(&rid, None).await {
             Err(BdpError::NotFound(_)) => Outcome::Pass,
             Err(e) => Outcome::Fail(format!("expected NotFound after unversioned delete, got {e:?}")),
@@ -152,18 +153,18 @@ fn list_over_limit_condition<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a,
             .unwrap_or_default();
 
         let rid = ctx.rid("ol");
-        tri!(need(s.put(rid.clone(), ctx.body("issue", json!({"tags": ["x"], "title": "xx"}), json!({}))).await, "put"));
+        tri!(need(s.put(rid.clone(), ctx.body("issue", json!({"tags": ["x"], "title": "xx"}), json!({})), Guards::default()).await, "put"));
 
         // Pick THIS subject's actual over-limit request.
         let kind_candidates = [ConditionKind::Contains, ConditionKind::ContainsAny, ConditionKind::Excludes];
         let filter = match kind_candidates.into_iter().find(|c| !advertised.contains(c)) {
             // advertises a subset of kinds → an unadvertised kind is over-limit
-            Some(_) => ListFilter(vec![ListCondition::Contains {
+            Some(_) => Filter(vec![ListCondition::Contains {
                 field: FieldPath(vec!["properties".into(), "tags".into()]),
                 value: RawJson(Bytes::from(serde_json::to_vec(&json!("x")).unwrap())),
             }]),
             // advertises every kind → an over-limit MODE within an advertised kind: a Regex `Matches`
-            None => ListFilter(vec![ListCondition::Matches {
+            None => Filter(vec![ListCondition::Matches {
                 field: FieldPath(vec!["properties".into(), "title".into()]),
                 pattern: "x.*".into(),
                 using: MatchKind::Regex,

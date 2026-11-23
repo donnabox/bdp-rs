@@ -1,7 +1,8 @@
 //! The per-subject runner: the advertised ⟹ implemented capability checks, then every gated case.
 
 use bdp_primitives::{
-    BdpError, BdpResult, CreateBody, Id, ListFilter, Page, RawJson, ResourceId, Scope, Write,
+    Guards,
+    BdpError, BdpResult, CreateBody, Id, Filter, Page, RawJson, ResourceId, Scope, Write,
 };
 use bytes::Bytes;
 
@@ -86,7 +87,7 @@ async fn capability_checks(s: &dyn Subject, caps: &CapSet, ctx: &Ctx) -> Vec<(St
                 let rid = ctx.rid("p");
                 pick(adv, &s.resolve(std::slice::from_ref(&rid), None).await)
             }
-            List => pick(adv, &s.list(&ListFilter::default(), Page::default()).await),
+            List => pick(adv, &s.list(&Filter::default(), Page::default()).await),
             Changes => pick(adv, &s.changes(Page::default(), None, None).await),
             Create => {
                 let id = if caps.create_server_id { None } else { Some(ctx.id("p")) };
@@ -94,20 +95,20 @@ async fn capability_checks(s: &dyn Subject, caps: &CapSet, ctx: &Ctx) -> Vec<(St
             }
             Put => {
                 let rid = ctx.rid("p");
-                pick(adv, &s.put(rid, body("pp")).await)
+                pick(adv, &s.put(rid, body("pp"), Guards::default()).await)
             }
             Patch => {
                 let rid = ctx.rid("p");
                 let empty = bdp_primitives::JsonPatch(RawJson(Bytes::from_static(b"[]")));
-                pick(adv, &s.patch(rid, empty, None).await)
+                pick(adv, &s.patch(rid, empty, Guards::default()).await)
             }
             Delete => {
                 let rid = ctx.rid("p");
-                pick(adv, &s.delete(rid, None).await)
+                pick(adv, &s.delete(rid, Guards::default()).await)
             }
             Apply => {
                 let rid = ctx.rid("p");
-                let w = vec![Write::Put { target: rid, body: body("pa") }];
+                let w = vec![Write::Put { target: rid, body: body("pa"), guards: Guards::default() }];
                 pick(adv, &s.apply(&w).await)
             }
             _ => continue,
@@ -119,9 +120,9 @@ async fn capability_checks(s: &dyn Subject, caps: &CapSet, ctx: &Ctx) -> Vec<(St
 
 fn body(hint: &str) -> CreateBody {
     CreateBody {
-        kind: bdp_primitives::Kind("probe".into()),
-        r#type: ResourceId::head(Scope::This, Id(format!("BeadType:{hint}").into())),
-        properties: RawJson(Bytes::from_static(b"{}")),
-        metadata: RawJson(Bytes::from_static(b"{}")),
+        authority: Some(ResourceId::head(Scope::This, Id(format!("BeadType:{hint}").into()))),
+        r#type: bdp_primitives::Kind("probe".into()),
+        body: RawJson(Bytes::from_static(b"{}")),
+        metadata: Some(RawJson(Bytes::from_static(b"{}"))),
     }
 }

@@ -3,8 +3,8 @@
 //! `RemoteScope` plug in unchanged. Futures are non-`Send` by design (crate docs).
 
 use bdp_primitives::{
-    BdpError, BdpResult, BdpScope, ChangeEvent, CreateBody, Id, JsonPatch, ListFilter, Page,
-    PrimitiveCapabilities, Resource, ResolvedResource, ResourceId, Rev, Selector, Write,
+    BdpError, BdpResult, BdpScope, ChangeEvent, CreateBody, Filter, Guards, Id, JsonPatch, Page,
+    PrimitiveCapabilities, Resource, ResolvedResource, ResourceId, Selector, Write,
 };
 
 use crate::BoxFut;
@@ -22,19 +22,19 @@ pub trait Subject: Send + Sync {
     fn resolve<'a>(&'a self, refs: &'a [ResourceId], sel: Option<&'a Selector>)
         -> BoxFut<'a, R<Vec<ResolvedResource>>>;
 
-    fn list<'a>(&'a self, filter: &'a ListFilter, page: Page) -> BoxFut<'a, R<Vec<ResourceId>>>;
+    fn list<'a>(&'a self, filter: &'a Filter, page: Page) -> BoxFut<'a, R<Vec<ResourceId>>>;
 
-    fn changes<'a>(&'a self, page: Page, filter: Option<&'a ListFilter>, sel: Option<&'a Selector>)
+    fn changes<'a>(&'a self, page: Page, filter: Option<&'a Filter>, sel: Option<&'a Selector>)
         -> BoxFut<'a, R<Vec<ChangeEvent>>>;
 
     fn create<'a>(&'a self, id: Option<Id>, body: CreateBody) -> BoxFut<'a, R<ResourceId>>;
 
-    fn put<'a>(&'a self, target: ResourceId, body: CreateBody) -> BoxFut<'a, R<ResourceId>>;
+    fn put<'a>(&'a self, target: ResourceId, body: CreateBody, guards: Guards) -> BoxFut<'a, R<ResourceId>>;
 
-    fn patch<'a>(&'a self, target: ResourceId, patch: JsonPatch, if_rev: Option<Rev>)
+    fn patch<'a>(&'a self, target: ResourceId, patch: JsonPatch, guards: Guards)
         -> BoxFut<'a, R<ResourceId>>;
 
-    fn delete<'a>(&'a self, target: ResourceId, if_rev: Option<Rev>) -> BoxFut<'a, R<ResourceId>>;
+    fn delete<'a>(&'a self, target: ResourceId, guards: Guards) -> BoxFut<'a, R<ResourceId>>;
 
     fn apply<'a>(&'a self, writes: &'a [Write]) -> BoxFut<'a, R<Vec<ResourceId>>>;
 }
@@ -52,11 +52,11 @@ impl<S: BdpScope + ?Sized> Subject for S {
         Box::pin(BdpScope::resolve(self, refs, sel))
     }
 
-    fn list<'a>(&'a self, filter: &'a ListFilter, page: Page) -> BoxFut<'a, R<Vec<ResourceId>>> {
+    fn list<'a>(&'a self, filter: &'a Filter, page: Page) -> BoxFut<'a, R<Vec<ResourceId>>> {
         Box::pin(BdpScope::list(self, filter, page))
     }
 
-    fn changes<'a>(&'a self, page: Page, filter: Option<&'a ListFilter>, sel: Option<&'a Selector>) -> BoxFut<'a, R<Vec<ChangeEvent>>> {
+    fn changes<'a>(&'a self, page: Page, filter: Option<&'a Filter>, sel: Option<&'a Selector>) -> BoxFut<'a, R<Vec<ChangeEvent>>> {
         Box::pin(BdpScope::changes(self, page, filter, sel))
     }
 
@@ -64,16 +64,16 @@ impl<S: BdpScope + ?Sized> Subject for S {
         Box::pin(BdpScope::create(self, id, body))
     }
 
-    fn put<'a>(&'a self, target: ResourceId, body: CreateBody) -> BoxFut<'a, R<ResourceId>> {
-        Box::pin(BdpScope::put(self, target, body))
+    fn put<'a>(&'a self, target: ResourceId, body: CreateBody, guards: Guards) -> BoxFut<'a, R<ResourceId>> {
+        Box::pin(BdpScope::put(self, target, body, guards))
     }
 
-    fn patch<'a>(&'a self, target: ResourceId, patch: JsonPatch, if_rev: Option<Rev>) -> BoxFut<'a, R<ResourceId>> {
-        Box::pin(BdpScope::patch(self, target, patch, if_rev))
+    fn patch<'a>(&'a self, target: ResourceId, patch: JsonPatch, guards: Guards) -> BoxFut<'a, R<ResourceId>> {
+        Box::pin(BdpScope::patch(self, target, patch, guards))
     }
 
-    fn delete<'a>(&'a self, target: ResourceId, if_rev: Option<Rev>) -> BoxFut<'a, R<ResourceId>> {
-        Box::pin(BdpScope::delete(self, target, if_rev))
+    fn delete<'a>(&'a self, target: ResourceId, guards: Guards) -> BoxFut<'a, R<ResourceId>> {
+        Box::pin(BdpScope::delete(self, target, guards))
     }
 
     fn apply<'a>(&'a self, writes: &'a [Write]) -> BoxFut<'a, R<Vec<ResourceId>>> {

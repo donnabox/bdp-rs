@@ -62,7 +62,7 @@ async fn conformance_inmem_pg_direct() {
                 .map(move |(c, o)| format!("{} :: {} — {}", s.name, c, o.detail()))
         })
         .collect();
-    assert!(failures.is_empty(), "v0.2.2 conformance failures (inmem/pg, Direct):\n{}", failures.join("\n"));
+    assert!(failures.is_empty(), "v0.2.3 conformance failures (inmem/pg, Direct):\n{}", failures.join("\n"));
 
     let harness_errors: Vec<String> = report
         .subjects

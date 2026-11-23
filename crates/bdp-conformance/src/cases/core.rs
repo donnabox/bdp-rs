@@ -3,6 +3,7 @@
 //! a subject that advertises them (otherwise the harness records a Skip).
 
 use bdp_primitives::{
+    Guards,
     BdpError, BdpResult, ChangeOp, JsonPatch, RawJson, ResolvedResource, Resource,
     ResourceId, Scope, Write,
 };
@@ -86,7 +87,7 @@ fn get_missing_is_not_found<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, 
 fn put_get_roundtrip<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome> {
     Box::pin(async move {
         let rid = ctx.rid("issue");
-        let w = tri!(need(s.put(rid.clone(), ctx.body("issue", json!({"status": "open", "prio": 3}), json!({}))).await, "put"));
+        let w = tri!(need(s.put(rid.clone(), ctx.body("issue", json!({"status": "open", "prio": 3}), json!({})), Guards::default()).await, "put"));
         if w.id != rid.id {
             return Outcome::Fail(format!("put returned a different id: {:?}", w.id));
         }
@@ -110,8 +111,8 @@ fn put_get_roundtrip<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome
 fn put_replaces_full_state<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome> {
     Box::pin(async move {
         let rid = ctx.rid("doc");
-        tri!(need(s.put(rid.clone(), ctx.body("issue", json!({"status": "open", "a": 1}), json!({}))).await, "put#1"));
-        tri!(need(s.put(rid.clone(), ctx.body("issue", json!({"status": "closed"}), json!({}))).await, "put#2"));
+        tri!(need(s.put(rid.clone(), ctx.body("issue", json!({"status": "open", "a": 1}), json!({})), Guards::default()).await, "put#1"));
+        tri!(need(s.put(rid.clone(), ctx.body("issue", json!({"status": "closed"}), json!({})), Guards::default()).await, "put#2"));
         let rep = tri!(need(s.get(&rid, None).await, "get"));
         tri!(eqp(&tri!(bead_props(&rep)), &json!({"status": "closed"}), "replaced properties"));
         Outcome::Pass
@@ -153,23 +154,23 @@ fn create_duplicate_rejected<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a,
         let id = ctx.id("dup");
         tri!(need(s.create(Some(id.clone()), ctx.body("note", json!({}), json!({}))).await, "create#1"));
         match s.create(Some(id.clone()), ctx.body("note", json!({}), json!({}))).await {
-            Err(BdpError::AlreadyExists(_)) | Err(BdpError::Unprocessable(_)) | Err(BdpError::Conflict(_)) => Outcome::Pass,
+            Err(BdpError::IdentityTaken(_)) | Err(BdpError::Unprocessable(_)) | Err(BdpError::Conflict(_)) => Outcome::Pass,
             Err(e) => Outcome::Fail(format!("expected AlreadyExists/Unprocessable/Conflict on duplicate create, got {e:?}")),
             Ok(_) => Outcome::Fail("duplicate create was accepted (should be rejected)".into()),
         }
     })
 }
 
-/// patch applies a JSON Patch delta over /properties + /metadata, producing the updated state.
+/// patch applies a ROOT-ADDRESSED JSON Patch delta over /body, /metadata, /type and /authority (0.2.3), producing the updated state.
 fn patch_roundtrip<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome> {
     Box::pin(async move {
         let rid = ctx.rid("iss");
-        tri!(need(s.put(rid.clone(), ctx.body("issue", json!({"status": "open", "tags": ["a"]}), json!({}))).await, "put"));
+        tri!(need(s.put(rid.clone(), ctx.body("issue", json!({"status": "open", "tags": ["a"]}), json!({})), Guards::default()).await, "put"));
         let patch = jpatch(json!([
-            {"op": "replace", "path": "/properties/status", "value": "closed"},
-            {"op": "add", "path": "/properties/tags/-", "value": "b"},
+            {"op": "replace", "path": "/body/status", "value": "closed"},
+            {"op": "add", "path": "/body/tags/-", "value": "b"},
         ]));
-        tri!(need(s.patch(rid.clone(), patch, None).await, "patch"));
+        tri!(need(s.patch(rid.clone(), patch, Guards::default()).await, "patch"));
         let rep = tri!(need(s.get(&rid, None).await, "get"));
         tri!(eqp(&tri!(bead_props(&rep)), &json!({"status": "closed", "tags": ["a", "b"]}), "patched properties"));
         Outcome::Pass
@@ -180,7 +181,7 @@ fn patch_roundtrip<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome> 
 fn patch_missing_is_error<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome> {
     Box::pin(async move {
         let missing = ctx.rid("notthere");
-        match s.patch(missing, jpatch(json!([])), None).await {
+        match s.patch(missing, jpatch(json!([])), Guards::default()).await {
             Err(BdpError::NotFound(_)) => Outcome::Pass,
             Err(e) => Outcome::Fail(format!("expected NotFound patching a missing target, got {e:?}")),
             Ok(br) if br.not_implemented => Outcome::Fail("patch advertised but returned not_implemented".into()),
@@ -193,8 +194,8 @@ fn patch_missing_is_error<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Ou
 fn delete_then_gone<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome> {
     Box::pin(async move {
         let rid = ctx.rid("del");
-        tri!(need(s.put(rid.clone(), ctx.body("issue", json!({}), json!({}))).await, "put"));
-        tri!(need(s.delete(rid.clone(), None).await, "delete"));
+        tri!(need(s.put(rid.clone(), ctx.body("issue", json!({}), json!({})), Guards::default()).await, "put"));
+        tri!(need(s.delete(rid.clone(), Guards::default()).await, "delete"));
         match s.get(&rid, None).await {
             Err(BdpError::NotFound(_)) | Err(BdpError::Erased { .. }) => Outcome::Pass,
             Err(e) => Outcome::Fail(format!("expected NotFound/Erased after delete, got {e:?}")),
@@ -207,9 +208,9 @@ fn delete_then_gone<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome>
 fn delete_idempotent<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome> {
     Box::pin(async move {
         let rid = ctx.rid("idem");
-        tri!(need(s.put(rid.clone(), ctx.body("issue", json!({}), json!({}))).await, "put"));
-        tri!(need(s.delete(rid.clone(), None).await, "delete#1"));
-        match s.delete(rid.clone(), None).await {
+        tri!(need(s.put(rid.clone(), ctx.body("issue", json!({}), json!({})), Guards::default()).await, "put"));
+        tri!(need(s.delete(rid.clone(), Guards::default()).await, "delete#1"));
+        match s.delete(rid.clone(), Guards::default()).await {
             Ok(br) if br.not_implemented => Outcome::Fail("delete advertised but returned not_implemented".into()),
             Ok(_) => Outcome::Pass,
             Err(e) => Outcome::Fail(format!("second delete should be a no-op success, got {e:?}")),
@@ -223,8 +224,8 @@ fn apply_commits_all<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome
         let a = ctx.rid("a");
         let b = ctx.rid("b");
         let writes = vec![
-            Write::Put { target: a.clone(), body: ctx.body("issue", json!({"n": 1}), json!({})) },
-            Write::Put { target: b.clone(), body: ctx.body("issue", json!({"n": 2}), json!({})) },
+            Write::Put { target: a.clone(), body: ctx.body("issue", json!({"n": 1}), json!({})), guards: Guards::default() },
+            Write::Put { target: b.clone(), body: ctx.body("issue", json!({"n": 2}), json!({})), guards: Guards::default() },
         ];
         let refs = tri!(need(s.apply(&writes).await, "apply"));
         if refs.len() != 2 || refs[0].id != a.id || refs[1].id != b.id {
@@ -245,11 +246,11 @@ fn apply_all_or_nothing<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outc
         let keep = ctx.rid("keep");
         let new = ctx.rid("new");
         let ghost = ctx.rid("ghost");
-        tri!(need(s.put(keep.clone(), ctx.body("issue", json!({"v": "orig"}), json!({}))).await, "setup put"));
+        tri!(need(s.put(keep.clone(), ctx.body("issue", json!({"v": "orig"}), json!({})), Guards::default()).await, "setup put"));
         let writes = vec![
-            Write::Put { target: keep.clone(), body: ctx.body("issue", json!({"v": "changed"}), json!({})) },
-            Write::Put { target: new.clone(), body: ctx.body("issue", json!({"v": "x"}), json!({})) },
-            Write::Patch { target: ghost.clone(), patch: jpatch(json!([])), if_rev: None },
+            Write::Put { target: keep.clone(), body: ctx.body("issue", json!({"v": "changed"}), json!({})), guards: Guards::default() },
+            Write::Put { target: new.clone(), body: ctx.body("issue", json!({"v": "x"}), json!({})), guards: Guards::default() },
+            Write::Patch { target: ghost.clone(), patch: jpatch(json!([])), guards: Guards::default() },
         ];
         match s.apply(&writes).await {
             Err(_) => {} // expected: the set fails
@@ -271,8 +272,8 @@ fn resolve_batch<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome> {
     Box::pin(async move {
         let a = ctx.rid("ra");
         let b = ctx.rid("rb");
-        tri!(need(s.put(a.clone(), ctx.body("note", json!({"n": 1}), json!({}))).await, "put a"));
-        tri!(need(s.put(b.clone(), ctx.body("note", json!({"n": 2}), json!({}))).await, "put b"));
+        tri!(need(s.put(a.clone(), ctx.body("note", json!({"n": 1}), json!({})), Guards::default()).await, "put a"));
+        tri!(need(s.put(b.clone(), ctx.body("note", json!({"n": 2}), json!({})), Guards::default()).await, "put b"));
         let missing = ctx.rid("rmiss");
         let resolved = tri!(need(s.resolve(&[a.clone(), b.clone(), missing], None).await, "resolve"));
         if resolved.len() != 3 {
@@ -294,8 +295,8 @@ fn changefeed_ordering<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outco
     Box::pin(async move {
         let x = ctx.rid("cf");
         // A create (via put) then a delete — ops the feed must show, in order, for this subject.
-        tri!(need(s.put(x.clone(), ctx.body("issue", json!({"n": 1}), json!({}))).await, "put"));
-        tri!(need(s.delete(x.clone(), None).await, "delete"));
+        tri!(need(s.put(x.clone(), ctx.body("issue", json!({"n": 1}), json!({})), Guards::default()).await, "put"));
+        tri!(need(s.delete(x.clone(), Guards::default()).await, "delete"));
         let evs = tri!(need(s.changes(bdp_primitives::Page::default(), None, None).await, "changes"));
         // Find this run's two events for `x` (the shared store may hold others).
         let mine: Vec<&ChangeOp> = evs
@@ -333,7 +334,7 @@ fn apply_atomic_rollback<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Out
 
         // put `new`, then CREATE a duplicate id → the create fails, the whole set must roll back.
         let writes = vec![
-            Write::Put { target: new.clone(), body: ctx.body("issue", json!({"v": "x"}), json!({})) },
+            Write::Put { target: new.clone(), body: ctx.body("issue", json!({"v": "x"}), json!({})), guards: Guards::default() },
             Write::Create { id: Some(existing.id.clone()), body: ctx.body("issue", json!({"v": "dupe"}), json!({})) },
         ];
         match s.apply(&writes).await {

@@ -65,13 +65,15 @@ impl Ctx {
         ResourceId::head(Scope::This, self.id(hint))
     }
 
-    /// A `CreateBody` with the given kind + JSON properties/metadata (mirrors the backends' tests).
+    /// A v0.2.3 `CreateBody` — the rep envelope: `type` is the type PATH, `authority` names who
+    /// defines it, and the payload goes in `body` (pre-0.2.3: `kind` / a type-ref `type` /
+    /// `properties`). Mirrors the backends' own test helpers.
     pub fn body(&self, kind: &str, properties: Value, metadata: Value) -> CreateBody {
         CreateBody {
-            kind: Kind(kind.into()),
-            r#type: ResourceId::head(Scope::This, Id(format!("BeadType:{kind}").into())),
-            properties: RawJson(Bytes::from(serde_json::to_vec(&properties).unwrap())),
-            metadata: RawJson(Bytes::from(serde_json::to_vec(&metadata).unwrap())),
+            authority: Some(ResourceId::head(Scope::This, Id(format!("BeadType:{kind}").into()))),
+            r#type: Kind(kind.into()),
+            body: RawJson(Bytes::from(serde_json::to_vec(&properties).unwrap())),
+            metadata: Some(RawJson(Bytes::from(serde_json::to_vec(&metadata).unwrap()))),
         }
     }
 }
