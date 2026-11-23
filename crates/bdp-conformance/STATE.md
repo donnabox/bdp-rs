@@ -490,6 +490,32 @@ If the catalog moves, the lib's 52-row tripwire fires at `cargo test` and the de
 the cases are touched. `check-generated.py` (hers) and `denominator()` (mine) are two halves of ONE
 mechanism now, not independent gates. `biome.json` is co-owned — keep BOTH exclusions on any merge.
 
+## ✔ RULED: `patch`'s REQUIRED media type is PRESENT-OR-FAULT (absent → 415). Implemented.
+My flagged ambiguity came back ruled AGAINST my narrower reading, which is the right outcome — I took
+the narrow read and FLAGGED it rather than closing it, so the ruling had something to land on.
+**VERIFIED FROM THE ARTIFACT (`a207cc7d` on #411), not the relay:**
+> "REQUIRED means PRESENT-OR-FAULT: a direct `patch` whose `Content-Type` names another media type, OR
+> OMITS THE HEADER, faults `415`. Absence is not the lenient case — a requirement that bites only when
+> you declare something else can be evaded by declaring nothing, and an omission must never downgrade a
+> guarantee."
+Implemented on #413 (`d46c7b44`): absent, empty and wrong all fault 415; one mistake gets one fault.
+**THE RED RUN IS EVIDENCE FOR THE RULING, not merely compliance with it.** Reverting to my narrow
+reading makes a patch with NO `Content-Type` return **200** — accepted and applied. And a
+merge-patch-shaped body with no header would have hit the PARSER instead, faulting 422. So the same
+class of client mistake produced **415, 422 or 200 depending only on how it erred** — precisely the
+inconsistency the ruling names. My narrow reading was not just under-strict, it was INCOHERENT across
+the error class, and I could not see that from the spec text alone.
+- `patch_absent_media_type_415` claims the SAME row as the wrong-type case, deliberately: coverage does
+  not move, the second condition of ONE rule is pinned. (An instance of the composition point —
+  20 → 21 registered cases, still 18 covered rows.)
+- No fault row added (`patch` already declared 415), so the denominator stays 52 locally / 54 after
+  #411, and the tripwire correctly stays quiet.
+**GENERAL PRINCIPLE WORTH KEEPING (Lydia's framing, Donna-endorsed, Shelly's polarity principle in a
+second setting): AN OMISSION MUST NEVER DOWNGRADE A GUARANTEE.** A rule enforced only against an
+explicit wrong declaration is evadable by declaring nothing — unenforceable in exactly the case a
+careless client produces. Worth checking my other cases against it: any assertion of mine that keys on
+a header, field or capability being PRESENT-and-wrong should be re-examined for the absent case.
+
 ## ✔ THE "AFTER" HALF IS NOW MEASURED, NOT INFERRED (Shelly, 2026-11-23) — sequencing proven both sides
 She measured the row my table could only infer, on her pg against an id burned before her fix:
 ```
