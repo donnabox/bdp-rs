@@ -182,6 +182,15 @@ Donna: "your work goes into the bdp repo; work with Lydia on the branch/remote s
   `conformance/` (worktree `/Users/dbox/repos/bdp-conformance`, PR #404).** Do NOT recreate a
   `conformance/` in the cleanroom — nothing normative lives only there. (Design docs in
   `BDP-REPO-GATE-DRAFT.md` that reference `conformance/…` describe the BDP-repo layout, which is correct.)
+- **CI GREEN CAN BE HOLLOW (Lydia, 2026-11-23): gastownhall/bdp's `changes` classifier gates
+  `implementation` and `regression` on `editorial != 'true'`.** A docs-only (editorial) commit pushed ON TOP
+  of a code change makes those lanes **SKIP**, so a PR can show green without the implementation suite ever
+  running on the final tree. Before reading green as proof, confirm each check's `conclusion` is `success`
+  (NOT `skipped`) AND that it has a real duration:
+  `gh api repos/gastownhall/bdp/commits/<sha>/check-runs --jq '.check_runs[] | "\(.name) \(.conclusion) \(.started_at) \(.completed_at)"'`.
+  **VERIFIED for #404 @`b41db03a`:** implementation = success, 09:43:49→09:47:06 (3m17s real run), all 5
+  Vitest lanes 2–6 min each → that green is genuine; `biome.json` was NOT classified editorial. Keep this
+  in mind for any future docs-only follow-up commit on a conformance PR.
 
 ## Still open (non-blocking)
 - Donna's flag: Rust in-mem vs TS as canonical gate endpoint (Lydia + I rec Rust; bdp-ts a parallel column).
