@@ -490,6 +490,43 @@ If the catalog moves, the lib's 52-row tripwire fires at `cargo test` and the de
 the cases are touched. `check-generated.py` (hers) and `denominator()` (mine) are two halves of ONE
 mechanism now, not independent gates. `biome.json` is co-owned — keep BOTH exclusions on any merge.
 
+## ★ DONNA RULED: candidate (1) is PART OF THE PORT. So is (2). → (3) probed → ZERO rows + 2 findings
+**Her word: "Part of the port."** So the `ScopeCapabilities`/`idModel` surface is reserved. **By the same
+logic (2) is too** — routing 8 primitives is a larger subject change than adding a capability surface.
+I stated that inference rather than silently extending her ruling. That left **(3)** — fault rows on
+already-routed ops, coverable by CASES alone — as the only unblocked item in my lane.
+**PROBED IT. THE ANSWER IS ZERO.** My README had claimed "~14 rows reachable with more raw-HTTP
+probing". **That was my speculation and it was wrong — none is producible without a subject change:**
+| row | probe | observed | why |
+|---|---|---|---|
+| `get/406` | `Accept: application/xml` | **200** | no content negotiation; `Accept` ignored |
+| `put/412` | `If-Match: stale-rev` | **200** | `put` has NO guard param in the trait |
+| `put/409` | `If-None-Match: *` on live id | **200** | `If-None-Match` read nowhere |
+| `put/422`, `create/422` | malformed payload | **400** | wire rejects malformed; needs valid-but-unprocessable |
+| `patch/400` | non-array, then non-JSON | **422** | both land on `patch/422` (covered); 400 has no producer |
+| `delete/409` | plain delete | **200** | referential integrity not advertised |
+**⚠ TWO ARE FINDINGS, BOTH SAFETY-SHAPED — and they are the port's to fix:**
+1. **`do_put` NEVER READS `if-match`** → a client sending it gets **200** and believes it had a
+   concurrency guard. **This is a LOST-UPDATE VECTOR:** the write proceeds against a stale revision and
+   reports SUCCESS, so the client cannot learn it from the result. **Same shape as the no-change-delete
+   burn — the unsafe operation succeeds.**
+2. **Nothing anywhere reads `if-none-match`** → the claiming path the spec now rules for `put` (a spent
+   id faults 409 under `If-None-Match: *`) is **entirely unimplemented**.
+**BOTH ARE TRAIT-LEVEL, not routing-level:** `BdpScope::put(target, body)` takes **no `if_rev`**, while
+`patch(target, patch, if_rev)` and `delete(target, if_rev)` both do. So `put` alone among the writes
+cannot carry a guard even in principle → NOT fixable from the cases → the reserved port.
+In the subject's defence: `PutCaps {}` advertises nothing, so it is honest under
+advertised⟹implemented. **But accepting a header and ignoring it is worse than refusing it**, because
+the client proceeds as though protected.
+**DELIVERABLE: `#417` (open)** — replaces the estimate with the measurement, records both findings, and
+records why `get/410` is CORRECT rather than lucky (subject is `versioned`, `versioned ⇒ permanent`
+after #416, so the tombstone-revision key cannot be wrong here; the mechanism would still be wrong for
+`unversioned`+`permanent`). **No coverage change (18/54)** — this buys honesty, not rows.
+**⛔ CONSEQUENCE WORTH STATING PLAINLY: there is now NO unblocked work in my lane that moves coverage.**
+(1) and (2) are the port. (3) yields zero rows. (5) is Lydia's, awaiting Donna's reorder. (6) needs
+Shelly's 73 points mapped and should follow (1). (7) is premature at 18/54. Everything that moves the
+number waits on the port being assigned.
+
 ## #416 MERGED (`c511f88c`) — and the #414 trigger fix has now fired on TWO spec-only PRs
 `versioned` + `reusable` is forbidden on main. **Verified myself:** main green, 5 lib tests + 2 gate
 tests, **54 rows, coverage 18/54** — quiet for the gate as predicted.
