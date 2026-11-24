@@ -137,6 +137,52 @@ async fn conformance_matrix() {
     // ---- render + acceptance ----
     eprintln!("\n{}", report.render());
 
+    // THE COMPOSITION CLASSIFICATION MUST BE TOTAL, and this is what makes it safe to key it on the
+    // runner's label strings. Every non-failing row carries one of five registers; a row this
+    // classifier cannot place lands in `unclassified`, and an unclassified row means a label moved
+    // and the composition is now silently miscounting. So it fails HERE, in the real grid run,
+    // naming the count — rather than reading as a plausible shift in composition.
+    //
+    // The register properly belongs on the row as data rather than recovered from its label. Until
+    // it is, this assertion is the thing standing between a reworded string and a wrong number.
+    let unclassified: u32 = report
+        .subjects
+        .iter()
+        .map(|s| s.composition().unclassified)
+        .sum();
+    assert_eq!(
+        unclassified, 0,
+        "{unclassified} row(s) could not be classified into a register — a runner label changed, so \
+         `report::register_of` needs updating before the composition line can be trusted"
+    );
+
+    // AND THE PARTITION MUST RECONCILE TO THE COUNTS, which is the stronger of the two checks. The
+    // assertion above catches a row the classifier cannot PLACE; this catches one it places WRONGLY
+    // — a Pass counted as declined, say, which would leave `unclassified` at zero and the
+    // composition quietly disagreeing with the total it sits under. Two numbers that are supposed to
+    // describe the same rows should be made to agree out loud.
+    for s in &report.subjects {
+        let c = s.counts();
+        let k = s.composition();
+        assert_eq!(
+            k.exercised + k.refused,
+            c.pass,
+            "{}: exercised+refused ({}) != pass ({})",
+            s.name,
+            k.exercised + k.refused,
+            c.pass
+        );
+        assert_eq!(
+            k.declined + k.relaxed + k.unprobeable,
+            c.skip,
+            "{}: declined+relaxed+unprobeable ({}) != skip ({})",
+            s.name,
+            k.declined + k.relaxed + k.unprobeable,
+            c.skip
+        );
+        assert_eq!(k.failing, c.fail + c.err, "{}: failing != fail+err", s.name);
+    }
+
     let failures: Vec<String> = report
         .subjects
         .iter()
