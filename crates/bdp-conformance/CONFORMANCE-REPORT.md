@@ -11,37 +11,68 @@
 > **The live reading, and re-derive it rather than trusting this line:**
 >
 > ```
-> cargo test -p bdp-conformance --features full-grid -- --nocapture
+> cargo test -p bdp-conformance --features full-grid -- --nocapture   # 9 subjects: 3 backends × 3 transports
+> cargo test -p bdp-conformance -- --nocapture                        # 2 subjects: Direct only, no wire, no fs
 > ```
 >
-> At `c41d0cc` (`donnabox/bdp-rs`, branch `connie/v023-coverage`): **424 pass · 0 fail · 98 skip
-> across 9 subjects** (3 backends × 3 transports). Default features run **2** subjects at 110 / 0 / 6.
-> Two vacuity probes report 4/47/7 and 6/40/12 — **those "failures" are the probes working**: a
-> subject that advertises everything and implements nothing must fail, and both enclosing tests pass.
-> Always quote a figure here with its tree, sha, feature set **and subject count**: `406/116` on 9
-> subjects and `351/143` on 13 are different denominators, not better and worse coverage.
+> **NO FIGURES ARE QUOTED HERE ANY MORE, deliberately.** The previous version of this paragraph
+> carried four of them, pinned to `c41d0cc`, and all four were stale within three shas — which is
+> precisely the failure the paragraph below this one predicts. Re-measuring by hand restarts the
+> clock; removing the figures stops it. Run a command above and read its own `TOTAL:` and
+> `COMPOSITION:` lines.
 >
-> **Four families are off the core board, for three different reasons and by two different
-> mechanisms.** The reasons live in the probe arms in `src/runner.rs`, which is the version that
-> cannot go stale apart from the code:
+> **BOTH commands, because the feature set is a coordinate and one of them was missing for a week.**
+> `full-grid` gates the wire transport and fs, so the default build is a dependency-light Direct-only
+> run over two backends. Every figure this suite's author quoted for days came from the `full-grid`
+> form alone; the default build went unexercised until a peer's fix (`5d856b2`) landed in a test file
+> that only the default build compiles differently. A number from one tells you nothing about the
+> other.
+>
+> **Two vacuity probes report mostly-`fail` rows, and those "failures" are the probes working**: a
+> subject that advertises everything and implements nothing must fail, and both enclosing tests pass.
+>
+> **Quote a figure from here with its tree, sha, package filter, feature set AND subject count.**
+> `cargo test --workspace` is not among the commands above because it **does not build** —
+> `bdp-dolt` and `bdp-terminus` are workspace members speaking a primitives vocabulary retired many
+> commits ago. So no figure in this repo is ever a whole-workspace figure, and a crate-scoped total
+> read as one is the same error as reading a 9-subject total as a 13-subject one: different
+> denominators, not better and worse coverage.
+>
+> **THREE families are off the core board, now for ONE shared reason but by two different
+> mechanisms — and a FOURTH is on the board, core, and still unmeasurable.** That split used to read
+> "four families, three reasons": `resolve`'s ruling collapsed three reasons into one, and
+> `revisions`/`push` landing moved two names out of the last row entirely. The reasons live in the
+> probe arms in `src/runner.rs`, which is the version that cannot go stale apart from the code:
 >
 > | family | why it is off | how it skips |
 > |---|---|---|
 > | `apply` | the deferred `batch` pack; resurfaces in stdlib | `not advertised` — the probe runs |
 > | `evaluate` | the deferred `eval = query` pack | `no method` — `Subject` does not mirror it |
-> | `resolve` | **no stated home, held for Donna.** Her rationale was about *alias* resolution; this `resolve` is a batch get | `not advertised` — the probe runs |
-> | `revisions`, `push`, `cancel` | **present on `BdpScope`, outside the capability vocabulary — UNMEASURABLE** | they do not skip; they are not counted at all |
+> | `resolve` | the deferred stdlib **batch get**. **RULED** (Donna, confirmed by Lydia, 2026-11-24): it becomes an operation in stdlib, so it joins the two above rather than being held for a missing reason | `not advertised` — the probe runs |
+> | `cancel` | a core **PRIMITIVE** whose capability record is **PACKAGED** beside `call`'s, so core carries no advertisement for it to read — unmeasurable BY DESIGN, not by omission | it does not skip; it is not counted at all |
 >
-> That last row is the one no total can hold. Those three methods are **not covered, not skipped and
-> not counted** — invisible, which is indistinguishable from absent in every figure above. They need
-> `PrimitiveCapabilities` variants in `bdp-primitives` before the suite can see them. See
-> `CapKind::ALL` in `src/caps.rs` for the mechanism and the required order.
+> That last row is the one no total can hold. `cancel` is **not covered, not skipped and not
+> counted** — invisible, which is indistinguishable from absent in every figure above.
+>
+> **`revisions` and `push` WERE in that row and are now out of it.** Both gained
+> `PrimitiveCapabilities` variants, both sit in `CoreCapabilities`' eleven, and both are now probed
+> and counted like the other nine — `CapKind::ALL` is **16** families, not 14. The three statuses
+> that row used to conflate are set out on `CapKind::ALL` in `src/caps.rs`: core-with-a-core-record
+> (the eleven), core-with-a-packaged-record (`call`, `cancel`), and not-a-primitive-at-all (`apply`,
+> `resolve`, `evaluate`, absent from §3.3's index). **A ruling that excludes the third does not reach
+> the second** — "not in `CoreCapabilities`" is not "not core", and the two come apart for exactly
+> `call` and `cancel`. Conflating them cost two sessions an hour. See that doc comment for the
+> mechanism and the required order for closing `cancel`.
 >
 > **This banner is a stopgap, not a fix.** A hand-maintained numbers document rots by construction,
 > and re-measuring it by hand would only restart the clock — which is what the date above already
 > did. The settled intent (Lydia, 2026-11-24) is to **generate this report from the suite**, or retire
-> it as a numbers doc and keep it for the prose. Until then, §2 is history and the command above is
+> it as a numbers doc and keep it for the prose. Until then, §2 is history and the commands above are
 > the truth.
+>
+> **The figure removal above is the SMALL half of that intent, taken because it needed no ruling:**
+> a paragraph that quotes no numbers cannot carry stale ones. Which of generate-vs-retire §2 itself
+> gets is Lydia's call, not taken here.
 
 **From:** conformance workstream (session 69d6d7) · **Date:** 2026-11-13
 **Spec pin:** `gastownhall/bdp` spec/nolinks @ `b555931c` (resource-model.md §7-8)
