@@ -5,7 +5,7 @@
 //! `capabilities()` PROXIES the backing scope's advertised set (fetched once at `connect`), so the
 //! wire faithfully represents the real scope. A fixed, guessed set violates advertised⟹implemented
 //! two ways: it drops the scope-wide markers (`Unversioned` makes unpinned refs look pinned;
-//! `Tombstones` makes a 404 scope look like a 410 one) and it advertises ops the backend lacks. The
+//! a wrong `idModel` makes a 404 scope look like a 410 one) and it advertises ops the backend lacks. The
 //! proxied set is then INTERSECTED with what this client actually forwards, so it never advertises
 //! something it would itself refuse — the same rule, applied to the client.
 //!

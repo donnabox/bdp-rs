@@ -1000,8 +1000,20 @@ pub enum BdpError {
     /// tombstone faults here, DISTINCT from `NotFound` — history stays readable, so a PINNED read of
     /// a pre-delete revision still succeeds. Wire: 410 `Gone`.
     ///
-    /// Only a scope advertising [`PrimitiveCapabilities::Tombstones`] ever raises this for a deleted
-    /// resource; one that does not keep tombstones answers `NotFound` instead.
+    /// Only a scope whose [`ScopeCapabilities::id_model`] is [`IdModel::Permanent`] ever raises this
+    /// for a deleted resource; a [`IdModel::Reusable`] scope frees the id and answers `NotFound`
+    /// instead. [`ScopeCapabilities::retains_retirement_record`] is the one-call form.
+    ///
+    /// THIS USED TO CITE A `PrimitiveCapabilities::Tombstones` VARIANT THAT DOES NOT EXIST — a
+    /// rustdoc link resolving to nothing, on the sentence that decides 410-versus-404. bdp#416
+    /// replaced that per-primitive capability with id permanence alone (applied here in `1bc1ab2`)
+    /// and the prose was left pointing at the retired name. Connie found it by trying to gate
+    /// conformance cases on it and finding nothing there.
+    ///
+    /// Worth recording how it survived: `cargo build` does not check intra-doc links, so this was
+    /// invisible to every build and test run. `cargo doc` warns on it by default
+    /// (`rustdoc::broken_intra_doc_links`) and nobody was running `cargo doc`. The information
+    /// existed; the tool that could see it was not in the loop.
     Erased { id: ResourceId, at: Rev },
     /// The name is already claimed. 0.2.3 unifies THREE cases under one code so a client has one
     /// id-taken handler: a `create` fail-if-exists collision; a `create`/`put` over an id that was
@@ -1145,10 +1157,12 @@ pub trait BdpScope: Send + Sync {
         Ok(BdpResult::not_implemented())
     }
 
-    /// delete — tombstone revision; idempotent. TERMINAL where the scope advertises
-    /// [`PrimitiveCapabilities::Tombstones`]: the id is then never reused or revived. A scope that
-    /// does NOT advertise it frees the id instead (a later read is `NotFound`, a re-`create`
-    /// succeeds) — the sanctioned relaxation for a store with no revision identity to keep.
+    /// delete — tombstone revision; idempotent. TERMINAL where [`ScopeCapabilities::id_model`] is
+    /// [`IdModel::Permanent`]: the id is then never reused or revived. A [`IdModel::Reusable`] scope
+    /// frees the id instead (a later read is `NotFound`, a re-`create` succeeds) — the sanctioned
+    /// relaxation for a store with no revision identity to keep. (This cited a
+    /// `PrimitiveCapabilities::Tombstones` variant that does not exist; see [`BdpError::Erased`] for
+    /// why, and for why no build could see it.)
     /// Carries `if_revision` and `precondition`; `if_absent` is refused here.
     async fn delete(&self, _target: ResourceId, _guards: Guards)
         -> Result<BdpResult<ResourceId>, BdpError> {
