@@ -486,8 +486,10 @@ fn apply_one(store: &mut Store, scope_name: &str, w: &Write, txn: &str, journal:
             // 0.2.3 ROOT-ADDRESSED patch: the delta applies over the representation itself, so the
             // patchable roots are /body, /metadata, /type and /authority. (Pre-0.2.3 the doc was
             // {properties, metadata} and type/authority were unreachable.) The immutable envelope —
-            // id, createdAt, provenance — is read-only and is not part of the doc at all. Same
-            // shared applier pg/fs/dolt use, so patch semantics can't diverge by backend.
+            // id, createdAt, provenance — is read-only and is not part of the doc at all, but
+            // absent is not the same as protected: RFC 6902 `add` CREATES its target, so the guard
+            // in apply_representation_patch is what refuses it. Same shared applier pg/fs use, so
+            // patch semantics can't diverge by backend.
             let cur_body = head.properties.clone().unwrap_or_else(|| "{}".into());
             let cur_meta = head.metadata.clone().unwrap_or_else(|| "{}".into());
             let body_v: serde_json::Value = serde_json::from_str(&cur_body)
@@ -506,7 +508,7 @@ fn apply_one(store: &mut Store, scope_name: &str, w: &Write, txn: &str, journal:
             });
             let patch_v: serde_json::Value = serde_json::from_slice(patch.0 .0.as_ref())
                 .map_err(|e| BdpError::Unprocessable(format!("patch: patch document not json: {e}")))?;
-            bdp_jsonpatch::apply_patch(&mut doc, &patch_v).map_err(BdpError::Unprocessable)?;
+            bdp_jsonpatch::apply_representation_patch(&mut doc, &patch_v).map_err(BdpError::Unprocessable)?;
             let body_s = serde_json::to_string(doc.get("body").unwrap_or(&serde_json::Value::Null))
                 .map_err(|e| BdpError::Unprocessable(e.to_string()))?;
             let meta_s = serde_json::to_string(doc.get("metadata").unwrap_or(&serde_json::Value::Null))

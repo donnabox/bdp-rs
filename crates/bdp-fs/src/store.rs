@@ -481,7 +481,9 @@ impl Inner {
                 // ROOT-ADDRESSED patch (0.2.3): the document is the representation, so a pointer
                 // names `/body/…`, `/metadata/…`, `/type` or `/authority`. This is the ONLY way
                 // `type` and `authority` are mutated. The immutable envelope (`id`, `createdAt`,
-                // `provenance`) is not in the document, so a pointer into it cannot resolve.
+                // `provenance`) is not in the document — which is NOT the same as unreachable,
+                // since RFC 6902 `add` creates its target. apply_representation_patch refuses any
+                // pointer outside the four patchable roots.
                 let mut doc = Value::Object(serde_json::Map::new());
                 doc["body"] = raw_to_value(&cur.body);
                 doc["metadata"] = raw_to_value(&cur.metadata);
@@ -492,7 +494,7 @@ impl Inner {
                 };
                 let patch_val: Value = serde_json::from_slice(patch.0 .0.as_ref())
                     .map_err(|e| BdpError::Unprocessable(format!("patch is not valid JSON: {e}")))?;
-                bdp_jsonpatch::apply_patch(&mut doc, &patch_val).map_err(BdpError::Unprocessable)?;
+                bdp_jsonpatch::apply_representation_patch(&mut doc, &patch_val).map_err(BdpError::Unprocessable)?;
 
                 let type_path = match doc.get("type") {
                     Some(Value::String(s)) => s.clone(),

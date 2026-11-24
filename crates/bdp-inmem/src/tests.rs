@@ -707,3 +707,59 @@ async fn current_state_accessors_feed_the_evaluator() {
     assert!(s.current_resource("c").is_none(), "tombstone → None");
     assert!(s.current_resource("missing").is_none(), "absent → None");
 }
+
+/// A patch addressing the read-only envelope FAULTS and mints NOTHING.
+///
+/// Before the guard in `apply_representation_patch`, `add /id` applied cleanly to the scratch
+/// document, was dropped by the writeback (which reads only body/metadata/type/authority), and
+/// STILL minted a revision reporting success. `replace /id` faulted, but only because RFC 6902
+/// `replace` requires an existing target — so whether the envelope held depended on the op a
+/// client picked. The revision check is the half that matters: a silent no-op that advances the
+/// revision is indistinguishable over the wire from a write that was honored.
+#[tokio::test]
+async fn patch_cannot_touch_the_immutable_envelope() {
+    let s = scope();
+    for (label, ops) in [
+        ("add /id", r#"[{"op":"add","path":"/id","value":"evil"}]"#),
+        ("replace /id", r#"[{"op":"replace","path":"/id","value":"evil"}]"#),
+        ("add /createdAt", r#"[{"op":"add","path":"/createdAt","value":"2020-01-01T00:00:00Z"}]"#),
+        ("add /provenance", r#"[{"op":"add","path":"/provenance","value":{"by":"evil"}}]"#),
+        ("add /rev", r#"[{"op":"add","path":"/rev","value":"evil"}]"#),
+        ("whole-document add", r#"[{"op":"add","path":"","value":{"id":"evil"}}]"#),
+        ("legal op riding along", r#"[{"op":"add","path":"/body/ok","value":1},{"op":"add","path":"/id","value":"evil"}]"#),
+    ] {
+        let id = Id(format!("env-{}", label.replace([' ', '/'], "_")).into());
+        let rid = ResourceId::head(Scope::This, id.clone());
+        let r0 = s.put(rid.clone(), body("Task", r#"{"n":1}"#), Guards::default()).await.unwrap().value.unwrap();
+        let p = JsonPatch(RawJson(Bytes::from(ops.as_bytes().to_vec())));
+        let got = s.patch(rid.clone(), p, Guards::default()).await;
+        assert!(matches!(got, Err(BdpError::Unprocessable(_))), "{label} must fault, got {got:?}");
+        let after = s.get(&rid, None).await.unwrap().value.unwrap();
+        assert_eq!(after.id.rev, r0.rev, "{label} must mint no revision");
+        assert_eq!(after.id.id, r0.id, "{label} must not move the id");
+        assert!(after.created_at.is_some(), "{label}: createdAt must survive");
+        let props: serde_json::Value = serde_json::from_slice(after.body.0.as_ref()).unwrap();
+        assert_eq!(props, serde_json::json!({"n": 1}), "{label} must leave the body alone");
+    }
+}
+
+/// The positive control for the test above: the four patchable roots still move. Without this, a
+/// `patch` that refused everything would pass the envelope test.
+#[tokio::test]
+async fn patch_still_reaches_every_patchable_root() {
+    let s = scope();
+    for (label, ops) in [
+        ("/body", r#"[{"op":"replace","path":"/body/n","value":2}]"#),
+        ("/metadata", r#"[{"op":"add","path":"/metadata/tag","value":"x"}]"#),
+        ("/type", r#"[{"op":"replace","path":"/type","value":"issue/bug"}]"#),
+        ("/authority", r#"[{"op":"replace","path":"/authority","value":{"scope":"types","id":"Other"}}]"#),
+    ] {
+        let id = Id(format!("root-{}", label.replace('/', "_")).into());
+        let rid = ResourceId::head(Scope::This, id.clone());
+        let r0 = s.put(rid.clone(), body("Task", r#"{"n":1}"#), Guards::default()).await.unwrap().value.unwrap();
+        let p = JsonPatch(RawJson(Bytes::from(ops.as_bytes().to_vec())));
+        s.patch(rid.clone(), p, Guards::default()).await.unwrap_or_else(|e| panic!("{label} must be patchable: {e:?}"));
+        let after = s.get(&rid, None).await.unwrap().value.unwrap();
+        assert_ne!(after.id.rev, r0.rev, "{label} must mint a revision");
+    }
+}

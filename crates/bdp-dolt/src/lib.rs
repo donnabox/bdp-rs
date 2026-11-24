@@ -445,8 +445,11 @@ impl DoltScope {
                         };
                     }
                 };
-                // Apply the RFC 6902 delta over a {properties, metadata} doc — the SAME shape and the
-                // SAME shared applier pg/fs use, so patch semantics cannot diverge by backend.
+                // Apply the RFC 6902 delta over a PRE-0.2.3 {properties, metadata} doc. This is no
+                // longer the shape pg/fs/inmem use — they moved to the root-addressed
+                // {body, metadata, type, authority} and to apply_representation_patch, which
+                // refuses the read-only envelope. This backend is pre-0.2.2 and out of the
+                // conformance grid; porting it brings the 0.2.3 shape and that guard with it.
                 let props_v: Value = serde_json::from_str(&cur.props)
                     .map_err(|e| BdpError::Unprocessable(format!("patch: current properties not json: {e}")))?;
                 let meta_v: Value = serde_json::from_str(&cur.metadata)

@@ -572,7 +572,7 @@ impl PgScope {
                 });
                 let patch_v: serde_json::Value = serde_json::from_slice(patch.0.0.as_ref())
                     .map_err(|e| BdpError::Unprocessable(format!("patch: patch document not json: {e}")))?;
-                bdp_jsonpatch::apply_patch(&mut doc, &patch_v).map_err(BdpError::Unprocessable)?;
+                bdp_jsonpatch::apply_representation_patch(&mut doc, &patch_v).map_err(BdpError::Unprocessable)?;
                 let body_s = serde_json::to_string(doc.get("body").unwrap_or(&serde_json::Value::Null))
                     .map_err(|e| BdpError::Unprocessable(e.to_string()))?;
                 let meta_s = serde_json::to_string(doc.get("metadata").unwrap_or(&serde_json::Value::Null))

@@ -1,7 +1,12 @@
 //! The single shared RFC 6902 (JSON Patch) applier for the cleanroom, over `serde_json::Value`,
 //! with the RFC 6901 (JSON Pointer) resolution it needs. Supports `add`, `remove`, `replace`,
-//! `move`, `copy`, and `test`. `patch` at the BDP layer is a delta over
-//! `{ "properties": .., "metadata": .. }`.
+//! `move`, `copy`, and `test`.
+//!
+//! At the BDP layer a 0.2.3 `patch` is a delta over the ROOT-ADDRESSED representation
+//! `{ "body": .., "metadata": .., "type": .., "authority": .. }` — the four [`PATCHABLE_ROOTS`].
+//! Pre-0.2.3 the document was `{ "properties": .., "metadata": .. }` and `type`/`authority` were
+//! unreachable. Backends on the 0.2.3 shape call [`apply_representation_patch`], never
+//! [`apply_patch`] directly, so the read-only envelope is enforced in ONE place.
 //!
 //! Lifted verbatim from `bdp-fs/src/jsonptr.rs` (Fiona) so that fs/pg/terminus share ONE applier
 //! with identical semantics — divergent per-backend patch behavior is precisely what Connie's
@@ -10,8 +15,53 @@
 
 use serde_json::Value;
 
+/// The four roots of a 0.2.3 BDP resource representation that a `patch` may address. Everything
+/// else about a resource — the immutable envelope `/id`, `/provenance`, `/createdAt`, the computed
+/// `/rev` — is read-only and is not part of the patch document at all.
+pub const PATCHABLE_ROOTS: [&str; 4] = ["body", "metadata", "type", "authority"];
+
+/// Apply a patch to a BDP resource representation, refusing any op that addresses outside
+/// [`PATCHABLE_ROOTS`] BEFORE any op is applied.
+///
+/// Not-in-the-document is NOT the same as not-writable, which is the trap this function closes.
+/// `replace /id` fails on its own, because RFC 6902 `replace` requires an existing target — but
+/// RFC 6902 `add` CREATES its target, so `add /id` used to apply cleanly to the scratch document,
+/// get silently dropped by the writeback (which reads only the four roots), and still mint a
+/// revision reporting success. Whether the envelope was protected depended on which op a client
+/// chose. A whole-document `add ""` was worse: it replaced the root, so the writeback found none
+/// of the four roots and nulled the resource out.
+pub fn apply_representation_patch(doc: &mut Value, patch: &Value) -> Result<(), String> {
+    let ops = patch.as_array().ok_or_else(|| "patch must be a JSON array".to_string())?;
+    for (i, op) in ops.iter().enumerate() {
+        // A missing "path"/"from" is apply_one's error to report, not ours.
+        for key in ["path", "from"] {
+            if let Some(p) = op.get(key).and_then(Value::as_str) {
+                check_patchable(p).map_err(|e| format!("patch op {i}: {e}"))?;
+            }
+        }
+    }
+    apply_patch(doc, patch)
+}
+
+/// `Ok` only if the pointer's first token is one of [`PATCHABLE_ROOTS`]. The whole-document
+/// pointer `""` has no first token, so it is refused too.
+fn check_patchable(pointer: &str) -> Result<(), String> {
+    let tokens = parse_pointer(pointer)?;
+    match tokens.first() {
+        Some(root) if PATCHABLE_ROOTS.contains(&root.as_str()) => Ok(()),
+        _ => Err(format!(
+            "pointer \"{pointer}\" is outside the patchable representation; patch addresses one of \
+             {PATCHABLE_ROOTS:?} — the immutable envelope (/id, /provenance, /createdAt) and the \
+             computed /rev are read-only"
+        )),
+    }
+}
+
 /// Apply a JSON Patch document (a JSON array of ops) to `doc` in place. All-or-nothing is the
 /// caller's job (we mutate a scratch clone); a bad op returns `Err` with a human reason.
+///
+/// This is the raw RFC 6902 applier, with no notion of a read-only envelope. A backend on the
+/// 0.2.3 representation wants [`apply_representation_patch`] instead.
 pub fn apply_patch(doc: &mut Value, patch: &Value) -> Result<(), String> {
     let ops = patch.as_array().ok_or_else(|| "patch must be a JSON array".to_string())?;
     for (i, op) in ops.iter().enumerate() {
@@ -178,5 +228,90 @@ mod tests {
         // replace on a missing target fails
         assert!(apply_patch(&mut json!({"properties":{},"metadata":{}}),
             &json!([{"op":"replace","path":"/properties/x","value":1}])).is_err());
+    }
+
+    fn rep() -> Value {
+        json!({"body": {"n": 1}, "metadata": {}, "type": "Task", "authority": null})
+    }
+
+    /// Every patchable root is reachable, so the guard refuses the envelope and nothing else.
+    #[test]
+    fn representation_patch_allows_every_patchable_root() {
+        for (path, value) in [
+            ("/body/n", json!(2)),
+            ("/metadata/tag", json!("x")),
+            ("/type", json!("issue/bug")),
+            ("/authority", json!({"scope": "types", "id": "Task"})),
+        ] {
+            let mut doc = rep();
+            apply_representation_patch(&mut doc, &json!([{"op":"add","path":path,"value":value}]))
+                .unwrap_or_else(|e| panic!("{path} should be patchable: {e}"));
+        }
+    }
+
+    /// The asymmetry the guard exists to kill: `add` CREATES its target, so before the guard
+    /// `add /id` applied cleanly while `replace /id` failed. Both must fault, and for the same
+    /// reason rather than by accident.
+    #[test]
+    fn representation_patch_refuses_the_immutable_envelope() {
+        for path in ["/id", "/provenance", "/createdAt", "/rev", "/createdAt/year"] {
+            for op in ["add", "replace", "test"] {
+                let mut doc = rep();
+                let err = apply_representation_patch(
+                    &mut doc,
+                    &json!([{"op":op,"path":path,"value":"evil"}]),
+                )
+                .expect_err("{op} {path} must fault");
+                assert!(err.contains("outside the patchable representation"), "{op} {path}: {err}");
+                assert_eq!(doc, rep(), "{op} {path} must not touch the document");
+            }
+        }
+    }
+
+    /// `remove` takes no value, and `move`/`copy` carry a second pointer in `from` — an escape
+    /// hatch if only `path` were checked.
+    #[test]
+    fn representation_patch_checks_remove_and_the_from_pointer() {
+        let cases = [
+            json!([{"op":"remove","path":"/id"}]),
+            json!([{"op":"move","from":"/id","path":"/body/stolen"}]),
+            json!([{"op":"copy","from":"/provenance","path":"/body/stolen"}]),
+            json!([{"op":"move","from":"/body/n","path":"/id"}]),
+        ];
+        for patch in cases {
+            let mut doc = rep();
+            assert!(
+                apply_representation_patch(&mut doc, &patch).is_err(),
+                "must fault: {patch}"
+            );
+            assert_eq!(doc, rep(), "must not touch the document: {patch}");
+        }
+    }
+
+    /// The whole-document pointer has no first token. Left open it was the worst case of all:
+    /// `add ""` replaced the root, so a writeback reading the four roots found none of them.
+    #[test]
+    fn representation_patch_refuses_the_whole_document_root() {
+        let mut doc = rep();
+        assert!(apply_representation_patch(&mut doc, &json!([{"op":"add","path":"","value":{"id":"evil"}}])).is_err());
+        assert_eq!(doc, rep());
+        // The raw applier still does it, which is why backends must not call it.
+        let mut raw = rep();
+        apply_patch(&mut raw, &json!([{"op":"add","path":"","value":{"id":"evil"}}])).unwrap();
+        assert_eq!(raw, json!({"id": "evil"}), "the raw applier has no envelope guard");
+    }
+
+    /// The guard runs over every op before any is applied, so a legal op cannot land when a later
+    /// op in the same patch is refused.
+    #[test]
+    fn representation_patch_refuses_before_applying_anything() {
+        let mut doc = rep();
+        let err = apply_representation_patch(
+            &mut doc,
+            &json!([{"op":"replace","path":"/body/n","value":2},{"op":"add","path":"/id","value":"evil"}]),
+        )
+        .expect_err("the envelope op must sink the whole patch");
+        assert!(err.starts_with("patch op 1:"), "names the offending op: {err}");
+        assert_eq!(doc, rep(), "the legal op must not have landed");
     }
 }

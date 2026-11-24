@@ -142,6 +142,82 @@ fn delete_if_rev_mismatch<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Ou
 /// run on 3 of 9 columns. This case runs on all 6 versioned columns, so over the wire **it is the
 /// only thing in the suite that would notice a broken rollback at all** — B' failed here on
 /// `protocol` and `mixed` where the dedicated atomicity cases were skipped.
+/// A `patch` addressing the immutable envelope FAULTS and changes nothing.
+///
+/// Pins only what the spec pins: `/id`, `/provenance` and `/createdAt` are read-only, so a patch
+/// addressing them must fault. It deliberately does NOT demand a particular fault code, since the
+/// obligation names none — the weight is carried by the state assertions after the refusal.
+///
+/// WHY A CASE RATHER THAN A UNIT TEST: the envelope is not part of the patch document, so the
+/// natural reading is that a pointer into it cannot resolve. That is true of RFC 6902 `replace`,
+/// which needs an existing target, and false of `add`, which creates one. An implementation can
+/// therefore satisfy the obligation for `replace` and silently violate it for `add` — applying the
+/// op, dropping it on writeback, and minting a revision that reports success. One op per case
+/// would have missed it; the loop over ops is the point.
+fn patch_envelope_is_read_only<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome> {
+    Box::pin(async move {
+        let envelope = [
+            ("add", "/id", json!("conformance-stolen-id")),
+            ("replace", "/id", json!("conformance-stolen-id")),
+            ("add", "/provenance", json!({"by": "conformance"})),
+            ("replace", "/provenance", json!({"by": "conformance"})),
+            ("add", "/createdAt", json!("1999-01-01T00:00:00Z")),
+            ("replace", "/createdAt", json!("1999-01-01T00:00:00Z")),
+        ];
+
+        for (op, path, value) in envelope {
+            let rid = ctx.rid(&format!("env{}{}", op, path.replace('/', "")));
+            let before = tri!(need(
+                s.put(rid.clone(), ctx.body("issue", json!({"v": 1}), json!({})), Guards::default()).await,
+                "put"
+            ));
+            let patch = JsonPatch(RawJson(Bytes::from(
+                serde_json::to_vec(&json!([{"op": op, "path": path, "value": value}])).unwrap(),
+            )));
+            match s.patch(rid.clone(), patch, Guards::default()).await {
+                Err(BdpError::NotFound(_)) | Err(BdpError::Erased { .. }) => {
+                    return Outcome::Fail(format!(
+                        "patch {op} {path}: faulted as if the resource were absent, but it was just written"
+                    ));
+                }
+                Err(_) => {}
+                Ok(_) => {
+                    return Outcome::Fail(format!("patch {op} {path} on the read-only envelope succeeded"));
+                }
+            }
+
+            // REFUSED MEANS UNCHANGED. A fault that still mints a revision is indistinguishable
+            // over the wire from an accepted write, which is the half a status check misses.
+            let rep = tri!(need(s.get(&rid, None).await, "get(after refused envelope patch)"));
+            tri!(body_is(&rep, &json!({"v": 1}), &format!("body after refused {op} {path}")));
+            if rep.id.id != before.id {
+                return Outcome::Fail(format!("patch {op} {path} moved the id to {:?}", rep.id.id));
+            }
+            // An unversioned scope has no rev to compare, so this half runs where one exists.
+            if before.rev.is_some() && rep.id.rev != before.rev {
+                return Outcome::Fail(format!(
+                    "patch {op} {path} was refused but minted a revision ({:?} -> {:?})",
+                    before.rev, rep.id.rev
+                ));
+            }
+        }
+
+        // THE POSITIVE CONTROL. Without it a `patch` that refused everything would pass.
+        let rid = ctx.rid("envctl");
+        tri!(need(
+            s.put(rid.clone(), ctx.body("issue", json!({"v": 1}), json!({})), Guards::default()).await,
+            "put(control)"
+        ));
+        let patch = JsonPatch(RawJson(Bytes::from(
+            serde_json::to_vec(&json!([{"op": "replace", "path": "/body/v", "value": 2}])).unwrap(),
+        )));
+        tri!(need(s.patch(rid.clone(), patch, Guards::default()).await, "patch(control)"));
+        let rep = tri!(need(s.get(&rid, None).await, "get(control)"));
+        tri!(body_is(&rep, &json!({"v": 2}), "body after a legal patch"));
+        Outcome::Pass
+    })
+}
+
 fn patch_if_rev_mismatch<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome> {
     Box::pin(async move {
         let rid = ctx.rid("pifr");
@@ -548,6 +624,11 @@ pub fn cases() -> Vec<Case> {
             id: "errors/create-already-exists",
             requires: Requirements::new(&[Create, Get]),
             run: create_already_exists,
+        },
+        Case {
+            id: "errors/patch-envelope-is-read-only",
+            requires: Requirements::new(&[Patch, Put, Get]),
+            run: patch_envelope_is_read_only,
         },
         Case {
             id: "errors/patch-if-rev-mismatch",
