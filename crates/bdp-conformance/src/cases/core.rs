@@ -4,8 +4,8 @@
 
 use bdp_primitives::{
     Guards,
-    BdpError, BdpResult, ChangeOp, JsonPatch, RawJson, ResolvedResource, Resource,
-    ResourceId, Scope, Write,
+    BdpError, BdpResult, ChangeOp, ExportRecord, Filter, ImportStrategy, JsonPatch, Page, RawJson,
+    ResolvedResource, Resource, ResourceId, Scope, Write,
 };
 use bytes::Bytes;
 use serde_json::{json, Value};
@@ -268,6 +268,115 @@ fn apply_all_or_nothing<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outc
 }
 
 /// resolve is a batch get: present ids come back Present (matching single get), a missing id Absent.
+/// An export MUST end with the `ExportEnd` line, and that line's count MUST match the stream.
+///
+/// bdp#428 item 10: a reader refuses a file ending without the terminator and must not treat it as
+/// whole. The terminator is what makes truncation detectable, so a count that disagrees with the
+/// records present is the same failure arriving quietly.
+///
+/// Every assertion is INTERNAL to the returned stream. Subjects are shared across cases, so the
+/// scope already holds resources other cases wrote — an absolute expected count would be a case
+/// that passes or fails on its position in the run order.
+fn export_ends_with_exportend<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome> {
+    Box::pin(async move {
+        for hint in ["xa", "xb"] {
+            let rid = ctx.rid(hint);
+            tri!(need(
+                s.put(rid, ctx.body("note", json!({"n": 1}), json!({})), Guards::default()).await,
+                "put"
+            ));
+        }
+
+        // `revisions: false` is a current-state export, so this does not depend on the scope's
+        // revision model.
+        let records = tri!(need(
+            s.export(&Filter::default(), None, false, Page::default()).await,
+            "export"
+        ));
+
+        let Some(last) = records.last() else {
+            return Outcome::Fail("export returned an empty stream, so it cannot carry a terminator".into());
+        };
+        let declared = match last {
+            ExportRecord::End(e) => e.count,
+            other => {
+                return Outcome::Fail(format!(
+                    "export does not end with ExportEnd; its last line is {other:?}"
+                ))
+            }
+        };
+
+        let terminators = records.iter().filter(|r| matches!(r, ExportRecord::End(_))).count();
+        if terminators != 1 {
+            return Outcome::Fail(format!(
+                "export carries {terminators} ExportEnd lines; the terminator must appear exactly once, last"
+            ));
+        }
+
+        let present = records.iter().filter(|r| matches!(r, ExportRecord::Record(_))).count() as u64;
+        if declared != present {
+            return Outcome::Fail(format!(
+                "ExportEnd declares count {declared} but the stream carries {present} records"
+            ));
+        }
+        Outcome::Pass
+    })
+}
+
+/// `import` is a bulk WRITE, not a filter or a read.
+///
+/// bdp#428 item 2. The case takes a record the subject itself exported, retargets it to an id that
+/// demonstrably does not exist, imports that one record, and reads the new id back. A `get` that
+/// finds it is the only thing that distinguishes a write from a no-op that returns a cheerful
+/// report.
+///
+/// DELIBERATELY LOOSE ABOUT THE RETURN VALUE. Lydia, 2026-11-24: import is gaining push-like
+/// resume, so `ImportReport` becomes `ImportAck` with a record ordinal, prefix-accept and a fourth
+/// per-record fate. The obligation is settled and the report's shape is not, so this asserts the
+/// obligation and reads the report not at all.
+fn import_is_a_write<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome> {
+    Box::pin(async move {
+        let src = ctx.rid("imsrc");
+        tri!(need(
+            s.put(src.clone(), ctx.body("note", json!({"n": 7}), json!({})), Guards::default()).await,
+            "put(source)"
+        ));
+
+        let records = tri!(need(
+            s.export(&Filter::default(), None, false, Page::default()).await,
+            "export"
+        ));
+        let Some(template) = records.iter().find_map(|r| match r {
+            ExportRecord::Record(res) if res.id.id == src.id => Some(res.clone()),
+            _ => None,
+        }) else {
+            return Outcome::Fail(
+                "export did not carry the resource just written, so there is no record to import".into(),
+            );
+        };
+
+        // The target must be absent BEFORE the import, or a `get` that finds it afterwards proves
+        // nothing.
+        let dst = ctx.rid("imdst");
+        match s.get(&dst, None).await {
+            Err(BdpError::NotFound(_)) => {}
+            Err(e) => return Outcome::Fail(format!("probing the import target: expected NotFound, got {e:?}")),
+            Ok(_) => return Outcome::Fail("the import target already existed, so the case cannot tell a write from a read".into()),
+        }
+
+        let mut moved = template.clone();
+        moved.id = dst.clone();
+        tri!(need(
+            s.import(&[ExportRecord::Record(moved)], ImportStrategy::SetCurrent).await,
+            "import"
+        ));
+
+        let rep = tri!(need(s.get(&dst, None).await, "get(imported id)"));
+        tri!(eqp(&tri!(bead_props(&rep)), &json!({"n": 7}), "imported properties"));
+        Outcome::Pass
+    })
+}
+
 fn resolve_batch<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome> {
     Box::pin(async move {
         let a = ctx.rid("ra");
@@ -381,6 +490,8 @@ pub fn cases() -> Vec<Case> {
         Case { id: "core/apply-all-or-nothing", requires: r(&[Apply, Patch, Put, Get]), run: apply_all_or_nothing },
         Case { id: "core/apply-atomic-rollback", requires: r(&[Apply, Create, Get]), run: apply_atomic_rollback },
         Case { id: "core/resolve-batch", requires: r(&[Resolve, Put]), run: resolve_batch },
+        Case { id: "core/export-ends-with-exportend", requires: r(&[Export, Put]), run: export_ends_with_exportend },
+        Case { id: "core/import-is-a-write", requires: r(&[Import, Export, Put, Get]), run: import_is_a_write },
         Case { id: "core/changefeed-ordering", requires: r(&[Changes, Put, Delete]), run: changefeed_ordering },
     ]
 }

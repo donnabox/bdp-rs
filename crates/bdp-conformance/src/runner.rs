@@ -2,7 +2,8 @@
 
 use bdp_primitives::{
     Guards,
-    BdpError, BdpResult, CreateBody, Id, Filter, Page, RawJson, ResourceId, Scope, Write,
+    BdpError, BdpResult, CreateBody, Id, Filter, ImportStrategy, Page, RawJson, ResourceId, Scope,
+    Write,
 };
 use bytes::Bytes;
 
@@ -115,18 +116,23 @@ async fn capability_checks(s: &dyn Subject, caps: &CapSet, ctx: &Ctx) -> Vec<(St
                 let w = vec![Write::Put { target: rid, body: body("pa"), guards: Guards::default() }];
                 pick(adv, &s.apply(&w).await)
             }
-            // THE CAPABILITY VOCABULARY IS WIDER THAN THE TESTABLE SURFACE. `CapKind` carries all
-            // 14 families and `gate` will honour a case that requires any of them, but the
-            // `Subject` trait has no method for these five, so nothing in this suite can reach
-            // them — not a probe, and not a case either. inmem and postgres both ADVERTISE and
-            // IMPLEMENT export and import on their own `BdpScope`, and this suite has never once
-            // called them.
+            // `revisions: false` keeps this a current-state read, so the probe does not depend on
+            // the scope's revision model.
+            Export => pick(adv, &s.export(&Filter::default(), None, false, Page::default()).await),
+            // NO records. `import` is a bulk WRITE, so the benign probe is the empty one — a probe
+            // that imported a record would mutate the subject before any case ran.
+            Import => pick(adv, &s.import(&[], ImportStrategy::SetCurrent).await),
+            // THE CAPABILITY VOCABULARY IS STILL WIDER THAN THE TESTABLE SURFACE. `CapKind` carries
+            // all 14 families and `gate` will honour a case that requires any of them, but
+            // `Subject` has no method for these three, so nothing here can reach them — not a
+            // probe, and not a case either.
             //
             // Reported as a Skip carrying the reason, not swallowed by a `_ => continue`. A Skip
-            // shows up in the grid's own counts, so the hole is now something a reader can see
-            // rather than something they have to go looking for. Widening `Subject` is the fix and
-            // it is a design change to the suite's surface, pending with Lydia.
-            Pull | Export | Import | Evaluate | Call => {
+            // lands in the grid's own counts, so the hole is something a reader can see rather than
+            // something they have to go looking for. Export and Import were in this bucket until
+            // `Subject` grew them; these three wait because their surface is still moving — import
+            // gaining resume re-types `pull`'s `source` framing alongside it.
+            Pull | Evaluate | Call => {
                 let state = if adv { "advertised" } else { "not advertised" };
                 Outcome::Skip(format!(
                     "not probeable: {k:?} is {state} by the subject, but the Subject trait exposes \

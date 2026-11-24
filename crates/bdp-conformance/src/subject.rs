@@ -3,8 +3,9 @@
 //! `RemoteScope` plug in unchanged. Futures are non-`Send` by design (crate docs).
 
 use bdp_primitives::{
-    BdpError, BdpResult, BdpScope, ChangeEvent, CreateBody, Filter, Guards, Id, JsonPatch, Page,
-    PrimitiveCapabilities, Resource, ResolvedResource, ResourceId, ScopeCapabilities, Selector, Write,
+    BdpError, BdpResult, BdpScope, ChangeEvent, CreateBody, ExportRecord, Filter, Guards, Id,
+    ImportReport, ImportStrategy, JsonPatch, Page, PrimitiveCapabilities, Resource,
+    ResolvedResource, ResourceId, ScopeCapabilities, Selector, Write,
 };
 
 use crate::BoxFut;
@@ -40,6 +41,30 @@ pub trait Subject: Send + Sync {
     fn delete<'a>(&'a self, target: ResourceId, guards: Guards) -> BoxFut<'a, R<ResourceId>>;
 
     fn apply<'a>(&'a self, writes: &'a [Write]) -> BoxFut<'a, R<Vec<ResourceId>>>;
+
+    /// export — bulk read as a stream of [`ExportRecord`]s.
+    ///
+    /// Mirrored here so a case can reach it at all. `CapKind` has carried `Export` and `Import`
+    /// from the start and `gate` honours a case requiring either, but this trait had no method for
+    /// them, so they were requirements nothing could exercise while inmem and postgres advertised
+    /// AND implemented both.
+    fn export<'a>(
+        &'a self,
+        filter: &'a Filter,
+        sel: Option<&'a Selector>,
+        revisions: bool,
+        page: Page,
+    ) -> BoxFut<'a, R<Vec<ExportRecord>>>;
+
+    /// import — the bulk WRITE side.
+    ///
+    /// EXPECT THIS SIGNATURE TO CHURN. Lydia, 2026-11-24: import is gaining push-like resume, so
+    /// `ImportReport` becomes `ImportAck` and records gain an ordinal, prefix-accept with
+    /// backpressure, and a fourth per-record fate. The decision is made and not yet specced, so
+    /// cases here assert the OBLIGATION (import is a write, not a filter) and deliberately assert
+    /// nothing about the returned report.
+    fn import<'a>(&'a self, records: &'a [ExportRecord], strategy: ImportStrategy)
+        -> BoxFut<'a, R<ImportReport>>;
 }
 
 impl<S: BdpScope + ?Sized> Subject for S {
@@ -85,5 +110,20 @@ impl<S: BdpScope + ?Sized> Subject for S {
 
     fn apply<'a>(&'a self, writes: &'a [Write]) -> BoxFut<'a, R<Vec<ResourceId>>> {
         Box::pin(BdpScope::apply(self, writes))
+    }
+
+    fn export<'a>(
+        &'a self,
+        filter: &'a Filter,
+        sel: Option<&'a Selector>,
+        revisions: bool,
+        page: Page,
+    ) -> BoxFut<'a, R<Vec<ExportRecord>>> {
+        Box::pin(BdpScope::export(self, filter, sel, revisions, page))
+    }
+
+    fn import<'a>(&'a self, records: &'a [ExportRecord], strategy: ImportStrategy)
+        -> BoxFut<'a, R<ImportReport>> {
+        Box::pin(BdpScope::import(self, records, strategy))
     }
 }
