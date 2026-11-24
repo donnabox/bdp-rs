@@ -660,8 +660,17 @@ impl WireProblem {
                 out.detail = Some(msg);
                 return (409, out);
             }
+            // 400, NOT 422. Donna-ruled 2026-11-23, on Lydia's reading from #432: a malformed or
+            // incomplete request body is a MALFORMED request, while 422 is the status core.lumen
+            // D.8 describes in its own words as "a request exceeding an advertised capability
+            // bound (`limit-exceeded`)". Both codes answering 422 put malformed-request on a
+            // status the spec reserves for the other one, distinguishable only by reading `code`.
+            //
+            // D.8 lists no 400 row at all, which is the gap this exposed; Lydia carries that. The
+            // round trip holds either way — `client.rs` maps 400 back to `Unprocessable`, and
+            // keeps a tolerant `(422, _)` arm for a peer that still answers the old status.
             p::BdpError::Unprocessable(m) => {
-                (422, "malformed-request", "Malformed request", Some(m.clone()))
+                (400, "malformed-request", "Malformed request", Some(m.clone()))
             }
             // An advertised op, a request past its advertised bounds: a REJECTION the client fixes
             // by adjusting the request. Distinct from `capability-not-supported` (not advertised)
@@ -1181,7 +1190,7 @@ mod tests {
                 413,
                 "request-too-large",
             ),
-            (p::BdpError::Unprocessable("bad".into()), 422, "malformed-request"),
+            (p::BdpError::Unprocessable("bad".into()), 400, "malformed-request"),
             (p::BdpError::Backend("down".into()), 503, "temporarily-unavailable"),
         ];
         // The D.9 list, as the spec spells it.

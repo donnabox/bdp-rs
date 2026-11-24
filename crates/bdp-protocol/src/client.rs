@@ -459,3 +459,58 @@ fn with_query(path: &str, q: &[String]) -> String {
 fn scopeless() -> p::ResourceId {
     p::ResourceId::head(p::Scope::This, p::Id(Arc::from("")))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rid() -> p::ResourceId {
+        p::ResourceId::head(p::Scope::This, p::Id(Arc::from("x")))
+    }
+
+    /// Serialize through the REAL producer. A hand-built problem body drifts from `WireProblem`'s
+    /// required members, and a body that fails to deserialize reads as "no code" — which lands on
+    /// the tolerant arms and looks like the mapping working.
+    fn wire(e: &p::BdpError) -> (u16, Vec<u8>) {
+        let (status, prob) = WireProblem::from_error(e);
+        (status, serde_json::to_vec(&prob).unwrap())
+    }
+
+    /// The two faults that shared 422 must stay apart now that only one of them holds it.
+    ///
+    /// Donna ruled malformed-request to 400 (2026-11-23), leaving 422 to `limit-exceeded` alone,
+    /// as core.lumen D.8 describes it. Both directions of the seam: a malformed request round-trips
+    /// through its new status instead of falling through to the `Backend` catch-all, and
+    /// `limit-exceeded` still resolves on 422 with its capability and limit intact rather than
+    /// being flattened into `Unprocessable` by the tolerant arm beside it.
+    #[test]
+    fn malformed_request_round_trips_on_400_and_limit_exceeded_keeps_422() {
+        let (status, body) = wire(&p::BdpError::Unprocessable("bad".into()));
+        assert_eq!(status, 400, "malformed-request is answered on 400");
+        let back = error_from(status, &body, &rid());
+        assert!(matches!(back, p::BdpError::Unprocessable(_)), "400 must resolve back: {back:?}");
+
+        let (status, body) = wire(&p::BdpError::LimitExceeded {
+            capability: "list".into(),
+            limit: "maxConditions".into(),
+            detail: "too many".into(),
+        });
+        assert_eq!(status, 422, "limit-exceeded keeps 422");
+        match error_from(status, &body, &rid()) {
+            p::BdpError::LimitExceeded { capability, limit, .. } => {
+                assert_eq!(capability, "list");
+                assert_eq!(limit, "maxConditions");
+            }
+            other => panic!("422 limit-exceeded must stay LimitExceeded, got {other:?}"),
+        }
+    }
+
+    /// A peer still answering the OLD status is read, not rejected. The tolerant `(422, _)` arm is
+    /// deliberate back-compat, and it must not swallow `limit-exceeded` on the way past.
+    #[test]
+    fn a_peer_still_answering_422_for_malformed_is_still_understood() {
+        let (_, body) = wire(&p::BdpError::Unprocessable("bad".into()));
+        let back = error_from(422, &body, &rid());
+        assert!(matches!(back, p::BdpError::Unprocessable(_)), "{back:?}");
+    }
+}

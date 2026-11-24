@@ -411,10 +411,10 @@ fn import_is_a_write<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome
 ///
 ///   * WHICH fault a refusal carries. The spec gives `import` 400/409/422 and does not say which
 ///     one truncation is. Any refusal counts; only a refusal that claims the target is absent is
-///     rejected, because that is the backend answering about the wrong thing. Lydia's lean is 400
-///     (#432 reserves 422 for `limit-exceeded`, so this workspace's current 422 would collide with
-///     it) and that one is with Donna, unruled. The readers here hold at 422 until she rules, and
-///     this case is indifferent either way — which is the point of not pinning it.
+///     rejected, because that is the backend answering about the wrong thing. RULED since:
+///     Donna put `malformed-request` on 400 (2026-11-23), so the readers here answer 400 and 422
+///     belongs to `limit-exceeded` alone. The case did not move, because it never named a code —
+///     which is what let the ruling land as one line in the wire mapping.
 ///   * Whether an `ExportEnd` whose `count` disagrees with the records it closes over must ALSO be
 ///     refused. That the count exists to make truncation detectable is spec DESCRIPTION, not the
 ///     normative sentence, so the readers here refuse it (unit-tested at
