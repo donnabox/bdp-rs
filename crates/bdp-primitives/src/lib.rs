@@ -820,9 +820,21 @@ pub struct EvaluateCaps {
 #[derive(Clone, Debug, Default)]
 pub struct CallCaps { pub async_supported: bool }
 
-/// `aliases` resolution. Presence ⇒ the scope implements `resolve_alias`. `indexed` advertises a
-/// name-index backing (pg/dolt) vs an index-or-scan (fs), so a caller can prefer the advertised
-/// resolve over the above-trait list+get fallback. (The marker may grow without breaking advertisers.)
+/// `aliases` resolution — AN OVERLAY ON ID RESOLUTION, NOT AN OPERATION.
+///
+/// This doc used to read "Presence ⇒ the scope implements `resolve_alias`", which rc1 makes wrong
+/// in both halves. core.lumen#Alias: an `Alias` is an ORDINARY BEAD at `sys/aliases/{name}`,
+/// "managed entirely through the existing primitives — `put` binds or repoints it, `delete` removes
+/// it, `get` reads it", and the overlay is "resolution, not an operation … The primitives are
+/// unchanged; only id resolution carries the extra hop." So presence ⇒ a bare scope-root id naming
+/// an Alias resolves THROUGH it inside `get`/`put`/`patch`/`delete`. There is no method to
+/// implement, which is why `resolve_alias` is gone (Donna, 2026-11-24: resolve "was no longer
+/// needed once we added the sys/aliases prefix to work with an alias explicitly rather than just
+/// having it autoresolve").
+///
+/// `indexed` advertises a name-index backing (pg/dolt) vs an index-or-scan (fs), which is still
+/// meaningful: it tells a caller whether the REVERSE lookup — `list` over `sys/aliases` filtered on
+/// `target` — is cheap. (The marker may grow without breaking advertisers.)
 #[derive(Clone, Debug, Default)]
 pub struct AliasCaps { pub indexed: bool }
 
@@ -908,16 +920,17 @@ pub trait BdpScope: Send + Sync {
         Ok(BdpResult::not_implemented())
     }
 
-    /// resolve_alias — the `aliases` capability (resource-model.md §65). Resolve a scope-unique
-    /// alias NAME to the STORED target ref, honoring the stored ref's own pinning (pinned →
-    /// `target@rev`, unpinned → latest). Storage is alias-as-bead (kind `alias`, `{name, target}`)
-    /// via the normal writes; THIS is only the read side. The floor is untouched — `get` stays a
-    /// pure ref→representation primitive and get-by-alias is NOT adopted. Default (not advertised) ⇒
-    /// callers use the universal above-trait fallback: `list` for kind=alias with name==N, then `get`.
-    async fn resolve_alias(&self, _name: &str)
-        -> Result<BdpResult<ResourceId>, BdpError> {
-        Ok(BdpResult::not_implemented())
-    }
+    // `resolve_alias` WAS HERE, and it is gone rather than deprecated. Donna, 2026-11-24: resolve
+    // "was no longer needed once we added the sys/aliases prefix to work with an alias explicitly
+    // rather than just having it autoresolve." An alias is an ordinary bead at
+    // `sys/aliases/{name}`, so reading one is `get` on that id and enumerating them is `list` over
+    // that prefix — both already here. See [`AliasCaps`] for what the capability now means.
+    //
+    // It was implemented by NO backend and mirrored by no conformance Subject, so it cost nothing
+    // to carry and contributed not one grid row. That is the hazard worth naming: a dead trait
+    // method is invisible to every number we report. The suite could not have told us it was
+    // vestigial, because a method nobody implements and nobody probes looks exactly like a method
+    // that is merely unadvertised.
 
     /// changes — the scope's changefeed (`/sys/changes`). Dedicated; namespace routing is ABOVE.
     async fn changes(&self, _page: Page, _filter: Option<&Filter>, _selector: Option<&Selector>)

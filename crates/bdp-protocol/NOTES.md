@@ -124,7 +124,30 @@ design (variant + 422/`limit-exceeded` mapping + draft normative wording + coord
 `LIMIT-EXCEEDED.md`. Routed to Donna for the ruling; the coordinated `BdpError` change is held until
 she rules.
 
-## J. Aliases capability — landed (resource-model.md §65)
+## J. Aliases capability — SUPERSEDED BY rc1; read the note below before the section
+
+**Donna, 2026-11-24: resolve "was no longer needed once we added the sys/aliases prefix to work with
+an alias explicitly rather than just having it autoresolve."** rc1 settles it the other way from
+this section: `core.lumen#Alias` makes an alias an ORDINARY BEAD at `sys/aliases/{name}`, "managed
+entirely through the existing primitives — `put` binds or repoints it, `delete` removes it, `get`
+reads it", with the reverse lookup a `list` over that prefix filtered on `target`. The capability
+survives as an OVERLAY on id resolution, not an operation: "The primitives are unchanged; only id
+resolution carries the extra hop."
+
+So `resolve_alias` is REMOVED from `BdpScope` and the `:resolve-alias` route described below was
+never built on the real binding — `/sys/aliases/{name}` already parses as an ordinary
+`Route::Get`, which is exactly the explicit addressing Donna names. It cost nothing to carry and it
+showed up in no number we report: no backend implemented it, no conformance `Subject` mirrored it,
+so it contributed zero grid rows. **A dead trait method is invisible to every measurement** — it
+looks identical to a method that is merely unadvertised.
+
+What stayed correct here: the STORAGE ruling (alias-as-bead, no new write primitive) is what rc1
+does, and `AliasCaps.indexed` still means something — whether the reverse lookup is cheap.
+
+The section below is kept as the record of what was ruled and built at the time. It is history, not
+the current contract.
+
+## J (historical). Aliases capability — landed (resource-model.md §65)
 Lydia ruled alias as: STORAGE = alias-as-bead (kind `alias`, content `{name, target: ref}`, name
 unique in scope — reuses create/put/patch/delete, NO new write primitive); RESOLUTION = a new
 advertised capability. Trait + spike binding landed:

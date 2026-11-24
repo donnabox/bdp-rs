@@ -682,9 +682,14 @@ async fn honest_unadvertised_ops_are_not_implemented() {
     // ops this backend doesn't implement answer not_implemented (advertised ⟹ implemented).
     assert!(s.evaluate(Expr::BdpText("anything")).await.unwrap().not_implemented);
     assert!(s.pull(&ResourceId::head(Scope::This, Id("ch".into())), Page::default(), None, None).await.unwrap().not_implemented);
-    assert!(s.resolve_alias("some-name").await.unwrap().not_implemented);
     // history-restore import is advertised false and answers not_implemented
     assert!(s.import(&[], ImportStrategy::HistoryRestore).await.unwrap().not_implemented);
+    // The three rc1 primitives that now exist on the trait and nowhere else yet. Asserting them
+    // HERE is what keeps their arrival honest: each must answer not_implemented until this backend
+    // advertises it, so a half-done implementation cannot pass by being silently absent.
+    assert!(s.revisions(&ResourceId::head(Scope::This, Id("x".into())), None, Page::default()).await.unwrap().not_implemented);
+    assert!(s.push(&ResourceId::head(Scope::This, Id("ch".into())), &[]).await.unwrap().not_implemented);
+    assert!(s.cancel(&ResourceId::head(Scope::This, Id("async-1".into()))).await.unwrap().not_implemented);
 }
 
 #[tokio::test]
