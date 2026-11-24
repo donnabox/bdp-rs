@@ -4,13 +4,23 @@
 //! No invented revision log and no minted revision tokens — history belongs to git (a later cut
 //! commits each `apply` as one git commit, and `changes()` reads `git log`). See `store.rs`.
 //!
+//! OWNERSHIP NOTE, now stale and left in place with its correction rather than deleted: the line
+//! below was addressed to the parallel fs session, telling it to stay in this crate and raise
+//! trait questions with Shelly. That session has not pushed since 2026-11-14 — `origin/cleanroom-fs`
+//! still points at the trunk and carries nothing in `crates/bdp-fs` that this branch lacks — so
+//! this crate is maintained from the v023 lane, which has been the case since the port (`3c8ce60`).
+//! Checked before editing rather than assumed, because the note says otherwise.
+//!
 //! Own this crate only (`crates/bdp-fs/*`); the shared trait lives in `bdp-primitives` — raise
 //! surface questions with Shelly rather than editing it.
 //!
 //! Supported primitives (reflected in [`FsScope::capabilities`]): `get`, `resolve`, `list`,
 //! `create`, `put`, `patch`, `delete`, `apply`, `changes` (the changefeed = `git log` over the
 //! store repo, one commit per `apply`). Everything else keeps the trait's not-implemented default;
-//! `pull`/`export`/`import`/`evaluate`/`call` are future cuts. fs also advertises `Unversioned`
+//! `export` (current state) and `import` (SetCurrent, one-shot) landed 2026-11-24 — fs was the only
+//! backend offering neither. `pull`/`evaluate`/`call`/`revisions`/`push`/`cancel` are future cuts,
+//! and `revisions` never will be here: it is offered "only by a `versioned` scope". fs advertises
+//! `Unversioned`
 //! (write refs are unpinned; revision-dependent behavior is relaxed — git owns history).
 //!
 //! Two ADVERTISED LIMITATIONS distinguish fs from the versioned backends, and both are visible in
@@ -108,6 +118,14 @@ impl BdpScope for FsScope {
             // Changefeed = `git log` over the store repo (one commit = one transaction). Windowed
             // vec, no streaming (sse/jsonl) and no filter/selector in this cut.
             PrimitiveCapabilities::Changes(ChangesCaps { sse: false, jsonl: false, filter: false, selector: false }),
+            // Export CURRENT STATE only: `revisions: false` is the honest advertisement for a store
+            // that mints none, and a `revisions: true` request is refused `LimitExceeded` rather
+            // than served a downgraded stream.
+            PrimitiveCapabilities::Export(ExportCaps { revisions: false }),
+            // Import is SetCurrent-only and ONE-SHOT. `window: None` SAYS one-shot rather than
+            // merely being it: no admission window is advertised, so a caller is told not to expect
+            // resume. `history_restore: false` for the same reason export cannot emit history.
+            PrimitiveCapabilities::Import(ImportCaps { history_restore: false, window: None }),
         ]
     }
 
@@ -208,6 +226,98 @@ impl BdpScope for FsScope {
         let committed = inner.commit(writes)?;
         let results = committed.into_iter().map(|cw| cw.reference).collect();
         Ok(BdpResult::ok(results))
+    }
+
+    /// export — the current state of this scope as an `ExportRecord` stream (core.lumen#export).
+    ///
+    /// CURRENT STATE ONLY, and `revisions: true` is REFUSED rather than quietly downgraded. This
+    /// store mints no revisions — git owns history — so it advertises `ExportCaps { revisions:
+    /// false }`, and a caller asking for a full-history backup must be told. Serving current state
+    /// instead would hand them a well-formed stream that silently is not the backup they asked
+    /// for, which is the one failure mode an export has no way to reveal later. `LimitExceeded` is
+    /// the code for a request past an advertised bound, and it is what this crate already answers
+    /// for `ifRevision` on a write for the same reason.
+    ///
+    /// Built on `list` + `get` rather than on a new scan, so the filter and paging lowering cannot
+    /// diverge from `list`'s — the same reason `precondition` is lowered through `list` here.
+    async fn export(
+        &self,
+        filter: &Filter,
+        selector: Option<&Selector>,
+        revisions: bool,
+        page: Page,
+    ) -> Result<BdpResult<Vec<ExportRecord>>, BdpError> {
+        if revisions {
+            return Err(BdpError::LimitExceeded {
+                capability: "export".into(),
+                limit: "revisions".into(),
+                detail: "this scope is unversioned and mints no revisions, so it cannot export \
+                         history; git owns history here. Re-send without `revisions`."
+                    .into(),
+            });
+        }
+        let cut = self.lock().export_cut();
+        let ids = self.list(filter, page).await?.value.unwrap_or_default();
+        // The begin line is emitted with whatever cut the store HAS — an absent one is an empty
+        // cursor rather than a fabricated hash, because a non-git store has no transaction
+        // identity to resume a changefeed from.
+        let mut out = vec![ExportRecord::Begin(ExportBegin {
+            cursor: cut.unwrap_or_else(|| Cursor(bytes::Bytes::new())),
+        })];
+        let mut count = 0u64;
+        for rid in &ids {
+            let rep = self.get(rid, selector).await?.value.expect("get yields a representation");
+            out.push(ExportRecord::Record(rep));
+            count += 1;
+        }
+        out.push(ExportRecord::End(ExportEnd { count }));
+        Ok(BdpResult::ok(out))
+    }
+
+    /// import — replay a record stream as current state (core.lumen#import).
+    ///
+    /// `SetCurrent` only; `HistoryRestore` answers not_implemented and is advertised
+    /// `history_restore: false`, because rebuilding a revision chain needs revision identity this
+    /// store does not have.
+    ///
+    /// The truncation check runs AFTER the strategy dispatch and BEFORE the first write, for the
+    /// two reasons the other backends give: after, so an un-offered strategy answers
+    /// not_implemented rather than a validation fault that would imply the strategy exists; and
+    /// before, because "MUST NOT treat it as whole" is not satisfied by a refusal that has already
+    /// written half the stream. One `commit` for the whole set, so a refused stream leaves nothing
+    /// behind.
+    async fn import(
+        &self,
+        records: &[ExportRecord],
+        strategy: ImportStrategy,
+    ) -> Result<BdpResult<ImportReport>, BdpError> {
+        match strategy {
+            ImportStrategy::HistoryRestore => Ok(BdpResult::not_implemented()),
+            ImportStrategy::SetCurrent => {
+                ExportRecord::check_terminated(records)
+                    .map_err(|detail| BdpError::Unprocessable(format!("import: {detail}")))?;
+                let writes: Vec<Write> = records
+                    .iter()
+                    .filter_map(|rec| match rec {
+                        ExportRecord::Record(res) => Some(Write::Put {
+                            target: ResourceId::head(self.scope.clone(), res.id.id.clone()),
+                            body: CreateBody {
+                                authority: res.authority.clone(),
+                                r#type: res.r#type.clone(),
+                                body: res.body.clone(),
+                                metadata: res.metadata.clone(),
+                            },
+                            guards: Guards::default(),
+                        }),
+                        _ => None,
+                    })
+                    .collect();
+                let imported = writes.len() as u64;
+                self.lock().commit(&writes)?;
+                let report = format!(r#"{{"strategy":"set-current","imported":{imported}}}"#);
+                Ok(BdpResult::ok(ImportReport(RawJson(bytes::Bytes::from(report.into_bytes())))))
+            }
+        }
     }
 
     async fn changes(

@@ -839,3 +839,103 @@ fn an_unscoped_ref_in_a_named_scope_takes_that_scope() {
     assert_eq!(edges[0].to_id, "boss");
     assert_eq!(edges[0].to_scope, "team", "unscoped bare ref takes the HOLDER's scope, not \"\"");
 }
+
+// ---- export / import ------------------------------------------------------------
+
+#[test]
+fn export_round_trips_current_state_into_a_second_store() {
+    let a = tmp();
+    let sa = scope(&a);
+    block_on(sa.create(Some(Id("e1".into())), body("issue/task", json!({"n": 1}), json!({})))).unwrap();
+    block_on(sa.create(Some(Id("e2".into())), body("issue/task", json!({"n": 2}), json!({})))).unwrap();
+
+    let stream = block_on(sa.export(&Filter::default(), None, false, Page::default()))
+        .unwrap()
+        .value
+        .expect("an export stream");
+
+    // The reader's obligation holds on what this store emits — begin, two records, terminator whose
+    // count agrees. A store that emitted a stream its own importer must refuse would be worse than
+    // one that exported nothing.
+    assert_eq!(ExportRecord::check_terminated(&stream), Ok(2));
+    assert!(matches!(stream.first(), Some(ExportRecord::Begin(_))));
+
+    // IMPORT INTO A FRESH STORE, not back into the same one. Re-importing into the source passes
+    // even if import writes nothing at all, because the resources are already there — the one
+    // shape of this test that proves nothing.
+    let b = tmp();
+    let sb = scope(&b);
+    block_on(sb.import(&stream, ImportStrategy::SetCurrent)).unwrap();
+
+    let ids = block_on(sb.list(&Filter::default(), Page::default())).unwrap().value.unwrap();
+    assert_eq!(ids.len(), 2, "both resources arrived");
+    let got = block_on(sb.get(&ResourceId::head(Scope::This, Id("e2".into())), None)).unwrap().value.unwrap();
+    let props: Value = serde_json::from_slice(&got.body.0).unwrap();
+    assert_eq!(props["n"], json!(2), "and the body survived, not just the id");
+    assert_eq!(&*got.r#type.0, "issue/task", "with its type");
+}
+
+#[test]
+fn a_history_export_is_refused_rather_than_downgraded() {
+    let d = tmp();
+    let s = scope(&d);
+    block_on(s.create(Some(Id("h".into())), body("issue/task", json!({"n": 1}), json!({})))).unwrap();
+
+    // THE FAILURE THIS GUARDS is silent success: an unversioned store cannot export history, and
+    // serving current state instead would return a well-formed stream that is not the backup the
+    // caller asked for — undetectable from the stream itself, and discovered at restore time.
+    match block_on(s.export(&Filter::default(), None, true, Page::default())) {
+        Err(BdpError::LimitExceeded { capability, limit, .. }) => {
+            assert_eq!(capability, "export");
+            assert_eq!(limit, "revisions");
+        }
+        Ok(_) => panic!("a history export must be refused by an unversioned store, not downgraded"),
+        other => panic!("expected LimitExceeded; got {other:?}"),
+    }
+
+    // And the advertisement agrees with the behaviour, which is the pairing that makes the refusal
+    // discoverable before it is hit.
+    let export_caps = s
+        .capabilities()
+        .into_iter()
+        .find_map(|c| match c {
+            PrimitiveCapabilities::Export(x) => Some(x),
+            _ => None,
+        })
+        .expect("export is advertised");
+    assert!(!export_caps.revisions, "advertised revisions:false, matching the refusal");
+}
+
+#[test]
+fn import_refuses_a_truncated_stream_before_writing_anything() {
+    let d = tmp();
+    let s = scope(&d);
+    let rep = {
+        let src = tmp();
+        let ss = scope(&src);
+        block_on(ss.create(Some(Id("t1".into())), body("issue/task", json!({"n": 1}), json!({})))).unwrap();
+        let stream = block_on(ss.export(&Filter::default(), None, false, Page::default())).unwrap().value.unwrap();
+        match &stream[1] {
+            ExportRecord::Record(r) => r.clone(),
+            other => panic!("expected a record line, got {other:?}"),
+        }
+    };
+
+    // A stream CUT before its terminator. "MUST NOT treat it as whole" is not satisfied by a
+    // refusal that has already written half, so the store must be untouched afterwards — which is
+    // the half a status-only assertion would miss.
+    let truncated = vec![
+        ExportRecord::Begin(ExportBegin { cursor: Cursor(Bytes::from_static(b"cut"))}),
+        ExportRecord::Record(rep),
+    ];
+    match block_on(s.import(&truncated, ImportStrategy::SetCurrent)) {
+        Err(BdpError::Unprocessable(d)) => assert!(d.contains("import"), "{d}"),
+        other => panic!("expected Unprocessable for a truncated stream; got {other:?}"),
+    }
+    let ids = block_on(s.list(&Filter::default(), Page::default())).unwrap().value.unwrap();
+    assert!(ids.is_empty(), "a refused import must leave the store untouched, found {ids:?}");
+
+    // HistoryRestore is advertised false and answers not_implemented rather than faulting, so a
+    // caller can tell "this store does not do that" from "your stream was bad".
+    assert!(block_on(s.import(&[], ImportStrategy::HistoryRestore)).unwrap().not_implemented);
+}

@@ -670,6 +670,26 @@ impl Inner {
     /// THAT COMMIT (git gives us historical post-images for free); a delete carries top-level
     /// provenance, no body. Unversioned, so the cursor IS the commit sha (commit-aligned paging) and
     /// subject refs stay unpinned.
+    /// The cut an `export` was taken at — the store path's current git commit, in the SAME encoding
+    /// `changes()` uses for its cursor (the transaction id's bytes), so a consumer can hand this
+    /// straight to the changefeed and resume from it.
+    ///
+    /// `None` when the store is not git-backed. That is honest rather than convenient: without git
+    /// this store has no transaction identity at all, so there is no cut to name and an importer
+    /// cannot resume a changefeed from the export. Fabricating a cursor here would promise a
+    /// resumption point that resolves to nothing.
+    pub fn export_cut(&self) -> Option<Cursor> {
+        if !self.git {
+            return None;
+        }
+        let out = git_capture(&self.root, &["rev-parse", "HEAD"]).ok()?;
+        let hash = String::from_utf8_lossy(&out).trim().to_string();
+        if hash.is_empty() {
+            return None;
+        }
+        Some(Cursor(Bytes::from(hash.into_bytes())))
+    }
+
     pub fn changes(&self, page: &Page) -> Result<(Vec<ChangeEvent>, Option<Cursor>, bool), BdpError> {
         if !self.git {
             return Err(BdpError::Backend(
