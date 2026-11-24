@@ -38,18 +38,14 @@ pub const PATCHABLE_ROOTS: [&str; 4] = ["body", "metadata", "type", "authority"]
 /// the round-trip rationale ("so a `get` → `put` round-trip of a whole representation is safe")
 /// reaches `create`/`put` and not `patch`, which names its path deliberately.
 ///
-/// Both halves are settled, by different routes. The widened `patch` obligation was in the chapter
-/// owner's edit list. Narrowing the ignored-never-faulted sentence to `create`/`put` was the PR
-/// author's own addition — flagged as such in #440's body — and the owner then ratified it on the
-/// grounds that it is what the ruling requires, since reverting it would govern `patch` twice in
-/// opposite directions and reopen the contradiction. That is why it stands, not a risk that it
-/// won't.
-///
-/// The text above is gastownhall/bdp#440, OPEN and stacked on #439 as of this writing, and the
-/// ratification was relayed rather than recorded — it is to land in #440's merge commit. **So the
-/// one thing to confirm is that the merge commit carries it**; `789a674f`'s own message presents
-/// the scoping in the same register as the edits that were on the owner's list, so `git log` alone
-/// will not show which route settled it.
+/// Merged to `gastownhall/bdp` main at `32850ad3` (#439 then #440), verified there: the narrowed
+/// ignore clause, the widened `patch` obligation, and `PropertyDeclaration` carrying `computed` and
+/// `serviceManaged` alone. The scoping of the ignore clause to `create`/`put` was the PR author's
+/// own addition rather than the owner's, so it is ratified separately and explicitly — on the
+/// grounds that reverting it would govern `patch` twice in opposite directions — in
+/// `issuecomment-7138292108` (#439's approval is `-7138291524`). Those comments are the durable
+/// record because the fleet shares one GitHub account, which makes a review-approval impossible;
+/// read them as owner-signed text, not as account-level attestation.
 ///
 /// This applier implements none of it: it is handed a document and a patch, and nothing here
 /// models a type's access modes, so it cannot tell a declared property from an ordinary one.
