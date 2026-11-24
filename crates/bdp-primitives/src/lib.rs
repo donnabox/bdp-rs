@@ -838,6 +838,22 @@ pub enum PrimitiveCapabilities {
     Import(ImportCaps),
     Evaluate(EvaluateCaps),
     Call(CallCaps),
+    /// Presence advertises that prior revisions are addressable. See [`RevisionsCaps`].
+    Revisions(RevisionsCaps),
+    /// See [`PushCaps`].
+    Push(PushCaps),
+    // THERE IS NO `Cancel` VARIANT, AND THAT IS NOT AN OMISSION. rc1's `CoreCapabilities` has
+    // eleven fields — get, list, pull, create, put, patch, delete, revisions, export, import,
+    // push — and `cancel` is not among them, for the reason §3.3 gives in one line: "Call / cancel
+    // (operations) and the stdlib packs (apply = batch, eval = query) advertise under their own
+    // packages, not core."
+    //
+    // So `cancel` advertises beside `call`, under the operations package. `Call` sits in this enum
+    // already, which is exactly the inconsistency being cleaned up elsewhere — `Resolve`, `Apply`,
+    // `Evaluate` and `Call` are all non-core families occupying core's vocabulary, and they are why
+    // 39 conformance rows currently measure things core does not define. Adding `Cancel` here to
+    // match `BdpScope::cancel` would make it a fortieth, in the same change set as the cleanup.
+    // The method stays; its advertisement waits for a package capability surface.
 }
 
 #[derive(Clone, Debug, Default)]
@@ -889,7 +905,42 @@ pub struct DeleteCaps { pub if_match: bool, pub precondition: bool }
 pub struct ApplyCaps { pub max_writes: Option<u32>, pub acyclicity: bool }
 
 #[derive(Clone, Debug, Default)]
-pub struct ImportCaps { pub history_restore: bool }
+pub struct ImportCaps {
+    pub history_restore: bool,
+    /// The admission window — how many export records the scope takes before backpressure.
+    ///
+    /// ITS PRESENCE IS THE ADVERTISEMENT, which is the whole of the resumable/one-shot distinction
+    /// (rc1 `ImportCaps`): `Some(n)` advertises resumable, backpressured import and therefore that
+    /// the caller may re-offer from `accepted_through + 1`; `None` means one-shot only — a single
+    /// already-`complete` [`ImportAck`], no resume. Mirrors [`PushCaps::window`].
+    ///
+    /// This field was MISSING, and its absence is what let every scope here look one-shot by
+    /// accident rather than by declaration. A one-shot import is a sanctioned relaxation, but only
+    /// a scope that can SAY so is relying on it.
+    pub window: Option<u32>,
+}
+
+/// Advertised for `revisions`. EMPTY BY DESIGN — rc1's `RevisionsCaps = { }`, so presence alone is
+/// the advertisement and there are no limits to carry.
+///
+/// Normative, and a constraint on the advertiser rather than on the reader: `revisions` is "offered
+/// only by a `versioned` scope." An `unversioned` scope has no revision identity to enumerate, so
+/// advertising this there would promise a history that cannot exist. Nothing in this crate can
+/// enforce the pairing — it spans a per-primitive capability and a scope-wide trait — so it is
+/// recorded here for whoever advertises.
+#[derive(Clone, Debug, Default)]
+pub struct RevisionsCaps {}
+
+/// Advertised for `push`. Both bounds are optional and mean "uncapped" when absent.
+#[derive(Clone, Debug, Default)]
+pub struct PushCaps {
+    /// Maximum events in one batch, when capped. Exceeding it is the HARD refusal
+    /// ([`BdpError::LimitExceeded`], 422), fixed by shrinking the request — not backpressure.
+    pub max_batch: Option<u32>,
+    /// The admission window: how many events the channel takes before backpressure. Exceeding it
+    /// is the SOFT, temporal path — a [`PushAck`] with `credit: 0` and a deferred tail.
+    pub window: Option<u32>,
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct EvaluateCaps {

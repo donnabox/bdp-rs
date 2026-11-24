@@ -1164,7 +1164,10 @@ impl BdpScope for InMemScope {
             // acyclicity ON: edges derived + family-scoped cycle check on write (§80 bare refs).
             PrimitiveCapabilities::Apply(ApplyCaps { max_writes: None, acyclicity: true }),
             PrimitiveCapabilities::Export(ExportCaps { revisions: true }),
-            PrimitiveCapabilities::Import(ImportCaps { history_restore: false }),
+            PrimitiveCapabilities::Import(ImportCaps { history_restore: false, window: None }),
+            // `window: None` SAYS one-shot rather than merely being one-shot: this
+            // importer is SetCurrent-only and non-resumable, so it advertises no
+            // admission window and a caller is told not to expect resume.
             PrimitiveCapabilities::Changes(ChangesCaps { sse: false, jsonl: false, filter: false, selector: false }),
             PrimitiveCapabilities::List(ListCaps {
                 conditions: vec![

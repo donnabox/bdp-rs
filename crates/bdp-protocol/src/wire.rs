@@ -759,7 +759,19 @@ pub enum WireCapability {
         #[serde(default)] acyclicity: bool,
     },
     #[serde(rename = "import")]
-    Import { #[serde(rename = "historyRestore", default)] history_restore: bool },
+    Import {
+        #[serde(rename = "historyRestore", default)] history_restore: bool,
+        #[serde(skip_serializing_if = "Option::is_none", default)] window: Option<u32>,
+    },
+    /// An EMPTY object on the wire — rc1's `RevisionsCaps = { }`, where presence is the
+    /// advertisement and there is nothing to carry.
+    #[serde(rename = "revisions")]
+    Revisions {},
+    #[serde(rename = "push")]
+    Push {
+        #[serde(rename = "maxBatch", skip_serializing_if = "Option::is_none", default)] max_batch: Option<u32>,
+        #[serde(skip_serializing_if = "Option::is_none", default)] window: Option<u32>,
+    },
     #[serde(rename = "evaluate")]
     Evaluate {
         #[serde(rename = "bdpAst", default)] bdp_ast: bool,
@@ -832,7 +844,9 @@ impl WireCapability {
                 precondition: x.precondition,
             },
             C::Apply(x) => WireCapability::Apply { max_writes: x.max_writes, acyclicity: x.acyclicity },
-            C::Import(x) => WireCapability::Import { history_restore: x.history_restore },
+            C::Import(x) => WireCapability::Import { history_restore: x.history_restore, window: x.window },
+            C::Revisions(_) => WireCapability::Revisions {},
+            C::Push(x) => WireCapability::Push { max_batch: x.max_batch, window: x.window },
             C::Evaluate(x) => WireCapability::Evaluate {
                 bdp_ast: x.bdp_ast, bdp_text: x.bdp_text, lumen_ast: x.lumen_ast, lumen_text: x.lumen_text, stg_specific: x.stg_specific,
             },
@@ -866,7 +880,9 @@ impl WireCapability {
                 PrimitiveCapabilities::Delete(DeleteCaps { if_match, precondition })
             }
             WireCapability::Apply { max_writes, acyclicity } => PrimitiveCapabilities::Apply(ApplyCaps { max_writes, acyclicity }),
-            WireCapability::Import { history_restore } => PrimitiveCapabilities::Import(ImportCaps { history_restore }),
+            WireCapability::Import { history_restore, window } => PrimitiveCapabilities::Import(ImportCaps { history_restore, window }),
+            WireCapability::Revisions {} => PrimitiveCapabilities::Revisions(p::RevisionsCaps {}),
+            WireCapability::Push { max_batch, window } => PrimitiveCapabilities::Push(p::PushCaps { max_batch, window }),
             WireCapability::Evaluate { bdp_ast, bdp_text, lumen_ast, lumen_text, stg_specific } => PrimitiveCapabilities::Evaluate(EvaluateCaps {
                 bdp_ast, bdp_text, lumen_ast, lumen_text, stg_specific,
             }),
