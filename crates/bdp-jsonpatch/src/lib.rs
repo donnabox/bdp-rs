@@ -23,19 +23,25 @@ pub const PATCHABLE_ROOTS: [&str; 4] = ["body", "metadata", "type", "authority"]
 /// Apply a patch to a BDP resource representation, refusing any op that addresses outside
 /// [`PATCHABLE_ROOTS`] BEFORE any op is applied.
 ///
-/// NOT guarded here: a property declared `computed`, `serviceManaged` or `readOnly` that lives
-/// INSIDE one of the four roots, e.g. `/body/wordCount`.
+/// NOT guarded here: a property declared `computed` or `serviceManaged` that lives INSIDE one of
+/// the four roots, e.g. `/body/wordCount`.
 ///
-/// Donna ruled 2026-11-24 on ONE of those three modes: a `computed` property reached by `patch`
-/// faults, and is ignored-never-faulted on `create`/`put`. That resolved the L469-vs-L1109
-/// contradiction without overturning either line, because L469's round-trip rationale reaches
-/// `create`/`put` and not `patch`, which names its path deliberately. Whether the same split
-/// governs `serviceManaged` and `readOnly` under `patch` is Lydia's proposal as of this writing
-/// and NOT ruled — the deliberate-path rationale is mode-agnostic, so it probably should, but
-/// treat only the `computed` cell as settled until Donna says otherwise.
+/// Settled 2026-11-24. Donna ruled the access modes narrow to `{computed, serviceManaged}` for
+/// 0.2.3, dropping `initOnly` and `readOnly` and deferring any rename; `core.lumen`'s `patch`
+/// obligation then reads "a patch whose path names an envelope member, the whole-document root,
+/// or a property declared `computed` or `serviceManaged` faults — for ANY JSON Patch operation,
+/// and for the `from` pointer of `move`/`copy`", while the access-mode rule's ignored-never-
+/// faulted sentence now covers `create`/`put` only. So: FAULTS under `patch`, IGNORED on
+/// `create`/`put`, both modes alike.
 ///
-/// Either way this applier implements none of it: it is handed a document and a patch, and nothing
-/// here models a type's access modes, so it cannot tell a declared property from an ordinary one.
+/// That resolved a normative-vs-normative contradiction without overturning either sentence —
+/// the round-trip rationale ("so a `get` → `put` round-trip of a whole representation is safe")
+/// reaches `create`/`put` and not `patch`, which names its path deliberately. The text above is
+/// gastownhall/bdp#440, OPEN and stacked on #439 as of this writing, so confirm it merged before
+/// citing it as main's.
+///
+/// This applier implements none of it: it is handed a document and a patch, and nothing here
+/// models a type's access modes, so it cannot tell a declared property from an ordinary one.
 /// Closing the gap means threading the type's property declarations in, not changing the pointer
 /// check — the pointer check is about which roots exist in the representation, a different
 /// question.
