@@ -39,6 +39,31 @@ impl CapKind {
     /// implemented check that the suite leans on covered 9 of 14 families and said so nowhere. A
     /// family absent from a hand-written list is invisible; a family absent from this array now
     /// fails [`all_lists_every_capkind`], and a family with no probe arm fails the build.
+    ///
+    /// THE REMAINING HOLE, AND NO COUNT CAN HOLD IT. Those guards close the gap between this array
+    /// and the probe. They cannot close the gap between this array and `BdpScope`, and three live
+    /// methods currently sit in it:
+    ///
+    /// | method | state |
+    /// |---|---|
+    /// | `revisions` | present on `BdpScope`, outside the capability vocabulary, **unmeasurable** |
+    /// | `push` | same |
+    /// | `cancel` | same |
+    ///
+    /// They are not covered, not skipped and not counted — they are INVISIBLE, which is a different
+    /// thing and a worse one, because invisibility is indistinguishable from absence in every figure
+    /// the suite reports. The mechanism: `CapSet::from_caps` maps `PrimitiveCapabilities` variants
+    /// onto `CapKind` one for one, so a family with no `PrimitiveCapabilities` counterpart can never
+    /// enter the advertised set. `bdp-primitives` has no `Revisions`/`Push`/`Cancel` variants, so
+    /// adding them HERE first would create families whose `adv` is permanently false — the probe
+    /// would then assert that every subject must answer `not_implemented` for `revisions`, which is
+    /// true only until a backend implements it.
+    ///
+    /// So the order is `PrimitiveCapabilities` first, then this array, the dense index, the `Subject`
+    /// mirror and a probe arm. Written down here rather than in a tracker because this array is
+    /// where someone looks when they ask what the suite measures, and the answer is incomplete in a
+    /// way that no total will ever reveal. `resolve_alias` sat in exactly this hole until it was
+    /// retired, and nothing in the grid noticed it go.
     pub const ALL: [CapKind; 14] = [
         CapKind::Get,
         CapKind::Resolve,

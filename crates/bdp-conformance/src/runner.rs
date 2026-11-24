@@ -88,6 +88,19 @@ async fn capability_checks(s: &dyn Subject, caps: &CapSet, ctx: &Ctx) -> Vec<(St
             format!("unadvertised ⟹ not_implemented: {k:?}")
         };
         let outcome = match k {
+            // OFF THE CORE BOARD, and for a reason that is NOT yet stated. `resolve` is not among
+            // core.lumen §3.3's thirteen primitives, so core conformance does not own it — but
+            // Donna's rationale for dropping it was about ALIAS resolution ("the sys/aliases prefix
+            // to work with an alias explicitly rather than having it autoresolve"), and this
+            // `resolve` is a BATCH GET: all three backends implement it as a loop over `get`
+            // returning present/absent/erased, with nothing alias-related in it. What her reason
+            // killed was `resolve_alias`, a separate method, since retired in `d743c0c`.
+            //
+            // So unlike `apply` (resurfaces in stdlib as `batch`) and `evaluate` (the deferred
+            // `eval = query` pack), a batch READ has no stated home. Its rows are held pending
+            // Donna's word rather than parked under a sentence that was never about them. Probe
+            // retained meanwhile: removing it would drop the rows silently, which is the opposite
+            // of recording why they are in question.
             Resolve => {
                 let rid = ctx.rid("p");
                 pick(adv, &s.resolve(std::slice::from_ref(&rid), None).await)
@@ -111,6 +124,16 @@ async fn capability_checks(s: &dyn Subject, caps: &CapSet, ctx: &Ctx) -> Vec<(St
                 let rid = ctx.rid("p");
                 pick(adv, &s.delete(rid, Guards::default()).await)
             }
+            // OFF THE CORE BOARD. `apply` is the deferred `batch` pack: core.lumen §3.3 indexes
+            // thirteen primitives and `apply` is not among them — Donna's ruling is that it
+            // resurfaces in stdlib, so its cases are DEFERRED rather than wrong, and they measure a
+            // feature core does not define.
+            //
+            // THE MECHANISM DIFFERS FROM `evaluate`'s, and the distinction matters to anyone reading
+            // the skip counts. `apply` and `resolve` skip as "not advertised" — the backends simply
+            // do not offer them, so the probe runs and classifies. `evaluate` skips as "no method",
+            // because `Subject` deliberately does not mirror it. Same board decision, two different
+            // causes, so a reader must not conclude that all of these rows were waiting on a trait.
             Apply => {
                 let rid = ctx.rid("p");
                 let w = vec![Write::Put { target: rid, body: body("pa"), guards: Guards::default() }];
