@@ -4,8 +4,8 @@
 
 use bdp_primitives::{
     Guards,
-    BdpError, BdpResult, ChangeOp, ExportRecord, Filter, ImportStrategy, JsonPatch, Page, RawJson,
-    ResolvedResource, Resource, ResourceId, Scope, Write,
+    BdpError, BdpResult, ChangeOp, ExportBegin, ExportEnd, ExportRecord, Filter, ImportStrategy,
+    JsonPatch, Page, RawJson, ResolvedResource, Resource, ResourceId, Scope, Write,
 };
 use bytes::Bytes;
 use serde_json::{json, Value};
@@ -364,15 +364,208 @@ fn import_is_a_write<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome
             Ok(_) => return Outcome::Fail("the import target already existed, so the case cannot tell a write from a read".into()),
         }
 
+        // FRAMED. This case used to hand `import` a bare record, which a reader must now refuse as
+        // a stream that does not end with `ExportEnd` — so the begin line is taken from the
+        // subject's own export and the terminator declares the one record that follows it.
+        let Some(begin) = records.iter().find_map(|r| match r {
+            ExportRecord::Begin(b) => Some(b.clone()),
+            _ => None,
+        }) else {
+            return Outcome::Fail("export carried no ExportBegin line to frame an import with".into());
+        };
         let mut moved = template.clone();
         moved.id = dst.clone();
-        tri!(need(
-            s.import(&[ExportRecord::Record(moved)], ImportStrategy::SetCurrent).await,
-            "import"
-        ));
+        let stream = [
+            ExportRecord::Begin(begin),
+            ExportRecord::Record(moved),
+            ExportRecord::End(ExportEnd { count: 1 }),
+        ];
+        tri!(need(s.import(&stream, ImportStrategy::SetCurrent).await, "import"));
 
         let rep = tri!(need(s.get(&dst, None).await, "get(imported id)"));
         tri!(eqp(&tri!(bead_props(&rep)), &json!({"n": 7}), "imported properties"));
+        Outcome::Pass
+    })
+}
+
+/// A reader MUST refuse an export stream that does not end with `ExportEnd`.
+///
+/// `core.lumen`, on `ExportEnd`: "An export MUST end with the `ExportEnd` line. ANY reader of an
+/// export stream MUST refuse a file that does not end with `ExportEnd` (truncation detection) and
+/// MUST NOT treat it as whole." `import` takes `source<ExportRecord>`, so `import` IS such a
+/// reader. "ANY reader" is what makes the obligation bindable here rather than only against a
+/// hypothetical file-reading CLI — and `import` is the only reader `Subject` exposes.
+///
+/// Each refused stream carries ONE record aimed at an id the case first proves absent, so the
+/// refusal has an observable besides its own status: a stream taken as whole writes that id. That
+/// is the "MUST NOT treat it as whole" half, and it is the half a status check misses.
+///
+/// Two things this case deliberately does NOT pin:
+///
+///   * WHICH fault a refusal carries. The spec gives `import` 400/409/422 and does not say which
+///     one truncation is. Any refusal counts; only a refusal that claims the target is absent is
+///     rejected, because that is the backend answering about the wrong thing.
+///   * Whether an `ExportEnd` whose `count` disagrees with the records it closes over must ALSO be
+///     refused. That the count exists to make truncation detectable is spec description, not the
+///     normative sentence, so the readers in this workspace do refuse it (unit-tested at
+///     `ExportRecord::check_terminated`) while this case requires it of nobody.
+///
+/// The "terminator then more" row rests on the sentence's literal text — a stream ending in a
+/// record does not end with `ExportEnd` — rather than on truncation, which it is not. It is called
+/// out here so that a reader who disputes that reading can see exactly which row to argue with.
+fn import_refuses_a_truncated_stream<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome> {
+    Box::pin(async move {
+        // The framing comes from the subject's OWN export, so the streams below are shapes it
+        // itself emits. A hand-built cursor would risk failing the positive control on a reader
+        // that inspects one, which would look like the obligation failing.
+        let seed = ctx.rid("trseed");
+        tri!(need(
+            s.put(seed.clone(), ctx.body("note", json!({"n": 1}), json!({})), Guards::default()).await,
+            "put(seed)"
+        ));
+        let exported = tri!(need(
+            s.export(&Filter::default(), None, false, Page::default()).await,
+            "export"
+        ));
+        let begin = match exported.first() {
+            Some(ExportRecord::Begin(b)) => b.clone(),
+            other => {
+                return Outcome::Fail(format!(
+                    "export does not open with ExportBegin (first line is {other:?}), so this case \
+                     cannot frame a stream the way the subject does"
+                ))
+            }
+        };
+        let Some(template) = exported.iter().find_map(|r| match r {
+            ExportRecord::Record(res) if res.id.id == seed.id => Some(res.clone()),
+            _ => None,
+        }) else {
+            return Outcome::Fail(
+                "export did not carry the resource just written, so there is no record to replay".into(),
+            );
+        };
+
+        let framed = |b: &ExportBegin, rec: Option<Resource>| -> Vec<ExportRecord> {
+            let mut v = vec![ExportRecord::Begin(b.clone())];
+            let n = rec.is_some() as u64;
+            if let Some(r) = rec {
+                v.push(ExportRecord::Record(r));
+            }
+            v.push(ExportRecord::End(ExportEnd { count: n }));
+            v
+        };
+        let aimed_at = |id: &ResourceId| -> Resource {
+            let mut r = template.clone();
+            r.id = id.clone();
+            r
+        };
+
+        // Each row: a label, and a stream that does not end with ExportEnd.
+        let truncated: Vec<(&str, Vec<ExportRecord>)> = vec![
+            // Cut after a record — the classic truncation, a file whose writer died mid-stream.
+            ("cut after a record", {
+                let hole = ctx.rid("trcut");
+                vec![
+                    ExportRecord::Begin(begin.clone()),
+                    ExportRecord::Record(aimed_at(&hole)),
+                ]
+            }),
+            // No framing at all. A reader that only looks for Record lines accepts this, which is
+            // exactly how both readers in this workspace behaved before the check landed.
+            ("a bare record, unframed", vec![ExportRecord::Record(aimed_at(&ctx.rid("trbare")))]),
+            // A record AFTER the terminator. Literal reading of the sentence; see the note above.
+            ("terminator then more", vec![
+                ExportRecord::Begin(begin.clone()),
+                ExportRecord::End(ExportEnd { count: 0 }),
+                ExportRecord::Record(aimed_at(&ctx.rid("trafter"))),
+            ]),
+        ];
+
+        for (label, stream) in truncated {
+            // The id the stream aims at must be absent BEFORE the import, or "still absent"
+            // afterwards proves nothing.
+            let target = stream.iter().find_map(|r| match r {
+                ExportRecord::Record(res) => Some(res.id.clone()),
+                _ => None,
+            });
+            if let Some(t) = &target {
+                match s.get(t, None).await {
+                    Err(BdpError::NotFound(_)) | Err(BdpError::Erased { .. }) => {}
+                    Err(e) => {
+                        return Outcome::Fail(format!(
+                            "{label}: probing the target id: expected NotFound, got {e:?}"
+                        ))
+                    }
+                    Ok(_) => {
+                        return Outcome::Fail(format!(
+                            "{label}: the target id already existed, so the case cannot tell a \
+                             refusal from a no-op"
+                        ))
+                    }
+                }
+            }
+
+            match s.import(&stream, ImportStrategy::SetCurrent).await {
+                Ok(br) if br.not_implemented => {
+                    return Outcome::Fail(format!(
+                        "{label}: import is advertised but returned not_implemented"
+                    ))
+                }
+                Ok(_) => {
+                    return Outcome::Fail(format!(
+                        "{label}: import accepted a stream that does not end with ExportEnd"
+                    ))
+                }
+                Err(BdpError::NotFound(_)) | Err(BdpError::Erased { .. }) => {
+                    return Outcome::Fail(format!(
+                        "{label}: refused, but as if a resource were missing — the stream's framing \
+                         is what is wrong, not its target"
+                    ))
+                }
+                Err(_) => {}
+            }
+
+            // REFUSED MEANS NOT APPLIED — the "MUST NOT treat it as whole" half.
+            if let Some(t) = &target {
+                match s.get(t, None).await {
+                    Err(BdpError::NotFound(_)) | Err(BdpError::Erased { .. }) => {}
+                    Err(e) => {
+                        return Outcome::Fail(format!("{label}: get after a refused import: {e:?}"))
+                    }
+                    Ok(_) => {
+                        return Outcome::Fail(format!(
+                            "{label}: the stream was refused but its record landed anyway"
+                        ))
+                    }
+                }
+            }
+        }
+
+        // An empty stream carries no terminator either. Status-only: there is no record whose
+        // absence could corroborate the refusal.
+        match s.import(&[], ImportStrategy::SetCurrent).await {
+            Ok(br) if br.not_implemented => {
+                return Outcome::Fail("empty stream: import advertised but returned not_implemented".into())
+            }
+            Ok(_) => return Outcome::Fail("import accepted an empty stream as a whole export".into()),
+            Err(_) => {}
+        }
+
+        // THE POSITIVE CONTROL. Without it a subject that refused every import would pass every
+        // row above, and the case would be measuring nothing.
+        let good = ctx.rid("trgood");
+        tri!(need(
+            s.import(&framed(&begin, Some(aimed_at(&good))), ImportStrategy::SetCurrent).await,
+            "import(a properly terminated stream)"
+        ));
+        let rep = tri!(need(s.get(&good, None).await, "get(imported id)"));
+        tri!(eqp(&tri!(bead_props(&rep)), &json!({"n": 1}), "imported properties"));
+
+        // And the no-op control: a terminated stream with no records is legal and writes nothing.
+        tri!(need(
+            s.import(&framed(&begin, None), ImportStrategy::SetCurrent).await,
+            "import(a terminated stream carrying no records)"
+        ));
         Outcome::Pass
     })
 }
@@ -492,6 +685,11 @@ pub fn cases() -> Vec<Case> {
         Case { id: "core/resolve-batch", requires: r(&[Resolve, Put]), run: resolve_batch },
         Case { id: "core/export-ends-with-exportend", requires: r(&[Export, Put]), run: export_ends_with_exportend },
         Case { id: "core/import-is-a-write", requires: r(&[Import, Export, Put, Get]), run: import_is_a_write },
+        Case {
+            id: "core/import-refuses-a-truncated-stream",
+            requires: r(&[Import, Export, Put, Get]),
+            run: import_refuses_a_truncated_stream,
+        },
         Case { id: "core/changefeed-ordering", requires: r(&[Changes, Put, Delete]), run: changefeed_ordering },
     ]
 }

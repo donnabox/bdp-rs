@@ -1125,6 +1125,12 @@ impl BdpScope for PgScope {
         -> Result<BdpResult<ImportReport>, BdpError> {
         match strategy {
             ImportStrategy::SetCurrent => {
+                // AFTER the strategy dispatch so an un-offered strategy still answers
+                // not_implemented, and BEFORE the first write so a refusal has applied nothing.
+                // Same call as inmem's, from the one place the check lives.
+                ExportRecord::check_terminated(records)
+                    .map_err(|detail| BdpError::Unprocessable(format!("import: {detail}")))?;
+
                 let mut writes = Vec::new();
                 for rec in records {
                     if let ExportRecord::Record(res) = rec {

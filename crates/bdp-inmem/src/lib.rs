@@ -1399,6 +1399,14 @@ impl BdpScope for InMemScope {
         -> Result<BdpResult<ImportReport>, BdpError> {
         match strategy {
             ImportStrategy::SetCurrent => {
+                // The truncation check comes AFTER the strategy dispatch and BEFORE the first
+                // write. After, so that an un-offered strategy still answers not_implemented
+                // rather than a validation fault, which would tell a client the strategy exists.
+                // Before, because "MUST NOT treat it as whole" is not satisfied by a refusal that
+                // has already applied part of the stream.
+                ExportRecord::check_terminated(records)
+                    .map_err(|detail| BdpError::Unprocessable(format!("import: {detail}")))?;
+
                 let mut writes = Vec::new();
                 for rec in records {
                     if let ExportRecord::Record(res) = rec {

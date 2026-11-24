@@ -513,6 +513,63 @@ pub struct ExportEnd {
     pub count: u64,
 }
 
+impl ExportRecord {
+    /// The truncation check EVERY reader of an export stream owes, returning the terminator's
+    /// declared count.
+    ///
+    /// `core.lumen`, on `ExportEnd`: "An export MUST end with the `ExportEnd` line. ANY reader of
+    /// an export stream MUST refuse a file that does not end with `ExportEnd` (truncation
+    /// detection) and MUST NOT treat it as whole."
+    ///
+    /// It lives on the type, beside the framing it checks, because the obligation is on ANY reader
+    /// and a per-reader copy is a per-reader chance to diverge. `import` is a reader; so is
+    /// anything else that is handed a stream of these. Call it BEFORE applying a record, never
+    /// after — "MUST NOT treat it as whole" is not satisfied by a refusal that has already
+    /// written half the stream.
+    ///
+    /// Two distinct refusals, with different standing:
+    ///
+    ///   * The stream does not END with `ExportEnd` — the normative sentence above. An empty
+    ///     stream is this case: it has no terminator at all.
+    ///   * The terminator's `count` disagrees with the records it closes over. The spec says the
+    ///     count is there to make a truncated file detectable, but it says so in DESCRIPTION, not
+    ///     in the normative sentence, so this half is a reader being careful rather than a reader
+    ///     conforming. The conformance suite pins the first and not the second.
+    pub fn check_terminated(records: &[Self]) -> Result<u64, String> {
+        let declared = match records.last() {
+            Some(Self::End(e)) => e.count,
+            None => {
+                return Err("the stream is empty, so it cannot end with ExportEnd; an export that \
+                            was cut before its terminator is never whole"
+                    .into())
+            }
+            Some(last) => {
+                return Err(format!(
+                    "the stream does not end with ExportEnd — its last line is {}; without the \
+                     terminator a truncated export is indistinguishable from a whole one",
+                    Self::line_kind(last)
+                ))
+            }
+        };
+        let present = records.iter().filter(|r| matches!(r, Self::Record(_))).count() as u64;
+        if declared != present {
+            return Err(format!(
+                "ExportEnd declares {declared} record(s) but the stream carries {present}"
+            ));
+        }
+        Ok(declared)
+    }
+
+    /// The JSONL discriminator for one line, for use in a reader's fault detail.
+    fn line_kind(&self) -> &'static str {
+        match self {
+            Self::Begin(_) => "export-begin",
+            Self::Record(_) => "a resource record",
+            Self::End(_) => "export-end",
+        }
+    }
+}
+
 /// How `import` applies the stream: set current state, or replay history to rebuild the chain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ImportStrategy {
@@ -877,5 +934,80 @@ pub trait BdpScope: Send + Sync {
     async fn call(&self, _operation: &ResourceId, _request: Request)
         -> Result<BdpResult<Outcome<CallValue, Refusal>>, BdpError> {
         Ok(BdpResult::not_implemented())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn begin() -> ExportRecord {
+        ExportRecord::Begin(ExportBegin { cursor: Cursor(Bytes::from_static(b"cut-1")) })
+    }
+
+    fn end(count: u64) -> ExportRecord {
+        ExportRecord::End(ExportEnd { count })
+    }
+
+    fn record() -> ExportRecord {
+        ExportRecord::Record(Rep {
+            id: ResourceId::head(Scope::This, Id("r".into())),
+            authority: None,
+            r#type: Kind("note".into()),
+            body: RawJson(Bytes::from_static(b"{}")),
+            metadata: None,
+            provenance: None,
+            created_at: None,
+            storage_class: None,
+        })
+    }
+
+    #[test]
+    fn a_terminated_stream_passes_and_returns_its_count() {
+        assert_eq!(ExportRecord::check_terminated(&[begin(), record(), end(1)]), Ok(1));
+        // No records is legal: an export of an empty scope still carries its terminator.
+        assert_eq!(ExportRecord::check_terminated(&[begin(), end(0)]), Ok(0));
+        // The begin line is not what this check is about, so a stream without one still passes.
+        assert_eq!(ExportRecord::check_terminated(&[record(), end(1)]), Ok(1));
+    }
+
+    #[test]
+    fn a_stream_cut_before_its_terminator_is_refused() {
+        for (label, stream) in [
+            ("cut after a record", vec![begin(), record()]),
+            ("cut after the begin line", vec![begin()]),
+            ("no framing at all", vec![record()]),
+        ] {
+            let err = ExportRecord::check_terminated(&stream)
+                .expect_err(&format!("{label} must be refused"));
+            assert!(err.contains("does not end with ExportEnd"), "{label}: {err}");
+        }
+    }
+
+    #[test]
+    fn an_empty_stream_is_refused_as_its_own_case() {
+        let err = ExportRecord::check_terminated(&[]).expect_err("an empty stream must be refused");
+        assert!(err.contains("empty"), "{err}");
+    }
+
+    #[test]
+    fn a_record_after_the_terminator_is_refused() {
+        let err = ExportRecord::check_terminated(&[begin(), record(), end(1), record()])
+            .expect_err("a stream ending in a record must be refused");
+        assert!(err.contains("does not end with ExportEnd"), "{err}");
+        assert!(err.contains("a resource record"), "the detail should name the offending line: {err}");
+    }
+
+    /// The count half — refused here, pinned on nobody by the conformance suite. See
+    /// `check_terminated`'s doc for why the two halves have different standing.
+    #[test]
+    fn a_count_that_disagrees_with_the_records_is_refused() {
+        let err = ExportRecord::check_terminated(&[begin(), record(), end(2)])
+            .expect_err("a short count must be refused");
+        assert!(err.contains("declares 2 record(s) but the stream carries 1"), "{err}");
+        // Two concatenated exports: the last line IS a terminator, and the count is what catches it.
+        let err = ExportRecord::check_terminated(&[begin(), record(), end(1), begin(), record(), end(1)])
+            .expect_err("concatenated exports must be refused");
+        assert!(err.contains("declares 1 record(s) but the stream carries 2"), "{err}");
     }
 }

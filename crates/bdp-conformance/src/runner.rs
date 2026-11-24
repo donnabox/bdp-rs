@@ -2,8 +2,8 @@
 
 use bdp_primitives::{
     Guards,
-    BdpError, BdpResult, CreateBody, Id, Filter, ImportStrategy, Page, RawJson, ResourceId, Scope,
-    Write,
+    BdpError, BdpResult, CreateBody, Cursor, ExportBegin, ExportEnd, ExportRecord, Id, Filter,
+    ImportStrategy, Page, RawJson, ResourceId, Scope, Write,
 };
 use bytes::Bytes;
 
@@ -119,9 +119,20 @@ async fn capability_checks(s: &dyn Subject, caps: &CapSet, ctx: &Ctx) -> Vec<(St
             // `revisions: false` keeps this a current-state read, so the probe does not depend on
             // the scope's revision model.
             Export => pick(adv, &s.export(&Filter::default(), None, false, Page::default()).await),
-            // NO records. `import` is a bulk WRITE, so the benign probe is the empty one — a probe
-            // that imported a record would mutate the subject before any case ran.
-            Import => pick(adv, &s.import(&[], ImportStrategy::SetCurrent).await),
+            // NO records. `import` is a bulk WRITE, so the benign probe is the recordless one — a
+            // probe that imported a record would mutate the subject before any case ran.
+            //
+            // FRAMED, not bare. A reader must refuse a stream that does not end with `ExportEnd`
+            // (see `ExportRecord::check_terminated`), so a bare `&[]` now reads as "import is
+            // broken" and would gate every import case off. The probe therefore sends the
+            // shortest LEGAL export: begin, no records, a terminator declaring none.
+            Import => {
+                let framed = [
+                    ExportRecord::Begin(ExportBegin { cursor: Cursor(Bytes::from_static(b"probe")) }),
+                    ExportRecord::End(ExportEnd { count: 0 }),
+                ];
+                pick(adv, &s.import(&framed, ImportStrategy::SetCurrent).await)
+            }
             // THE CAPABILITY VOCABULARY IS STILL WIDER THAN THE TESTABLE SURFACE. `CapKind` carries
             // all 14 families and `gate` will honour a case that requires any of them, but
             // `Subject` has no method for these three, so nothing here can reach them — not a
