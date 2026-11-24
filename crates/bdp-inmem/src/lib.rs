@@ -1142,7 +1142,7 @@ fn neighbors(
 
 impl BdpScope for InMemScope {
     fn capabilities(&self) -> Vec<PrimitiveCapabilities> {
-        vec![
+        let mut caps = vec![
             PrimitiveCapabilities::Get(GetCaps { selector: false }),
             PrimitiveCapabilities::Resolve(ResolveCaps { selector: false, max_batch: None }),
             PrimitiveCapabilities::Create(CreateCaps { server_allocates_id: true, client_proposed_id: true }),
@@ -1181,7 +1181,15 @@ impl BdpScope for InMemScope {
                 sort: false,
                 max_limit: None,
             }),
-        ]
+        ];
+        // GATED ON THE SCOPE'S OWN REVISION MODEL, not hardcoded. rc1: `revisions` is "offered only
+        // by a `versioned` scope", because an unversioned one has no revision identity to
+        // enumerate. Reading the trait here instead of writing `true` means the pairing cannot rot
+        // if this backend's revision model ever changes — the advertisement follows the fact.
+        if self.scope_capabilities().revision_model == RevisionModel::Versioned {
+            caps.push(PrimitiveCapabilities::Revisions(RevisionsCaps {}));
+        }
+        caps
     }
 
     /// Versioned and PERMANENT: it mints a revision per change and keeps the tombstone, so a
@@ -1380,6 +1388,50 @@ impl BdpScope for InMemScope {
     }
 
     /// export — a self-describing stream: Begin(cursor) · Record(Resource)* · End(count).
+    /// revisions — the history of ONE resource, oldest-first (core.lumen#revisions): "id-targeted
+    /// like `get`, list-shaped like `list`."
+    ///
+    /// TOMBSTONES ARE OMITTED, and the ground is the RETURN TYPE rather than a preference. rc1
+    /// declares `revisions -> snapshot<Resource>`; a tombstone is a terminal revision with no
+    /// representation, so there is no `Resource` to carry it. A client therefore learns the
+    /// tombstone's revision from `get`'s `410` (which reports `at`), never from here. If a later
+    /// revision of the spec wants retirements in the history it needs a different element type —
+    /// a spec question, not a storage one, which is why this is recorded rather than decided.
+    ///
+    /// PAGING MIRRORS `changes` EXACTLY — a cursor is the ordinal as a decimal string, `after` is
+    /// EXCLUSIVE, `from` is inclusive — because two paging dialects in one store is a bug waiting
+    /// for the caller who carries a cursor from one read to the other.
+    async fn revisions(&self, resource: &ResourceId, _selector: Option<&Selector>, page: Page)
+        -> Result<BdpResult<Vec<Resource>>, BdpError> {
+        let store = self.store.read().unwrap();
+        let key = (self.scope_str(&resource.scope), resource.id.0.to_string());
+        // A never-existing id is `NotFound`. An id whose revisions are ALL tombstones still
+        // existed, so it answers an empty history instead — the distinction `delete` is terminal
+        // depends on, and the one a bare `is_empty()` check would erase.
+        let positions = store.by_id.get(&key).ok_or_else(|| BdpError::NotFound(resource.clone()))?;
+        let after: u64 = match (&page.after, &page.from) {
+            (Some(c), _) => std::str::from_utf8(&c.0)
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .ok_or_else(|| BdpError::CursorExpired(c.clone()))?,
+            (None, Some(o)) => o.0.saturating_sub(1),
+            (None, None) => 0,
+        };
+        let limit = page.limit.unwrap_or(100) as usize;
+        let mut out = Vec::new();
+        for &pos in positions {
+            let row = &store.log[pos];
+            if row.ordinal <= after || row.op == "delete" {
+                continue;
+            }
+            if out.len() >= limit {
+                break;
+            }
+            out.push(resource_from_row(&resource.scope, &resource.id, row));
+        }
+        Ok(BdpResult::ok(out))
+    }
+
     /// `revisions=false` emits each current representation; `revisions=true` emits every non-tombstone
     /// revision oldest-first. Mirrors pg. (EPHEMERAL "never exported" reading routed to Lydia; here
     /// export = a RAM snapshot, useful to seed a cache / hybrid substrate.)

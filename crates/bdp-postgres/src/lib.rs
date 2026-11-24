@@ -951,7 +951,7 @@ fn one(r: ResourceId) -> BdpResult<ResourceId> {
 
 impl BdpScope for PgScope {
     fn capabilities(&self) -> Vec<PrimitiveCapabilities> {
-        vec![
+        let mut caps = vec![
             PrimitiveCapabilities::Get(GetCaps { selector: false }),
             PrimitiveCapabilities::Resolve(ResolveCaps { selector: false, max_batch: None }),
             PrimitiveCapabilities::Create(CreateCaps { server_allocates_id: true, client_proposed_id: true }),
@@ -989,7 +989,14 @@ impl BdpScope for PgScope {
                 sort: false,
                 max_limit: None,
             }),
-        ]
+        ];
+        // GATED ON THE SCOPE'S OWN REVISION MODEL rather than hardcoded. rc1: `revisions` is
+        // "offered only by a `versioned` scope". Reading the trait means the advertisement follows
+        // the fact if this backend's revision model ever changes.
+        if self.scope_capabilities().revision_model == RevisionModel::Versioned {
+            caps.push(PrimitiveCapabilities::Revisions(RevisionsCaps {}));
+        }
+        caps
     }
 
     /// Versioned and PERMANENT: the append-only revision log is the source of truth, so every
@@ -1082,6 +1089,65 @@ impl BdpScope for PgScope {
 
     /// export — a self-describing stream: Begin(cursor) · Record(Resource)* · End(count).
     /// The cursor is the scope's current max ordinal (the snapshot's consistency point). Covers
+    /// revisions — the history of ONE resource, oldest-first (core.lumen#revisions). Mirrors inmem,
+    /// including the two decisions worth stating:
+    ///
+    /// TOMBSTONES ARE OMITTED on the return type's authority, not by preference: rc1 declares
+    /// `revisions -> snapshot<Resource>` and a tombstone is a terminal revision with no
+    /// representation, so there is no `Resource` to carry it. The tombstone's revision reaches a
+    /// client through `get`'s `410` (`at`) instead. Including retirements would need a different
+    /// element type, which is a spec question.
+    ///
+    /// PAGING MIRRORS `changes` — cursor is the ordinal as a decimal string, `after` EXCLUSIVE,
+    /// `from` inclusive. The ordinal filter and the limit are pushed into SQL rather than applied
+    /// after the fetch, so a long history does not cross the wire to be discarded.
+    async fn revisions(&self, resource: &ResourceId, _selector: Option<&Selector>, page: Page)
+        -> Result<BdpResult<Vec<Resource>>, BdpError> {
+        let scope = self.scope_name.clone();
+        let id = resource.id.0.to_string();
+        let after: i64 = match (&page.after, &page.from) {
+            (Some(c), _) => std::str::from_utf8(&c.0)
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .ok_or_else(|| BdpError::CursorExpired(c.clone()))?,
+            (None, Some(o)) => o.0 as i64 - 1,
+            (None, None) => 0,
+        };
+        let limit = page.limit.unwrap_or(100) as i64;
+
+        // EXISTENCE IS ASKED SEPARATELY, and it has to be: the paged query below can return zero
+        // rows for an id that exists (a page past the end, or a history of nothing but tombstones),
+        // so an empty result cannot stand in for `NotFound`. Collapsing the two would make a
+        // never-existing id and a fully-retired one indistinguishable — the distinction `delete` is
+        // terminal rests on.
+        let exists: i64 = self
+            .client
+            .query_one("select count(*) from resources where scope=$1 and id=$2", &[&scope, &id])
+            .await
+            .map_err(be)?
+            .get(0);
+        if exists == 0 {
+            return Err(BdpError::NotFound(resource.clone()));
+        }
+
+        let rows = self
+            .client
+            .query(
+                "select rev, op, kind, type_scope, type_id, properties::text, metadata::text, \
+                 created_at::text, committed_at::text, prev_rev \
+                 from resources where scope=$1 and id=$2 and ordinal>$3 and op<>'delete' \
+                 order by ordinal asc limit $4",
+                &[&scope, &id, &after, &limit],
+            )
+            .await
+            .map_err(be)?;
+        let out = rows
+            .iter()
+            .map(|row| resource_from_row(&resource.scope, &resource.id, row))
+            .collect();
+        Ok(BdpResult::ok(out))
+    }
+
     /// resources matching `filter` (current-state): `revisions=false` emits each one's current
     /// representation; `revisions=true` emits every non-tombstone revision oldest-first. (A fully
     /// deleted resource isn't exported — a true full-history backup is a later pass.)
@@ -1666,6 +1732,63 @@ mod tests {
         let recs: Vec<_> = hist.iter().filter_map(|r| if let ExportRecord::Record(Resource { body: properties, .. }) = r { Some(String::from_utf8_lossy(&properties.0).into_owned()) } else { None }).collect();
         assert_eq!(recs.len(), 2, "both revisions exported");
         assert!(recs[0].contains("\"n\": 1") || recs[0].contains("\"n\":1"), "oldest first: {:?}", recs);
+    }
+
+    #[tokio::test]
+    async fn revisions_walks_one_resources_chain_oldest_first() {
+        let s = scope().await;
+        let id = ResourceId::head(Scope::This, Id("rh".into()));
+        s.put(id.clone(), body("Task", r#"{"n":1}"#), Guards::default()).await.unwrap();
+        s.put(id.clone(), body("Task", r#"{"n":2}"#), Guards::default()).await.unwrap();
+        s.put(id.clone(), body("Task", r#"{"n":3}"#), Guards::default()).await.unwrap();
+        // A SECOND resource, so the query is shown to be id-scoped rather than scope-wide. Without
+        // it a missing `and id=$2` would pass every assertion below on a single-resource store.
+        s.put(
+            ResourceId::head(Scope::This, Id("other".into())),
+            body("Task", r#"{"n":99}"#),
+            Guards::default(),
+        )
+        .await
+        .unwrap();
+
+        let hist = s.revisions(&id, None, Page::default()).await.unwrap().value.unwrap();
+        let ns: Vec<String> = hist
+            .iter()
+            .map(|r| String::from_utf8_lossy(&r.body.0).into_owned())
+            .collect();
+        assert_eq!(ns.len(), 3, "three writes to this id, three revisions: {ns:?}");
+        assert!(ns[0].contains("1"), "oldest first: {ns:?}");
+        assert!(ns[2].contains("3"), "newest last: {ns:?}");
+        assert!(!ns.iter().any(|b| b.contains("99")), "another id's history must not leak in: {ns:?}");
+
+        // Paging pushed into SQL: limit takes the OLDEST, `from` is inclusive of its ordinal.
+        let one = s
+            .revisions(&id, None, Page { after: None, from: None, limit: Some(1) })
+            .await
+            .unwrap()
+            .value
+            .unwrap();
+        assert_eq!(one.len(), 1);
+        assert!(String::from_utf8_lossy(&one[0].body.0).contains("1"), "limit keeps the oldest");
+
+        // A never-existing id is NotFound, NOT an empty history -- the two are one line apart in
+        // the backend and nothing like each other to a caller.
+        match s.revisions(&ResourceId::head(Scope::This, Id("nope".into())), None, Page::default()).await {
+            Err(BdpError::NotFound(_)) => {}
+            other => panic!("expected NotFound for an id that never existed; got {other:?}"),
+        }
+
+        // A DELETED resource still existed, so its history answers rather than 404-ing -- and the
+        // tombstone itself is absent, because `snapshot<Resource>` has nothing to carry it in.
+        s.delete(id.clone(), Guards::default()).await.unwrap();
+        let after_delete = s.revisions(&id, None, Page::default()).await.unwrap().value.unwrap();
+        assert_eq!(after_delete.len(), 3, "history survives the retirement, tombstone excluded");
+
+        // And it advertises the family, because this scope is versioned.
+        assert!(
+            s.capabilities().iter().any(|c| matches!(c, PrimitiveCapabilities::Revisions(_))),
+            "a versioned scope advertises Revisions"
+        );
     }
 
     #[tokio::test]
