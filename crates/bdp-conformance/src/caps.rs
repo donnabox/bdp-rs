@@ -33,6 +33,26 @@ pub enum CapKind {
     /// core advertisement to read and is unmeasurable by design rather than by omission.
     Revisions,
     Push,
+    // `Call` ABOVE GATES ON A STAND-IN, and this says so rather than letting it read as a fact.
+    //
+    // `call` is a core primitive (§3.3's index, `kind = "primitive"`, two normative lines) whose
+    // CAPABILITY RECORD is packaged beside `cancel`'s, so `CoreCapabilities` carries no
+    // advertisement for it. `CapKind::Call` therefore cannot gate the way the eleven do, and it
+    // currently reads `PrimitiveCapabilities::Call` — which exists for historical reasons, not
+    // because core advertises `call`.
+    //
+    // Keeping it is the only option that leaves `call` probeable in BOTH directions: gating on
+    // anything other than advertised-ness abandons the advertised⟹implemented /
+    // unadvertised⟹not_implemented pair, which is the entire point of the probe.
+    //
+    // EXPIRY, named so it cannot rot into a claim: this stand-in retires when a PACKAGE capability
+    // surface exists for the operations package. Until then the honest statement is "core does not
+    // advertise this; the suite is standing in."
+    //
+    // `cancel` gets the same treatment WITH its coverage and not before. An unexercised stand-in,
+    // sitting there ahead of the thing it stands in for, is indistinguishable from a real
+    // capability record — which is the failure this label exists to prevent.
+    // (Ratified by Lydia, 2026-11-24.)
 }
 
 impl CapKind {
