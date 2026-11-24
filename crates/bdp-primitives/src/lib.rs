@@ -630,6 +630,89 @@ pub enum PushResult {
     Deferred,
 }
 
+// ---- import's rc1 acknowledgement, modelled but NOT YET WIRED IN ------------------------------
+//
+// Modelled field-for-field from rc1 (`33dc2f2e`): core.lumen#ImportAck / #ImportResult /
+// #ImportReport. ADDITIVE ON PURPOSE — `BdpScope::import` still returns the legacy
+// [`ImportReport`] newtype below, and these types are not referenced by it yet.
+//
+// WHY THE SIGNATURE IS NOT FLIPPED IN THE SAME CHANGE: `import`'s return type and strategy type
+// appear in THREE files of `bdp-conformance` (`runner.rs`, `subject.rs`, `cases/core.rs`), which is
+// another lane's crate under a single-writer line, with its owner working in it now. Flipping here
+// would force edits there. So the modelling lands first, where it costs nobody anything, and the
+// flip is a separate coordinated step. The full list that step must carry:
+//
+//   1. `BdpScope::import` returns `ImportAck` instead of `ImportReport`.
+//   2. `ImportStrategy` becomes a RECORD — rc1: `{dedup?, allowStale?, dryRun?, idRoot?}` — not the
+//      enum below. rc1 has no `SetCurrent`/`HistoryRestore` field at all: history-restore is
+//      inferred from the stream's content, not selected by the caller.
+//   3. The legacy opaque `ImportReport(RawJson)` collapses into [`ImportTallies`], which IS rc1's
+//      `ImportReport`. It carries that name only because the newtype still occupies it; renaming is
+//      part of the flip, not a second decision.
+//   4. inmem and postgres return real acks; `bdp-protocol` can then route `POST /-/import`, which
+//      is the last declared primitive with a working implementation still answering 501.
+
+/// The fate of one offered export record, by its position in the stream.
+///
+/// Mirrors [`PushResult`] with ONE added arm, and the arm is the whole difference: `Conflicted` is a
+/// hard per-record reject that still COUNTS AS PROCESSED. Keep these two enums in step.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ImportResult {
+    Accepted { ordinal: Ordinal },
+    /// A benign no-op — and rc1 is emphatic that this arm covers TWO mechanisms that must not be
+    /// conflated: a resume re-offer at an ordinal ≤ `accepted_through` (protocol-level, keyed on
+    /// stream position, independent of content), or a content `dedup` skip (a merge strategy, keyed
+    /// on the resource already being present). "They coincide only by accident."
+    Deduped { ordinal: Ordinal },
+    /// Not processed on this call (backpressure); re-offer the tail from `accepted_through + 1`.
+    Deferred,
+    /// PROCESSED but not applied. It counts toward `accepted_through`, so resume SKIPS it and never
+    /// re-offers it — which is what makes a dropped-and-resumed import converge to the same
+    /// per-record fates as one uninterrupted call.
+    Conflicted { ordinal: Ordinal, reason: String },
+}
+
+/// The import tally. This IS rc1's `ImportReport`; it carries a different name only because the
+/// legacy opaque newtype still holds that one (see the flip list above).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ImportTallies {
+    pub imported: u64,
+    /// Skipped as already present — content `dedup`.
+    pub skipped: u64,
+    pub conflicts: Vec<ImportConflict>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImportConflict {
+    pub id: ResourceId,
+    pub reason: String,
+}
+
+/// What rc1's `import` returns: the push-style acknowledgement for a resumable, backpressured bulk
+/// load.
+///
+/// THE FIELD THAT IS EASIEST TO GET WRONG is `accepted_through`: it is the high-water ordinal
+/// PROCESSED — applied OR rejected — and NOT the last success. Reading it as "last written" makes a
+/// resuming importer re-offer a record the scope has already rejected, which the scope then reports
+/// `Deduped`, so the bug is silent and the two readings differ only in the presence of a conflict.
+#[derive(Clone, Debug)]
+pub struct ImportAck {
+    pub accepted_through: Ordinal,
+    /// How many more records the scope will take right now; `0` means hold and retry. Soft and
+    /// temporal — NOT [`BdpError::LimitExceeded`], which is the hard 422 over a static bound.
+    pub credit: u64,
+    /// Seconds before re-offering the deferred tail (maps to HTTP `Retry-After`).
+    pub retry_after: Option<u64>,
+    /// Per offered record, in stream order.
+    pub results: Vec<ImportResult>,
+    /// `true` on the call that consumed `ExportEnd` — the import is whole. A one-shot (non-resumable)
+    /// import returns a single ack already complete, and `dry_run` is inherently one-shot since
+    /// nothing durable is written for a resume to build on.
+    pub complete: bool,
+    /// Authoritative on the final (`complete`) ack.
+    pub tallies: ImportTallies,
+}
+
 /// How `import` applies the stream: set current state, or replay history to rebuild the chain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ImportStrategy {
@@ -1119,5 +1202,74 @@ mod tests {
         let err = ExportRecord::check_terminated(&[begin(), record(), end(1), begin(), record(), end(1)])
             .expect_err("concatenated exports must be refused");
         assert!(err.contains("declares 1 record(s) but the stream carries 2"), "{err}");
+    }
+
+    /// rc1 defines `ImportResult` as `PushResult` "with an added hard-reject arm", and a doc comment
+    /// saying "keep these in step" enforces nothing. These two matches do: they are EXHAUSTIVE in
+    /// both directions, so adding an arm to either enum without adding its counterpart stops this
+    /// compiling. That failure is the only moment anyone would notice the two had drifted — the
+    /// alternative is discovering it when a scope reports a fate the other side cannot express.
+    #[test]
+    fn import_result_mirrors_push_result_plus_exactly_one_arm() {
+        fn push_to_import(p: PushResult) -> ImportResult {
+            match p {
+                PushResult::Accepted { ordinal } => ImportResult::Accepted { ordinal },
+                PushResult::Deduped { ordinal } => ImportResult::Deduped { ordinal },
+                PushResult::Deferred => ImportResult::Deferred,
+            }
+        }
+        /// `None` marks an import fate with no push counterpart. Exactly one arm may answer `None`;
+        /// a second would mean the mirror had become a family resemblance.
+        fn import_to_push(i: ImportResult) -> Option<PushResult> {
+            match i {
+                ImportResult::Accepted { ordinal } => Some(PushResult::Accepted { ordinal }),
+                ImportResult::Deduped { ordinal } => Some(PushResult::Deduped { ordinal }),
+                ImportResult::Deferred => Some(PushResult::Deferred),
+                ImportResult::Conflicted { .. } => None,
+            }
+        }
+
+        assert_eq!(push_to_import(PushResult::Deferred), ImportResult::Deferred);
+        assert_eq!(
+            push_to_import(PushResult::Accepted { ordinal: Ordinal(7) }),
+            ImportResult::Accepted { ordinal: Ordinal(7) }
+        );
+        assert_eq!(import_to_push(ImportResult::Deferred), Some(PushResult::Deferred));
+        assert_eq!(
+            import_to_push(ImportResult::Conflicted { ordinal: Ordinal(3), reason: "dup id".into() }),
+            None,
+            "Conflicted is the one arm push cannot express"
+        );
+    }
+
+    /// Backpressure must be REPRESENTABLE as a successful ack, because rc1 insists it is "soft and
+    /// temporal, not an error" and distinct from the hard 422. If this shape could only be built by
+    /// returning an `Err`, the type would be forcing the conflation the spec spends a paragraph
+    /// forbidding.
+    #[test]
+    fn a_backpressured_ack_is_a_success_not_an_error() {
+        let ack = ImportAck {
+            accepted_through: Ordinal(2),
+            credit: 0,
+            retry_after: Some(5),
+            results: vec![
+                ImportResult::Accepted { ordinal: Ordinal(1) },
+                ImportResult::Conflicted { ordinal: Ordinal(2), reason: "id taken".into() },
+                ImportResult::Deferred,
+            ],
+            complete: false,
+            tallies: ImportTallies { imported: 1, skipped: 0, conflicts: vec![] },
+        };
+        let res: Result<BdpResult<ImportAck>, BdpError> = Ok(BdpResult::ok(ack));
+        let ack = res.unwrap().value.unwrap();
+
+        // `accepted_through` is the last PROCESSED record, not the last SUCCESS. Record 2 was
+        // Conflicted — rejected — and still counts, so a resuming importer re-offers from 3 and
+        // never sees record 2 again. Pinning this because the two readings differ ONLY when a
+        // conflict is present, which makes the wrong one silently fine in testing.
+        assert_eq!(ack.accepted_through, Ordinal(2));
+        assert_eq!(ack.tallies.imported, 1, "one written, though two were processed");
+        assert_eq!(ack.credit, 0, "hold and retry — still not an error");
+        assert!(!ack.complete, "ExportEnd was not consumed on this call");
     }
 }
