@@ -848,12 +848,27 @@ pub enum PrimitiveCapabilities {
     // (operations) and the stdlib packs (apply = batch, eval = query) advertise under their own
     // packages, not core."
     //
-    // So `cancel` advertises beside `call`, under the operations package. `Call` sits in this enum
-    // already, which is exactly the inconsistency being cleaned up elsewhere — `Resolve`, `Apply`,
-    // `Evaluate` and `Call` are all non-core families occupying core's vocabulary, and they are why
-    // 39 conformance rows currently measure things core does not define. Adding `Cancel` here to
-    // match `BdpScope::cancel` would make it a fortieth, in the same change set as the cleanup.
-    // The method stays; its advertisement waits for a package capability surface.
+    // THE PRECISE GROUND, because the short version misled a peer into nearly reverting good work:
+    // `cancel` is a CORE PRIMITIVE whose CAPABILITY RECORD is packaged. It is not non-core. rc1 has
+    // three statuses and they are easy to collapse into two:
+    //
+    //   1. core primitive with a core capability record — the eleven above;
+    //   2. core primitive whose capability record is PACKAGED — `call` and `cancel`, both in the
+    //      §3.3 index, both carrying `kind = "primitive"`, both with normative text at their own
+    //      §2.3 anchors. These complete the thirteen;
+    //   3. not a primitive at all — `apply` (the deferred `batch`), `resolve` (designed out by the
+    //      `sys/aliases` prefix), `evaluate` (the deferred `eval = query` pack). Core defines
+    //      nothing about these.
+    //
+    // So the reason there is no `Cancel` here is (2) — its record lives in a package — NOT that
+    // core is silent about it. Said as "cancel isn't a core capability", the claim is true and
+    // travels as "cancel is non-core", which licenses dropping conformance coverage of behaviour
+    // core defines normatively. `Resolve`, `Apply` and `Evaluate` in this enum ARE status 3 and are
+    // the reason 39 conformance rows measure things core does not define; `Call` is status 2 and
+    // sits here for historical reasons rather than by that argument — a stand-in until a package
+    // capability surface exists, which is worth deciding deliberately rather than inheriting.
+    //
+    // `BdpScope::cancel` stays either way; only its advertisement waits.
 }
 
 #[derive(Clone, Debug, Default)]
