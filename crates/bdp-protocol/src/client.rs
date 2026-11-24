@@ -47,6 +47,7 @@ fn remote_forwards(cap: &p::PrimitiveCapabilities) -> bool {
         C::Get(_)
             | C::List(_)
             | C::Changes(_)
+            | C::Revisions(_)
             | C::Export(_)
             | C::Create(_)
             | C::Put(_)
@@ -338,6 +339,36 @@ impl BdpScope for RemoteScope {
             not_implemented()
         } else {
             Err(error_from(resp.status, &resp.body, &scopeless()))
+        }
+    }
+
+    /// `GET /{id}/-/revisions` — one resource's history, as a JSON array of representations.
+    async fn revisions(
+        &self,
+        resource: &p::ResourceId,
+        selector: Option<&p::Selector>,
+        page: p::Page,
+    ) -> Result<p::BdpResult<Vec<p::Resource>>, p::BdpError> {
+        if selector.is_some() {
+            return Err(p::BdpError::LimitExceeded {
+                capability: "revisions".into(),
+                limit: "select".into(),
+                detail: "revisions advertises no selector".into(),
+            });
+        }
+        let base = format!("{}/-/revisions", id_target(&resource.id.0));
+        let target = with_query(&base, &page_query(&page));
+        let resp = self.request("GET", &target, vec![], vec![]).await?;
+        if resp.status == 200 {
+            let wire: Vec<WireRep> = serde_json::from_slice(&resp.body)
+                .map_err(|e| p::BdpError::Backend(format!("bad revisions response: {e}")))?;
+            let mut res = p::BdpResult::ok(wire.iter().map(|w| w.to_trait()).collect());
+            res.protocol = crate::wire::protocol_from_headers(&resp);
+            Ok(res)
+        } else if resp.status == 501 {
+            not_implemented()
+        } else {
+            Err(error_from(resp.status, &resp.body, resource))
         }
     }
 

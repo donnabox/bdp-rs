@@ -94,7 +94,7 @@ impl<S: BdpScope> Server<S> {
             Route::Put(id) => self.do_put(&req, &id).await,
             Route::Patch(id) => self.do_patch(&req, &id).await,
             Route::Delete(id) => self.do_delete(&req, &id).await,
-            Route::Revisions(_) => not_offered("revisions is not offered by this binding"),
+            Route::Revisions(id) => self.do_revisions(&req, &id).await,
 
             // ---- scope-level ----
             Route::Create => self.do_create(&req).await,
@@ -295,6 +295,43 @@ impl<S: BdpScope> Server<S> {
             Ok(res) => {
                 let evs = res.value.unwrap_or_default();
                 let wire: Vec<WireChangeEvent> = evs.iter().map(WireChangeEvent::from_trait).collect();
+                attach(HttpResponse::json(200, serde_json::to_vec(&wire).unwrap()), &res.protocol)
+            }
+            Err(e) => problem_response(&e),
+        }
+    }
+
+    /// `GET /{id}/-/revisions` — the history of one resource (core.lumen#revisions).
+    ///
+    /// A JSON ARRAY of representations, not JSONL: rc1 gives `export` an explicit
+    /// `contentType = "application/jsonl"` and gives `revisions` none, listing only `after`,
+    /// `limit` and the `format` header. So this follows `list`, the read it is shaped like, rather
+    /// than `export`, the read it resembles in content. Worth stating because the two neighbouring
+    /// bulk reads genuinely differ here and the difference is easy to smooth over.
+    ///
+    /// `select` is refused for the same reason as on `export`: `RevisionsCaps` is empty, so no
+    /// scope advertises a selector, and `limit-exceeded` is the code for a selector that is not.
+    async fn do_revisions(&self, req: &HttpRequest, id: &str) -> HttpResponse {
+        if req.query.contains_key("select") {
+            let (status, prob) = WireProblem::from_error(&p::BdpError::LimitExceeded {
+                capability: "revisions".into(),
+                limit: "select".into(),
+                detail: "this scope does not advertise a selector on revisions".into(),
+            });
+            return problem(status, prob);
+        }
+        let page = match page_from_query(req) {
+            Ok(pg) => pg,
+            Err(resp) => return resp,
+        };
+        let target = resource_id_from(id, None);
+        match self.scope.revisions(&target, None, page).await {
+            Ok(res) if res.not_implemented => {
+                not_offered("revisions is not implemented by this scope")
+            }
+            Ok(res) => {
+                let reps = res.value.unwrap_or_default();
+                let wire: Vec<WireRep> = reps.iter().map(WireRep::from_trait).collect();
                 attach(HttpResponse::json(200, serde_json::to_vec(&wire).unwrap()), &res.protocol)
             }
             Err(e) => problem_response(&e),
@@ -510,6 +547,7 @@ fn binding_routes(cap: &p::PrimitiveCapabilities) -> bool {
         C::Get(_)
             | C::List(_)
             | C::Changes(_)
+            | C::Revisions(_)
             | C::Export(_)
             | C::Create(_)
             | C::Put(_)

@@ -531,14 +531,14 @@ async fn an_unoffered_primitive_says_capability_not_supported() {
         // A primitive this binding does not offer is refused with the spec's code for exactly that
         // — so a client is told, not left to infer from a 404 or a 500.
         //
-        // `export` LEFT THIS LIST when the route was bound, and the four that remain are now all
-        // DECLARED rc1 primitives (core.lumen §3.3: revisions, import, call, push). That is worth
+        // `export` left this list when its route was bound, and `revisions` has now followed it.
+        // The three that remain are all DECLARED rc1 primitives (core.lumen §3.3: import, call,
+        // push). That is worth
         // saying out loud: the binding's remaining refusals are no longer a mix of real primitives
         // and trait conveniences, so every entry here is a gap with a spec anchor rather than a
         // deliberate omission. `apply` and `resolve` are absent from this list because they are
         // absent from §3.3 — they have no route to refuse.
         for (method, target) in [
-            ("GET", "/x/-/revisions"),
             ("POST", "/-/import"),
             ("POST", "/x/-/call"),
             ("POST", "/sys/changes"),
@@ -721,6 +721,86 @@ async fn the_capabilities_document_advertises_only_what_the_binding_routes() {
         assert!(!keys.iter().any(|k| k == "import"), "import is not routed, so it must not be advertised: {keys:?}");
         assert!(!keys.iter().any(|k| k == "apply"), "apply is not a 0.2.3 primitive: {keys:?}");
         assert!(!keys.iter().any(|k| k == "resolve"), "resolve is not a 0.2.3 primitive: {keys:?}");
+    })
+    .await;
+}
+
+
+// ---- revisions: one resource's history ------------------------------------------
+
+#[tokio::test]
+async fn revisions_crosses_the_wire_oldest_first() {
+    with_remote(|remote| async move {
+        remote.create(Some(p::Id(Arc::from("h1"))), body("issue", r#"{"n":1}"#)).await.unwrap();
+        remote.put(rid("h1"), body("issue", r#"{"n":2}"#), p::Guards::default()).await.unwrap();
+        remote.put(rid("h1"), body("issue", r#"{"n":3}"#), p::Guards::default()).await.unwrap();
+
+        let out = remote.revisions(&rid("h1"), None, p::Page::default()).await.unwrap();
+        assert!(!out.not_implemented, "revisions must be served now that the route is bound");
+        let hist = out.value.expect("a history");
+        assert_eq!(hist.len(), 3, "three writes, three revisions");
+
+        // OLDEST-FIRST, asserted on the BODIES rather than on the count. A history returned in the
+        // wrong order has the right length, so a length check passes on exactly the bug that
+        // matters to a caller walking a chain.
+        let ns: Vec<Value> = hist.iter().map(|r| props(r)["n"].clone()).collect();
+        assert_eq!(ns, vec![Value::from(1), Value::from(2), Value::from(3)], "oldest-first");
+
+        // Every revision is distinctly identified — a chain whose entries share a rev is not a
+        // chain, and this is the field a caller pins against.
+        let revs: Vec<String> =
+            hist.iter().filter_map(|r| r.id.rev.as_ref().map(|v| v.0.to_string())).collect();
+        assert_eq!(revs.len(), 3, "each revision carries its own rev");
+        let mut uniq = revs.clone();
+        uniq.sort();
+        uniq.dedup();
+        assert_eq!(uniq.len(), 3, "revs must be distinct: {revs:?}");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn revisions_pages_and_separates_absent_from_empty() {
+    with_remote(|remote| async move {
+        remote.create(Some(p::Id(Arc::from("h2"))), body("issue", r#"{"n":1}"#)).await.unwrap();
+        remote.put(rid("h2"), body("issue", r#"{"n":2}"#), p::Guards::default()).await.unwrap();
+
+        let page = p::Page { after: None, from: None, limit: Some(1) };
+        let first = remote.revisions(&rid("h2"), None, page).await.unwrap().value.unwrap();
+        assert_eq!(first.len(), 1, "limit is honored across the wire");
+        assert_eq!(props(&first[0])["n"], Value::from(1), "and it is the OLDEST, not the newest");
+
+        // A NEVER-EXISTING id is NotFound, which is the distinction an empty-vec answer would
+        // erase — and it has to survive the wire, where a 404 and a 200-with-[] look nothing alike
+        // to a client but are one line apart in a backend.
+        match remote.revisions(&rid("no-such-id"), None, p::Page::default()).await {
+            Err(p::BdpError::NotFound(_)) => {}
+            other => panic!("expected NotFound for an id that never existed; got {other:?}"),
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_revisions_route_refuses_a_selector_and_advertises_itself() {
+    with_raw(|host| async move {
+        let r = raw(&host, "POST", "/-/create?id=h3", Some("application/json"), r#"{"type":"issue","body":{}}"#).await;
+        assert_eq!(r.status, 201);
+
+        let r = raw(&host, "GET", "/h3/-/revisions", None, "").await;
+        assert_eq!(r.status, 200, "{:?}", r.json());
+        let arr: Value = serde_json::from_slice(&r.body).unwrap();
+        assert!(arr.is_array(), "revisions is a JSON array, not JSONL — rc1 fixes jsonl for export only");
+
+        // A selector is a refusal the caller fixes, not an absent primitive.
+        assert_eq!(raw(&host, "GET", "/h3/-/revisions?select=/body", None, "").await.status, 422);
+
+        // ADVERTISED, because inmem is versioned. The whole point of the capability family is that
+        // a client reads this once rather than probing the route.
+        let doc: Value = serde_json::from_slice(&raw(&host, "GET", "/sys/capabilities", None, "").await.body).unwrap();
+        let keys: Vec<String> = doc["core"].as_array().unwrap().iter()
+            .filter_map(|c| c.as_object().and_then(|o| o.keys().next().cloned())).collect();
+        assert!(keys.iter().any(|k| k == "revisions"), "a versioned scope advertises revisions: {keys:?}");
     })
     .await;
 }

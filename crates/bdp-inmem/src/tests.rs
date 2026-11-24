@@ -684,12 +684,28 @@ async fn honest_unadvertised_ops_are_not_implemented() {
     assert!(s.pull(&ResourceId::head(Scope::This, Id("ch".into())), Page::default(), None, None).await.unwrap().not_implemented);
     // history-restore import is advertised false and answers not_implemented
     assert!(s.import(&[], ImportStrategy::HistoryRestore).await.unwrap().not_implemented);
-    // The three rc1 primitives that now exist on the trait and nowhere else yet. Asserting them
-    // HERE is what keeps their arrival honest: each must answer not_implemented until this backend
-    // advertises it, so a half-done implementation cannot pass by being silently absent.
-    assert!(s.revisions(&ResourceId::head(Scope::This, Id("x".into())), None, Page::default()).await.unwrap().not_implemented);
+    // `push` and `cancel` exist on the trait and nowhere else yet. Asserting them HERE keeps their
+    // arrival honest: each must answer not_implemented until this backend advertises it, so a
+    // half-done implementation cannot pass by being silently absent.
     assert!(s.push(&ResourceId::head(Scope::This, Id("ch".into())), &[]).await.unwrap().not_implemented);
     assert!(s.cancel(&ResourceId::head(Scope::This, Id("async-1".into()))).await.unwrap().not_implemented);
+
+    // `revisions` LEFT THIS LIST by being implemented, and it left by FAILING — which is the point
+    // worth keeping. The line here asserted `not_implemented`; implementing revisions made it
+    // answer `NotFound` for a never-existing id, so this test broke on the very commit that made
+    // it obsolete.
+    //
+    // That is exactly the breakage Connie predicted for her conformance probe if a `CapKind`
+    // existed with no capability family behind it: an assertion that is CORRECT today and goes
+    // false the moment the op lands. Hers would have surfaced as a conformance failure, with no way
+    // to tell it from a real one. Mine surfaced as this, two lines from the change — which is the
+    // argument for landing the advertisement in the same commit as the implementation, and for
+    // keeping honesty assertions beside the backend rather than in the suite.
+    assert!(
+        s.capabilities().iter().any(|c| matches!(c, PrimitiveCapabilities::Revisions(_))),
+        "revisions is implemented now, so it must be ADVERTISED — the pairing this test used to \
+         guard from the other side"
+    );
 }
 
 #[tokio::test]
