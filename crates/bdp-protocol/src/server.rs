@@ -278,7 +278,21 @@ impl<S: BdpScope> Server<S> {
     }
 
     /// `GET /sys/changes` — the built-in changefeed, read as `pull` over a channel resource.
+    ///
+    /// `?select=` is REFUSED, and before this it was silently dropped: this handler passed `None`
+    /// for the selector unconditionally, so a caller's projection never reached the scope and
+    /// never produced an error either. That is the same defect as bdp-rs#5 one layer out — the
+    /// store ignored a selector it was handed, and the binding ignored one it was never going to
+    /// hand on. `export` and `revisions` already refuse here; this makes the three consistent.
     async fn do_changes(&self, req: &HttpRequest) -> HttpResponse {
+        if req.query.contains_key("select") {
+            let (status, prob) = WireProblem::from_error(&p::BdpError::LimitExceeded {
+                capability: "changes".into(),
+                limit: "select".into(),
+                detail: "the changefeed advertises no selector".into(),
+            });
+            return problem(status, prob);
+        }
         let filter = match req.query.get("where") {
             Some(s) => match crate::wire::filter_from_json(s) {
                 Ok(f) => Some(f),

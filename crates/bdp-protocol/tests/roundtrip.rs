@@ -853,3 +853,28 @@ async fn a_revisions_page_can_actually_be_resumed() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn a_selector_is_refused_on_every_read_that_advertises_none() {
+    with_raw(|host| async move {
+        let r = raw(&host, "POST", "/-/create?id=s1", Some("application/json"), r#"{"type":"issue","body":{}}"#).await;
+        assert_eq!(r.status, 201);
+
+        // All three reads that advertise `selector: false` answer the SAME way. They did not
+        // before: `export` and `revisions` refused while `/sys/changes` silently dropped the
+        // parameter, so a caller's projection vanished without an error. One table, so the next
+        // read added here has an obvious precedent to match.
+        for target in ["/-/export?select=/body", "/s1/-/revisions?select=/body", "/sys/changes?select=/body"] {
+            let r = raw(&host, "GET", target, None, "").await;
+            assert_eq!(r.status, 422, "{target} must refuse a selector: {:?}", r.json());
+            assert_eq!(r.code(), "limit-exceeded", "{target}");
+        }
+
+        // And each still works WITHOUT one — a guard that refused everything would satisfy the
+        // loop above while breaking the route.
+        for target in ["/-/export", "/s1/-/revisions", "/sys/changes"] {
+            assert_eq!(raw(&host, "GET", target, None, "").await.status, 200, "{target}");
+        }
+    })
+    .await;
+}
