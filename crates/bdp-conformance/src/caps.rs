@@ -29,6 +29,61 @@ pub enum CapKind {
     Call,
 }
 
+impl CapKind {
+    /// EVERY family, so the runner's consistency probe can iterate the enum instead of a
+    /// hand-written list.
+    ///
+    /// The probe used to walk a literal array of eight with a `_ => continue` arm. `Pull`, `Export`,
+    /// `Import`, `Evaluate` and `Call` were therefore never probed in EITHER direction, while inmem
+    /// and postgres both advertised and implemented `Export` and `Import` — the advertised-implies-
+    /// implemented check that the suite leans on covered 9 of 14 families and said so nowhere. A
+    /// family absent from a hand-written list is invisible; a family absent from this array now
+    /// fails [`all_lists_every_capkind`], and a family with no probe arm fails the build.
+    pub const ALL: [CapKind; 14] = [
+        CapKind::Get,
+        CapKind::Resolve,
+        CapKind::List,
+        CapKind::Changes,
+        CapKind::Pull,
+        CapKind::Export,
+        CapKind::Create,
+        CapKind::Put,
+        CapKind::Patch,
+        CapKind::Delete,
+        CapKind::Apply,
+        CapKind::Import,
+        CapKind::Evaluate,
+        CapKind::Call,
+    ];
+
+    /// A dense index per variant, for the exhaustiveness test alone.
+    ///
+    /// The match is exhaustive, so adding a `CapKind` fails to compile HERE — under `cargo test`,
+    /// which is where this is compiled at all, and that is the prompt to add it to
+    /// [`CapKind::ALL`] and give it a probe arm in the runner. The runner's own match is exhaustive
+    /// too, so a plain `cargo build` catches a missing probe; this catches a variant left out of
+    /// `ALL`, which nothing else would.
+    #[cfg(test)]
+    fn dense_index(self) -> usize {
+        match self {
+            CapKind::Get => 0,
+            CapKind::Resolve => 1,
+            CapKind::List => 2,
+            CapKind::Changes => 3,
+            CapKind::Pull => 4,
+            CapKind::Export => 5,
+            CapKind::Create => 6,
+            CapKind::Put => 7,
+            CapKind::Patch => 8,
+            CapKind::Delete => 9,
+            CapKind::Apply => 10,
+            CapKind::Import => 11,
+            CapKind::Evaluate => 12,
+            CapKind::Call => 13,
+        }
+    }
+}
+
 /// A subject's advertised surface, flattened for gating.
 #[derive(Clone, Debug)]
 /// EVERY FIELD HERE IS PRIVATE, AND THAT IS THE POINT — it is what makes the compiler catch a gate
@@ -317,4 +372,27 @@ pub fn gate(req: &Requirements, caps: &CapSet) -> Option<String> {
         );
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `CapKind::ALL` really is every family.
+    ///
+    /// Two halves, and both are needed. A new variant cannot compile without an arm in
+    /// `dense_index`, which is the reminder. But a variant could be given an arm and still be left
+    /// out of `ALL`, and nothing about that fails to build — so this walks `ALL`, ticks off each
+    /// variant's dense index, and insists every slot was reached.
+    #[test]
+    fn all_lists_every_capkind() {
+        let mut seen = [false; CapKind::ALL.len()];
+        for k in CapKind::ALL {
+            let i = k.dense_index();
+            assert!(!seen[i], "{k:?} appears twice in CapKind::ALL");
+            seen[i] = true;
+        }
+        let missing: Vec<usize> = seen.iter().enumerate().filter(|(_, &s)| !s).map(|(i, _)| i).collect();
+        assert!(missing.is_empty(), "CapKind::ALL is missing the variants at dense indices {missing:?}");
+    }
 }

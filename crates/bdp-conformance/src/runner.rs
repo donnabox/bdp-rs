@@ -75,7 +75,11 @@ async fn capability_checks(s: &dyn Subject, caps: &CapSet, ctx: &Ctx) -> Vec<(St
         out.push(("advertised ⟹ implemented: Get".into(), implemented(&s.get(&rid, None).await)));
     }
 
-    for k in [Resolve, List, Changes, Create, Put, Patch, Delete, Apply] {
+    // EXHAUSTIVE over CapKind, deliberately. This loop used to walk a literal array of eight and
+    // end in `_ => continue`, so Pull/Export/Import/Evaluate/Call were probed in NEITHER direction
+    // while two backends advertised and implemented Export and Import. A catch-all arm cannot
+    // report what it swallowed; now a new family fails the build until someone gives it a probe.
+    for k in CapKind::ALL {
         let adv = caps.has(k);
         let label = if adv {
             format!("advertised ⟹ implemented: {k:?}")
@@ -111,7 +115,27 @@ async fn capability_checks(s: &dyn Subject, caps: &CapSet, ctx: &Ctx) -> Vec<(St
                 let w = vec![Write::Put { target: rid, body: body("pa"), guards: Guards::default() }];
                 pick(adv, &s.apply(&w).await)
             }
-            _ => continue,
+            // THE CAPABILITY VOCABULARY IS WIDER THAN THE TESTABLE SURFACE. `CapKind` carries all
+            // 14 families and `gate` will honour a case that requires any of them, but the
+            // `Subject` trait has no method for these five, so nothing in this suite can reach
+            // them — not a probe, and not a case either. inmem and postgres both ADVERTISE and
+            // IMPLEMENT export and import on their own `BdpScope`, and this suite has never once
+            // called them.
+            //
+            // Reported as a Skip carrying the reason, not swallowed by a `_ => continue`. A Skip
+            // shows up in the grid's own counts, so the hole is now something a reader can see
+            // rather than something they have to go looking for. Widening `Subject` is the fix and
+            // it is a design change to the suite's surface, pending with Lydia.
+            Pull | Export | Import | Evaluate | Call => {
+                let state = if adv { "advertised" } else { "not advertised" };
+                Outcome::Skip(format!(
+                    "not probeable: {k:?} is {state} by the subject, but the Subject trait exposes \
+                     no {} method, so this suite cannot exercise it in either direction",
+                    format!("{k:?}").to_lowercase()
+                ))
+            }
+            // The floor, probed above with a positive check only.
+            Get => continue,
         };
         out.push((label, outcome));
     }
