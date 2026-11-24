@@ -158,6 +158,11 @@ pub struct CapSet {
     /// which is the order the note it replaced asked for.
     patch_if_match: bool,
     delete_if_match: bool,
+    /// `put` is the only primitive carrying all three write guards, and the only one taking
+    /// `if_none_match` at all.
+    put_if_match: bool,
+    put_if_none_match: bool,
+    put_precondition: bool,
 }
 
 impl Default for CapSet {
@@ -174,6 +179,9 @@ impl Default for CapSet {
             create_client_id: false,
             patch_if_match: false,
             delete_if_match: false,
+            put_if_match: false,
+            put_if_none_match: false,
+            put_precondition: false,
         }
     }
 }
@@ -197,7 +205,12 @@ impl CapSet {
                     s.create_server_id = cc.server_allocates_id;
                     s.create_client_id = cc.client_proposed_id;
                 }
-                PC::Put(_) => s.present.push(CapKind::Put),
+                PC::Put(puc) => {
+                    s.present.push(CapKind::Put);
+                    s.put_if_match = puc.if_match;
+                    s.put_if_none_match = puc.if_none_match;
+                    s.put_precondition = puc.precondition;
+                }
                 PC::Patch(pc) => {
                     s.present.push(CapKind::Patch);
                     s.patch_if_match = pc.if_match;
@@ -236,6 +249,15 @@ impl CapSet {
     }
     pub(crate) fn delete_if_match(&self) -> bool {
         self.delete_if_match
+    }
+    pub(crate) fn put_if_match(&self) -> bool {
+        self.put_if_match
+    }
+    pub(crate) fn put_if_none_match(&self) -> bool {
+        self.put_if_none_match
+    }
+    pub(crate) fn put_precondition(&self) -> bool {
+        self.put_precondition
     }
     pub(crate) fn id_model(&self) -> IdModel {
         self.id_model
@@ -282,6 +304,13 @@ pub struct Requirements {
     pub needs_create_server_id: bool,
     /// Case needs `create` to accept a CLIENT-PROPOSED id — it calls `create(Some(id), ..)`.
     pub needs_create_client_id: bool,
+    /// Case needs `put` to advertise the `if_match` revision guard. fs advertises `put` WITHOUT
+    /// it, so this is a real per-subject difference and not a formality.
+    pub needs_put_if_match: bool,
+    /// Case needs `put` to advertise `if_none_match` — the create-if-absent guard, `put` only.
+    pub needs_put_if_none_match: bool,
+    /// Case needs `put` to advertise the `precondition` state guard.
+    pub needs_put_precondition: bool,
 }
 
 impl Requirements {
@@ -303,6 +332,18 @@ impl Requirements {
     }
     pub(crate) fn patch_if_match(mut self) -> Self {
         self.needs_patch_if_match = true;
+        self
+    }
+    pub(crate) fn put_if_match(mut self) -> Self {
+        self.needs_put_if_match = true;
+        self
+    }
+    pub(crate) fn put_if_none_match(mut self) -> Self {
+        self.needs_put_if_none_match = true;
+        self
+    }
+    pub(crate) fn put_precondition(mut self) -> Self {
+        self.needs_put_precondition = true;
         self
     }
     pub(crate) fn tombstones(mut self) -> Self {
@@ -357,6 +398,15 @@ pub fn gate(req: &Requirements, caps: &CapSet) -> Option<String> {
     }
     if req.needs_patch_if_match && !caps.patch_if_match() {
         return Some("unsupported: patch does not advertise if_match".to_string());
+    }
+    if req.needs_put_if_match && !caps.put_if_match() {
+        return Some("unsupported: put does not advertise if_match".to_string());
+    }
+    if req.needs_put_if_none_match && !caps.put_if_none_match() {
+        return Some("unsupported: put does not advertise if_none_match".to_string());
+    }
+    if req.needs_put_precondition && !caps.put_precondition() {
+        return Some("unsupported: put does not advertise precondition".to_string());
     }
     if req.needs_tombstones && caps.id_model() != IdModel::Permanent {
         return Some("relaxed: scope declares idModel: reusable (a delete frees the id)".to_string());

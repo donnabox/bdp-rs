@@ -15,8 +15,8 @@
 
 use bdp_primitives::{
     Guards,
-    BdpError, ConditionKind, FieldPath, JsonPatch, ListCondition, Filter, MatchKind, Page,
-    PrimitiveCapabilities, RawJson, Resource, Rev,
+    BdpError, CompareOp, ConditionKind, FieldPath, JsonPatch, ListCondition, Filter, MatchKind,
+    Page, PrimitiveCapabilities, RawJson, Resource, Rev,
 };
 use bytes::Bytes;
 use serde_json::json;
@@ -214,6 +214,161 @@ fn patch_envelope_is_read_only<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'
         tri!(need(s.patch(rid.clone(), patch, Guards::default()).await, "patch(control)"));
         let rep = tri!(need(s.get(&rid, None).await, "get(control)"));
         tri!(body_is(&rep, &json!({"v": 2}), "body after a legal patch"));
+        Outcome::Pass
+    })
+}
+
+/// `put` is the ONLY primitive carrying all three write guards, and it had a case for none of them.
+///
+/// `patch` and `delete` each had their revision guard covered. `put` — the primitive most likely to
+/// clobber — had `if_match`, `if_none_match` and `precondition` advertised by every backend and
+/// exercised by nothing in the grid. The three cases below take one guard each.
+///
+/// Each asserts the same two things in the same order, because the fault is the cheap half:
+/// the CORRECT fault code, then THE WRITE DID NOT LAND. A guard that faults after writing is the
+/// lost update it exists to prevent, and a check that reads only the status cannot see it.
+fn put_if_rev_mismatch<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome> {
+    Box::pin(async move {
+        let rid = ctx.rid("puifr");
+        let first = tri!(need(
+            s.put(rid.clone(), ctx.body("issue", json!({"v": 1}), json!({})), Guards::default()).await,
+            "put"
+        ));
+        let good = match first.rev {
+            Some(r) => r,
+            None => return Outcome::Fail("versioned put returned no rev to guard on".into()),
+        };
+
+        let wrong = Rev("conformance-definitely-not-a-real-rev".into());
+        match s
+            .put(rid.clone(), ctx.body("issue", json!({"v": 2}), json!({})), Guards::if_revision(wrong))
+            .await
+        {
+            Err(BdpError::RevisionMismatch { .. }) => {}
+            Err(e) => return Outcome::Fail(format!("stale if_match put: expected RevisionMismatch, got {e:?}")),
+            Ok(_) => return Outcome::Fail("stale if_match put unexpectedly succeeded".into()),
+        }
+
+        let rep = tri!(need(s.get(&rid, None).await, "get(after refused put)"));
+        tri!(body_is(&rep, &json!({"v": 1}), "body after a refused if_match put"));
+        if rep.id.rev.as_ref() != Some(&good) {
+            return Outcome::Fail(format!(
+                "a refused if_match put moved the revision from {good:?} to {:?}",
+                rep.id.rev
+            ));
+        }
+
+        tri!(need(
+            s.put(rid.clone(), ctx.body("issue", json!({"v": 3}), json!({})), Guards::if_revision(good)).await,
+            "put(matching if_match)"
+        ));
+        let rep = tri!(need(s.get(&rid, None).await, "get(after accepted put)"));
+        tri!(body_is(&rep, &json!({"v": 3}), "body after an accepted if_match put"));
+        Outcome::Pass
+    })
+}
+
+/// `if_none_match` is create-if-absent, and `put` is the only primitive that takes it.
+///
+/// The fault on an occupied id is `IdentityTaken` — the SAME code as a `create` collision, so a
+/// client keeps one id-taken handler (Lydia §71-72). Kept distinct from `PreconditionFailed`: this
+/// guard is about EXISTENCE, the other about STATE, and collapsing them would make a client retry
+/// the wrong thing.
+fn put_if_absent_on_occupied<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome> {
+    Box::pin(async move {
+        let rid = ctx.rid("puifa");
+
+        // A free id: the guard holds, so the write lands. This half is also the positive control —
+        // without it, a `put` that refused every guarded write would pass.
+        tri!(need(
+            s.put(rid.clone(), ctx.body("issue", json!({"v": 1}), json!({})), Guards::if_absent()).await,
+            "put(if_none_match on a free id)"
+        ));
+        let before = tri!(need(s.get(&rid, None).await, "get(after the absent-id put)"));
+        tri!(body_is(&before, &json!({"v": 1}), "body after if_none_match on a free id"));
+
+        // Now occupied: the same guard must refuse, with the create-collision code.
+        match s
+            .put(rid.clone(), ctx.body("issue", json!({"v": 2}), json!({})), Guards::if_absent())
+            .await
+        {
+            Err(BdpError::IdentityTaken(_)) => {}
+            Err(e) => {
+                return Outcome::Fail(format!(
+                    "if_none_match on an occupied id: expected IdentityTaken (the create-collision code), got {e:?}"
+                ))
+            }
+            Ok(_) => return Outcome::Fail("if_none_match on an occupied id unexpectedly succeeded".into()),
+        }
+
+        let rep = tri!(need(s.get(&rid, None).await, "get(after refused put)"));
+        tri!(body_is(&rep, &json!({"v": 1}), "body after a refused if_none_match put"));
+        if rep.id.rev != before.id.rev {
+            return Outcome::Fail(format!(
+                "a refused if_none_match put moved the revision from {:?} to {:?}",
+                before.id.rev, rep.id.rev
+            ));
+        }
+        Outcome::Pass
+    })
+}
+
+/// `precondition` is a STATE guard: the write applies only while the resource satisfies the filter.
+///
+/// The ordering matters. The guard is checked against the state at the time of the write, so the
+/// case makes the SAME guard hold and then stop holding, with the failing attempt last. A guard
+/// evaluated against the incoming body rather than the stored resource would pass a test that only
+/// ever checked an unsatisfiable filter.
+fn put_precondition_unsatisfied<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome> {
+    Box::pin(async move {
+        let rid = ctx.rid("pupc");
+        tri!(need(
+            s.put(rid.clone(), ctx.body("issue", json!({"status": "open"}), json!({})), Guards::default()).await,
+            "put"
+        ));
+
+        // ROOT-ADDRESSED, like every passing `list` case: 0.2.3 filters address the representation,
+        // so the payload lives under `/body`. A bare `["status"]` is what fs refused and what inmem
+        // and postgres accepted, which is the divergence this case now pins rather than inherits.
+        let guard = |want: &str| Guards {
+            precondition: Some(Filter(vec![ListCondition::Compare {
+                field: FieldPath(vec!["body".into(), "status".into()]),
+                op: CompareOp::Eq,
+                value: RawJson(Bytes::from(format!("\"{want}\""))),
+            }])),
+            ..Default::default()
+        };
+
+        // The guard holds, so the write lands — and this is the positive control.
+        tri!(need(
+            s.put(rid.clone(), ctx.body("issue", json!({"status": "closed"}), json!({})), guard("open")).await,
+            "put(satisfied precondition)"
+        ));
+        let before = tri!(need(s.get(&rid, None).await, "get(after the satisfied put)"));
+        tri!(body_is(&before, &json!({"status": "closed"}), "body after a satisfied precondition"));
+
+        // The same guard no longer holds.
+        match s
+            .put(rid.clone(), ctx.body("issue", json!({"status": "reopened"}), json!({})), guard("open"))
+            .await
+        {
+            Err(BdpError::PreconditionFailed { .. }) => {}
+            Err(e) => {
+                return Outcome::Fail(format!(
+                    "unsatisfied precondition: expected PreconditionFailed, got {e:?}"
+                ))
+            }
+            Ok(_) => return Outcome::Fail("a put with an unsatisfied precondition succeeded".into()),
+        }
+
+        let rep = tri!(need(s.get(&rid, None).await, "get(after refused put)"));
+        tri!(body_is(&rep, &json!({"status": "closed"}), "body after a refused precondition put"));
+        if rep.id.rev != before.id.rev {
+            return Outcome::Fail(format!(
+                "a refused precondition put moved the revision from {:?} to {:?}",
+                before.id.rev, rep.id.rev
+            ));
+        }
         Outcome::Pass
     })
 }
@@ -634,6 +789,21 @@ pub fn cases() -> Vec<Case> {
             id: "errors/patch-if-rev-mismatch",
             requires: Requirements::new(&[Patch, Put, Get]).versioned().patch_if_match(),
             run: patch_if_rev_mismatch,
+        },
+        Case {
+            id: "errors/put-if-rev-mismatch",
+            requires: Requirements::new(&[Put, Get]).versioned().put_if_match(),
+            run: put_if_rev_mismatch,
+        },
+        Case {
+            id: "errors/put-if-absent-on-occupied",
+            requires: Requirements::new(&[Put, Get]).put_if_none_match(),
+            run: put_if_absent_on_occupied,
+        },
+        Case {
+            id: "errors/put-precondition-unsatisfied",
+            requires: Requirements::new(&[Put, Get]).put_precondition(),
+            run: put_precondition_unsatisfied,
         },
         Case {
             id: "errors/delete-if-rev-mismatch",
