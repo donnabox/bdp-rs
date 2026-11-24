@@ -865,7 +865,8 @@ fn export_round_trips_current_state_into_a_second_store() {
     // shape of this test that proves nothing.
     let b = tmp();
     let sb = scope(&b);
-    block_on(sb.import(&stream, ImportStrategy::SetCurrent)).unwrap();
+    let ack = block_on(sb.import(&stream, ImportStrategy::default())).unwrap().value.expect("an ack");
+    assert!(ack.complete && ack.tallies.imported == 2, "{ack:?}");
 
     let ids = block_on(sb.list(&Filter::default(), Page::default())).unwrap().value.unwrap();
     assert_eq!(ids.len(), 2, "both resources arrived");
@@ -924,11 +925,12 @@ fn import_refuses_a_truncated_stream_before_writing_anything() {
     // A stream CUT before its terminator. "MUST NOT treat it as whole" is not satisfied by a
     // refusal that has already written half, so the store must be untouched afterwards — which is
     // the half a status-only assertion would miss.
+    let rep2 = rep.clone();
     let truncated = vec![
         ExportRecord::Begin(ExportBegin { cursor: Cursor(Bytes::from_static(b"cut"))}),
         ExportRecord::Record(rep),
     ];
-    match block_on(s.import(&truncated, ImportStrategy::SetCurrent)) {
+    match block_on(s.import(&truncated, ImportStrategy::default())) {
         Err(BdpError::Unprocessable(d)) => assert!(d.contains("import"), "{d}"),
         other => panic!("expected Unprocessable for a truncated stream; got {other:?}"),
     }
@@ -937,5 +939,13 @@ fn import_refuses_a_truncated_stream_before_writing_anything() {
 
     // HistoryRestore is advertised false and answers not_implemented rather than faulting, so a
     // caller can tell "this store does not do that" from "your stream was bad".
-    assert!(block_on(s.import(&[], ImportStrategy::HistoryRestore)).unwrap().not_implemented);
+    // A history stream (two records for one id) is DECLINED — inferred from the stream, since rc1
+    // removed the caller's mode field. An unversioned store could not restore a chain even in
+    // principle, so declining beats collapsing it to the last revision.
+    let two_for_one = vec![
+        ExportRecord::Record(rep2.clone()),
+        ExportRecord::Record(rep2),
+        ExportRecord::End(ExportEnd { count: 2 }),
+    ];
+    assert!(block_on(s.import(&two_for_one, ImportStrategy::default())).unwrap().not_implemented);
 }

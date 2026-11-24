@@ -531,15 +531,15 @@ async fn an_unoffered_primitive_says_capability_not_supported() {
         // A primitive this binding does not offer is refused with the spec's code for exactly that
         // — so a client is told, not left to infer from a 404 or a 500.
         //
-        // `export` left this list when its route was bound, and `revisions` has now followed it.
-        // The three that remain are all DECLARED rc1 primitives (core.lumen §3.3: import, call,
-        // push). That is worth
+        // `export`, `revisions` and now `import` have each left this list as their route was
+        // bound. The TWO that remain are declared rc1 primitives whose capability records live in
+        // packages rather than in core (`call`) or which need a channel surface no store has
+        // (`push`) — so what is left is no longer a backlog of core plumbing. That is worth
         // saying out loud: the binding's remaining refusals are no longer a mix of real primitives
         // and trait conveniences, so every entry here is a gap with a spec anchor rather than a
         // deliberate omission. `apply` and `resolve` are absent from this list because they are
         // absent from §3.3 — they have no route to refuse.
         for (method, target) in [
-            ("POST", "/-/import"),
             ("POST", "/x/-/call"),
             ("POST", "/sys/changes"),
         ] {
@@ -713,12 +713,16 @@ async fn the_capabilities_document_advertises_only_what_the_binding_routes() {
             .filter_map(|c| c.as_object().and_then(|o| o.keys().next().cloned()))
             .collect();
 
-        // inmem implements `export` and `import` alike, and the binding now routes the first but
-        // not the second. THE DOCUMENT MUST SAY SO: this is the asymmetry the suite could not see,
-        // because its only protocol client filtered the same ops out on its own side, so a server
-        // over-promising and a client under-advertising cancelled to a green probe.
+        // THE DOCUMENT MUST SAY WHAT THE BINDING ROUTES. This test was written when the server
+        // advertised `export` and `import` while refusing both — an asymmetry the conformance
+        // suite could not see, because its only protocol client filtered the same ops out on its
+        // own side, so a server over-promising and a client under-advertising cancelled to a green
+        // probe. Both are routed now; what the test still pins is that nothing non-core creeps in.
         assert!(keys.iter().any(|k| k == "export"), "export is routed, so it is advertised: {keys:?}");
-        assert!(!keys.iter().any(|k| k == "import"), "import is not routed, so it must not be advertised: {keys:?}");
+        // `import` JOINED the advertisement when its route was bound. It was the example this test
+        // was written around — the asymmetry where the server promised a primitive the binding
+        // refused — so its moving here is the asymmetry closing, not the test weakening.
+        assert!(keys.iter().any(|k| k == "import"), "import is routed now, so it is advertised: {keys:?}");
         assert!(!keys.iter().any(|k| k == "apply"), "apply is not a 0.2.3 primitive: {keys:?}");
         assert!(!keys.iter().any(|k| k == "resolve"), "resolve is not a 0.2.3 primitive: {keys:?}");
     })
@@ -850,6 +854,111 @@ async fn a_revisions_page_can_actually_be_resumed() {
             vec![Value::from(1), Value::from(2), Value::from(3)],
             "three single-row pages must reconstruct the history exactly"
         );
+    })
+    .await;
+}
+
+
+// ---- import: the rc1 acknowledgement over the wire -------------------------------
+
+#[tokio::test]
+async fn import_crosses_the_wire_and_acks_each_record() {
+    with_remote(|remote| async move {
+        let src = InMemScope::new("src");
+        src.create(Some(p::Id(Arc::from("i1"))), body("issue", r#"{"n":1}"#)).await.unwrap();
+        src.create(Some(p::Id(Arc::from("i2"))), body("issue", r#"{"n":2}"#)).await.unwrap();
+        let stream = src
+            .export(&p::Filter::default(), None, false, p::Page::default())
+            .await
+            .unwrap()
+            .value
+            .unwrap();
+
+        let res = remote.import(&stream, p::ImportStrategy::default()).await.unwrap();
+        assert!(!res.not_implemented, "import must be served now that the route is bound");
+        let ack = res.value.expect("an ack");
+
+        // THE ACK IS THE POINT, not the 200. `accepted_through` is what a resuming importer reads,
+        // `complete` says the terminator was consumed, and `results` carries one fate per offered
+        // record in stream order — none of which a status check can see.
+        assert_eq!(ack.accepted_through, p::Ordinal(2));
+        assert!(ack.complete, "one-shot import acks already complete");
+        assert_eq!(ack.credit, 0);
+        assert_eq!(ack.tallies.imported, 2);
+        assert_eq!(
+            ack.results,
+            vec![
+                p::ImportResult::Accepted { ordinal: p::Ordinal(1) },
+                p::ImportResult::Accepted { ordinal: p::Ordinal(2) },
+            ]
+        );
+
+        // And the resources actually arrived — an ack claiming two imports over a store that wrote
+        // nothing is the failure the ack alone cannot reveal.
+        let ids = remote.list(&p::Filter::default(), p::Page::default()).await.unwrap().value.unwrap();
+        assert_eq!(ids.len(), 2, "both resources landed: {ids:?}");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_dry_run_import_writes_nothing_and_still_acks() {
+    with_remote(|remote| async move {
+        let src = InMemScope::new("src");
+        src.create(Some(p::Id(Arc::from("d1"))), body("issue", r#"{"n":1}"#)).await.unwrap();
+        let stream = src
+            .export(&p::Filter::default(), None, false, p::Page::default())
+            .await
+            .unwrap()
+            .value
+            .unwrap();
+
+        let strategy = p::ImportStrategy { dry_run: true, ..Default::default() };
+        let ack = remote.import(&stream, strategy).await.unwrap().value.expect("an ack");
+        assert_eq!(ack.tallies.imported, 1, "the tally reports what WOULD have been written");
+        assert!(ack.complete);
+
+        // Nothing written is the whole contract of a dry run, and the tally cannot attest to it —
+        // the ack looks identical to a real import's.
+        let ids = remote.list(&p::Filter::default(), p::Page::default()).await.unwrap().value.unwrap();
+        assert!(ids.is_empty(), "dryRun must write nothing, found {ids:?}");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_import_route_guards_its_strategy_and_its_media_type() {
+    with_raw(|host| async move {
+        let stream = "{\"kind\":\"export-end\",\"count\":0}\n";
+
+        // An empty-but-terminated stream is a legal import.
+        let r = raw(&host, "POST", "/-/import", Some("application/jsonl"), stream).await;
+        assert_eq!(r.status, 200, "{:?}", r.json());
+
+        // A DIFFERENT explicit media type is refused: a client sending JSON has misunderstood the
+        // body. An ABSENT one is accepted, because rc1 fixes `application/jsonl` for `push`'s
+        // request and `export`'s response but states nothing for import's request — so requiring
+        // it would be inventing a rule.
+        assert_eq!(raw(&host, "POST", "/-/import", Some("application/json"), stream).await.status, 415);
+        assert_eq!(raw(&host, "POST", "/-/import", None, stream).await.status, 200);
+
+        // STRICT STRATEGY FLAGS. `dryRun=yes` read as false would WRITE a bulk load the caller
+        // asked to have validated and discarded — the worst outcome this route can produce.
+        assert_eq!(raw(&host, "POST", "/-/import?dryRun=yes", None, stream).await.status, 400);
+        assert_eq!(raw(&host, "POST", "/-/import?dryRun=true", None, stream).await.status, 200);
+
+        // `idRoot` is declined rather than guessed: rc1 does not fix the join semantics.
+        assert_eq!(raw(&host, "POST", "/-/import?idRoot=team-a", None, stream).await.status, 422);
+
+        // A stream with no terminator is refused — the reader's obligation, over the wire — and
+        // with 400, NOT 422. I expected 422 and was wrong: rc1's `ExportEnd` says outright that "a
+        // reader that takes a whole export lacking it refuses it (`400`)", and this binding
+        // reserves 422 for `limit-exceeded` (an advertised bound exceeded). A truncated stream is
+        // malformed, not over-bound. The implementation was right and the expectation was not.
+        let cut = "{\"id\":{\"scope\":\"bdp\",\"id\":\"x\"},\"type\":\"issue\",\"body\":{}}\n";
+        let r = raw(&host, "POST", "/-/import", None, cut).await;
+        assert_eq!(r.status, 400, "{:?}", r.json());
+        assert_eq!(r.code(), "malformed-request");
     })
     .await;
 }

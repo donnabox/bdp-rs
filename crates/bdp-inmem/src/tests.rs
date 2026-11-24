@@ -532,8 +532,26 @@ async fn export_import_roundtrip_set_current() {
     assert_eq!(exp.iter().filter(|r| matches!(r, ExportRecord::Record(_))).count(), 2);
 
     let b = scope();
-    let rep = b.import(&exp, ImportStrategy::SetCurrent).await.unwrap();
-    assert!(rep.value.is_some() && !rep.not_implemented, "import reported");
+    let rep = b.import(&exp, ImportStrategy::default()).await.unwrap();
+    assert!(!rep.not_implemented, "import is offered");
+    let ack = rep.value.expect("an ack");
+    // THE ACK IS ASSERTED, not just its presence. `accepted_through` is the last PROCESSED record
+    // and `complete` says the terminator was consumed, which together are what a resuming importer
+    // reads; `rep.value.is_some()` was true of the old opaque report too and distinguished nothing.
+    assert!(ack.complete, "a one-shot import returns an already-complete ack");
+    assert_eq!(ack.accepted_through, Ordinal(2), "two records processed");
+    assert_eq!(ack.tallies.imported, 2);
+    assert_eq!(ack.tallies.skipped, 0);
+    assert!(ack.tallies.conflicts.is_empty());
+    assert_eq!(
+        ack.results,
+        vec![
+            ImportResult::Accepted { ordinal: Ordinal(1) },
+            ImportResult::Accepted { ordinal: Ordinal(2) },
+        ],
+        "one fate per offered record, in stream order"
+    );
+
     assert_eq!(b.list(&Filter::default(), Page::default()).await.unwrap().value.unwrap().len(), 2, "both beads imported");
     match b.get(&ResourceId::head(Scope::This, Id("x".into())), None).await.unwrap().value.unwrap() {
         Resource { r#type: kind, body: properties, .. } => {
@@ -683,7 +701,22 @@ async fn honest_unadvertised_ops_are_not_implemented() {
     assert!(s.evaluate(Expr::BdpText("anything")).await.unwrap().not_implemented);
     assert!(s.pull(&ResourceId::head(Scope::This, Id("ch".into())), Page::default(), None, None).await.unwrap().not_implemented);
     // history-restore import is advertised false and answers not_implemented
-    assert!(s.import(&[], ImportStrategy::HistoryRestore).await.unwrap().not_implemented);
+    // A HISTORY STREAM is declined — and the mode is inferred, not requested, so this offers two
+    // records for ONE id rather than naming a strategy. rc1 removed the caller's mode field.
+    let hist = {
+        let r = |n: u8| ExportRecord::Record(Resource {
+            id: ResourceId::head(Scope::This, Id("dup".into())),
+            authority: None,
+            r#type: Kind("Task".into()),
+            body: RawJson(Bytes::from(format!("{{\"n\":{n}}}").into_bytes())),
+            metadata: None,
+            provenance: None,
+            created_at: None,
+            storage_class: None,
+        });
+        vec![r(1), r(2), ExportRecord::End(ExportEnd { count: 2 })]
+    };
+    assert!(s.import(&hist, ImportStrategy::default()).await.unwrap().not_implemented);
     // `push` and `cancel` exist on the trait and nowhere else yet. Asserting them HERE keeps their
     // arrival honest: each must answer not_implemented until this backend advertises it, so a
     // half-done implementation cannot pass by being silently absent.

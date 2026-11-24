@@ -49,6 +49,7 @@ fn remote_forwards(cap: &p::PrimitiveCapabilities) -> bool {
             | C::Changes(_)
             | C::Revisions(_)
             | C::Export(_)
+            | C::Import(_)
             | C::Create(_)
             | C::Put(_)
             | C::Patch(_)
@@ -412,6 +413,46 @@ impl BdpScope for RemoteScope {
             let records = crate::wire::export_from_jsonl(&resp.body)
                 .map_err(|e| p::BdpError::Backend(format!("bad export stream: {e}")))?;
             let mut res = p::BdpResult::ok(records);
+            res.protocol = crate::wire::protocol_from_headers(&resp);
+            Ok(res)
+        } else if resp.status == 501 {
+            not_implemented()
+        } else {
+            Err(error_from(resp.status, &resp.body, &scopeless()))
+        }
+    }
+
+    /// `POST /-/import` — the stream as the JSONL body, the strategy on the query string.
+    async fn import(
+        &self,
+        records: &[p::ExportRecord],
+        strategy: p::ImportStrategy,
+    ) -> Result<p::BdpResult<p::ImportAck>, p::BdpError> {
+        // The begin line's `scope` is stamped by the SERVER on the way out and the trait's
+        // `ExportBegin` has nowhere to keep it, so re-encoding here supplies this client's own base.
+        // It is a member the receiving scope does not read — it names where the export came FROM —
+        // so a round-trip through a client is lossy in that one field and nothing else.
+        let body = crate::wire::export_to_jsonl(records, &self.host);
+        let mut q = Vec::new();
+        if strategy.dedup {
+            q.push("dedup=true".to_string());
+        }
+        if strategy.allow_stale {
+            q.push("allowStale=true".to_string());
+        }
+        if strategy.dry_run {
+            q.push("dryRun=true".to_string());
+        }
+        if let Some(root) = &strategy.id_root {
+            q.push(format!("idRoot={}", pct_encode(root)));
+        }
+        let target = with_query("/-/import", &q);
+        let headers = vec![("content-type".into(), crate::wire::JSONL_MEDIA_TYPE.to_string())];
+        let resp = self.request("POST", &target, headers, body).await?;
+        if resp.status == 200 {
+            let wire: crate::wire::WireImportAck = serde_json::from_slice(&resp.body)
+                .map_err(|e| p::BdpError::Backend(format!("bad import ack: {e}")))?;
+            let mut res = p::BdpResult::ok(wire.into_trait());
             res.protocol = crate::wire::protocol_from_headers(&resp);
             Ok(res)
         } else if resp.status == 501 {

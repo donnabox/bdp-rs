@@ -100,29 +100,7 @@ impl<S: BdpScope> Server<S> {
             Route::Create => self.do_create(&req).await,
             Route::List => self.do_list(&req).await,
             Route::Export => self.do_export(&req).await,
-            // IMPORT IS NOT PLUMBING, and that is the finding rather than the excuse. Its route
-            // parses and its two implementing stores work in-process, so binding it looks like one
-            // handler — but the TYPES on both sides of this call moved at rc1, and nothing here can
-            // paper over that:
-            //   * `import` now returns `ImportAck` — `acceptedThrough`, `credit`, per-record
-            //     `results`, `complete`, `tallies`. The trait returns `ImportReport`, which rc1
-            //     demotes to one FIELD of the ack ("the old terminal whole-batch report folds
-            //     here").
-            //   * `ImportStrategy` is now a record — `{dedup?, allowStale?, dryRun?, idRoot?}`.
-            //     The trait's is an enum `{SetCurrent, HistoryRestore}`; rc1 has no such field,
-            //     because history-restore is inferred from the stream, not selected by the caller.
-            // The server cannot synthesize the ack honestly: per-record fates live in the store
-            // that applied them, and `ImportReport` here is opaque `RawJson`. Emitting `Accepted`
-            // for every record because the tally's total happened to match would be the server
-            // ASSERTING outcomes it was never told. A 501 is a true statement; a confident ack
-            // built from a superseded report is not, and this binding is the reference
-            // implementation, so a wrong shape here propagates as the protocol.
-            // The fix is the resumable-import work (ImportAck + the strategy record, in
-            // bdp-primitives and both stores), not a route.
-            Route::Import => not_offered(
-                "import is not offered by this binding: its rc1 acknowledgement shape (ImportAck) \
-                 is not yet modelled",
-            ),
+            Route::Import => self.do_import(&req).await,
 
             // ---- the changefeed channel ----
             Route::Pull => self.do_changes(&req).await,
@@ -297,6 +275,67 @@ impl<S: BdpScope> Server<S> {
                 let wire: Vec<WireChangeEvent> = evs.iter().map(WireChangeEvent::from_trait).collect();
                 attach(HttpResponse::json(200, serde_json::to_vec(&wire).unwrap()), &res.protocol)
             }
+            Err(e) => problem_response(&e),
+        }
+    }
+
+    /// `POST /-/import` — the bulk write, body exactly the JSONL export stream.
+    ///
+    /// THE BODY IS ONLY THE STREAM, so the strategy rides the query string
+    /// (`?dedup=&allowStale=&dryRun=&idRoot=`). rc1 defines the request as
+    /// `source: snapshot<ExportRecord>`, which leaves nowhere in the body for a strategy — the same
+    /// shape that puts `create`'s proposed id and every write guard on the request line.
+    ///
+    /// CONTENT TYPE IS CHECKED BUT NOT REQUIRED, which is a deliberate asymmetry with `patch`.
+    /// rc1 fixes `application/jsonl` on `push`'s request and on `export`'s response, and states
+    /// nothing for `import`'s request. So a DIFFERENT explicit type is refused 415 (a client
+    /// sending `application/json` has misunderstood the body and should hear so), while an absent
+    /// one is accepted rather than invented into a requirement rc1 does not make. `patch` is strict
+    /// because a merge-patch and a JSON Patch are both valid JSON and silently interchangeable;
+    /// nothing else parses as this stream, so there is no comparable hazard.
+    async fn do_import(&self, req: &HttpRequest) -> HttpResponse {
+        match req.content_type().as_deref() {
+            None | Some(crate::wire::JSONL_MEDIA_TYPE) => {}
+            Some(other) => {
+                return problem(
+                    415,
+                    WireProblem::of(
+                        415,
+                        "invalid-parameter",
+                        "Unsupported media type for import",
+                        Some(format!(
+                            "the import body is the export stream ({}), got {other}",
+                            crate::wire::JSONL_MEDIA_TYPE
+                        )),
+                    ),
+                )
+            }
+        }
+        let strategy = match crate::wire::import_strategy_from_query(&req.query) {
+            Ok(st) => st,
+            Err(e) => return bad_param("strategy", &e),
+        };
+        let records = match crate::wire::export_from_jsonl(&req.body) {
+            Ok(r) => r,
+            Err(e) => return malformed(&format!("bad import stream: {e}")),
+        };
+        match self.scope.import(&records, strategy).await {
+            Ok(res) if res.not_implemented => {
+                not_offered("import of this stream is not implemented by this scope")
+            }
+            Ok(res) => match res.value.as_ref() {
+                Some(ack) => {
+                    let wire = crate::wire::WireImportAck::from_trait(ack);
+                    let mut r = HttpResponse::json(200, serde_json::to_vec(&wire).unwrap());
+                    // rc1: `retryAfter` "maps to HTTP `Retry-After`". Emitted as the header too, so
+                    // a generic client honours backpressure without parsing the ack.
+                    if let Some(secs) = ack.retry_after {
+                        r = r.header("retry-after", &secs.to_string());
+                    }
+                    attach(r, &res.protocol)
+                }
+                None => not_offered("the scope returned no acknowledgement for this import"),
+            },
             Err(e) => problem_response(&e),
         }
     }
@@ -549,6 +588,7 @@ fn binding_routes(cap: &p::PrimitiveCapabilities) -> bool {
             | C::Changes(_)
             | C::Revisions(_)
             | C::Export(_)
+            | C::Import(_)
             | C::Create(_)
             | C::Put(_)
             | C::Patch(_)

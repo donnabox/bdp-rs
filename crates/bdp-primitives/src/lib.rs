@@ -570,6 +570,36 @@ impl ExportRecord {
         Ok(declared)
     }
 
+    /// Does this stream carry HISTORY, so a reader must replay it in commit order rather than set
+    /// current state?
+    ///
+    /// rc1 removed the caller's mode field: "a history file is replayed in commit order to rebuild
+    /// the chain (history-restore), otherwise it sets current state." The mode is a property of the
+    /// stream. But rc1 does not say MECHANICALLY how a reader decides, so this is an inference and
+    /// is marked as one: a stream carrying more than one record for the same id is a history file,
+    /// because current-state export emits each resource exactly once
+    /// (core.lumen#export: "current state by default").
+    ///
+    /// The inference is conservative in the direction that matters. A false NEGATIVE (history read
+    /// as current state) would collapse a chain to its last revision and silently lose history —
+    /// unrecoverable. A false POSITIVE (current state read as history) makes a scope that cannot
+    /// restore history refuse, which costs a caller an error message. So a single-revision-per-id
+    /// stream is treated as current state and anything else as history, and a scope advertising
+    /// `history_restore: false` declines the latter rather than guessing.
+    pub fn implies_history_restore(records: &[Self]) -> bool {
+        let mut seen: Vec<&str> = Vec::new();
+        for r in records {
+            if let Self::Record(res) = r {
+                let id = res.id.id.0.as_ref();
+                if seen.contains(&id) {
+                    return true;
+                }
+                seen.push(id);
+            }
+        }
+        false
+    }
+
     /// The JSONL discriminator for one line, for use in a reader's fault detail.
     fn line_kind(&self) -> &'static str {
         match self {
@@ -630,27 +660,27 @@ pub enum PushResult {
     Deferred,
 }
 
-// ---- import's rc1 acknowledgement, modelled but NOT YET WIRED IN ------------------------------
+// ---- import's rc1 acknowledgement ------------------------------------------------------------
 //
 // Modelled field-for-field from rc1 (`33dc2f2e`): core.lumen#ImportAck / #ImportResult /
-// #ImportReport. ADDITIVE ON PURPOSE — `BdpScope::import` still returns the legacy
-// [`ImportReport`] newtype below, and these types are not referenced by it yet.
+// #ImportReport. Landed additively in `92c22db` and WIRED IN here.
 //
-// WHY THE SIGNATURE IS NOT FLIPPED IN THE SAME CHANGE: `import`'s return type and strategy type
-// appear in THREE files of `bdp-conformance` (`runner.rs`, `subject.rs`, `cases/core.rs`), which is
-// another lane's crate under a single-writer line, with its owner working in it now. Flipping here
-// would force edits there. So the modelling lands first, where it costs nobody anything, and the
-// flip is a separate coordinated step. The full list that step must carry:
+// The flip was deliberately separate because `import`'s return and strategy types appear in three
+// files of `bdp-conformance`, another lane's crate under a single-writer line. Connie proposed the
+// sequencing that made it safe and Lydia approved it: this change lands on a SIDE BRANCH
+// (`shelly/import-ack`), never on `cleanroom-v023`, and she merges it into her branch while fixing
+// her three files in the same commit. So no shared branch is ever red and the single-writer line
+// holds. This branch IS red in `bdp-conformance` by construction — that is the handoff, not a
+// defect, and it is why the verification below excludes that crate.
 //
-//   1. `BdpScope::import` returns `ImportAck` instead of `ImportReport`.
-//   2. `ImportStrategy` becomes a RECORD — rc1: `{dedup?, allowStale?, dryRun?, idRoot?}` — not the
-//      enum below. rc1 has no `SetCurrent`/`HistoryRestore` field at all: history-restore is
-//      inferred from the stream's content, not selected by the caller.
-//   3. The legacy opaque `ImportReport(RawJson)` collapses into [`ImportTallies`], which IS rc1's
-//      `ImportReport`. It carries that name only because the newtype still occupies it; renaming is
-//      part of the flip, not a second decision.
-//   4. inmem and postgres return real acks; `bdp-protocol` can then route `POST /-/import`, which
-//      is the last declared primitive with a working implementation still answering 501.
+// Four things moved together, because none of them is coherent without the others:
+//   1. `BdpScope::import` returns `ImportAck` instead of a terminal report.
+//   2. `ImportStrategy` became rc1's RECORD `{dedup?, allowStale?, dryRun?, idRoot?}`. The old
+//      enum's `SetCurrent`/`HistoryRestore` is not a field in rc1 at all.
+//   3. The opaque `ImportReport(RawJson)` is gone; `ImportReport` is now rc1's tally record and
+//      rides as the ack's `tallies`.
+//   4. `POST /-/import` is routed at last — the final declared primitive with a working
+//      implementation that was still answering 501.
 
 /// The fate of one offered export record, by its position in the stream.
 ///
@@ -672,10 +702,11 @@ pub enum ImportResult {
     Conflicted { ordinal: Ordinal, reason: String },
 }
 
-/// The import tally. This IS rc1's `ImportReport`; it carries a different name only because the
-/// legacy opaque newtype still holds that one (see the flip list above).
+/// The import tally — rc1's `ImportReport`, now under its own name. It replaced an opaque
+/// `ImportReport(RawJson)`, which rc1 demotes to one FIELD of [`ImportAck`]: "the old terminal
+/// whole-batch report folds here."
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct ImportTallies {
+pub struct ImportReport {
     pub imported: u64,
     /// Skipped as already present — content `dedup`.
     pub skipped: u64,
@@ -710,18 +741,35 @@ pub struct ImportAck {
     /// nothing durable is written for a resume to build on.
     pub complete: bool,
     /// Authoritative on the final (`complete`) ack.
-    pub tallies: ImportTallies,
+    pub tallies: ImportReport,
 }
 
-/// How `import` applies the stream: set current state, or replay history to rebuild the chain.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ImportStrategy {
-    SetCurrent,
-    HistoryRestore,
+/// How `import` merges — rc1's `ImportStrategy`, field-for-field.
+///
+/// THE MODE IS NOT A FIELD, and that is the change from the enum this replaced. The old
+/// `{SetCurrent, HistoryRestore}` let the CALLER choose whether to rebuild a revision chain. rc1
+/// has no such field: "a history file is replayed in commit order to rebuild the chain
+/// (history-restore), otherwise it sets current state" — the mode is a property of the STREAM, not
+/// a request parameter. A caller cannot ask for history-restore of a stream that carries no
+/// history, and asking for set-current over a history file would be asking the scope to discard
+/// data it was handed. Both were representable before.
+///
+/// See [`ExportRecord::implies_history_restore`] for how a reader draws that conclusion, and what
+/// the spec does and does not say about it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ImportStrategy {
+    /// Skip a record already present instead of faulting (idempotent re-import). This is CONTENT
+    /// dedup, keyed on resource presence — not the protocol-level resume dedup keyed on stream
+    /// ordinal. Both surface as [`ImportResult::Deduped`] and rc1 forbids conflating them.
+    pub dedup: bool,
+    /// Admit a record whose revision is behind the store's current one.
+    pub allow_stale: bool,
+    /// Validate and report, write nothing. Inherently ONE-SHOT: nothing durable is written, so
+    /// nothing can be resumed, and the ack comes back already `complete`.
+    pub dry_run: bool,
+    /// Remap incoming ids under this id-root prefix.
+    pub id_root: Option<String>,
 }
-
-#[derive(Clone, Debug)]
-pub struct ImportReport(pub RawJson);
 
 // =============================================================================
 // §8  Capabilities — supported ops + limits. Shelly drafts & iterates these records; Lydia
@@ -1177,8 +1225,13 @@ pub trait BdpScope: Send + Sync {
     }
 
     /// import — the bulk WRITE path; replays a stream of `ExportRecord`s per `strategy`.
+    ///
+    /// Returns an [`ImportAck`], not a terminal report: rc1 made import push-style and resumable,
+    /// and the whole-batch report folds into the ack's `tallies`. A scope that advertises no
+    /// `ImportCaps::window` is one-shot and returns a single already-`complete` ack, which is a
+    /// sanctioned relaxation rather than a shortcut.
     async fn import(&self, _records: &[ExportRecord], _strategy: ImportStrategy)
-        -> Result<BdpResult<ImportReport>, BdpError> {
+        -> Result<BdpResult<ImportAck>, BdpError> {
         Ok(BdpResult::not_implemented())
     }
 
@@ -1338,7 +1391,7 @@ mod tests {
                 ImportResult::Deferred,
             ],
             complete: false,
-            tallies: ImportTallies { imported: 1, skipped: 0, conflicts: vec![] },
+            tallies: ImportReport { imported: 1, skipped: 0, conflicts: vec![] },
         };
         let res: Result<BdpResult<ImportAck>, BdpError> = Ok(BdpResult::ok(ack));
         let ack = res.unwrap().value.unwrap();

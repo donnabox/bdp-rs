@@ -1495,47 +1495,101 @@ impl BdpScope for InMemScope {
     /// import — replay a record stream into THIS scope. `SetCurrent` writes each record as current
     /// state in one atomic apply (a revision-stream collapses to its final state, minting fresh
     /// history). `HistoryRestore` isn't wired (advertised `history_restore: false`). Mirrors pg.
+    /// import — replay a record stream as current state, acknowledged per record.
+    ///
+    /// ONE-SHOT. This scope advertises no `ImportCaps::window`, so it takes the whole offer or
+    /// faults: the ack comes back already `complete` with `credit: 0`, which rc1 sanctions
+    /// explicitly ("a minimal scope keeps one-shot import"). `credit: 0` here means "I will take no
+    /// more on a further call", not backpressure — there is no deferred tail, every record has a
+    /// fate, and `complete` is what distinguishes the two readings.
+    ///
+    /// EVERY STRATEGY FIELD IS ANSWERED, because silently ignoring one is the failure this file has
+    /// been fixing all week — a caller who asks for a remap and gets none finds out when their
+    /// resources are at the wrong ids:
+    ///   * `dedup` — implemented: a record whose id is already present is `Deduped` and counts to
+    ///     `skipped` instead of being written.
+    ///   * `dry_run` — implemented: everything is validated and tallied, nothing is committed.
+    ///   * `allow_stale` — VACUOUS here, not ignored. Set-current overwrites unconditionally, so
+    ///     admitting a stale record is already the behaviour; there is nothing to relax.
+    ///   * `id_root` — REFUSED with `limit-exceeded`. rc1 says only "remap incoming ids under this
+    ///     id-root prefix" and does not fix the join (separator, collision with an existing root,
+    ///     interaction with slash-bearing ids). Guessing it would write resources to ids of my
+    ///     invention, so this declines until the semantics are specified.
     async fn import(&self, records: &[ExportRecord], strategy: ImportStrategy)
-        -> Result<BdpResult<ImportReport>, BdpError> {
-        match strategy {
-            ImportStrategy::SetCurrent => {
-                // The truncation check comes AFTER the strategy dispatch and BEFORE the first
-                // write. After, so that an un-offered strategy still answers not_implemented
-                // rather than a validation fault, which would tell a client the strategy exists.
-                // Before, because "MUST NOT treat it as whole" is not satisfied by a refusal that
-                // has already applied part of the stream.
-                ExportRecord::check_terminated(records)
-                    .map_err(|detail| BdpError::Unprocessable(format!("import: {detail}")))?;
-
-                let mut writes = Vec::new();
-                for rec in records {
-                    if let ExportRecord::Record(res) = rec {
-                        let target = ResourceId::head(
-                            Scope::Named(ScopeName(self.scope_name.clone().into())),
-                            res.id.id.clone(),
-                        );
-                        // The envelope round-trips 1:1 now that CreateBody IS the rep envelope —
-                        // `authority` stays `Option`, so an absent authority no longer has to be
-                        // smuggled through an empty-ref sentinel to mean ad-hoc.
-                        writes.push(Write::Put {
-                            target,
-                            body: CreateBody {
-                                authority: res.authority.clone(),
-                                r#type: res.r#type.clone(),
-                                body: res.body.clone(),
-                                metadata: res.metadata.clone(),
-                            },
-                            guards: Guards::default(),
-                        });
-                    }
-                }
-                let imported = writes.len() as u64;
-                self.commit(&writes)?;
-                let report = format!(r#"{{"strategy":"set-current","imported":{imported}}}"#);
-                Ok(BdpResult::ok(ImportReport(RawJson(Bytes::from(report.into_bytes())))))
-            }
-            ImportStrategy::HistoryRestore => Ok(BdpResult::not_implemented()),
+        -> Result<BdpResult<ImportAck>, BdpError> {
+        if strategy.id_root.is_some() {
+            return Err(BdpError::LimitExceeded {
+                capability: "import".into(),
+                limit: "idRoot".into(),
+                detail: "id remapping is not implemented; rc1 does not fix the join semantics, so \
+                         this scope declines rather than inventing ids"
+                    .into(),
+            });
         }
+        // HISTORY-RESTORE IS INFERRED FROM THE STREAM, not requested — rc1 removed the caller's
+        // mode field. This scope advertises `history_restore: false`, so a history file is declined
+        // rather than collapsed to its last revision, which would silently destroy the chain it was
+        // handed. Checked BEFORE the truncation check so an un-offered mode answers
+        // not_implemented rather than a validation fault that would imply the mode exists.
+        if ExportRecord::implies_history_restore(records) {
+            return Ok(BdpResult::not_implemented());
+        }
+        // Before the first write: "MUST NOT treat it as whole" is not satisfied by a refusal that
+        // has already applied part of the stream.
+        ExportRecord::check_terminated(records)
+            .map_err(|detail| BdpError::Unprocessable(format!("import: {detail}")))?;
+
+        let scope_du = Scope::Named(ScopeName(self.scope_name.clone().into()));
+        let mut writes = Vec::new();
+        let mut results = Vec::new();
+        let mut tallies = ImportReport::default();
+        // The ordinal is the record's POSITION in the stream (rc1: "no ordinal field is added"),
+        // 1-based over Record lines only — the same population `ExportEnd.count` counts, so the
+        // terminator's count and the last ordinal agree by construction.
+        let mut ordinal = 0u64;
+
+        for rec in records {
+            let ExportRecord::Record(res) = rec else { continue };
+            ordinal += 1;
+            let ord = Ordinal(ordinal);
+            if strategy.dedup {
+                let present = {
+                    let store = self.store.read().unwrap();
+                    store.head(&self.scope_name, res.id.id.0.as_ref()).is_some()
+                };
+                if present {
+                    tallies.skipped += 1;
+                    results.push(ImportResult::Deduped { ordinal: ord });
+                    continue;
+                }
+            }
+            // The envelope round-trips 1:1 now that CreateBody IS the rep envelope — `authority`
+            // stays `Option`, so an absent authority need not be smuggled through a sentinel.
+            writes.push(Write::Put {
+                target: ResourceId::head(scope_du.clone(), res.id.id.clone()),
+                body: CreateBody {
+                    authority: res.authority.clone(),
+                    r#type: res.r#type.clone(),
+                    body: res.body.clone(),
+                    metadata: res.metadata.clone(),
+                },
+                guards: Guards::default(),
+            });
+            tallies.imported += 1;
+            results.push(ImportResult::Accepted { ordinal: ord });
+        }
+
+        if !strategy.dry_run {
+            self.commit(&writes)?;
+        }
+        Ok(BdpResult::ok(ImportAck {
+            accepted_through: Ordinal(ordinal),
+            credit: 0,
+            retry_after: None,
+            results,
+            complete: true,
+            tallies,
+        }))
     }
 }
 

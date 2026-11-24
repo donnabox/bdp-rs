@@ -1104,6 +1104,146 @@ pub struct WireRev {
     pub rev: String,
 }
 
+// ---- import: the acknowledgement -------------------------------------------------
+
+/// The fate of one offered record. Externally tagged on the arm name, matching rc1's union arms
+/// (`Accepted` / `Deduped` / `Deferred` / `Conflicted`) rather than inventing a `kind` field.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub enum WireImportResult {
+    Accepted { ordinal: u64 },
+    Deduped { ordinal: u64 },
+    Deferred,
+    Conflicted { ordinal: u64, reason: String },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct WireImportReport {
+    pub imported: u64,
+    pub skipped: u64,
+    #[serde(default)]
+    pub conflicts: Vec<WireImportConflict>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WireImportConflict {
+    pub id: WireResourceId,
+    pub reason: String,
+}
+
+/// `core.lumen#ImportAck`. `retryAfter` and `complete` are omitted when absent/false, per rc1's
+/// `retryAfter?` / `complete?`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WireImportAck {
+    #[serde(rename = "acceptedThrough")]
+    pub accepted_through: u64,
+    pub credit: u64,
+    #[serde(rename = "retryAfter", skip_serializing_if = "Option::is_none", default)]
+    pub retry_after: Option<u64>,
+    pub results: Vec<WireImportResult>,
+    #[serde(skip_serializing_if = "std::ops::Not::not", default)]
+    pub complete: bool,
+    pub tallies: WireImportReport,
+}
+
+impl WireImportAck {
+    pub fn from_trait(a: &p::ImportAck) -> Self {
+        Self {
+            accepted_through: a.accepted_through.0,
+            credit: a.credit,
+            retry_after: a.retry_after,
+            results: a.results.iter().map(WireImportResult::from_trait).collect(),
+            complete: a.complete,
+            tallies: WireImportReport {
+                imported: a.tallies.imported,
+                skipped: a.tallies.skipped,
+                conflicts: a
+                    .tallies
+                    .conflicts
+                    .iter()
+                    .map(|c| WireImportConflict {
+                        id: WireResourceId::from_trait(&c.id),
+                        reason: c.reason.clone(),
+                    })
+                    .collect(),
+            },
+        }
+    }
+
+    pub fn into_trait(self) -> p::ImportAck {
+        p::ImportAck {
+            accepted_through: p::Ordinal(self.accepted_through),
+            credit: self.credit,
+            retry_after: self.retry_after,
+            results: self.results.into_iter().map(WireImportResult::into_trait).collect(),
+            complete: self.complete,
+            tallies: p::ImportReport {
+                imported: self.tallies.imported,
+                skipped: self.tallies.skipped,
+                conflicts: self
+                    .tallies
+                    .conflicts
+                    .into_iter()
+                    .map(|c| p::ImportConflict { id: c.id.to_trait(), reason: c.reason })
+                    .collect(),
+            },
+        }
+    }
+}
+
+impl WireImportResult {
+    fn from_trait(r: &p::ImportResult) -> Self {
+        match r {
+            p::ImportResult::Accepted { ordinal } => Self::Accepted { ordinal: ordinal.0 },
+            p::ImportResult::Deduped { ordinal } => Self::Deduped { ordinal: ordinal.0 },
+            p::ImportResult::Deferred => Self::Deferred,
+            p::ImportResult::Conflicted { ordinal, reason } => {
+                Self::Conflicted { ordinal: ordinal.0, reason: reason.clone() }
+            }
+        }
+    }
+
+    fn into_trait(self) -> p::ImportResult {
+        match self {
+            Self::Accepted { ordinal } => p::ImportResult::Accepted { ordinal: p::Ordinal(ordinal) },
+            Self::Deduped { ordinal } => p::ImportResult::Deduped { ordinal: p::Ordinal(ordinal) },
+            Self::Deferred => p::ImportResult::Deferred,
+            Self::Conflicted { ordinal, reason } => {
+                p::ImportResult::Conflicted { ordinal: p::Ordinal(ordinal), reason }
+            }
+        }
+    }
+}
+
+/// Lift `ImportStrategy` off the QUERY STRING.
+///
+/// The strategy does not ride the body, and that is forced rather than chosen: rc1 defines
+/// `import`'s request as the export stream itself (`source: snapshot<ExportRecord>`, served
+/// `application/jsonl`), so the body is exactly the stream and there is nowhere in it for a
+/// strategy to live. It therefore rides the request line, the same place this binding already puts
+/// `create`'s proposed id and every write guard.
+///
+/// Each flag is parsed STRICTLY — exactly `true` or `false`. A misspelled `dryRun=yes` silently
+/// read as `false` would WRITE a bulk load the caller asked to have validated and discarded, which
+/// is the worst outcome available on this route.
+pub fn import_strategy_from_query(
+    q: &std::collections::HashMap<String, String>,
+) -> Result<p::ImportStrategy, String> {
+    fn flag(q: &std::collections::HashMap<String, String>, name: &str) -> Result<bool, String> {
+        match q.get(name).map(|s| s.as_str()) {
+            None => Ok(false),
+            Some("true") => Ok(true),
+            Some("false") => Ok(false),
+            Some(other) => Err(format!("{name}: must be exactly `true` or `false`, got `{other}`")),
+        }
+    }
+    Ok(p::ImportStrategy {
+        dedup: flag(q, "dedup")?,
+        allow_stale: flag(q, "allowStale")?,
+        dry_run: flag(q, "dryRun")?,
+        id_root: q.get("idRoot").cloned(),
+    })
+}
+
 // ---- export: the JSONL bulk read ------------------------------------------------
 
 /// The media type a bulk read is served as — `core.lumen#export`, `success = { status = 200,
