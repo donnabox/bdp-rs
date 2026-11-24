@@ -1088,6 +1088,165 @@ pub struct WireRev {
     pub rev: String,
 }
 
+// ---- export: the JSONL bulk read ------------------------------------------------
+
+/// The media type a bulk read is served as — `core.lumen#export`, `success = { status = 200,
+/// contentType = "application/jsonl" }`.
+pub const JSONL_MEDIA_TYPE: &str = "application/jsonl";
+
+/// The opening line. `core.lumen#ExportBegin` requires BOTH `scope` (an absolute HTTP URL) and
+/// `cursor` (the changefeed cut), and names `kind` as what tells a begin line from a resource line.
+///
+/// `scope` is a PROTOCOL-level fact — the scope's own base URL — so it is filled at this boundary
+/// from the server's public base or the request's `Host`, not by the store. The trait's
+/// `ExportBegin` carries only the cursor, so a round-trip back through `RemoteScope` drops `scope`:
+/// the WIRE is conformant in both directions, the Rust type simply has nowhere to keep it. Giving
+/// the trait the member is the fix, and it is deliberately not done here — it would touch every
+/// backend for a field nothing in this workspace reads yet.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireExportBegin {
+    pub kind: BeginKind,
+    pub scope: String,
+    /// The cut, base64url as every `Cursor` is on this wire.
+    pub cursor: String,
+}
+
+/// The closing line — `core.lumen#ExportEnd`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireExportEnd {
+    pub kind: EndKind,
+    pub count: u64,
+}
+
+/// A one-variant enum rather than a `String`, so `kind` is CHECKED by the deserializer. This is what
+/// makes the untagged dispatch below sound: an `export-end` line cannot deserialize as a begin, and
+/// nothing can deserialize as either by carrying a `kind` of its own invention.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub enum BeginKind {
+    #[serde(rename = "export-begin")]
+    ExportBegin,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub enum EndKind {
+    #[serde(rename = "export-end")]
+    ExportEnd,
+}
+
+/// One line of an export stream.
+///
+/// The dispatch is HAND-WRITTEN, on `kind`, and `#[serde(untagged)]` is not an option here —
+/// it looked like the obvious encoding and it cannot work. Untagged buffers each line into serde's
+/// private `Content` tree before trying the arms, and `Box<RawValue>` cannot be rebuilt from that
+/// buffer (it needs the original input text). `WireRep.body` is a `RawValue`, so the `Record` arm
+/// failed for EVERY well-formed resource line while both markers decoded perfectly — a
+/// marker-only export would have round-tripped and looked like proof.
+///
+/// So the discriminator is read first and the arm is parsed from the original text. That also makes
+/// the rule the spec states the rule the code runs: `kind` present and known picks a marker, `kind`
+/// absent is a resource line, and `kind` present but unknown is an ERROR rather than a resource
+/// line — a future marker this reader does not understand must not be mistaken for a resource.
+#[derive(Debug, Clone, Serialize)]
+#[serde(untagged)]
+pub enum WireExportRecord {
+    Begin(WireExportBegin),
+    End(WireExportEnd),
+    Record(WireRep),
+}
+
+impl<'de> Deserialize<'de> for WireExportRecord {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use serde::de::Error as _;
+
+        #[derive(Deserialize)]
+        struct KindPeek {
+            #[serde(default)]
+            kind: Option<String>,
+        }
+
+        // Capture the line verbatim, then parse the chosen arm from that same text, so `RawValue`
+        // still borrows real input instead of a buffered tree.
+        let raw: Box<RawValue> = Box::<RawValue>::deserialize(d)?;
+        let peek: KindPeek = serde_json::from_str(raw.get()).map_err(D::Error::custom)?;
+        match peek.kind.as_deref() {
+            Some("export-begin") => serde_json::from_str(raw.get())
+                .map(Self::Begin)
+                .map_err(D::Error::custom),
+            Some("export-end") => {
+                serde_json::from_str(raw.get()).map(Self::End).map_err(D::Error::custom)
+            }
+            Some(other) => Err(D::Error::custom(format!(
+                "unknown export line kind `{other}`; a marker this reader does not understand is \
+                 not a resource record"
+            ))),
+            None => serde_json::from_str(raw.get())
+                .map(Self::Record)
+                .map_err(D::Error::custom),
+        }
+    }
+}
+
+impl WireExportRecord {
+    /// `scope_base` is the absolute base URL to stamp on a begin line.
+    pub fn from_trait(r: &p::ExportRecord, scope_base: &str) -> Self {
+        match r {
+            p::ExportRecord::Begin(b) => Self::Begin(WireExportBegin {
+                kind: BeginKind::ExportBegin,
+                scope: scope_base.to_string(),
+                cursor: crate::http::b64url_encode(&b.cursor.0),
+            }),
+            p::ExportRecord::Record(res) => Self::Record(WireRep::from_trait(res)),
+            p::ExportRecord::End(e) => {
+                Self::End(WireExportEnd { kind: EndKind::ExportEnd, count: e.count })
+            }
+        }
+    }
+
+    pub fn into_trait(self) -> p::ExportRecord {
+        match self {
+            Self::Begin(b) => p::ExportRecord::Begin(p::ExportBegin {
+                cursor: p::Cursor(Bytes::from(crate::http::b64url_decode(&b.cursor))),
+            }),
+            Self::Record(rep) => p::ExportRecord::Record(rep.to_trait()),
+            Self::End(e) => p::ExportRecord::End(p::ExportEnd { count: e.count }),
+        }
+    }
+}
+
+/// Encode an export as JSONL — one record per `\n`-terminated line, the terminator included, so the
+/// last line is not special-cased by a reader splitting on newlines.
+pub fn export_to_jsonl(records: &[p::ExportRecord], scope_base: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    for r in records {
+        let wire = WireExportRecord::from_trait(r, scope_base);
+        out.extend_from_slice(&serde_json::to_vec(&wire).unwrap_or_else(|_| b"{}".to_vec()));
+        out.push(b'\n');
+    }
+    out
+}
+
+/// Decode a JSONL export body.
+///
+/// BLANK LINES ARE SKIPPED, not decoded: a trailing `\n` on the final record makes a trailing empty
+/// field inevitable, and treating it as a line would fail every well-formed stream. Any OTHER
+/// unparsable line is an error and never silently dropped — a dropped resource line would make a
+/// short export look whole, which is precisely what `ExportEnd.count` exists to catch.
+pub fn export_from_jsonl(body: &[u8]) -> Result<Vec<p::ExportRecord>, String> {
+    let text = std::str::from_utf8(body).map_err(|e| format!("export body is not UTF-8: {e}"))?;
+    let mut out = Vec::new();
+    for (i, line) in text.split('\n').enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let wire: WireExportRecord = serde_json::from_str(line)
+            .map_err(|e| format!("export line {}: {e}", i + 1))?;
+        out.push(wire.into_trait());
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1378,5 +1537,92 @@ mod tests {
 
     fn rid(id: &str) -> p::ResourceId {
         p::ResourceId::head(p::Scope::This, p::Id(Arc::from(id)))
+    }
+
+    // ---- export JSONL framing ---------------------------------------------------
+
+    fn export_stream() -> Vec<p::ExportRecord> {
+        vec![
+            p::ExportRecord::Begin(p::ExportBegin {
+                cursor: p::Cursor(Bytes::from_static(b"cut-7")),
+            }),
+            p::ExportRecord::Record(sample()),
+            p::ExportRecord::End(p::ExportEnd { count: 1 }),
+        ]
+    }
+
+    #[test]
+    fn an_export_round_trips_through_jsonl() {
+        let body = export_to_jsonl(&export_stream(), "http://example.test");
+        // One `\n`-terminated line per record, terminator included.
+        assert_eq!(body.iter().filter(|b| **b == b'\n').count(), 3);
+        let back = export_from_jsonl(&body).expect("a stream this encoder wrote must decode");
+        assert_eq!(back.len(), 3);
+        assert!(matches!(back[0], p::ExportRecord::Begin(_)));
+        assert!(matches!(back[1], p::ExportRecord::Record(_)));
+        assert!(matches!(back[2], p::ExportRecord::End(p::ExportEnd { count: 1 })));
+        // The decoded stream still satisfies the reader's obligation.
+        assert_eq!(p::ExportRecord::check_terminated(&back), Ok(1));
+        // The cursor survives the base64url hop — a begin line whose cut is mangled sends a
+        // resuming consumer to the wrong place in the changefeed.
+        match &back[0] {
+            p::ExportRecord::Begin(b) => assert_eq!(&b.cursor.0[..], b"cut-7"),
+            other => panic!("expected a begin line, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_begin_line_carries_the_scope_the_spec_requires() {
+        let body = export_to_jsonl(&export_stream(), "http://example.test");
+        let first = String::from_utf8(body.split(|b| *b == b'\n').next().unwrap().to_vec()).unwrap();
+        assert!(first.contains(r#""kind":"export-begin""#), "{first}");
+        assert!(first.contains(r#""scope":"http://example.test""#), "{first}");
+    }
+
+    /// THE PLAUSIBLE WRONG WAY, and the reason `kind` is a one-variant enum rather than a `String`.
+    /// With `#[serde(untagged)]` serde tries the arms in order, so a `String` `kind` would let an
+    /// `export-end` line deserialize as `Begin` — the END MARKER READ AS THE OPENING LINE. That
+    /// stream would then end on a resource record, `check_terminated` would refuse a whole export,
+    /// and the failure would surface as a truncation fault with no truncation. One of the two
+    /// markers decoding as the other is the specific confusion this asserts against, not merely
+    /// that decoding succeeds.
+    #[test]
+    fn an_end_marker_never_decodes_as_a_begin_marker() {
+        let end = r#"{"kind":"export-end","count":3}"#;
+        match serde_json::from_str::<WireExportRecord>(end).expect("an end line must decode") {
+            WireExportRecord::End(e) => assert_eq!(e.count, 3),
+            other => panic!("an export-end line decoded as {other:?}"),
+        }
+        let begin = r#"{"kind":"export-begin","scope":"http://h","cursor":"YQ"}"#;
+        match serde_json::from_str::<WireExportRecord>(begin).expect("a begin line must decode") {
+            WireExportRecord::Begin(b) => assert_eq!(b.scope, "http://h"),
+            other => panic!("an export-begin line decoded as {other:?}"),
+        }
+        // And an invented `kind` matches neither marker, so it cannot ride in as one.
+        assert!(serde_json::from_str::<WireExportRecord>(r#"{"kind":"export-middle"}"#).is_err());
+    }
+
+    /// The other plausible wrong way: a resource line is told from a marker by the ABSENCE of
+    /// `kind`, so a rep must not match a marker arm, and a marker must not match the rep arm.
+    #[test]
+    fn a_resource_line_is_told_from_a_marker_by_carrying_no_kind() {
+        let rep = serde_json::to_string(&WireRep::from_trait(&sample())).unwrap();
+        assert!(!rep.contains(r#""kind""#), "a rep must carry no kind: {rep}");
+        match serde_json::from_str::<WireExportRecord>(&rep).expect("a rep line must decode") {
+            WireExportRecord::Record(_) => {}
+            other => panic!("a resource line decoded as {other:?}"),
+        }
+    }
+
+    /// A trailing `\n` on the last record makes a trailing empty field unavoidable, so blank lines
+    /// are skipped — but ONLY blank ones. A dropped resource line would make a short export look
+    /// whole, and `ExportEnd.count` exists precisely because that is undetectable otherwise.
+    #[test]
+    fn blank_lines_are_skipped_but_a_bad_line_is_an_error() {
+        let body = b"\n{\"kind\":\"export-end\",\"count\":0}\n\n";
+        assert_eq!(export_from_jsonl(body).unwrap().len(), 1);
+        let bad = b"{\"kind\":\"export-end\",\"count\":0}\nnot json\n";
+        let err = export_from_jsonl(bad).expect_err("a malformed line must not be dropped");
+        assert!(err.contains("line 2"), "the error must name the line: {err}");
     }
 }

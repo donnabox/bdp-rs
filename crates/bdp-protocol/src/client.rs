@@ -47,6 +47,7 @@ fn remote_forwards(cap: &p::PrimitiveCapabilities) -> bool {
         C::Get(_)
             | C::List(_)
             | C::Changes(_)
+            | C::Export(_)
             | C::Create(_)
             | C::Put(_)
             | C::Patch(_)
@@ -331,6 +332,55 @@ impl BdpScope for RemoteScope {
             let wire: Vec<WireChangeEvent> = serde_json::from_slice(&resp.body)
                 .map_err(|e| p::BdpError::Backend(format!("bad changefeed response: {e}")))?;
             let mut res = p::BdpResult::ok(wire.into_iter().map(|w| w.into_trait()).collect());
+            res.protocol = crate::wire::protocol_from_headers(&resp);
+            Ok(res)
+        } else if resp.status == 501 {
+            not_implemented()
+        } else {
+            Err(error_from(resp.status, &resp.body, &scopeless()))
+        }
+    }
+
+    /// `GET /-/export` — the JSONL bulk read.
+    ///
+    /// The selector is refused HERE rather than round-tripped: `ExportCaps` carries no selector
+    /// knob, so no scope this client can reach advertises one, and the answer is the same
+    /// `limit-exceeded` the server would give. Refusing locally keeps the client's advertised set
+    /// and its behaviour the same statement — the rule this module already applies to ops, applied
+    /// to one op's options.
+    ///
+    /// NOT verified against the terminator here. `ExportRecord::check_terminated` is the reader's
+    /// obligation and it belongs to whoever consumes a WHOLE export; this method is transport, and
+    /// a `page`d export is a prefix by design. Checking here would refuse exactly the paged read
+    /// the `page` argument exists to make.
+    async fn export(
+        &self,
+        filter: &p::Filter,
+        selector: Option<&p::Selector>,
+        revisions: bool,
+        page: p::Page,
+    ) -> Result<p::BdpResult<Vec<p::ExportRecord>>, p::BdpError> {
+        if selector.is_some() {
+            return Err(p::BdpError::LimitExceeded {
+                capability: "export".into(),
+                limit: "select".into(),
+                detail: "export advertises no selector".into(),
+            });
+        }
+        let mut q = Vec::new();
+        if !filter.0.is_empty() {
+            q.push(format!("where={}", pct_encode(&crate::wire::filter_to_json(filter))));
+        }
+        if revisions {
+            q.push("revisions=true".to_string());
+        }
+        q.extend(page_query(&page));
+        let target = with_query("/-/export", &q);
+        let resp = self.request("GET", &target, vec![], vec![]).await?;
+        if resp.status == 200 {
+            let records = crate::wire::export_from_jsonl(&resp.body)
+                .map_err(|e| p::BdpError::Backend(format!("bad export stream: {e}")))?;
+            let mut res = p::BdpResult::ok(records);
             res.protocol = crate::wire::protocol_from_headers(&resp);
             Ok(res)
         } else if resp.status == 501 {

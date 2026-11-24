@@ -147,6 +147,24 @@ enum Bd {
     /// apply — one atomic write-set from a JSON file. NOT a protocol operation: `batch` is deferred,
     /// so this file shape is CLI-LOCAL and will change when the spec settles.
     Apply { #[arg(long)] file: String },
+    /// export — bulk read of the scope as JSONL: a begin line, a record per resource, an end line.
+    /// `--revisions` emits every revision in order (a true backup) instead of current state.
+    Export {
+        /// A Filter as JSON, restricting the export to matching resources.
+        #[arg(long)]
+        r#where: Option<String>,
+        #[arg(long)]
+        revisions: bool,
+        #[arg(long)]
+        limit: Option<u32>,
+        /// The absolute HTTP URL to stamp on the begin line. `ExportBegin.scope` is REQUIRED and
+        /// typed `AbsoluteHttpUrl`, which a local store simply does not have — it is not serving
+        /// anything. With `--store remote:<addr>` this defaults to that address; for a local store
+        /// the store URI is emitted instead, which is NOT a conformant value, so pass this flag
+        /// when the file has to be read by something that checks.
+        #[arg(long = "scope-url")]
+        scope_url: Option<String>,
+    },
     /// changes — the scope changefeed.
     Changes { #[arg(long)] limit: Option<u32> },
     /// caps — what this store advertises, both levels: the per-primitive set under `core` and the
@@ -208,10 +226,10 @@ async fn main() -> Result<()> {
         // remote. That a `remote:` store needs no special case here is the whole "drop-in over the
         // same trait" claim, demonstrated rather than asserted.
         Group::Bd { cmd } => match backend {
-            Backend::InMem(s) => run_bd(&s, cmd).await,
-            Backend::Fs(s) => run_bd(&s, cmd).await,
-            Backend::Pg(s) => run_bd(&s, cmd).await,
-            Backend::Remote(s) => run_bd(&s, cmd).await,
+            Backend::InMem(s) => run_bd(&s, cmd, &cli.store).await,
+            Backend::Fs(s) => run_bd(&s, cmd, &cli.store).await,
+            Backend::Pg(s) => run_bd(&s, cmd, &cli.store).await,
+            Backend::Remote(s) => run_bd(&s, cmd, &cli.store).await,
         },
         Group::Serve { bind } => match backend {
             Backend::InMem(s) => serve(s, &bind).await,
@@ -243,7 +261,9 @@ async fn serve<S: BdpScope>(scope: S, bind: &str) -> Result<()> {
 
 // ---- command dispatch (generic over any BdpScope) -------------------------------
 
-async fn run_bd<S: BdpScope>(scope: &S, cmd: Bd) -> Result<()> {
+/// `store` is the `--store` string, needed only by `export`: `ExportBegin.scope` is an absolute
+/// HTTP URL, and for a `remote:` store that URL is the address being driven.
+async fn run_bd<S: BdpScope>(scope: &S, cmd: Bd, store: &str) -> Result<()> {
     match cmd {
         Bd::Show { reference, revision } => {
             let rid = rid_of(&reference, revision);
@@ -291,6 +311,42 @@ async fn run_bd<S: BdpScope>(scope: &S, cmd: Bd) -> Result<()> {
             match scope.apply(&writes).await {
                 Ok(res) if res.not_implemented => unimpl("apply"),
                 Ok(res) => print_refs(res.value.unwrap_or_default()),
+                Err(e) => Err(be(e)),
+            }
+        }
+        Bd::Export { r#where, revisions, limit, scope_url } => {
+            let filter = match &r#where {
+                Some(s) => parse_filter(s).context("`--where`")?,
+                None => p::Filter::default(),
+            };
+            let page = p::Page { after: None, from: None, limit };
+            match scope.export(&filter, None, revisions, page).await {
+                Ok(res) if res.not_implemented => unimpl("export"),
+                Ok(res) => {
+                    let records = res.value.unwrap_or_default();
+                    // THE READER'S OBLIGATION, and this CLI is a reader: "ANY reader of an export
+                    // stream MUST refuse a file that does not end with `ExportEnd` and MUST NOT
+                    // treat it as whole." Writing the stream out unchecked would hand an operator a
+                    // backup file that no conformant reader will accept, discovered at restore
+                    // time.
+                    //
+                    // ONLY WHEN NO `--limit` WAS GIVEN. A limited export is a PREFIX by design —
+                    // `ExportEnd` has not been reached and is not owed. Checking here regardless
+                    // would refuse exactly the paged read `--limit` exists to perform, which is the
+                    // same reason the HTTP client does not check either.
+                    if limit.is_none() {
+                        if let Err(detail) = p::ExportRecord::check_terminated(&records) {
+                            return Err(anyhow!(
+                                "export is not whole and must not be treated as a backup: {detail}"
+                            ));
+                        }
+                    }
+                    let base = scope_url.unwrap_or_else(|| default_scope_base(store));
+                    // JSONL, not pretty-printed JSON: one record per line IS the format, and the
+                    // record's line position is its implicit ordinal, which a reformat destroys.
+                    print!("{}", String::from_utf8_lossy(&wire::export_to_jsonl(&records, &base)));
+                    Ok(())
+                }
                 Err(e) => Err(be(e)),
             }
         }
@@ -438,6 +494,29 @@ fn write_out(r: Result<p::BdpResult<p::ResourceId>, p::BdpError>, op: &str) -> R
             None => ok_null(),
         },
         Err(e) => Err(be(e)),
+    }
+}
+
+/// The default value for `ExportBegin.scope` when `--scope-url` was not given.
+///
+/// NEVER THE WHOLE `--store` STRING, and this was caught by running the thing rather than reading
+/// it. The first version stamped the store URI on the begin line, which for
+/// `pg:host=… password=… dbname=…` wrote the DATABASE PASSWORD into the export file — a credential
+/// in a backup artifact that then gets copied, shipped and restored elsewhere. The leak is in the
+/// most innocuous-looking line of the format: an identifier field, filled from a value the operator
+/// typed themselves.
+///
+/// So: a `remote:` store has a genuine absolute HTTP base and uses it; any other store contributes
+/// its SCHEME only (`pg:`, `fs:`, `inmem:`). That is not an `AbsoluteHttpUrl` and is not conformant
+/// — a local store has no HTTP identity to report, which is why `--scope-url` exists — but it is
+/// non-conformant in a way a reader will reject outright, rather than a secret that travels quietly.
+fn default_scope_base(store: &str) -> String {
+    match store.strip_prefix("remote:") {
+        Some(addr) => format!("http://{addr}"),
+        None => match store.split_once(':') {
+            Some((scheme, _)) => format!("{scheme}:"),
+            None => store.to_string(),
+        },
     }
 }
 

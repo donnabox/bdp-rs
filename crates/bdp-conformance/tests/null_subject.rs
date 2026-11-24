@@ -13,7 +13,9 @@
 //! measuring anything.
 
 use bdp_conformance::report::Report;
-use bdp_conformance::transport::{run_direct, run_protocol};
+use bdp_conformance::transport::run_direct;
+#[cfg(feature = "full-grid")]
+use bdp_conformance::transport::run_protocol;
 use bdp_conformance::{cases, Outcome, Subject};
 use bdp_primitives::*;
 
@@ -103,6 +105,12 @@ async fn the_harness_fails_a_subject_that_advertises_everything_and_implements_n
     );
 }
 
+/// FEATURE-GATED, because `run_protocol` is. Without this gate the whole test target failed to
+/// COMPILE under default features, so `cargo test --workspace` never built it — and the vacuity
+/// probe, whose entire job is to keep the headline number honest, was reachable only by someone who
+/// already knew to pass `--features full-grid`. A soundness check you have to know a flag to run is
+/// one that silently stops running.
+#[cfg(feature = "full-grid")]
 #[tokio::test]
 async fn over_the_wire_a_null_scope_exposes_which_rows_the_server_answers() {
     // Connie's finding, applied to my probe rather than taken on trust: a `NullScope` nulls the

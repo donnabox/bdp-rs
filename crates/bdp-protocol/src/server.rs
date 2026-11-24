@@ -12,6 +12,23 @@
 //! `RemoteScope` correspondingly does not advertise them, so a caller is told rather than surprised:
 //! an un-offered primitive is refused, not half-served.
 //!
+//! VERIFIED AGAINST rc1, 2026-11-24 (`bdp-core-0.2.3-rc1` = `33dc2f2e`, read by sha because the
+//! shared clone's `main` had slid back to `1be4512e`). core.lumen §3.3 indexes THIRTEEN primitives —
+//! get, list, pull, create, put, patch, delete, revisions, call, cancel, push, export, import — and
+//! neither `resolve` nor `apply` is among them. The same passage says why in one line: "the stdlib
+//! packs (apply = batch, eval = query) advertise under their own packages, not core." So `apply` IS
+//! the deferred `batch`, under another name, and `resolve` has no index entry at all. The paragraph
+//! above was right, and it is now right on the record rather than on recollection.
+//!
+//! EXPORT IS ROUTED AS OF THIS COMMIT, and it closed a real defect rather than only a gap.
+//! `do_capabilities` advertises the wrapped scope's REAL set, which for inmem and postgres includes
+//! `export` — while this route answered 501. A discovery document promising a primitive the binding
+//! refuses is an advertised⟹implemented violation, and the conformance suite could not see it: its
+//! only protocol client is `RemoteScope`, which filtered `export` out on its OWN side, so the
+//! server's over-promise and the client's under-advertisement cancelled to a green probe. Two
+//! correct halves, one wrong whole. `import` is still 501 here, and now INCONSISTENTLY so for the
+//! same reason — see the note on `Route::Import`.
+//!
 //! GUARDS ARE PRECONDITIONS, NEVER BODY (D.3). `ifRevision` comes off `If-Match`, `ifAbsent` off
 //! `If-None-Match: *`, and `precondition` off `?precondition=`. So a `put` body is only ever the
 //! representation and a `patch` body only ever the JSON Patch — which is what lets both stay
@@ -82,8 +99,30 @@ impl<S: BdpScope> Server<S> {
             // ---- scope-level ----
             Route::Create => self.do_create(&req).await,
             Route::List => self.do_list(&req).await,
-            Route::Export => not_offered("export is not offered by this binding"),
-            Route::Import => not_offered("import is not offered by this binding"),
+            Route::Export => self.do_export(&req).await,
+            // IMPORT IS NOT PLUMBING, and that is the finding rather than the excuse. Its route
+            // parses and its two implementing stores work in-process, so binding it looks like one
+            // handler — but the TYPES on both sides of this call moved at rc1, and nothing here can
+            // paper over that:
+            //   * `import` now returns `ImportAck` — `acceptedThrough`, `credit`, per-record
+            //     `results`, `complete`, `tallies`. The trait returns `ImportReport`, which rc1
+            //     demotes to one FIELD of the ack ("the old terminal whole-batch report folds
+            //     here").
+            //   * `ImportStrategy` is now a record — `{dedup?, allowStale?, dryRun?, idRoot?}`.
+            //     The trait's is an enum `{SetCurrent, HistoryRestore}`; rc1 has no such field,
+            //     because history-restore is inferred from the stream, not selected by the caller.
+            // The server cannot synthesize the ack honestly: per-record fates live in the store
+            // that applied them, and `ImportReport` here is opaque `RawJson`. Emitting `Accepted`
+            // for every record because the tally's total happened to match would be the server
+            // ASSERTING outcomes it was never told. A 501 is a true statement; a confident ack
+            // built from a superseded report is not, and this binding is the reference
+            // implementation, so a wrong shape here propagates as the protocol.
+            // The fix is the resumable-import work (ImportAck + the strategy record, in
+            // bdp-primitives and both stores), not a route.
+            Route::Import => not_offered(
+                "import is not offered by this binding: its rc1 acknowledgement shape (ImportAck) \
+                 is not yet modelled",
+            ),
 
             // ---- the changefeed channel ----
             Route::Pull => self.do_changes(&req).await,
@@ -147,8 +186,22 @@ impl<S: BdpScope> Server<S> {
         // scope-wide traits under `scope`. The scope half is what tells a client whether to expect
         // pinned refs and whether a retired id is 410 or 404 — facts it must read EVERY answer
         // against, which is why they are required fields here rather than presence markers.
+        // INTERSECTED with what this binding routes, which is the same rule `RemoteScope` already
+        // applies to itself: never advertise something you would refuse. Before this, the doc
+        // carried the store's whole set — so inmem and postgres advertised `import` (and `export`,
+        // until it was routed above) while the route answered 501. A client that reads discovery
+        // once and never guesses, which is exactly the client this spec is written for, was being
+        // told to guess.
+        //
+        // A FILTER IS THE STOPGAP, NOT THE FIX. The honest end state is routing every primitive the
+        // store implements; `import` is filtered out here because its wire shape moved at rc1 (see
+        // the note on `Route::Import`), and serving a superseded shape would be a worse answer than
+        // not offering it. Filtering makes the document true today without making that choice look
+        // settled.
+        let advertised: Vec<p::PrimitiveCapabilities> =
+            self.scope.capabilities().into_iter().filter(binding_routes).collect();
         let doc = crate::wire::WireCapabilitiesDoc {
-            core: crate::wire::caps_to_wire(&self.scope.capabilities()),
+            core: crate::wire::caps_to_wire(&advertised),
             scope: crate::wire::WireScopeCapabilities::from_trait(&self.scope.scope_capabilities()),
         };
         HttpResponse::json(200, serde_json::to_vec(&doc).unwrap())
@@ -245,6 +298,81 @@ impl<S: BdpScope> Server<S> {
                 attach(HttpResponse::json(200, serde_json::to_vec(&wire).unwrap()), &res.protocol)
             }
             Err(e) => problem_response(&e),
+        }
+    }
+
+    /// `GET /-/export` — the bulk read, served as `application/jsonl` (core.lumen#export).
+    ///
+    /// `?revisions=` is parsed STRICTLY. A caller asking for a full-history backup and silently
+    /// being served current state is the worst failure this route has: both answers are
+    /// well-formed JSONL and nothing downstream can tell them apart, so a misspelled value faults
+    /// instead of defaulting to `false`.
+    ///
+    /// A `select` is NOT accepted. `ExportCaps` carries no selector knob, so no scope here
+    /// advertises one; `limit-exceeded` is the spec's code for "a selector when `selector:false`",
+    /// which is a refusal the caller fixes, not an absent primitive.
+    async fn do_export(&self, req: &HttpRequest) -> HttpResponse {
+        let filter = match req.query.get("where") {
+            Some(s) => match crate::wire::filter_from_json(s) {
+                Ok(f) => f,
+                Err(e) => return bad_param("where", &e),
+            },
+            None => p::Filter::default(),
+        };
+        if req.query.contains_key("select") {
+            let (status, prob) = WireProblem::from_error(&p::BdpError::LimitExceeded {
+                capability: "export".into(),
+                limit: "select".into(),
+                detail: "this scope does not advertise a selector on export; re-send without \
+                         `select`"
+                    .into(),
+            });
+            return problem(status, prob);
+        }
+        let revisions = match req.query.get("revisions").map(|s| s.as_str()) {
+            None => false,
+            Some("true") => true,
+            Some("false") => false,
+            Some(other) => {
+                return bad_param(
+                    "revisions",
+                    &format!(
+                        "must be exactly `true` or `false`, got `{other}` — an export served as \
+                         current state when a backup was asked for is indistinguishable from a \
+                         correct one"
+                    ),
+                )
+            }
+        };
+        let page = match page_from_query(req) {
+            Ok(pg) => pg,
+            Err(resp) => return resp,
+        };
+        match self.scope.export(&filter, None, revisions, page).await {
+            Ok(res) if res.not_implemented => {
+                not_offered("export is not implemented by this scope")
+            }
+            Ok(res) => {
+                let records = res.value.unwrap_or_default();
+                let body = crate::wire::export_to_jsonl(&records, &self.scope_base(req));
+                let mut r = HttpResponse::new(200);
+                r.headers.push(("content-type".into(), crate::wire::JSONL_MEDIA_TYPE.into()));
+                r.body = body;
+                attach(r, &res.protocol)
+            }
+            Err(e) => problem_response(&e),
+        }
+    }
+
+    /// The absolute base URL to stamp on an `ExportBegin`. The configured public base wins; failing
+    /// that the request's own `Host`, which is the base the client demonstrably reached us at.
+    fn scope_base(&self, req: &HttpRequest) -> String {
+        if let Some(base) = &self.public_base {
+            return base.clone();
+        }
+        match req.header("host") {
+            Some(h) => format!("http://{}", h.trim()),
+            None => String::new(),
         }
     }
 
@@ -365,6 +493,30 @@ impl<S: BdpScope> Server<S> {
 }
 
 // ---- helpers --------------------------------------------------------------------
+
+/// The primitives THIS BINDING serves. The capabilities document is intersected with it, so the
+/// advertisement and the routing table are one statement rather than two that can drift.
+///
+/// Deliberately a mirror of `client::remote_forwards`, and currently identical to it. They are two
+/// functions rather than one because they answer different questions — what a server routes, what a
+/// client forwards — and a single shared list would make the next asymmetry unrepresentable instead
+/// of merely absent. `Changes` is here (the `/sys/changes` feed is routed); `Pull` is not (a
+/// declared channel's pull has no route), which is the asymmetry that already exists between them
+/// and the enum.
+fn binding_routes(cap: &p::PrimitiveCapabilities) -> bool {
+    use p::PrimitiveCapabilities as C;
+    matches!(
+        cap,
+        C::Get(_)
+            | C::List(_)
+            | C::Changes(_)
+            | C::Export(_)
+            | C::Create(_)
+            | C::Put(_)
+            | C::Patch(_)
+            | C::Delete(_)
+    )
+}
 
 /// Attach the `BdpResult` protocol-meta as the D.6 reply-context headers.
 fn attach(mut resp: HttpResponse, meta: &p::ProtocolMeta) -> HttpResponse {

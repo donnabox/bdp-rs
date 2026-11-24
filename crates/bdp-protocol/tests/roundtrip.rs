@@ -530,9 +530,15 @@ async fn an_unoffered_primitive_says_capability_not_supported() {
     with_raw(|host| async move {
         // A primitive this binding does not offer is refused with the spec's code for exactly that
         // — so a client is told, not left to infer from a 404 or a 500.
+        //
+        // `export` LEFT THIS LIST when the route was bound, and the four that remain are now all
+        // DECLARED rc1 primitives (core.lumen §3.3: revisions, import, call, push). That is worth
+        // saying out loud: the binding's remaining refusals are no longer a mix of real primitives
+        // and trait conveniences, so every entry here is a gap with a spec anchor rather than a
+        // deliberate omission. `apply` and `resolve` are absent from this list because they are
+        // absent from §3.3 — they have no route to refuse.
         for (method, target) in [
             ("GET", "/x/-/revisions"),
-            ("GET", "/-/export"),
             ("POST", "/-/import"),
             ("POST", "/x/-/call"),
             ("POST", "/sys/changes"),
@@ -620,6 +626,101 @@ async fn a_fault_crosses_the_wire_without_losing_its_structured_fields() {
             }
             other => panic!("expected Erased; got {other:?}"),
         }
+    })
+    .await;
+}
+
+// ---- export: the JSONL bulk read --------------------------------------------------
+
+#[tokio::test]
+async fn export_crosses_the_wire_as_jsonl_and_stays_whole() {
+    with_remote(|remote| async move {
+        remote.create(Some(p::Id(Arc::from("e1"))), body("issue", r#"{"n":1}"#)).await.unwrap();
+        remote.create(Some(p::Id(Arc::from("e2"))), body("issue", r#"{"n":2}"#)).await.unwrap();
+
+        let out = remote.export(&p::Filter::default(), None, false, p::Page::default()).await.unwrap();
+        assert!(!out.not_implemented, "export must be served now that the route is bound");
+        let records = out.value.expect("an export stream");
+
+        // THE READER'S OBLIGATION, run on the far side of the wire. This is the assertion that
+        // matters: a stream that crossed the transport must still satisfy the same truncation check
+        // a local caller owes, and the terminator's count must still agree with the records it
+        // closes over. A framing bug that dropped or duplicated a line shows up here and nowhere
+        // else.
+        assert_eq!(p::ExportRecord::check_terminated(&records), Ok(2));
+        assert!(matches!(records.first(), Some(p::ExportRecord::Begin(_))), "opens with a begin line");
+
+        let ids: Vec<String> = records
+            .iter()
+            .filter_map(|r| match r {
+                p::ExportRecord::Record(res) => Some(res.id.id.0.to_string()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ids, vec!["e1".to_string(), "e2".to_string()]);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_export_route_serves_jsonl_and_guards_its_query_string() {
+    with_raw(|host| async move {
+        let r = raw(&host, "POST", "/-/create?id=x1", Some("application/json"), r#"{"type":"issue","body":{}}"#).await;
+        assert_eq!(r.status, 201);
+
+        let r = raw(&host, "GET", "/-/export", None, "").await;
+        assert_eq!(r.status, 200);
+        let ct = r
+            .headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("content-type"))
+            .map(|(_, v)| v.clone())
+            .unwrap_or_default();
+        assert_eq!(ct, "application/jsonl", "core.lumen#export fixes the media type");
+
+        let text = String::from_utf8(r.body).unwrap();
+        let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+        assert_eq!(lines.len(), 3, "begin + one record + end: {text}");
+        assert!(lines[0].contains(r#""kind":"export-begin""#), "{}", lines[0]);
+        assert!(lines[0].contains(r#""scope":"#), "the begin line carries its scope: {}", lines[0]);
+        assert!(lines[2].contains(r#""kind":"export-end""#), "{}", lines[2]);
+
+        // `?revisions=` IS STRICT. Serving current state to a caller who asked for a full-history
+        // backup produces a well-formed stream that nothing downstream can tell from a correct
+        // one, so a value that is not exactly `true`/`false` faults instead of defaulting.
+        assert_eq!(raw(&host, "GET", "/-/export?revisions=true", None, "").await.status, 200);
+        assert_eq!(raw(&host, "GET", "/-/export?revisions=false", None, "").await.status, 200);
+        let r = raw(&host, "GET", "/-/export?revisions=yes", None, "").await;
+        assert_eq!(r.status, 400, "a misspelled revisions flag must not be read as false");
+
+        // A selector is a refusal the caller fixes (422 limit-exceeded), not an absent primitive.
+        let r = raw(&host, "GET", "/-/export?select=/body", None, "").await;
+        assert_eq!(r.status, 422);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_capabilities_document_advertises_only_what_the_binding_routes() {
+    with_raw(|host| async move {
+        let r = raw(&host, "GET", "/sys/capabilities", None, "").await;
+        assert_eq!(r.status, 200);
+        let doc: Value = serde_json::from_slice(&r.body).unwrap();
+        let keys: Vec<String> = doc["core"]
+            .as_array()
+            .expect("core is an array of advertised primitives")
+            .iter()
+            .filter_map(|c| c.as_object().and_then(|o| o.keys().next().cloned()))
+            .collect();
+
+        // inmem implements `export` and `import` alike, and the binding now routes the first but
+        // not the second. THE DOCUMENT MUST SAY SO: this is the asymmetry the suite could not see,
+        // because its only protocol client filtered the same ops out on its own side, so a server
+        // over-promising and a client under-advertising cancelled to a green probe.
+        assert!(keys.iter().any(|k| k == "export"), "export is routed, so it is advertised: {keys:?}");
+        assert!(!keys.iter().any(|k| k == "import"), "import is not routed, so it must not be advertised: {keys:?}");
+        assert!(!keys.iter().any(|k| k == "apply"), "apply is not a 0.2.3 primitive: {keys:?}");
+        assert!(!keys.iter().any(|k| k == "resolve"), "resolve is not a 0.2.3 primitive: {keys:?}");
     })
     .await;
 }
