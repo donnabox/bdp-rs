@@ -156,6 +156,51 @@ async fn conformance_matrix() {
          `report::register_of` needs updating before the composition line can be trusted"
     );
 
+    // EVERY WAIVER IS DECLARED HERE, AND THE SET IS ASSERTED BOTH WAYS.
+    //
+    // A waiver is a claim that a gap exists, so it must fail when the gap closes -- that is the
+    // whole reason it beats a held case. I built that property into one waiver and NOT the other:
+    // #3's closed-gap path fails, while #4's was an inline arm that simply stopped being taken, so
+    // when its gap actually closed the case went live, passed, and the suite stayed green. The
+    // waiver would have gone on claiming known-uncovered, as dead code, with the issue open
+    // forever, and only a human watching caught it.
+    //
+    // So the guarantee does not live in each case's authoring any more. It lives here: the issue
+    // ids observed in `waived:` rows must EQUAL the ids declared below. A waiver that stops firing
+    // is a declared id with no row and fails; a waiver nobody declared is a row with no id and
+    // fails too. Same shape as asserting a set rather than a ceiling, which is the lesson this
+    // suite keeps relearning -- and it removes a per-case discipline I had just demonstrated I
+    // cannot rely on from myself.
+    const EXPECTED_WAIVERS: &[&str] = &[
+        // donnabox/bdp-rs#3 -- `revisions` must show the tombstone revision. Donna ruled
+        // `{ retired: true, body: null }`; the spec change is being drafted, so the implementer is
+        // deliberately waiting rather than minting half a shape.
+        "donnabox/bdp-rs#3",
+    ];
+
+    let observed: std::collections::BTreeSet<String> = report
+        .subjects
+        .iter()
+        .flat_map(|s| s.cap_checks.iter().chain(s.cases.iter()))
+        .filter_map(|(_, o)| match o {
+            bdp_conformance::case::Outcome::Skip(r) if r.starts_with("waived:") => r
+                .split_whitespace()
+                .find(|t| t.contains('#'))
+                .map(|t| t.trim_end_matches(&[',', '.', '-'][..]).to_string()),
+            _ => None,
+        })
+        .collect();
+    let declared: std::collections::BTreeSet<String> =
+        EXPECTED_WAIVERS.iter().map(|s| s.to_string()).collect();
+    assert_eq!(
+        observed, declared,
+        "the waiver set moved.\n  FIRING but not declared (add it, or it is an untracked gap): \
+         {:?}\n  DECLARED but not firing (its gap has closed -- remove the waiver and the issue): \
+         {:?}",
+        observed.difference(&declared).collect::<Vec<_>>(),
+        declared.difference(&observed).collect::<Vec<_>>(),
+    );
+
     // AND THE PARTITION MUST RECONCILE TO THE COUNTS, which is the stronger of the two checks. The
     // assertion above catches a row the classifier cannot PLACE; this catches one it places WRONGLY
     // — a Pass counted as declined, say, which would leave `unclassified` at zero and the

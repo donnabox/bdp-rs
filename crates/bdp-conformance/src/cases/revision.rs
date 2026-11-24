@@ -294,23 +294,26 @@ fn revisions_resumes_from_envelope_cursor<'a>(s: &'a dyn Subject, ctx: &'a Ctx) 
         };
         let cursor = match first_page.protocol.cursor.clone() {
             Some(c) => c,
-            // NOT A FAILURE OF PAGING but of its ADVERTISEMENT: a snapshot that pages must hand back
-            // the point to resume from, and a client has nowhere else to get one. Reported as a skip
-            // rather than a pass so it cannot read as the contract being satisfied.
+            // #4 CLOSED at 8a1f278: both backends now return `protocol.cursor` (last emitted
+            // ordinal as a decimal string, the convention `changes` already used) and `head`. The
+            // waiver that stood here is removed because the gap it claimed no longer exists -- a
+            // waiver outliving its gap understates coverage exactly as a missing one overstates it.
             //
-            // WAIVED AGAINST AN ISSUE RATHER THAN HELD, and my own tripwire is why. I first wrote
-            // this as `held:`, which the composition classifier does not know -- so it landed in
-            // `unclassified`, the totality assertion failed the run, and the suite refused to count
-            // a state nobody had declared. Exactly right: a `held:` register would have
-            // reintroduced the untriggered state the waiver register exists to replace. A gap worth
-            // recording is worth tracking, so it got an issue.
+            // AND ITS EXPIRY WAS SILENT, WHICH WAS A DEFECT IN MY OWN DESIGN. The #3 waiver FAILS
+            // when its gap closes; this one was an inline arm that simply stopped being taken, so
+            // the case went live and passed and the suite stayed green. Had nobody been watching,
+            // a dead arm would have gone on claiming known-uncovered and the issue would have
+            // stayed open forever. The per-case discipline is evidently not something I can rely on
+            // from myself, so the fix is structural rather than a resolution to be careful:
+            // `EXPECTED_WAIVERS` in tests/conformance.rs now asserts the OBSERVED waiver set
+            // against the DECLARED one, in both directions, so a waiver that stops firing fails
+            // loudly however the case was written.
             None => {
-                return Outcome::Skip(
-                    "waived: donnabox/bdp-rs#4 -- a limit-1 page carried no `protocol.cursor`, so \
-                     there is no resumption point to feed back. A snapshot pages at the envelope \
-                     (Donna, 2026-11-24), so this is the mechanism being unimplemented rather than \
-                     the case being unwritable, and a client cannot derive one because `Resource` \
-                     carries no ordinal BY DESIGN. Known-uncovered, not unnoticed."
+                return Outcome::Fail(
+                    "`protocol.cursor` is absent on a limit-1 page. donnabox/bdp-rs#4 closed this \
+                     at 8a1f278, so this is a REGRESSION rather than the known gap: a snapshot \
+                     pages at the envelope (Donna, 2026-11-24) and a client cannot derive a cursor \
+                     from the elements, which carry no ordinal by design."
                         .into(),
                 )
             }
