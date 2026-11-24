@@ -178,10 +178,6 @@ fn revisions_never_existed_404<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'
 /// non-first revision. So this case asserts ONLY the ruled fact -- the history survives the delete
 /// and its terminal entry carries a null body -- and leaves the distinguisher to the ruling. Baking
 /// in an unconfirmed mechanism is how a case comes to legislate a decision through a test.
-// Unregistered on purpose (see `cases()` below), so dead-code is EXPECTED here and silenced with
-// its reason rather than left as build noise. If this allow is still here once the backends mint a
-// tombstone revision, the case has been forgotten rather than held.
-#[allow(dead_code)]
 fn revisions_survive_delete_with_tombstone<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome> {
     Box::pin(async move {
         let rid = ctx.rid("revtomb");
@@ -210,19 +206,50 @@ fn revisions_survive_delete_with_tombstone<'a>(s: &'a dyn Subject, ctx: &'a Ctx)
             }
         };
 
+        // WAIVED AGAINST donnabox/bdp-rs#3, which is the third register: a skipped case carrying a
+        // tracking id, sitting on the ledger as KNOWN-UNCOVERED. Chosen (Lydia, 2026-11-24) over
+        // both a hard red and a silent hold, and it is strictly better than either:
+        //
+        //   VISIBLE      -- a `waived:` row in every run, counted in its own register, rather than
+        //                   a comment a reader has to go and find;
+        //   NON-BLOCKING -- it does not stall every other lane on a gap the backends have not had a
+        //                   chance to close;
+        //   TRIGGERED    -- and this is the part a held case lacks. The waiver is a claim that the
+        //                   gap EXISTS. When it closes, the claim is false, so the case FAILS and
+        //                   says so. Nobody has to remember to un-park it; the transition announces
+        //                   itself.
+        //
+        // That is the answer to "a record is not a trigger". A hold recorded in prose decays into
+        // coverage nobody wrote; a waiver that outlives its gap fails loudly on the next run.
         if after.len() <= before.len() {
-            return Outcome::Fail(format!(
-                "delete mints a tombstone REVISION, so the history must grow: {} before, {} after",
+            return Outcome::Skip(format!(
+                "waived: donnabox/bdp-rs#3 -- delete mints no tombstone revision yet ({} before, \
+                 {} after), so the ruled `body: null` terminal entry (Donna, 2026-11-24) cannot be \
+                 asserted. Known-uncovered, not unnoticed.",
                 before.len(),
                 after.len()
             ));
         }
+
+        // PAST THIS POINT THE WAIVER IS STALE, and both arms below fail on purpose. The gap it
+        // claims has closed, so the claim is no longer true and the waiver must come off -- a
+        // waiver left standing over a closed gap understates coverage exactly as a missing one
+        // overstates it. The two messages distinguish WHICH thing happened, because "the
+        // implementation landed" and "the implementation landed wrong" need different fixes.
         let terminal = after.last().expect("non-empty, length checked above");
         match props(terminal) {
-            Ok(v) if v.is_null() => Outcome::Pass,
+            Ok(v) if v.is_null() => Outcome::Fail(
+                "WAIVER STALE (donnabox/bdp-rs#3): a delete now mints a tombstone revision and it \
+                 carries the ruled null body. The gap is closed, so the waiver is a false claim of \
+                 known-uncovered -- remove it and let this case run live. Nothing is wrong with the \
+                 implementation; this failure is the waiver expiring, which is what it is for."
+                    .into(),
+            ),
             Ok(v) => Outcome::Fail(format!(
-                "the terminal revision after a delete must carry a null body (Donna, 2026-11-24); \
-                 got {v}"
+                "a delete now mints a tombstone revision, so donnabox/bdp-rs#3's gap has closed -- \
+                 but its body is {v}, not null, and the ruling (Donna, 2026-11-24) is `body: null`. \
+                 So EITHER the implementation is wrong OR the ruling moved; the waiver must not \
+                 hide the difference. Resolve it before removing the waiver."
             )),
             Err(o) => o,
         }
@@ -278,21 +305,10 @@ pub fn cases() -> Vec<Case> {
             requires: Requirements::new(&[Revisions]).versioned(),
             run: revisions_never_existed_404,
         },
-        // HELD OUT OF THE SUITE, NOT DELETED, and the distinction matters.
-        //
-        // `revisions_survive_delete_with_tombstone` is CORRECT and currently RED on six subjects:
-        // the history survives the delete, but it does not grow, so no tombstone revision appears.
-        // Donna ruled on 2026-11-24 that `revisions` SHOWS the tombstone via `body: null`; the
-        // implementation predates that ruling and deliberately omitted tombstones on the earlier
-        // reading that `snapshot<Resource>` had no representation for a terminal revision.
-        //
-        // So this is a legitimate red against a real gap, not a broken case -- which is exactly
-        // what a merge gate exists to surface. It is held out only because shipping a gating red
-        // blocks every other lane until the backends implement it, and that is a sequencing call
-        // for the chapter owner rather than mine to make unilaterally. One line re-registers it.
-        //
-        // Reported to the implementer with the evidence. If it is still held when the
-        // implementation lands, that is the failure mode to watch for: a case parked for a good
-        // reason and never un-parked is indistinguishable from coverage nobody wrote.
+        Case {
+            id: "revision/revisions-survive-delete-with-tombstone",
+            requires: Requirements::new(&[Put, Delete, Revisions]).versioned(),
+            run: revisions_survive_delete_with_tombstone,
+        },
     ]
 }

@@ -173,11 +173,11 @@ async fn conformance_matrix() {
             c.pass
         );
         assert_eq!(
-            k.declined + k.relaxed + k.unprobeable,
+            k.declined + k.waived + k.relaxed + k.unprobeable,
             c.skip,
-            "{}: declined+relaxed+unprobeable ({}) != skip ({})",
+            "{}: declined+waived+relaxed+unprobeable ({}) != skip ({})",
             s.name,
-            k.declined + k.relaxed + k.unprobeable,
+            k.declined + k.waived + k.relaxed + k.unprobeable,
             c.skip
         );
         assert_eq!(k.failing, c.fail + c.err, "{}: failing != fail+err", s.name);

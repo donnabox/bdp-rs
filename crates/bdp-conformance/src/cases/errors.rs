@@ -8,7 +8,7 @@
 //! `constraint-violation` (`Conflict`) and from `RevisionMismatch`.
 //!
 //! This module covers the revision-guard and tombstone error shapes, plus the limits-exceeded path:
-//! [`list_over_limit_condition`] asserts the `LimitExceeded` code SPECIFICALLY (wire 422) with
+//! `list_over_limit_condition` asserts the `LimitExceeded` code SPECIFICALLY (wire 422) with
 //! `capability == "list"`, kept DISTINCT from the `not_implemented`/absent bucket so an over-limit
 //! refusal is never silently folded into "absent". The probe is PER-BACKEND (each subject's over-limit
 //! boundary is where ITS advertised list caps end) and the transitional `Unprocessable` stand-in is gone.

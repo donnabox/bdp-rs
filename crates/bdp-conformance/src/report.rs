@@ -67,6 +67,12 @@ pub enum Register {
     /// Skipped on a SCOPE-WIDE trait rather than a capability — unversioned, an id model, a
     /// retention property. Distinct from `Declined`: the subject may well offer the primitive.
     Relaxed,
+    /// Skipped against a TRACKING ISSUE: the gap is known, named and deliberately uncovered. The
+    /// third register — neither a passing row that overstates coverage nor a hard red that stalls
+    /// every lane. A waiver is a CLAIM THAT THE GAP EXISTS, so it is self-expiring: when the gap
+    /// closes the claim is false and the case fails, which is what makes a waiver a trigger where a
+    /// held case is only a record.
+    Waived,
     /// Skipped because the suite cannot reach the family at all — no `Subject` method, so neither a
     /// probe nor a case can exercise it in either direction. Not the subject's doing.
     Unprobeable,
@@ -100,6 +106,8 @@ pub fn register_of(name: &str, o: &Outcome) -> Option<Register> {
                 Some(Register::Unprobeable)
             } else if reason.starts_with("unsupported:") {
                 Some(Register::Declined)
+            } else if reason.starts_with("waived:") {
+                Some(Register::Waived)
             } else if reason.starts_with("relaxed:") || reason.starts_with("n/a:") {
                 Some(Register::Relaxed)
             } else {
@@ -115,6 +123,7 @@ pub struct Composition {
     pub exercised: u32,
     pub refused: u32,
     pub declined: u32,
+    pub waived: u32,
     pub relaxed: u32,
     pub unprobeable: u32,
     pub failing: u32,
@@ -127,6 +136,7 @@ impl Composition {
             Some(Register::Exercised) => self.exercised += 1,
             Some(Register::Refused) => self.refused += 1,
             Some(Register::Declined) => self.declined += 1,
+            Some(Register::Waived) => self.waived += 1,
             Some(Register::Relaxed) => self.relaxed += 1,
             Some(Register::Unprobeable) => self.unprobeable += 1,
             Some(Register::Failing) => self.failing += 1,
@@ -138,6 +148,7 @@ impl Composition {
         self.exercised += o.exercised;
         self.refused += o.refused;
         self.declined += o.declined;
+        self.waived += o.waived;
         self.relaxed += o.relaxed;
         self.unprobeable += o.unprobeable;
         self.failing += o.failing;
@@ -146,8 +157,8 @@ impl Composition {
 
     pub fn render(&self) -> String {
         let mut s = format!(
-            "exercised {} · refused {} · declined {} · relaxed {} · unprobeable {}",
-            self.exercised, self.refused, self.declined, self.relaxed, self.unprobeable
+            "exercised {} · refused {} · declined {} · waived {} · relaxed {} · unprobeable {}",
+            self.exercised, self.refused, self.declined, self.waived, self.relaxed, self.unprobeable
         );
         if self.failing > 0 {
             s.push_str(&format!(" · FAILING {}", self.failing));

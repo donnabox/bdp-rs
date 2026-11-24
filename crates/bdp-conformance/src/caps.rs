@@ -64,7 +64,8 @@ impl CapKind {
     /// and postgres both advertised and implemented `Export` and `Import` — the advertised-implies-
     /// implemented check that the suite leans on covered 9 of the then-14 families and said so nowhere. A
     /// family absent from a hand-written list is invisible; a family absent from this array now
-    /// fails [`all_lists_every_capkind`], and a family with no probe arm fails the build.
+    /// fails `all_lists_every_capkind` (a `#[cfg(test)]` item, so named rather than linked —
+    /// rustdoc cannot resolve a link to it), and a family with no probe arm fails the build.
     ///
     /// THE REMAINING HOLE, AND NO COUNT CAN HOLD IT. Those guards close the gap between this array
     /// and the probe. They cannot close the gap between this array and `BdpScope`, and three live
