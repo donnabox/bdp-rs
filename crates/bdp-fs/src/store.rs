@@ -15,14 +15,21 @@
 //! v0.2.3 (pin `aa439827`): the stored record IS the `rep<T>` envelope — `{id, type, authority?,
 //! body, metadata, provenance, createdAt}`.
 //!
-//! THIS SCOPE KEEPS NO TOMBSTONES, and says so by not advertising `Tombstones` (Donna's ruling,
+//! THIS SCOPE KEEPS NO TOMBSTONES, and says so by advertising `idModel: Reusable` (Donna's ruling,
 //! 2026-11-23). A `delete` unlinks the file and frees the id: a later read is `NotFound` (404, never
 //! `Erased`/410) and a re-`create` at the same id succeeds. The spec basis is that a tombstone IS a
 //! revision (`delete -> Rev`) and `RevisionModel.unversioned` relaxes every revision-dependent
 //! behaviour scope-wide — fs mints no revisions, so it has no tombstone revision to keep. The cost
 //! is id-permanence, which that rule does not itself reach, which is why the relaxation is
 //! ADVERTISED rather than assumed; git history still records that the id was once used. The
-//! versioned backends (pg, inmem) do advertise `Tombstones` and are terminal.
+//! versioned backends (pg, inmem) advertise `idModel: Permanent` and are terminal.
+//!
+//! The name changed under these comments and they were not updated: bdp#416 replaced a
+//! per-primitive `Tombstones` capability with id permanence alone, so "not advertising
+//! `Tombstones`" described a capability that no longer exists. The BEHAVIOUR this crate implements
+//! never changed, and the advertisement was always correct — only the prose named a retired
+//! mechanism, which is the kind of staleness that reads as authoritative precisely because it is
+//! specific.
 
 use std::collections::HashMap;
 use std::fs;

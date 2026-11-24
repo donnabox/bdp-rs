@@ -1098,9 +1098,16 @@ impl BdpScope for PgScope {
     /// client through `get`'s `410` (`at`) instead. Including retirements would need a different
     /// element type, which is a spec question.
     ///
-    /// PAGING MIRRORS `changes` — cursor is the ordinal as a decimal string, `after` EXCLUSIVE,
-    /// `from` inclusive. The ordinal filter and the limit are pushed into SQL rather than applied
-    /// after the fetch, so a long history does not cross the wire to be discarded.
+    /// PAGING MIRRORS `changes` IN BOTH DIRECTIONS — cursor is the ordinal as a decimal string,
+    /// `after` EXCLUSIVE, `from` inclusive, and the reply carries `protocol.cursor` / `head`. The
+    /// ordinal filter and the limit are pushed into SQL rather than applied after the fetch, so a
+    /// long history does not cross the wire to be discarded.
+    ///
+    /// The first cut accepted the paging inputs and returned NO cursor, making the read
+    /// UNRESUMABLE (bdp-rs#4, Connie, across all nine subjects). `revisions` is snapshot-style, so
+    /// the envelope cursor is the ONLY resumption mechanism — `Resource` carries no ordinal by
+    /// design, so a client cannot derive one. `limit + 1` is fetched to learn whether more remains
+    /// without a second round trip.
     async fn revisions(&self, resource: &ResourceId, _selector: Option<&Selector>, page: Page)
         -> Result<BdpResult<Vec<Resource>>, BdpError> {
         let scope = self.scope_name.clone();
@@ -1130,22 +1137,34 @@ impl BdpScope for PgScope {
             return Err(BdpError::NotFound(resource.clone()));
         }
 
+        // `ordinal` is appended LAST so the positional indices `resource_from_row` reads (0..=9)
+        // are untouched. `limit + 1` tells us whether a further page exists; the extra row is
+        // dropped rather than returned.
+        let probe = limit + 1;
         let rows = self
             .client
             .query(
                 "select rev, op, kind, type_scope, type_id, properties::text, metadata::text, \
-                 created_at::text, committed_at::text, prev_rev \
+                 created_at::text, committed_at::text, prev_rev, ordinal \
                  from resources where scope=$1 and id=$2 and ordinal>$3 and op<>'delete' \
                  order by ordinal asc limit $4",
-                &[&scope, &id, &after, &limit],
+                &[&scope, &id, &after, &probe],
             )
             .await
             .map_err(be)?;
-        let out = rows
-            .iter()
-            .map(|row| resource_from_row(&resource.scope, &resource.id, row))
-            .collect();
-        Ok(BdpResult::ok(out))
+        let more = rows.len() as i64 > limit;
+        let kept = rows.iter().take(limit as usize);
+        let mut last_ordinal = after;
+        let mut out = Vec::new();
+        for row in kept {
+            last_ordinal = row.get::<_, i64>(10);
+            out.push(resource_from_row(&resource.scope, &resource.id, row));
+        }
+        Ok(BdpResult::ok(out).with_protocol(ProtocolMeta {
+            cursor: Some(Cursor(Bytes::from(last_ordinal.to_string()))),
+            head: Some(!more),
+            ..Default::default()
+        }))
     }
 
     /// resources matching `filter` (current-state): `revisions=false` emits each one's current

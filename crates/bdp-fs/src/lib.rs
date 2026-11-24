@@ -24,7 +24,7 @@
 //! (write refs are unpinned; revision-dependent behavior is relaxed — git owns history).
 //!
 //! Two ADVERTISED LIMITATIONS distinguish fs from the versioned backends, and both are visible in
-//! `capabilities()` rather than assumed: it does not advertise `Tombstones` (a delete frees the id;
+//! `capabilities()` rather than assumed: it advertises `idModel: Reusable` (a delete frees the id;
 //! see `store.rs`), and it advertises `if_match: false` on every write guard (it mints no revisions,
 //! so there is no revision to match).
 

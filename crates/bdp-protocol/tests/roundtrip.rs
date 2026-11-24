@@ -804,3 +804,52 @@ async fn the_revisions_route_refuses_a_selector_and_advertises_itself() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn a_revisions_page_can_actually_be_resumed() {
+    with_remote(|remote| async move {
+        remote.create(Some(p::Id(Arc::from("r1"))), body("issue", r#"{"n":1}"#)).await.unwrap();
+        remote.put(rid("r1"), body("issue", r#"{"n":2}"#), p::Guards::default()).await.unwrap();
+        remote.put(rid("r1"), body("issue", r#"{"n":3}"#), p::Guards::default()).await.unwrap();
+
+        // THIS IS THE TEST THAT WAS MISSING, and its absence is why bdp-rs#4 shipped. The earlier
+        // paging test asserted that a limit returns one row — which it did — and never asked
+        // whether a caller could request the NEXT one. The cursor came back `None` on all nine
+        // subjects and every assertion still passed, because nothing walked the pages.
+        //
+        // `revisions` is snapshot-style, so this envelope cursor is the ONLY resumption mechanism:
+        // `Resource` carries no ordinal by design, so a client cannot derive one from the payload.
+        // Unresumable here means unresumable, full stop.
+        let mut seen = Vec::new();
+        let mut page = p::Page { after: None, from: None, limit: Some(1) };
+        for step in 0..3 {
+            let res = remote.revisions(&rid("r1"), None, page.clone()).await.unwrap();
+            let batch = res.value.expect("a page");
+            assert_eq!(batch.len(), 1, "step {step}: one row per page");
+            seen.push(props(&batch[0])["n"].clone());
+
+            let cursor = res
+                .protocol
+                .cursor
+                .clone()
+                .unwrap_or_else(|| panic!("step {step}: no cursor, so the read cannot be resumed"));
+            // `head` must be false while rows remain and true on the last page — a caller loops on
+            // it, so a wrong value either stops early or spins.
+            assert_eq!(
+                res.protocol.head,
+                Some(step == 2),
+                "step {step}: head must mark only the final page"
+            );
+            page = p::Page { after: Some(cursor), from: None, limit: Some(1) };
+        }
+
+        // Walking the pages yields the whole history, in order, with nothing repeated or dropped —
+        // which is the property a cursor exists for and the one a single-page test cannot see.
+        assert_eq!(
+            seen,
+            vec![Value::from(1), Value::from(2), Value::from(3)],
+            "three single-row pages must reconstruct the history exactly"
+        );
+    })
+    .await;
+}
