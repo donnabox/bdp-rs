@@ -1209,46 +1209,83 @@ impl BdpScope for PgScope {
     /// state in one atomic apply (a revision-stream collapses to its final state, minting fresh
     /// history — that is SetCurrent). `HistoryRestore` (rebuild the original rev chain) isn't wired
     /// yet, so the Import capability advertises `history_restore: false`.
+    /// import — replay a record stream as current state, acknowledged per record. Mirrors inmem,
+    /// including every decision; see that implementation for the reasoning, which is identical and
+    /// deliberately not restated twice.
+    ///
+    /// ONE-SHOT (no advertised `window`), so the ack is already `complete` with `credit: 0`. The
+    /// dedup existence probe is one SQL round trip per record rather than a batched pre-query,
+    /// which is honest for a bulk path that is not yet resumable and is the first thing to batch
+    /// when resume lands.
     async fn import(&self, records: &[ExportRecord], strategy: ImportStrategy)
-        -> Result<BdpResult<ImportReport>, BdpError> {
-        match strategy {
-            ImportStrategy::SetCurrent => {
-                // AFTER the strategy dispatch so an un-offered strategy still answers
-                // not_implemented, and BEFORE the first write so a refusal has applied nothing.
-                // Same call as inmem's, from the one place the check lives.
-                ExportRecord::check_terminated(records)
-                    .map_err(|detail| BdpError::Unprocessable(format!("import: {detail}")))?;
-
-                let mut writes = Vec::new();
-                for rec in records {
-                    if let ExportRecord::Record(res) = rec {
-                        let target = ResourceId::head(
-                            Scope::Named(ScopeName(self.scope_name.clone().into())),
-                            res.id.id.clone(),
-                        );
-                        // The envelope round-trips 1:1 now that CreateBody IS the rep envelope —
-                        // `authority` stays `Option`, so an absent authority no longer has to be
-                        // smuggled through an empty-ref sentinel to mean ad-hoc.
-                        writes.push(Write::Put {
-                            target,
-                            body: CreateBody {
-                                authority: res.authority.clone(),
-                                r#type: res.r#type.clone(),
-                                body: res.body.clone(),
-                                metadata: res.metadata.clone(),
-                            },
-                            guards: Guards::default(),
-                        });
-                    }
-                    // Begin/End markers carry no state.
-                }
-                let imported = writes.len() as u64;
-                self.commit(&writes).await?;
-                let report = format!(r#"{{"strategy":"set-current","imported":{imported}}}"#);
-                Ok(BdpResult::ok(ImportReport(RawJson(Bytes::from(report.into_bytes())))))
-            }
-            ImportStrategy::HistoryRestore => Ok(BdpResult::not_implemented()),
+        -> Result<BdpResult<ImportAck>, BdpError> {
+        if strategy.id_root.is_some() {
+            return Err(BdpError::LimitExceeded {
+                capability: "import".into(),
+                limit: "idRoot".into(),
+                detail: "id remapping is not implemented; rc1 does not fix the join semantics, so \
+                         this scope declines rather than inventing ids"
+                    .into(),
+            });
         }
+        if ExportRecord::implies_history_restore(records) {
+            return Ok(BdpResult::not_implemented());
+        }
+        ExportRecord::check_terminated(records)
+            .map_err(|detail| BdpError::Unprocessable(format!("import: {detail}")))?;
+
+        let scope_du = Scope::Named(ScopeName(self.scope_name.clone().into()));
+        let mut writes = Vec::new();
+        let mut results = Vec::new();
+        let mut tallies = ImportReport::default();
+        let mut ordinal = 0u64;
+
+        for rec in records {
+            let ExportRecord::Record(res) = rec else { continue };
+            ordinal += 1;
+            let ord = Ordinal(ordinal);
+            if strategy.dedup {
+                let id = res.id.id.0.to_string();
+                let present: i64 = self
+                    .client
+                    .query_one(
+                        "select count(*) from resources where scope=$1 and id=$2 and op<>'delete'",
+                        &[&self.scope_name, &id],
+                    )
+                    .await
+                    .map_err(be)?
+                    .get(0);
+                if present > 0 {
+                    tallies.skipped += 1;
+                    results.push(ImportResult::Deduped { ordinal: ord });
+                    continue;
+                }
+            }
+            writes.push(Write::Put {
+                target: ResourceId::head(scope_du.clone(), res.id.id.clone()),
+                body: CreateBody {
+                    authority: res.authority.clone(),
+                    r#type: res.r#type.clone(),
+                    body: res.body.clone(),
+                    metadata: res.metadata.clone(),
+                },
+                guards: Guards::default(),
+            });
+            tallies.imported += 1;
+            results.push(ImportResult::Accepted { ordinal: ord });
+        }
+
+        if !strategy.dry_run {
+            self.commit(&writes).await?;
+        }
+        Ok(BdpResult::ok(ImportAck {
+            accepted_through: Ordinal(ordinal),
+            credit: 0,
+            retry_after: None,
+            results,
+            complete: true,
+            tallies,
+        }))
     }
 
     async fn apply(&self, writes: &[Write]) -> Result<BdpResult<Vec<ResourceId>>, BdpError> {
@@ -1727,8 +1764,13 @@ mod tests {
 
         // import into a FRESH scope and verify the round-trip
         let b = scope().await;
-        let rep = b.import(&exp, ImportStrategy::SetCurrent).await.unwrap();
-        assert!(rep.value.is_some() && !rep.not_implemented, "import reported");
+        let rep = b.import(&exp, ImportStrategy::default()).await.unwrap();
+        assert!(!rep.not_implemented, "import is offered");
+        let ack = rep.value.expect("an ack");
+        assert!(ack.complete, "a one-shot import returns an already-complete ack");
+        assert_eq!(ack.accepted_through, Ordinal(2));
+        assert_eq!(ack.tallies.imported, 2);
+        assert_eq!(ack.results.len(), 2, "one fate per offered record");
         assert_eq!(b.list(&Filter::default(), Page::default()).await.unwrap().value.unwrap().len(), 2, "both beads imported");
         match b.get(&ResourceId::head(Scope::This, Id("x".into())), None).await.unwrap().value.unwrap() {
             Resource { r#type: kind, body: properties, .. } => {

@@ -290,34 +290,73 @@ impl BdpScope for FsScope {
         &self,
         records: &[ExportRecord],
         strategy: ImportStrategy,
-    ) -> Result<BdpResult<ImportReport>, BdpError> {
-        match strategy {
-            ImportStrategy::HistoryRestore => Ok(BdpResult::not_implemented()),
-            ImportStrategy::SetCurrent => {
-                ExportRecord::check_terminated(records)
-                    .map_err(|detail| BdpError::Unprocessable(format!("import: {detail}")))?;
-                let writes: Vec<Write> = records
-                    .iter()
-                    .filter_map(|rec| match rec {
-                        ExportRecord::Record(res) => Some(Write::Put {
-                            target: ResourceId::head(self.scope.clone(), res.id.id.clone()),
-                            body: CreateBody {
-                                authority: res.authority.clone(),
-                                r#type: res.r#type.clone(),
-                                body: res.body.clone(),
-                                metadata: res.metadata.clone(),
-                            },
-                            guards: Guards::default(),
-                        }),
-                        _ => None,
-                    })
-                    .collect();
-                let imported = writes.len() as u64;
-                self.lock().commit(&writes)?;
-                let report = format!(r#"{{"strategy":"set-current","imported":{imported}}}"#);
-                Ok(BdpResult::ok(ImportReport(RawJson(bytes::Bytes::from(report.into_bytes())))))
-            }
+    ) -> Result<BdpResult<ImportAck>, BdpError> {
+        if strategy.id_root.is_some() {
+            return Err(BdpError::LimitExceeded {
+                capability: "import".into(),
+                limit: "idRoot".into(),
+                detail: "id remapping is not implemented; rc1 does not fix the join semantics, so \
+                         this scope declines rather than inventing ids"
+                    .into(),
+            });
         }
+        // Inferred from the stream, not requested. This store advertises `history_restore: false`
+        // — and here it could not do otherwise even in principle: rebuilding a revision chain needs
+        // revision identity, and this scope is `Unversioned`. Declining beats collapsing a history
+        // file to its last revision, which would silently discard what it was handed.
+        if ExportRecord::implies_history_restore(records) {
+            return Ok(BdpResult::not_implemented());
+        }
+        // Before the first write, so a refused stream leaves nothing behind. One `commit` for the
+        // whole set, which for this store is also one git commit.
+        ExportRecord::check_terminated(records)
+            .map_err(|detail| BdpError::Unprocessable(format!("import: {detail}")))?;
+
+        let mut writes = Vec::new();
+        let mut results = Vec::new();
+        let mut tallies = ImportReport::default();
+        let mut ordinal = 0u64;
+
+        for rec in records {
+            let ExportRecord::Record(res) = rec else { continue };
+            ordinal += 1;
+            let ord = Ordinal(ordinal);
+            if strategy.dedup {
+                let probe = ResourceId::head(self.scope.clone(), res.id.id.clone());
+                // Presence via `get`, so the dedup decision cannot diverge from what a reader of
+                // this store would see — the same reason `precondition` is lowered through `list`.
+                let present = matches!(self.lock().get(&probe), Ok(_));
+                if present {
+                    tallies.skipped += 1;
+                    results.push(ImportResult::Deduped { ordinal: ord });
+                    continue;
+                }
+            }
+            writes.push(Write::Put {
+                target: ResourceId::head(self.scope.clone(), res.id.id.clone()),
+                body: CreateBody {
+                    authority: res.authority.clone(),
+                    r#type: res.r#type.clone(),
+                    body: res.body.clone(),
+                    metadata: res.metadata.clone(),
+                },
+                guards: Guards::default(),
+            });
+            tallies.imported += 1;
+            results.push(ImportResult::Accepted { ordinal: ord });
+        }
+
+        if !strategy.dry_run {
+            self.lock().commit(&writes)?;
+        }
+        Ok(BdpResult::ok(ImportAck {
+            accepted_through: Ordinal(ordinal),
+            credit: 0,
+            retry_after: None,
+            results,
+            complete: true,
+            tallies,
+        }))
     }
 
     async fn changes(
