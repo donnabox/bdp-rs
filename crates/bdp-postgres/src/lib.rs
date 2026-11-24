@@ -1108,8 +1108,27 @@ impl BdpScope for PgScope {
     /// the envelope cursor is the ONLY resumption mechanism — `Resource` carries no ordinal by
     /// design, so a client cannot derive one. `limit + 1` is fetched to learn whether more remains
     /// without a second round trip.
-    async fn revisions(&self, resource: &ResourceId, _selector: Option<&Selector>, page: Page)
+    async fn revisions(&self, resource: &ResourceId, selector: Option<&Selector>, page: Page)
         -> Result<BdpResult<Vec<Resource>>, BdpError> {
+        // A SELECTOR IS REFUSED, NOT IGNORED (bdp-rs#5, Connie). `RevisionsCaps` is empty, so no
+        // scope can advertise one, and of the three available answers accepting-and-ignoring is
+        // the worst: refusing tells the caller to shrink the request, honouring does what was
+        // asked, and accepting leaves them unable to tell a projection they asked for from one
+        // they did not get — which surfaces as a performance mystery rather than an error.
+        //
+        // The first cut had this guard ONLY in the protocol layer, so the refusal was
+        // transport-dependent: every protocol and mixed subject refused correctly while
+        // `direct` accepted. `Subject` is a blanket impl over `BdpScope` precisely so in-process
+        // driving is supported, which makes the trait — not the binding — the place a guarantee
+        // like this has to live. Caught by one store behind two transports; a direct-only suite
+        // would have found it and a protocol-only suite would have called it conformant.
+        if selector.is_some() {
+            return Err(BdpError::LimitExceeded {
+                capability: "revisions".into(),
+                limit: "select".into(),
+                detail: "revisions advertises no selector (RevisionsCaps is empty)".into(),
+            });
+        }
         let scope = self.scope_name.clone();
         let id = resource.id.0.to_string();
         let after: i64 = match (&page.after, &page.from) {
@@ -1802,6 +1821,17 @@ mod tests {
         s.delete(id.clone(), Guards::default()).await.unwrap();
         let after_delete = s.revisions(&id, None, Page::default()).await.unwrap().value.unwrap();
         assert_eq!(after_delete.len(), 3, "history survives the retirement, tombstone excluded");
+
+        // A SELECTOR IS REFUSED AT THE TRAIT, not only at the protocol boundary. The first cut
+        // guarded this in the server only, so `direct` accepted and ignored while every protocol
+        // subject refused — a transport-dependent guarantee (bdp-rs#5).
+        match s.revisions(&id, Some(&Selector(RawJson(Bytes::from_static(b"{}")))), Page::default()).await {
+            Err(BdpError::LimitExceeded { capability, limit, .. }) => {
+                assert_eq!(capability, "revisions");
+                assert_eq!(limit, "select");
+            }
+            other => panic!("a selector must be refused, not ignored; got {other:?}"),
+        }
 
         // And it advertises the family, because this scope is versioned.
         assert!(
