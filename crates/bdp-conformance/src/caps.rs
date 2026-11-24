@@ -27,6 +27,12 @@ pub enum CapKind {
     Import,
     Evaluate,
     Call,
+    /// Both of these are in `CoreCapabilities`' eleven, so unlike `Call` they gate on a core
+    /// capability record — nothing packaged, no stand-in needed. `Cancel` is deliberately absent:
+    /// it is a core PRIMITIVE whose capability record is packaged beside `call`'s, so it has no
+    /// core advertisement to read and is unmeasurable by design rather than by omission.
+    Revisions,
+    Push,
 }
 
 impl CapKind {
@@ -36,7 +42,7 @@ impl CapKind {
     /// The probe used to walk a literal array of eight with a `_ => continue` arm. `Pull`, `Export`,
     /// `Import`, `Evaluate` and `Call` were therefore never probed in EITHER direction, while inmem
     /// and postgres both advertised and implemented `Export` and `Import` — the advertised-implies-
-    /// implemented check that the suite leans on covered 9 of 14 families and said so nowhere. A
+    /// implemented check that the suite leans on covered 9 of the then-14 families and said so nowhere. A
     /// family absent from a hand-written list is invisible; a family absent from this array now
     /// fails [`all_lists_every_capkind`], and a family with no probe arm fails the build.
     ///
@@ -46,9 +52,9 @@ impl CapKind {
     ///
     /// | method | state |
     /// |---|---|
-    /// | `revisions` | present on `BdpScope`, outside the capability vocabulary, **unmeasurable** |
-    /// | `push` | same |
-    /// | `cancel` | same |
+    /// | `revisions` | **RESOLVED** — `PrimitiveCapabilities::Revisions` landed, family added below |
+    /// | `push` | **RESOLVED** — `PrimitiveCapabilities::Push` landed, family added below |
+    /// | `cancel` | present on `BdpScope`, **unmeasurable BY DESIGN** — see below |
     ///
     /// They are not covered, not skipped and not counted — they are INVISIBLE, which is a different
     /// thing and a worse one, because invisibility is indistinguishable from absence in every figure
@@ -64,7 +70,20 @@ impl CapKind {
     /// where someone looks when they ask what the suite measures, and the answer is incomplete in a
     /// way that no total will ever reveal. `resolve_alias` sat in exactly this hole until it was
     /// retired, and nothing in the grid noticed it go.
-    pub const ALL: [CapKind; 14] = [
+    ///
+    /// `revisions` and `push` were only ever PENDING, and they are now in: both sit in
+    /// `CoreCapabilities`' eleven, so each gates on a core capability record like the other nine.
+    ///
+    /// `cancel` is the one that stays out, and the distinction matters. It is a core PRIMITIVE —
+    /// §3.3's index lists it, with `kind = "primitive"` and its own normative text — but its
+    /// capability record is PACKAGED beside `call`'s, so core carries no advertisement for it to
+    /// read. That is three statuses, not two: core-with-a-core-record (the eleven),
+    /// core-with-a-packaged-record (`call`, `cancel`), and not-a-primitive-at-all (`apply`,
+    /// `resolve`, `evaluate`, absent from the index). A ruling that excludes the third does not
+    /// reach the second, which is a conflation that cost two sessions an hour: "not in
+    /// `CoreCapabilities`" is not "not core", and the two come apart for exactly `call` and
+    /// `cancel`.
+    pub const ALL: [CapKind; 16] = [
         CapKind::Get,
         CapKind::Resolve,
         CapKind::List,
@@ -79,6 +98,8 @@ impl CapKind {
         CapKind::Import,
         CapKind::Evaluate,
         CapKind::Call,
+        CapKind::Revisions,
+        CapKind::Push,
     ];
 
     /// A dense index per variant, for the exhaustiveness test alone.
@@ -105,6 +126,8 @@ impl CapKind {
             CapKind::Import => 11,
             CapKind::Evaluate => 12,
             CapKind::Call => 13,
+            CapKind::Revisions => 14,
+            CapKind::Push => 15,
         }
     }
 }
@@ -248,6 +271,8 @@ impl CapSet {
                 PC::Import(_) => s.present.push(CapKind::Import),
                 PC::Evaluate(_) => s.present.push(CapKind::Evaluate),
                 PC::Call(_) => s.present.push(CapKind::Call),
+                PC::Revisions(_) => s.present.push(CapKind::Revisions),
+                PC::Push(_) => s.present.push(CapKind::Push),
                 // OPEN enum — an unknown future capability is simply not gated on.
                 _ => {}
             }

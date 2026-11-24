@@ -5,7 +5,8 @@
 use bdp_primitives::{
     BdpError, BdpResult, BdpScope, CallValue, ChangeEvent, CreateBody, ExportRecord, Filter, Guards,
     Id, ImportReport, ImportStrategy, JsonPatch, Outcome, Page, PrimitiveCapabilities, RawJson,
-    Refusal, Request, Resource, ResolvedResource, ResourceId, ScopeCapabilities, Selector, Write,
+    PushAck, PushEvent, Refusal, Request, Resource, ResolvedResource, ResourceId, ScopeCapabilities,
+    Selector, Write,
 };
 
 use crate::BoxFut;
@@ -87,6 +88,28 @@ pub trait Subject: Send + Sync {
     /// has to read the arm and not merely the `Err`.
     fn call<'a>(&'a self, operation: &'a ResourceId, request: Request)
         -> BoxFut<'a, R<Outcome<CallValue, Refusal>>>;
+
+    /// revisions — the history of ONE resource (core.lumen#revisions): id-targeted like `get`,
+    /// list-shaped like `list`.
+    ///
+    /// A CORE family, unlike `pull`'s neighbours here: `revisions` is one of `CoreCapabilities`'
+    /// eleven, so it gates on a core capability record rather than a packaged one.
+    ///
+    /// NORMATIVE CONSTRAINT NOT ENFORCEABLE IN A TYPE, recorded so it can become a case: only a
+    /// `versioned` scope may offer this, since an unversioned one has no revision identity to
+    /// enumerate. That spans a per-primitive capability and a scope-wide trait, so neither crate's
+    /// types can hold it — which makes "an unversioned scope must not advertise `Revisions`" a
+    /// tier-2 behavioural check rather than an invariant.
+    fn revisions<'a>(&'a self, resource: &'a ResourceId, sel: Option<&'a Selector>, page: Page)
+        -> BoxFut<'a, R<Vec<Resource>>>;
+
+    /// push — append events to a channel (core.lumen#push). Also one of the eleven.
+    ///
+    /// `PushCaps` distinguishes the two bounds, and a case must not conflate them: `max_batch`
+    /// exceeded is the hard `422`, `window` exceeded is the soft backpressure path that rides the
+    /// ack as `credit: 0` and a deferred tail.
+    fn push<'a>(&'a self, channel: &'a ResourceId, events: &'a [PushEvent])
+        -> BoxFut<'a, R<PushAck>>;
 }
 
 impl<S: BdpScope + ?Sized> Subject for S {
@@ -162,5 +185,15 @@ impl<S: BdpScope + ?Sized> Subject for S {
     fn call<'a>(&'a self, operation: &'a ResourceId, request: Request)
         -> BoxFut<'a, R<Outcome<CallValue, Refusal>>> {
         Box::pin(BdpScope::call(self, operation, request))
+    }
+
+    fn revisions<'a>(&'a self, resource: &'a ResourceId, sel: Option<&'a Selector>, page: Page)
+        -> BoxFut<'a, R<Vec<Resource>>> {
+        Box::pin(BdpScope::revisions(self, resource, sel, page))
+    }
+
+    fn push<'a>(&'a self, channel: &'a ResourceId, events: &'a [PushEvent])
+        -> BoxFut<'a, R<PushAck>> {
+        Box::pin(BdpScope::push(self, channel, events))
     }
 }

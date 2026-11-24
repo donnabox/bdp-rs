@@ -3,7 +3,7 @@
 use bdp_primitives::{
     Guards,
     BdpError, BdpResult, CreateBody, Cursor, ExportBegin, ExportEnd, ExportRecord, Id, Filter,
-    ImportStrategy, Page, RawJson, Request, ResourceId, Scope, Write,
+    ImportStrategy, Page, PushEvent, RawJson, Request, ResourceId, Scope, Write,
 };
 use bytes::Bytes;
 
@@ -96,11 +96,19 @@ async fn capability_checks(s: &dyn Subject, caps: &CapSet, ctx: &Ctx) -> Vec<(St
             // returning present/absent/erased, with nothing alias-related in it. What her reason
             // killed was `resolve_alias`, a separate method, since retired in `d743c0c`.
             //
-            // So unlike `apply` (resurfaces in stdlib as `batch`) and `evaluate` (the deferred
-            // `eval = query` pack), a batch READ has no stated home. Its rows are held pending
-            // Donna's word rather than parked under a sentence that was never about them. Probe
-            // retained meanwhile: removing it would drop the rows silently, which is the opposite
-            // of recording why they are in question.
+            // RULED (Donna, confirmed by Lydia, 2026-11-24): it becomes an OPERATION IN STDLIB.
+            // So `resolve` lands in the same status as `apply` (= `batch`) and `evaluate`
+            // (= `eval = query`) after all -- not a primitive at all, absent from the §3.3 index,
+            // off the core board for one shared reason rather than held for a missing one. Three
+            // families, one rationale.
+            //
+            // This comment said "held pending Donna's word" for about an hour, which is how long
+            // the question stayed open. It is left visible rather than silently rewritten because
+            // the reason the hold existed -- her rationale was about ALIAS resolution and this is a
+            // batch get -- is what produced the answer.
+            //
+            // Probe retained: removing it would drop the rows silently, which is the opposite of
+            // recording why they came off.
             Resolve => {
                 let rid = ctx.rid("p");
                 pick(adv, &s.resolve(std::slice::from_ref(&rid), None).await)
@@ -179,8 +187,25 @@ async fn capability_checks(s: &dyn Subject, caps: &CapSet, ctx: &Ctx) -> Vec<(St
                 let request = Request(RawJson(Bytes::from_static(b"{}")));
                 pick(adv, &s.call(&operation, request).await)
             }
+            // CORE FAMILIES, both among `CoreCapabilities`' eleven, so each gates on a core
+            // capability record rather than a packaged one.
+            //
+            // `revisions` is READ-ONLY and id-targeted, so a probe resource is benign.
+            Revisions => {
+                let rid = ctx.rid("p");
+                pick(adv, &s.revisions(&rid, None, Page::default()).await)
+            }
+            // `push` APPENDS, so the benign probe is the recordless one -- the same reasoning as
+            // `import` above. A probe that pushed an event would mutate the channel before any
+            // case ran, and unlike `call` there is no unresolvable target to lean on: a channel id
+            // that does not resolve tests routing rather than the op.
+            Push => {
+                let channel = ctx.rid("p");
+                let none: [PushEvent; 0] = [];
+                pick(adv, &s.push(&channel, &none).await)
+            }
             // THE CAPABILITY VOCABULARY IS STILL WIDER THAN THE TESTABLE SURFACE, and for
-            // `evaluate` that is now a RULING rather than a gap. `CapKind` carries all 14 families
+            // `evaluate` that is now a RULING rather than a gap. `CapKind` carries all 16 families
             // and `gate` will honour a case that requires any of them, but `evaluate` is the
             // deferred `eval = query` stdlib pack — core.lumen §3.3 indexes thirteen primitives and
             // `evaluate` is not among them. So mirroring it into `Subject` would author CORE
