@@ -38,14 +38,18 @@ pub const PATCHABLE_ROOTS: [&str; 4] = ["body", "metadata", "type", "authority"]
 /// the round-trip rationale ("so a `get` → `put` round-trip of a whole representation is safe")
 /// reaches `create`/`put` and not `patch`, which names its path deliberately.
 ///
-/// The text above is gastownhall/bdp#440, OPEN and stacked on #439 as of this writing. The two
-/// halves are not equally firm, so check the right one: the widened `patch` obligation was in the
-/// chapter owner's edit list and is the half this guard rests on, while **narrowing the
-/// ignored-never-faulted sentence to `create`/`put` was the PR author's own addition, flagged in
-/// the PR body as the owner's to overrule.** If that narrowing is reverted, `patch` is governed
-/// twice in opposite directions — ignored by the access-mode rule, faulting by the `patch`
-/// obligation — and the one-cell contradiction is back. The behaviour here would still follow the
-/// `patch` obligation; the resolution claim above would not survive.
+/// Both halves are settled, by different routes. The widened `patch` obligation was in the chapter
+/// owner's edit list. Narrowing the ignored-never-faulted sentence to `create`/`put` was the PR
+/// author's own addition — flagged as such in #440's body — and the owner then ratified it on the
+/// grounds that it is what the ruling requires, since reverting it would govern `patch` twice in
+/// opposite directions and reopen the contradiction. That is why it stands, not a risk that it
+/// won't.
+///
+/// The text above is gastownhall/bdp#440, OPEN and stacked on #439 as of this writing, and the
+/// ratification was relayed rather than recorded — it is to land in #440's merge commit. **So the
+/// one thing to confirm is that the merge commit carries it**; `789a674f`'s own message presents
+/// the scoping in the same register as the edits that were on the owner's list, so `git log` alone
+/// will not show which route settled it.
 ///
 /// This applier implements none of it: it is handed a document and a patch, and nothing here
 /// models a type's access modes, so it cannot tell a declared property from an ordinary one.
