@@ -1,12 +1,16 @@
 # BDP Conformance — Status Report
 
-> ## ⚠ THE GRID IN §2 IS STALE. It is the pre-v023 reading.
+> ## ⚠ §2's NUMBERS TABLE IS RETIRED. The commands below are the reading.
 >
-> **It reports 28 cases × 13 subjects, totalling 351 / 0 / 143 — that is the MERGE-BASE suite**, and
-> it includes six per-subject rows for `terminus` and `dolt`, two backends that **do not compile**
-> (31 and 9 errors). Those two are why the live matrix is a buildable 3 × 3 rather than 13 subjects.
-> Dated 2026-11-13 and pinned to no code sha, so it stayed unfalsifiable while the suite moved three
-> times underneath it.
+> **It reported 28 cases × 13 subjects totalling 351 / 0 / 143 — the MERGE-BASE suite** — including
+> six per-subject rows for `terminus` and `dolt`, two backends that **do not compile** (31 and 9
+> errors), which is why the live matrix is a buildable 3 × 3 and not 13 subjects. Dated 2026-11-13
+> and pinned to no code sha, so it stayed unfalsifiable while the suite moved three times underneath
+> it.
+>
+> This banner spent a while saying that table was STALE. Lydia ruled it prose-only on 2026-11-24, so
+> §2 now keeps the structure and sheds the counts, and the figures above are quoted only to say what
+> was removed.
 >
 > **The live reading, and re-derive it rather than trusting this line:**
 >
@@ -107,40 +111,76 @@ driven through every transport, so the trait and the wire are checked to agree.
   *during* an advertised op is a **Fail** (the advertised ⟹ implemented rule); a `BdpError` is a
   semantic outcome a case asserts on.
 
-## 2. The grid (28 cases × 13 subjects — 4 backends × Direct/Protocol/Mixed + inmem Direct)
+## 2. The grid — what it measures
 
-14 core + 6 query + 3 revision + 5 error-shape cases, plus a per-subject capability-check pass
-(advertised ⟹ implemented AND unadvertised ⟹ not_implemented — Donna's Q1/Q2, §6).
+**PROSE ONLY, BY RULING (Lydia, 2026-11-24).** This section used to carry a per-subject table of
+pass/fail/skip counts and a TOTAL. It is gone, and no generated replacement is coming for 0.2.3.
 
-FINAL grid — all fixes integrated + the 409 existence-conflict code (`AlreadyExists`, Lydia §71-72)
-and the over-limit code (`LimitExceeded{capability:"list"}`) wired across pg/fs/dolt, with the
-transitional `Unprocessable` stand-in retired; plus **inmem** (in-memory Ephemeral substrate) as a
-Direct-only 5th backend. **FULLY CLEAN, ZERO WAIVERS, ZERO TRANSITIONAL ARMS.**
+The reasoning is this document's own thesis taken to its end. A numbers doc rots by construction —
+proven twice here, the second time by the staleness banner above rotting in exactly the way its own
+last paragraph warns about. **Generating the table would not fix that**; it would automate producing
+a snapshot that is stale the moment the tree moves and gets cited at the wrong coordinate anyway.
+The commands at the top are the honest artefact: a reader measures at their own coordinate and reads
+a `TOTAL:`/`COMPOSITION:` line they can stamp with sha and feature set. If a generator is ever built
+it must **emit on demand**, never land as a checked-in numbers doc, because the moment its output is
+committed it is a citable snapshot that rots.
 
-| subject | pass | fail | skip | reading |
-|---|---:|---:|---:|---|
-| **fs · direct** | 33 | 0 | 5 | clean; revision + versioned-only cases relaxed (Unversioned) |
-| fs · protocol | 24 | 0 | 14 | clean |
-| fs · mixed | 24 | 0 | 14 | clean |
-| **inmem · direct** | 37 | 0 | 1 | clean — versioned Ephemeral; mirrors pg/dolt Direct (full non-graph surface) |
-| **terminus · direct** | 17 | 0 | 21 | clean; skips = ops terminus doesn't advertise (incl. create-already-exists) |
-| terminus · protocol | 15 | 0 | 23 | clean (unsupported ops now read as not_implemented over the wire) |
-| terminus · mixed | 15 | 0 | 23 | clean |
-| **postgres · direct** | 37 | 0 | 1 | clean |
-| postgres · protocol | 28 | 0 | 10 | clean |
-| postgres · mixed | 28 | 0 | 10 | clean |
-| **dolt · direct** | 37 | 0 | 1 | clean — mirrors postgres exactly (versioned SQL + graph) |
-| dolt · protocol | 28 | 0 | 10 | clean |
-| dolt · mixed | 28 | 0 | 10 | clean |
-| **TOTAL** | **351** | **0** | **143** | — |
+So what follows is the durable half — the shape of the matrix and what each cell is asserting.
+Counts live in the commands.
 
-**Every column is clean — five backends, trait and wire, homogeneous and mixed.** Zero failures,
-zero harness errors, zero waivers (asserted). The Skips are capability-gating working as designed (a
-scope is tested only on what it advertises). dolt mirrors postgres cell-for-cell (both versioned SQL
-with a graph surface); inmem mirrors them on Direct (versioned, full surface MINUS graph — it advertises
-`Apply{acyclicity:false}` and no walk, so the future Conflict/edges family will skip it by advertisement).
-inmem is **Direct only** — no protocol server is wired for it yet (Portia follow-on), so it has no
-Protocol/Mixed column.
+**What a cell is.** One case, authored once against `BdpScope`, run against one *subject* — a
+(backend, transport) pair. The transports are **Direct** (the backend itself), **Protocol**
+(`RemoteScope(Server::new(backend))` over real HTTP) and **Mixed** (protocol-over-protocol), which is
+why the trait and the wire are checked to agree rather than separately.
+
+**Every subject also gets a capability-check pass before any case runs**, and it is two-directional:
+advertised ⟹ implemented, AND unadvertised ⟹ `not_implemented` (Donna's Q1/Q2, §6). The second half
+is the one that catches a backend quietly answering a value for an op it does not claim.
+
+**A Skip is reported, never a failure.** Capability-gating decides it *before* a case runs; a
+`not_implemented` seen *during* an advertised op is a Fail. Those are different events and the
+register in `COMPOSITION:` keeps them apart — see `src/report.rs`, which partitions every row rather
+than letting `pass` and `skip` stand for six different things.
+
+**WHICH SUBJECTS EXIST depends on the feature set, which is why the commands above are two.** The
+`full-grid` form is 3 backends × 3 transports; the default form is Direct-only over inmem and
+postgres, from `tests/inmem_pg.rs`. A count from one is not a smaller version of a count from the
+other — it is a different denominator.
+
+**The structural relationships between backends are the durable part of what the old table showed,**
+and they are facts about what each backend ADVERTISES rather than about any run:
+
+- **inmem and postgres advertise IDENTICAL records** on the three that differentiate:
+  `Apply{max_writes: None, acyclicity: true}`, `Export{revisions: true}`,
+  `Import{history_restore: false, window: None}`. So a difference between those two columns is a
+  difference in IMPLEMENTATION, never in what they claim — which is what makes the pair useful:
+  the same declaration behind two substrates.
+- **fs is the one that differs, and consistently:** `Apply{acyclicity: false}`,
+  `Export{revisions: false}`, and `revision_model: Unversioned` scope-wide. All three follow from
+  one fact — git owns history, so the store mints no revisions.
+- **That makes fs the subject where the two kinds of capability come apart.** Its revision cases
+  skip for a SCOPE-WIDE reason, not a per-primitive one, which is the whole point of having both a
+  `ScopeCapabilities` trait and per-primitive records. `revisions` is where the two meet: only a
+  versioned scope may advertise it — a constraint spanning both, so no type in either crate can hold
+  it, which is why it is a case rather than an invariant.
+
+> **The retired table claimed inmem advertises `Apply{acyclicity:false}` and no walk. It does not,
+> and never mind the "no walk" — there is no `Walk` primitive in the vocabulary for it to decline.**
+> That row described fs's records under inmem's name. It is recorded here because it is the exact
+> hazard that makes a numbers table worth retiring: the FIGURES in it were visibly dated, so a
+> reader discounted them, while the PROSE beside them read as structural and was carried forward
+> unchecked. I nearly carried this very sentence into the durable half of this section before
+> reading the three `capabilities()` bodies. Verify a structural claim against the source, not
+> against the last document that made it.
+- **terminus and dolt are NOT subjects.** They were two of the five backends the retired table
+  counted, and they no longer compile — a long-retired primitives vocabulary. They are why the live
+  matrix is 3 backends and not 5, and a figure that counted them is measuring a suite that cannot be
+  built.
+
+**Zero waivers was once asserted here and is no longer true, by design.** The suite now carries a
+waiver register: a waiver is a claim that a gap exists, so it is asserted in BOTH directions and
+FAILS when the gap closes. That is strictly better than a document saying there are none — it is a
+claim the suite itself defends. See `EXPECTED_WAIVERS` in `tests/conformance.rs`.
 
 **The conformance loop closed end to end:** the harness found findings 1-5 → Donna ruled on the
 capability-boundary semantics → Portia and the backend authors fixed them → this suite re-ran and
@@ -184,13 +224,25 @@ the owning author fixed it, and a re-run verified. All five are now closed; the 
    of a no-op success (the BDP trait requires idempotent delete; fs/pg honour it). **Fixed** in the dolt
    graph increment (90209ee) — dolt·direct went 35/1 → 36/0 and now mirrors postgres cell-for-cell.
 
-## 5. Acceptance — ZERO WAIVERS
+## 5. Acceptance — WAIVERS ARE A REGISTER NOW, NOT A CLAIM OF ZERO
 
-With all five findings closed, the acceptance gate asserts the end state: **every column — all four
-backends × {Direct, Protocol, Mixed} — is perfectly clean, no Fail and no Errored, anywhere.** No
-tracked exceptions remain. A capability-gated Skip is expected and reported (a scope is tested only on
-what it advertises); only Fail/Errored count against the gate. Any regression — a backend breaking a
-primitive, or a transport diverging from the trait — turns the suite red.
+**This section said ZERO WAIVERS. That is no longer true, and the change is an improvement rather
+than a regression.** The old gate asserted an absence; absence is the one thing a document cannot
+defend, because it goes stale silently the first time an exception is granted and nothing fails.
+
+The gate now asserts a REGISTER instead. Each waiver names the gap it stands for, and
+`EXPECTED_WAIVERS` (in `tests/conformance.rs`) asserts observed against declared **in both
+directions**: an undeclared waiver fails, and a declared waiver that stops being needed fails too.
+So a waiver is a claim that a gap exists, and it is the closing of the gap that turns the suite red
+— which means nobody has to remember to come back and remove it.
+
+That property is not theoretical: a waiver of mine expired silently before this mechanism existed,
+and after it existed the register caught the next expiry with no probe looking for it.
+
+Unchanged: a capability-gated Skip is expected and reported (a scope is tested only on what it
+advertises); only Fail/Errored count against the gate. Any regression — a backend breaking a
+primitive, or a transport diverging from the trait — turns the suite red. What is added is that
+closing a known gap does too, until its waiver is retired in the same change.
 
 ## 6. The two spec questions — RULED (Donna, 2026-11-13)
 
@@ -242,20 +294,25 @@ Conflict shapes (uniqueness/cycle, which need the edges/graph surface) remain fo
   (Q2); a missing resource is `NotFound`; if you're versioned, pinned-rev `get` must time-travel; if you
   support `apply`, a failing write-set must roll back whole.
 - **How to point the tool at your service:** your endpoint fronted by a `RemoteScope` (or your own
-  `BdpScope` client) is just another *subject* — add it as a column and the same 28 cases run against
-  it over the wire. The five reference backends show the range: fs (near-full, Unversioned/git),
-  terminus (minimal Get/Put/Changes, versioned), postgres + dolt (full versioned SQL with a graph), and
-  inmem (versioned Ephemeral, full surface minus graph — Direct only until a protocol server is wired).
+  `BdpScope` client) is just another *subject* — add it as a column and the whole shared case suite
+  runs against it over the wire. The THREE live reference backends show the range: **fs**
+  (`Unversioned`, git-backed, `acyclicity: false` / `revisions: false`), and **postgres** + **inmem**
+  (versioned, identical advertised records on `apply`/`export`/`import`, different substrates). The
+  figure that used to stand here said "the same 28 cases" and "five reference backends" — both have
+  moved, which is why §2 now sends you to a command instead.
 
 ## 8. Status & next
 
 - **Done:** harness + transport matrix; core (14), query (6), revision (3), error-shape (5) case
   families; the capability checks both ways (Q1 advertised⟹implemented + Q2 unadvertised⟹not_implemented);
   the 409 existence-conflict code (`AlreadyExists`) and the over-limit code (`LimitExceeded`, per-backend
-  probe) across pg/fs/dolt — **no transitional arms left**; 13-subject local runner (5 backends: pg/fs/dolt
-  × Direct/Protocol/Mixed, terminus likewise, inmem Direct-only). **All findings 1-5 closed; the grid is
-  fully clean (351/0/143), zero waivers, zero transitional arms, and the acceptance asserts it. The
-  capability-boundary story — absent / over-limit / the 409 family — is now closed across the whole grid.**
+  probe) across pg/fs/dolt — **no transitional arms left**; a local runner over the backend × transport
+  matrix. **All findings 1-5 closed and the acceptance gate asserts the end state.** The
+  capability-boundary story — absent / over-limit / the 409 family — is closed across the grid.
+  (This bullet carried `351/0/143, zero waivers` and a 13-subject/5-backend matrix. The figure is
+  retired per §2; the matrix is 3 backends now, terminus and dolt having stopped compiling; and
+  "zero waivers" was replaced by the register described in §5, which is a stronger statement than
+  the absence it reported.)
 - **Observation (not a finding, pre-existing):** `RemoteScope` does not advertise `list` over the wire, so
   every `list`/`query` case (incl. `list-over-limit-condition`) runs only on each backend's Direct column
   and Skips on Protocol/Mixed. Wire coverage of `list` would need the caps-proxy to carry `ListCaps`; a
