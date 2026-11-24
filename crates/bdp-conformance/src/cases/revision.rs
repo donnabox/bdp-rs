@@ -256,27 +256,97 @@ fn revisions_survive_delete_with_tombstone<'a>(s: &'a dyn Subject, ctx: &'a Ctx)
     })
 }
 
-// NOT WRITTEN, AND THE REASON IS A FINDING RATHER THAN A SHORTFALL.
-//
-// `revisions` paging is specified to mirror `changes` -- `after` EXCLUSIVE, `from` inclusive, the
-// cursor being the ordinal as a decimal string. That contract is not CLIENT-VERIFIABLE through the
-// public shape, because `revisions` returns `Resource` = `Rep<RawJson>`, whose fields are id,
-// authority, type, body, metadata, provenance, created_at and storage_class. There is no ordinal
-// and no cursor among them. `ChangeEvent` DOES carry `ordinal: Ordinal`, so a `changes` caller can
-// derive the next cursor from the response it just read; a `revisions` caller cannot.
-//
-// So a case can only page `revisions` by supplying an ordinal it got from somewhere else, which is
-// precisely what I did in the first draft of this -- I passed `Cursor("1")` on the assumption that
-// the first revision has ordinal 1, and it failed on six subjects. The failure was MINE, not the
-// subjects': I asserted against a coordinate I had invented because there was none to read. A case
-// built that way tests my guess about the ordinal scheme, not the exclusivity rule.
-//
-// What would make it writable, either of:
-//   - the element type exposing its ordinal (which makes the response self-paging, as `changes` is);
-//   - or an explicit statement of the ordinal scheme that a case may rely on.
-// Both are spec questions and neither is mine to settle, so this is recorded here rather than
-// shipped as an assertion about a guess. Paging by `limit` alone is testable today and is a weaker
-// check that does not touch exclusivity.
+/// Paging RESUMES FROM THE ENVELOPE CURSOR, which is how a SNAPSHOT pages.
+///
+/// THIS CASE REPLACES A WRONG ONE OF MINE, and the correction is the interesting part. I first wrote
+/// it as "`after` is EXCLUSIVE, mirroring `changes`" and fed it `Cursor("1")`, guessing that the
+/// first revision has ordinal 1. It failed on six subjects, and the failure was mine: `Resource`
+/// carries no ordinal, so I had asserted against a coordinate I invented because there was none to
+/// read. I reported that as a gap -- the paging contract not being client-verifiable.
+///
+/// It was not a gap. Donna ruled `revisions` is SNAPSHOT-style, and a snapshot resumes at the PAGE
+/// BOUNDARY via `BdpResult.protocol.cursor`, not mid-stream via a per-element ordinal. `changes` is
+/// a source and does carry one; `revisions` is not and correctly does not. So the element having no
+/// ordinal is the design, the "mirrors `changes`" constraint I was handed was the stale part, and I
+/// had been testing a source-style contract against a snapshot primitive.
+///
+/// Which is why this reads the cursor out of the response it just received rather than constructing
+/// one: a resumption point the server HANDED BACK cannot be a guess about its numbering.
+fn revisions_resumes_from_envelope_cursor<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome> {
+    Box::pin(async move {
+        let rid = ctx.rid("revcur");
+        for v in 1..=3 {
+            tri!(need(
+                s.put(rid.clone(), ctx.body("issue", json!({"v": v}), json!({})), Guards::default()).await,
+                "put",
+            ));
+        }
+        let first_page = match s.revisions(&rid, None, Page { after: None, from: None, limit: Some(1) }).await {
+            Ok(br) if br.not_implemented => {
+                return Outcome::Fail("revisions: advertised but returned not_implemented".into())
+            }
+            Ok(br) => br,
+            Err(e) => return Outcome::Fail(format!("revisions: unexpected error {e:?}")),
+        };
+        let head = match &first_page.value {
+            Some(v) if !v.is_empty() => v.clone(),
+            _ => return Outcome::Fail("a limit-1 page of a 3-revision history returned nothing".into()),
+        };
+        let cursor = match first_page.protocol.cursor.clone() {
+            Some(c) => c,
+            // NOT A FAILURE OF PAGING but of its ADVERTISEMENT: a snapshot that pages must hand back
+            // the point to resume from, and a client has nowhere else to get one. Reported as a skip
+            // rather than a pass so it cannot read as the contract being satisfied.
+            //
+            // WAIVED AGAINST AN ISSUE RATHER THAN HELD, and my own tripwire is why. I first wrote
+            // this as `held:`, which the composition classifier does not know -- so it landed in
+            // `unclassified`, the totality assertion failed the run, and the suite refused to count
+            // a state nobody had declared. Exactly right: a `held:` register would have
+            // reintroduced the untriggered state the waiver register exists to replace. A gap worth
+            // recording is worth tracking, so it got an issue.
+            None => {
+                return Outcome::Skip(
+                    "waived: donnabox/bdp-rs#4 -- a limit-1 page carried no `protocol.cursor`, so \
+                     there is no resumption point to feed back. A snapshot pages at the envelope \
+                     (Donna, 2026-11-24), so this is the mechanism being unimplemented rather than \
+                     the case being unwritable, and a client cannot derive one because `Resource` \
+                     carries no ordinal BY DESIGN. Known-uncovered, not unnoticed."
+                        .into(),
+                )
+            }
+        };
+        let first_v = match props(&head[0]) {
+            Ok(v) => v.get("v").and_then(|x| x.as_i64()),
+            Err(o) => return o,
+        };
+        let next = tri!(need(
+            s.revisions(&rid, None, Page { after: Some(cursor), from: None, limit: None }).await,
+            "revisions (resumed)",
+        ));
+        for r in &next {
+            let v = match props(r) {
+                Ok(v) => v.get("v").and_then(|x| x.as_i64()),
+                Err(o) => return o,
+            };
+            if v.is_some() && v == first_v {
+                return Outcome::Fail(format!(
+                    "resuming from the cursor the server returned re-delivered the revision the \
+                     first page already carried (v={v:?}). A page boundary must not overlap, or a \
+                     client paging a snapshot sees the same revision twice."
+                ));
+            }
+        }
+        if next.is_empty() {
+            return Outcome::Fail(
+                "resuming from the first page's cursor returned nothing, but a 3-revision history \
+                 has more after a limit-1 page"
+                    .into(),
+            );
+        }
+        Outcome::Pass
+    })
+}
+
 
 pub fn cases() -> Vec<Case> {
     vec![
@@ -304,6 +374,11 @@ pub fn cases() -> Vec<Case> {
             id: "revision/revisions-never-existed-404",
             requires: Requirements::new(&[Revisions]).versioned(),
             run: revisions_never_existed_404,
+        },
+        Case {
+            id: "revision/revisions-resumes-from-envelope-cursor",
+            requires: Requirements::new(&[Put, Revisions]).versioned(),
+            run: revisions_resumes_from_envelope_cursor,
         },
         Case {
             id: "revision/revisions-survive-delete-with-tombstone",
