@@ -1,5 +1,48 @@
 # BDP Conformance — Status Report
 
+> ## ⚠ THE GRID IN §2 IS STALE. It is the pre-v023 reading.
+>
+> **It reports 28 cases × 13 subjects, totalling 351 / 0 / 143 — that is the MERGE-BASE suite**, and
+> it includes six per-subject rows for `terminus` and `dolt`, two backends that **do not compile**
+> (31 and 9 errors). Those two are why the live matrix is a buildable 3 × 3 rather than 13 subjects.
+> Dated 2026-11-13 and pinned to no code sha, so it stayed unfalsifiable while the suite moved three
+> times underneath it.
+>
+> **The live reading, and re-derive it rather than trusting this line:**
+>
+> ```
+> cargo test -p bdp-conformance --features full-grid -- --nocapture
+> ```
+>
+> At `c41d0cc` (`donnabox/bdp-rs`, branch `connie/v023-coverage`): **424 pass · 0 fail · 98 skip
+> across 9 subjects** (3 backends × 3 transports). Default features run **2** subjects at 110 / 0 / 6.
+> Two vacuity probes report 4/47/7 and 6/40/12 — **those "failures" are the probes working**: a
+> subject that advertises everything and implements nothing must fail, and both enclosing tests pass.
+> Always quote a figure here with its tree, sha, feature set **and subject count**: `406/116` on 9
+> subjects and `351/143` on 13 are different denominators, not better and worse coverage.
+>
+> **Four families are off the core board, for three different reasons and by two different
+> mechanisms.** The reasons live in the probe arms in `src/runner.rs`, which is the version that
+> cannot go stale apart from the code:
+>
+> | family | why it is off | how it skips |
+> |---|---|---|
+> | `apply` | the deferred `batch` pack; resurfaces in stdlib | `not advertised` — the probe runs |
+> | `evaluate` | the deferred `eval = query` pack | `no method` — `Subject` does not mirror it |
+> | `resolve` | **no stated home, held for Donna.** Her rationale was about *alias* resolution; this `resolve` is a batch get | `not advertised` — the probe runs |
+> | `revisions`, `push`, `cancel` | **present on `BdpScope`, outside the capability vocabulary — UNMEASURABLE** | they do not skip; they are not counted at all |
+>
+> That last row is the one no total can hold. Those three methods are **not covered, not skipped and
+> not counted** — invisible, which is indistinguishable from absent in every figure above. They need
+> `PrimitiveCapabilities` variants in `bdp-primitives` before the suite can see them. See
+> `CapKind::ALL` in `src/caps.rs` for the mechanism and the required order.
+>
+> **This banner is a stopgap, not a fix.** A hand-maintained numbers document rots by construction,
+> and re-measuring it by hand would only restart the clock — which is what the date above already
+> did. The settled intent (Lydia, 2026-11-24) is to **generate this report from the suite**, or retire
+> it as a numbers doc and keep it for the prose. Until then, §2 is history and the command above is
+> the truth.
+
 **From:** conformance workstream (session 69d6d7) · **Date:** 2026-11-13
 **Spec pin:** `gastownhall/bdp` spec/nolinks @ `b555931c` (resource-model.md §7-8)
 **Code:** `crates/bdp-conformance` on branch `cleanroom-conformance` (merged `cleanroom-inmem` efca678 — all fixes + AlreadyExists + LimitExceeded emit-wave + inmem backend in)
