@@ -527,14 +527,24 @@ impl ExportRecord {
     /// after — "MUST NOT treat it as whole" is not satisfied by a refusal that has already
     /// written half the stream.
     ///
-    /// Two distinct refusals, with different standing:
+    /// NOT PER DELIVERY. Lydia, on #432 (transport + import-resume), 2026-11-23: the obligation
+    /// attaches to the COMPLETED import. Resume's prefix-accept hands a reader a prefix on
+    /// purpose, so a resuming reader acks intermediate chunks WITHOUT a terminator and calls this
+    /// once, against the delivery that consumed `ExportEnd`. Calling it per chunk would refuse
+    /// exactly what resume is designed to accept.
     ///
-    ///   * The stream does not END with `ExportEnd` — the normative sentence above. An empty
-    ///     stream is this case: it has no terminator at all.
+    /// Three refusals, with three different standings:
+    ///
+    ///   * The stream was CUT before its terminator — the normative sentence above, and the one
+    ///     the conformance suite demands of everyone. An empty stream is this case: no terminator
+    ///     at all.
     ///   * The terminator's `count` disagrees with the records it closes over. The spec says the
-    ///     count is there to make a truncated file detectable, but it says so in DESCRIPTION, not
-    ///     in the normative sentence, so this half is a reader being careful rather than a reader
-    ///     conforming. The conformance suite pins the first and not the second.
+    ///     count is there to make a truncated file detectable, but says so in DESCRIPTION, so this
+    ///     is a reader being careful. Lydia is promoting it to normative in #432, where it defends
+    ///     the implicit record ordinal: two concatenated exports each end with a terminator and
+    ///     give ambiguous stream positions, which is the blind spot the count covers.
+    ///   * The stream carries a record AFTER the terminator. Refused here, demanded of nobody:
+    ///     Lydia reads the normative sentence as being about truncation, which this is not.
     pub fn check_terminated(records: &[Self]) -> Result<u64, String> {
         let declared = match records.last() {
             Some(Self::End(e)) => e.count,

@@ -400,19 +400,34 @@ fn import_is_a_write<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome
 /// refusal has an observable besides its own status: a stream taken as whole writes that id. That
 /// is the "MUST NOT treat it as whole" half, and it is the half a status check misses.
 ///
-/// Two things this case deliberately does NOT pin:
+/// WHICH READER. Lydia, reviewing #432 (transport + import-resume), 2026-11-23: the obligation
+/// attaches to the COMPLETED import, not to each delivery. Resume's prefix-accept hands a reader a
+/// prefix ON PURPOSE, so intermediate chunks are acked without a terminator and truncation is
+/// enforced against the ack that consumed `ExportEnd` (`ImportAck.complete`). This case only ever
+/// hands `import` a whole stream, which is that completed reader — so it stays correct through the
+/// resume re-typing rather than being invalidated by it.
+///
+/// Two things this case deliberately does NOT pin, BOTH of them moving:
 ///
 ///   * WHICH fault a refusal carries. The spec gives `import` 400/409/422 and does not say which
 ///     one truncation is. Any refusal counts; only a refusal that claims the target is absent is
-///     rejected, because that is the backend answering about the wrong thing.
+///     rejected, because that is the backend answering about the wrong thing. Lydia's lean is 400
+///     (#432 reserves 422 for `limit-exceeded`, so this workspace's current 422 would collide with
+///     it) and that one is with Donna, unruled. The readers here hold at 422 until she rules, and
+///     this case is indifferent either way — which is the point of not pinning it.
 ///   * Whether an `ExportEnd` whose `count` disagrees with the records it closes over must ALSO be
-///     refused. That the count exists to make truncation detectable is spec description, not the
-///     normative sentence, so the readers in this workspace do refuse it (unit-tested at
-///     `ExportRecord::check_terminated`) while this case requires it of nobody.
+///     refused. That the count exists to make truncation detectable is spec DESCRIPTION, not the
+///     normative sentence, so the readers here refuse it (unit-tested at
+///     `ExportRecord::check_terminated`) while this case requires it of nobody. Lydia is promoting
+///     it to normative in #432 — it defends the implicit record ordinal, since two concatenated
+///     exports each end with a terminator and give ambiguous stream positions. The demand belongs
+///     here once that text is CUT, not before.
 ///
-/// The "terminator then more" row rests on the sentence's literal text — a stream ending in a
-/// record does not end with `ExportEnd` — rather than on truncation, which it is not. It is called
-/// out here so that a reader who disputes that reading can see exactly which row to argue with.
+/// DROPPED ROW. An earlier version refused a stream carrying a record AFTER the terminator, on the
+/// sentence's literal text. Lydia reads the sentence narrower — terminator-then-more is not
+/// truncation — so the suite no longer demands it. `check_terminated` still refuses such a stream,
+/// which is a reader being careful rather than a reader conforming, in the same bucket as the
+/// count check above.
 fn import_refuses_a_truncated_stream<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome> {
     Box::pin(async move {
         // The framing comes from the subject's OWN export, so the streams below are shapes it
@@ -473,12 +488,6 @@ fn import_refuses_a_truncated_stream<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> Bo
             // No framing at all. A reader that only looks for Record lines accepts this, which is
             // exactly how both readers in this workspace behaved before the check landed.
             ("a bare record, unframed", vec![ExportRecord::Record(aimed_at(&ctx.rid("trbare")))]),
-            // A record AFTER the terminator. Literal reading of the sentence; see the note above.
-            ("terminator then more", vec![
-                ExportRecord::Begin(begin.clone()),
-                ExportRecord::End(ExportEnd { count: 0 }),
-                ExportRecord::Record(aimed_at(&ctx.rid("trafter"))),
-            ]),
         ];
 
         for (label, stream) in truncated {
