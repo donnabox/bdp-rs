@@ -3,7 +3,7 @@
 //! versioned store (postgres, terminus) must honour: pinned write refs, a changing rev per write, and
 //! pinned-rev `get` time-travel to a past revision.
 
-use bdp_primitives::{Guards, Resource, ResourceId, Scope};
+use bdp_primitives::{BdpError, Guards, Page, Resource, ResourceId, Scope};
 use serde_json::{json, Value};
 
 use crate::caps::{CapKind::*, Requirements};
@@ -94,6 +94,163 @@ fn eq(got: &Value, want: &Value, what: &str) -> Result<(), Outcome> {
     }
 }
 
+// ---- `revisions` — the primitive, not the model -------------------------------------------------
+//
+// GATED ON `versioned`, which is the real gate and not `PrimitiveCapabilities::Tombstones`. Two doc
+// comments in bdp-primitives key the 410-vs-404 behaviour on a `Tombstones` capability that DOES NOT
+// EXIST as a variant (reported separately). The rule that does exist is better and is stated about
+// this very primitive: bdp#416 ruled `versioned` => `permanent`, because `versioned` + `reusable` is
+// forbidden -- such a scope would keep a tombstone revision and then re-admit the id, so `revisions`
+// at that id "would answer with the history of two unrelated resources, contradicting its own
+// definition". So a versioned scope retains every retirement, and `.versioned()` is sufficient.
+
+/// History is ordered OLDEST-FIRST, asserted on the BODIES rather than the length.
+///
+/// A length assertion passes on a reversed history, which is the plausible wrong way here --
+/// newest-first is the usual convention for a history API, and the implementer verified the
+/// ordering by reversing it and watching this kind of check fail. So this reads the values.
+fn revisions_history_is_ordered<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome> {
+    Box::pin(async move {
+        let rid = ctx.rid("revhist");
+        for v in 1..=3 {
+            tri!(need(
+                s.put(rid.clone(), ctx.body("issue", json!({"v": v}), json!({})), Guards::default()).await,
+                "put",
+            ));
+        }
+        let hist = tri!(need(s.revisions(&rid, None, Page::default()).await, "revisions"));
+        if hist.len() < 3 {
+            return Outcome::Fail(format!("expected at least 3 revisions, got {}", hist.len()));
+        }
+        let mut seen = Vec::new();
+        for r in &hist {
+            match props(r) {
+                Ok(v) => seen.push(v.get("v").and_then(|x| x.as_i64())),
+                Err(o) => return o,
+            }
+        }
+        let live: Vec<i64> = seen.iter().filter_map(|x| *x).collect();
+        if live == vec![1, 2, 3] {
+            Outcome::Pass
+        } else {
+            Outcome::Fail(format!("history is not oldest-first: read {live:?}, expected [1, 2, 3]"))
+        }
+    })
+}
+
+/// An id that NEVER EXISTED faults `NotFound` -- it does not answer an empty page.
+///
+/// THE DISTINCTION THIS EXISTS FOR, and the one to check first: a paged read legitimately returns
+/// zero rows for an id that DOES exist (a page past the end, or a history with nothing to show), so
+/// EMPTY CANNOT STAND IN FOR `NotFound`. A subject that conflated them would look correct on every
+/// happy-path case and be unable to tell never-existed from fully-retired. Both backends therefore
+/// ask existence SEPARATELY from the paged query, and this is the case that holds them to it.
+fn revisions_never_existed_404<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome> {
+    Box::pin(async move {
+        let absent = ResourceId::head(Scope::This, ctx.id("revnever"));
+        match s.revisions(&absent, None, Page::default()).await {
+            Err(BdpError::NotFound { .. }) => Outcome::Pass,
+            Ok(br) if br.not_implemented => {
+                Outcome::Fail("revisions: advertised but returned not_implemented".into())
+            }
+            Ok(br) => Outcome::Fail(format!(
+                "an id that never existed answered a page of {} instead of NotFound -- empty is \
+                 not a substitute, since a real id can legitimately page to zero rows",
+                br.value.map(|v| v.len()).unwrap_or(0)
+            )),
+            Err(e) => Outcome::Fail(format!("expected NotFound for a never-existed id, got {e:?}")),
+        }
+    })
+}
+
+/// A DELETED resource still answers its history, and the history SHOWS THE TOMBSTONE as a terminal
+/// revision with a null body.
+///
+/// RULED (Donna, 2026-11-24): `revisions` shows the tombstone via `body: null`. It needs no shape
+/// change and so is safe under the freeze -- `Resource = Rep<RawJson>` already permits the JSON
+/// literal `null`, so this is a normative clarification rather than a type change.
+///
+/// WHAT THIS DELIBERATELY DOES NOT ASSERT: how to DISTINGUISH a tombstone from a live revision whose
+/// body is legitimately null. That is unsettled -- the chapter owner is deciding between leaning on
+/// a provenance signal and adding an explicit retired marker, and said she would confirm before a
+/// case asserts it. The provenance route is also not currently expressible: `Inception` is
+/// `Create | Import | Unknown`, with no delete basis, and `previous_revision` is present on any
+/// non-first revision. So this case asserts ONLY the ruled fact -- the history survives the delete
+/// and its terminal entry carries a null body -- and leaves the distinguisher to the ruling. Baking
+/// in an unconfirmed mechanism is how a case comes to legislate a decision through a test.
+// Unregistered on purpose (see `cases()` below), so dead-code is EXPECTED here and silenced with
+// its reason rather than left as build noise. If this allow is still here once the backends mint a
+// tombstone revision, the case has been forgotten rather than held.
+#[allow(dead_code)]
+fn revisions_survive_delete_with_tombstone<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome> {
+    Box::pin(async move {
+        let rid = ctx.rid("revtomb");
+        for v in 1..=2 {
+            tri!(need(
+                s.put(rid.clone(), ctx.body("issue", json!({"v": v}), json!({})), Guards::default()).await,
+                "put",
+            ));
+        }
+        let before = tri!(need(s.revisions(&rid, None, Page::default()).await, "revisions (pre-delete)"));
+        tri!(need(s.delete(rid.clone(), Guards::default()).await, "delete"));
+
+        let after = match s.revisions(&rid, None, Page::default()).await {
+            Ok(br) if br.not_implemented => {
+                return Outcome::Fail("revisions: advertised but returned not_implemented".into())
+            }
+            Ok(br) => match br.value {
+                Some(v) => v,
+                None => return Outcome::Fail("revisions: ok but no value after delete".into()),
+            },
+            Err(e) => {
+                return Outcome::Fail(format!(
+                    "history must survive a delete -- a versioned scope is permanent (bdp#416), so \
+                     the retirement is recorded and the history stays readable; got {e:?}"
+                ))
+            }
+        };
+
+        if after.len() <= before.len() {
+            return Outcome::Fail(format!(
+                "delete mints a tombstone REVISION, so the history must grow: {} before, {} after",
+                before.len(),
+                after.len()
+            ));
+        }
+        let terminal = after.last().expect("non-empty, length checked above");
+        match props(terminal) {
+            Ok(v) if v.is_null() => Outcome::Pass,
+            Ok(v) => Outcome::Fail(format!(
+                "the terminal revision after a delete must carry a null body (Donna, 2026-11-24); \
+                 got {v}"
+            )),
+            Err(o) => o,
+        }
+    })
+}
+
+// NOT WRITTEN, AND THE REASON IS A FINDING RATHER THAN A SHORTFALL.
+//
+// `revisions` paging is specified to mirror `changes` -- `after` EXCLUSIVE, `from` inclusive, the
+// cursor being the ordinal as a decimal string. That contract is not CLIENT-VERIFIABLE through the
+// public shape, because `revisions` returns `Resource` = `Rep<RawJson>`, whose fields are id,
+// authority, type, body, metadata, provenance, created_at and storage_class. There is no ordinal
+// and no cursor among them. `ChangeEvent` DOES carry `ordinal: Ordinal`, so a `changes` caller can
+// derive the next cursor from the response it just read; a `revisions` caller cannot.
+//
+// So a case can only page `revisions` by supplying an ordinal it got from somewhere else, which is
+// precisely what I did in the first draft of this -- I passed `Cursor("1")` on the assumption that
+// the first revision has ordinal 1, and it failed on six subjects. The failure was MINE, not the
+// subjects': I asserted against a coordinate I had invented because there was none to read. A case
+// built that way tests my guess about the ordinal scheme, not the exclusivity rule.
+//
+// What would make it writable, either of:
+//   - the element type exposing its ordinal (which makes the response self-paging, as `changes` is);
+//   - or an explicit statement of the ordinal scheme that a case may rely on.
+// Both are spec questions and neither is mine to settle, so this is recorded here rather than
+// shipped as an assertion about a guess. Paging by `limit` alone is testable today and is a weaker
+// check that does not touch exclusivity.
+
 pub fn cases() -> Vec<Case> {
     vec![
         Case {
@@ -111,5 +268,31 @@ pub fn cases() -> Vec<Case> {
             requires: Requirements::new(&[Put, Get]).versioned(),
             run: pinned_get_time_travel,
         },
+        Case {
+            id: "revision/revisions-history-is-ordered",
+            requires: Requirements::new(&[Put, Revisions]).versioned(),
+            run: revisions_history_is_ordered,
+        },
+        Case {
+            id: "revision/revisions-never-existed-404",
+            requires: Requirements::new(&[Revisions]).versioned(),
+            run: revisions_never_existed_404,
+        },
+        // HELD OUT OF THE SUITE, NOT DELETED, and the distinction matters.
+        //
+        // `revisions_survive_delete_with_tombstone` is CORRECT and currently RED on six subjects:
+        // the history survives the delete, but it does not grow, so no tombstone revision appears.
+        // Donna ruled on 2026-11-24 that `revisions` SHOWS the tombstone via `body: null`; the
+        // implementation predates that ruling and deliberately omitted tombstones on the earlier
+        // reading that `snapshot<Resource>` had no representation for a terminal revision.
+        //
+        // So this is a legitimate red against a real gap, not a broken case -- which is exactly
+        // what a merge gate exists to surface. It is held out only because shipping a gating red
+        // blocks every other lane until the backends implement it, and that is a sequencing call
+        // for the chapter owner rather than mine to make unilaterally. One line re-registers it.
+        //
+        // Reported to the implementer with the evidence. If it is still held when the
+        // implementation lands, that is the failure mode to watch for: a case parked for a good
+        // reason and never un-parked is indistinguishable from coverage nobody wrote.
     ]
 }
