@@ -105,6 +105,61 @@ fn list_conjunction_filter<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, O
     })
 }
 
+/// Every root member core.lumen L1243 names is addressable by a filter.
+///
+/// L1243 is normative and already on main: "Field paths are root-addressed `FieldPath` ARRAYS
+/// (`["body","status"]`, `["metadata","x"]`, `["type"]`) — ... the first segment selects the root
+/// member (`body`/`metadata`/`type`/`authority`)". Only `body` and `metadata` were ever exercised,
+/// by this module and by every precondition case, so on two of three backends `["type"]` and
+/// `["authority","id"]` matched NOTHING and a green grid said otherwise. Each root is conjoined
+/// with the marker so the filter is isolated to this case's own resource.
+///
+/// WHAT THIS CASE DOES NOT PIN, and deliberately:
+///   * a first segment that is NOT a root member (`["status"]`) — fs no-matches, inmem and postgres
+///     fall back to body-relative, and which is correct is an open ruling;
+///   * whether the root set is CLOSED to these four or extends to the representation's other
+///     top-level members (`id`, `createdAt`, which fs allows) — the same ruling's second half.
+/// Asserting either would freeze an answer nobody has given yet.
+fn filter_addresses_named_roots<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome> {
+    Box::pin(async move {
+        let marker = ctx.id("mk").0.to_string();
+        let rid = ctx.rid("roots");
+        // `ctx.body` names the type "issue" and sets authority to BeadType:issue, so the two
+        // non-body roots have known values to match against.
+        // Not `marked`, which leaves metadata empty — the `metadata` root needs a value of its own
+        // to be addressable at all.
+        let body = ctx.body(
+            "issue",
+            json!({"status": "open", "marker": marker.clone()}),
+            json!({"marker": marker.clone()}),
+        );
+        tri!(need(s.put(rid.clone(), body, Guards::default()).await, "put"));
+
+        let marker_cond =
+            ListCondition::Compare { field: fp(&["body", "marker"]), op: CompareOp::Eq, value: raw(json!(marker)) };
+
+        for (label, field, want) in [
+            ("body", fp(&["body", "status"]), json!("open")),
+            ("metadata", fp(&["metadata", "marker"]), json!(marker.clone())),
+            ("type", fp(&["type"]), json!("issue")),
+            ("authority", fp(&["authority", "id"]), json!("BeadType:issue")),
+        ] {
+            let filter = Filter(vec![
+                marker_cond.clone(),
+                ListCondition::Compare { field, op: CompareOp::Eq, value: raw(want.clone()) },
+            ]);
+            let ids = tri!(need(s.list(&filter, Page::default()).await, &format!("list(root {label})")));
+            if !ids.iter().any(|i| i.id == rid.id) {
+                return Outcome::Fail(format!(
+                    "a filter on the `{label}` root did not reach the resource; L1243 names it a root \
+                     member, so `{want}` must match (got {ids:?})"
+                ));
+            }
+        }
+        Outcome::Pass
+    })
+}
+
 /// list paging respects `limit`: a limit of 1 over a 2-match filter returns a single (matching) id.
 fn list_paging_limit<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome> {
     Box::pin(async move {
@@ -201,6 +256,7 @@ pub fn cases() -> Vec<Case> {
     vec![
         Case { id: "query/list-returns-matching-ids", requires: r(&[List, Put]), run: list_returns_matching_ids },
         Case { id: "query/list-conjunction-filter", requires: r(&[List, Put]), run: list_conjunction_filter },
+        Case { id: "query/filter-addresses-named-roots", requires: r(&[List, Put]), run: filter_addresses_named_roots },
         Case { id: "query/list-paging-limit", requires: r(&[List, Put]), run: list_paging_limit },
         Case { id: "query/changes-records-put", requires: r(&[Changes, Put]), run: changes_records_put },
         Case { id: "query/changes-ordinals-monotonic", requires: r(&[Changes, Put]), run: changes_ordinals_monotonic },

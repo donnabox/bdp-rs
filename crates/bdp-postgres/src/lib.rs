@@ -707,24 +707,45 @@ fn rfc3339(ts: &str) -> String {
     format!("{t}Z")
 }
 
-/// A `FieldPath` -> (jsonb column, postgres text-array path literal). ROOT-ADDRESSED (0.2.3): the
-/// first segment names the envelope member — `body` or `metadata` — exactly as the JSON Pointer
-/// `/body/status` does, and the rest is the jsonb path for `#>>`/`#>`. A path with no recognized
-/// root member is read against the body, which is where a domain field lives.
+/// A `FieldPath` -> (a jsonb SQL EXPRESSION, postgres text-array path literal). ROOT-ADDRESSED
+/// (0.2.3): the first segment names the envelope member and the rest is the jsonb path for
+/// `#>>`/`#>`.
+///
+/// It returns an expression rather than a column name because only two of the four roots ARE
+/// columns. core.lumen L1243 names all four — `body`, `metadata`, `type`, `authority` — and gives
+/// `["type"]` as its own example, but `type` is the scalar `kind` column and `authority` is the
+/// stored `(type_scope, type_id)` pair, so neither can be a jsonb column reference. Both are lifted
+/// into jsonb here, which keeps ONE mechanism for every root and leaves `#>`/`#>>` working for the
+/// `has`/`missing` arms as much as for `compare`.
+///
+/// Until this, `["type"]` and `["authority","id"]` matched NOTHING on this backend while fs matched
+/// both correctly — two of four named roots unreachable, and no case noticed because every list
+/// case in the suite addresses `["body", ..]`.
 ///
 /// The `body` member lives in the `properties` COLUMN: that spelling is pre-0.2.3 and stays, because
 /// it is internal and mapped at the trait boundary. The filter grammar's root was the last place the
 /// old spelling was externally visible — the 0.2.2 pass renamed the trait field but not this.
-fn pg_path(field: &FieldPath) -> (&'static str, String) {
+fn pg_path(field: &FieldPath) -> (String, String) {
     let segs = &field.0;
-    let (col, rest): (&'static str, &[String]) = match segs.first().map(String::as_str) {
-        Some("metadata") => ("metadata", &segs[1..]),
-        Some("body") => ("properties", &segs[1..]),
-        _ => ("properties", &segs[..]),
+    // `scope` is omitted when absent so the object matches what fs exposes; `jsonb_build_object`
+    // would otherwise carry an explicit `"scope": null`.
+    const AUTHORITY: &str = "(case when type_id is null or type_id = '' then 'null'::jsonb \
+         when type_scope is null then jsonb_build_object('id', type_id) \
+         else jsonb_build_object('scope', type_scope, 'id', type_id) end)";
+    let (expr, rest): (String, &[String]) = match segs.first().map(String::as_str) {
+        Some("metadata") => ("metadata".to_string(), &segs[1..]),
+        Some("body") => ("properties".to_string(), &segs[1..]),
+        Some("type") => ("to_jsonb(kind)".to_string(), &segs[1..]),
+        Some("authority") => (AUTHORITY.to_string(), &segs[1..]),
+        // A first segment that is NOT a root member falls back to body-relative. This is what
+        // L1243 forbids, and it is left alone DELIBERATELY: whether a non-member first segment
+        // should fault 400 or no-match (as fs does) is an open ruling, and answering it here would
+        // freeze one side. The arms above are not part of that question.
+        _ => ("properties".to_string(), &segs[..]),
     };
     // cleanroom: path segments are structural identifiers from a trusted filter DU; a production
     // impl would pass the path as a `$n::text[]` param rather than interpolate.
-    (col, format!("{{{}}}", rest.join(",")))
+    (expr, format!("{{{}}}", rest.join(",")))
 }
 
 /// A JSON value -> the text form `#>>` returns (a string field yields the unquoted string).
@@ -1154,8 +1175,12 @@ impl BdpScope for PgScope {
         }
         let limit_sql = page.limit.map(|n| format!(" limit {n}")).unwrap_or_default();
         let sql = format!(
+            // `type_scope` and `type_id` are projected because a filter may address the
+            // `authority` root, which `pg_path` lowers to an expression over that pair. They were
+            // absent while only body/metadata were reachable, so a filter naming a root the spec
+            // defines produced a bare SQL error rather than a miss.
             "with current as ( \
-                select distinct on (id) id, rev, op, properties, metadata, kind \
+                select distinct on (id) id, rev, op, properties, metadata, kind, type_scope, type_id \
                 from resources where scope = $1 order by id, ordinal desc \
              ) select id, rev from current where op <> 'delete'{where_sql} order by id{limit_sql}"
         );

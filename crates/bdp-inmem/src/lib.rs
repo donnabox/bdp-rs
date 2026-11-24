@@ -638,7 +638,7 @@ fn check_guards(head: &Option<Row>, target: &ResourceId, guards: &Guards) -> Res
         let meta: serde_json::Value =
             serde_json::from_str(h.metadata.as_deref().unwrap_or("{}")).unwrap_or(serde_json::Value::Null);
         for cond in conds {
-            if !matches_condition(&props, &meta, &h.kind, cond)? {
+            if !matches_condition(&props, &meta, &h.kind, &authority_value(h), cond)? {
                 return Err(BdpError::PreconditionFailed {
                     id: target.clone(),
                     detail: "precondition: filter not satisfied by the current resource".into(),
@@ -728,11 +728,46 @@ fn civil_from_days(z0: i64) -> (i64, u32, u32) {
 /// (Pre-0.2.3 the root member was spelled `properties`. The 0.2.2 pass renamed the trait field but
 /// not the filter grammar, so this rooting was the last place the old spelling was externally
 /// visible; the storage column keeps the old name, which is internal and mapped at the boundary.)
-fn field_value(props: &serde_json::Value, meta: &serde_json::Value, field: &FieldPath) -> Option<serde_json::Value> {
+/// The `authority` root as json: `{scope?, id}` from the stored (type_scope, type_id) pair, the
+/// same members fs exposes in its query doc, so `["authority","id"]` resolves identically on both.
+/// `null` when the resource is ad-hoc / duck-typed, which is also what fs stores.
+fn authority_value(row: &Row) -> serde_json::Value {
+    match &row.type_id {
+        Some(tid) if !tid.is_empty() => {
+            let mut m = serde_json::Map::new();
+            if let Some(s) = &row.type_scope {
+                m.insert("scope".into(), serde_json::Value::String(s.clone()));
+            }
+            m.insert("id".into(), serde_json::Value::String(tid.clone()));
+            serde_json::Value::Object(m)
+        }
+        _ => serde_json::Value::Null,
+    }
+}
+
+fn field_value(
+    props: &serde_json::Value,
+    meta: &serde_json::Value,
+    type_path: &str,
+    authority: &serde_json::Value,
+    field: &FieldPath,
+) -> Option<serde_json::Value> {
     let segs = &field.0;
+    // `type` and `authority` are stored as scalar columns, not inside a json doc, so they are lifted
+    // into json values here. core.lumen L1243 names all FOUR roots and gives `["type"]` as its own
+    // example; only `body` and `metadata` used to resolve, which left two named roots unreachable —
+    // a filter on `["type"]` matched NOTHING on this backend while fs matched correctly.
+    let type_v = serde_json::Value::String(type_path.to_string());
     let (doc, rest): (&serde_json::Value, &[String]) = match segs.first().map(String::as_str) {
         Some("metadata") => (meta, &segs[1..]),
         Some("body") => (props, &segs[1..]),
+        Some("type") => (&type_v, &segs[1..]),
+        Some("authority") => (authority, &segs[1..]),
+        // A first segment that is NOT a root member falls back to body-relative. This is the
+        // behaviour core.lumen L1243 forbids, and it is left alone DELIBERATELY: what a non-member
+        // first segment should do (fault 400, or no-match as fs does) is an open ruling, and
+        // changing it here would freeze one answer. The two arms above are not part of that
+        // question — L1243 states those roots resolve.
         _ => (props, &segs[..]),
     };
     let mut cur = doc;
@@ -773,11 +808,12 @@ fn matches_condition(
     props: &serde_json::Value,
     meta: &serde_json::Value,
     kind: &str,
+    authority: &serde_json::Value,
     cond: &ListCondition,
 ) -> Result<bool, BdpError> {
     Ok(match cond {
         ListCondition::Compare { field, op, value } => {
-            let lhs = field_value(props, meta, field).and_then(|v| text_of(&v));
+            let lhs = field_value(props, meta, kind, authority, field).and_then(|v| text_of(&v));
             let lhs = match lhs {
                 Some(t) => t,
                 None => return Ok(false), // null LHS → SQL null → not matched
@@ -794,7 +830,7 @@ fn matches_condition(
             }
         }
         ListCondition::Matches { field, pattern, using } => {
-            let lhs = match field_value(props, meta, field).and_then(|v| text_of(&v)) {
+            let lhs = match field_value(props, meta, kind, authority, field).and_then(|v| text_of(&v)) {
                 Some(t) => t,
                 None => return Ok(false),
             };
@@ -805,9 +841,9 @@ fn matches_condition(
             }
         }
         ListCondition::Has { field } => {
-            matches!(field_value(props, meta, field).and_then(|v| text_of(&v)), Some(t) if !t.is_empty())
+            matches!(field_value(props, meta, kind, authority, field).and_then(|v| text_of(&v)), Some(t) if !t.is_empty())
         }
-        ListCondition::Missing { field } => field_value(props, meta, field).and_then(|v| text_of(&v)).is_none(),
+        ListCondition::Missing { field } => field_value(props, meta, kind, authority, field).and_then(|v| text_of(&v)).is_none(),
         ListCondition::IsType { r#type, exact } => {
             let t = &r#type.0;
             if *exact {
@@ -1238,7 +1274,7 @@ impl BdpScope for InMemScope {
                 serde_json::from_str(row.metadata.as_deref().unwrap_or("{}")).unwrap_or(serde_json::Value::Null);
             let mut keep = true;
             for cond in &filter.0 {
-                if !matches_condition(&props, &meta, &row.kind, cond)? {
+                if !matches_condition(&props, &meta, &row.kind, &authority_value(row), cond)? {
                     keep = false;
                     break;
                 }
