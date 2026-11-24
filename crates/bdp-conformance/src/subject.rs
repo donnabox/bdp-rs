@@ -3,9 +3,9 @@
 //! `RemoteScope` plug in unchanged. Futures are non-`Send` by design (crate docs).
 
 use bdp_primitives::{
-    BdpError, BdpResult, BdpScope, ChangeEvent, CreateBody, ExportRecord, Filter, Guards, Id,
-    ImportReport, ImportStrategy, JsonPatch, Page, PrimitiveCapabilities, Resource,
-    ResolvedResource, ResourceId, ScopeCapabilities, Selector, Write,
+    BdpError, BdpResult, BdpScope, CallValue, ChangeEvent, CreateBody, ExportRecord, Filter, Guards,
+    Id, ImportReport, ImportStrategy, JsonPatch, Outcome, Page, PrimitiveCapabilities, RawJson,
+    Refusal, Request, Resource, ResolvedResource, ResourceId, ScopeCapabilities, Selector, Write,
 };
 
 use crate::BoxFut;
@@ -65,6 +65,28 @@ pub trait Subject: Send + Sync {
     /// nothing about the returned report.
     fn import<'a>(&'a self, records: &'a [ExportRecord], strategy: ImportStrategy)
         -> BoxFut<'a, R<ImportReport>>;
+
+    /// pull — read a channel's events (core.lumen#pull).
+    ///
+    /// MIRRORED, NOT NEW. The cases for this already exist and were skipping as
+    /// `not probeable: the Subject trait exposes no pull method` — 9 rows across the 9-subject
+    /// grid. `Subject` is a blanket impl over `BdpScope`, so a method landing on `BdpScope` does
+    /// not reach the suite by itself; this mirror is the gate.
+    fn pull<'a>(
+        &'a self,
+        channel: &'a ResourceId,
+        page: Page,
+        filter: Option<&'a Filter>,
+        sel: Option<&'a Selector>,
+    ) -> BoxFut<'a, R<Vec<RawJson>>>;
+
+    /// call — invoke an operation (core.lumen#call).
+    ///
+    /// Also 9 previously-unprobeable rows. The return is an `Outcome`, not a `Result`: a domain
+    /// failure rides the outcome rather than the error channel, so a case asserting "it faulted"
+    /// has to read the arm and not merely the `Err`.
+    fn call<'a>(&'a self, operation: &'a ResourceId, request: Request)
+        -> BoxFut<'a, R<Outcome<CallValue, Refusal>>>;
 }
 
 impl<S: BdpScope + ?Sized> Subject for S {
@@ -125,5 +147,20 @@ impl<S: BdpScope + ?Sized> Subject for S {
     fn import<'a>(&'a self, records: &'a [ExportRecord], strategy: ImportStrategy)
         -> BoxFut<'a, R<ImportReport>> {
         Box::pin(BdpScope::import(self, records, strategy))
+    }
+
+    fn pull<'a>(
+        &'a self,
+        channel: &'a ResourceId,
+        page: Page,
+        filter: Option<&'a Filter>,
+        sel: Option<&'a Selector>,
+    ) -> BoxFut<'a, R<Vec<RawJson>>> {
+        Box::pin(BdpScope::pull(self, channel, page, filter, sel))
+    }
+
+    fn call<'a>(&'a self, operation: &'a ResourceId, request: Request)
+        -> BoxFut<'a, R<Outcome<CallValue, Refusal>>> {
+        Box::pin(BdpScope::call(self, operation, request))
     }
 }

@@ -3,7 +3,7 @@
 use bdp_primitives::{
     Guards,
     BdpError, BdpResult, CreateBody, Cursor, ExportBegin, ExportEnd, ExportRecord, Id, Filter,
-    ImportStrategy, Page, RawJson, ResourceId, Scope, Write,
+    ImportStrategy, Page, RawJson, Request, ResourceId, Scope, Write,
 };
 use bytes::Bytes;
 
@@ -133,17 +133,42 @@ async fn capability_checks(s: &dyn Subject, caps: &CapSet, ctx: &Ctx) -> Vec<(St
                 ];
                 pick(adv, &s.import(&framed, ImportStrategy::SetCurrent).await)
             }
-            // THE CAPABILITY VOCABULARY IS STILL WIDER THAN THE TESTABLE SURFACE. `CapKind` carries
-            // all 14 families and `gate` will honour a case that requires any of them, but
-            // `Subject` has no method for these three, so nothing here can reach them — not a
-            // probe, and not a case either.
+            // READ-ONLY, and the id is a PROBE resource rather than a real channel: `pull` on an
+            // id that is not a channel cannot stream anything, which is what makes it benign. The
+            // probe asks "is this reachable at all", never "does the framing hold" — `pull`'s
+            // `source` framing is still moving with import's resume work, so a probe that asserted
+            // shape would have to churn with it.
+            Pull => {
+                let channel = ctx.rid("p");
+                pick(adv, &s.pull(&channel, Page::default(), None, None).await)
+            }
+            // `call` INVOKES, so the benign probe is the one that cannot dispatch: the id is a
+            // probe resource, not an operation, so resolution fails PRE-dispatch and nothing runs.
+            // That is the read-only equivalent for an op whose whole purpose is a side effect —
+            // a probe pointed at a real operation would execute it before any case ran.
+            //
+            // Both classifications hold on that: an advertised `call` answers the unresolvable
+            // operation with a bare Problem (`Err`), which `implemented` accepts, while an
+            // unadvertised one reaches `BdpScope::call`'s default and answers `not_implemented`,
+            // which is what `absent` requires.
+            Call => {
+                let operation = ctx.rid("p");
+                let request = Request(RawJson(Bytes::from_static(b"{}")));
+                pick(adv, &s.call(&operation, request).await)
+            }
+            // THE CAPABILITY VOCABULARY IS STILL WIDER THAN THE TESTABLE SURFACE, and for
+            // `evaluate` that is now a RULING rather than a gap. `CapKind` carries all 14 families
+            // and `gate` will honour a case that requires any of them, but `evaluate` is the
+            // deferred `eval = query` stdlib pack — core.lumen §3.3 indexes thirteen primitives and
+            // `evaluate` is not among them. So mirroring it into `Subject` would author CORE
+            // conformance coverage for a feature core does not define (Lydia, 2026-11-24). It comes
+            // off the core board with `apply` and `resolve`, not into it.
             //
             // Reported as a Skip carrying the reason, not swallowed by a `_ => continue`. A Skip
             // lands in the grid's own counts, so the hole is something a reader can see rather than
             // something they have to go looking for. Export and Import were in this bucket until
-            // `Subject` grew them; these three wait because their surface is still moving — import
-            // gaining resume re-types `pull`'s `source` framing alongside it.
-            Pull | Evaluate | Call => {
+            // `Subject` grew them, and `Pull` and `Call` left it the same way, just above.
+            Evaluate => {
                 let state = if adv { "advertised" } else { "not advertised" };
                 Outcome::Skip(format!(
                     "not probeable: {k:?} is {state} by the subject, but the Subject trait exposes \
