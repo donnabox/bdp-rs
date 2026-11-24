@@ -580,6 +580,56 @@ impl ExportRecord {
     }
 }
 
+// ---- push: the channel append, and the acknowledgement shape import now mirrors ----------------
+//
+// Modelled field-for-field from rc1 (`bdp-core-0.2.3-rc1` = 33dc2f2e), core.lumen#PushEvent /
+// #PushAck / #PushResult, and nothing is invented here — these are the first types in this crate
+// written from a frozen declaration rather than drafted ahead of one.
+//
+// WORTH KNOWING WHERE ELSE THIS SHAPE GOES: rc1 defines `ImportAck` as mirroring `PushAck`, and
+// `ImportResult` as `PushResult` "with an added hard-reject arm" (`Conflicted`). So modelling push
+// first is most of modelling import's new return type, and the two must not drift — if these three
+// change, `import`'s do too.
+
+/// One event offered to `push`. An `ordinal` present makes the append KEYED and therefore
+/// idempotent: first-write-wins, and a re-push of that ordinal is a benign no-op reported
+/// `Deduped`. Absent, the channel assigns the ordinal and reports `Accepted`.
+#[derive(Clone, Debug)]
+pub struct PushEvent {
+    pub ordinal: Option<Ordinal>,
+    /// The payload — the channel's own `pushSchema` type, which core does not interpret.
+    pub body: RawJson,
+}
+
+/// What `push` returns. A SHORT `results` with `credit: 0` and a deferred tail is NORMAL FLOW, not
+/// an error — that distinction is normative and it is the one a caller gets wrong: backpressure is
+/// soft and temporal, while `LimitExceeded` (422) is the hard refusal of a request over a static
+/// bound, fixed by shrinking it. Conflating them turns a retry into a failure or a failure into an
+/// infinite retry.
+#[derive(Clone, Debug)]
+pub struct PushAck {
+    /// The high-water ordinal durably appended by this call; the pusher re-offers from
+    /// `acceptedThrough + 1`.
+    pub accepted_through: Ordinal,
+    /// Per offered event, in order.
+    pub results: Vec<PushResult>,
+    /// How many more events the channel will take right now; `0` means hold and retry.
+    pub credit: u64,
+    /// Seconds to wait before re-offering the deferred tail (maps to HTTP `Retry-After`).
+    pub retry_after: Option<u64>,
+}
+
+/// The fate of one offered event. Three arms, and `import`'s mirror adds a fourth
+/// (`Conflicted` — processed but not applied), which is the only difference between them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PushResult {
+    Accepted { ordinal: Ordinal },
+    /// Already present at this ordinal — an idempotent re-push, success rather than fault.
+    Deduped { ordinal: Ordinal },
+    /// Not accepted on this call (backpressure); re-offer after `retry_after`.
+    Deferred,
+}
+
 /// How `import` applies the stream: set current state, or replay history to rebuild the chain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ImportStrategy {
@@ -881,9 +931,34 @@ pub trait BdpScope: Send + Sync {
         Ok(BdpResult::not_implemented())
     }
 
+    /// revisions — the history of ONE resource: id-targeted like `get`, list-shaped like `list`
+    /// (core.lumen#revisions). `selector` controls the payload per revision, ids-only vs full
+    /// representations; the return is a snapshot either way.
+    ///
+    /// Distinct from `export(revisions: true)`, which is every resource's full history as a backup
+    /// stream. This is one resource's chain, paged.
+    async fn revisions(&self, _resource: &ResourceId, _selector: Option<&Selector>, _page: Page)
+        -> Result<BdpResult<Vec<Resource>>, BdpError> {
+        Ok(BdpResult::not_implemented())
+    }
+
     /// export — bulk read as a stream of `ExportRecord`s (`revisions` = full-history backup).
     async fn export(&self, _filter: &Filter, _selector: Option<&Selector>, _revisions: bool, _page: Page)
         -> Result<BdpResult<Vec<ExportRecord>>, BdpError> {
+        Ok(BdpResult::not_implemented())
+    }
+
+    /// push — append events to a Channel (core.lumen#push). Non-blocking by design: the channel
+    /// takes a PREFIX up to its current admission credit, marks the rest `Deferred`, and the pusher
+    /// re-offers from `accepted_through + 1`. The pusher owns the pump; the channel initiates
+    /// nothing.
+    ///
+    /// A SHORT `results` IS NOT A FAILURE. Backpressure is soft and temporal — see [`PushAck`] —
+    /// and an implementation that raises `LimitExceeded` for it, or a caller that treats it as
+    /// fatal, has conflated it with the hard 422. Valid on a `sink`/`duplex` channel; a `source`
+    /// faults `channel-not-pushable`, and a terminal channel faults.
+    async fn push(&self, _channel: &ResourceId, _events: &[PushEvent])
+        -> Result<BdpResult<PushAck>, BdpError> {
         Ok(BdpResult::not_implemented())
     }
 
@@ -943,6 +1018,18 @@ pub trait BdpScope: Send + Sync {
     /// Problem — the outer `Err(BdpError)` — and carries no `Outcome`.
     async fn call(&self, _operation: &ResourceId, _request: Request)
         -> Result<BdpResult<Outcome<CallValue, Refusal>>, BdpError> {
+        Ok(BdpResult::not_implemented())
+    }
+
+    /// cancel — kill -9 on a running `AsyncResult` (core.lumen#cancel): settle it as `canceled` and
+    /// run NO compensation. The graceful path is the scheduler's, not this.
+    ///
+    /// The normative half worth keeping in view: effects the operation ALREADY produced are not
+    /// undone and stay findable via `causedBy`. So this is not a rollback and must not be
+    /// implemented as one — a `cancel` that tidied up would be a different primitive with the same
+    /// name. Returns the async result PINNED at the revision the cancellation minted.
+    async fn cancel(&self, _async_result: &ResourceId)
+        -> Result<BdpResult<ResourceId>, BdpError> {
         Ok(BdpResult::not_implemented())
     }
 }
