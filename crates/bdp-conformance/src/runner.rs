@@ -162,7 +162,7 @@ async fn capability_checks(s: &dyn Subject, caps: &CapSet, ctx: &Ctx) -> Vec<(St
                     ExportRecord::Begin(ExportBegin { cursor: Cursor(Bytes::from_static(b"probe")) }),
                     ExportRecord::End(ExportEnd { count: 0 }),
                 ];
-                pick(adv, &s.import(&framed, ImportStrategy::SetCurrent).await)
+                pick(adv, &s.import(&framed, ImportStrategy::default()).await)
             }
             // READ-ONLY, and the id is a PROBE resource rather than a real channel: `pull` on an
             // id that is not a channel cannot stream anything, which is what makes it benign. The

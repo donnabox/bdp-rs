@@ -4,7 +4,7 @@
 
 use bdp_primitives::{
     BdpError, BdpResult, BdpScope, CallValue, ChangeEvent, CreateBody, ExportRecord, Filter, Guards,
-    Id, ImportReport, ImportStrategy, JsonPatch, Outcome, Page, PrimitiveCapabilities, RawJson,
+    Id, ImportAck, ImportStrategy, JsonPatch, Outcome, Page, PrimitiveCapabilities, RawJson,
     PushAck, PushEvent, Refusal, Request, Resource, ResolvedResource, ResourceId, ScopeCapabilities,
     Selector, Write,
 };
@@ -60,12 +60,12 @@ pub trait Subject: Send + Sync {
     /// import — the bulk WRITE side.
     ///
     /// EXPECT THIS SIGNATURE TO CHURN. Lydia, 2026-11-24: import is gaining push-like resume, so
-    /// `ImportReport` becomes `ImportAck` and records gain an ordinal, prefix-accept with
+    /// `ImportAck` becomes `ImportAck` and records gain an ordinal, prefix-accept with
     /// backpressure, and a fourth per-record fate. The decision is made and not yet specced, so
     /// cases here assert the OBLIGATION (import is a write, not a filter) and deliberately assert
     /// nothing about the returned report.
     fn import<'a>(&'a self, records: &'a [ExportRecord], strategy: ImportStrategy)
-        -> BoxFut<'a, R<ImportReport>>;
+        -> BoxFut<'a, R<ImportAck>>;
 
     /// pull — read a channel's events (core.lumen#pull).
     ///
@@ -168,7 +168,7 @@ impl<S: BdpScope + ?Sized> Subject for S {
     }
 
     fn import<'a>(&'a self, records: &'a [ExportRecord], strategy: ImportStrategy)
-        -> BoxFut<'a, R<ImportReport>> {
+        -> BoxFut<'a, R<ImportAck>> {
         Box::pin(BdpScope::import(self, records, strategy))
     }
 

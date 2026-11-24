@@ -380,7 +380,7 @@ fn import_is_a_write<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome
             ExportRecord::Record(moved),
             ExportRecord::End(ExportEnd { count: 1 }),
         ];
-        tri!(need(s.import(&stream, ImportStrategy::SetCurrent).await, "import"));
+        tri!(need(s.import(&stream, ImportStrategy::default()).await, "import"));
 
         let rep = tri!(need(s.get(&dst, None).await, "get(imported id)"));
         tri!(eqp(&tri!(bead_props(&rep)), &json!({"n": 7}), "imported properties"));
@@ -514,7 +514,7 @@ fn import_refuses_a_truncated_stream<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> Bo
                 }
             }
 
-            match s.import(&stream, ImportStrategy::SetCurrent).await {
+            match s.import(&stream, ImportStrategy::default()).await {
                 Ok(br) if br.not_implemented => {
                     return Outcome::Fail(format!(
                         "{label}: import is advertised but returned not_implemented"
@@ -552,7 +552,7 @@ fn import_refuses_a_truncated_stream<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> Bo
 
         // An empty stream carries no terminator either. Status-only: there is no record whose
         // absence could corroborate the refusal.
-        match s.import(&[], ImportStrategy::SetCurrent).await {
+        match s.import(&[], ImportStrategy::default()).await {
             Ok(br) if br.not_implemented => {
                 return Outcome::Fail("empty stream: import advertised but returned not_implemented".into())
             }
@@ -564,7 +564,7 @@ fn import_refuses_a_truncated_stream<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> Bo
         // row above, and the case would be measuring nothing.
         let good = ctx.rid("trgood");
         tri!(need(
-            s.import(&framed(&begin, Some(aimed_at(&good))), ImportStrategy::SetCurrent).await,
+            s.import(&framed(&begin, Some(aimed_at(&good))), ImportStrategy::default()).await,
             "import(a properly terminated stream)"
         ));
         let rep = tri!(need(s.get(&good, None).await, "get(imported id)"));
@@ -572,7 +572,7 @@ fn import_refuses_a_truncated_stream<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> Bo
 
         // And the no-op control: a terminated stream with no records is legal and writes nothing.
         tri!(need(
-            s.import(&framed(&begin, None), ImportStrategy::SetCurrent).await,
+            s.import(&framed(&begin, None), ImportStrategy::default()).await,
             "import(a terminated stream carrying no records)"
         ));
         Outcome::Pass
