@@ -36,9 +36,16 @@ pub const PATCHABLE_ROOTS: [&str; 4] = ["body", "metadata", "type", "authority"]
 ///
 /// That resolved a normative-vs-normative contradiction without overturning either sentence —
 /// the round-trip rationale ("so a `get` → `put` round-trip of a whole representation is safe")
-/// reaches `create`/`put` and not `patch`, which names its path deliberately. The text above is
-/// gastownhall/bdp#440, OPEN and stacked on #439 as of this writing, so confirm it merged before
-/// citing it as main's.
+/// reaches `create`/`put` and not `patch`, which names its path deliberately.
+///
+/// The text above is gastownhall/bdp#440, OPEN and stacked on #439 as of this writing. The two
+/// halves are not equally firm, so check the right one: the widened `patch` obligation was in the
+/// chapter owner's edit list and is the half this guard rests on, while **narrowing the
+/// ignored-never-faulted sentence to `create`/`put` was the PR author's own addition, flagged in
+/// the PR body as the owner's to overrule.** If that narrowing is reverted, `patch` is governed
+/// twice in opposite directions — ignored by the access-mode rule, faulting by the `patch`
+/// obligation — and the one-cell contradiction is back. The behaviour here would still follow the
+/// `patch` obligation; the resolution claim above would not survive.
 ///
 /// This applier implements none of it: it is handed a document and a patch, and nothing here
 /// models a type's access modes, so it cannot tell a declared property from an ordinary one.
