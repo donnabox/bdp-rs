@@ -1410,8 +1410,27 @@ impl BdpScope for InMemScope {
     /// Found by Connie's cases (bdp-rs#4) across all nine subjects, which is the shape of defect a
     /// unit test written by the implementor reliably misses: I tested that a limit returns one row,
     /// not that a caller could ask for the next.
-    async fn revisions(&self, resource: &ResourceId, _selector: Option<&Selector>, page: Page)
+    async fn revisions(&self, resource: &ResourceId, selector: Option<&Selector>, page: Page)
         -> Result<BdpResult<Vec<Resource>>, BdpError> {
+        // A SELECTOR IS REFUSED, NOT IGNORED (bdp-rs#5, Connie). `RevisionsCaps` is empty, so no
+        // scope can advertise one, and of the three available answers accepting-and-ignoring is
+        // the worst: refusing tells the caller to shrink the request, honouring does what was
+        // asked, and accepting leaves them unable to tell a projection they asked for from one
+        // they did not get — which surfaces as a performance mystery rather than an error.
+        //
+        // The first cut had this guard ONLY in the protocol layer, so the refusal was
+        // transport-dependent: every protocol and mixed subject refused correctly while
+        // `direct` accepted. `Subject` is a blanket impl over `BdpScope` precisely so in-process
+        // driving is supported, which makes the trait — not the binding — the place a guarantee
+        // like this has to live. Caught by one store behind two transports; a direct-only suite
+        // would have found it and a protocol-only suite would have called it conformant.
+        if selector.is_some() {
+            return Err(BdpError::LimitExceeded {
+                capability: "revisions".into(),
+                limit: "select".into(),
+                detail: "revisions advertises no selector (RevisionsCaps is empty)".into(),
+            });
+        }
         let store = self.store.read().unwrap();
         let key = (self.scope_str(&resource.scope), resource.id.0.to_string());
         // A never-existing id is `NotFound`. An id whose revisions are ALL tombstones still
