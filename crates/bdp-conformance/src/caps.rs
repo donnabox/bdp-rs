@@ -363,8 +363,16 @@ pub struct Requirements {
     pub needs_delete_if_match: bool,
     /// Case needs `patch` to advertise the `if_match` revision guard.
     pub needs_patch_if_match: bool,
-    /// Case needs terminal deletion — the `Tombstones` capability. Skipped on a scope that frees
-    /// the id, where the same read is a 404 rather than a 410.
+    /// Case needs terminal deletion. Skipped on a scope that frees the id, where the same read is
+    /// a 404 rather than a 410.
+    ///
+    /// GATES ON `IdModel::Permanent`, which is correct — and this comment used to say "the
+    /// `Tombstones` capability", a `PrimitiveCapabilities` variant bdp#416 retired in favour of id
+    /// permanence alone. The code was right and the prose pointed at a name that no longer exists;
+    /// five sibling references in bdp-primitives had the same rot, including the sentence deciding
+    /// 410-versus-404. They survived because they were rustdoc intra-doc links resolving to
+    /// nothing, and `cargo build` does not check those while `cargo doc` warns by default and
+    /// nobody ran it.
     pub needs_tombstones: bool,
     /// Case needs a scope that does NOT keep tombstones (it tests the relaxation itself).
     pub needs_no_tombstones: bool,

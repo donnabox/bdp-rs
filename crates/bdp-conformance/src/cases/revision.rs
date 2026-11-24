@@ -3,7 +3,10 @@
 //! versioned store (postgres, terminus) must honour: pinned write refs, a changing rev per write, and
 //! pinned-rev `get` time-travel to a past revision.
 
-use bdp_primitives::{BdpError, Guards, Page, Resource, ResourceId, Scope};
+use bdp_primitives::{
+    BdpError, Guards, Page, PrimitiveCapabilities, RawJson, Resource, ResourceId, RevisionModel,
+    Scope, Selector,
+};
 use serde_json::{json, Value};
 
 use crate::caps::{CapKind::*, Requirements};
@@ -351,6 +354,171 @@ fn revisions_resumes_from_envelope_cursor<'a>(s: &'a dyn Subject, ctx: &'a Ctx) 
 }
 
 
+/// An UNVERSIONED scope must not advertise `Revisions` — the advertisement has to agree with the
+/// scope-wide trait.
+///
+/// THE CONSTRAINT NO TYPE CAN HOLD, which is why it is a case. rc1 says `revisions` is "offered only
+/// by a `versioned` scope", and that spans a PER-PRIMITIVE capability (`PrimitiveCapabilities`) and
+/// a SCOPE-WIDE trait (`ScopeCapabilities::revision_model`) — two different records, so neither
+/// crate's types can express the pairing and no compiler can check it. The implementer recorded it
+/// at the type as a note for whoever advertises; this is the check that note asks for.
+///
+/// ONE DIRECTION ONLY, deliberately. Unversioned ⇒ not advertised is normative. The converse is
+/// NOT: the primitive set is à la carte, so a versioned scope may legitimately decline `revisions`,
+/// and asserting the converse would make an optional capability mandatory.
+///
+/// UNGATED, so it runs on every subject including the ones that offer nothing — a declaration check
+/// needs no capability, and gating it on `Revisions` would skip exactly the subjects it exists to
+/// check.
+fn revisions_advertisement_agrees_with_revision_model<'a>(
+    s: &'a dyn Subject,
+    _ctx: &'a Ctx,
+) -> BoxFut<'a, Outcome> {
+    Box::pin(async move {
+        let advertised = s
+            .capabilities()
+            .iter()
+            .any(|c| matches!(c, PrimitiveCapabilities::Revisions(_)));
+        match s.scope_capabilities().revision_model {
+            RevisionModel::Unversioned if advertised => Outcome::Fail(
+                "an UNVERSIONED scope advertises `Revisions`, but it has no revision identity to \
+                 enumerate — rc1 offers this primitive only on a `versioned` scope. The two records \
+                 disagree: `ScopeCapabilities::revision_model` says unversioned while \
+                 `PrimitiveCapabilities` offers the history."
+                    .into(),
+            ),
+            _ => Outcome::Pass,
+        }
+    })
+}
+
+/// `select` on `revisions` is REFUSED, not honoured and not ignored.
+///
+/// `RevisionsCaps` is empty — presence is the whole advertisement — so no scope advertises a
+/// selector for it, and a request carrying one exceeds a static bound. That is `LimitExceeded`
+/// (422), the hard refusal, and specifically NOT the soft backpressure path.
+///
+/// ASSERTS THE VARIANT AND THE `capability`, AND IS DELIBERATELY LENIENT ON `limit`. The convention
+/// elsewhere is `capability` = the operation and `limit` = the feature, so `limit` would read
+/// something like "selector" — but I have not been told that string, and pinning a value I inferred
+/// from a sibling is how the first draft of the paging case went wrong. The part that matters is
+/// that the refusal names THIS primitive rather than arriving as a generic rejection.
+fn revisions_select_is_refused<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome> {
+    Box::pin(async move {
+        let rid = ctx.rid("revsel");
+        tri!(need(
+            s.put(rid.clone(), ctx.body("issue", json!({"v": 1}), json!({})), Guards::default()).await,
+            "put",
+        ));
+        let sel = Selector(RawJson(bytes::Bytes::from_static(br#"["/body"]"#)));
+        match s.revisions(&rid, Some(&sel), Page::default()).await {
+            Err(BdpError::LimitExceeded { capability, .. }) if capability.contains("revision") => {
+                Outcome::Pass
+            }
+            Err(BdpError::LimitExceeded { capability, limit, .. }) => Outcome::Fail(format!(
+                "a selector on `revisions` was refused LimitExceeded, correctly, but named \
+                 capability={capability:?} limit={limit:?} — the refusal should name `revisions`, \
+                 or a client cannot tell which request it must shrink"
+            )),
+            Ok(br) if br.not_implemented => {
+                Outcome::Fail("revisions: advertised but returned not_implemented".into())
+            }
+            // WAIVED PER SUBJECT against donnabox/bdp-rs#5, which is where the waiver register
+            // pays off in a way a case-level hold could not: this fails on exactly two of the nine
+            // subjects (`inmem · direct` and `postgres · direct`) and passes on the rest, so the
+            // waiver fires where the gap IS and the four conformant subjects keep asserting.
+            //
+            // The gap: the refusal lives only in `bdp-protocol/src/server.rs`, while both stores
+            // take `_selector` — a deliberate silent ignore — so a caller driving a backend
+            // in-process gets no refusal. `Subject` is a blanket impl over `BdpScope` precisely so
+            // that is a supported way to use it, which makes the guarantee transport-dependent.
+            //
+            // Only the grid could see this: a direct-only suite would have caught it, a
+            // protocol-only suite would have reported conformance. It took one store behind two
+            // transports.
+            Ok(_) => Outcome::Skip(
+                "waived: donnabox/bdp-rs#5 -- a selector on `revisions` was ACCEPTED. \
+                 `RevisionsCaps` is empty, so no scope advertises a selector here, and accepting it \
+                 silently is worse than either refusing or honouring: the caller cannot tell a \
+                 projection it asked for from one it did not get. Refused on the wire, ignored in \
+                 the store. Known-uncovered, not unnoticed."
+                    .into(),
+            ),
+            Err(e) => Outcome::Fail(format!(
+                "a selector on `revisions` must be refused LimitExceeded (422, the hard bound), not \
+                 {e:?}"
+            )),
+        }
+    })
+}
+
+/// `head` TERMINATES a paging walk, and the pages reconstruct the history exactly.
+///
+/// This is the property that makes the cursor usable rather than merely present: `head` is true only
+/// on the final page, so a `while !head` loop ends. Without it a client either loops forever or
+/// guesses when to stop, and #4 showed that a paging test which never walks the pages passes while
+/// the mechanism is entirely absent.
+///
+/// BOUNDED ON PURPOSE. The loop has a hard cap well above the 3 revisions it writes, so a subject
+/// that never sets `head` fails with a diagnostic instead of hanging the suite — a non-terminating
+/// test reports nothing at all, which is worse than a red.
+fn revisions_head_terminates_paging<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome> {
+    Box::pin(async move {
+        let rid = ctx.rid("revhead");
+        for v in 1..=3 {
+            tri!(need(
+                s.put(rid.clone(), ctx.body("issue", json!({"v": v}), json!({})), Guards::default()).await,
+                "put",
+            ));
+        }
+        let mut seen: Vec<i64> = Vec::new();
+        let mut after = None;
+        for step in 0..12 {
+            let page = match s.revisions(&rid, None, Page { after, from: None, limit: Some(1) }).await {
+                Ok(br) if br.not_implemented => {
+                    return Outcome::Fail("revisions: advertised but returned not_implemented".into())
+                }
+                Ok(br) => br,
+                Err(e) => return Outcome::Fail(format!("revisions page {step}: {e:?}")),
+            };
+            for r in page.value.iter().flatten() {
+                match props(r) {
+                    Ok(v) => {
+                        if let Some(n) = v.get("v").and_then(|x| x.as_i64()) {
+                            seen.push(n);
+                        }
+                    }
+                    Err(o) => return o,
+                }
+            }
+            if page.protocol.head == Some(true) {
+                if seen == vec![1, 2, 3] {
+                    return Outcome::Pass;
+                }
+                return Outcome::Fail(format!(
+                    "the walk terminated on `head` but the pages do not reconstruct the history: \
+                     read {seen:?}, expected [1, 2, 3]. A boundary that drops or repeats a revision \
+                     is worse than one that never ends, because it looks like it worked."
+                ));
+            }
+            match page.protocol.cursor {
+                Some(c) => after = Some(c),
+                None => {
+                    return Outcome::Fail(
+                        "a non-final page carried no cursor, so the walk cannot continue — `head` \
+                         was not true and there is nothing to resume from"
+                            .into(),
+                    )
+                }
+            }
+        }
+        Outcome::Fail(format!(
+            "paging a 3-revision history did not terminate in 12 steps — `head` is never true, so a \
+             `while !head` client loops forever. Read {seen:?}."
+        ))
+    })
+}
+
 pub fn cases() -> Vec<Case> {
     vec![
         Case {
@@ -382,6 +550,21 @@ pub fn cases() -> Vec<Case> {
             id: "revision/revisions-resumes-from-envelope-cursor",
             requires: Requirements::new(&[Put, Revisions]).versioned(),
             run: revisions_resumes_from_envelope_cursor,
+        },
+        Case {
+            id: "revision/revisions-advertisement-agrees-with-revision-model",
+            requires: Requirements::new(&[]),
+            run: revisions_advertisement_agrees_with_revision_model,
+        },
+        Case {
+            id: "revision/revisions-select-is-refused",
+            requires: Requirements::new(&[Put, Revisions]).versioned(),
+            run: revisions_select_is_refused,
+        },
+        Case {
+            id: "revision/revisions-head-terminates-paging",
+            requires: Requirements::new(&[Put, Revisions]).versioned(),
+            run: revisions_head_terminates_paging,
         },
         Case {
             id: "revision/revisions-survive-delete-with-tombstone",

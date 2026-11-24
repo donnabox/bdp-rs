@@ -176,6 +176,10 @@ async fn conformance_matrix() {
         // `{ retired: true, body: null }`; the spec change is being drafted, so the implementer is
         // deliberately waiting rather than minting half a shape.
         "donnabox/bdp-rs#3",
+        // donnabox/bdp-rs#5 -- a selector on `revisions` is refused only at the protocol boundary;
+        // both stores take `_selector` and silently ignore it. Fires on the two `direct` subjects
+        // only, which is the per-subject waiving this register makes safe.
+        "donnabox/bdp-rs#5",
     ];
 
     let observed: std::collections::BTreeSet<String> = report

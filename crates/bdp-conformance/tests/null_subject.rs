@@ -19,6 +19,30 @@ use bdp_conformance::transport::run_protocol;
 use bdp_conformance::{cases, Outcome, Subject};
 use bdp_primitives::*;
 
+// A THIRD CATEGORY THE VACUITY RULE DID NOT CONTEMPLATE: a case that checks the subject's
+// own DECLARATIONS against each other, exercising no behaviour at all.
+//
+// The rule here is "a pass against a do-nothing subject is vacuous, because it cannot
+// detect a broken backend". That holds for every case asserting BEHAVIOUR, which until now
+// was all of them. A declaration-consistency case has no behaviour to be absent: it reads
+// two capability records and requires them to agree, and it WILL catch a broken backend --
+// one whose records disagree -- while legitimately passing here, because the null subject's
+// own declarations happen to be consistent.
+//
+// AN ALLOWLIST IS HOW A VACUITY PROBE GETS DEFEATED, so this one is asserted in BOTH
+// directions: an unlisted pass fails as vacuous, AND a listed case that stops passing fails
+// too, because that means it is no longer declaration-only and the entry now covers
+// something it was not granted.
+const DECLARATION_ONLY: &[&str] = &[
+    // Reads `ScopeCapabilities::revision_model` against the advertised
+    // `PrimitiveCapabilities`, requiring that an unversioned scope not advertise
+    // `Revisions`. rc1 offers that primitive only on a versioned scope, and the constraint
+    // spans a per-primitive capability and a scope-wide trait -- two records, so no type in
+    // either crate can hold it, which is why it is a case. Ungated on purpose: gating it on
+    // `Revisions` would skip exactly the subjects it exists to check.
+    "revision/revisions-advertisement-agrees-with-revision-model",
+];
+
 /// Advertises everything, implements nothing. Every `BdpScope` method is left to its default.
 struct NullScope;
 
@@ -91,12 +115,25 @@ async fn the_harness_fails_a_subject_that_advertises_everything_and_implements_n
 
     // 2) No case may report Pass. A pass here is a VACUOUS pass — the case asserted nothing about a
     //    subject that did nothing — and each one is a case that cannot detect a broken backend.
-    let vacuous: Vec<&str> = subject
+    let passed: Vec<&str> = subject
         .cases
         .iter()
         .filter(|(_, o)| matches!(o, Outcome::Pass))
         .map(|(id, _)| id.as_str())
         .collect();
+    let vacuous: Vec<&str> =
+        passed.iter().copied().filter(|id| !DECLARATION_ONLY.contains(id)).collect();
+    // THE OTHER DIRECTION, which keeps the allowlist from becoming a silencer: a case granted
+    // declaration-only status must actually BE passing here. If it stops, it has started
+    // exercising behaviour and the exemption no longer applies.
+    for id in DECLARATION_ONLY {
+        assert!(
+            passed.contains(id),
+            "{id} is listed DECLARATION_ONLY but did not pass against the null subject. \
+             Either it now exercises behaviour -- remove the exemption, it no longer needs one \
+             -- or it is broken. The exemption is not a blanket."
+        );
+    }
     assert!(
         vacuous.is_empty(),
         "these cases PASSED against a subject that implements nothing — each is vacuous and cannot \
@@ -152,7 +189,12 @@ async fn over_the_wire_a_null_scope_exposes_which_rows_the_server_answers() {
     //     the Server is the subject under test and answering without a scope is the point.
     // So the class exists in this workspace; it just does not live in this suite. If a wire-level
     // case is ever added HERE, it belongs in the list below with that reasoning attached.
-    const SCOPE_INDEPENDENT: &[&str] = &[];
+    // Reuses DECLARATION_ONLY: over the wire a declaration-consistency case passes for the
+    // SAME reason it does in-process -- it reads records and exercises nothing -- so a second
+    // list would be two names for one category and would drift. The dichotomy above
+    // (server-answered vs vacuous) still stands for genuinely wire-answered cases, of which
+    // this suite has none.
+    const SCOPE_INDEPENDENT: &[&str] = DECLARATION_ONLY;
     for id in &scope_independent {
         assert!(
             SCOPE_INDEPENDENT.contains(id),
