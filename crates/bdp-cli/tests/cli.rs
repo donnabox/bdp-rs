@@ -1,0 +1,374 @@
+//! `lumen` end-to-end tests — the CLI driven as a PROCESS, the way a person drives it.
+//!
+//! This crate had no tests at all. Everything known about its behaviour came from hand-driving it,
+//! which is how the postgres RFC-3339 timestamp defect was found: a round-trip test could not see it
+//! (the value matched itself in both directions) and nothing in the workspace read the CLI's actual
+//! output. So these tests assert on PRINTED OUTPUT and EXIT CODES, not on the trait underneath —
+//! the trait already has 398 conformance rows, and repeating them here would buy nothing.
+//!
+//! WHY `fs:` IS THE BACKBONE. Every invocation is a fresh process, so an `inmem:` store is gone
+//! before the next command runs — a put/show pair over `inmem:` can only ever print `null`. `fs:`
+//! persists, so it is the only store that can test what a person actually does: run one command,
+//! read the output, run another. Each test gets its own directory under `CARGO_TARGET_TMPDIR`.
+//!
+//! WHAT RUNS AGAINST POSTGRES. Only the timestamp test, and only when `BDP_PG` is set — that is
+//! where the defect this file exists for actually lived.
+
+use std::path::PathBuf;
+use std::process::{Command, Output};
+
+/// Exit codes this CLI uses: 0 ok, 1 an error (anyhow out of `main`), 3 the store does not offer
+/// the op (`unimpl`). The 3 is a deliberate distinction and worth holding onto.
+const EXIT_UNIMPLEMENTED: i32 = 3;
+
+fn store_dir(name: &str) -> String {
+    let mut p = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    p.push(format!("lumen-{name}"));
+    // A stale directory from an earlier run would make a "fresh store" test read old state.
+    let _ = std::fs::remove_dir_all(&p);
+    std::fs::create_dir_all(&p).expect("creating the store dir");
+    format!("fs:{}", p.display())
+}
+
+fn lumen(store: &str, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_lumen"))
+        .arg("--store")
+        .arg(store)
+        .args(args)
+        .output()
+        .expect("running lumen")
+}
+
+fn out_of(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stdout).into_owned()
+}
+
+fn err_of(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stderr).into_owned()
+}
+
+#[track_caller]
+fn ok_json(o: &Output) -> serde_json::Value {
+    assert!(
+        o.status.success(),
+        "expected success, got {:?}\nstdout: {}\nstderr: {}",
+        o.status.code(),
+        out_of(o),
+        err_of(o)
+    );
+    serde_json::from_str(&out_of(o)).unwrap_or_else(|e| {
+        panic!("stdout is not JSON ({e}); the CLI's output is its contract:\n{}", out_of(o))
+    })
+}
+
+/// A failing command must exit nonzero AND name the wire code. `be()` renders every fault as
+/// "<title> (<status> <code>): <detail>", so the CLI's failure text carries the same
+/// machine-readable code a client would branch on. Asserting the code and not the prose is what
+/// keeps this from being a test of the wording.
+#[track_caller]
+fn fails_with(o: &Output, status: u16, code: &str) {
+    assert!(
+        !o.status.success(),
+        "expected a failure, got success\nstdout: {}",
+        out_of(o)
+    );
+    let text = format!("{}{}", out_of(o), err_of(o));
+    assert!(
+        text.contains(&format!("({status} {code})")),
+        "expected the fault to carry ({status} {code}), got:\n{text}"
+    );
+}
+
+fn put(store: &str, id: &str, body: &str) -> Output {
+    lumen(store, &["bd", "put", id, "--type", "issue", "--body", body])
+}
+
+// ---- the cross-process property, which is the whole reason this file exists -------
+
+/// A write in one process is readable by the next one.
+///
+/// Nothing else in the workspace tests this. The conformance grid holds ONE scope object across a
+/// whole column, so it cannot distinguish "written to the store" from "written to this process's
+/// memory" — which is exactly the difference between `fs:` and `inmem:` here.
+#[test]
+fn put_then_show_round_trips_in_a_separate_process() {
+    let store = store_dir("roundtrip");
+    let put = ok_json(&put(&store, "a1", r#"{"status":"open","n":1}"#));
+    assert_eq!(put["id"], "a1", "put prints the ref it wrote: {put}");
+
+    let shown = ok_json(&lumen(&store, &["bd", "show", "a1"]));
+    assert_eq!(shown["id"]["id"], "a1");
+    assert_eq!(shown["type"], "issue");
+    assert_eq!(shown["body"]["status"], "open");
+    assert_eq!(shown["body"]["n"], 1);
+}
+
+/// `show` prints the 0.2.3 ROOT-ADDRESSED representation, and nothing from before it.
+///
+/// The pre-0.2.3 document was `{properties, metadata}`; 0.2.3 is `{id, type, authority, createdAt,
+/// body, metadata}`. A `properties` key reappearing is the regression this guards, and it would be
+/// invisible to any test that reads fields by name instead of checking the SET of them.
+#[test]
+fn show_prints_the_root_addressed_representation() {
+    let store = store_dir("shape");
+    put(&store, "a1", r#"{"status":"open"}"#);
+    let shown = ok_json(&lumen(&store, &["bd", "show", "a1"]));
+
+    let obj = shown.as_object().expect("a representation is an object");
+    assert!(obj.contains_key("body"), "the payload rides in `body`: {shown}");
+    assert!(!obj.contains_key("properties"), "`properties` is the pre-0.2.3 name: {shown}");
+
+    let known = [
+        "id", "type", "authority", "body", "metadata", "provenance", "createdAt", "storageClass",
+    ];
+    for k in obj.keys() {
+        assert!(known.contains(&k.as_str()), "unexpected member `{k}` in a representation: {shown}");
+    }
+}
+
+/// `createdAt` is strict RFC 3339.
+///
+/// THE DEFECT THIS FILE EXISTS FOR. postgres once emitted `2026-11-23 17:17:01.352115+00` — a
+/// space where RFC 3339 requires `T`, and a bare `+00` for an offset. Every round-trip test passed,
+/// because the value matched itself in both directions; it was caught only by reading the CLI's
+/// output by hand. So the check is on the SPELLING, and it is deliberately not a round trip.
+#[test]
+fn created_at_is_strict_rfc_3339() {
+    let store = store_dir("timestamps");
+    put(&store, "a1", r#"{"n":1}"#);
+    let shown = ok_json(&lumen(&store, &["bd", "show", "a1"]));
+    let ts = shown["createdAt"].as_str().expect("a representation carries createdAt");
+    assert_rfc3339(ts, "fs");
+
+    // The same assertion where the defect actually was. Skipped rather than faked when there is no
+    // database to ask: a test that silently passes without its subject is worse than one that is
+    // visibly not running.
+    if let Ok(conn) = std::env::var("BDP_PG") {
+        let pg = format!("pg:{conn}");
+        let id = format!("cli-ts-{}", std::process::id());
+        put(&pg, &id, r#"{"n":1}"#);
+        let shown = ok_json(&lumen(&pg, &["bd", "show", &id]));
+        let ts = shown["createdAt"].as_str().expect("postgres carries createdAt");
+        assert_rfc3339(ts, "postgres");
+    }
+}
+
+/// The two things that were actually wrong, checked by SPELLING rather than by parsing — a lenient
+/// parser accepting the bad form is how this got through the first time.
+fn rfc3339_ok(ts: &str) -> bool {
+    let b = ts.as_bytes();
+    if b.len() < 20 || b[10] != b'T' {
+        return false;
+    }
+    ts.ends_with('Z')
+        || {
+            let off = &ts[ts.len() - 6..];
+            (off.starts_with('+') || off.starts_with('-')) && off.as_bytes()[3] == b':'
+        }
+}
+
+#[track_caller]
+fn assert_rfc3339(ts: &str, who: &str) {
+    assert!(
+        rfc3339_ok(ts),
+        "{who}: {ts:?} is not strict RFC 3339 — it needs a `T` separator and either `Z` or a full \
+         ±HH:MM offset"
+    );
+}
+
+/// The detector's own positive control. `created_at_is_strict_rfc_3339` passed the first time it
+/// ran, which proves nothing about whether it CAN fail — so this pins the predicate against the
+/// exact string postgres used to emit, and against the form it emits now.
+#[test]
+fn the_timestamp_check_rejects_the_form_that_shipped() {
+    assert!(!rfc3339_ok("2026-11-23 17:17:01.352115+00"), "the historical bad value must fail");
+    assert!(!rfc3339_ok("2026-11-23 17:17:01.352115Z"), "a space separator must fail");
+    assert!(!rfc3339_ok("2026-11-23T17:17:01+00"), "a bare +00 offset must fail");
+    assert!(rfc3339_ok("2026-11-23T17:17:01.352115Z"), "the correct form must pass");
+    assert!(rfc3339_ok("2026-11-23T17:17:01.352115+00:00"), "a full offset must pass");
+}
+
+// ---- faults, which are the CLI's other half of output ----------------------------
+
+/// A fault names its wire status and code, so hand-driving tells you the same thing a client sees.
+#[test]
+fn a_fault_carries_the_wire_status_and_code() {
+    let store = store_dir("missing");
+    fails_with(&lumen(&store, &["bd", "show", "nope"]), 404, "resource-not-found");
+}
+
+/// Patching the immutable envelope is refused, and refused as 400 `malformed-request`.
+///
+/// Two things at once, and only this file can see either. The envelope guard lives in
+/// `bdp-jsonpatch` and is exercised by the conformance grid, but nothing checked it through the
+/// CLI; and `malformed-request` moved from 422 to 400 on Donna's ruling, which no test outside
+/// `bdp-protocol`'s own unit tests observes end to end.
+#[test]
+fn patching_the_immutable_envelope_reports_400_malformed_request() {
+    let store = store_dir("envelope");
+    put(&store, "a1", r#"{"n":1}"#);
+    let o = lumen(
+        &store,
+        &["bd", "patch", "a1", "--patch", r#"[{"op":"replace","path":"/id","value":"stolen"}]"#],
+    );
+    fails_with(&o, 400, "malformed-request");
+
+    // REFUSED MEANS UNCHANGED, read back through the CLI rather than asserted in-process.
+    let shown = ok_json(&lumen(&store, &["bd", "show", "a1"]));
+    assert_eq!(shown["id"]["id"], "a1", "the refused patch moved the id: {shown}");
+
+    // The positive control: a legal patch through the same path must succeed, or this test would
+    // pass just as well against a CLI whose `patch` is broken outright.
+    let o = lumen(
+        &store,
+        &["bd", "patch", "a1", "--patch", r#"[{"op":"replace","path":"/body/n","value":2}]"#],
+    );
+    assert!(o.status.success(), "a legal patch failed: {}", err_of(&o));
+    let shown = ok_json(&lumen(&store, &["bd", "show", "a1"]));
+    assert_eq!(shown["body"]["n"], 2);
+}
+
+/// `--if-absent` reaches the backend as a guard, and a collision is `identity-taken`.
+///
+/// The guard flags are the part of this CLI most likely to be silently dropped — they are parsed
+/// into `Guards` in one place and threaded through three commands, and a flag that never arrives
+/// looks exactly like a successful write.
+#[test]
+fn if_absent_on_an_occupied_id_reports_409_identity_taken() {
+    let store = store_dir("ifabsent");
+    put(&store, "a1", r#"{"n":1}"#);
+    let o = lumen(
+        &store,
+        &["bd", "put", "a1", "--type", "issue", "--body", r#"{"n":2}"#, "--if-absent"],
+    );
+    fails_with(&o, 409, "identity-taken");
+
+    // And the write did not land, so the flag refused rather than merely complained.
+    let shown = ok_json(&lumen(&store, &["bd", "show", "a1"]));
+    assert_eq!(shown["body"]["n"], 1, "the refused put still wrote: {shown}");
+}
+
+/// A guard the store does not advertise is refused as `limit-exceeded`, and `caps` agrees.
+///
+/// Two readings of one fact, which is the point: the fault alone could be a backend that rejects
+/// every revision guard, and the advertisement alone could be a scope that lies. `fs` says
+/// `ifMatch: false` for `put` and must then refuse `--if-revision` rather than ignore it —
+/// ignoring an unsupported guard is the failure mode that silently loses a concurrency check.
+#[test]
+fn a_guard_the_store_does_not_advertise_is_refused_and_advertised_as_absent() {
+    let store = store_dir("ifrev");
+    put(&store, "a1", r#"{"n":1}"#);
+    let o = lumen(
+        &store,
+        &["bd", "put", "a1", "--type", "issue", "--body", r#"{"n":2}"#, "--if-revision", "r1"],
+    );
+    fails_with(&o, 422, "limit-exceeded");
+
+    let caps = ok_json(&lumen(&store, &["bd", "caps"]));
+    let text = caps.to_string();
+    assert!(text.contains(r#""ifMatch":false"#), "fs should advertise ifMatch false: {caps:#}");
+}
+
+/// `caps` prints BOTH levels — the primitive list and the scope-wide traits.
+///
+/// The scope traits are what every other answer has to be read against (whether to expect pinned
+/// refs, whether a retired id answers 410 or 404), so printing only the primitive list would hide
+/// the half that changes how the rest is interpreted. The command's own comment says this is
+/// deliberate; nothing held it to that.
+#[test]
+fn caps_reports_both_the_primitive_list_and_the_scope_traits() {
+    let store = store_dir("caps");
+    let caps = ok_json(&lumen(&store, &["bd", "caps"]));
+    assert!(caps.get("core").is_some(), "caps must carry the primitive list: {caps:#}");
+    let scope = caps.get("scope").expect("caps must carry the scope traits");
+    assert_eq!(scope["revisionModel"], "unversioned", "fs is unversioned: {scope:#}");
+    assert_eq!(scope["idModel"], "reusable", "fs reuses a retired id: {scope:#}");
+    assert_eq!(scope["storageClasses"][0], "durable");
+}
+
+/// `--where` takes a ROOT-ADDRESSED field path, in the protocol's own filter JSON.
+///
+/// Pinned because it is the syntax a person is most likely to get wrong, and because the first
+/// segment selecting `body` rather than being body-relative is the 0.2.3 change: `["status"]` and
+/// `["body","status"]` are different paths now, and only one of them is addressed.
+#[test]
+fn list_where_takes_a_root_addressed_field_path() {
+    let store = store_dir("where");
+    put(&store, "a1", r#"{"status":"open"}"#);
+    put(&store, "a2", r#"{"status":"done"}"#);
+
+    let all = ok_json(&lumen(&store, &["bd", "list"]));
+    assert_eq!(all.as_array().map(Vec::len), Some(2), "both resources should list: {all:#}");
+
+    let filtered = ok_json(&lumen(
+        &store,
+        &["bd", "list", "--where", r#"[{"kind":"compare","field":["body","status"],"op":"eq","value":"open"}]"#],
+    ));
+    let ids: Vec<&str> = filtered
+        .as_array()
+        .expect("list prints an array")
+        .iter()
+        .map(|r| r["id"].as_str().unwrap_or("?"))
+        .collect();
+    assert_eq!(ids, ["a1"], "the filter should select only the open one: {filtered:#}");
+}
+
+/// A delete is visible to the next process, and the id then reads as absent.
+///
+/// `fs` is `reusable`, so it keeps no retirement record and answers `resource-not-found` rather
+/// than `resource-erased`. That is the scope's declared model, not a defect, and the assertion is
+/// written against the model this store declares rather than against the one I would prefer.
+#[test]
+fn delete_then_show_is_not_found() {
+    let store = store_dir("delete");
+    put(&store, "a1", r#"{"n":1}"#);
+    let o = lumen(&store, &["bd", "delete", "a1"]);
+    assert!(o.status.success(), "delete failed: {}", err_of(&o));
+    fails_with(&lumen(&store, &["bd", "show", "a1"]), 404, "resource-not-found");
+}
+
+// ---- argument handling, which fails before the store is touched ------------------
+
+/// A malformed `--body` is rejected by the CLI, naming the flag, and never reaches the store.
+#[test]
+fn malformed_body_json_is_rejected_before_the_store() {
+    let store = store_dir("badbody");
+    let o = lumen(&store, &["bd", "put", "a1", "--type", "issue", "--body", "not json"]);
+    assert!(!o.status.success(), "a non-JSON body should fail");
+    assert!(err_of(&o).contains("--body"), "the error should name the flag: {}", err_of(&o));
+    // And nothing was written, so the check really is ahead of the store.
+    fails_with(&lumen(&store, &["bd", "show", "a1"]), 404, "resource-not-found");
+}
+
+/// An unknown `--store` names the forms it accepts, rather than failing with a parse error.
+#[test]
+fn an_unknown_store_names_the_forms_it_accepts() {
+    let o = lumen("bogus:whatever", &["bd", "caps"]);
+    assert!(!o.status.success());
+    let text = err_of(&o);
+    for form in ["inmem:", "fs:", "pg", "remote:"] {
+        assert!(text.contains(form), "the error should mention `{form}`: {text}");
+    }
+}
+
+/// `walk` exits 3 — and it does so on EVERY store in this workspace.
+///
+/// Not a gap in `fs` alone: `walk` is routed through `evaluate`, and no backend here implements
+/// `evaluate` at all, so the command cannot succeed anywhere today. `bdp-inmem` even has a working
+/// inherent `walk`, which the CLI cannot reach because it goes via `evaluate`. Pinned at exit 3
+/// rather than deleted, because 3 is the honest answer ("this store does not offer it") and the
+/// code is the thing a script would branch on.
+#[test]
+fn walk_exits_3_because_no_backend_implements_evaluate() {
+    let store = store_dir("walk");
+    put(&store, "a1", r#"{"n":1}"#);
+    let o = lumen(&store, &["bd", "walk", "a1"]);
+    assert_eq!(
+        o.status.code(),
+        Some(EXIT_UNIMPLEMENTED),
+        "walk should exit {EXIT_UNIMPLEMENTED}\nstdout: {}\nstderr: {}",
+        out_of(&o),
+        err_of(&o)
+    );
+    assert!(err_of(&o).contains("not implemented"), "{}", err_of(&o));
+}
