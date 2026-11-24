@@ -1398,9 +1398,18 @@ impl BdpScope for InMemScope {
     /// revision of the spec wants retirements in the history it needs a different element type —
     /// a spec question, not a storage one, which is why this is recorded rather than decided.
     ///
-    /// PAGING MIRRORS `changes` EXACTLY — a cursor is the ordinal as a decimal string, `after` is
-    /// EXCLUSIVE, `from` is inclusive — because two paging dialects in one store is a bug waiting
-    /// for the caller who carries a cursor from one read to the other.
+    /// PAGING MIRRORS `changes` IN BOTH DIRECTIONS — a cursor is the ordinal as a decimal string,
+    /// `after` is EXCLUSIVE, `from` inclusive — because two paging dialects in one store is a bug
+    /// waiting for the caller who carries a cursor between reads.
+    ///
+    /// "In both directions" is the correction: the first cut of this accepted `after`/`from`/`limit`
+    /// and returned NO `protocol.cursor`, so the comment claiming it mirrored `changes` was true of
+    /// the input half only and the read was UNRESUMABLE. That is not a paging nicety —
+    /// `revisions` is snapshot-style, so the envelope cursor is the only resumption mechanism
+    /// there is, and a client cannot derive one because `Resource` carries no ordinal by design.
+    /// Found by Connie's cases (bdp-rs#4) across all nine subjects, which is the shape of defect a
+    /// unit test written by the implementor reliably misses: I tested that a limit returns one row,
+    /// not that a caller could ask for the next.
     async fn revisions(&self, resource: &ResourceId, _selector: Option<&Selector>, page: Page)
         -> Result<BdpResult<Vec<Resource>>, BdpError> {
         let store = self.store.read().unwrap();
@@ -1419,6 +1428,7 @@ impl BdpScope for InMemScope {
         };
         let limit = page.limit.unwrap_or(100) as usize;
         let mut out = Vec::new();
+        let mut last_ordinal = after;
         for &pos in positions {
             let row = &store.log[pos];
             if row.ordinal <= after || row.op == "delete" {
@@ -1427,9 +1437,21 @@ impl BdpScope for InMemScope {
             if out.len() >= limit {
                 break;
             }
+            last_ordinal = row.ordinal;
             out.push(resource_from_row(&resource.scope, &resource.id, row));
         }
-        Ok(BdpResult::ok(out))
+        // `more` SKIPS TOMBSTONES, like the loop above. Counting them would make `head` false on a
+        // history whose only remaining rows are retirements — a caller told there is more, who then
+        // pages into nothing forever.
+        let more = positions.iter().any(|&pos| {
+            let row = &store.log[pos];
+            row.ordinal > last_ordinal && row.op != "delete"
+        });
+        Ok(BdpResult::ok(out).with_protocol(ProtocolMeta {
+            cursor: Some(Cursor(Bytes::from(last_ordinal.to_string()))),
+            head: Some(!more),
+            ..Default::default()
+        }))
     }
 
     /// `revisions=false` emits each current representation; `revisions=true` emits every non-tombstone
