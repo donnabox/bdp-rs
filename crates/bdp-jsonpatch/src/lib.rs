@@ -24,14 +24,21 @@ pub const PATCHABLE_ROOTS: [&str; 4] = ["body", "metadata", "type", "authority"]
 /// [`PATCHABLE_ROOTS`] BEFORE any op is applied.
 ///
 /// NOT guarded here: a property declared `computed`, `serviceManaged` or `readOnly` that lives
-/// INSIDE one of the four roots, e.g. `/body/wordCount`. Donna ruled 2026-11-24 that such a
-/// property faults when reached by `patch` and is ignored-never-faulted on `create`/`put`, which
-/// resolved the L469-vs-L1109 contradiction by scoping L469's enumeration to the write primitives
-/// whose round-trip rationale actually reaches them. This applier cannot implement the ruling: it
-/// is handed a document and a patch, and nothing here models a type's access modes, so it cannot
-/// tell a computed property from an ordinary one. Closing the gap means threading the type's
-/// property declarations in, not changing the pointer check — the pointer check is about which
-/// roots exist in the representation, which is a different question.
+/// INSIDE one of the four roots, e.g. `/body/wordCount`.
+///
+/// Donna ruled 2026-11-24 on ONE of those three modes: a `computed` property reached by `patch`
+/// faults, and is ignored-never-faulted on `create`/`put`. That resolved the L469-vs-L1109
+/// contradiction without overturning either line, because L469's round-trip rationale reaches
+/// `create`/`put` and not `patch`, which names its path deliberately. Whether the same split
+/// governs `serviceManaged` and `readOnly` under `patch` is Lydia's proposal as of this writing
+/// and NOT ruled — the deliberate-path rationale is mode-agnostic, so it probably should, but
+/// treat only the `computed` cell as settled until Donna says otherwise.
+///
+/// Either way this applier implements none of it: it is handed a document and a patch, and nothing
+/// here models a type's access modes, so it cannot tell a declared property from an ordinary one.
+/// Closing the gap means threading the type's property declarations in, not changing the pointer
+/// check — the pointer check is about which roots exist in the representation, a different
+/// question.
 ///
 /// Not-in-the-document is NOT the same as not-writable, which is the trap this function closes.
 /// `replace /id` fails on its own, because RFC 6902 `replace` requires an existing target — but
