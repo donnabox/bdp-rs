@@ -651,8 +651,8 @@ fn check_guards(head: &Option<Row>, target: &ResourceId, guards: &Guards) -> Res
 
 /// A non-delete row → a `Resource` (= `rep<any>`, v0.2.3). Shared by `get`, `changes` and `export`.
 /// `type_id`→`authority` (absent ⇒ ad-hoc), the stored `properties`→`body`; this scope is
-/// `Ephemeral`. Only `id`, `type` and `body` are always present — the rest is optional, so absent
-/// metadata stays absent rather than becoming an empty object.
+/// `Durable` (see the stamp below). Only `id`, `type` and `body` are always present — the rest is
+/// optional, so absent metadata stays absent rather than becoming an empty object.
 fn resource_from_row(scope: &Scope, id: &Id, row: &Row) -> Resource {
     let authority = row.type_id.clone().filter(|t| !t.is_empty()).map(|tid| ResourceId {
         scope: scope_from_opt(row.type_scope.clone()),
@@ -671,8 +671,19 @@ fn resource_from_row(scope: &Scope, id: &Id, row: &Row) -> Resource {
             .map(|m| RawJson(Bytes::from(m.into_bytes()))),
         provenance: Some(provenance_of(row)),
         created_at: Some(Timestamp(row.created_at.clone().into())),
-        // per-resource StorageClass (spec §1.6), distinct from the scope-discovery enum above.
-        storage_class: Some(bdp_primitives::StorageClass::Ephemeral),
+        // Per-resource StorageClass, distinct from the scope-discovery enum above — and the one
+        // the export rule governs. Durable, Donna-ruled 2026-11-23: this scope offers `export`,
+        // and core.lumen is flat that "an `Ephemeral` resource is local state that is NEVER
+        // included in an export stream", so stamping Ephemeral here made every record this scope
+        // exported one the spec says cannot be exported.
+        //
+        // The scope STILL describes itself as a volatile cache through the §78 inherent
+        // `storage_class()` accessor, and that is not a contradiction: core.lumen makes the two
+        // axes orthogonal in its own words ("a `Durable` scope MAY hold individual `Ephemeral`
+        // resources"; "StorageClass is orthogonal — it says only whether a resource is
+        // persisted"). Scope-level durability is a fact for a query planner; the per-resource
+        // class is what export reads.
+        storage_class: Some(bdp_primitives::StorageClass::Durable),
     }
 }
 
@@ -1171,14 +1182,26 @@ impl BdpScope for InMemScope {
     }
 
     /// Versioned and PERMANENT: it mints a revision per change and keeps the tombstone, so a
-    /// retired id is never reused and an unpinned read of one faults `Erased` (410). Ephemeral
-    /// storage — volatile and local, never a durable source.
+    /// retired id is never reused and an unpinned read of one faults `Erased` (410).
+    ///
+    /// Storage class is TWO AXES here and they disagree on purpose. This list is the per-resource
+    /// one, and it is `[Durable]` because the resources are exportable. The scope ITSELF is still
+    /// volatile and local — never a durable source — which the §78 inherent `storage_class()`
+    /// accessor reports and `storage_class_is_ephemeral` still pins.
     fn scope_capabilities(&self) -> ScopeCapabilities {
         ScopeCapabilities {
             // Qualified: this crate declares its OWN inherent `StorageClass` (with a
             // `Durable { versioned }` arm), which shadows the trait's. Two types, one name —
             // worth knowing about, and not this change's job to reconcile.
-            storage_classes: vec![bdp_primitives::StorageClass::Ephemeral],
+            //
+            // MOVED WITH THE STAMP, not independently. This list is "which persistence classes the
+            // scope can honor ... a resource whose class is not honored cannot be hosted", so
+            // leaving `[Ephemeral]` here while every resource is stamped `Durable` would have the
+            // scope hosting a class it advertises that it cannot. `[Durable]` and not
+            // `[Durable, Ephemeral]`: this scope has no way to mark an individual resource
+            // Ephemeral, so claiming it could honor one would be the same kind of false
+            // advertisement in the other direction.
+            storage_classes: vec![bdp_primitives::StorageClass::Durable],
             revision_model: RevisionModel::Versioned,
             id_model: IdModel::Permanent,
             aliases: None,

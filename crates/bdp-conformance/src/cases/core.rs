@@ -5,7 +5,7 @@
 use bdp_primitives::{
     Guards,
     BdpError, BdpResult, ChangeOp, ExportBegin, ExportEnd, ExportRecord, Filter, ImportStrategy,
-    JsonPatch, Page, RawJson, ResolvedResource, Resource, ResourceId, Scope, Write,
+    JsonPatch, Page, RawJson, ResolvedResource, Resource, ResourceId, Scope, StorageClass, Write,
 };
 use bytes::Bytes;
 use serde_json::{json, Value};
@@ -579,6 +579,96 @@ fn import_refuses_a_truncated_stream<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> Bo
     })
 }
 
+/// An `Ephemeral` resource is NEVER in an export stream.
+///
+/// `core.lumen` on `StorageClass`: "Export (the primitive) includes only `Durable` resources;
+/// `StorageClass` is per-resource, so a `Durable` scope MAY hold individual `Ephemeral` resources,
+/// and an `Ephemeral` resource is local state that is NEVER included in an export stream."
+///
+/// Pinned as "no exported record is Ephemeral", NOT as "every exported record is Durable". The
+/// representation's `storageClass` is OPTIONAL, so a record that carries no class is not thereby
+/// claiming one, and demanding `Some(Durable)` would pin presence where the spec pins none. The
+/// normative sentence is about Ephemeral never appearing, and that is the half with teeth.
+///
+/// WHAT THIS CAUGHT: `bdp-inmem` stamped EVERY resource `Ephemeral` while offering export, so
+/// every record it exported was one the spec says can never be exported. See the sibling case
+/// below for the mistake it does NOT catch.
+fn export_carries_only_durable_resources<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome> {
+    Box::pin(async move {
+        let rid = ctx.rid("scd");
+        tri!(need(
+            s.put(rid, ctx.body("note", json!({"n": 1}), json!({})), Guards::default()).await,
+            "put"
+        ));
+        let records = tri!(need(
+            s.export(&Filter::default(), None, false, Page::default()).await,
+            "export"
+        ));
+
+        let mut seen = 0usize;
+        for r in &records {
+            let ExportRecord::Record(res) = r else { continue };
+            seen += 1;
+            if res.storage_class == Some(StorageClass::Ephemeral) {
+                return Outcome::Fail(format!(
+                    "export carried {:?}, whose storageClass is Ephemeral — an Ephemeral resource is \
+                     never included in an export stream",
+                    res.id.id
+                ));
+            }
+        }
+        // Without this the case passes on an export that carries no records at all, which is the
+        // other way to satisfy "no record is Ephemeral" and satisfies nothing anyone wanted.
+        if seen == 0 {
+            return Outcome::Fail(
+                "export carried no resource records, so the case cannot observe any storage class".into(),
+            );
+        }
+        Outcome::Pass
+    })
+}
+
+/// A resource's storage class must be one the scope says it can honor.
+///
+/// `core.lumen` on `ScopeCapabilities::storageClasses`: "Which persistence classes the scope can
+/// honor — a set over `Durable` / `Ephemeral`. A resource whose class is not honored cannot be
+/// hosted." So a scope hosting a resource whose class it does not advertise is hosting something
+/// it says it cannot.
+///
+/// WHAT THIS CATCHES, AND WHAT IT DOES NOT. It would NOT have caught inmem's breach: that scope
+/// stamped `Ephemeral` and advertised `[Ephemeral]`, which agrees with itself. What it catches is
+/// the repair going in half — the stamp moved to `Durable` and the advertisement left behind — and
+/// that is a mistake one edit away at all times, in a place no other case reads. It needs only
+/// `get`, not `export`, so unlike its sibling it runs on every column.
+///
+/// `Intrinsic` is exempt by the same spec line: it "is universal and never appears here", so a
+/// scope advertising nothing still honors it.
+fn storage_class_is_one_the_scope_honors<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome> {
+    Box::pin(async move {
+        let honored = s.scope_capabilities().storage_classes;
+        let rid = ctx.rid("sch");
+        tri!(need(
+            s.put(rid.clone(), ctx.body("note", json!({"n": 1}), json!({})), Guards::default()).await,
+            "put"
+        ));
+        let rep = tri!(need(s.get(&rid, None).await, "get"));
+
+        match rep.storage_class {
+            // Absent: the member is optional, so the scope claims nothing and breaches nothing.
+            None => {}
+            Some(StorageClass::Intrinsic) => {}
+            Some(sc) if honored.contains(&sc) => {}
+            Some(sc) => {
+                return Outcome::Fail(format!(
+                    "the scope hosts a resource classed {sc:?} while advertising storageClasses \
+                     {honored:?} — a resource whose class is not honored cannot be hosted"
+                ))
+            }
+        }
+        Outcome::Pass
+    })
+}
+
 fn resolve_batch<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome> {
     Box::pin(async move {
         let a = ctx.rid("ra");
@@ -698,6 +788,16 @@ pub fn cases() -> Vec<Case> {
             id: "core/import-refuses-a-truncated-stream",
             requires: r(&[Import, Export, Put, Get]),
             run: import_refuses_a_truncated_stream,
+        },
+        Case {
+            id: "core/export-carries-only-durable-resources",
+            requires: r(&[Export, Put]),
+            run: export_carries_only_durable_resources,
+        },
+        Case {
+            id: "core/storage-class-is-one-the-scope-honors",
+            requires: r(&[Put, Get]),
+            run: storage_class_is_one_the_scope_honors,
         },
         Case { id: "core/changefeed-ordering", requires: r(&[Changes, Put, Delete]), run: changefeed_ordering },
     ]
