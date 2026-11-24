@@ -1331,8 +1331,21 @@ impl BdpScope for InMemScope {
     /// (exclusive) XOR `from` an ordinal (inclusive); `head` = caught up to the live edge. Each log
     /// row is one committed change; create/update carry the full post-image, delete carries
     /// top-level provenance (no body). Mirrors pg.
-    async fn changes(&self, page: Page, _filter: Option<&Filter>, _selector: Option<&Selector>)
+    async fn changes(&self, page: Page, _filter: Option<&Filter>, selector: Option<&Selector>)
         -> Result<BdpResult<Vec<ChangeEvent>>, BdpError> {
+        // A SELECTOR IS REFUSED, NOT IGNORED — the same defect as bdp-rs#5 on `revisions`, in the
+        // one other place it is ISOLATED. `ChangesCaps { selector: false }` is advertised here, so
+        // accepting one leaves a caller unable to tell a projection they asked for from one they
+        // did not get. Refused at the TRAIT, because `Subject` is a blanket impl over `BdpScope`
+        // and in-process driving is a supported path, so a guard in the binding alone makes the
+        // guarantee transport-dependent.
+        if selector.is_some() {
+            return Err(BdpError::LimitExceeded {
+                capability: "changes".into(),
+                limit: "select".into(),
+                detail: "the changefeed advertises no selector".into(),
+            });
+        }
         let store = self.store.read().unwrap();
         let after: u64 = match (&page.after, &page.from) {
             (Some(c), _) => std::str::from_utf8(&c.0)

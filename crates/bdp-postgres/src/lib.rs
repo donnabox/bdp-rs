@@ -1358,8 +1358,21 @@ impl BdpScope for PgScope {
         &self,
         page: Page,
         _filter: Option<&Filter>,
-        _selector: Option<&Selector>,
+        selector: Option<&Selector>,
     ) -> Result<BdpResult<Vec<ChangeEvent>>, BdpError> {
+        // A SELECTOR IS REFUSED, NOT IGNORED — the same defect as bdp-rs#5 on `revisions`, in the
+        // one other place it is ISOLATED. `ChangesCaps { selector: false }` is advertised here, so
+        // accepting one leaves a caller unable to tell a projection they asked for from one they
+        // did not get. Refused at the TRAIT, because `Subject` is a blanket impl over `BdpScope`
+        // and in-process driving is a supported path, so a guard in the binding alone makes the
+        // guarantee transport-dependent.
+        if selector.is_some() {
+            return Err(BdpError::LimitExceeded {
+                capability: "changes".into(),
+                limit: "select".into(),
+                detail: "the changefeed advertises no selector".into(),
+            });
+        }
         let scope = self.scope_name.clone();
         let after: i64 = match (&page.after, &page.from) {
             (Some(c), _) => std::str::from_utf8(&c.0)
