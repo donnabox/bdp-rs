@@ -436,12 +436,15 @@ fn revisions_select_is_refused<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'
             // Only the grid could see this: a direct-only suite would have caught it, a
             // protocol-only suite would have reported conformance. It took one store behind two
             // transports.
-            Ok(_) => Outcome::Skip(
-                "waived: donnabox/bdp-rs#5 -- a selector on `revisions` was ACCEPTED. \
-                 `RevisionsCaps` is empty, so no scope advertises a selector here, and accepting it \
-                 silently is worse than either refusing or honouring: the caller cannot tell a \
-                 projection it asked for from one it did not get. Refused on the wire, ignored in \
-                 the store. Known-uncovered, not unnoticed."
+            // #5 CLOSED at e72e457: both stores refuse at the trait now, so an acceptance here is
+            // a REGRESSION rather than the known gap. `RevisionsCaps {}` is empty, so no scope can
+            // advertise a selector, and `Subject` being a blanket impl over `BdpScope` is exactly
+            // why the refusal has to live at the trait -- in-process driving is a supported path,
+            // not a test fixture, so a wire-only refusal leaves the guarantee transport-dependent.
+            Ok(_) => Outcome::Fail(
+                "a selector on `revisions` was ACCEPTED. `RevisionsCaps` is empty, so no scope \
+                 advertises one, and accepting it silently is worse than refusing or honouring: the \
+                 caller cannot tell a projection it asked for from one it did not get."
                     .into(),
             ),
             Err(e) => Outcome::Fail(format!(
