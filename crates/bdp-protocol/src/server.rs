@@ -586,6 +586,20 @@ impl<S: BdpScope> Server<S> {
     /// `jsonl` request (the silent-failure class rc2 names by name), or refuse a declared floor
     /// param (non-conformant per the MUST-honor clause). All three are wrong; refusing is wrong
     /// LOUDLY and names the gap. Held for Donna's RC3 ruling, not settled.
+    ///
+    /// AND THE REFUSAL IS NOT CAPS-GROUNDED, which the status fix does NOT repair (Lydia,
+    /// 2026-11-25). Moving this from 501 to `405 + capability-not-supported` fixed the STATUS
+    /// vocabulary, and that is all it fixed: `capability-not-supported` asserts an ADVERTISED
+    /// absence, and there is no `ListCaps` transport field — nor any `revisions` caps record at
+    /// all — with which to advertise it. `pull` can decline a transport honestly because
+    /// `PullCaps` carries `jsonl`/`sse`; these two cannot.
+    ///
+    /// So the contradiction is three-way and survives this fix: mandated by the nature-derived
+    /// format set, unframable for want of a cursor home, and UNDECLINABLE for want of a caps
+    /// field. It dissolves only when RC3 adds the field (Lydia's (a)), after which this becomes a
+    /// clean advertised decline. Recorded because the code now LOOKS like a capability decline,
+    /// which is exactly the kind of thing a later reader takes as settled — the right status
+    /// makes a wrong grounding harder to see, not easier.
     fn snapshot_format(&self, req: &HttpRequest) -> Result<(), HttpResponse> {
         match req.header("format").map(|v| v.trim().to_ascii_lowercase()).as_deref() {
             None | Some("page") => Ok(()),
