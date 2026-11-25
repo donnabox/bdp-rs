@@ -713,6 +713,8 @@ async fn honest_unadvertised_ops_are_not_implemented() {
             provenance: None,
             created_at: None,
             storage_class: None,
+            // rc2's field; this fixture arrived on the import-ack branch and the two crossed.
+            retired: None,
         });
         vec![r(1), r(2), ExportRecord::End(ExportEnd { count: 2 })]
     };
