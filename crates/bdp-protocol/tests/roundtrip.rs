@@ -544,7 +544,11 @@ async fn an_unoffered_primitive_says_capability_not_supported() {
             ("POST", "/sys/changes"),
         ] {
             let r = raw(&host, method, target, Some("application/json"), "{}").await;
-            assert_eq!(r.status, 501, "{method} {target} -> {:?}", r.json());
+            // 405, not 501: D.8's own 405 line is "pull / push on the wrong channel direction;
+            // patch where a Scope offers no patch", so an un-offered primitive is a 405 and
+            // `capability-not-supported` is its code. This asserted 501 — which is in NO D.8 list —
+            // because the CODE was in the closed D.9 vocabulary and I took the status with it.
+            assert_eq!(r.status, 405, "{method} {target} -> {:?}", r.json());
             assert_eq!(r.code(), "capability-not-supported", "{method} {target}");
         }
     })
@@ -1292,6 +1296,25 @@ async fn a_list_page_can_actually_be_resumed() {
             }
         }
         assert_eq!(seen, vec!["a1", "a2", "a3"], "the pages reconstruct the set exactly");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_unoffered_primitive_is_405_with_its_code_not_405_alone() {
+    with_raw(|host| async move {
+        // THE CODE DISCRIMINATES, NOT THE STATUS. D.8 gives 405 two meanings — an un-offered
+        // primitive AND "pull / push on the wrong channel direction" — so a client that read 405
+        // alone as "not offered" would turn a pushed-to-a-source-channel fault into "this scope
+        // has no push", hiding a caller's mistake as a capability gap.
+        let r = raw(&host, "POST", "/x/-/call", Some("application/json"), "{}").await;
+        assert_eq!(r.status, 405);
+        assert_eq!(r.code(), "capability-not-supported");
+        let v: Value = r.json();
+        assert_eq!(
+            v["type"], Value::from("tag:bdp.dev,2026:problem/capability-not-supported"),
+            "the stable problem-type URI travels with it: {v}"
+        );
     })
     .await;
 }

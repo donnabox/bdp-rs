@@ -149,6 +149,29 @@ fn guards_onto_request(guards: &p::Guards) -> (Vec<(String, String)>, String) {
 /// Decode a non-2xx response into a `BdpError`, keyed on the Problem `code` — the machine-readable
 /// member, not the status, because several codes share a status (409 `identity-taken` vs
 /// `validation-failed`; 412 `revision-mismatch` vs `precondition-failed`).
+/// Is this reply "the scope does not offer this primitive"?
+///
+/// 405 WITH THE CODE, not 405 alone. D.8 gives 405 two meanings — "pull / push on the wrong channel
+/// direction" AND "patch where a Scope offers no patch" — so the status cannot discriminate and
+/// `capability-not-supported` is what does. Treating every 405 as not-implemented would turn a
+/// pushed-to-a-source-channel fault into "this scope has no push", which is a different thing and
+/// would silently hide a caller's mistake.
+///
+/// 501 is still accepted, for peers that have not moved: it was this binding's own answer until
+/// the D.8 status list was checked, and refusing to understand it would break interop with a
+/// version of ourselves.
+fn is_unoffered(resp: &crate::http::HttpResponse) -> bool {
+    if resp.status == 501 {
+        return true;
+    }
+    if resp.status != 405 {
+        return false;
+    }
+    serde_json::from_slice::<WireProblem>(&resp.body)
+        .map(|pb| pb.code == "capability-not-supported")
+        .unwrap_or(false)
+}
+
 fn error_from(status: u16, body: &[u8], rid: &p::ResourceId) -> p::BdpError {
     let prob = serde_json::from_slice::<WireProblem>(body).ok();
     let code = prob.as_ref().map(|pb| pb.code.as_str());
@@ -283,7 +306,7 @@ impl BdpScope for RemoteScope {
                 res.protocol.rev = rep.id.rev.clone();
             }
             Ok(res)
-        } else if resp.status == 501 {
+        } else if is_unoffered(&resp) {
             not_implemented()
         } else {
             Err(error_from(resp.status, &resp.body, r))
@@ -316,7 +339,7 @@ impl BdpScope for RemoteScope {
                     Some(p::Cursor(bytes::Bytes::from(crate::http::b64url_decode(c))));
             }
             Ok(res)
-        } else if resp.status == 501 {
+        } else if is_unoffered(&resp) {
             not_implemented()
         } else {
             Err(error_from(resp.status, &resp.body, &scopeless()))
@@ -344,7 +367,7 @@ impl BdpScope for RemoteScope {
             let mut res = p::BdpResult::ok(wire.into_iter().map(|w| w.into_trait()).collect());
             res.protocol = crate::wire::protocol_from_headers(&resp);
             Ok(res)
-        } else if resp.status == 501 {
+        } else if is_unoffered(&resp) {
             not_implemented()
         } else {
             Err(error_from(resp.status, &resp.body, &scopeless()))
@@ -380,7 +403,7 @@ impl BdpScope for RemoteScope {
                     Some(p::Cursor(bytes::Bytes::from(crate::http::b64url_decode(c))));
             }
             Ok(res)
-        } else if resp.status == 501 {
+        } else if is_unoffered(&resp) {
             not_implemented()
         } else {
             Err(error_from(resp.status, &resp.body, resource))
@@ -429,7 +452,7 @@ impl BdpScope for RemoteScope {
             let mut res = p::BdpResult::ok(records);
             res.protocol = crate::wire::protocol_from_headers(&resp);
             Ok(res)
-        } else if resp.status == 501 {
+        } else if is_unoffered(&resp) {
             not_implemented()
         } else {
             Err(error_from(resp.status, &resp.body, &scopeless()))
@@ -469,7 +492,7 @@ impl BdpScope for RemoteScope {
             let mut res = p::BdpResult::ok(wire.into_trait());
             res.protocol = crate::wire::protocol_from_headers(&resp);
             Ok(res)
-        } else if resp.status == 501 {
+        } else if is_unoffered(&resp) {
             not_implemented()
         } else {
             Err(error_from(resp.status, &resp.body, &scopeless()))
@@ -492,7 +515,7 @@ impl BdpScope for RemoteScope {
         let resp = self.request("POST", &target, headers, payload).await?;
         if resp.status == 201 {
             write_result(&resp)
-        } else if resp.status == 501 {
+        } else if is_unoffered(&resp) {
             not_implemented()
         } else {
             let rid = p::ResourceId::head(p::Scope::This, id.unwrap_or(p::Id(Arc::from(""))));
@@ -513,7 +536,7 @@ impl BdpScope for RemoteScope {
         let resp = self.request("PUT", &t, headers, payload).await?;
         if resp.status == 200 {
             write_result(&resp)
-        } else if resp.status == 501 {
+        } else if is_unoffered(&resp) {
             not_implemented()
         } else {
             Err(error_from(resp.status, &resp.body, &target))
@@ -533,7 +556,7 @@ impl BdpScope for RemoteScope {
         let resp = self.request("PATCH", &t, headers, patch.0 .0.to_vec()).await?;
         if resp.status == 200 {
             write_result(&resp)
-        } else if resp.status == 501 {
+        } else if is_unoffered(&resp) {
             not_implemented()
         } else {
             Err(error_from(resp.status, &resp.body, &target))
@@ -561,7 +584,7 @@ impl BdpScope for RemoteScope {
                 res.protocol.rev = res.value.as_ref().and_then(|r| r.rev.clone());
             }
             Ok(res)
-        } else if resp.status == 501 {
+        } else if is_unoffered(&resp) {
             not_implemented()
         } else {
             Err(error_from(resp.status, &resp.body, &target))

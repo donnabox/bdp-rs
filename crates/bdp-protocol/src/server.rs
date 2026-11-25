@@ -590,9 +590,9 @@ impl<S: BdpScope> Server<S> {
         match req.header("format").map(|v| v.trim().to_ascii_lowercase()).as_deref() {
             None | Some("page") => Ok(()),
             Some("jsonl") => Err(problem(
-                501,
+                405,
                 WireProblem::of(
-                    501,
+                    405,
                     "capability-not-supported",
                     "jsonl framing is unspecified for this read",
                     Some(
@@ -975,8 +975,21 @@ fn bad_param(name: &str, detail: &str) -> HttpResponse {
 /// for a request needing an un-offered primitive — a client reads the advertisement once and never
 /// has to guess, so this should be unreachable for a well-behaved one.
 fn not_offered(detail: &str) -> HttpResponse {
+    // 405, NOT 501, and the positive answer is in D.8's own 405 line: "pull / push on the wrong
+    // channel direction; **patch where a Scope offers no patch**". An un-offered primitive is a
+    // 405, and `capability-not-supported` is its code.
+    //
+    // Lydia flagged that 501 is absent from D.8 and D.9; checking the lists gave the sharper
+    // version — the CODE is in the closed D.9 vocabulary and the STATUS is not. D.8 enumerates
+    // 200/201/202/400/404/405/409/410/412/413/414/415/422, and 501 is nowhere in it. So this was
+    // emitting an in-vocabulary code at an out-of-vocabulary status on five routes, and I had
+    // documented it as "the spec's code for exactly that" — true of the code, which is what made
+    // the status look settled too.
+    //
+    // 405 is shared with "wrong channel direction", so the code is the discriminator rather than
+    // the status; the client pairs them.
     problem(
-        501,
-        WireProblem::of(501, "capability-not-supported", "Capability not supported", Some(detail.to_string())),
+        405,
+        WireProblem::of(405, "capability-not-supported", "Capability not supported", Some(detail.to_string())),
     )
 }
