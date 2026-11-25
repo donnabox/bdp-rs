@@ -40,7 +40,7 @@ use bdp_primitives::BdpScope;
 use crate::http::{read_request, write_response, HttpRequest, HttpResponse};
 use crate::route::Route;
 use crate::wire::{
-    WireChangeEvent, WireCreateBody, WireLink, WireProblem, WireRep, WireResourceId, WireRev,
+    WireChangeEvent, WireCreateBody, WireProblem, WireRep, WireResourceId, WireRev,
     WireServiceDescriptor, JSON_PATCH_MEDIA_TYPE, REL_CHANGES, REL_SERVICE_DESC, REL_SERVICE_META,
 };
 
@@ -138,22 +138,41 @@ impl<S: BdpScope> Server<S> {
     /// `GET /` — a thin signpost. The fixed PATHS are load-bearing; the links mirror them as an
     /// optional convenience, and the body is authoritative over the `Link` header.
     fn do_descriptor(&self) -> HttpResponse {
+        // `version` and a NAMED-FIELD `links` object (rc2 `ServiceDescriptor`/`ServiceLinks`). The
+        // `{rel, href}` array this used to emit is the `Link` HEADER's shape, mirrored below --
+        // the body carries typed fields. Ruled by Lydia from Sheila's divergence report and
+        // verified against the text here.
         let desc = WireServiceDescriptor {
-            bdp: BDP_VERSION.to_string(),
+            version: BDP_VERSION.to_string(),
+            // No build provenance to report: this binding is not stamped with a spec commit. The
+            // field exists so provenance need never be smuggled into `version`.
+            revision: None,
             scope: None,
             base: self.public_base.clone(),
-            links: vec![
-                WireLink { rel: REL_SERVICE_DESC.into(), href: "/bdp/openapi".into() },
-                WireLink { rel: REL_SERVICE_META.into(), href: "/sys/capabilities".into() },
-                WireLink { rel: REL_CHANGES.into(), href: "/sys/changes".into() },
-            ],
+            links: crate::wire::WireServiceLinks {
+                service_desc: Some("/bdp/openapi".into()),
+                service_meta: Some("/sys/capabilities".into()),
+                changes: Some("/sys/changes".into()),
+                // Not offered, and rc2 is explicit that "a relation's absence means the service
+                // does not offer it" -- so omitted rather than pointed at a page that is not there.
+                service_doc: None,
+            },
         };
+        // THE HEADER MIRROR IS BUILT FROM THE SAME SOURCE as the body, rather than hardcoded
+        // beside it. It was a literal string with the relation names typed in, so the body and its
+        // own mirror could disagree about a rel and nothing would say so -- which is how the body
+        // came to carry the header's SHAPE in the first place.
+        let link = [
+            ("/bdp/openapi", REL_SERVICE_DESC, desc.links.service_desc.as_deref()),
+            ("/sys/capabilities", REL_SERVICE_META, desc.links.service_meta.as_deref()),
+            ("/sys/changes", REL_CHANGES, desc.links.changes.as_deref()),
+        ]
+        .iter()
+        .filter_map(|(_, rel, href)| href.map(|h| format!("<{h}>; rel=\"{rel}\"")))
+        .collect::<Vec<_>>()
+        .join(", ");
         let body = serde_json::to_vec(&desc).unwrap();
-        HttpResponse::json(200, body).header(
-            "link",
-            "</bdp/openapi>; rel=\"service-desc\", </sys/capabilities>; rel=\"service-meta\", \
-             </sys/changes>; rel=\"tag:bdp.dev,2026:rel/changes\"",
-        )
+        HttpResponse::json(200, body).header("link", &link)
     }
 
     /// `GET /sys/capabilities` — the scope's live capabilities, as a `get` on a bead would read

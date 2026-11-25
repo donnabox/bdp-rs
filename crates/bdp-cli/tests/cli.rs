@@ -264,9 +264,20 @@ fn a_guard_the_store_does_not_advertise_is_refused_and_advertised_as_absent() {
     );
     fails_with(&o, 422, "limit-exceeded");
 
+    // `ifRevision`, NOT `ifMatch` — rc2's cap keys are the SEMANTIC names (`PutCaps.ifRevision`,
+    // `ifAbsent`); `If-Match`/`If-None-Match` are the HTTP headers those guards map onto. This
+    // asserted the header's name, which is the same divergence as the descriptor carrying the
+    // Link header's shape: right data, wrong vocabulary, and it reads as correct because the
+    // header name is genuinely what travels on the wire — just not in the caps record.
+    //
+    // Also reads the RECORD rather than scanning a string: `core.put.ifRevision` is addressable
+    // now that `core` is keyed by primitive, which is the point of the reshape.
     let caps = ok_json(&lumen(&store, &["bd", "caps"]));
-    let text = caps.to_string();
-    assert!(text.contains(r#""ifMatch":false"#), "fs should advertise ifMatch false: {caps:#}");
+    assert_eq!(
+        caps["core"]["put"]["ifRevision"],
+        serde_json::Value::Bool(false),
+        "fs advertises ifRevision false, addressable by key: {caps:#}"
+    );
 }
 
 /// `caps` prints BOTH levels — the primitive list and the scope-wide traits.

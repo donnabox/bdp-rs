@@ -297,15 +297,41 @@ pub const JSON_PATCH_MEDIA_TYPE: &str = "application/json-patch+json";
 /// load-bearing; these links are the optional convenience that mirrors them.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WireServiceDescriptor {
-    /// The protocol version this service speaks.
-    pub bdp: String,
+    /// `version`, NOT `bdp` — rc2 `ServiceDescriptor` (L1583): "The BDP protocol version this
+    /// scope speaks — a full SemVer; negotiation reads `major.minor.patch`." This field was named
+    /// `bdp`, which no revision of the spec has ever called it.
+    pub version: String,
+    /// The exact spec commit/tag this scope was built against — diagnostic only, never used for
+    /// compatibility. rc2 gives build provenance a home, so it does not have to ride in `version`.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub revision: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub scope: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub base: Option<String>,
-    pub links: Vec<WireLink>,
+    /// A NAMED-FIELD OBJECT, not an RFC 8288 `{rel, href}` array. The array form is the `Link`
+    /// HEADER mirror and only that (rc2 `ServiceLinks`, and D.6 lists `Link` among the reply
+    /// headers). This body carried the header's shape, which is the kind of divergence that reads
+    /// as correct because the data is all present and the relation names are right — only the
+    /// container was wrong, and a client decoding `links.serviceMeta` found an array.
+    pub links: WireServiceLinks,
 }
 
+/// rc2 `ServiceLinks`. "A relation's absence means the service does not offer it", so every field
+/// is optional and omitted rather than emitted empty.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WireServiceLinks {
+    #[serde(rename = "serviceDesc", skip_serializing_if = "Option::is_none", default)]
+    pub service_desc: Option<String>,
+    #[serde(rename = "serviceMeta", skip_serializing_if = "Option::is_none", default)]
+    pub service_meta: Option<String>,
+    #[serde(rename = "serviceDoc", skip_serializing_if = "Option::is_none", default)]
+    pub service_doc: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub changes: Option<String>,
+}
+
+/// One RFC 8288 link — for the `Link` HEADER mirror only, never for the descriptor body.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WireLink {
     pub rel: String,
@@ -754,18 +780,18 @@ pub enum WireCapability {
     // for an over-budget guard.
     #[serde(rename = "put")]
     Put {
-        #[serde(rename = "ifMatch", default)] if_match: bool,
-        #[serde(rename = "ifNoneMatch", default)] if_none_match: bool,
+        #[serde(rename = "ifRevision", default)] if_match: bool,
+        #[serde(rename = "ifAbsent", default)] if_none_match: bool,
         #[serde(default)] precondition: bool,
     },
     #[serde(rename = "patch")]
     Patch {
-        #[serde(rename = "ifMatch", default)] if_match: bool,
+        #[serde(rename = "ifRevision", default)] if_match: bool,
         #[serde(default)] precondition: bool,
     },
     #[serde(rename = "delete")]
     Delete {
-        #[serde(rename = "ifMatch", default)] if_match: bool,
+        #[serde(rename = "ifRevision", default)] if_match: bool,
         #[serde(default)] precondition: bool,
     },
     #[serde(rename = "apply")]
@@ -944,7 +970,19 @@ pub struct WireAliasCaps {
 /// The whole advertisement, as `GET /sys/capabilities` returns it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WireCapabilitiesDoc {
-    pub core: Vec<WireCapability>,
+    /// A RECORD keyed by primitive, not an array of singletons — rc2 `CoreCapabilities`
+    /// (L1621–41): `{ get: GetCaps, list?: ListCaps, pull?, create?, put?, patch?, delete?,
+    /// revisions?, export?, import?, push? }`, where "a primitive is supported iff its field is
+    /// present". This emitted `[{"get":{…}},{"list":{…}}]`, which carries the same information in
+    /// the wrong container — so a client reading `core.get` found nothing and had to scan.
+    ///
+    /// Typed as a map rather than a struct ON PURPOSE: `WireCapability` is externally tagged, so
+    /// each variant already serializes as the exact one-key object the record wants, and the
+    /// record IS their merge. That reuses all eleven field sets with their renames
+    /// (`ifRevision`, `maxLimit`, `historyRestore`…) instead of restating them in a second place
+    /// where they could drift. The membership of this record is also per-package, so a closed
+    /// struct would be the wrong shape for the pack capabilities that join it later.
+    pub core: serde_json::Map<String, serde_json::Value>,
     pub scope: WireScopeCapabilities,
 }
 
@@ -990,14 +1028,47 @@ impl WireScopeCapabilities {
     }
 }
 
-/// Encode a scope's advertised capabilities for the discovery response.
-pub fn caps_to_wire(caps: &[p::PrimitiveCapabilities]) -> Vec<WireCapability> {
-    caps.iter().filter_map(WireCapability::from_trait).collect()
+/// Encode a scope's advertised capabilities as rc2's `CoreCapabilities` RECORD.
+///
+/// NOT EVERY KEY THIS CAN EMIT IS IN rc2's RECORD, and that is flagged rather than silently
+/// remapped. rc2 defines eleven fields; this binding also advertises `changes` (the `/sys/changes`
+/// changefeed), which has no field there because reading that channel IS `pull`. Remapping
+/// `changes` → `pull` would be the obvious move and it is NOT taken here: it changes which
+/// capability a `RemoteScope` re-advertises (`remote_forwards` matches `Changes`), so it would
+/// redden the conformance probe for a reason that has nothing to do with the container shape
+/// Lydia ruled on. Same family as `resolve`/`apply`/`evaluate`/`call` occupying core's vocabulary
+/// — one question, owed one ruling, not four local guesses.
+pub fn caps_to_wire(caps: &[p::PrimitiveCapabilities]) -> serde_json::Map<String, serde_json::Value> {
+    let mut out = serde_json::Map::new();
+    for cap in caps {
+        let Some(wire) = WireCapability::from_trait(cap) else { continue };
+        // An externally tagged variant is exactly `{"<key>": {…}}`, so this lifts the one pair out
+        // rather than re-deriving the key from the variant.
+        if let Ok(serde_json::Value::Object(one)) = serde_json::to_value(&wire) {
+            for (k, v) in one {
+                out.insert(k, v);
+            }
+        }
+    }
+    out
 }
 
-/// Decode an advertised-capabilities response back to the trait form.
-pub fn caps_from_wire(wire: Vec<WireCapability>) -> Vec<p::PrimitiveCapabilities> {
-    wire.into_iter().map(WireCapability::into_trait).collect()
+/// Decode rc2's `CoreCapabilities` record back to the trait form, re-wrapping each field as the
+/// singleton its variant decodes from.
+pub fn caps_from_wire(
+    wire: serde_json::Map<String, serde_json::Value>,
+) -> Vec<p::PrimitiveCapabilities> {
+    wire.into_iter()
+        .filter_map(|(k, v)| {
+            let mut one = serde_json::Map::new();
+            one.insert(k, v);
+            // An unknown key is DROPPED, not an error: rc2's record is open at the package level
+            // (other packages' capabilities join it), so a field this reader does not know is a
+            // capability it does not have rather than a malformed document.
+            serde_json::from_value::<WireCapability>(serde_json::Value::Object(one)).ok()
+        })
+        .map(WireCapability::into_trait)
+        .collect()
 }
 
 // ---- ChangeEvent ----------------------------------------------------------------

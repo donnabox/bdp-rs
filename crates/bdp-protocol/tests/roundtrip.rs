@@ -335,27 +335,36 @@ async fn the_discovery_floor_is_at_its_fixed_paths() {
         // These three paths are load-bearing: a client MAY hardcode them.
         let desc = raw(&host, "GET", "/", None, "").await;
         assert_eq!(desc.status, 200);
-        assert_eq!(desc.json().get("bdp").and_then(Value::as_str), Some("0.2.3"));
-        // The links mirror the paths as a convenience; the registered relations are RFC 8631's, and
-        // the changefeed uses the BDP extension relation rather than a bare `changes` token.
-        let links = desc.json();
-        let rels: Vec<String> = links
-            .get("links")
-            .and_then(Value::as_array)
-            .unwrap()
-            .iter()
-            .map(|l| l.get("rel").and_then(Value::as_str).unwrap_or_default().to_string())
-            .collect();
-        assert!(rels.contains(&"service-desc".to_string()));
-        assert!(rels.contains(&"service-meta".to_string()));
-        assert!(rels.contains(&"tag:bdp.dev,2026:rel/changes".to_string()));
-        assert!(desc.header("link").is_some(), "the Link header mirrors them");
+        // `version`, not `bdp` — rc2 `ServiceDescriptor`. This asserted a field name no revision
+        // of the spec has used.
+        assert_eq!(desc.json().get("version").and_then(Value::as_str), Some("0.2.3"));
+        assert!(desc.json().get("bdp").is_none(), "the old field name is gone, not aliased");
+        // `links` IS A NAMED-FIELD OBJECT in the body (rc2 `ServiceLinks`); the `{rel, href}`
+        // array with registered relation tokens is the `Link` HEADER's shape and belongs only
+        // there. This test asserted the header's shape in the body and passed, because the data
+        // and the relation names were both right — only the container was wrong.
+        let j = desc.json();
+        let links = j.get("links").and_then(Value::as_object).expect("links is an object");
+        assert_eq!(links.get("serviceDesc").and_then(Value::as_str), Some("/bdp/openapi"));
+        assert_eq!(links.get("serviceMeta").and_then(Value::as_str), Some("/sys/capabilities"));
+        assert_eq!(links.get("changes").and_then(Value::as_str), Some("/sys/changes"));
+        // "A relation's absence means the service does not offer it" — so an unoffered relation is
+        // omitted rather than present-and-empty.
+        assert!(!links.contains_key("serviceDoc"), "no docs offered, so no key: {j}");
+
+        // THE HEADER STILL CARRIES THE RFC 8288 RELATIONS, built from the same fields, so the two
+        // cannot disagree about a rel.
+        let link_hdr = desc.header("link").expect("the Link header mirrors them").to_string();
+        for rel in ["service-desc", "service-meta", "tag:bdp.dev,2026:rel/changes"] {
+            assert!(link_hdr.contains(rel), "the header keeps the registered relation {rel}: {link_hdr}");
+        }
 
         let caps = raw(&host, "GET", "/sys/capabilities", None, "").await;
         assert_eq!(caps.status, 200);
         // Two levels: the per-primitive set under `core`, the scope-wide traits under `scope`.
         let j = caps.json();
-        assert!(j.get("core").and_then(Value::as_array).is_some(), "core level: {j}");
+        assert!(j.get("core").and_then(Value::as_object).is_some(), "core is a record: {j}");
+        assert!(j["core"].get("get").is_some(), "`get` is the mandatory floor and always present");
         let sc = j.get("scope").expect("scope level");
         // Stated outright, never implied by presence — a client reads every answer against these.
         assert!(sc.get("revisionModel").and_then(Value::as_str).is_some(), "revisionModel stated");
@@ -710,11 +719,14 @@ async fn the_capabilities_document_advertises_only_what_the_binding_routes() {
         let r = raw(&host, "GET", "/sys/capabilities", None, "").await;
         assert_eq!(r.status, 200);
         let doc: Value = serde_json::from_slice(&r.body).unwrap();
+        // `core` IS A RECORD keyed by primitive (rc2 `CoreCapabilities`), not an array of
+        // singletons. The keys are read directly now instead of scanning one-key objects — which
+        // is the whole gain: `core.put.ifRevision` is addressable.
         let keys: Vec<String> = doc["core"]
-            .as_array()
-            .expect("core is an array of advertised primitives")
-            .iter()
-            .filter_map(|c| c.as_object().and_then(|o| o.keys().next().cloned()))
+            .as_object()
+            .expect("core is a record keyed by primitive")
+            .keys()
+            .cloned()
             .collect();
 
         // THE DOCUMENT MUST SAY WHAT THE BINDING ROUTES. This test was written when the server
@@ -811,9 +823,13 @@ async fn the_revisions_route_refuses_a_selector_and_advertises_itself() {
         // ADVERTISED, because inmem is versioned. The whole point of the capability family is that
         // a client reads this once rather than probing the route.
         let doc: Value = serde_json::from_slice(&raw(&host, "GET", "/sys/capabilities", None, "").await.body).unwrap();
-        let keys: Vec<String> = doc["core"].as_array().unwrap().iter()
-            .filter_map(|c| c.as_object().and_then(|o| o.keys().next().cloned())).collect();
-        assert!(keys.iter().any(|k| k == "revisions"), "a versioned scope advertises revisions: {keys:?}");
+        // Addressable by key now that `core` is a record: presence of the field IS the
+        // advertisement, which is rc2's own wording ("a primitive is supported iff its field is
+        // present").
+        assert!(
+            doc["core"].get("revisions").is_some(),
+            "a versioned scope advertises revisions: {:#}", doc["core"]
+        );
     })
     .await;
 }
