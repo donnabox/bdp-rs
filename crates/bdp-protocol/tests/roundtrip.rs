@@ -1279,23 +1279,42 @@ async fn a_list_page_can_actually_be_resumed() {
         // The test is the LOOP, not a single page: walking to exhaustion is the only thing that
         // distinguishes a honored cursor from an ignored one, since page one looks identical
         // either way.
+        // THE EXPECTATION AND THE BOUND ARE DERIVED FROM AN UNPAGED READ, not hand-picked.
+        // Connie bounded the same loop at a constant and it broke when the scope held more than
+        // she had seeded — `list` returns the whole scope, so a literal passes on a small suite
+        // and fails as the suite grows, and the failure then reads as a binding bug. A derived
+        // bound cannot drift from the thing it bounds.
+        let whole: Vec<String> = remote
+            .list(&p::Filter::default(), p::Page::default())
+            .await
+            .unwrap()
+            .value
+            .unwrap()
+            .iter()
+            .map(|r| r.id.0.to_string())
+            .collect();
+        assert!(whole.len() >= 3, "the seeds are present: {whole:?}");
+
         let mut seen = Vec::new();
         let mut page = p::Page { after: None, from: None, limit: Some(1) };
-        for step in 0..3 {
+        // Bounded so an IGNORED cursor fails with a diagnostic instead of looping forever — a
+        // non-terminating test reports nothing at all.
+        for step in 0..whole.len() {
             let res = remote.list(&p::Filter::default(), page.clone()).await.unwrap();
             let batch = res.value.expect("a page");
             assert_eq!(batch.len(), 1, "step {step}");
             seen.push(batch[0].id.0.to_string());
-            assert_eq!(res.protocol.head, Some(step == 2), "step {step}: head marks only the last page");
+            let last = step == whole.len() - 1;
+            assert_eq!(res.protocol.head, Some(last), "step {step}: head marks only the last page");
             match res.protocol.cursor.clone() {
                 Some(c) => page = p::Page { after: Some(c), from: None, limit: Some(1) },
                 None => {
-                    assert_eq!(step, 2, "only the final page may omit a cursor");
+                    assert!(last, "only the final page may omit a cursor (step {step})");
                     break;
                 }
             }
         }
-        assert_eq!(seen, vec!["a1", "a2", "a3"], "the pages reconstruct the set exactly");
+        assert_eq!(seen, whole, "the single-row pages reconstruct the unpaged read exactly");
     })
     .await;
 }
