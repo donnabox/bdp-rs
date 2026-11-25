@@ -322,7 +322,23 @@ impl BdpScope for FsScope {
         // revision identity, and this scope is `Unversioned`. Declining beats collapsing a history
         // file to its last revision, which would silently discard what it was handed.
         if ExportRecord::implies_history_restore(records) {
-            return Ok(BdpResult::not_implemented());
+            // 422, NOT 501, and this was inconsistent with the resume refusal three lines down
+            // until Connie caught it. `import` IS an offered primitive, so
+            // `capability-not-supported` (501) is the wrong register — that is the answer for an
+            // op a scope does not offer at all. What is not offered here is a MODE of a present
+            // op, which is exactly rc2's advertise/enforce dual: `ImportCaps.historyRestore` is
+            // the advertise side and `limit-exceeded` (422) is the enforce side, the same pairing
+            // that makes an unadvertised `window` a 422.
+            //
+            // The practical difference to a caller: 501 says "stop asking this scope for import",
+            // 422 says "this stream exceeds what it advertised — send current state instead". One
+            // is a dead end and the other is actionable.
+            return Err(BdpError::LimitExceeded {
+                capability: "import".into(),
+                limit: "historyRestore".into(),
+                detail: "this scope advertises `historyRestore: false` and is Unversioned, so it has no \
+                         revision identity with which to rebuild a chain".into(),
+            });
         }
         // Before the first write, so a refused stream leaves nothing behind. One `commit` for the
         // whole set, which for this store is also one git commit.

@@ -1084,32 +1084,91 @@ async fn export_rejects_an_ordinal_resume_at_every_transport() {
 }
 
 #[tokio::test]
-async fn rc2_import_mints_tombstones_requires_jsonl_and_refuses_unoffered_resume() {
+async fn a_current_state_import_of_a_tombstone_leaves_the_id_retired() {
     with_remote(|remote| async move {
-        // Build a stream in a SOURCE scope that ends with a retirement, then import it into a
-        // fresh one. This is the round-trip rc2 made expressible: before `retired`, nothing in the
-        // stream said the resource was gone.
+        remote.create(Some(p::Id(Arc::from("k1"))), body("issue", r#"{"n":1}"#)).await.unwrap();
+
+        // THE STREAM IS BUILT BY HAND, and the reason is the finding. A tombstone reaches an
+        // importer only in a stream that carries one, and this scope's own `export` cannot produce
+        // such a stream: current state excludes retired ids, and a HISTORY export is refused 422
+        // (`historyRestore: false`). So the path rc2 specifies —
+        //
+        //   "a current-state import of a tombstone leaves the id retired"
+        //
+        // — is reached by a stream with ONE record per id where one of them is a tombstone. That is
+        // not a history file (nothing repeats an id), so it is accepted, and rc2 contemplates it
+        // explicitly. Had I only driven this from my own export I would have concluded the branch
+        // was unreachable and deleted it.
         let src = InMemScope::new("src");
-        src.create(Some(p::Id(Arc::from("g1"))), body("issue", r#"{"n":1}"#)).await.unwrap();
-        src.create(Some(p::Id(Arc::from("g2"))), body("issue", r#"{"n":2}"#)).await.unwrap();
-        src.delete(rid("g2"), p::Guards::default()).await.unwrap();
-        let stream = src
+        src.create(Some(p::Id(Arc::from("k2"))), body("issue", r#"{"n":2}"#)).await.unwrap();
+        let live = src
+            .export(&p::Filter::default(), None, false, p::Page::default())
+            .await
+            .unwrap()
+            .value
+            .unwrap();
+        let rep = live
+            .iter()
+            .find_map(|r| match r {
+                p::ExportRecord::Record(res) => Some(res.clone()),
+                _ => None,
+            })
+            .expect("a live record to base the tombstone on");
+        let mut tomb = rep.clone();
+        tomb.id = p::ResourceId::head(p::Scope::This, p::Id(Arc::from("k1")));
+        tomb.retired = Some(true);
+        tomb.body = p::RawJson(Bytes::from_static(b"null"));
+        let stream = vec![
+            p::ExportRecord::Record(rep),
+            p::ExportRecord::Record(tomb),
+            p::ExportRecord::End(p::ExportEnd { count: 2 }),
+        ];
+
+        let ack = remote
+            .import(&stream, p::ImportStrategy::default())
+            .await
+            .expect("a one-record-per-id stream is not a history file")
+            .value
+            .expect("an ack");
+        assert!(ack.complete);
+        assert_eq!(ack.tallies.imported, 2, "the live record AND the retirement both applied");
+
+        // k2 arrived live; k1 is RETIRED rather than overwritten with a null body. Asserting the
+        // 410 rather than absence is the point: a null body written as a live revision would also
+        // make `get` "work", and only the fault distinguishes minted-tombstone from
+        // wrote-null-and-called-it-alive.
+        assert!(remote.get(&rid("k2"), None).await.is_ok(), "the live record imported");
+        match remote.get(&rid("k1"), None).await {
+            Err(p::BdpError::Erased { .. }) => {}
+            other => panic!("an imported tombstone must leave the id retired (410); got {other:?}"),
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_history_stream_is_refused_422_not_501() {
+    with_remote(|remote| async move {
+        let src = InMemScope::new("src");
+        src.create(Some(p::Id(Arc::from("h7"))), body("issue", r#"{"n":1}"#)).await.unwrap();
+        src.put(rid("h7"), body("issue", r#"{"n":2}"#), p::Guards::default()).await.unwrap();
+        let hist = src
             .export(&p::Filter::default(), None, true, p::Page::default())
             .await
             .unwrap()
             .value
             .unwrap();
-        assert!(
-            stream.iter().any(|r| matches!(r, p::ExportRecord::Record(res) if res.retired == Some(true))),
-            "the history export must carry the tombstone for this test to mean anything"
-        );
 
-        let ack = remote.import(&stream, p::ImportStrategy::default()).await.unwrap();
-        // A history stream (several revisions per id) is declined by these one-shot stores, so the
-        // tombstone path is exercised through a CURRENT-STATE stream instead.
-        if !ack.not_implemented {
-            let ids = remote.list(&p::Filter::default(), p::Page::default()).await.unwrap().value.unwrap();
-            assert!(!ids.iter().any(|r| &*r.id.0 == "g2"), "an imported tombstone leaves the id retired");
+        // 422, not 501: `import` IS offered, and what is unoffered is a MODE of it — rc2's
+        // advertise/enforce dual, where `ImportCaps.historyRestore` advertises and
+        // `limit-exceeded` enforces. 501 tells a caller to stop asking this scope for import at
+        // all; 422 tells them this stream exceeds what it advertised and current state would work.
+        match remote.import(&hist, p::ImportStrategy::default()).await {
+            Err(p::BdpError::LimitExceeded { capability, limit, .. }) => {
+                assert_eq!(capability, "import");
+                assert_eq!(limit, "historyRestore");
+            }
+            other => panic!("expected 422 limit-exceeded; got {other:?}"),
         }
     })
     .await;

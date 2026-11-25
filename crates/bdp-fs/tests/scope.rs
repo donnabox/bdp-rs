@@ -947,5 +947,16 @@ fn import_refuses_a_truncated_stream_before_writing_anything() {
         ExportRecord::Record(rep2),
         ExportRecord::End(ExportEnd { count: 2 }),
     ];
-    assert!(block_on(s.import(&two_for_one, ImportStrategy::default())).unwrap().not_implemented);
+    // 422 `limit-exceeded`, NOT 501. `import` is an offered primitive; what is unoffered is a
+    // MODE of it, which is rc2's advertise/enforce dual -- `ImportCaps.historyRestore` advertises
+    // and `limit-exceeded` enforces. This asserted `not_implemented` until Connie caught that it
+    // conflated an absent OP with an unadvertised MODE of a present one. Re-derived rather than
+    // deleted, because the obligation is real and only the register was wrong.
+    match block_on(s.import(&two_for_one, ImportStrategy::default())) {
+        Err(BdpError::LimitExceeded { capability, limit, .. }) => {
+            assert_eq!(capability, "import");
+            assert_eq!(limit, "historyRestore");
+        }
+        other => panic!("a history stream must be refused 422, not 501; got {other:?}"),
+    }
 }

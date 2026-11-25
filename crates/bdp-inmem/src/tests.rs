@@ -718,7 +718,18 @@ async fn honest_unadvertised_ops_are_not_implemented() {
         });
         vec![r(1), r(2), ExportRecord::End(ExportEnd { count: 2 })]
     };
-    assert!(s.import(&hist, ImportStrategy::default()).await.unwrap().not_implemented);
+    // 422 `limit-exceeded`, NOT 501. `import` is an offered primitive; what is unoffered is a
+    // MODE of it, which is rc2's advertise/enforce dual -- `ImportCaps.historyRestore` advertises
+    // and `limit-exceeded` enforces. This asserted `not_implemented` until Connie caught that it
+    // conflated an absent OP with an unadvertised MODE of a present one. Re-derived rather than
+    // deleted, because the obligation is real and only the register was wrong.
+    match s.import(&hist, ImportStrategy::default()).await {
+        Err(BdpError::LimitExceeded { capability, limit, .. }) => {
+            assert_eq!(capability, "import");
+            assert_eq!(limit, "historyRestore");
+        }
+        other => panic!("a history stream must be refused 422, not 501; got {other:?}"),
+    }
     // `push` and `cancel` exist on the trait and nowhere else yet. Asserting them HERE keeps their
     // arrival honest: each must answer not_implemented until this backend advertises it, so a
     // half-done implementation cannot pass by being silently absent.
