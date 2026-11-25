@@ -167,6 +167,11 @@ pub struct WireRep {
     pub created_at: Option<String>,
     #[serde(rename = "storageClass", skip_serializing_if = "Option::is_none", default)]
     pub storage_class: Option<String>,
+    /// `true` on a tombstone (rc2 `rep.retired?`). Omitted when absent, so a live revision carries
+    /// no `retired` key at all rather than `false` — which is what `retired?: bool` means and what
+    /// lets a reader tell "not a tombstone" from "this service does not report retirement".
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub retired: Option<bool>,
 }
 
 fn storage_class_str(sc: p::StorageClass) -> &'static str {
@@ -197,6 +202,7 @@ impl WireRep {
             provenance: r.provenance.as_ref().map(WireProvenance::from_trait),
             created_at: r.created_at.as_ref().map(|t| t.0.to_string()),
             storage_class: r.storage_class.map(|sc| storage_class_str(sc).to_string()),
+            retired: r.retired,
         }
     }
 
@@ -210,6 +216,7 @@ impl WireRep {
             provenance: self.provenance.as_ref().map(|pr| pr.to_trait()),
             created_at: self.created_at.as_ref().map(|s| p::Timestamp(Arc::from(s.as_str()))),
             storage_class: self.storage_class.as_deref().and_then(storage_class_from),
+            retired: self.retired,
         }
     }
 }
@@ -223,6 +230,12 @@ impl WireRep {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WireCreateBody {
+    /// Present only so the two ops can answer DIFFERENTLY, which rc2 requires: `retired` is
+    /// service-managed and "refused on `create` and ignored on `put`". With `deny_unknown_fields`
+    /// and no field, both refused — right for `create`, wrong for `put`. The field is never read
+    /// into the trait body; `do_create` faults on it and `do_put` drops it.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub retired: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub authority: Option<WireResourceId>,
     #[serde(rename = "type")]
@@ -235,6 +248,8 @@ pub struct WireCreateBody {
 impl WireCreateBody {
     pub fn from_trait(b: &p::CreateBody) -> Self {
         Self {
+            // Never emitted by this client: a write cannot set it.
+            retired: None,
             authority: b.authority.as_ref().map(WireResourceId::from_trait),
             r#type: b.r#type.0.to_string(),
             body: raw_to_value(&b.body),
@@ -1428,6 +1443,9 @@ mod tests {
             }),
             created_at: Some(p::Timestamp(Arc::from("2026-11-23T00:00:00Z"))),
             storage_class: Some(p::StorageClass::Durable),
+            // A LIVE revision: `retired` absent, not `Some(false)` — the wire omits the key
+            // entirely, which is what `retired?: bool` means.
+            retired: None,
         }
     }
 

@@ -987,3 +987,99 @@ async fn a_selector_is_refused_on_every_read_that_advertises_none() {
     })
     .await;
 }
+
+// ---- rc2: the tombstone is a real, pinnable revision ----------------------------
+
+#[tokio::test]
+async fn a_tombstone_crosses_the_wire_and_stays_pinnable() {
+    with_remote(|remote| async move {
+        remote.create(Some(p::Id(Arc::from("t9"))), body("issue", r#"{"n":1}"#)).await.unwrap();
+        remote.put(rid("t9"), body("issue", r#"{"n":2}"#), p::Guards::default()).await.unwrap();
+        let tomb_rev = remote.delete(rid("t9"), p::Guards::default()).await.unwrap();
+        let tomb_rev = tomb_rev.protocol.rev.or_else(|| tomb_rev.value.and_then(|r| r.rev))
+            .expect("delete returns the tombstone rev");
+
+        // IT IS PART OF THE HISTORY (rc2 `rep`), which this suite asserted the opposite of until
+        // the spec settled: two writes plus the retirement.
+        let hist = remote.revisions(&rid("t9"), None, p::Page::default()).await.unwrap().value.unwrap();
+        assert_eq!(hist.len(), 3, "two writes plus the tombstone");
+        let tomb = hist.last().unwrap();
+        assert_eq!(tomb.retired, Some(true), "`retired` survives the wire");
+        assert_eq!(&*tomb.body.0, b"null", "and so does the null body");
+        assert!(hist[..2].iter().all(|r| r.retired.is_none()), "live revisions carry no `retired`");
+
+        // PINNED READ REACHES IT; unpinned still faults 410. That pair is the whole of "retirement
+        // is observable, not merely an error" — before rc2 the 410 named a revision that could not
+        // then be read by any means.
+        let pinned = p::ResourceId { scope: p::Scope::This, id: p::Id(Arc::from("t9")), rev: Some(tomb_rev.clone()) };
+        let got = remote.get(&pinned, None).await.expect("a pinned tombstone read succeeds").value.unwrap();
+        assert_eq!(got.retired, Some(true));
+        assert_eq!(&*got.body.0, b"null");
+        match remote.get(&rid("t9"), None).await {
+            Err(p::BdpError::Erased { at, .. }) => assert_eq!(at, tomb_rev, "the 410 names the readable revision"),
+            other => panic!("an unpinned read of a retired resource must fault 410; got {other:?}"),
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn retired_is_service_managed_on_the_wire() {
+    with_raw(|host| async move {
+        // REFUSED ON CREATE. `create`'s input is closed (rc2), and `retired` is service-managed —
+        // minted only by `delete` — so a client cannot forge a tombstone at birth.
+        let r = raw(&host, "POST", "/-/create?id=sm1", Some("application/json"),
+                    r#"{"type":"issue","body":{},"retired":true}"#).await;
+        assert_eq!(r.status, 400, "create must refuse a forged `retired`: {:?}", r.json());
+
+        let r = raw(&host, "POST", "/-/create?id=sm1", Some("application/json"), r#"{"type":"issue","body":{}}"#).await;
+        assert_eq!(r.status, 201);
+
+        // AND READ-ONLY TO PATCH. `/retired` joins `/id`, `/provenance`, `/createdAt` in rc2's
+        // refused envelope paths — satisfied here by the applier's ALLOWLIST of patchable roots,
+        // so rc2 adding a member to its denylist needed no change on this side. A write can
+        // neither forge nor clear a tombstone.
+        let r = raw(&host, "PATCH", "/sm1", Some("application/json-patch+json"),
+                    r#"[{"op":"replace","path":"/retired","value":true}]"#).await;
+        assert!(r.status >= 400, "patching /retired must fault, got {}: {:?}", r.status, r.json());
+
+        // BUT `put` IGNORES IT rather than refusing — rc2 gives the two ops different answers,
+        // so a client round-tripping a representation it read is not punished for a field it does
+        // not control, while it still cannot forge a tombstone at birth.
+        let r = raw(&host, "PUT", "/sm1", Some("application/json"),
+                    r#"{"type":"issue","body":{"n":1},"retired":true}"#).await;
+        assert_eq!(r.status, 200, "put must IGNORE `retired`, not refuse it: {:?}", r.json());
+        let v: Value = serde_json::from_slice(&raw(&host, "GET", "/sm1", None, "").await.body).unwrap();
+        assert!(v.get("retired").is_none(), "and the write must not have set it: {v}");
+
+        // A live resource reports no `retired` key at all, rather than `false` — which is what
+        // `retired?: bool` means and what distinguishes "not retired" from "not reported".
+        let r = raw(&host, "GET", "/sm1", None, "").await;
+        assert_eq!(r.status, 200);
+        let v: Value = serde_json::from_slice(&r.body).unwrap();
+        assert!(v.get("retired").is_none(), "a live revision omits `retired`: {v}");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn export_rejects_an_ordinal_resume_at_every_transport() {
+    with_raw(|host| async move {
+        let r = raw(&host, "POST", "/-/create?id=x1", Some("application/json"), r#"{"type":"issue","body":{}}"#).await;
+        assert_eq!(r.status, 201);
+
+        // rc2 (`a61a499e`) rejects `from` on export: a snapshot resumes by cut `Cursor`, and an
+        // ordinal would resume against a position in a different ordering from the one the cut
+        // fixed. `after` and `limit` are still honored.
+        assert_eq!(raw(&host, "GET", "/-/export?from=1", None, "").await.status, 400);
+        assert_eq!(raw(&host, "GET", "/-/export?limit=1", None, "").await.status, 200);
+        assert_eq!(raw(&host, "GET", "/-/export", None, "").await.status, 200);
+
+        // GUARDED AT THE TRAIT, not at the route, so the code is the same whichever transport
+        // asks — the bdp-rs#5 defect was a guard that lived only in the binding, and this is the
+        // first chance to not repeat it rather than the second chance to fix it.
+        let r = raw(&host, "GET", "/-/export?from=1", None, "").await;
+        assert_eq!(r.code(), "malformed-request", "{:?}", r.json());
+    })
+    .await;
+}

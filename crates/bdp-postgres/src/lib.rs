@@ -638,8 +638,13 @@ fn resource_from_row(scope: &Scope, id: &Id, row: &tokio_postgres::Row) -> Resou
     let kind: String = row.get(2);
     let type_scope: Option<String> = row.get(3);
     let type_id: Option<String> = row.get(4);
-    let properties: String = row.get(5);
-    let metadata: String = row.get(6);
+    // OPTION, not String: a delete row stores NULL properties, and `row.get::<_, String>` PANICS
+    // on NULL rather than erroring. Before rc2 no tombstone ever reached this function — `get`
+    // refused them and `revisions` filtered them out in SQL — so a non-null column was a safe
+    // assumption exactly as long as tombstones were unreachable. Making them reachable is what
+    // exposed it, and it surfaced as a panic in a test rather than a wrong answer.
+    let properties: Option<String> = row.get(5);
+    let metadata: Option<String> = row.get(6);
     let created_at: String = row.get(7);
     let committed_at: String = row.get(8);
     let prev: Option<String> = row.get(9);
@@ -650,10 +655,15 @@ fn resource_from_row(scope: &Scope, id: &Id, row: &tokio_postgres::Row) -> Resou
         id: ResourceId::pinned(scope.clone(), id.clone(), Rev(rev.into())),
         authority,
         r#type: Kind(kind.into()),
-        body: RawJson(Bytes::from(properties.into_bytes())),
+        // A tombstone's body is `null` (rc2 `rep`), mirroring inmem.
+        body: if op == "delete" {
+            RawJson(Bytes::from_static(b"null"))
+        } else {
+            RawJson(Bytes::from(properties.unwrap_or_default().into_bytes()))
+        },
         // Only id/type/body are always present (0.2.3) — absent metadata stays absent rather than
         // becoming an empty object.
-        metadata: Some(metadata)
+        metadata: metadata
             .filter(|m| !m.is_empty() && m != "{}")
             .map(|m| RawJson(Bytes::from(m.into_bytes()))),
         provenance: Some(Provenance {
@@ -665,6 +675,8 @@ fn resource_from_row(scope: &Scope, id: &Id, row: &tokio_postgres::Row) -> Resou
         }),
         created_at: Some(Timestamp(rfc3339(created_at.as_str()).into())),
         storage_class: Some(StorageClass::Durable),
+        // Derived from the row's op, like inmem — the log is the single source.
+        retired: (op == "delete").then_some(true),
     }
 }
 
@@ -1032,7 +1044,11 @@ impl BdpScope for PgScope {
         let row = row.ok_or_else(|| BdpError::NotFound(r.clone()))?;
         let rev: String = row.get(0);
         let op: String = row.get(1);
-        if op == "delete" {
+        // UNPINNED only. rc2 `rep`: "An UNPINNED read of a retired resource faults `410 Gone`; the
+        // tombstone is still reachable by pinning its `rev`." Before rc2 both answered `Erased`,
+        // so the revision this error NAMES in `at` was one the caller could not then read.
+        // Mirrors inmem.
+        if op == "delete" && r.rev.is_none() {
             return Err(BdpError::Erased { id: r.clone(), at: Rev(rev.into()) });
         }
         let rep = resource_from_row(&r.scope, &r.id, &row);
@@ -1092,11 +1108,11 @@ impl BdpScope for PgScope {
     /// revisions — the history of ONE resource, oldest-first (core.lumen#revisions). Mirrors inmem,
     /// including the two decisions worth stating:
     ///
-    /// TOMBSTONES ARE OMITTED on the return type's authority, not by preference: rc1 declares
-    /// `revisions -> snapshot<Resource>` and a tombstone is a terminal revision with no
-    /// representation, so there is no `Resource` to carry it. The tombstone's revision reaches a
-    /// client through `get`'s `410` (`at`) instead. Including retirements would need a different
-    /// element type, which is a spec question.
+    /// TOMBSTONES ARE INCLUDED as of rc2 (`a61a499e`), reversing what this comment argued. A
+    /// tombstone "appears in `revisions` (which yields `Resource`)", carrying `retired: true` and
+    /// a `null` body — rc2 added the envelope member that rc1's types lacked. The omission was
+    /// right about the type and wrong about the intent. Mirrors inmem; the SQL no longer filters
+    /// `op<>'delete'`.
     ///
     /// PAGING MIRRORS `changes` IN BOTH DIRECTIONS — cursor is the ordinal as a decimal string,
     /// `after` EXCLUSIVE, `from` inclusive, and the reply carries `protocol.cursor` / `head`. The
@@ -1165,7 +1181,7 @@ impl BdpScope for PgScope {
             .query(
                 "select rev, op, kind, type_scope, type_id, properties::text, metadata::text, \
                  created_at::text, committed_at::text, prev_rev, ordinal \
-                 from resources where scope=$1 and id=$2 and ordinal>$3 and op<>'delete' \
+                 from resources where scope=$1 and id=$2 and ordinal>$3 \
                  order by ordinal asc limit $4",
                 &[&scope, &id, &after, &probe],
             )
@@ -1191,6 +1207,23 @@ impl BdpScope for PgScope {
     /// deleted resource isn't exported — a true full-history backup is a later pass.)
     async fn export(&self, filter: &Filter, selector: Option<&Selector>, revisions: bool, page: Page)
         -> Result<BdpResult<Vec<ExportRecord>>, BdpError> {
+        // rc2 REJECTS `from` ON EXPORT (`a61a499e`, core.lumen#export): "`export` honors only
+        // `after`, `limit` and `format` of `request`; `request.filter`, `request.select` and
+        // `request.from` are rejected `400` — filtering and projection are the op's own
+        // `where`/`select`, and a snapshot resumes by cut `Cursor`, not a fresh ordinal."
+        //
+        // An ordinal is the wrong coordinate for a snapshot: the cut is a Cursor, and an ordinal
+        // handed to a snapshot read would resume against a position in a different ordering from
+        // the one the cut fixed. Refused rather than ignored, and refused AT THE TRAIT so the
+        // answer does not depend on the transport — the bdp-rs#5 lesson, applied before it can
+        // become another instance.
+        if page.from.is_some() {
+            return Err(BdpError::Unprocessable(
+                "export: `from` (an ordinal) is not a valid resume coordinate for a snapshot; \
+                 resume from the cut `Cursor` with `after`"
+                    .into(),
+            ));
+        }
         let scope = self.scope_name.clone();
         let cur_ord: i64 = self.client
             .query_one("select coalesce(max(ordinal),0) from resources where scope=$1", &[&scope])
@@ -1442,6 +1475,8 @@ impl BdpScope for PgScope {
                     provenance: Some(prov), // rides in the post-image
                     created_at: Some(Timestamp(rfc3339(created_at.as_str()).into())),
                     storage_class: Some(StorageClass::Durable),
+                    // Reached only on the non-Delete arm above, so never a tombstone.
+                    retired: None,
                 };
                 (Some(ChangeContent::Full { representation: rep }), None)
             };
@@ -1871,11 +1906,31 @@ mod tests {
             other => panic!("expected NotFound for an id that never existed; got {other:?}"),
         }
 
-        // A DELETED resource still existed, so its history answers rather than 404-ing -- and the
-        // tombstone itself is absent, because `snapshot<Resource>` has nothing to carry it in.
+        // THE TOMBSTONE IS PART OF THE HISTORY as of rc2 (`a61a499e`) -- this asserted its absence
+        // until the spec settled the other way.
         s.delete(id.clone(), Guards::default()).await.unwrap();
         let after_delete = s.revisions(&id, None, Page::default()).await.unwrap().value.unwrap();
-        assert_eq!(after_delete.len(), 3, "history survives the retirement, tombstone excluded");
+        assert_eq!(after_delete.len(), 4, "three writes plus the tombstone revision");
+
+        // ITS SHAPE, not just its presence: `retired: true` AND a null body. Either alone would
+        // let a live revision with an empty body pass for a tombstone, or a tombstone pass for a
+        // live resource -- which is the confusion `retired` was added to end.
+        let tomb = after_delete.last().expect("the tombstone is last");
+        assert_eq!(tomb.retired, Some(true), "the final revision is retired");
+        assert_eq!(&*tomb.body.0, b"null", "a tombstone's body is null");
+        assert!(after_delete[..3].iter().all(|r| r.retired.is_none()), "live revisions are not retired");
+
+        // AND IT IS REACHABLE BY PINNING IT, which is the half that makes retirement observable
+        // rather than merely an error. The unpinned read still faults 410.
+        let pinned = ResourceId { scope: Scope::This, id: id.id.clone(), rev: tomb.id.rev.clone() };
+        let got = s.get(&pinned, None).await.expect("a pinned tombstone read succeeds").value.unwrap();
+        assert_eq!(got.retired, Some(true));
+        match s.get(&id, None).await {
+            Err(BdpError::Erased { at, .. }) => {
+                assert_eq!(Some(at), tomb.id.rev.clone(), "the 410 names the revision now readable");
+            }
+            other => panic!("an unpinned read of a retired resource must fault 410; got {other:?}"),
+        }
 
         // A SELECTOR IS REFUSED AT THE TRAIT, not only at the protocol boundary. The first cut
         // guarded this in the server only, so `direct` accepted and ignored while every protocol

@@ -1071,6 +1071,11 @@ fn resource_of(rep: &StoredRep, scope: &Scope) -> Resource {
         authority: rep.authority.as_ref().map(resource_id_of),
         r#type: Kind(rep.type_path.as_str().into()),
         body: raw_json(&rep.body),
+        // ALWAYS `None` here, and that is a consequence of this scope's own declared model rather
+        // than an omission: it is `Unversioned` + `Reusable`, so a delete unlinks the file and
+        // frees the id — it mints no revision, and a tombstone IS a revision. There is no retired
+        // state for a read to find; a later read is `NotFound`, never `410`.
+        retired: None,
         metadata: Some(raw_json(&rep.metadata)),
         provenance: Some(Provenance {
             principals: rep.provenance.principals.iter().map(|v| Principal(value_to_rawjson(v))).collect(),
