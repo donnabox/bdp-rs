@@ -467,17 +467,78 @@ impl<S: BdpScope> Server<S> {
             Ok(pg) => pg,
             Err(resp) => return resp,
         };
+        // `format` IS A FLOOR CONTROL AND WAS BEING IGNORED, which rc2 names as non-conformant in
+        // so many words (core.lumen#ReadRequest): "Silently ignoring a resume cursor or a transport
+        // selector — returning the whole set from the start, or the default encoding, as if the
+        // param were absent — is NON-CONFORMANT (the silent-failure class, like a dropped
+        // `where`). A declared floor param is a promise to act on it."
+        //
+        // It rides as a HEADER, not a query param (generated OpenAPI: `format in=header` on export,
+        // list, revisions and pull alike), which is easy to miss because every other control on
+        // this route is on the request line.
+        let fmt = req.header("format").map(|v| v.trim().to_ascii_lowercase());
+        let want_page = match fmt.as_deref() {
+            None | Some("jsonl") => false,
+            Some("page") => true,
+            // `sse` is valid only on a `source`; export is a `snapshot`, so rc2's Transport note
+            // excludes it from the support set rather than leaving it unimplemented here.
+            Some("sse") => {
+                return bad_param(
+                    "format",
+                    "`sse` is valid only on a live `source`; export is a snapshot (`page`/`jsonl`)",
+                )
+            }
+            Some(other) => {
+                return bad_param("format", &format!("unknown transport `{other}`; use `page` or `jsonl`"))
+            }
+        };
+        let limit = page.limit;
         match self.scope.export(&filter, None, revisions, page).await {
             Ok(res) if res.not_implemented => {
                 not_offered("export is not implemented by this scope")
             }
             Ok(res) => {
                 let records = res.value.unwrap_or_default();
-                let body = crate::wire::export_to_jsonl(&records, &self.scope_base(req));
-                let mut r = HttpResponse::new(200);
-                r.headers.push(("content-type".into(), crate::wire::JSONL_MEDIA_TYPE.into()));
-                r.body = body;
-                attach(r, &res.protocol)
+                if !want_page {
+                    let body = crate::wire::export_to_jsonl(&records, &self.scope_base(req));
+                    let mut r = HttpResponse::new(200);
+                    r.headers.push(("content-type".into(), crate::wire::JSONL_MEDIA_TYPE.into()));
+                    r.body = body;
+                    return attach(r, &res.protocol);
+                }
+                // `page`: a `Page<ExportRecord>` as `application/json`, per rc2 — "the success
+                // media type follows `format`".
+                //
+                // `cursor` is the export's own CUT, which the stream already carries on its
+                // `ExportBegin` line: an export is "consistent as of a cut Cursor", so the cut IS
+                // the resume point and inventing a second cursor protocol would give a caller two
+                // coordinates with no stated relation.
+                //
+                // `head` is FALSE whenever a limit was supplied and the records filled it. That is
+                // the conservative direction and the one that matters: claiming `head: true` on a
+                // truncated window tells a caller it has the whole export when it has a prefix,
+                // and a backup is exactly the consumer that cannot detect the difference later.
+                // Unlimited, or under-filled, means nothing is held back.
+                let cut = records
+                    .iter()
+                    .find_map(|r| match r {
+                        p::ExportRecord::Begin(b) => Some(crate::http::b64url_encode(&b.cursor.0)),
+                        _ => None,
+                    })
+                    .unwrap_or_default();
+                let n_records =
+                    records.iter().filter(|r| matches!(r, p::ExportRecord::Record(_))).count();
+                let head = match limit {
+                    Some(l) => n_records < l as usize,
+                    None => true,
+                };
+                let items: Vec<crate::wire::WireExportRecord> = records
+                    .iter()
+                    .map(|r| crate::wire::WireExportRecord::from_trait(r, &self.scope_base(req)))
+                    .collect();
+                let body = serde_json::to_vec(&crate::wire::WirePage { items, cursor: cut, head })
+                    .unwrap();
+                attach(HttpResponse::json(200, body), &res.protocol)
             }
             Err(e) => problem_response(&e),
         }

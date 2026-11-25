@@ -1119,6 +1119,17 @@ pub struct WireRev {
     pub rev: String,
 }
 
+/// rc2's `Page<T>` — the windowed floor every read offers: "one request, one page, nothing held
+/// open." Generic in rc2 (`Page<T>`, `items: [T]`) where rc1 had `items: [any]`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WirePage<T> {
+    pub items: Vec<T>,
+    /// Where to resume; opaque, bound to this stream + selection. base64url, as every `Cursor` is.
+    pub cursor: String,
+    /// Caught up to the live edge?
+    pub head: bool,
+}
+
 // ---- import: the acknowledgement -------------------------------------------------
 
 /// The fate of one offered record. Externally tagged on the arm name, matching rc1's union arms
