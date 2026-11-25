@@ -1342,10 +1342,37 @@ impl BdpScope for InMemScope {
                 ));
             }
         }
+        // `after` IS HONORED, and it was being SILENTLY IGNORED — the exact clause rc2 names:
+        // "Silently ignoring a resume cursor … — returning the whole set from the start … — is
+        // NON-CONFORMANT (the silent-failure class, like a dropped `where`)." Only `limit` was
+        // read, so a caller resuming a walk got page one again, forever, with a 200 each time.
+        //
+        // Connie typed the obligation as PARTIAL on exactly this evidence (export honors it, list
+        // did not), which is what sent me looking. The cursor for `list` is the LAST ID EMITTED and
+        // `after` means strictly greater: the result is ordered by id, so the id is the position,
+        // and rc2 leaves the encoding to the scope ("opaque") while fixing the semantics
+        // ("resumes AFTER its last item, exclusive").
+        if let Some(c) = &page.after {
+            let after_id = String::from_utf8_lossy(&c.0).to_string();
+            out.retain(|r| *r.id.0 > *after_id.as_str());
+        }
+        let total = out.len();
         if let Some(n) = page.limit {
             out.truncate(n as usize);
         }
-        Ok(BdpResult::ok(out))
+        // The cursor is emitted only when something was held back; `head` is the honest
+        // complement, and the binding's Page prefers this over its own limit heuristic.
+        let truncated = out.len() < total;
+        let cursor = if truncated {
+            out.last().map(|r| Cursor(Bytes::from(r.id.0.to_string().into_bytes())))
+        } else {
+            None
+        };
+        Ok(BdpResult::ok(out).with_protocol(ProtocolMeta {
+            cursor,
+            head: Some(!truncated),
+            ..Default::default()
+        }))
     }
 
     /// changes — the scope's changefeed: the append-log tailed by a cursor. Resume `after` a cursor

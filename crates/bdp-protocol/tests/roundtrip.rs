@@ -1259,3 +1259,39 @@ async fn export_honors_the_format_header_and_its_media_type_follows() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn a_list_page_can_actually_be_resumed() {
+    with_remote(|remote| async move {
+        for id in ["a1", "a2", "a3"] {
+            remote.create(Some(p::Id(Arc::from(id))), body("issue", r#"{}"#)).await.unwrap();
+        }
+
+        // `after` WAS SILENTLY IGNORED on list in both versioned stores — only `limit` was read,
+        // so a caller resuming a walk got page one again, forever, with a 200 each time. rc2 names
+        // that outright: "returning the whole set from the start … is NON-CONFORMANT". Connie's
+        // ledger typed the obligation PARTIAL on exactly this evidence, which is what found it.
+        //
+        // The test is the LOOP, not a single page: walking to exhaustion is the only thing that
+        // distinguishes a honored cursor from an ignored one, since page one looks identical
+        // either way.
+        let mut seen = Vec::new();
+        let mut page = p::Page { after: None, from: None, limit: Some(1) };
+        for step in 0..3 {
+            let res = remote.list(&p::Filter::default(), page.clone()).await.unwrap();
+            let batch = res.value.expect("a page");
+            assert_eq!(batch.len(), 1, "step {step}");
+            seen.push(batch[0].id.0.to_string());
+            assert_eq!(res.protocol.head, Some(step == 2), "step {step}: head marks only the last page");
+            match res.protocol.cursor.clone() {
+                Some(c) => page = p::Page { after: Some(c), from: None, limit: Some(1) },
+                None => {
+                    assert_eq!(step, 2, "only the final page may omit a cursor");
+                    break;
+                }
+            }
+        }
+        assert_eq!(seen, vec!["a1", "a2", "a3"], "the pages reconstruct the set exactly");
+    })
+    .await;
+}

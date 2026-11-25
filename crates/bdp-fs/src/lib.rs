@@ -176,7 +176,20 @@ impl BdpScope for FsScope {
         page: Page,
     ) -> Result<BdpResult<Vec<ResourceId>>, BdpError> {
         let ids = self.lock().list(filter, &page)?;
-        Ok(BdpResult::ok(ids))
+        // THIS STORE ALREADY HONORED `after` (store.rs `page_start` resumes after the cursor's id,
+        // and it picked the same last-id encoding the versioned stores have only just adopted) --
+        // but it emitted no cursor, so a caller could resume only from a position it had no way to
+        // learn. Half a loop: the input was conformant and the output did not close it.
+        let truncated = page.limit.is_some_and(|n| ids.len() as u32 >= n);
+        let cursor = if truncated {
+            ids.last().map(|r| Cursor(bytes::Bytes::from(r.id.0.to_string().into_bytes())))
+        } else {
+            None
+        };
+        let mut out = BdpResult::ok(ids);
+        out.protocol.cursor = cursor;
+        out.protocol.head = Some(!truncated);
+        Ok(out)
     }
 
     async fn create(

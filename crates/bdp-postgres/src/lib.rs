@@ -1416,7 +1416,7 @@ impl BdpScope for PgScope {
         let refs: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> =
             params.iter().map(|s| s as &(dyn tokio_postgres::types::ToSql + Sync)).collect();
         let rows = self.client.query(&sql, &refs).await.map_err(be)?;
-        let out = rows
+        let mut out: Vec<ResourceId> = rows
             .iter()
             .map(|r| {
                 ResourceId::pinned(
@@ -1426,7 +1426,25 @@ impl BdpScope for PgScope {
                 )
             })
             .collect();
-        Ok(BdpResult::ok(out))
+        // `after` is honored here rather than in SQL, deliberately: the `limit` already rode into
+        // the query, so pushing `after` down too would need the window and the cursor to agree
+        // across two expressions, and getting that wrong silently drops rows. Mirrors inmem, and
+        // the cursor is the last id emitted. See inmem for why this was non-conformant before.
+        if let Some(c) = &page.after {
+            let after_id = String::from_utf8_lossy(&c.0).to_string();
+            out.retain(|r| *r.id.0 > *after_id.as_str());
+        }
+        let truncated = page.limit.is_some_and(|n| out.len() as u32 >= n);
+        let cursor = if truncated {
+            out.last().map(|r| Cursor(Bytes::from(r.id.0.to_string().into_bytes())))
+        } else {
+            None
+        };
+        Ok(BdpResult::ok(out).with_protocol(ProtocolMeta {
+            cursor,
+            head: Some(!truncated),
+            ..Default::default()
+        }))
     }
 
     /// changes — the scope's changefeed: the `resources` append-log tailed by a cursor. Resume
