@@ -794,7 +794,12 @@ async fn the_revisions_route_refuses_a_selector_and_advertises_itself() {
         let r = raw(&host, "GET", "/h3/-/revisions", None, "").await;
         assert_eq!(r.status, 200, "{:?}", r.json());
         let arr: Value = serde_json::from_slice(&r.body).unwrap();
-        assert!(arr.is_array(), "revisions is a JSON array, not JSONL — rc1 fixes jsonl for export only");
+        // A `Page`, NOT a bare array — rc2's return-unified rule (which predates rc2 and which
+        // this asserted the opposite of until Lydia pointed at the line). A bare array was
+        // conformant with neither `page` nor `jsonl`, so it was never right.
+        assert!(arr["items"].is_array(), "revisions returns a Page window: {arr}");
+        assert_eq!(arr["head"], Value::Bool(true), "the whole history in one page");
+        assert!(arr["cursor"].is_null(), "null once head, per rc2");
 
         // A selector is a refusal the caller fixes, not an absent primitive.
         assert_eq!(raw(&host, "GET", "/h3/-/revisions?select=/body", None, "").await.status, 422);
@@ -1229,7 +1234,11 @@ async fn export_honors_the_format_header_and_its_media_type_follows() {
         let v: Value = serde_json::from_slice(&p.body).unwrap();
         assert!(v["items"].is_array(), "a Page carries items: {v}");
         assert_eq!(v["head"], Value::Bool(true), "unlimited, so nothing is held back");
-        assert!(v["cursor"].is_string(), "and the export's cut as its resume point");
+        // NULL ONCE HEAD, per rc2's Page prose — so the export's CUT is not here, it is on the
+        // `ExportBegin` line inside `items`. Two cursors and two completeness signals for one
+        // read is the double-framing collision Lydia has carried to Donna as an RC3 item, so this
+        // asserts the rule as written rather than resolving it.
+        assert!(v["cursor"].is_null(), "null once head: {v}");
 
         // THE SILENT-FAILURE CLASS IS WHAT THIS GUARDS. Before, `format` was read nowhere, so
         // asking for `page` returned jsonl — rc2 calls returning "the default encoding, as if the

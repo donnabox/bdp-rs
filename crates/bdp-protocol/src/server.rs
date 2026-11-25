@@ -240,16 +240,21 @@ impl<S: BdpScope> Server<S> {
             },
             None => p::Filter::default(),
         };
+        if let Err(resp) = self.snapshot_format(req) {
+            return resp;
+        }
         let page = match page_from_query(req) {
             Ok(pg) => pg,
             Err(resp) => return resp,
         };
+        let limit = page.limit;
         match self.scope.list(&filter, page).await {
             Ok(res) if res.not_implemented => not_offered("list is not implemented by this scope"),
             Ok(res) => {
                 let ids = res.value.unwrap_or_default();
-                let wire: Vec<WireResourceId> = ids.iter().map(WireResourceId::from_trait).collect();
-                attach(HttpResponse::json(200, serde_json::to_vec(&wire).unwrap()), &res.protocol)
+                let items: Vec<WireResourceId> =
+                    ids.iter().map(WireResourceId::from_trait).collect();
+                attach(page_response(items, limit, &res.protocol), &res.protocol)
             }
             Err(e) => problem_response(&e),
         }
@@ -402,10 +407,14 @@ impl<S: BdpScope> Server<S> {
             });
             return problem(status, prob);
         }
+        if let Err(resp) = self.snapshot_format(req) {
+            return resp;
+        }
         let page = match page_from_query(req) {
             Ok(pg) => pg,
             Err(resp) => return resp,
         };
+        let limit = page.limit;
         let target = resource_id_from(id, None);
         match self.scope.revisions(&target, None, page).await {
             Ok(res) if res.not_implemented => {
@@ -413,8 +422,8 @@ impl<S: BdpScope> Server<S> {
             }
             Ok(res) => {
                 let reps = res.value.unwrap_or_default();
-                let wire: Vec<WireRep> = reps.iter().map(WireRep::from_trait).collect();
-                attach(HttpResponse::json(200, serde_json::to_vec(&wire).unwrap()), &res.protocol)
+                let items: Vec<WireRep> = reps.iter().map(WireRep::from_trait).collect();
+                attach(page_response(items, limit, &res.protocol), &res.protocol)
             }
             Err(e) => problem_response(&e),
         }
@@ -536,7 +545,8 @@ impl<S: BdpScope> Server<S> {
                     .iter()
                     .map(|r| crate::wire::WireExportRecord::from_trait(r, &self.scope_base(req)))
                     .collect();
-                let body = serde_json::to_vec(&crate::wire::WirePage { items, cursor: cut, head })
+                let cursor = if head { None } else { Some(cut) };
+                let body = serde_json::to_vec(&crate::wire::WirePage { items, cursor, head })
                     .unwrap();
                 attach(HttpResponse::json(200, body), &res.protocol)
             }
@@ -557,6 +567,51 @@ impl<S: BdpScope> Server<S> {
              send the whole stream in one request without `importId`/`fromOrdinal`"
                 .to_string()
         })
+    }
+
+    /// Read the `format` header for a SNAPSHOT read (`list`, `revisions`): `Ok(())` to proceed
+    /// with a `Page` body, or the fault to return.
+    ///
+    /// `page` is also the answer for an ABSENT `format`, and that is rc2's rule rather than a
+    /// default I chose: the return-unified resolution says every read "wire-returns a `Page` window
+    /// `{ items, cursor, head? }` … so `list`/`query` return a Page, NOT a bare array."
+    ///
+    /// `jsonl` IS REFUSED, and this is the one spot in this file where NO conformant answer exists.
+    /// Lydia, 2026-11-25: jsonl's resume-cursor framing is UNSPECIFIED for `list`/`revisions` —
+    /// `page` carries the cursor in-body, `sse` carries it as the SSE event id, and jsonl has no
+    /// channel for it on these two ops. (`export`-jsonl is self-framing through
+    /// `ExportBegin.cursor`/`ExportEnd.count`, which is why only these two are affected.)
+    ///
+    /// So the three options are: invent newline framing (mint protocol), serve `page` bytes under a
+    /// `jsonl` request (the silent-failure class rc2 names by name), or refuse a declared floor
+    /// param (non-conformant per the MUST-honor clause). All three are wrong; refusing is wrong
+    /// LOUDLY and names the gap. Held for Donna's RC3 ruling, not settled.
+    fn snapshot_format(&self, req: &HttpRequest) -> Result<(), HttpResponse> {
+        match req.header("format").map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+            None | Some("page") => Ok(()),
+            Some("jsonl") => Err(problem(
+                501,
+                WireProblem::of(
+                    501,
+                    "capability-not-supported",
+                    "jsonl framing is unspecified for this read",
+                    Some(
+                        "`page` carries the resume cursor in the body and `sse` carries it as the \
+                         event id; jsonl has no cursor channel on `list`/`revisions`, so this \
+                         binding will not invent one. Use `format: page`."
+                            .into(),
+                    ),
+                ),
+            )),
+            Some("sse") => Err(bad_param(
+                "format",
+                "`sse` is valid only on a live `source`; this is a snapshot (`page`)",
+            )),
+            Some(other) => Err(bad_param(
+                "format",
+                &format!("unknown transport `{other}`; this snapshot offers `page`"),
+            )),
+        }
     }
 
     /// The absolute base URL to stamp on an `ExportBegin`. The configured public base wins; failing
@@ -726,6 +781,49 @@ fn binding_routes(cap: &p::PrimitiveCapabilities) -> bool {
             | C::Patch(_)
             | C::Delete(_)
     )
+}
+
+/// Build a `Page` body for a snapshot read.
+///
+/// `head` is false only when a limit was supplied and the items filled it — the conservative rule
+/// export uses, for the same reason: telling a caller it holds the whole set when it holds a prefix
+/// is the error they cannot detect later. `cursor` is `null` once `head`, per rc2's "null/absent
+/// once `head`".
+///
+/// THE CURSOR COMES FROM THE SCOPE, never from this layer. Where the store supplied one in
+/// `protocol.cursor` it is used; where it did not, a truncated page carries `null` rather than a
+/// fabricated value that would resolve to nothing. That `list` supplies none is a real gap, and it
+/// is now VISIBLE as a null cursor on a truncated page — before, there was no envelope to carry it,
+/// so the absence could not be seen at all.
+fn page_response<T: serde::Serialize>(
+    items: Vec<T>,
+    limit: Option<u32>,
+    meta: &p::ProtocolMeta,
+) -> HttpResponse {
+    // THE SCOPE'S OWN `head` WINS where it supplied one, and the limit heuristic is only the
+    // fallback. My first cut used the heuristic unconditionally and it was wrong on the LAST page
+    // of a walk: a final page that exactly fills the limit reports `items.len() < limit` as false,
+    // so `head` said "more remains" at the end and a caller looping on it never terminates.
+    //
+    // inmem and postgres already compute the real answer for `revisions` (whether any row remains
+    // past the last emitted ordinal) and put it in `protocol.head`. Preferring a heuristic over an
+    // authoritative signal that was already in hand is the error here, not the heuristic itself —
+    // which still earns its place for a store that supplies nothing, where a filled limit is the
+    // only evidence available and "assume more" is the safe direction.
+    let head = match meta.head {
+        Some(h) => h,
+        None => match limit {
+            Some(l) => items.len() < l as usize,
+            None => true,
+        },
+    };
+    let cursor = if head {
+        None
+    } else {
+        meta.cursor.as_ref().map(|c| crate::http::b64url_encode(&c.0))
+    };
+    let body = serde_json::to_vec(&crate::wire::WirePage { items, cursor, head }).unwrap();
+    HttpResponse::json(200, body)
 }
 
 /// Attach the `BdpResult` protocol-meta as the D.6 reply-context headers.

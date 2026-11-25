@@ -1134,9 +1134,13 @@ pub struct WireRev {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WirePage<T> {
     pub items: Vec<T>,
-    /// Where to resume; opaque, bound to this stream + selection. base64url, as every `Cursor` is.
-    pub cursor: String,
-    /// Caught up to the live edge?
+    /// Where to resume; opaque, base64url as every `Cursor` is. **Serialized as `null` rather than
+    /// omitted when there is nothing to resume from**, because rc2's `Page` declares `cursor:
+    /// Cursor` (required) while the return-unified prose says it is "null/absent once `head`" —
+    /// a present-but-null field is the reading that satisfies both, where omitting it satisfies
+    /// only the prose.
+    pub cursor: Option<String>,
+    /// Caught up to the live edge? `cursor` resumes AFTER the last item, exclusive.
     pub head: bool,
 }
 

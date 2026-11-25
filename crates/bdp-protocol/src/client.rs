@@ -303,10 +303,18 @@ impl BdpScope for RemoteScope {
         let target = with_query("/-/list", &q);
         let resp = self.request("GET", &target, vec![], vec![]).await?;
         if resp.status == 200 {
-            let wire: Vec<WireResourceId> = serde_json::from_slice(&resp.body)
+            // A `Page`, not a bare array — rc2's return-unified rule. The cursor and `head` ride
+            // IN THE BODY, so they are lifted onto `protocol` here: the trait returns a plain
+            // `Vec`, and a caller that cannot see the envelope cannot resume.
+            let page: crate::wire::WirePage<WireResourceId> = serde_json::from_slice(&resp.body)
                 .map_err(|e| p::BdpError::Backend(format!("bad list response: {e}")))?;
-            let mut res = p::BdpResult::ok(wire.iter().map(|w| w.to_trait()).collect());
+            let mut res = p::BdpResult::ok(page.items.iter().map(|w| w.to_trait()).collect());
             res.protocol = crate::wire::protocol_from_headers(&resp);
+            res.protocol.head = Some(page.head);
+            if let Some(c) = &page.cursor {
+                res.protocol.cursor =
+                    Some(p::Cursor(bytes::Bytes::from(crate::http::b64url_decode(c))));
+            }
             Ok(res)
         } else if resp.status == 501 {
             not_implemented()
@@ -361,10 +369,16 @@ impl BdpScope for RemoteScope {
         let target = with_query(&base, &page_query(&page));
         let resp = self.request("GET", &target, vec![], vec![]).await?;
         if resp.status == 200 {
-            let wire: Vec<WireRep> = serde_json::from_slice(&resp.body)
+            // A `Page`, as with `list`.
+            let page: crate::wire::WirePage<WireRep> = serde_json::from_slice(&resp.body)
                 .map_err(|e| p::BdpError::Backend(format!("bad revisions response: {e}")))?;
-            let mut res = p::BdpResult::ok(wire.iter().map(|w| w.to_trait()).collect());
+            let mut res = p::BdpResult::ok(page.items.iter().map(|w| w.to_trait()).collect());
             res.protocol = crate::wire::protocol_from_headers(&resp);
+            res.protocol.head = Some(page.head);
+            if let Some(c) = &page.cursor {
+                res.protocol.cursor =
+                    Some(p::Cursor(bytes::Bytes::from(crate::http::b64url_decode(c))));
+            }
             Ok(res)
         } else if resp.status == 501 {
             not_implemented()
