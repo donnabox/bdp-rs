@@ -349,6 +349,23 @@ impl BdpScope for FsScope {
                     continue;
                 }
             }
+            // A TOMBSTONE RECORD MINTS A TOMBSTONE; it is not written as a null body. rc2
+            // (core.lumen#import): "A TOMBSTONE record (`retired: true`, `body: null`) is applied
+            // by MINTING the tombstone revision in commit order — history-restore replays a
+            // `delete` at that point, not a `create`/`put` of a null body — and a current-state
+            // import of a tombstone leaves the id retired."
+            //
+            // Putting the record verbatim would store a LIVE revision whose body is `null` and
+            // leave the id readable, so export-then-import would quietly resurrect every retired
+            // resource as a live one serving null. The round-trip LOOKED lossless because until
+            // rc2 added `retired` nothing in the stream distinguished the two, so there was no
+            // way for this to be wrong — and now there is.
+            if res.retired == Some(true) {
+                writes.push(Write::Delete { target: ResourceId::head(self.scope.clone(), res.id.id.clone()), guards: Guards::default() });
+                tallies.imported += 1;
+                results.push(ImportResult::Accepted { ordinal: ord });
+                continue;
+            }
             writes.push(Write::Put {
                 target: ResourceId::head(self.scope.clone(), res.id.id.clone()),
                 body: CreateBody {

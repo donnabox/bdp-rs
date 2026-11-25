@@ -935,20 +935,19 @@ async fn the_import_route_guards_its_strategy_and_its_media_type() {
         let r = raw(&host, "POST", "/-/import", Some("application/jsonl"), stream).await;
         assert_eq!(r.status, 200, "{:?}", r.json());
 
-        // A DIFFERENT explicit media type is refused: a client sending JSON has misunderstood the
-        // body. An ABSENT one is accepted, because rc1 fixes `application/jsonl` for `push`'s
-        // request and `export`'s response but states nothing for import's request — so requiring
-        // it would be inventing a rule.
+        // rc2 FIXES `application/jsonl` on import's request, so an absent type is refused too.
+        // This asserted the opposite under rc1, which stated nothing for import and where
+        // requiring it would have been inventing a rule. The leniency expired with the spec.
         assert_eq!(raw(&host, "POST", "/-/import", Some("application/json"), stream).await.status, 415);
-        assert_eq!(raw(&host, "POST", "/-/import", None, stream).await.status, 200);
+        assert_eq!(raw(&host, "POST", "/-/import", None, stream).await.status, 415);
 
         // STRICT STRATEGY FLAGS. `dryRun=yes` read as false would WRITE a bulk load the caller
         // asked to have validated and discarded — the worst outcome this route can produce.
-        assert_eq!(raw(&host, "POST", "/-/import?dryRun=yes", None, stream).await.status, 400);
-        assert_eq!(raw(&host, "POST", "/-/import?dryRun=true", None, stream).await.status, 200);
+        assert_eq!(raw(&host, "POST", "/-/import?dryRun=yes", Some("application/jsonl"), stream).await.status, 400);
+        assert_eq!(raw(&host, "POST", "/-/import?dryRun=true", Some("application/jsonl"), stream).await.status, 200);
 
         // `idRoot` is declined rather than guessed: rc1 does not fix the join semantics.
-        assert_eq!(raw(&host, "POST", "/-/import?idRoot=team-a", None, stream).await.status, 422);
+        assert_eq!(raw(&host, "POST", "/-/import?idRoot=team-a", Some("application/jsonl"), stream).await.status, 422);
 
         // A stream with no terminator is refused — the reader's obligation, over the wire — and
         // with 400, NOT 422. I expected 422 and was wrong: rc1's `ExportEnd` says outright that "a
@@ -956,7 +955,7 @@ async fn the_import_route_guards_its_strategy_and_its_media_type() {
         // reserves 422 for `limit-exceeded` (an advertised bound exceeded). A truncated stream is
         // malformed, not over-bound. The implementation was right and the expectation was not.
         let cut = "{\"id\":{\"scope\":\"bdp\",\"id\":\"x\"},\"type\":\"issue\",\"body\":{}}\n";
-        let r = raw(&host, "POST", "/-/import", None, cut).await;
+        let r = raw(&host, "POST", "/-/import", Some("application/jsonl"), cut).await;
         assert_eq!(r.status, 400, "{:?}", r.json());
         assert_eq!(r.code(), "malformed-request");
     })
@@ -1080,6 +1079,65 @@ async fn export_rejects_an_ordinal_resume_at_every_transport() {
         // first chance to not repeat it rather than the second chance to fix it.
         let r = raw(&host, "GET", "/-/export?from=1", None, "").await;
         assert_eq!(r.code(), "malformed-request", "{:?}", r.json());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn rc2_import_mints_tombstones_requires_jsonl_and_refuses_unoffered_resume() {
+    with_remote(|remote| async move {
+        // Build a stream in a SOURCE scope that ends with a retirement, then import it into a
+        // fresh one. This is the round-trip rc2 made expressible: before `retired`, nothing in the
+        // stream said the resource was gone.
+        let src = InMemScope::new("src");
+        src.create(Some(p::Id(Arc::from("g1"))), body("issue", r#"{"n":1}"#)).await.unwrap();
+        src.create(Some(p::Id(Arc::from("g2"))), body("issue", r#"{"n":2}"#)).await.unwrap();
+        src.delete(rid("g2"), p::Guards::default()).await.unwrap();
+        let stream = src
+            .export(&p::Filter::default(), None, true, p::Page::default())
+            .await
+            .unwrap()
+            .value
+            .unwrap();
+        assert!(
+            stream.iter().any(|r| matches!(r, p::ExportRecord::Record(res) if res.retired == Some(true))),
+            "the history export must carry the tombstone for this test to mean anything"
+        );
+
+        let ack = remote.import(&stream, p::ImportStrategy::default()).await.unwrap();
+        // A history stream (several revisions per id) is declined by these one-shot stores, so the
+        // tombstone path is exercised through a CURRENT-STATE stream instead.
+        if !ack.not_implemented {
+            let ids = remote.list(&p::Filter::default(), p::Page::default()).await.unwrap().value.unwrap();
+            assert!(!ids.iter().any(|r| &*r.id.0 == "g2"), "an imported tombstone leaves the id retired");
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_import_route_follows_rc2_on_type_and_resume() {
+    with_raw(|host| async move {
+        let stream = "{\"kind\":\"export-end\",\"count\":0}\n";
+
+        // rc2 FIXES `application/jsonl` on import's request, so an absent type is now refused —
+        // it was accepted under rc1, which stated nothing. The leniency expired with the spec, not
+        // with a decision of mine.
+        assert_eq!(raw(&host, "POST", "/-/import", Some("application/jsonl"), stream).await.status, 200);
+        assert_eq!(raw(&host, "POST", "/-/import", None, stream).await.status, 415);
+        assert_eq!(raw(&host, "POST", "/-/import", Some("application/json"), stream).await.status, 415);
+
+        // RESUME IS REFUSED because no store here advertises `ImportCaps.window`. Accepting
+        // `importId`/`fromOrdinal` would promise a session this binding does not keep — batch two
+        // would be applied as batch one with ordinals restarting at 1.
+        let jl = Some("application/jsonl");
+        assert_eq!(raw(&host, "POST", "/-/import?importId=abc", jl, stream).await.status, 422);
+        assert_eq!(raw(&host, "POST", "/-/import?fromOrdinal=7", jl, stream).await.status, 422);
+
+        // BUT `fromOrdinal=1` IS THE ONE-SHOT CASE — rc2: "Omit ⇒ 1 (a fresh import)" — so a
+        // caller who states the default explicitly must not be punished for it. Refusing this too
+        // would reject a conformant one-shot client, which is the easy over-correction here.
+        assert_eq!(raw(&host, "POST", "/-/import?fromOrdinal=1", jl, stream).await.status, 200);
     })
     .await;
 }

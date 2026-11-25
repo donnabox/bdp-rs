@@ -1231,7 +1231,20 @@ impl BdpScope for PgScope {
         let mut out = vec![ExportRecord::Begin(ExportBegin {
             cursor: Cursor(Bytes::from(cur_ord.to_string().into_bytes())),
         })];
-        let ids = self.list(filter, page).await?.value.unwrap_or_default();
+        // An unfiltered history export enumerates every id the log has ever held, not just live
+        // ones -- see inmem for why: `list` cannot see a retired id, so `--revisions` was losing
+        // the whole history of every deleted resource. A filtered one still goes through `list`.
+        let ids = if revisions && filter.0.is_empty() {
+            self.client
+                .query("select distinct id from resources where scope=$1 order by id", &[&scope])
+                .await
+                .map_err(be)?
+                .iter()
+                .map(|r| ResourceId::head(Scope::This, Id(r.get::<_, String>(0).into())))
+                .collect()
+        } else {
+            self.list(filter, page).await?.value.unwrap_or_default()
+        };
         let scope_du = Scope::Named(ScopeName(scope.clone().into()));
         let mut count = 0u64;
         for rid in &ids {
@@ -1242,8 +1255,8 @@ impl BdpScope for PgScope {
                      from resources where scope=$1 and id=$2 order by ordinal asc",
                     &[&scope, &rid.id.0.to_string()]).await.map_err(be)?;
                 for row in &rows {
-                    let op: String = row.get(1);
-                    if op == "delete" { continue; }
+                    // A history export carries tombstones as of rc2 -- see inmem for why: import
+                    // applies a tombstone by minting it, which presupposes export emits one.
                     out.push(ExportRecord::Record(resource_from_row(&scope_du, &rid.id, row)));
                     count += 1;
                 }
@@ -1312,6 +1325,23 @@ impl BdpScope for PgScope {
                     results.push(ImportResult::Deduped { ordinal: ord });
                     continue;
                 }
+            }
+            // A TOMBSTONE RECORD MINTS A TOMBSTONE; it is not written as a null body. rc2
+            // (core.lumen#import): "A TOMBSTONE record (`retired: true`, `body: null`) is applied
+            // by MINTING the tombstone revision in commit order — history-restore replays a
+            // `delete` at that point, not a `create`/`put` of a null body — and a current-state
+            // import of a tombstone leaves the id retired."
+            //
+            // Putting the record verbatim would store a LIVE revision whose body is `null` and
+            // leave the id readable, so export-then-import would quietly resurrect every retired
+            // resource as a live one serving null. The round-trip LOOKED lossless because until
+            // rc2 added `retired` nothing in the stream distinguished the two, so there was no
+            // way for this to be wrong — and now there is.
+            if res.retired == Some(true) {
+                writes.push(Write::Delete { target: ResourceId::head(scope_du.clone(), res.id.id.clone()), guards: Guards::default() });
+                tallies.imported += 1;
+                results.push(ImportResult::Accepted { ordinal: ord });
+                continue;
             }
             writes.push(Write::Put {
                 target: ResourceId::head(scope_du.clone(), res.id.id.clone()),

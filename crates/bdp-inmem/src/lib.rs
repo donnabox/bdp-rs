@@ -1541,7 +1541,35 @@ impl BdpScope for InMemScope {
         let mut out = vec![ExportRecord::Begin(ExportBegin {
             cursor: Cursor(Bytes::from(cur_ord.to_string().into_bytes())),
         })];
-        let ids = self.list(filter, page).await?.value.unwrap_or_default();
+        // AN UNFILTERED HISTORY EXPORT ENUMERATES FROM THE LOG, not from `list`, and that is the
+        // difference between a backup and a backup of the survivors. `list` returns LIVE
+        // resources, so a retired id is invisible to it — and before this, `--revisions` therefore
+        // lost the ENTIRE history of every deleted id, tombstone included. rc2 calls `--revisions`
+        // "a true backup" and has import apply a tombstone record by minting the tombstone, which
+        // presupposes export emits one; neither is reachable if the id never enters the list.
+        //
+        // The backup looked complete because nothing in it named what was absent: a restored scope
+        // simply had ids that were free again rather than retired, which is a legal state.
+        //
+        // A FILTERED history export still goes through `list`, so it covers live matching
+        // resources only. That is an inference, not a ruling: rc2's `where?: Filter` "restricts the
+        // export to matching resources" and a retired id has no current state to match, so a
+        // filter cannot select it. Recorded rather than decided — if the answer should be "filter
+        // the history too", it is a spec question, and the unfiltered case is the one a backup
+        // actually uses.
+        let ids = if revisions && filter.0.is_empty() {
+            let store = self.store.read().unwrap();
+            let mut seen: Vec<ResourceId> = Vec::new();
+            for row in store.log.iter().filter(|r| r.scope == self.scope_name) {
+                let id = Id(row.id.clone().into());
+                if !seen.iter().any(|r| r.id == id) {
+                    seen.push(ResourceId::head(Scope::This, id));
+                }
+            }
+            seen
+        } else {
+            self.list(filter, page).await?.value.unwrap_or_default()
+        };
         let scope_du = Scope::Named(ScopeName(self.scope_name.clone().into()));
         let mut count = 0u64;
         for rid in &ids {
@@ -1550,9 +1578,15 @@ impl BdpScope for InMemScope {
                 if let Some(positions) = store.by_id.get(&(self.scope_name.clone(), rid.id.0.to_string())) {
                     for &pos in positions {
                         let row = &store.log[pos];
-                        if row.op == "delete" {
-                            continue;
-                        }
+                        // A HISTORY EXPORT CARRIES TOMBSTONES as of rc2. It used to skip them,
+                        // which made `--revisions` unable to back up a retirement: rc2's import
+                        // applies a tombstone record by MINTING the tombstone, which presupposes
+                        // export emits one. Skipping them meant a restore silently resurrected
+                        // every retired id as absent-and-recreatable instead of retired, and the
+                        // backup looked complete because nothing named what was missing.
+                        //
+                        // Current state (the `else` branch below) still excludes them, correctly:
+                        // it lists LIVE resources via `list`, and a retired id is not current.
                         out.push(ExportRecord::Record(resource_from_row(&scope_du, &rid.id, row)));
                         count += 1;
                     }
@@ -1640,6 +1674,23 @@ impl BdpScope for InMemScope {
             }
             // The envelope round-trips 1:1 now that CreateBody IS the rep envelope — `authority`
             // stays `Option`, so an absent authority need not be smuggled through a sentinel.
+            // A TOMBSTONE RECORD MINTS A TOMBSTONE; it is not written as a null body. rc2
+            // (core.lumen#import): "A TOMBSTONE record (`retired: true`, `body: null`) is applied
+            // by MINTING the tombstone revision in commit order — history-restore replays a
+            // `delete` at that point, not a `create`/`put` of a null body — and a current-state
+            // import of a tombstone leaves the id retired."
+            //
+            // Putting the record verbatim would store a LIVE revision whose body is `null` and
+            // leave the id readable, so export-then-import would quietly resurrect every retired
+            // resource as a live one serving null. The round-trip LOOKED lossless because until
+            // rc2 added `retired` nothing in the stream distinguished the two, so there was no
+            // way for this to be wrong — and now there is.
+            if res.retired == Some(true) {
+                writes.push(Write::Delete { target: ResourceId::head(scope_du.clone(), res.id.id.clone()), guards: Guards::default() });
+                tallies.imported += 1;
+                results.push(ImportResult::Accepted { ordinal: ord });
+                continue;
+            }
             writes.push(Write::Put {
                 target: ResourceId::head(scope_du.clone(), res.id.id.clone()),
                 body: CreateBody {

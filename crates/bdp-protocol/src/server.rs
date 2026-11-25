@@ -300,17 +300,20 @@ impl<S: BdpScope> Server<S> {
     /// `source: snapshot<ExportRecord>`, which leaves nowhere in the body for a strategy — the same
     /// shape that puts `create`'s proposed id and every write guard on the request line.
     ///
-    /// CONTENT TYPE IS CHECKED BUT NOT REQUIRED, which is a deliberate asymmetry with `patch`.
-    /// rc1 fixes `application/jsonl` on `push`'s request and on `export`'s response, and states
-    /// nothing for `import`'s request. So a DIFFERENT explicit type is refused 415 (a client
-    /// sending `application/json` has misunderstood the body and should hear so), while an absent
-    /// one is accepted rather than invented into a requirement rc1 does not make. `patch` is strict
-    /// because a merge-patch and a JSON Patch are both valid JSON and silently interchangeable;
-    /// nothing else parses as this stream, so there is no comparable hazard.
+    /// CONTENT TYPE IS NOW REQUIRED, and the rationale for not requiring it has been retired by
+    /// the spec rather than by me. rc1 stated `application/jsonl` for `push`'s request and
+    /// `export`'s response but nothing for `import`'s, so this accepted an absent type rather than
+    /// inventing a rule. rc2 (`a61a499e`) adds `request = { contentType = "application/jsonl" }`
+    /// to import's openapi block, so the rule now exists and the asymmetry with `patch` is gone.
+    ///
+    /// Worth keeping as a shape: the old behaviour was correct for rc1 and became wrong without
+    /// anything in this file changing. A deliberate leniency grounded in a spec's SILENCE has an
+    /// expiry the spec controls, so it needs re-reading whenever the spec moves — unlike a
+    /// leniency grounded in a stated rule.
     async fn do_import(&self, req: &HttpRequest) -> HttpResponse {
         match req.content_type().as_deref() {
-            None | Some(crate::wire::JSONL_MEDIA_TYPE) => {}
-            Some(other) => {
+            Some(crate::wire::JSONL_MEDIA_TYPE) => {}
+            other => {
                 return problem(
                     415,
                     WireProblem::of(
@@ -318,11 +321,37 @@ impl<S: BdpScope> Server<S> {
                         "invalid-parameter",
                         "Unsupported media type for import",
                         Some(format!(
-                            "the import body is the export stream ({}), got {other}",
-                            crate::wire::JSONL_MEDIA_TYPE
+                            "the import body is the export stream and rc2 fixes its type as {}; got {}",
+                            crate::wire::JSONL_MEDIA_TYPE,
+                            other.unwrap_or("none")
                         )),
                     ),
                 )
+            }
+        }
+        // RESUME IS REFUSED FOR A SCOPE THAT DOES NOT ADVERTISE IT. rc2 gives import two new
+        // request params — `importId` (the session `acceptedThrough` is keyed on) and
+        // `fromOrdinal` (the absolute stream ordinal of `records[0]`) — and makes resume "an
+        // advertised capability (`ImportCaps.window`); a minimal scope keeps one-shot import".
+        //
+        // Every store here advertises `window: None`, so accepting either param would promise a
+        // session this binding does not keep: a caller would send batch two and have it applied as
+        // if it were batch one, with ordinals restarting at 1 and `acceptedThrough` meaningless.
+        // `limit-exceeded` is the code for a request past an advertised bound.
+        //
+        // `fromOrdinal = 1` is accepted because it IS the one-shot case — rc2: "Omit ⇒ `1` (a
+        // fresh import)" — so a caller who states the default explicitly is not punished for it.
+        // Refusing that too would reject a conformant one-shot client.
+        if let Some(window_missing) = self.resume_unavailable() {
+            if req.query.contains_key("importId")
+                || req.query.get("fromOrdinal").is_some_and(|v| v != "1")
+            {
+                let (status, prob) = WireProblem::from_error(&p::BdpError::LimitExceeded {
+                    capability: "import".into(),
+                    limit: "window".into(),
+                    detail: window_missing,
+                });
+                return problem(status, prob);
             }
         }
         let strategy = match crate::wire::import_strategy_from_query(&req.query) {
@@ -452,6 +481,21 @@ impl<S: BdpScope> Server<S> {
             }
             Err(e) => problem_response(&e),
         }
+    }
+
+    /// `Some(detail)` when the wrapped scope advertises no `ImportCaps.window`, i.e. resume is not
+    /// on offer. Read from the scope's OWN advertisement rather than hardcoded, so a store that
+    /// later advertises a window stops being refused without this file changing — the same reason
+    /// `revisions` is gated on the scope's revision model.
+    fn resume_unavailable(&self) -> Option<String> {
+        let advertises_window = self.scope.capabilities().iter().any(|c| {
+            matches!(c, p::PrimitiveCapabilities::Import(i) if i.window.is_some())
+        });
+        (!advertises_window).then(|| {
+            "this scope advertises no import `window`, so it offers one-shot import only; \
+             send the whole stream in one request without `importId`/`fromOrdinal`"
+                .to_string()
+        })
     }
 
     /// The absolute base URL to stamp on an `ExportBegin`. The configured public base wins; failing
