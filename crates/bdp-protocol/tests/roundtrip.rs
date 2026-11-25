@@ -952,3 +952,25 @@ async fn retired_is_service_managed_on_the_wire() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn export_rejects_an_ordinal_resume_at_every_transport() {
+    with_raw(|host| async move {
+        let r = raw(&host, "POST", "/-/create?id=x1", Some("application/json"), r#"{"type":"issue","body":{}}"#).await;
+        assert_eq!(r.status, 201);
+
+        // rc2 (`a61a499e`) rejects `from` on export: a snapshot resumes by cut `Cursor`, and an
+        // ordinal would resume against a position in a different ordering from the one the cut
+        // fixed. `after` and `limit` are still honored.
+        assert_eq!(raw(&host, "GET", "/-/export?from=1", None, "").await.status, 400);
+        assert_eq!(raw(&host, "GET", "/-/export?limit=1", None, "").await.status, 200);
+        assert_eq!(raw(&host, "GET", "/-/export", None, "").await.status, 200);
+
+        // GUARDED AT THE TRAIT, not at the route, so the code is the same whichever transport
+        // asks — the bdp-rs#5 defect was a guard that lived only in the binding, and this is the
+        // first chance to not repeat it rather than the second chance to fix it.
+        let r = raw(&host, "GET", "/-/export?from=1", None, "").await;
+        assert_eq!(r.code(), "malformed-request", "{:?}", r.json());
+    })
+    .await;
+}

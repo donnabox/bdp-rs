@@ -1207,6 +1207,23 @@ impl BdpScope for PgScope {
     /// deleted resource isn't exported — a true full-history backup is a later pass.)
     async fn export(&self, filter: &Filter, selector: Option<&Selector>, revisions: bool, page: Page)
         -> Result<BdpResult<Vec<ExportRecord>>, BdpError> {
+        // rc2 REJECTS `from` ON EXPORT (`a61a499e`, core.lumen#export): "`export` honors only
+        // `after`, `limit` and `format` of `request`; `request.filter`, `request.select` and
+        // `request.from` are rejected `400` — filtering and projection are the op's own
+        // `where`/`select`, and a snapshot resumes by cut `Cursor`, not a fresh ordinal."
+        //
+        // An ordinal is the wrong coordinate for a snapshot: the cut is a Cursor, and an ordinal
+        // handed to a snapshot read would resume against a position in a different ordering from
+        // the one the cut fixed. Refused rather than ignored, and refused AT THE TRAIT so the
+        // answer does not depend on the transport — the bdp-rs#5 lesson, applied before it can
+        // become another instance.
+        if page.from.is_some() {
+            return Err(BdpError::Unprocessable(
+                "export: `from` (an ordinal) is not a valid resume coordinate for a snapshot; \
+                 resume from the cut `Cursor` with `after`"
+                    .into(),
+            ));
+        }
         let scope = self.scope_name.clone();
         let cur_ord: i64 = self.client
             .query_one("select coalesce(max(ordinal),0) from resources where scope=$1", &[&scope])
