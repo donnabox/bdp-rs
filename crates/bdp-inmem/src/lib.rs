@@ -663,7 +663,15 @@ fn resource_from_row(scope: &Scope, id: &Id, row: &Row) -> Resource {
         id: ResourceId::pinned(scope.clone(), id.clone(), Rev(row.rev.clone().into())),
         authority,
         r#type: Kind(row.kind.clone().into()),
-        body: RawJson(Bytes::from(row.properties.clone().unwrap_or_default().into_bytes())),
+        // A TOMBSTONE'S BODY IS `null`, not absent and not an empty object (rc2 `rep`: "carries
+        // `retired: true` and a `null` body"). A delete row stores no properties, so without this
+        // the tombstone would surface with an empty body and be indistinguishable from a live
+        // resource whose body happened to be empty — the distinction `retired` exists to make.
+        body: if row.op == "delete" {
+            RawJson(Bytes::from_static(b"null"))
+        } else {
+            RawJson(Bytes::from(row.properties.clone().unwrap_or_default().into_bytes()))
+        },
         metadata: row
             .metadata
             .clone()
@@ -684,6 +692,10 @@ fn resource_from_row(scope: &Scope, id: &Id, row: &Row) -> Resource {
         // persisted"). Scope-level durability is a fact for a query planner; the per-resource
         // class is what export reads.
         storage_class: Some(bdp_primitives::StorageClass::Durable),
+        // Derived from the row's op rather than stored: the log already records that this revision
+        // was a delete, and a second source of truth for the same fact is a second thing to get
+        // wrong.
+        retired: (row.op == "delete").then_some(true),
     }
 }
 
@@ -1229,7 +1241,16 @@ impl BdpScope for InMemScope {
             None => store.head(&scope, &id),
         };
         let row = row.ok_or_else(|| BdpError::NotFound(r.clone()))?;
-        if row.op == "delete" {
+        // A TOMBSTONE IS REACHABLE BY PINNING IT, and only by pinning it (rc2 `rep`): "An UNPINNED
+        // read of a retired resource faults `410 Gone`; the tombstone is still reachable by pinning
+        // its `rev`, so retirement is observable, not merely an error."
+        //
+        // Before rc2 this returned `Erased` for both, so the tombstone revision existed in the log
+        // and was unreachable through `get` by any means — retirement was ONLY an error, and the
+        // `at` revision it reported named a revision the caller then could not read. The pinned
+        // answer is the untyped tombstone `rep<any>` (`retired: true`, `body: null`), never a
+        // `rep<T>`, so a typed client must check `retired` before relying on `body`.
+        if row.op == "delete" && r.rev.is_none() {
             return Err(BdpError::Erased { id: r.clone(), at: Rev(row.rev.clone().into()) });
         }
         let rev = row.rev.clone();
@@ -1404,12 +1425,17 @@ impl BdpScope for InMemScope {
     /// revisions — the history of ONE resource, oldest-first (core.lumen#revisions): "id-targeted
     /// like `get`, list-shaped like `list`."
     ///
-    /// TOMBSTONES ARE OMITTED, and the ground is the RETURN TYPE rather than a preference. rc1
-    /// declares `revisions -> snapshot<Resource>`; a tombstone is a terminal revision with no
-    /// representation, so there is no `Resource` to carry it. A client therefore learns the
-    /// tombstone's revision from `get`'s `410` (which reports `at`), never from here. If a later
-    /// revision of the spec wants retirements in the history it needs a different element type —
-    /// a spec question, not a storage one, which is why this is recorded rather than decided.
+    /// TOMBSTONES ARE INCLUDED, which REVERSES the decision this comment used to argue for.
+    ///
+    /// I read rc1's `revisions -> snapshot<Resource>` as having nothing to carry a terminal
+    /// revision, and omitted them. rc2 (`a61a499e`) settles it the other way and supplies the
+    /// member that makes it expressible: a tombstone "is a real, pinnable revision: it appears in
+    /// `revisions` (which yields `Resource`)", carrying `retired: true` and a `null` body. I was
+    /// right that rc1's types could not express it and wrong that this made omission correct — the
+    /// gap was in the type, not in the intent, which is why I recorded it as a spec question
+    /// instead of deciding it. Conformance carried a waiver against bdp-rs#3 that fails the moment
+    /// this lands, so the reversal is self-announcing rather than something either side must
+    /// remember.
     ///
     /// PAGING MIRRORS `changes` IN BOTH DIRECTIONS — a cursor is the ordinal as a decimal string,
     /// `after` is EXCLUSIVE, `from` inclusive — because two paging dialects in one store is a bug
@@ -1463,7 +1489,7 @@ impl BdpScope for InMemScope {
         let mut last_ordinal = after;
         for &pos in positions {
             let row = &store.log[pos];
-            if row.ordinal <= after || row.op == "delete" {
+            if row.ordinal <= after {
                 continue;
             }
             if out.len() >= limit {
@@ -1472,13 +1498,13 @@ impl BdpScope for InMemScope {
             last_ordinal = row.ordinal;
             out.push(resource_from_row(&resource.scope, &resource.id, row));
         }
-        // `more` SKIPS TOMBSTONES, like the loop above. Counting them would make `head` false on a
-        // history whose only remaining rows are retirements — a caller told there is more, who then
-        // pages into nothing forever.
-        let more = positions.iter().any(|&pos| {
-            let row = &store.log[pos];
-            row.ordinal > last_ordinal && row.op != "delete"
-        });
+        // `more` counts tombstones now, because the page does. The rc1 version skipped them to
+        // match a loop that also skipped them; leaving that in place while the loop changed would
+        // make `head` claim the end on a history whose last revision is the retirement — the
+        // exact row rc2 added `retired` to make visible.
+        let more = positions
+            .iter()
+            .any(|&pos| store.log[pos].ordinal > last_ordinal);
         Ok(BdpResult::ok(out).with_protocol(ProtocolMeta {
             cursor: Some(Cursor(Bytes::from(last_ordinal.to_string()))),
             head: Some(!more),

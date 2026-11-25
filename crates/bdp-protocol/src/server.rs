@@ -437,6 +437,16 @@ impl<S: BdpScope> Server<S> {
             // rather than being ignored.
             Err(e) => return malformed(&format!("bad create body: {e}")),
         };
+        // `retired` IS REFUSED HERE and ignored on `put` — rc2 makes `retired` service-managed,
+        // "minted only by `delete`, refused on `create` and ignored on `put`". Three answers for
+        // one member, and the difference is the point: a client cannot FORGE a tombstone at birth,
+        // while a `put` round-tripping a representation it read (tombstone or not) is not punished
+        // for carrying a field it does not control.
+        if body.retired.is_some() {
+            return malformed(
+                "`retired` is service-managed and minted only by `delete`; `create` refuses it",
+            );
+        }
         // The id may be proposed in the query string; the body is only ever the representation.
         let proposed = req.query.get("id").map(|s| p::Id(std::sync::Arc::from(s.as_str())));
         if let Some(id) = &proposed {
@@ -471,6 +481,9 @@ impl<S: BdpScope> Server<S> {
             Ok(w) => w,
             Err(e) => return malformed(&format!("bad representation: {e}")),
         };
+        // `body.retired` is IGNORED here, deliberately and per rc2, not dropped by accident:
+        // `into_trait` does not carry it, so a `put` that round-trips a representation containing
+        // it writes a live revision. That is the difference from `create`, which refuses it.
         let guards = match guards_from(req, true) {
             Ok(g) => g,
             Err(resp) => return resp,

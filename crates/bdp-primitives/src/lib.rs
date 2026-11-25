@@ -130,6 +130,21 @@ pub struct Rep<T> {
     pub created_at: Option<Timestamp>,
     /// How the resource is kept — durable, ephemeral, or intrinsic.
     pub storage_class: Option<StorageClass>,
+    /// `Some(true)` ON A TOMBSTONE — the final, retired revision `delete` mints, whose `body` is
+    /// null. Absent or false on a live revision.
+    ///
+    /// rc2 (`a61a499e`, #448) settles what rc1 left open, and it reverses a decision I took on
+    /// rc1's silence: a tombstone IS a `Resource`. It is "a real, pinnable revision: it appears in
+    /// `revisions` (which yields `Resource`) and resolves through a pinned reference." I had
+    /// omitted tombstones from `revisions` on the grounds that `snapshot<Resource>` had nothing to
+    /// carry one — correct about rc1's types, wrong about the intent, and rc2 supplies the member
+    /// that makes it expressible.
+    ///
+    /// SERVICE-MANAGED, with three different answers a write must give: minted only by `delete`,
+    /// REFUSED on `create`, IGNORED on `put`, and read-only to `patch` (`/retired` joins
+    /// `/id`, `/provenance`, `/createdAt` in the refused envelope paths). A write can neither
+    /// forge nor clear a tombstone.
+    pub retired: Option<bool>,
 }
 
 impl<T> Rep<T> {
@@ -1232,6 +1247,7 @@ mod tests {
             provenance: None,
             created_at: None,
             storage_class: None,
+            retired: None,
         })
     }
 
