@@ -1120,7 +1120,17 @@ pub struct WireRev {
 }
 
 /// rc2's `Page<T>` — the windowed floor every read offers: "one request, one page, nothing held
-/// open." Generic in rc2 (`Page<T>`, `items: [T]`) where rc1 had `items: [any]`.
+/// open."
+///
+/// THE `<T>` IS NOTATIONAL AND DOES NOT REACH THE WIRE (Donna, 2026-11-25): the type parameters
+/// throughout core.lumen are a notational convention, and the exact schema of the inner payload is
+/// GENERIC AT THE PROTOCOL LAYER. Which is why `format` is simply `page` or `jsonl` — the transport
+/// selector says how the window is framed and says nothing about what is in it.
+///
+/// So rc1's `items: [any]` becoming rc2's `items: [T]` is not a wire change, and I had it recorded
+/// here as though it were one. The wire shape is and was `{items, cursor, head}`. This struct stays
+/// generic in Rust because the ELEMENT type is useful to the compiler, not because the protocol
+/// distinguishes `Page<ExportRecord>` from `Page<Resource>` — it does not.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WirePage<T> {
     pub items: Vec<T>,
