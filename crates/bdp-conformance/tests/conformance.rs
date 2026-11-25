@@ -172,10 +172,14 @@ async fn conformance_matrix() {
     // suite keeps relearning -- and it removes a per-case discipline I had just demonstrated I
     // cannot rely on from myself.
     const EXPECTED_WAIVERS: &[&str] = &[
-        // donnabox/bdp-rs#3 -- `revisions` must show the tombstone revision. Donna ruled
-        // `{ retired: true, body: null }`; the spec change is being drafted, so the implementer is
-        // deliberately waiting rather than minting half a shape.
-        "donnabox/bdp-rs#3",
+        // donnabox/bdp-rs#3 is CLOSED, and it is the register's third catch. rc2 (#448,
+        // `a61a499e`) settled `retired?: bool` and Shelly implemented it at `f740431`; on the next
+        // run all six versioned subjects reported WAIVER STALE and THIS assertion failed until the
+        // declaration came out. Its case now runs live, and gained a second
+        // (`tombstone-is-pinnable-though-unpinned-reads-410`) for the half rc2 added: the 410's
+        // `at` and a read pinned to it must agree, so retirement is observable rather than only an
+        // error. Three waivers, three different expiry mechanisms, and only the two structural ones
+        // reported themselves -- #4's hand-written path expired in silence.
         // donnabox/bdp-rs#5 is CLOSED at e72e457 -- both stores now refuse a selector on
         // `revisions` at the TRAIT rather than only on the wire, so the waiver stopped firing and
         // this assertion failed the run until the declaration came out. That is the register doing

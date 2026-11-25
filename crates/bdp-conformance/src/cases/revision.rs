@@ -209,52 +209,178 @@ fn revisions_survive_delete_with_tombstone<'a>(s: &'a dyn Subject, ctx: &'a Ctx)
             }
         };
 
-        // WAIVED AGAINST donnabox/bdp-rs#3, which is the third register: a skipped case carrying a
-        // tracking id, sitting on the ledger as KNOWN-UNCOVERED. Chosen (Lydia, 2026-11-24) over
-        // both a hard red and a silent hold, and it is strictly better than either:
+        // LIVE SINCE rc2, and the waiver that stood here is GONE rather than relaxed.
         //
-        //   VISIBLE      -- a `waived:` row in every run, counted in its own register, rather than
-        //                   a comment a reader has to go and find;
-        //   NON-BLOCKING -- it does not stall every other lane on a gap the backends have not had a
-        //                   chance to close;
-        //   TRIGGERED    -- and this is the part a held case lacks. The waiver is a claim that the
-        //                   gap EXISTS. When it closes, the claim is false, so the case FAILS and
-        //                   says so. Nobody has to remember to un-park it; the transition announces
-        //                   itself.
-        //
-        // That is the answer to "a record is not a trigger". A hold recorded in prose decays into
-        // coverage nobody wrote; a waiver that outlives its gap fails loudly on the next run.
+        // What it was for: donnabox/bdp-rs#3 recorded that `delete` minted no tombstone revision,
+        // so the ruled terminal entry could not be asserted. The waiver was a CLAIM that the gap
+        // existed, asserted in both directions, so the day the gap closed the claim became false
+        // and this case failed saying exactly that. That is what happened: rc2 (`a61a499e`, #448)
+        // settled `retired?: bool`, Shelly implemented it at `f740431`, and on the next run all six
+        // versioned subjects reported WAIVER STALE with no probe looking for it. Nobody had to
+        // remember to come back. That is the whole argument for a waiver over a hold, and it has now
+        // paid off twice.
         if after.len() <= before.len() {
-            return Outcome::Skip(format!(
-                "waived: donnabox/bdp-rs#3 -- delete mints no tombstone revision yet ({} before, \
-                 {} after), so the ruled `body: null` terminal entry (Donna, 2026-11-24) cannot be \
-                 asserted. Known-uncovered, not unnoticed.",
+            return Outcome::Fail(format!(
+                "a versioned scope must APPEND the tombstone revision `delete` mints -- rc2: \"a \
+                 real, pinnable revision\" that \"appears in `revisions`\". Got {} revisions \
+                 before the delete and {} after, so the retirement left no trace in the history.",
                 before.len(),
                 after.len()
             ));
         }
 
-        // PAST THIS POINT THE WAIVER IS STALE, and both arms below fail on purpose. The gap it
-        // claims has closed, so the claim is no longer true and the waiver must come off -- a
-        // waiver left standing over a closed gap understates coverage exactly as a missing one
-        // overstates it. The two messages distinguish WHICH thing happened, because "the
-        // implementation landed" and "the implementation landed wrong" need different fixes.
         let terminal = after.last().expect("non-empty, length checked above");
+
+        // BOTH HALVES OF THE TOMBSTONE, because either alone is satisfiable by an impostor. A
+        // revision with a null body and no marker is indistinguishable from a resource someone
+        // wrote `null` into; a revision marked retired with a body still in it is a resource that
+        // claims to be gone while serving its contents.
+        if terminal.retired != Some(true) {
+            return Outcome::Fail(format!(
+                "the terminal revision after a delete must carry `retired: true` (rc2 \
+                 core.lumen#rep); got {:?}. Without the marker a reader cannot tell a tombstone \
+                 from a live revision whose body happens to be null.",
+                terminal.retired
+            ));
+        }
         match props(terminal) {
-            Ok(v) if v.is_null() => Outcome::Fail(
-                "WAIVER STALE (donnabox/bdp-rs#3): a delete now mints a tombstone revision and it \
-                 carries the ruled null body. The gap is closed, so the waiver is a false claim of \
-                 known-uncovered -- remove it and let this case run live. Nothing is wrong with the \
-                 implementation; this failure is the waiver expiring, which is what it is for."
+            Ok(v) if v.is_null() => {}
+            Ok(v) => {
+                return Outcome::Fail(format!(
+                    "the tombstone revision carries `retired: true` but its body is {v}, not null. \
+                     rc2 makes a tombstone an UNTYPED `rep<any>` precisely so a typed client \
+                     cannot be handed a `rep<T>` whose T was never written."
+                ))
+            }
+            Err(o) => return o,
+        }
+
+        // AND THE NEGATIVE HALF, which is what stops a scope passing by marking EVERYTHING retired.
+        // rc2 states it as the contrapositive -- "a live revision has `retired` absent or false and
+        // a non-null body" -- so the earlier revisions are an assertion, not scenery.
+        for (i, r) in after[..after.len() - 1].iter().enumerate() {
+            if r.retired == Some(true) {
+                return Outcome::Fail(format!(
+                    "revision {i} of {} is marked `retired: true`, but only the TERMINAL revision \
+                     is a tombstone. A scope that marks every revision retired satisfies the \
+                     terminal check above while making the history unreadable.",
+                    after.len()
+                ));
+            }
+            match props(r) {
+                Ok(v) if v.is_null() => {
+                    return Outcome::Fail(format!(
+                        "revision {i} of {} has a null body but is not the terminal revision. rc2: \
+                         a live revision has a non-null body.",
+                        after.len()
+                    ))
+                }
+                Ok(_) => {}
+                Err(o) => return o,
+            }
+        }
+
+        Outcome::Pass
+    })
+}
+
+/// RETIREMENT IS OBSERVABLE, NOT MERELY AN ERROR -- the property rc2 added and the one a 410 alone
+/// cannot carry.
+///
+/// Before rc2 both reads answered `Erased`: the unpinned one and a read pinned to the very revision
+/// the 410 named in its `at`. So the fault pointed at a revision the caller could not then read,
+/// which is retirement as an error and nothing else. rc2 rules the other half -- a tombstone is "a
+/// real, pinnable revision ... reachable by pinning its `rev`, so retirement is observable, not
+/// merely an error".
+///
+/// THE AGREEMENT IS THE ASSERTION, and it is why this is one case rather than two. Checking "the
+/// unpinned read 410s" and "a pinned read works" separately would both pass on a scope whose 410
+/// named the WRONG revision -- the caller would be handed a pin that reads someone else's history.
+/// So the `at` the fault carries must be the same revision `revisions` reports as terminal, and the
+/// pinned read of it must return that tombstone.
+fn tombstone_is_pinnable_though_unpinned_reads_410<'a>(
+    s: &'a dyn Subject,
+    ctx: &'a Ctx,
+) -> BoxFut<'a, Outcome> {
+    Box::pin(async move {
+        let rid = ctx.rid("tomb-pin");
+        tri!(need(
+            s.put(rid.clone(), ctx.body("issue", json!({"v": 1}), json!({})), Guards::default()).await,
+            "put"
+        ));
+        tri!(need(s.delete(rid.clone(), Guards::default()).await, "delete"));
+
+        // The UNPINNED read must fault, and must fault as Erased rather than NotFound: the id is
+        // spent, not absent, and rc2 keeps 410 and 404 apart on exactly that distinction.
+        let at = match s.get(&rid, None).await {
+            Err(BdpError::Erased { at, .. }) => at,
+            Err(BdpError::NotFound(_)) => {
+                return Outcome::Fail(
+                    "an unpinned read of a retired resource answered NotFound (404); a versioned \
+                     scope is `permanent`, so the id is SPENT rather than absent and rc2 requires \
+                     Erased (410). Conflating them tells a client the id is free."
+                        .into(),
+                )
+            }
+            Err(e) => return Outcome::Fail(format!("expected Erased (410) unpinned; got {e:?}")),
+            Ok(_) => {
+                return Outcome::Fail(
+                    "an unpinned read of a retired resource SUCCEEDED; the tombstone is reachable \
+                     only by pinning its rev."
+                        .into(),
+                )
+            }
+        };
+
+        // The revision the fault named must be the one the history calls terminal.
+        let hist = tri!(need(s.revisions(&rid, None, Page::default()).await, "revisions"));
+        let terminal = match hist.last() {
+            Some(r) => r,
+            None => return Outcome::Fail("revisions is empty after a delete".into()),
+        };
+        if terminal.id.rev.as_ref() != Some(&at) {
+            return Outcome::Fail(format!(
+                "the 410 pointed at revision {at:?} but `revisions` reports {:?} as terminal. The \
+                 fault's `at` is the caller's only route to the tombstone, so a pin taken from it \
+                 must land on that tombstone and not on some other revision.",
+                terminal.id.rev
+            ));
+        }
+
+        // And pinning it must now READ, which is the half that did not exist before rc2.
+        let pinned = ResourceId::pinned(rid.scope.clone(), rid.id.clone(), at.clone());
+        match s.get(&pinned, None).await {
+            Ok(br) if br.not_implemented => {
+                Outcome::Fail("get: advertised but returned not_implemented on a pinned tombstone".into())
+            }
+            Ok(br) => match br.value {
+                None => Outcome::Fail("a pinned read of the tombstone returned ok with no value".into()),
+                Some(rep) => {
+                    if rep.retired != Some(true) {
+                        return Outcome::Fail(format!(
+                            "the pinned read returned a revision that is not marked retired \
+                             ({:?}); pinning the `at` of a 410 must yield the TOMBSTONE, not a \
+                             live revision.",
+                            rep.retired
+                        ));
+                    }
+                    match props(&rep) {
+                        Ok(v) if v.is_null() => Outcome::Pass,
+                        Ok(v) => Outcome::Fail(format!(
+                            "the pinned tombstone read returned body {v}, not null"
+                        )),
+                        Err(o) => o,
+                    }
+                }
+            },
+            Err(BdpError::Erased { .. }) => Outcome::Fail(
+                "a read PINNED to the tombstone's own revision still faulted Erased. That is the \
+                 pre-rc2 behaviour: the 410 names a revision in `at` that the caller cannot then \
+                 read, so retirement is only an error. rc2 requires it to be observable -- the \
+                 tombstone is a real, pinnable revision."
                     .into(),
             ),
-            Ok(v) => Outcome::Fail(format!(
-                "a delete now mints a tombstone revision, so donnabox/bdp-rs#3's gap has closed -- \
-                 but its body is {v}, not null, and the ruling (Donna, 2026-11-24) is `body: null`. \
-                 So EITHER the implementation is wrong OR the ruling moved; the waiver must not \
-                 hide the difference. Resolve it before removing the waiver."
-            )),
-            Err(o) => o,
+            Err(e) => Outcome::Fail(format!("pinned read of the tombstone faulted {e:?}")),
         }
     })
 }
@@ -568,6 +694,11 @@ pub fn cases() -> Vec<Case> {
             id: "revision/revisions-head-terminates-paging",
             requires: Requirements::new(&[Put, Revisions]).versioned(),
             run: revisions_head_terminates_paging,
+        },
+        Case {
+            id: "revision/tombstone-is-pinnable-though-unpinned-reads-410",
+            requires: Requirements::new(&[Put, Delete, Get, Revisions]).versioned(),
+            run: tombstone_is_pinnable_though_unpinned_reads_410,
         },
         Case {
             id: "revision/revisions-survive-delete-with-tombstone",
