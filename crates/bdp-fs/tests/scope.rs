@@ -991,3 +991,51 @@ fn a_fresh_stores_changefeed_is_empty_rather_than_a_git_error() {
     let feed = block_on(s.changes(Page::default(), None, None)).unwrap();
     assert_eq!(feed.value.unwrap().len(), 1, "the first write reaches the feed");
 }
+
+/// THE UNADVERTISED HALF of the acyclicity pairing: `bdp-fs` declares
+/// `Apply(ApplyCaps { acyclicity: false })`, so it must NOT enforce acyclicity.
+///
+/// inmem and pg advertise `true` and reject a cycle (their own suites cover that half). Nothing
+/// checked the other direction, and an unchecked `false` is the arm where a capability drifts into
+/// being honest only by accident — the advertisement discriminates across backends, so both halves
+/// have to be pinned or neither is evidence.
+///
+/// I reached this by constructing it rather than by grepping `bdp-fs` for a cycle check and
+/// reading the empty result as the answer. That inference is the exact mistake I made earlier
+/// today in the other direction.
+#[test]
+fn fs_advertises_no_acyclicity_and_therefore_accepts_a_cycle() {
+    let dir = tmp();
+    let s = scope(&dir);
+
+    let advertises_acyclicity = s
+        .capabilities()
+        .iter()
+        .any(|c| matches!(c, PrimitiveCapabilities::Apply(ApplyCaps { acyclicity: true, .. })));
+    assert!(!advertises_acyclicity, "this test pins the FALSE arm; fs must not advertise acyclicity");
+
+    // A -> B, then B -> A. Under an enforcing backend the second write is Conflict(Cycle).
+    block_on(s.put(rid("A"), body("task", json!({"dependsOn": {"id": "B"}}), json!({})), Guards::default()))
+        .expect("A -> B must apply");
+    let closing = block_on(s.put(
+        rid("B"),
+        body("task", json!({"dependsOn": {"id": "A"}}), json!({})),
+        Guards::default(),
+    ));
+
+    match closing {
+        Ok(_) => {}
+        Err(BdpError::Conflict(ConstraintViolation::Cycle { .. })) => panic!(
+            "fs enforced acyclicity while advertising false — the advertisement is dishonest, \
+             which is a Q2 breach (unadvertised must mean not implemented)"
+        ),
+        Err(other) => panic!("the closing write must simply apply here; got {other:?}"),
+    }
+
+    // and the cycle really is in the store, so the Ok above is acceptance, not a silent drop
+    let b = block_on(s.get(&rid("B"), None)).unwrap().value.unwrap();
+    assert!(
+        String::from_utf8_lossy(&b.body.0).contains("dependsOn"),
+        "the accepted write must be observable, else Ok proved nothing"
+    );
+}
