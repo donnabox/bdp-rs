@@ -908,8 +908,23 @@ async fn export_projection_option_b_refuses_history_labels_current_and_blocks_re
     // 2. CURRENT-STATE + projection → self-labelled.
     let proj = s.export(&projection, None, false, Page::default()).await.unwrap().value.unwrap();
     assert!(begin_of(&proj).partial, "a projected current-state export must self-label partial");
-    let proj_sel = s.export(&Filter::default(), Some(&select), false, Page::default()).await.unwrap().value.unwrap();
-    assert!(begin_of(&proj_sel).partial, "`select` alone also makes it a projection");
+    // `select` ALONE: on THIS scope the ruling's label rule is unreachable, because the scope
+    // advertises `selector: false` and therefore refuses a selector rather than ignoring it.
+    //
+    // This assertion used to require `partial` here, and it was WRONG — found by measurement after
+    // a measurement that was itself wrong. The backend silently dropped the selector, so the
+    // stream came back with every body member intact and marked `partial`: the label asserted a
+    // projection that had not happened. Two separate things were conflated, and this arm now keeps
+    // them apart:
+    //   * the LABEL rule is the spec's — a projected current-state export self-labels;
+    //   * whether this scope CAN project is its own advertisement, and it says no.
+    // A scope advertising `selector: true` would label; one advertising false must refuse.
+    let refused = s.export(&Filter::default(), Some(&select), false, Page::default()).await;
+    assert!(
+        matches!(refused, Err(BdpError::LimitExceeded { ref limit, .. }) if limit == "select"),
+        "a scope advertising no selector must REFUSE one, not return unprojected bodies as if \
+         `select` were absent; got {refused:?}"
+    );
 
     // ...and an unprojected one is NOT labelled, so the label is not always on.
     let whole = s.export(&Filter::default(), None, false, Page::default()).await.unwrap().value.unwrap();

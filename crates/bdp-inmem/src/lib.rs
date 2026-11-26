@@ -1568,7 +1568,18 @@ impl BdpScope for InMemScope {
         // Donna's projection ruling (2026-11-26, option B), from the one shared rule so the
         // three backends cannot drift: a history export refuses `where`/`select`, a projected
         // current-state export self-labels.
+        // ORDER MATTERS, and the RULING goes first. Both refusals can be true at once for a
+        // history export carrying `select`: the spec's (a history export refuses `where`/`select`)
+        // and this scope's (it advertises `selector: false`). The spec's is UNIVERSAL — every
+        // conformant scope answers it identically — while the capability refusal is scope-specific,
+        // so a conformance case probing "a history export refuses select" must get the ruling's
+        // answer or it reads a conformant subject as broken. Checking capability first made this
+        // subject answer `limit-exceeded` where the portable answer is the ruling's 400.
         let partial = export_projection(filter, selector, revisions)?;
+        // THEN the capability: a selector is REFUSED, not ignored. This scope advertises
+        // `selector: false`, and an ignored `select` would make the `partial` label above assert a
+        // projection that never happened. Mirrors what `changes` already does.
+        reject_unsupported_selector("export", selector)?;
         let mut out = vec![ExportRecord::Begin(ExportBegin {
             cursor: Cursor(Bytes::from(cur_ord.to_string().into_bytes())),
             partial,

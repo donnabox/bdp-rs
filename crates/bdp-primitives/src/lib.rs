@@ -560,6 +560,35 @@ pub fn reject_partial_restore(records: &[ExportRecord]) -> Result<(), BdpError> 
     Ok(())
 }
 
+/// A scope that advertises no selector must REFUSE one, never ignore it.
+///
+/// rc2 names the silent-failure class itself: "silently ignoring a resume cursor or a transport
+/// selector — returning the whole set from the start, or the default encoding, as if the param were
+/// absent — is NON-CONFORMANT". No backend in this lane implements a selector; all three advertise
+/// `selector: false` on every record that has the field, and `changes` already refuses one at the
+/// trait. `export` was the one that silently dropped it.
+///
+/// FOUND BY MEASUREMENT, after a wrong one. A projected export is labelled `partial` by
+/// [`export_projection`], so a silently-ignored selector made that label assert a projection that
+/// had not happened — the stream came back with every body member intact and marked partial. The
+/// label was the new part; the silent drop predates it.
+///
+/// Shared rather than copied because it is ONE rule in three places (unlike the `format` refusals
+/// on `list`/`revisions` versus `export`, which are two rules and must mirror, not share).
+pub fn reject_unsupported_selector(op: &str, selector: Option<&Selector>) -> Result<(), BdpError> {
+    if selector.is_some() {
+        return Err(BdpError::LimitExceeded {
+            capability: op.into(),
+            limit: "select".into(),
+            detail: format!(
+                "this scope advertises no selector on `{op}`, so it refuses one rather than \
+                 returning unprojected bodies as if `select` were absent"
+            ),
+        });
+    }
+    Ok(())
+}
+
 /// Donna's export-projection ruling (2026-11-26, option B) in ONE place.
 ///
 /// Returns the `partial` label for the stream's [`ExportBegin`], or the refusal when the request
