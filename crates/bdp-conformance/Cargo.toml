@@ -38,5 +38,8 @@ bdp-inmem = { path = "../bdp-inmem" }
 bdp-postgres = { path = "../bdp-postgres" }
 tempfile = "3"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync"] }
-# Only to probe whether postgres is reachable; the migrations are embedded in PgScope::connect.
+# Only to probe whether postgres is reachable, and to assert a bound pg scope is empty before
+# the suite fills it; the migrations are embedded in PgScope::connect.
 tokio-postgres = "0.7"
+# The pg scope nonce. A PID is not a nonce -- see tests/common/mod.rs for the run it cost.
+uuid = { version = "1", features = ["v4"] }

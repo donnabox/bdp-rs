@@ -62,6 +62,8 @@ use bdp_fs::FsScope;
 use bdp_inmem::InMemScope;
 use bdp_primitives::Scope;
 
+mod common;
+
 const PG_CONN: &str = "host=localhost port=5433 dbname=bdp user=postgres password=bdp";
 
 fn fresh_dir(tag: &str) -> (tempfile::TempDir, PathBuf) {
@@ -118,9 +120,12 @@ async fn conformance_matrix() {
 
     // ---- postgres (versioned, terminal; needs the bdp-pg container on :5433) ----
     if pg_available().await {
-        let nonce = std::process::id();
         for transport in ["direct", "protocol", "mixed"] {
-            let scope_name = format!("conf-pg-{transport}-{nonce}");
+            // A fresh, asserted-empty scope per column. The nonce used to be the PID, which this
+            // grid then shared with `tests/inmem_pg.rs` under the same name template; see
+            // `tests/common/mod.rs` for the run that cost 18 passes.
+            let scope_name =
+                common::fresh_pg_scope(PG_CONN, &format!("conf-pg-{transport}")).await;
             let pg = bdp_postgres::PgScope::connect(PG_CONN, scope_name).await.unwrap();
             let name = format!("postgres · {transport}");
             let rep = match transport {

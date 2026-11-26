@@ -16,6 +16,8 @@ use bdp_conformance::transport::run_direct;
 use bdp_conformance::{cases, Subject};
 use bdp_inmem::InMemScope;
 
+mod common;
+
 const PG_CONN: &str = "host=localhost port=5433 dbname=bdp user=postgres password=bdp";
 const PG_MIGRATION: &str = include_str!("../../bdp-postgres/migrations/0001_init.sql");
 
@@ -41,7 +43,11 @@ async fn conformance_inmem_pg_direct() {
 
     // ---- postgres (versioned; Durable; needs docker on :5433) ----
     if pg_available().await {
-        let scope_name = format!("conf-pg-direct-{}", std::process::id());
+        // `-solo` distinguishes this runner's rows from the full grid's in the shared
+        // database. Both minted `conf-pg-direct-{pid}` before, so a row left behind named
+        // neither the harness that wrote it nor the run -- which is most of why one bad
+        // grid had to be reconstructed from timestamps. See `tests/common/mod.rs`.
+        let scope_name = common::fresh_pg_scope(PG_CONN, "conf-pg-direct-solo").await;
         let pg = bdp_postgres::PgScope::connect(PG_CONN, scope_name).await.unwrap();
         report.subjects.push(run_direct("postgres · direct", &pg as &dyn Subject, &suite).await);
     } else {
