@@ -392,15 +392,31 @@ async fn pull_reads_the_changefeed_and_refuses_a_stream_nobody_declared() {
         assert!(retired.not_implemented, "changes retired as a capability name");
         assert!(retired.value.is_none(), "and answers with nothing");
 
-        // The other target. A declared stream exists in no store in this lane, so the honest
-        // answer is not_implemented — never the changefeed's events under another id.
+        // THE OTHER TARGET, under Donna's 2026-11-26 ruling: `pull` advertises the OPERATION,
+        // not a channel inventory, so a channel this scope does not hold is an ABSENT RESOURCE —
+        // the origin's 404 — and NOT a local `not_implemented`. Declining locally would have
+        // contradicted this scope's own capability record, which advertises `pull`.
+        //
+        // This assertion replaces one that required `not_implemented`. That was the honest answer
+        // only while the breadth question was open; the clarification is exactly what removed its
+        // grounding.
         let stream = rid("some/declared/stream");
-        let other = remote.pull(&stream, p::Page::default(), None, None).await.unwrap();
-        assert!(
-            other.not_implemented,
-            "a channel that is not the changefeed must not silently read the changefeed"
-        );
-        assert!(other.value.is_none(), "and it carries no events: {:?}", other.value);
+        match remote.pull(&stream, p::Page::default(), None, None).await {
+            Err(p::BdpError::NotFound(id)) => {
+                // and it names WHICH channel was absent, not a scopeless id
+                assert_eq!(id.id.0.to_string(), "some/declared/stream", "the 404 names the channel");
+            }
+            other => panic!("an absent channel must fault NotFound (404); got {other:?}"),
+        }
+
+        // THE DISCRIMINATING ARM: the changefeed still reads through the same code path, so the
+        // fix cannot have been "refuse everything". The hazard the old assertion guarded — the
+        // changefeed's events served under another id — is now guarded by the 404 above plus this.
+        let feed = remote
+            .pull(&rid(p::CHANGEFEED_ID), p::Page::default(), None, None)
+            .await
+            .expect("the changefeed still pulls");
+        assert_eq!(feed.value.as_ref().map(Vec::len), Some(2), "both writes still arrive");
     })
     .await;
 }
@@ -1501,6 +1517,80 @@ async fn the_acyclicity_advertisement_is_trait_only_and_never_reaches_a_client()
 
         assert!(!text.contains("acyclicity"), "the acyclicity advertisement must not cross the core record: {text}");
         assert!(!text.contains("apply"), "`apply` advertises under its own package, not core: {text}");
+    })
+    .await;
+}
+
+/// THE RETIRED HALF of Donna's 2026-11-26 channel ruling: absent → 404, retired → 410 under its
+/// own code. The 404 half is asserted in `list_and_the_changefeed_cross_the_wire`; this is the
+/// other, plus the case the ruling does NOT cover, probed so it is on the record rather than
+/// discovered later.
+#[tokio::test]
+async fn pull_of_a_retired_channel_is_410_and_a_non_channel_id_is_recorded() {
+    with_remote(|remote| async move {
+        // A channel id that exists as a resource, then is retired. Under `permanent` idModel
+        // deletion is terminal, so the id is spent rather than absent.
+        let ch = rid("stream/retired");
+        remote.put(ch.clone(), body("issue", r#"{"v":1}"#), p::Guards::default()).await.unwrap();
+        remote.delete(ch.clone(), p::Guards::default()).await.unwrap();
+
+        match remote.pull(&ch, p::Page::default(), None, None).await {
+            Err(p::BdpError::Erased { id, .. }) => {
+                assert_eq!(id.id.0.to_string(), "stream/retired", "the 410 names the channel");
+            }
+            other => panic!("pull of a RETIRED channel must fault Erased (410); got {other:?}"),
+        }
+
+        // NOT RULED, recorded: an id that exists and is not a channel. Donna ruled absent (404)
+        // and retired (410); "exists but is not a channel" is a third case, and D.8's 405 row
+        // covers only "pull / push on the wrong channel DIRECTION" while core.lumen:669 names
+        // `channel-not-pullable` for a sink-only channel. Neither reaches a plain resource. The
+        // assertion below pins WHAT THIS BINDING DOES today rather than claiming it is right, so
+        // the behaviour cannot drift silently while the question is open.
+        let plain = rid("not-a-channel");
+        remote.put(plain.clone(), body("issue", r#"{"v":1}"#), p::Guards::default()).await.unwrap();
+        let answer = remote.pull(&plain, p::Page::default(), None, None).await;
+        assert!(
+            matches!(answer, Err(p::BdpError::Backend(_))),
+            "KNOWN GAP, not a ruling: pulling a non-channel resource currently fails parsing its \
+             representation as a feed. Donna ruled absent/retired only. If this ever changes, the \
+             third case was ruled and this assertion is the thing to update; got {answer:?}"
+        );
+    })
+    .await;
+}
+
+/// `list`/`revisions` ARE PAGE-ONLY (Donna, 2026-11-26) — and this had NO coverage at all.
+///
+/// The refusal moved 405 `capability-not-supported` → 400 `invalid-parameter` when the ruling
+/// dropped jsonl from these reads' format set, and the whole suite stayed green: the only jsonl
+/// assertions in this file are for `export`. A behaviour change with nothing watching it, which is
+/// precisely the class this lane has spent the day cataloguing, so it gets a test on the way in
+/// rather than after someone relies on the old status.
+///
+/// Four arms, so the test cannot pass by refusing everything or by accepting everything: `page`
+/// and an absent `format` must SUCCEED on both reads, and `jsonl` must fail on both.
+#[tokio::test]
+async fn list_and_revisions_are_page_only_and_jsonl_is_an_invalid_parameter() {
+    with_raw(|host| async move {
+        raw(&host, "PUT", "/p1", Some("application/json"), r#"{"type":"issue","body":{}}"#).await;
+
+        for target in ["/-/list", "/p1/-/revisions"] {
+            // the ruled format, and the absent one, both serve
+            for hdrs in [vec![("format", "page")], vec![]] {
+                let ok = raw_h(&host, "GET", target, hdrs.clone(), "").await;
+                assert_eq!(ok.status, 200, "GET {target} with {hdrs:?} must serve: {}", String::from_utf8_lossy(&ok.body));
+            }
+
+            // and jsonl is a value outside the vocabulary for a snapshot read
+            let r = raw_h(&host, "GET", target, vec![("format", "jsonl")], "").await;
+            assert_eq!(
+                (r.status, r.code().as_str()),
+                (400, "invalid-parameter"),
+                "jsonl on {target} is an invalid parameter value, not an unadvertised capability: {}",
+                String::from_utf8_lossy(&r.body)
+            );
+        }
     })
     .await;
 }

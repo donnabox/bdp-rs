@@ -632,46 +632,37 @@ impl<S: BdpScope> Server<S> {
     /// default I chose: the return-unified resolution says every read "wire-returns a `Page` window
     /// `{ items, cursor, head? }` … so `list`/`query` return a Page, NOT a bare array."
     ///
-    /// `jsonl` IS REFUSED, and this is the one spot in this file where NO conformant answer exists.
-    /// Lydia, 2026-11-25: jsonl's resume-cursor framing is UNSPECIFIED for `list`/`revisions` —
-    /// `page` carries the cursor in-body, `sse` carries it as the SSE event id, and jsonl has no
-    /// channel for it on these two ops. (`export`-jsonl is self-framing through
-    /// `ExportBegin.cursor`/`ExportEnd.count`, which is why only these two are affected.)
+    /// `jsonl` IS REFUSED AS AN INVALID PARAMETER VALUE, and that is now ruled rather than held.
     ///
-    /// So the three options are: invent newline framing (mint protocol), serve `page` bytes under a
-    /// `jsonl` request (the silent-failure class rc2 names by name), or refuse a declared floor
-    /// param (non-conformant per the MUST-honor clause). All three are wrong; refusing is wrong
-    /// LOUDLY and names the gap. Held for Donna's RC3 ruling, not settled.
+    /// Donna, 2026-11-26: **`list`/`revisions` are page-only — jsonl is dropped.** That dissolves
+    /// the three-way contradiction this comment used to record, rather than patching it. The old
+    /// problem was that refusing a *declared* floor param had no honest grounding: jsonl's
+    /// resume-cursor framing is unspecified for these two reads (`page` carries the cursor in-body,
+    /// `sse` as the event id, and jsonl has no channel for it here), while
+    /// `capability-not-supported` asserts an ADVERTISED absence and neither `ListCaps` nor
+    /// `RevisionsCaps` has a transport field to advertise it with. Mandated, unframable, and
+    /// undeclinable at once.
     ///
-    /// AND THE REFUSAL IS NOT CAPS-GROUNDED, which the status fix does NOT repair (Lydia,
-    /// 2026-11-25). Moving this from 501 to `405 + capability-not-supported` fixed the STATUS
-    /// vocabulary, and that is all it fixed: `capability-not-supported` asserts an ADVERTISED
-    /// absence, and there is no `ListCaps` transport field — nor any `revisions` caps record at
-    /// all — with which to advertise it. `pull` can decline a transport honestly because
-    /// `PullCaps` carries `jsonl`/`sse`; these two cannot.
+    /// Dropping jsonl from these reads' format set removes the first horn, and with it the other
+    /// two: there is no longer a declared option being refused, so the refusal needs no caps field
+    /// to ground it. `format: jsonl` is simply a value outside the vocabulary for a snapshot read
+    /// — `invalid-parameter` (400), per D.8's "AN INVALID PARAMETER VALUE" row.
     ///
-    /// So the contradiction is three-way and survives this fix: mandated by the nature-derived
-    /// format set, unframable for want of a cursor home, and UNDECLINABLE for want of a caps
-    /// field. It dissolves only when RC3 adds the field (Lydia's (a)), after which this becomes a
-    /// clean advertised decline. Recorded because the code now LOOKS like a capability decline,
-    /// which is exactly the kind of thing a later reader takes as settled — the right status
-    /// makes a wrong grounding harder to see, not easier.
+    /// THIS CHANGED THE STATUS, 405 → 400, and the precedent was one arm below all along: `sse` is
+    /// a real protocol format that is wrong *for a snapshot*, and this binding has always answered
+    /// `invalid-parameter` for it. jsonl now sits in exactly that position, so the two arms agree
+    /// instead of one claiming a capability decline it cannot ground.
+    ///
+    /// `page` remains the answer for an ABSENT `format`, which is rc2's rule and not a default
+    /// chosen here: every read wire-returns a `Page` window `{ items, cursor, head? }`.
     fn snapshot_format(&self, req: &HttpRequest) -> Result<(), HttpResponse> {
         match req.header("format").map(|v| v.trim().to_ascii_lowercase()).as_deref() {
             None | Some("page") => Ok(()),
-            Some("jsonl") => Err(problem(
-                405,
-                WireProblem::of(
-                    405,
-                    "capability-not-supported",
-                    "jsonl framing is unspecified for this read",
-                    Some(
-                        "`page` carries the resume cursor in the body and `sse` carries it as the \
-                         event id; jsonl has no cursor channel on `list`/`revisions`, so this \
-                         binding will not invent one. Use `format: page`."
-                            .into(),
-                    ),
-                ),
+            Some("jsonl") => Err(bad_param(
+                "format",
+                "`jsonl` is not a format for this read — `list`/`revisions` are page-only \
+                 (Donna, 2026-11-26). `page` carries the resume cursor in the body and `sse` \
+                 carries it as the event id; jsonl has no cursor channel here. Use `format: page`.",
             )),
             Some("sse") => Err(bad_param(
                 "format",

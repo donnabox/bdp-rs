@@ -63,8 +63,15 @@ impl RemoteScope {
     /// Kept as a private helper rather than inlined into `pull` so the route, its query-string
     /// projection and its decode stay in ONE place; `changes` on the trait is the thing that
     /// retired, not the request.
-    async fn fetch_changefeed(
+    /// Read ONE channel. Donna ruled (2026-11-26) that `pull` advertises the OPERATION and not a
+    /// channel inventory, so this takes the channel rather than assuming the changefeed: which
+    /// channels exist is discovered per-channel, and an absent one is the origin's 404 / a retired
+    /// one its 410, not a local refusal. Hard-coding `/sys/changes` here was what forced `pull` to
+    /// decline every other channel locally — and declining locally contradicted this scope's own
+    /// capability record, which advertises `pull`.
+    async fn fetch_channel(
         &self,
+        channel: &p::ResourceId,
         page: p::Page,
         filter: Option<&p::Filter>,
     ) -> Result<p::BdpResult<Vec<p::ChangeEvent>>, p::BdpError> {
@@ -75,7 +82,7 @@ impl RemoteScope {
             }
         }
         q.extend(page_query(&page));
-        let target = with_query("/sys/changes", &q);
+        let target = with_query(&target_for(&channel.id, None), &q);
         let resp = self.request("GET", &target, vec![], vec![]).await?;
         if resp.status == 200 {
             let wire: Vec<WireChangeEvent> = serde_json::from_slice(&resp.body)
@@ -86,7 +93,7 @@ impl RemoteScope {
         } else if is_unoffered(&resp) {
             not_implemented()
         } else {
-            Err(error_from(resp.status, &resp.body, &scopeless()))
+            Err(error_from(resp.status, &resp.body, channel))
         }
     }
 
@@ -427,11 +434,13 @@ impl BdpScope for RemoteScope {
         filter: Option<&p::Filter>,
         selector: Option<&p::Selector>,
     ) -> Result<p::BdpResult<Vec<p::RawJson>>, p::BdpError> {
-        if !channel.is_changefeed() {
-            return not_implemented();
-        }
+        // NO LOCAL REFUSAL. This scope advertises `pull`, so answering `not_implemented` for a
+        // channel it does not hold would contradict its own capability record (core.lumen:1611 —
+        // a primitive is supported iff its capability is present). The channel is a resource, so
+        // its absence is the origin's to report: 404 for one that never existed, 410 for a
+        // retired one, which `error_from` already maps. Donna's ruling, 2026-11-26.
         let _ = selector;
-        let res = self.fetch_changefeed(page, filter).await?;
+        let res = self.fetch_channel(channel, page, filter).await?;
         // `pull`'s element type is the channel's own (`ChangeEvent` for the changefeed, per
         // L658), carried as the opaque bytes `pull` returns. Re-encoding through the SAME wire
         // type the changefeed read decoded keeps one serialized shape for the stream instead of
