@@ -867,7 +867,20 @@ impl WireCapability {
                 sort: l.sort,
                 max_limit: l.max_limit,
             },
-            C::Changes(x) => WireCapability::Changes { sse: x.sse, jsonl: x.jsonl, filter: x.filter, selector: x.selector },
+            // THE REMAP. Lydia's ruling, verified against four passages: reading `/sys/changes` IS
+            // `pull` (L668 names the changefeed as one of `pull`'s two targets; L975 routes
+            // `pull GET /{channel}, e.g. /sys/changes`; L1574 makes `/sys/changes` a Channel
+            // resource with `pullSchema = ChangeEvent`; L1628 presents `pull?` for "the changefeed
+            // and declared streams"). There is no narrower primitive for it.
+            //
+            // The TRAIT keeps `Changes` and only the WIRE says `pull` — a mapping, exactly like
+            // `if_match` serializing as `ifRevision` in four places, not a vocabulary unification.
+            // Unifying the trait would mean a store implementing `pull`, and `pull` returns
+            // `Vec<RawJson>`, so its implementer owns the wire encoding of the channel's element
+            // type; the stores depend on `bdp-primitives` and `bdp-jsonpatch` only, by design.
+            // Connie accepted this framing, so `CapKind::Changes` stays meaningful for the Direct
+            // subjects and nothing retires on the suite's side.
+            C::Changes(x) => WireCapability::Pull { sse: x.sse, jsonl: x.jsonl, filter: x.filter, selector: x.selector },
             C::Pull(x) => WireCapability::Pull { sse: x.sse, jsonl: x.jsonl, filter: x.filter, selector: x.selector },
             C::Export(x) => WireCapability::Export { revisions: x.revisions },
             C::Create(x) => WireCapability::Create { server_allocates_id: x.server_allocates_id, client_proposed_id: x.client_proposed_id },
@@ -1053,19 +1066,11 @@ pub const CORE_CAPABILITY_FIELDS: [&str; 11] = [
     "push",
 ];
 
-/// Keys emitted into `core` that the ruling says do not belong there, held back from the filter
-/// pending a coordinated change.
-///
-/// `changes` is the only one. Lydia ruled it remaps to `pull` — reading `/sys/changes` IS
-/// `pull` (L668/L975) — but the remap cannot be a rename, because either direction breaks the
-/// conformance suite's advertised⇒implemented invariant on a protocol subject: re-advertising it
-/// as `pull` makes the subject claim `pull`, which `RemoteScope::pull` answers `not_implemented`;
-/// dropping it outright makes the changefeed implemented-but-unadvertised. Sequencing that with
-/// Connie's probe is what lifts this entry, and lifting it is a one-line deletion here.
-const HELD_PENDING_COORDINATION: [&str; 1] = ["changes"];
-
+/// The hold is LIFTED: `changes` no longer reaches this filter, because `from_trait` now encodes
+/// `C::Changes` as the `pull` key. Nothing is held back, so the emitted record is exactly the
+/// eleven.
 fn is_core_capability_field(key: &str) -> bool {
-    CORE_CAPABILITY_FIELDS.contains(&key) || HELD_PENDING_COORDINATION.contains(&key)
+    CORE_CAPABILITY_FIELDS.contains(&key)
 }
 
 pub fn caps_to_wire(caps: &[p::PrimitiveCapabilities]) -> serde_json::Map<String, serde_json::Value> {

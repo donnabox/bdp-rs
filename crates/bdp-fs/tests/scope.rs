@@ -960,3 +960,34 @@ fn import_refuses_a_truncated_stream_before_writing_anything() {
         other => panic!("a history stream must be refused 422, not 501; got {other:?}"),
     }
 }
+
+/// A BRAND-NEW store's changefeed is EMPTY, not an error.
+///
+/// `git log` exits non-zero on an unborn HEAD, so a store that has never been written answered
+/// `Backend("git log … does not have any commits yet")` where the honest answer is a feed with
+/// nothing on it. Every other read on a fresh store already answers emptily, so the changefeed was
+/// the one surface where "new" and "broken" were indistinguishable.
+///
+/// It stayed invisible because an ADVERTISED op is only ever asked whether it answers
+/// `not_implemented`, and a `Backend` error is not that. It surfaced when a throwaway caps remap
+/// made the changefeed unadvertised and the conformance probe started asking the other question —
+/// so the test asserts the value, which is what nobody was checking.
+#[test]
+fn a_fresh_stores_changefeed_is_empty_rather_than_a_git_error() {
+    let d = tmp();
+    let s = scope(&d);
+
+    let feed = block_on(s.changes(Page::default(), None, None))
+        .expect("a store with no commits has an empty feed, not a backend failure");
+    assert!(!feed.not_implemented, "fs implements the changefeed");
+    let evs = feed.value.expect("an empty feed is still a feed, not an absent one");
+    assert!(evs.is_empty(), "nothing has been written yet, got {} events", evs.len());
+    // And it is CAUGHT UP, not mid-walk: an empty feed has been read to its end.
+    assert_eq!(feed.protocol.head, Some(true), "an empty feed is at its head");
+
+    // The same store answers normally once written, so the unborn-HEAD branch is not swallowing a
+    // real log — this is the half that would catch a guard left permanently on.
+    block_on(s.put(rid("alpha"), body("issue", json!({"n": 1}), json!({})), Guards::default())).unwrap();
+    let feed = block_on(s.changes(Page::default(), None, None)).unwrap();
+    assert_eq!(feed.value.unwrap().len(), 1, "the first write reaches the feed");
+}

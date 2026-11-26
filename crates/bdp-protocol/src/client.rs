@@ -46,7 +46,7 @@ fn remote_forwards(cap: &p::PrimitiveCapabilities) -> bool {
         cap,
         C::Get(_)
             | C::List(_)
-            | C::Changes(_)
+            | C::Pull(_)
             | C::Revisions(_)
             | C::Export(_)
             | C::Import(_)
@@ -58,6 +58,38 @@ fn remote_forwards(cap: &p::PrimitiveCapabilities) -> bool {
 }
 
 impl RemoteScope {
+    /// `GET /sys/changes` — the changefeed read, now reached only through [`BdpScope::pull`].
+    ///
+    /// Kept as a private helper rather than inlined into `pull` so the route, its query-string
+    /// projection and its decode stay in ONE place; `changes` on the trait is the thing that
+    /// retired, not the request.
+    async fn fetch_changefeed(
+        &self,
+        page: p::Page,
+        filter: Option<&p::Filter>,
+    ) -> Result<p::BdpResult<Vec<p::ChangeEvent>>, p::BdpError> {
+        let mut q = Vec::new();
+        if let Some(f) = filter {
+            if !f.0.is_empty() {
+                q.push(format!("where={}", pct_encode(&crate::wire::filter_to_json(f))));
+            }
+        }
+        q.extend(page_query(&page));
+        let target = with_query("/sys/changes", &q);
+        let resp = self.request("GET", &target, vec![], vec![]).await?;
+        if resp.status == 200 {
+            let wire: Vec<WireChangeEvent> = serde_json::from_slice(&resp.body)
+                .map_err(|e| p::BdpError::Backend(format!("bad changefeed response: {e}")))?;
+            let mut res = p::BdpResult::ok(wire.into_iter().map(|w| w.into_trait()).collect());
+            res.protocol = crate::wire::protocol_from_headers(&resp);
+            Ok(res)
+        } else if is_unoffered(&resp) {
+            not_implemented()
+        } else {
+            Err(error_from(resp.status, &resp.body, &scopeless()))
+        }
+    }
+
     /// Connect to a `Server` at `host` ("ip:port") and PROXY its scope's advertised capabilities.
     pub async fn connect(host: impl Into<String>) -> Result<Self, p::BdpError> {
         let host = host.into();
@@ -346,33 +378,24 @@ impl BdpScope for RemoteScope {
         }
     }
 
+    /// RETIRED on the client, and that is conformance rather than a regression.
+    ///
+    /// The peer advertises `pull` (the wire has no `changes` key any more), so this client
+    /// advertises `pull`, and an op it does not advertise MUST NOT be implemented — Connie's Q2.
+    /// The changefeed is still fully reachable here, through `pull` with the well-known channel.
+    ///
+    /// Note which direction this runs: the request did not go away, the CAPABILITY NAME did. A
+    /// caller that wants the changefeed from a remote scope asks `pull(CHANGEFEED_ID)`, and the
+    /// CLI does exactly that when a scope answers `changes` with `not_implemented`.
     async fn changes(
         &self,
-        page: p::Page,
-        filter: Option<&p::Filter>,
+        _page: p::Page,
+        _filter: Option<&p::Filter>,
         _selector: Option<&p::Selector>,
     ) -> Result<p::BdpResult<Vec<p::ChangeEvent>>, p::BdpError> {
-        let mut q = Vec::new();
-        if let Some(f) = filter {
-            if !f.0.is_empty() {
-                q.push(format!("where={}", pct_encode(&crate::wire::filter_to_json(f))));
-            }
-        }
-        q.extend(page_query(&page));
-        let target = with_query("/sys/changes", &q);
-        let resp = self.request("GET", &target, vec![], vec![]).await?;
-        if resp.status == 200 {
-            let wire: Vec<WireChangeEvent> = serde_json::from_slice(&resp.body)
-                .map_err(|e| p::BdpError::Backend(format!("bad changefeed response: {e}")))?;
-            let mut res = p::BdpResult::ok(wire.into_iter().map(|w| w.into_trait()).collect());
-            res.protocol = crate::wire::protocol_from_headers(&resp);
-            Ok(res)
-        } else if is_unoffered(&resp) {
-            not_implemented()
-        } else {
-            Err(error_from(resp.status, &resp.body, &scopeless()))
-        }
+        not_implemented()
     }
+
 
     /// `pull` over the well-known changefeed, which is one of exactly two targets the primitive's
     /// own description names (core.lumen L668: "Read a Channel — the changefeed (well-known
@@ -384,10 +407,13 @@ impl BdpScope for RemoteScope {
     /// this lane has one. That is the honest answer, not a gap: a scope implementing one of two
     /// targets advertises `pull` truthfully.
     ///
-    /// Landed BEFORE anything advertises `pull`, which is the whole point of the order: Connie's
-    /// `advertised ⇒ implemented` is an ordering rule, so the implementation goes first and the
-    /// re-advertisement second, and neither commit is ever red. See `HELD_PENDING_COORDINATION`
-    /// in `wire.rs` for the second half.
+    /// Landed one commit BEFORE the advertisement, on the argument that
+    /// `advertised ⇒ implemented` is an ordering rule. **That argument was wrong**, and Connie
+    /// and I each measured it: the suite's invariant is a BICONDITIONAL — Q1 and Q2 together say
+    /// advertisement and implementation must AGREE — so a tree with `pull` implemented and
+    /// unadvertised is non-conformant in the Q2 direction, which is what `268bd2a` was for the
+    /// hour it stood alone (6 rows, reproduced independently on both our trees). There is no safe
+    /// intermediate; the implementation and the re-advertisement are one change.
     ///
     /// The channel ref's `rev` is NOT honored, and the reason is normative rather than a shortcut:
     /// a Channel bead's revision does not change when events arrive (core.lumen L558), so pinning
@@ -404,7 +430,8 @@ impl BdpScope for RemoteScope {
         if !channel.is_changefeed() {
             return not_implemented();
         }
-        let res = self.changes(page, filter, selector).await?;
+        let _ = selector;
+        let res = self.fetch_changefeed(page, filter).await?;
         // `pull`'s element type is the channel's own (`ChangeEvent` for the changefeed, per
         // L658), carried as the opaque bytes `pull` returns. Re-encoding through the SAME wire
         // type the changefeed read decoded keeps one serialized shape for the stream instead of

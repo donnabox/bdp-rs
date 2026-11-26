@@ -312,7 +312,18 @@ async fn list_and_the_changefeed_cross_the_wire() {
         let names: Vec<String> = ids.iter().map(|r| r.id.0.to_string()).collect();
         assert_eq!(names, vec!["a"], "the filter survived the query string: got {names:?}");
 
-        let evs = remote.changes(p::Page::default(), None, None).await.unwrap().value.unwrap();
+        // The feed is read through `pull` — `changes` retired as a capability name when the wire
+        // record closed to rc2's eleven, so this client no longer offers it.
+        let feed = rid(p::CHANGEFEED_ID);
+        let raw = remote.pull(&feed, p::Page::default(), None, None).await.unwrap().value.unwrap();
+        let evs: Vec<p::ChangeEvent> = raw
+            .iter()
+            .map(|r| {
+                serde_json::from_slice::<bdp_protocol::wire::WireChangeEvent>(&r.0)
+                    .expect("each pulled item is one change event")
+                    .into_trait()
+            })
+            .collect();
         assert_eq!(evs.len(), 2, "both writes are on the feed");
         assert!(evs.iter().all(|e| e.op == p::ChangeOp::Create));
         assert!(evs.windows(2).all(|w| w[0].ordinal < w[1].ordinal), "ordinals increase");
@@ -340,7 +351,8 @@ async fn list_and_the_changefeed_cross_the_wire() {
 /// also keeps the Q2 half of Connie's invariant honest for the target that genuinely is missing.
 #[tokio::test]
 async fn pull_reads_the_changefeed_and_refuses_a_stream_nobody_declared() {
-    with_remote(|remote| async move {
+    with_raw(|host| async move {
+        let remote = RemoteScope::connect(host.clone()).await.expect("connect");
         remote.put(rid("a"), body("issue", r#"{"status":"open"}"#), p::Guards::default()).await.unwrap();
         remote.put(rid("b"), body("note", r#"{"status":"open"}"#), p::Guards::default()).await.unwrap();
 
@@ -350,23 +362,35 @@ async fn pull_reads_the_changefeed_and_refuses_a_stream_nobody_declared() {
         assert_eq!(items.len(), 2, "both writes arrive through pull");
 
         // `pull`'s element type is the channel's own (L658: `ChangeEvent` for the changefeed), and
-        // it must be the SAME serialized shape the changefeed read produces — not a second
-        // hand-written encoding of the same events. Comparing against `changes` over the same wire
-        // is what proves that, rather than asserting a shape I wrote down myself.
-        let evs = remote.changes(p::Page::default(), None, None).await.unwrap().value.unwrap();
-        let direct: Vec<serde_json::Value> = items
+        // it must be the SAME serialized shape the route already serves — not a second
+        // hand-written encoding of the same events. This compares against the RAW HTTP response,
+        // which is stronger than comparing against another client method: it would catch the two
+        // of them agreeing on a shape that is wrong.
+        let parsed: Vec<serde_json::Value> = items
             .iter()
             .map(|r| serde_json::from_slice(&r.0).expect("each pulled item is one JSON event"))
             .collect();
-        assert_eq!(direct.len(), evs.len(), "pull and changes see the same feed");
-        for (raw, ev) in direct.iter().zip(evs.iter()) {
-            assert_eq!(raw["ordinal"].as_u64(), Some(ev.ordinal.0), "{raw}");
-            // `created`, not `create`: the lifecycle op names are past-tense on the wire
-            // (core.lumen L1333, "lowercased (`created` … `call-leave`)") while the trait enum
-            // is `ChangeOp::Create`. This expectation was wrong first time round and the test
-            // caught it, so the citation stays beside the string.
-            assert_eq!(raw["op"].as_str(), Some("created"), "{raw}");
+        let served = raw(&host, "GET", "/sys/changes", None, "").await;
+        assert_eq!(served.status, 200, "the changefeed route still serves the feed");
+        let served = served.json();
+        assert_eq!(
+            &serde_json::Value::Array(parsed.clone()),
+            &served,
+            "pull hands back exactly what the route serves"
+        );
+        // `created`, not `create`: the lifecycle op names are past-tense on the wire (core.lumen
+        // L1333, "lowercased (`created` … `call-leave`)") while the trait enum is
+        // `ChangeOp::Create`. This expectation was wrong first time round and the test caught it,
+        // so the citation stays beside the string.
+        for ev in &parsed {
+            assert_eq!(ev["op"].as_str(), Some("created"), "{ev}");
         }
+
+        // AND `changes` IS GONE FROM THIS CLIENT, which is the other half of the biconditional:
+        // the peer advertises `pull`, so an unadvertised `changes` must not be implemented.
+        let retired = remote.changes(p::Page::default(), None, None).await.unwrap();
+        assert!(retired.not_implemented, "changes retired as a capability name");
+        assert!(retired.value.is_none(), "and answers with nothing");
 
         // The other target. A declared stream exists in no store in this lane, so the honest
         // answer is not_implemented — never the changefeed's events under another id.

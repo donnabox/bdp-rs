@@ -704,7 +704,22 @@ impl Inner {
             ));
         }
         let rel = self.rel.as_str();
-        let log = git_capture(&self.root, &["log", "--reverse", "--format=%H%x1f%cI", "--", rel])?;
+        // AN UNBORN BRANCH IS ZERO COMMITS, WHICH IS AN EMPTY CHANGEFEED — NOT A BACKEND FAILURE.
+        // `git log` exits non-zero on an unborn HEAD ("your current branch 'master' does not have
+        // any commits yet"), and that was reaching callers as `Backend(...)` from a store whose
+        // only fault is being new. Yielding an empty log instead lets the paging below compute the
+        // cursor and `head` in the ONE place that knows the convention, rather than a second
+        // early-return spelling them out again.
+        //
+        // Found by CONSTRUCTION, not by reading: the row was invisible while fs advertises
+        // `changes`, because an advertised op is only asked whether it answers `not_implemented`,
+        // and a `Backend` error is not that. It surfaced the moment a throwaway remap made the
+        // changefeed unadvertised and the probe started asking the other question.
+        let log = if git_succeeds(&self.root, &["rev-parse", "--verify", "--quiet", "HEAD"]) {
+            git_capture(&self.root, &["log", "--reverse", "--format=%H%x1f%cI", "--", rel])?
+        } else {
+            Vec::new()
+        };
         let log = String::from_utf8_lossy(&log);
         let commits: Vec<(String, String)> = log
             .lines()

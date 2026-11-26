@@ -352,8 +352,33 @@ async fn run_bd<S: BdpScope>(scope: &S, cmd: Bd, store: &str) -> Result<()> {
         }
         Bd::Changes { limit } => {
             let page = p::Page { after: None, from: None, limit };
-            match scope.changes(page, None, None).await {
-                Ok(res) if res.not_implemented => unimpl("changes"),
+            match scope.changes(page.clone(), None, None).await {
+                // THE CHANGEFEED MOVED CAPABILITY NAMES, SO THE CLIENT NEGOTIATES INSTEAD OF
+                // ASSUMING. A scope that advertises `pull` rather than `changes` — every remote
+                // scope now does, since the wire has no `changes` key — answers `not_implemented`
+                // here, and the feed is reached through `pull` on the well-known channel. Without
+                // this arm `bd changes --store remote:` would have regressed into "unimplemented"
+                // against a peer whose changefeed works perfectly.
+                Ok(res) if res.not_implemented => {
+                    let channel = p::ResourceId::head(p::Scope::This, p::Id(p::CHANGEFEED_ID.into()));
+                    match scope.pull(&channel, page, None, None).await {
+                        Ok(res) if res.not_implemented => unimpl("changes/pull (changefeed)"),
+                        Ok(res) => {
+                            // `pull` hands back the channel's own element type as opaque bytes, so
+                            // these are re-parsed rather than re-encoded: the producer already
+                            // serialized them, and re-deriving the shape here would be a second
+                            // hand-written copy of it.
+                            let items = res.value.unwrap_or_default();
+                            let evs: Vec<serde_json::Value> = items
+                                .iter()
+                                .map(|r| serde_json::from_slice(&r.0))
+                                .collect::<Result<_, _>>()
+                                .map_err(|e| be(p::BdpError::Backend(format!("bad change event: {e}"))))?;
+                            print_json(&evs)
+                        }
+                        Err(e) => Err(be(e)),
+                    }
+                }
                 Ok(res) => {
                     let evs = res.value.unwrap_or_default();
                     let wire: Vec<wire::WireChangeEvent> =
