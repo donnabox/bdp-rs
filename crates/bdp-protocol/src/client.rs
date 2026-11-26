@@ -85,7 +85,27 @@ impl RemoteScope {
         let target = with_query(&target_for(&channel.id, None), &q);
         let resp = self.request("GET", &target, vec![], vec![]).await?;
         if resp.status == 200 {
-            let wire: Vec<WireChangeEvent> = serde_json::from_slice(&resp.body)
+            // A 200 THAT IS NOT A FEED MEANS THERE IS NO CHANNEL HERE — 404, per Lydia's
+            // adjudication (2026-11-27, with Donna hearing it): `pull` of an id that exists and is
+            // NOT a channel answers `404 resource-not-found`, extending the absent-channel rule on
+            // the low-bar ground that from `pull`'s view the target is the channel space — whether
+            // there is nothing at the id or a non-channel at it, there is no pullable channel, and
+            // the client needs no finer distinction. 405 is more HTTP-pure (the resource exists, so
+            // "method not allowed") but makes the handler resolve the resource, check its kind and
+            // emit a kind-specific fault for a difference no client acts on.
+            //
+            // This binding cannot learn it from the status, because `pull GET /{channel}` and
+            // `get GET /{id}` are THE SAME REQUEST: a server with no channel at that id serves the
+            // resource, 200. So the discriminator is STRUCTURAL — a feed is a JSON array, a
+            // representation is an object — and it is checked as a shape rather than inferred from
+            // a parse failure, so a genuinely malformed feed still reports as a backend fault
+            // rather than being reported as an absent channel.
+            let shape: serde_json::Value = serde_json::from_slice(&resp.body)
+                .map_err(|e| p::BdpError::Backend(format!("bad channel response: {e}")))?;
+            if !shape.is_array() {
+                return Err(p::BdpError::NotFound(channel.clone()));
+            }
+            let wire: Vec<WireChangeEvent> = serde_json::from_value(shape)
                 .map_err(|e| p::BdpError::Backend(format!("bad changefeed response: {e}")))?;
             let mut res = p::BdpResult::ok(wire.into_iter().map(|w| w.into_trait()).collect());
             res.protocol = crate::wire::protocol_from_headers(&resp);

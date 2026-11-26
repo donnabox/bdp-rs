@@ -1528,12 +1528,15 @@ async fn the_acyclicity_advertisement_is_trait_only_and_never_reaches_a_client()
     .await;
 }
 
-/// THE RETIRED HALF of Donna's 2026-11-26 channel ruling: absent → 404, retired → 410 under its
-/// own code. The 404 half is asserted in `list_and_the_changefeed_cross_the_wire`; this is the
-/// other, plus the case the ruling does NOT cover, probed so it is on the record rather than
-/// discovered later.
+/// THE RETIRED HALF of Donna's 2026-11-26 channel ruling (absent → 404, retired → 410 under its
+/// own code), plus the third case, which has since been RULED: an id that exists and is not a
+/// channel is also 404.
+///
+/// The 404-for-absent half is asserted in `list_and_the_changefeed_cross_the_wire`. All three
+/// targets now live here or there, so `pull`'s whole not-a-channel surface is covered: nothing at
+/// the id (404), a retired channel (410), and a non-channel resource at the id (404).
 #[tokio::test]
-async fn pull_of_a_retired_channel_is_410_and_a_non_channel_id_is_recorded() {
+async fn pull_of_a_retired_channel_is_410_and_of_a_non_channel_id_is_404() {
     with_remote(|remote| async move {
         // A channel id that exists as a resource, then is retired. Under `permanent` idModel
         // deletion is terminal, so the id is spent rather than absent.
@@ -1548,20 +1551,34 @@ async fn pull_of_a_retired_channel_is_410_and_a_non_channel_id_is_recorded() {
             other => panic!("pull of a RETIRED channel must fault Erased (410); got {other:?}"),
         }
 
-        // NOT RULED, recorded: an id that exists and is not a channel. Donna ruled absent (404)
-        // and retired (410); "exists but is not a channel" is a third case, and D.8's 405 row
-        // covers only "pull / push on the wrong channel DIRECTION" while core.lumen:669 names
-        // `channel-not-pullable` for a sink-only channel. Neither reaches a plain resource. The
-        // assertion below pins WHAT THIS BINDING DOES today rather than claiming it is right, so
-        // the behaviour cannot drift silently while the question is open.
+        // RULED, 2026-11-27 — and this assertion is the one the previous version told whoever
+        // read it to update. It required `Err(Backend(_))` and said: "KNOWN GAP, not a ruling ...
+        // If this ever changes, the third case was ruled and this assertion is the thing to
+        // update." It changed; this is the update.
+        //
+        // Lydia's adjudication (Donna hearing it): `pull` of an id that EXISTS and is not a
+        // channel answers **404 `resource-not-found`**, extending the absent-channel rule. From
+        // `pull`'s view the target is the channel space — nothing at the id and a non-channel at
+        // the id are both "no pullable channel here", and the client needs no finer distinction.
+        // `invalid-target` was ruled out as the ALIAS code (core.lumen:413), not a general
+        // wrong-kind code. 405 is more HTTP-pure and was declined as a higher bar with no client
+        // benefit.
         let plain = rid("not-a-channel");
         remote.put(plain.clone(), body("issue", r#"{"v":1}"#), p::Guards::default()).await.unwrap();
-        let answer = remote.pull(&plain, p::Page::default(), None, None).await;
+        match remote.pull(&plain, p::Page::default(), None, None).await {
+            Err(p::BdpError::NotFound(id)) => {
+                assert_eq!(id.id.0.to_string(), "not-a-channel", "the 404 names the target");
+            }
+            other => panic!("pull of an existing NON-channel must fault NotFound (404); got {other:?}"),
+        }
+
+        // THE DISCRIMINATING ARM: the resource is still readable as a resource, so the 404 is
+        // about the CHANNEL space and not about the id being gone. Without this the fix could have
+        // been "make pull fail for everything that is not /sys/changes", which is what the
+        // previous implementation effectively did.
         assert!(
-            matches!(answer, Err(p::BdpError::Backend(_))),
-            "KNOWN GAP, not a ruling: pulling a non-channel resource currently fails parsing its \
-             representation as a feed. Donna ruled absent/retired only. If this ever changes, the \
-             third case was ruled and this assertion is the thing to update; got {answer:?}"
+            remote.get(&plain, None).await.is_ok(),
+            "the resource itself must still be readable; the 404 is scoped to the channel space"
         );
     })
     .await;
