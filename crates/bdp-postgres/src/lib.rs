@@ -831,9 +831,16 @@ fn list_condition_sql(cond: &ListCondition, params: &mut Vec<String>) -> Result<
         // (pg advertises Compare/Matches/Has/Missing/IsType) is an OVER-LIMIT request, not a
         // generic payload error and not not_implemented (Donna's capability ruling).
         other => return Err(BdpError::LimitExceeded {
+            // `list` names the SCOPE-WIDE Filter advertisement, not the op called — the
+            // rationale and the three spec anchors are in bdp-inmem's `matches_condition`.
             capability: "list".into(),
             limit: "conditions".into(),
-            detail: format!("condition kind not in the advertised set: {other:?}"),
+            detail: format!(
+                "condition kind not in the advertised set: {other:?}. `list` is named \
+                 because `ListCaps.conditions` is the Filter vocabulary for the whole scope, \
+                 which `export` and the write-guard `precondition` defer to; it is not a \
+                 claim that `list` was the operation called."
+            ),
         }),
     })
 }

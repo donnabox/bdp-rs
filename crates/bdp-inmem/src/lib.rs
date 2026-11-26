@@ -895,11 +895,36 @@ fn matches_condition(
         }
         // a condition KIND beyond the advertised set (Compare/Matches/Has/Missing/IsType) is an
         // OVER-LIMIT request — LimitExceeded, not not_implemented and not a generic payload error.
+        //
+        // `capability: "list"` IS CORRECT FOR EVERY CALLER, which is worth stating because it
+        // reads like a defect: this predicate serves `list`, `export` AND the write-guard
+        // `precondition`, so an `export` caller gets a fault naming `list`. The Filter vocabulary
+        // is advertised ONCE, scope-wide, via `ListCaps.conditions`, and the spec says so three
+        // times (Lydia verified, 2026-11-27):
+        //   · core.lumen:1106 — the write state guard is "the same flat-AND Filter grammar
+        //     `list` uses"
+        //   · :1282 — the URL-encoded JSON Filter array is "the baseline floor every scope
+        //     accepts", named for BOTH `?where=` and `?precondition=`
+        //   · :1752/:1763/:1772 — Put/Patch/DeleteCaps each put the precondition operator set
+        //     "⊆ ListCaps conditions"
+        // So naming `list` reaches for the only advertisement the spec defines, rather than
+        // borrowing a sibling's. I went looking here expecting a defect of my own and found the
+        // spec answering for it; the detail string now says why, so the next reader does not have
+        // to repeat that.
+        //
+        // (If the vocabulary is scope-wide, `ListCaps.conditions` is arguably in the wrong
+        // RECORD — `ScopeCapabilities` would be its home. That is with Donna as its own item and
+        // is not this predicate's business.)
         other => {
             return Err(BdpError::LimitExceeded {
                 capability: "list".into(),
                 limit: "conditions".into(),
-                detail: format!("condition kind not in the advertised set: {other:?}"),
+                detail: format!(
+                    "condition kind not in the advertised set: {other:?}. `list` is named \
+                     because `ListCaps.conditions` is the Filter vocabulary for the whole scope, \
+                     which `export` and the write-guard `precondition` defer to; it is not a \
+                     claim that `list` was the operation called."
+                ),
             })
         }
     })
