@@ -1939,12 +1939,57 @@ mod tests {
         keys.sort_unstable();
         assert_eq!(keys, vec!["get"], "only the one core field survives: {keys:?}");
 
-        // And the whole emitted set, for every capability the enum knows, stays inside the closed
-        // vocabulary plus whatever is explicitly held for coordination.
-        for key in wire.keys() {
+        // THE LOOP THAT WAS HERE WAS TAUTOLOGICAL, and my first repair of it still was.
+        //
+        // It read "for every capability the enum knows" while iterating `wire.keys()` — the five
+        // -entry fixture's output, whose exact value the assertion above already pins to
+        // `["get"]`. I widened it to every variant, which fixed the comment's claim and not the
+        // check: `caps_to_wire` emits a key ONLY if `is_core_capability_field` accepts it, so a
+        // loop asserting every emitted key is core **checks a filter's output against the
+        // filter's own predicate.** It cannot fail at any fixture size. Forcing a red-green is
+        // what showed it — the perturbation would not even compile, and chasing why exposed the
+        // circularity rather than a vacuous fixture.
+        //
+        // Replaced with the two checks that CAN fail:
+        let all = vec![
+            PrimitiveCapabilities::Get(GetCaps::default()),
+            PrimitiveCapabilities::Resolve(ResolveCaps::default()),
+            PrimitiveCapabilities::List(ListCaps::default()),
+            PrimitiveCapabilities::Changes(ChangesCaps::default()),
+            PrimitiveCapabilities::Pull(PullCaps::default()),
+            PrimitiveCapabilities::Export(ExportCaps::default()),
+            PrimitiveCapabilities::Create(CreateCaps::default()),
+            PrimitiveCapabilities::Put(PutCaps::default()),
+            PrimitiveCapabilities::Patch(PatchCaps::default()),
+            PrimitiveCapabilities::Delete(DeleteCaps::default()),
+            PrimitiveCapabilities::Apply(ApplyCaps::default()),
+            PrimitiveCapabilities::Import(ImportCaps::default()),
+            PrimitiveCapabilities::Evaluate(EvaluateCaps::default()),
+            PrimitiveCapabilities::Call(CallCaps::default()),
+            PrimitiveCapabilities::Revisions(RevisionsCaps::default()),
+            PrimitiveCapabilities::Push(PushCaps::default()),
+        ];
+        let emitted = caps_to_wire(&all);
+
+        // (1) NOT VACUOUS: advertising every variant must emit several fields. Fails if the
+        //     mapping ever drops everything — the failure mode the old loop looked like it
+        //     guarded and did not.
+        assert!(
+            emitted.len() > 1,
+            "a scope advertising every variant must emit several core fields, got {:?}",
+            emitted.keys().collect::<Vec<_>>()
+        );
+
+        // (2) THE INVERSE, which is the direction that can actually be wrong: every entry in the
+        //     closed vocabulary must be PRODUCIBLE by some variant. A whitelist naming a field no
+        //     variant can emit is a key clients are told to expect and never see — the
+        //     registered-but-unproducible shape, one layer down from the D.9 version of it.
+        for field in CORE_CAPABILITY_FIELDS {
             assert!(
-                is_core_capability_field(key),
-                "{key} is outside rc2's CoreCapabilities record"
+                emitted.contains_key(field),
+                "`{field}` is in the closed vocabulary and no capability variant produces it; \
+                 emitted: {:?}",
+                emitted.keys().collect::<Vec<_>>()
             );
         }
     }
