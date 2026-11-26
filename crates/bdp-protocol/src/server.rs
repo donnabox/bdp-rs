@@ -727,6 +727,17 @@ impl<S: BdpScope> Server<S> {
         // one member, and the difference is the point: a client cannot FORGE a tombstone at birth,
         // while a `put` round-tripping a representation it read (tombstone or not) is not punished
         // for carrying a field it does not control.
+        if body.id.is_some() {
+            return malformed(
+                "`id` is not a body member on `create`; a proposed id rides `?id=` and `create` \
+                 input is CLOSED (core.lumen:4)",
+            );
+        }
+        if body.storage_class.is_some() {
+            return malformed(
+                "`storageClass` is service-determined and set by the service; `create` refuses it",
+            );
+        }
         if body.retired.is_some() {
             return malformed(
                 "`retired` is service-managed and minted only by `delete`; `create` refuses it",
@@ -783,9 +794,33 @@ impl<S: BdpScope> Server<S> {
             Ok(w) => w,
             Err(e) => return malformed(&format!("bad representation: {e}")),
         };
-        // `body.retired` is IGNORED here, deliberately and per rc2, not dropped by accident:
-        // `into_trait` does not carry it, so a `put` that round-trips a representation containing
-        // it writes a live revision. That is the difference from `create`, which refuses it.
+        // EVERY SERVICE-SET ENVELOPE MEMBER IS IGNORED HERE, deliberately, not dropped by
+        // accident: `into_trait` carries none of `retired` / `provenance` / `createdAt` /
+        // `storageClass`, so a `put` that round-trips a representation containing them writes a
+        // live revision from its writable members alone. That is the difference from `create`,
+        // which refuses all five. core.lumen:198 states it for `retired` -- "refused on `create`
+        // and ignored on `put`" -- and the ignore side reaches the envelope rather than stopping at
+        // a type's body properties, which is what makes 472's rationale ("a `get` -> `put`
+        // round-trip of a whole representation is safe") reachable at all. Ruled by Lydia on
+        // 2026-11-26 from 198; Donna's ratification pending, and the letter-side answer would flip
+        // the test in roundtrip.rs plus this block.
+        //
+        // `id` IS NOT MERELY IGNORED, because unlike the others it can CONTRADICT the request. The
+        // URL is authoritative and `put` is id-rooted, so a body `id` cannot re-target the write:
+        // naming the same resource it is redundant and ignored, naming a different one it faults
+        // 400. Silently ignoring a mismatch would write this resource from a body the client
+        // addressed to another -- a client error reported as success. `rev` inside it is ignored
+        // either way: guards ride the request line, so a round-tripped `rev` is never a silent
+        // `If-Match`.
+        if let Some(body_id) = &body.id {
+            if body_id.id != id {
+                return malformed(&format!(
+                    "body `id` names `{}` but the request targets `{id}`; the URL is authoritative \
+                     and a body id cannot re-target a `put`",
+                    body_id.id
+                ));
+            }
+        }
         let guards = match guards_from(req, true) {
             Ok(g) => g,
             Err(resp) => return resp,

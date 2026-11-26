@@ -225,10 +225,23 @@ impl WireRep {
 
 // ---- CreateBody — the create/put request body -----------------------------------
 
-/// The `create` / `put` body: the rep envelope minus the identity (which rides the request line).
+/// The `create` / `put` body: the WHOLE rep envelope, because the two ops answer it DIFFERENTLY.
+///
 /// `create` input is CLOSED — an envelope member Core does not define is REFUSED, not ignored, which
 /// `deny_unknown_fields` enforces here. That does not reach inside `body`/`metadata`, which Core
 /// does not interpret.
+///
+/// EVERY SERVICE-SET ENVELOPE MEMBER IS DECLARED HERE, for one reason: with `deny_unknown_fields`
+/// and no field, a member is refused on BOTH ops, which is right for `create` and wrong for `put`.
+/// Declaring it moves the decision out of serde and into the two handlers, where the asymmetry is
+/// stated rather than inherited. core.lumen:198 generalized (Lydia, 2026-11-26): `retired` is
+/// "refused on `create` and ignored on `put`", and the ignore side reaches the envelope — so `put`
+/// ignores `id`, `provenance`, `createdAt`, `storageClass` and `retired`, and `create` refuses all
+/// five.
+///
+/// `id` and `storageClass` were the two this struct did NOT declare, and they are exactly the two a
+/// `get` emits that `put` then choked on: a representation this server produced, refused by its own
+/// `put` with "unknown field `id`". See `tests/roundtrip.rs`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WireCreateBody {
@@ -238,6 +251,17 @@ pub struct WireCreateBody {
     /// into the trait body; `do_create` faults on it and `do_put` drops it.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub retired: Option<bool>,
+    /// The identity. On `put` it is REDUNDANT — the URL is authoritative — so a body `id` naming the
+    /// same resource is ignored and one naming a different resource faults 400; `create` refuses it
+    /// outright (a proposed id rides `?id=`). `rev` inside it is ignored on both: guards ride the
+    /// request line, never the body, so a round-tripped `rev` is not a silent `If-Match`.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub id: Option<WireResourceId>,
+    /// Service-determined ("how the resource is kept"), and the member `rep<T>` declares that
+    /// core.lumen:1133's immutable-envelope list does NOT name — so a reader implementing that list
+    /// as a blacklist leaves `/storageClass` writable. Refused on `create`, ignored on `put`.
+    #[serde(rename = "storageClass", skip_serializing_if = "Option::is_none", default)]
+    pub storage_class: Option<String>,
     /// DECLARED FOR THE SAME REASON AS `retired`, and it was the instance I missed: these two were
     /// refused only because `deny_unknown_fields` did not recognise them — **incidentally**, at the
     /// right status for the wrong reason. The day a revision of the spec puts them in the
@@ -262,8 +286,10 @@ pub struct WireCreateBody {
 impl WireCreateBody {
     pub fn from_trait(b: &p::CreateBody) -> Self {
         Self {
-            // Never emitted by this client: a write cannot set any of the three.
+            // Never emitted by this client: a write cannot set any of the five.
             retired: None,
+            id: None,
+            storage_class: None,
             provenance: None,
             created_at: None,
             authority: b.authority.as_ref().map(WireResourceId::from_trait),
