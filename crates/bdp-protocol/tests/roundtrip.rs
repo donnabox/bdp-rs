@@ -1327,7 +1327,7 @@ async fn the_import_route_follows_rc2_on_type_and_resume() {
 }
 
 #[tokio::test]
-async fn export_honors_the_format_header_and_its_media_type_follows() {
+async fn export_is_jsonl_native_and_refuses_every_other_transport() {
     with_raw(|host| async move {
         for id in ["p1", "p2", "p3"] {
             let r = raw(&host, "POST", &format!("/-/create?id={id}"), Some("application/json"),
@@ -1339,43 +1339,44 @@ async fn export_honors_the_format_header_and_its_media_type_follows() {
             .find(|(k, _)| k.eq_ignore_ascii_case("content-type"))
             .map(|(_, v)| v.clone()).unwrap_or_default();
 
-        // DEFAULT AND EXPLICIT `jsonl` AGREE, and the media type follows `format` (rc2 #export).
+        // DEFAULT AND EXPLICIT `jsonl` AGREE — one encoding, not a default plus a second one.
         let d = raw(&host, "GET", "/-/export", None, "").await;
         assert_eq!(ct(&d), "application/jsonl");
         let j = raw_h(&host, "GET", "/-/export", vec![("format", "jsonl")], "").await;
         assert_eq!(ct(&j), "application/jsonl");
         assert_eq!(j.body, d.body, "an explicit jsonl is the default, not a second encoding");
 
-        // `page` IS A DIFFERENT ENCODING, not the same bytes with another label — a `Page<T>`
-        // carrying items/cursor/head as application/json.
-        let p = raw_h(&host, "GET", "/-/export", vec![("format", "page")], "").await;
-        assert_eq!(p.status, 200, "{:?}", p.json());
-        assert_eq!(ct(&p), "application/json");
-        let v: Value = serde_json::from_slice(&p.body).unwrap();
-        assert!(v["items"].is_array(), "a Page carries items: {v}");
-        assert_eq!(v["head"], Value::Bool(true), "unlimited, so nothing is held back");
-        // NULL ONCE HEAD, per rc2's Page prose — so the export's CUT is not here, it is on the
-        // `ExportBegin` line inside `items`. Two cursors and two completeness signals for one
-        // read is the double-framing collision Lydia has carried to Donna as an RC3 item, so this
-        // asserts the rule as written rather than resolving it.
-        assert!(v["cursor"].is_null(), "null once head: {v}");
+        // `page` IS REFUSED. main `f620400b` (RC3 CATR3) amended the return-unified resolution:
+        // the WINDOWED reads return a `Page` and `export` is the one exception, a self-framed
+        // `jsonl` backup stream, so "`format` other than `jsonl` (including `page`) faults 400".
+        //
+        // THIS ASSERTION USED TO REQUIRE 200 + `application/json` + a `Page` shape, and it was
+        // right under the text it was written against ("the success media type follows `format`").
+        // The rule changed; the test's PURPOSE did not, which is why it is still here rather than
+        // deleted — see the next assertion.
+        let pg = raw_h(&host, "GET", "/-/export", vec![("format", "page")], "").await;
+        assert_eq!(
+            (pg.status, pg.code().as_str()),
+            (400, "invalid-parameter"),
+            "`page` is not a transport for export: {:?}",
+            pg.json()
+        );
 
-        // THE SILENT-FAILURE CLASS IS WHAT THIS GUARDS. Before, `format` was read nowhere, so
-        // asking for `page` returned jsonl — rc2 calls returning "the default encoding, as if the
-        // param were absent" non-conformant by name. The bytes differing is the assertion; a
-        // status check would have passed throughout.
-        assert_ne!(p.body, d.body, "`page` must not be the jsonl bytes relabelled");
+        // THE SILENT-FAILURE CLASS IS STILL WHAT THIS GUARDS, and the new rule does not retire it
+        // — it moves it. rc2 names "returning the default encoding, as if the param were absent"
+        // non-conformant by name; serving the jsonl bytes for `format=page` would be exactly that,
+        // and is the plausible wrong way to implement a dropped transport. So the bytes must NOT
+        // come back, which a status check alone would not establish.
+        assert_ne!(pg.body, d.body, "a refused transport must not return the jsonl bytes anyway");
+        assert_eq!(ct(&pg), "application/problem+json", "and it answers as a Problem");
 
-        // `head: false` ON A TRUNCATED WINDOW. Claiming caught-up on a prefix tells a backup it
-        // has the whole export when it has part, which is the one error a backup cannot detect
-        // later.
-        let t = raw_h(&host, "GET", "/-/export?limit=1", vec![("format", "page")], "").await;
-        let tv: Value = serde_json::from_slice(&t.body).unwrap();
-        assert_eq!(tv["head"], Value::Bool(false), "a filled limit cannot claim the live edge: {tv}");
-
-        // `sse` is valid only on a live source; export is a snapshot. An unknown transport is 400.
-        assert_eq!(raw_h(&host, "GET", "/-/export", vec![("format", "sse")], "").await.status, 400);
-        assert_eq!(raw_h(&host, "GET", "/-/export", vec![("format", "nope")], "").await.status, 400);
+        // `sse` is valid only on a live source; an unknown transport is 400 as well. Three arms
+        // refused and one served, so this cannot pass by refusing everything.
+        for bad in ["sse", "nope"] {
+            let r = raw_h(&host, "GET", "/-/export", vec![("format", bad)], "").await;
+            assert_eq!(r.status, 400, "format={bad} must be refused");
+        }
+        assert_eq!(raw(&host, "GET", "/-/export", None, "").await.status, 200, "and jsonl still serves");
     })
     .await;
 }
@@ -1600,3 +1601,4 @@ async fn list_and_revisions_are_page_only_and_jsonl_is_an_invalid_parameter() {
     })
     .await;
 }
+

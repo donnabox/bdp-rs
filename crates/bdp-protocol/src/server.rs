@@ -541,70 +541,53 @@ impl<S: BdpScope> Server<S> {
         // It rides as a HEADER, not a query param (generated OpenAPI: `format in=header` on export,
         // list, revisions and pull alike), which is easy to miss because every other control on
         // this route is on the request line.
+        // EXPORT IS JSONL-NATIVE, and `page` is no longer one of its transports.
+        //
+        // main `f620400b` (RC3, CATR3): *"the success media type is `application/jsonl` — `export`
+        // is jsonl-native, self-framed by `ExportBegin`/`ExportEnd`; `format` other than `jsonl`
+        // (including `page`) faults `400`, since a backup is a stream, not a windowed `Page`."*
+        // The return-unified resolution was amended with it: the WINDOWED reads return a `Page`,
+        // and `export` is the one exception.
+        //
+        // This binding served `format=page` with 200 and `application/json` until that landed —
+        // correctly, under the text it was written against, which said the media type FOLLOWS
+        // `format`. The windowing code is gone rather than left unreachable: a transport nothing
+        // may ask for is dead weight that reads like an available option.
+        //
+        // `jsonl` and an ABSENT `format` both serve the stream; everything else, `page` included,
+        // is a value outside this read's vocabulary.
         let fmt = req.header("format").map(|v| v.trim().to_ascii_lowercase());
-        let want_page = match fmt.as_deref() {
-            None | Some("jsonl") => false,
-            Some("page") => true,
-            // `sse` is valid only on a `source`; export is a `snapshot`, so rc2's Transport note
-            // excludes it from the support set rather than leaving it unimplemented here.
+        match fmt.as_deref() {
+            None | Some("jsonl") => {}
+            Some("page") => {
+                return bad_param(
+                    "format",
+                    "`page` is not a transport for `export` — a backup is a self-framed `jsonl` \
+                     stream, not a windowed `Page` (RC3 CATR3). Use `format: jsonl` or omit it.",
+                )
+            }
+            // `sse` is valid only on a `source`; export is a snapshot.
             Some("sse") => {
                 return bad_param(
                     "format",
-                    "`sse` is valid only on a live `source`; export is a snapshot (`page`/`jsonl`)",
+                    "`sse` is valid only on a live `source`; export is a jsonl backup stream",
                 )
             }
             Some(other) => {
-                return bad_param("format", &format!("unknown transport `{other}`; use `page` or `jsonl`"))
+                return bad_param("format", &format!("unknown transport `{other}`; use `jsonl`"))
             }
-        };
-        let limit = page.limit;
+        }
         match self.scope.export(&filter, None, revisions, page).await {
             Ok(res) if res.not_implemented => {
                 not_offered("export is not implemented by this scope")
             }
             Ok(res) => {
                 let records = res.value.unwrap_or_default();
-                if !want_page {
-                    let body = crate::wire::export_to_jsonl(&records, &self.scope_base(req));
-                    let mut r = HttpResponse::new(200);
-                    r.headers.push(("content-type".into(), crate::wire::JSONL_MEDIA_TYPE.into()));
-                    r.body = body;
-                    return attach(r, &res.protocol);
-                }
-                // `page`: a `Page<ExportRecord>` as `application/json`, per rc2 — "the success
-                // media type follows `format`".
-                //
-                // `cursor` is the export's own CUT, which the stream already carries on its
-                // `ExportBegin` line: an export is "consistent as of a cut Cursor", so the cut IS
-                // the resume point and inventing a second cursor protocol would give a caller two
-                // coordinates with no stated relation.
-                //
-                // `head` is FALSE whenever a limit was supplied and the records filled it. That is
-                // the conservative direction and the one that matters: claiming `head: true` on a
-                // truncated window tells a caller it has the whole export when it has a prefix,
-                // and a backup is exactly the consumer that cannot detect the difference later.
-                // Unlimited, or under-filled, means nothing is held back.
-                let cut = records
-                    .iter()
-                    .find_map(|r| match r {
-                        p::ExportRecord::Begin(b) => Some(crate::http::b64url_encode(&b.cursor.0)),
-                        _ => None,
-                    })
-                    .unwrap_or_default();
-                let n_records =
-                    records.iter().filter(|r| matches!(r, p::ExportRecord::Record(_))).count();
-                let head = match limit {
-                    Some(l) => n_records < l as usize,
-                    None => true,
-                };
-                let items: Vec<crate::wire::WireExportRecord> = records
-                    .iter()
-                    .map(|r| crate::wire::WireExportRecord::from_trait(r, &self.scope_base(req)))
-                    .collect();
-                let cursor = if head { None } else { Some(cut) };
-                let body = serde_json::to_vec(&crate::wire::WirePage { items, cursor, head })
-                    .unwrap();
-                attach(HttpResponse::json(200, body), &res.protocol)
+                let body = crate::wire::export_to_jsonl(&records, &self.scope_base(req));
+                let mut r = HttpResponse::new(200);
+                r.headers.push(("content-type".into(), crate::wire::JSONL_MEDIA_TYPE.into()));
+                r.body = body;
+                attach(r, &res.protocol)
             }
             Err(e) => problem_response(&e),
         }
