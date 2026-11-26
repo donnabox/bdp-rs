@@ -1390,6 +1390,18 @@ mod import_conflict_tests {
     /// while `Conflicted` was `{ ordinal, reason }`, two shapes for one concept that nobody had to
     /// reconcile. So this asserts the member sets AGREE on the wire. It cannot dedup the spec; it
     /// can fail the moment the spec's prose tie stops holding, which is the next best thing.
+    ///
+    /// IF THE SPEC UNIFIES, THIS COMMENT IS THE PART THAT GOES STALE, so the trigger is written
+    /// down rather than discovered. Lydia's distinction, which is better than the one I argued:
+    /// collapsing the two DOWNSTREAM hides a coupling that has already drifted, but making them
+    /// one definition UPSTREAM eliminates it — there is no prose tie left to watch. Prevention
+    /// beats detection where you own the definition; detection is all you have where you only
+    /// mirror it. She has asked Rachel whether a Lumen union arm may reference a named type.
+    ///
+    /// If it may, `#459`'s arm becomes a reference to `ImportConflict` and the sentence above
+    /// ("the spec ties them in prose") becomes FALSE while this test keeps passing — it would then
+    /// be guarding my own two structs rather than the spec's coupling. Still worth having, for a
+    /// weaker reason. Whoever sees that land should rewrite this paragraph, not delete the test.
     #[test]
     fn conflicted_and_importconflict_carry_the_same_members_on_the_wire() {
         let keys = |v: serde_json::Value| -> Vec<String> {
