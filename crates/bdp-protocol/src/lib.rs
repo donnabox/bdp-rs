@@ -11,11 +11,26 @@
 //! the content types (D.7), the status codes (D.8) and the closed Problem-code vocabulary (D.9).
 //!
 //! WHAT IT COVERS: get, list, create, put, patch, delete and the `/sys/changes` changefeed, with
-//! every guard and every problem code. What it does NOT: `revisions`, `export`/`import`,
-//! `call`/`cancel` and `push` are routed but answer `capability-not-supported`, and the OPTIONAL
-//! body-form spill is routed but refused, because this binding does not advertise it. `resolve` and
-//! `apply` are not routed at all — they are `BdpScope` conveniences, not 0.2.3 primitives (`batch`
-//! is deferred), and inventing wire routes for them would be inventing protocol.
+//! every guard and every problem code.
+//!
+//! WHAT IT DOES NOT OFFER IS NOT LISTED HERE, DELIBERATELY. This paragraph used to carry an
+//! inventory — "`revisions`, `export`/`import`, `call`/`cancel` and `push` … answer
+//! `capability-not-supported`" — and by the time anyone read it, three of those five were
+//! implemented. `revisions` and `export` answer 200; `import` is routed and implemented. Each was
+//! landed by a change that touched the code and not this header, which is what a hand-maintained
+//! copy costs: the inventory sat in the FIRST thing a reader sees, telling them three live
+//! primitives were unoffered.
+//!
+//! So the mechanism is stated instead of the membership, and the mechanism cannot go stale: a
+//! primitive this scope does not advertise answers **405 `capability-not-supported`** through
+//! `not_offered`, and the advertisement is read from the wrapped scope rather than written here —
+//! `GET /sys/capabilities` is the answer to "what is offered", by construction. Found by sweeping
+//! for numeric and inventory claims in prose after a peer paid the same cost in her own header.
+//!
+//! `resolve` and `apply` are not routed at all, and that is a DESIGN FACT rather than an
+//! inventory, so it belongs here: they are `BdpScope` conveniences, not 0.2.3 primitives (`batch`
+//! is deferred), and inventing wire routes for them would be inventing protocol. The OPTIONAL
+//! body-form spill is routed and refused for the same kind of reason — it is advertised nowhere.
 //!
 //! This is no longer the old spike. Two of the spike's findings were OVERTURNED by 0.2.3 and the
 //! code says so where it matters: the `:verb` custom-method recommendation lost to the action fence
