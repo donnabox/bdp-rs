@@ -306,6 +306,43 @@ impl<S: BdpScope> Server<S> {
             Ok(pg) => pg,
             Err(resp) => return resp,
         };
+        // SERVE THE ROUTE FROM THE PRIMITIVE IT NAMES, and fall back to the older trait spelling.
+        //
+        // This route is `Route::Pull` and the capability it advertises is `pull`, so `pull` is
+        // asked first; `changes` is the spelling the STORES implement and remains the fallback.
+        // Both produce the same bytes — `pull` hands back already-serialized `WireChangeEvent`s
+        // and the `changes` arm serializes through the same type — so this is one shape served two
+        // ways, not two encodings.
+        //
+        // WITHOUT THE `pull` ARM A `Server` OVER A `RemoteScope` SERVES NOTHING: the client's
+        // `changes` retired to `not_implemented` when the capability name moved, so the outer
+        // server asked a method that no longer answers. Connie found it on the Mixed subjects,
+        // which are the only ones that nest a server over a client — the test SHAPE was the
+        // deciding property again, not the assertions.
+        //
+        // Only `not_implemented` falls through. An `Err` is an answer and is reported as one.
+        let channel = p::ResourceId::head(p::Scope::This, p::Id(p::CHANGEFEED_ID.into()));
+        match self.scope.pull(&channel, page.clone(), filter.as_ref(), None).await {
+            Ok(res) if !res.not_implemented => {
+                let items = res.value.unwrap_or_default();
+                let raw: Vec<&serde_json::value::RawValue> = match items
+                    .iter()
+                    .map(|r| serde_json::from_slice(&r.0))
+                    .collect::<Result<_, _>>()
+                {
+                    Ok(v) => v,
+                    Err(e) => return problem_response(&p::BdpError::Backend(format!(
+                        "the channel served an item that is not one JSON event: {e}"
+                    ))),
+                };
+                return attach(
+                    HttpResponse::json(200, serde_json::to_vec(&raw).unwrap()),
+                    &res.protocol,
+                );
+            }
+            Err(e) => return problem_response(&e),
+            Ok(_) => {}
+        }
         match self.scope.changes(page, filter.as_ref(), None).await {
             Ok(res) if res.not_implemented => not_offered("the changefeed is not implemented by this scope"),
             Ok(res) => {
@@ -793,12 +830,20 @@ impl<S: BdpScope> Server<S> {
 /// The primitives THIS BINDING serves. The capabilities document is intersected with it, so the
 /// advertisement and the routing table are one statement rather than two that can drift.
 ///
-/// Deliberately a mirror of `client::remote_forwards`, and currently identical to it. They are two
-/// functions rather than one because they answer different questions — what a server routes, what a
-/// client forwards — and a single shared list would make the next asymmetry unrepresentable instead
-/// of merely absent. `Changes` is here (the `/sys/changes` feed is routed); `Pull` is not (a
-/// declared channel's pull has no route), which is the asymmetry that already exists between them
-/// and the enum.
+/// Deliberately a mirror of `client::remote_forwards`. They are two functions rather than one
+/// because they answer different questions — what a server routes, what a client forwards — and a
+/// single shared list would make the next asymmetry unrepresentable instead of merely absent.
+///
+/// BOTH `Changes` AND `Pull` are matched, and the pair is the point. A store-backed scope carries
+/// the changefeed as trait `C::Changes`; a `RemoteScope`-backed scope carries it as `C::Pull`,
+/// because it decoded the `pull` key off the wire. Both are the same routed feed, and
+/// `caps_to_wire` maps either to the `pull` key, so dropping `Changes` here would strip a store's
+/// changefeed out of its own advertisement and dropping `Pull` strips a proxied one — which is
+/// exactly what broke the Mixed subjects (a `Server` over a `RemoteScope` over a `Server`).
+///
+/// The old comment claimed "`Pull` is not [here] (a declared channel's pull has no route)". The
+/// first half became false with the `changes`→`pull` remap; the second half is still true and is
+/// why the route is only ever the changefeed.
 fn binding_routes(cap: &p::PrimitiveCapabilities) -> bool {
     use p::PrimitiveCapabilities as C;
     matches!(
@@ -806,6 +851,7 @@ fn binding_routes(cap: &p::PrimitiveCapabilities) -> bool {
         C::Get(_)
             | C::List(_)
             | C::Changes(_)
+            | C::Pull(_)
             | C::Revisions(_)
             | C::Export(_)
             | C::Import(_)
