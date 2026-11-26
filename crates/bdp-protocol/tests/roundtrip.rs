@@ -1163,9 +1163,26 @@ async fn retired_is_service_managed_on_the_wire() {
         // refused envelope paths — satisfied here by the applier's ALLOWLIST of patchable roots,
         // so rc2 adding a member to its denylist needed no change on this side. A write can
         // neither forge nor clear a tombstone.
-        let r = raw(&host, "PATCH", "/sm1", Some("application/json-patch+json"),
-                    r#"[{"op":"replace","path":"/retired","value":true}]"#).await;
-        assert!(r.status >= 400, "patching /retired must fault, got {}: {:?}", r.status, r.json());
+        // EXACT, AND OVER THE WHOLE SET. This asserted `r.status >= 400` on `/retired` alone —
+        // a dead floor of the kind Connie swept for: true at 400, at 409, and at a 500 from a
+        // backend crash, so it could not tell "correctly refused" from "blew up", which is the one
+        // distinction the test exists to make. Measured: all four refused paths answer
+        // 400 `malformed-request`.
+        //
+        // And the rule is about the SET, so testing one member is how you miss the day the
+        // allowlist changes — `/id`, `/provenance` and `/createdAt` are named in the same rc2 rule
+        // and were untested. A floor over one member of a set is two omissions wearing one
+        // assertion.
+        for path in ["/retired", "/id", "/provenance", "/createdAt"] {
+            let r = raw(&host, "PATCH", "/sm1", Some("application/json-patch+json"),
+                        &format!(r#"[{{"op":"replace","path":"{path}","value":true}}]"#)).await;
+            assert_eq!(
+                (r.status, r.code().as_str()),
+                (400, "malformed-request"),
+                "patching the read-only {path} must be refused exactly, not merely fault: {:?}",
+                r.json()
+            );
+        }
 
         // BUT `put` IGNORES IT rather than refusing — rc2 gives the two ops different answers,
         // so a client round-tripping a representation it read is not punished for a field it does
@@ -1410,7 +1427,11 @@ async fn a_list_page_can_actually_be_resumed() {
             .iter()
             .map(|r| r.id.0.to_string())
             .collect();
-        assert!(whole.len() >= 3, "the seeds are present: {whole:?}");
+        // EXACT, not `>= 3`: the scope is fresh and three ids were seeded, so the floor admitted
+        // a fourth that should not exist. The paging arithmetic below depends on the total being
+        // three, so the floor was covered by a later assertion rather than by itself — which is
+        // the weaker of the two and the kind that stops being covered when the later one moves.
+        assert_eq!(whole.len(), 3, "exactly the three seeds: {whole:?}");
 
         let mut seen = Vec::new();
         let mut page = p::Page { after: None, from: None, limit: Some(1) };
@@ -1690,3 +1711,4 @@ async fn bdp_openapi_is_404_with_the_reason_in_the_detail() {
     })
     .await;
 }
+
