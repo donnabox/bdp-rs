@@ -1565,8 +1565,13 @@ impl BdpScope for InMemScope {
             let store = self.store.read().unwrap();
             store.log.iter().filter(|r| r.scope == self.scope_name).map(|r| r.ordinal).max().unwrap_or(0)
         };
+        // Donna's projection ruling (2026-11-26, option B), from the one shared rule so the
+        // three backends cannot drift: a history export refuses `where`/`select`, a projected
+        // current-state export self-labels.
+        let partial = export_projection(filter, selector, revisions)?;
         let mut out = vec![ExportRecord::Begin(ExportBegin {
             cursor: Cursor(Bytes::from(cur_ord.to_string().into_bytes())),
+            partial,
         })];
         // AN UNFILTERED HISTORY EXPORT ENUMERATES FROM THE LOG, not from `list`, and that is the
         // difference between a backup and a backup of the survivors. `list` returns LIVE
@@ -1653,6 +1658,9 @@ impl BdpScope for InMemScope {
     ///     invention, so this declines until the semantics are specified.
     async fn import(&self, records: &[ExportRecord], strategy: ImportStrategy)
         -> Result<BdpResult<ImportAck>, BdpError> {
+        // Donna, 2026-11-26: a labelled (`partial`) export is not a restore source. The shared
+        // rule, so the three backends cannot drift.
+        reject_partial_restore(records)?;
         if strategy.id_root.is_some() {
             return Err(BdpError::LimitExceeded {
                 capability: "import".into(),

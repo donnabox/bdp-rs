@@ -530,9 +530,87 @@ pub enum ExportRecord {
     End(ExportEnd),
 }
 
+/// The other half of Donna's projection ruling: **import refuses a labelled stream as a restore
+/// source** (2026-11-26).
+///
+/// A `partial` export is a projection, and what it omits is invisible from inside it — a reader
+/// cannot tell a scope that held three resources from a projection of a scope that held three
+/// thousand. Importing one would therefore produce a scope that looks complete and is not, which
+/// is the failure the label exists to prevent. So the refusal is on the IMPORT side, where the
+/// damage would be done, rather than on export, where the stream is legitimately useful.
+///
+/// Scans every record rather than only the first: a resumed import re-offers a tail with no
+/// `Begin`, so there is nothing to find there, and a stream carrying a `Begin` anywhere must not
+/// slip the check by not leading with it.
+///
+/// 400, which `import` declares. D.8's 400 row already covers a body that cannot serve the
+/// operation ("a truncated export"), and a labelled projection is that case rather than a limit
+/// (422) or an identity clash (409). NOT 409: whether `import` has a 409 of its own is still
+/// Donna's to rule, and answering under a status she has not settled is the thing this lane spent
+/// a day declining.
+pub fn reject_partial_restore(records: &[ExportRecord]) -> Result<(), BdpError> {
+    if records.iter().any(|r| matches!(r, ExportRecord::Begin(b) if b.partial)) {
+        return Err(BdpError::Unprocessable(
+            "import: this stream is labelled `partial` — a projected export is not a restore \
+             source, because what it omits cannot be seen from inside it. Re-export without \
+             `where`/`select` to restore."
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Donna's export-projection ruling (2026-11-26, option B) in ONE place.
+///
+/// Returns the `partial` label for the stream's [`ExportBegin`], or the refusal when the request
+/// combines a history export with a projection.
+///
+/// - **history + projection → refused.** A narrowed history is not a slice of a backup, it is a
+///   backup missing revisions with nothing in it to say which. Refusing is honest where labelling
+///   would imply the result is usable with care. 400, matching rc2's own treatment of the request
+///   envelope's `filter`/`select`/`from` on export.
+/// - **current-state + projection → `partial: true`.** Still a useful stream (seed a cache, feed an
+///   analysis) and not a restore source, because what it omits is invisible from inside it.
+/// - **no projection → `partial: false`**, for either kind.
+///
+/// IN ONE FUNCTION ON PURPOSE. Three backends implement `export`, and the same rule written three
+/// times is three chances to drift plus three comments that read like three confirmations of one
+/// decision. Here a divergence is a compile error rather than a behaviour difference.
+pub fn export_projection(
+    filter: &Filter,
+    selector: Option<&Selector>,
+    revisions: bool,
+) -> Result<bool, BdpError> {
+    let projected = !filter.0.is_empty() || selector.is_some();
+    if revisions && projected {
+        return Err(BdpError::Unprocessable(
+            "export: a history export (`--revisions`) refuses `where`/`select` — a narrowed \
+             history cannot say which revisions it omitted, so it is neither a backup nor a \
+             labelled projection. Export the history whole, or project the current state."
+                .into(),
+        ));
+    }
+    Ok(projected)
+}
+
 #[derive(Clone, Debug)]
 pub struct ExportBegin {
     pub cursor: Cursor,
+    /// SELF-LABEL: this stream is a PROJECTION, not a faithful snapshot (Donna, 2026-11-26,
+    /// projection option B).
+    ///
+    /// `true` when a current-state export was narrowed by the op's own `where`/`select`. Such a
+    /// stream is useful — a slice to seed a cache, feed an analysis, hand to another tool — and it
+    /// is NOT a restore source, because what it omits is invisible from inside it: a reader cannot
+    /// tell a scope that held three resources from a projection of a scope that held three
+    /// thousand. The label is the only thing that can carry that, so it rides the stream rather
+    /// than the request that produced it, and [`BdpScope::import`] refuses a labelled stream.
+    ///
+    /// A HISTORY export is never partial: `where`/`select` are refused outright there rather than
+    /// labelled, because a narrowed history is not a slice of a backup, it is a backup missing
+    /// revisions with nothing to say which. Refusing is the honest answer where labelling would
+    /// imply the result is usable with care.
+    pub partial: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -740,9 +818,27 @@ pub struct ImportReport {
     pub conflicts: Vec<ImportConflict>,
 }
 
+/// One rejected record in [`ImportReport`], KEYED ON ITS STREAM POSITION.
+///
+/// Donna ruled the key (2026-11-26): the `ordinal`, with `id`/`revision` carried as CONTEXT. The
+/// grounds are visible in the surrounding types rather than being a preference — `accepted_through`
+/// is an ordinal, resume re-offers from `accepted_through + 1`, and [`ImportResult::Conflicted`]
+/// already keys on `ordinal`. So the ordinal is the coordinate the whole import protocol already
+/// speaks in, and this list was the one place that spoke a different one.
+///
+/// An id cannot serve as the key, which is the substantive half: it may be ABSENT (a record
+/// malformed before an id could be read) and it may REPEAT (several records in one stream touching
+/// the same resource), while the ordinal is unique per offered record by construction. Keying on id
+/// would have made a conflict list that cannot represent two failures at one id, and silently
+/// collapses them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ImportConflict {
-    pub id: ResourceId,
+    /// The key: this record's position in the offered stream.
+    pub ordinal: Ordinal,
+    /// Context, when the record got far enough to name one.
+    pub id: Option<ResourceId>,
+    /// Context: the revision the record carried, for a history restore.
+    pub revision: Option<Rev>,
     pub reason: String,
 }
 
@@ -1176,9 +1272,16 @@ pub trait BdpScope: Send + Sync {
 
     /// pull — a general channel (already-resolved ref); its events are the channel's own type.
     ///
-    /// Two targets, per the primitive's own description (core.lumen L668): the well-known
-    /// changefeed and a declared stream. `is_changefeed` tells them apart; no store in this lane
-    /// has a declared stream yet, so the second target is still `not_implemented` everywhere.
+    /// Donna ruled the breadth (2026-11-26): `pull` advertises the OPERATION, not a channel
+    /// inventory — a changefeed-only scope offering `pull` is COMPLETE, and which channels exist
+    /// is discovered per-channel. So a scope that advertises `pull` must not answer
+    /// `not_implemented` for a channel it does not hold: that would contradict its own capability
+    /// record (core.lumen:1611). The channel is a resource, so its absence is reported as one —
+    /// 404 for a channel that never existed, 410 for a retired one.
+    ///
+    /// A STORE may still leave this `not_implemented` (the default below) when it offers no
+    /// channels at all and advertises accordingly; what it must not do is advertise `pull` and
+    /// then decline a channel locally.
     async fn pull(&self, _channel: &ResourceId, _page: Page, _filter: Option<&Filter>, _selector: Option<&Selector>)
         -> Result<BdpResult<Vec<RawJson>>, BdpError> {
         Ok(BdpResult::not_implemented())
@@ -1299,7 +1402,7 @@ mod tests {
     use super::*;
 
     fn begin() -> ExportRecord {
-        ExportRecord::Begin(ExportBegin { cursor: Cursor(Bytes::from_static(b"cut-1")) })
+        ExportRecord::Begin(ExportBegin { cursor: Cursor(Bytes::from_static(b"cut-1")), partial: false })
     }
 
     fn end(count: u64) -> ExportRecord {

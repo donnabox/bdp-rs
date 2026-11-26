@@ -1276,9 +1276,16 @@ pub struct WireImportReport {
     pub conflicts: Vec<WireImportConflict>,
 }
 
+/// Keyed on `ordinal`, with `id`/`revision` as context (Donna, 2026-11-26). Both context members
+/// are omitted when absent rather than sent null: a record malformed before its id could be read
+/// has no id to report, and only a history restore carries a revision.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WireImportConflict {
-    pub id: WireResourceId,
+    pub ordinal: u64,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub id: Option<WireResourceId>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub revision: Option<String>,
     pub reason: String,
 }
 
@@ -1313,7 +1320,9 @@ impl WireImportAck {
                     .conflicts
                     .iter()
                     .map(|c| WireImportConflict {
-                        id: WireResourceId::from_trait(&c.id),
+                        ordinal: c.ordinal.0,
+                        id: c.id.as_ref().map(WireResourceId::from_trait),
+                        revision: c.revision.as_ref().map(|r| r.0.to_string()),
                         reason: c.reason.clone(),
                     })
                     .collect(),
@@ -1335,10 +1344,88 @@ impl WireImportAck {
                     .tallies
                     .conflicts
                     .into_iter()
-                    .map(|c| p::ImportConflict { id: c.id.to_trait(), reason: c.reason })
+                    .map(|c| p::ImportConflict {
+                        ordinal: p::Ordinal(c.ordinal),
+                        id: c.id.map(|i| i.to_trait()),
+                        revision: c.revision.map(|r| p::Rev(std::sync::Arc::from(r.as_str()))),
+                        reason: c.reason,
+                    })
                     .collect(),
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod import_conflict_tests {
+    use super::*;
+
+    fn rid(id: &str) -> p::ResourceId {
+        p::ResourceId::head(p::Scope::This, p::Id(std::sync::Arc::from(id)))
+    }
+
+    /// THE TWO SHAPES THE OLD KEY COULD NOT REPRESENT, which is why `ordinal` is the key
+    /// (Donna, 2026-11-26) and `id`/`revision` are context.
+    ///
+    /// `ImportConflict` was `{ id, reason }`. That cannot express a record malformed before its id
+    /// could be read, and it cannot express two failures at one id — it has no coordinate to tell
+    /// them apart, so a conflict list keyed on id silently collapses them. Both are asserted here
+    /// because both are unrepresentable under the old type: this is the red half of the change,
+    /// written so the reason for the key survives the change itself.
+    #[test]
+    fn a_conflict_needs_no_id_and_two_may_share_one() {
+        let ack = p::ImportAck {
+            accepted_through: p::Ordinal(3),
+            credit: 0,
+            retry_after: None,
+            results: Vec::new(),
+            complete: true,
+            tallies: p::ImportReport {
+                imported: 0,
+                skipped: 0,
+                conflicts: vec![
+                    // malformed before an id could be read: context absent, key present
+                    p::ImportConflict {
+                        ordinal: p::Ordinal(1),
+                        id: None,
+                        revision: None,
+                        reason: "unparseable record".into(),
+                    },
+                    // two distinct failures at the SAME id, told apart only by ordinal
+                    p::ImportConflict {
+                        ordinal: p::Ordinal(2),
+                        id: Some(rid("a")),
+                        revision: Some(p::Rev(std::sync::Arc::from("r1"))),
+                        reason: "revision already present".into(),
+                    },
+                    p::ImportConflict {
+                        ordinal: p::Ordinal(3),
+                        id: Some(rid("a")),
+                        revision: Some(p::Rev(std::sync::Arc::from("r2"))),
+                        reason: "out of order".into(),
+                    },
+                ],
+            },
+        };
+
+        let json = serde_json::to_string(&WireImportAck::from_trait(&ack)).unwrap();
+        // the key always rides; absent context is OMITTED, not null
+        assert!(json.contains(r#"{"ordinal":1,"reason":"unparseable record"}"#), "{json}");
+        assert!(!json.contains("null"), "absent context must be omitted, not sent as null: {json}");
+
+        let back: WireImportAck = serde_json::from_str(&json).unwrap();
+        let back = back.into_trait();
+        assert_eq!(back.tallies.conflicts, ack.tallies.conflicts, "conflicts round-trip intact");
+
+        // and the two same-id conflicts survive as TWO, which is the collapse the old key allowed
+        let at_a: Vec<_> = back
+            .tallies
+            .conflicts
+            .iter()
+            .filter(|c| c.id.as_ref().map(|i| i.id.0.to_string()) == Some("a".to_string()))
+            .collect();
+        assert_eq!(at_a.len(), 2, "two failures at one id must stay two");
+        assert_ne!(at_a[0].ordinal, at_a[1].ordinal, "told apart by ordinal");
     }
 }
 
@@ -1418,6 +1505,10 @@ pub struct WireExportBegin {
     pub scope: String,
     /// The cut, base64url as every `Cursor` is on this wire.
     pub cursor: String,
+    /// `true` iff this stream is a projection and therefore not a restore source (Donna,
+    /// 2026-11-26). Omitted when false so an unlabelled stream stays byte-identical to rc2's.
+    #[serde(skip_serializing_if = "std::ops::Not::not", default)]
+    pub partial: bool,
 }
 
 /// The closing line — `core.lumen#ExportEnd`.
@@ -1504,6 +1595,7 @@ impl WireExportRecord {
                 kind: BeginKind::ExportBegin,
                 scope: scope_base.to_string(),
                 cursor: crate::http::b64url_encode(&b.cursor.0),
+                partial: b.partial,
             }),
             p::ExportRecord::Record(res) => Self::Record(WireRep::from_trait(res)),
             p::ExportRecord::End(e) => {
@@ -1516,6 +1608,7 @@ impl WireExportRecord {
         match self {
             Self::Begin(b) => p::ExportRecord::Begin(p::ExportBegin {
                 cursor: p::Cursor(Bytes::from(crate::http::b64url_decode(&b.cursor))),
+                partial: b.partial,
             }),
             Self::Record(rep) => p::ExportRecord::Record(rep.to_trait()),
             Self::End(e) => p::ExportRecord::End(p::ExportEnd { count: e.count }),
@@ -1936,8 +2029,7 @@ mod tests {
     fn export_stream() -> Vec<p::ExportRecord> {
         vec![
             p::ExportRecord::Begin(p::ExportBegin {
-                cursor: p::Cursor(Bytes::from_static(b"cut-7")),
-            }),
+                cursor: p::Cursor(Bytes::from_static(b"cut-7")), partial: false }),
             p::ExportRecord::Record(sample()),
             p::ExportRecord::End(p::ExportEnd { count: 1 }),
         ]

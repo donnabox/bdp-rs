@@ -159,7 +159,7 @@ async fn capability_checks(s: &dyn Subject, caps: &CapSet, ctx: &Ctx) -> Vec<(St
             // shortest LEGAL export: begin, no records, a terminator declaring none.
             Import => {
                 let framed = [
-                    ExportRecord::Begin(ExportBegin { cursor: Cursor(Bytes::from_static(b"probe")) }),
+                    ExportRecord::Begin(ExportBegin { cursor: Cursor(Bytes::from_static(b"probe")), partial: false }),
                     ExportRecord::End(ExportEnd { count: 0 }),
                 ];
                 pick(adv, &s.import(&framed, ImportStrategy::default()).await)

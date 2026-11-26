@@ -864,3 +864,66 @@ async fn a_patch_that_closes_a_cycle_faults_409_and_a_well_formed_one_does_not()
         .expect("the same patch document must apply where it closes no cycle");
     assert_eq!(s.edges_from("Z"), vec![("dependsOn".to_string(), "A".to_string(), "dependsOn".to_string())]);
 }
+
+/// DONNA'S EXPORT-PROJECTION RULING (2026-11-26, option B), all three behaviours with the arms
+/// that stop the test passing for the wrong reason.
+///
+/// A history export refuses `where`/`select`; a projected current-state export self-labels
+/// `partial`; and import refuses a labelled stream as a restore source. Each is paired with its
+/// negative: an unprojected history export must SUCCEED (so the refusal is not blanket), an
+/// unprojected current-state export must be UNLABELLED (so the label is not always on), and an
+/// unlabelled stream must IMPORT (so the guard is not refusing everything).
+#[tokio::test]
+async fn export_projection_option_b_refuses_history_labels_current_and_blocks_restore() {
+    let s = scope();
+    s.put(ResourceId::head(Scope::This, Id("a".into())), body("Task", r#"{"status":"open"}"#), Guards::default()).await.unwrap();
+    s.put(ResourceId::head(Scope::This, Id("b".into())), body("Task", r#"{"status":"done"}"#), Guards::default()).await.unwrap();
+
+    let projection = Filter(vec![ListCondition::Compare {
+        field: FieldPath(vec!["body".into(), "status".into()]),
+        op: CompareOp::Eq,
+        value: RawJson(Bytes::from_static(br#""open""#)),
+    }]);
+    let select = Selector(RawJson(Bytes::from_static(br#"["body/status"]"#)));
+
+    let begin_of = |recs: &[ExportRecord]| match recs.first() {
+        Some(ExportRecord::Begin(b)) => b.clone(),
+        other => panic!("a stream must open with Begin; got {other:?}"),
+    };
+
+    // 1. HISTORY + where → refused. And with select → refused.
+    for (label, sel) in [("where", None), ("select", Some(&select))] {
+        let f = if sel.is_some() { Filter::default() } else { projection.clone() };
+        let r = s.export(&f, sel, true, Page::default()).await;
+        assert!(
+            matches!(r, Err(BdpError::Unprocessable(_))),
+            "a history export must refuse {label}; got {r:?}"
+        );
+    }
+
+    // ...and an UNPROJECTED history export still works, so the refusal is not blanket.
+    let hist = s.export(&Filter::default(), None, true, Page::default()).await.unwrap().value.unwrap();
+    assert!(!begin_of(&hist).partial, "a whole history export is never partial");
+
+    // 2. CURRENT-STATE + projection → self-labelled.
+    let proj = s.export(&projection, None, false, Page::default()).await.unwrap().value.unwrap();
+    assert!(begin_of(&proj).partial, "a projected current-state export must self-label partial");
+    let proj_sel = s.export(&Filter::default(), Some(&select), false, Page::default()).await.unwrap().value.unwrap();
+    assert!(begin_of(&proj_sel).partial, "`select` alone also makes it a projection");
+
+    // ...and an unprojected one is NOT labelled, so the label is not always on.
+    let whole = s.export(&Filter::default(), None, false, Page::default()).await.unwrap().value.unwrap();
+    assert!(!begin_of(&whole).partial, "an unprojected export must not be labelled");
+
+    // 3. IMPORT refuses the labelled stream, and accepts the unlabelled one.
+    let fresh = scope();
+    let refused = fresh.import(&proj, ImportStrategy::default()).await;
+    assert!(
+        matches!(refused, Err(BdpError::Unprocessable(_))),
+        "import must refuse a labelled stream as a restore source; got {refused:?}"
+    );
+    fresh
+        .import(&whole, ImportStrategy::default())
+        .await
+        .expect("an unlabelled export must still import");
+}

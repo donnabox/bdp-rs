@@ -291,8 +291,11 @@ impl BdpScope for FsScope {
         // The begin line is emitted with whatever cut the store HAS — an absent one is an empty
         // cursor rather than a fabricated hash, because a non-git store has no transaction
         // identity to resume a changefeed from.
+        // Donna's projection ruling (2026-11-26, option B) — the shared rule, not a copy of it.
+        let partial = export_projection(filter, selector, revisions)?;
         let mut out = vec![ExportRecord::Begin(ExportBegin {
             cursor: cut.unwrap_or_else(|| Cursor(bytes::Bytes::new())),
+            partial,
         })];
         let mut count = 0u64;
         for rid in &ids {
@@ -321,6 +324,9 @@ impl BdpScope for FsScope {
         records: &[ExportRecord],
         strategy: ImportStrategy,
     ) -> Result<BdpResult<ImportAck>, BdpError> {
+        // Donna, 2026-11-26: a labelled (`partial`) export is not a restore source. The shared
+        // rule, so the three backends cannot drift.
+        reject_partial_restore(records)?;
         if strategy.id_root.is_some() {
             return Err(BdpError::LimitExceeded {
                 capability: "import".into(),

@@ -344,11 +344,17 @@ async fn list_and_the_changefeed_cross_the_wire() {
 /// `pull`), and the primitive's own description agrees: core.lumen L668 names exactly two targets,
 /// "the changefeed (well-known `/sys/changes`) or a declared stream". This asserts both of them.
 ///
-/// The second assertion is the one that earns its place. The plausible wrong implementation drops
-/// the `is_changefeed` guard, and then EVERY channel reads the changefeed — a declared stream
-/// nobody has implemented would answer with the global feed's events and look like it worked. So
-/// the test asks for a channel that is not the changefeed and requires `not_implemented`, which
-/// also keeps the Q2 half of Connie's invariant honest for the target that genuinely is missing.
+/// The second assertion is the one that earns its place, and Donna's 2026-11-26 ruling changed
+/// what it must require. The plausible wrong implementation is still the same: drop the local
+/// guard and every channel reads the changefeed, so a stream nobody declared answers with the
+/// global feed's events and looks like it worked. But `not_implemented` is no longer the right
+/// refusal — this scope advertises `pull`, so declining locally contradicts its own capability
+/// record. The channel is a resource, so an absent one is **404** and a retired one **410**, and
+/// the test now requires that, naming WHICH channel was absent.
+///
+/// The guard this comment used to describe is GONE: `fetch_channel` takes the channel, so the
+/// hazard is handled by asking the origin rather than by refusing locally. Recorded because the
+/// old wording outlived the code by one commit, which is the failure this lane keeps finding.
 #[tokio::test]
 async fn pull_reads_the_changefeed_and_refuses_a_stream_nobody_declared() {
     with_raw(|host| async move {
