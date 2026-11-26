@@ -1391,17 +1391,22 @@ mod import_conflict_tests {
     /// reconcile. So this asserts the member sets AGREE on the wire. It cannot dedup the spec; it
     /// can fail the moment the spec's prose tie stops holding, which is the next best thing.
     ///
-    /// IF THE SPEC UNIFIES, THIS COMMENT IS THE PART THAT GOES STALE, so the trigger is written
-    /// down rather than discovered. Lydia's distinction, which is better than the one I argued:
-    /// collapsing the two DOWNSTREAM hides a coupling that has already drifted, but making them
-    /// one definition UPSTREAM eliminates it — there is no prose tie left to watch. Prevention
-    /// beats detection where you own the definition; detection is all you have where you only
-    /// mirror it. She has asked Rachel whether a Lumen union arm may reference a named type.
+    /// THE TRIGGER I WROTE HERE HAS BEEN ANSWERED, so this paragraph is rewritten rather than
+    /// left predicting. Rachel (via Lydia, 2026-11-27): **Lumen has no blessed type-reference arm
+    /// today**, so the inline arm plus the normative tie IS the blessed form and `#459` stands as
+    /// authored. The two-struct-plus-equality design is therefore not an interim measure — it is
+    /// the right shape indefinitely.
     ///
-    /// If it may, `#459`'s arm becomes a reference to `ImportConflict` and the sentence above
-    /// ("the spec ties them in prose") becomes FALSE while this test keeps passing — it would then
-    /// be guarding my own two structs rather than the spec's coupling. Still worth having, for a
-    /// weaker reason. Whoever sees that land should rewrite this paragraph, not delete the test.
+    /// Lydia's distinction is the one that settles why, and it is better than the rule I argued:
+    /// collapsing the two DOWNSTREAM hides a coupling that has already drifted, while making them
+    /// one definition UPSTREAM would eliminate it. Prevention where you own the definition;
+    /// detection where you only mirror it. The grammar denies prevention, so detection is the job.
+    ///
+    /// A future flattening arm (`Conflicted is ImportConflict`, keeping the `kind` discriminant) is
+    /// sketched but not normative and needs Donna's §6.5 ACK. It is **wire-preserving**, so even
+    /// when it lands this assertion stays true and this test stays valid; only its REASON would
+    /// weaken, from "the spec ties them in prose" to "my own two structs must agree". Rewrite that
+    /// sentence then; do not delete the test.
     #[test]
     fn conflicted_and_importconflict_carry_the_same_members_on_the_wire() {
         let keys = |v: serde_json::Value| -> Vec<String> {
