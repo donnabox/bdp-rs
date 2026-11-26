@@ -374,6 +374,58 @@ impl BdpScope for RemoteScope {
         }
     }
 
+    /// `pull` over the well-known changefeed, which is one of exactly two targets the primitive's
+    /// own description names (core.lumen L668: "Read a Channel — the changefeed (well-known
+    /// `/sys/changes`) or a declared stream"). This binding's router had already made the same
+    /// identification independently — `GET /sys/changes` parses to `Route::Pull` — so routing
+    /// `pull` here reuses that route rather than adding a second way to read the same stream.
+    ///
+    /// A declared stream is the other target and is `not_implemented` here, because no store in
+    /// this lane has one. That is the honest answer, not a gap: a scope implementing one of two
+    /// targets advertises `pull` truthfully.
+    ///
+    /// Landed BEFORE anything advertises `pull`, which is the whole point of the order: Connie's
+    /// `advertised ⇒ implemented` is an ordering rule, so the implementation goes first and the
+    /// re-advertisement second, and neither commit is ever red. See `HELD_PENDING_COORDINATION`
+    /// in `wire.rs` for the second half.
+    ///
+    /// The channel ref's `rev` is NOT honored, and the reason is normative rather than a shortcut:
+    /// a Channel bead's revision does not change when events arrive (core.lumen L558), so pinning
+    /// it selects no events and there is nothing to honor. No line obliges a refusal, so a pinned
+    /// channel ref reads the live feed. **Spec-expiring**: that leniency rests on the absence of a
+    /// rule, so re-read L558 and `pull`'s params on every revision rather than trusting this note.
+    async fn pull(
+        &self,
+        channel: &p::ResourceId,
+        page: p::Page,
+        filter: Option<&p::Filter>,
+        selector: Option<&p::Selector>,
+    ) -> Result<p::BdpResult<Vec<p::RawJson>>, p::BdpError> {
+        if !channel.is_changefeed() {
+            return not_implemented();
+        }
+        let res = self.changes(page, filter, selector).await?;
+        // `pull`'s element type is the channel's own (`ChangeEvent` for the changefeed, per
+        // L658), carried as the opaque bytes `pull` returns. Re-encoding through the SAME wire
+        // type the changefeed read decoded keeps one serialized shape for the stream instead of
+        // hand-writing a second one.
+        let mut out = p::BdpResult::<Vec<p::RawJson>>::ok(Vec::new());
+        out.protocol = res.protocol;
+        out.scope = res.scope;
+        // A peer that does not offer the changefeed must leave `pull` unimplemented too, not
+        // answer an empty feed: propagating this is what keeps the delegation from inventing a
+        // capability the peer never advertised.
+        out.not_implemented = res.not_implemented;
+        let mut items = Vec::new();
+        for e in res.value.iter().flatten() {
+            let bytes = serde_json::to_vec(&crate::wire::WireChangeEvent::from_trait(e))
+                .map_err(|err| p::BdpError::Backend(format!("bad change event: {err}")))?;
+            items.push(p::RawJson(bytes.into()));
+        }
+        out.value = res.value.is_some().then_some(items);
+        Ok(out)
+    }
+
     /// `GET /{id}/-/revisions` — one resource's history, as a JSON array of representations.
     async fn revisions(
         &self,

@@ -66,9 +66,21 @@ pub struct ResourceId {
     pub rev: Option<Rev>,
 }
 
+/// The well-known changefeed channel id (core.lumen L668, L672: `pull` reads "a Channel — the
+/// changefeed (well-known `/sys/changes`) or a declared stream").
+///
+/// So the changefeed is one of exactly two things the spec says `pull` reads, named in the
+/// primitive's own description. It is not a narrower cousin of `pull` that happens to be routable
+/// that way: a scope offering only this target advertises `pull` truthfully.
+pub const CHANGEFEED_ID: &str = "sys/changes";
+
 impl ResourceId {
     pub fn head(scope: Scope, id: Id) -> Self {
         Self { scope, id, rev: None }
+    }
+    /// Whether this names the well-known changefeed, the first of `pull`'s two channel targets.
+    pub fn is_changefeed(&self) -> bool {
+        &*self.id.0 == CHANGEFEED_ID
     }
     pub fn pinned(scope: Scope, id: Id, rev: Rev) -> Self {
         Self { scope, id, rev: Some(rev) }
@@ -1163,6 +1175,10 @@ pub trait BdpScope: Send + Sync {
     }
 
     /// pull — a general channel (already-resolved ref); its events are the channel's own type.
+    ///
+    /// Two targets, per the primitive's own description (core.lumen L668): the well-known
+    /// changefeed and a declared stream. `is_changefeed` tells them apart; no store in this lane
+    /// has a declared stream yet, so the second target is still `not_implemented` everywhere.
     async fn pull(&self, _channel: &ResourceId, _page: Page, _filter: Option<&Filter>, _selector: Option<&Selector>)
         -> Result<BdpResult<Vec<RawJson>>, BdpError> {
         Ok(BdpResult::not_implemented())

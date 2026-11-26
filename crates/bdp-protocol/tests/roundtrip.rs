@@ -327,6 +327,60 @@ async fn list_and_the_changefeed_cross_the_wire() {
     .await;
 }
 
+/// `pull` over the changefeed, landed BEFORE anything advertises `pull`.
+///
+/// Lydia ruled `changes` remaps to `pull` in the caps vocabulary (reading `/sys/changes` IS
+/// `pull`), and the primitive's own description agrees: core.lumen L668 names exactly two targets,
+/// "the changefeed (well-known `/sys/changes`) or a declared stream". This asserts both of them.
+///
+/// The second assertion is the one that earns its place. The plausible wrong implementation drops
+/// the `is_changefeed` guard, and then EVERY channel reads the changefeed — a declared stream
+/// nobody has implemented would answer with the global feed's events and look like it worked. So
+/// the test asks for a channel that is not the changefeed and requires `not_implemented`, which
+/// also keeps the Q2 half of Connie's invariant honest for the target that genuinely is missing.
+#[tokio::test]
+async fn pull_reads_the_changefeed_and_refuses_a_stream_nobody_declared() {
+    with_remote(|remote| async move {
+        remote.put(rid("a"), body("issue", r#"{"status":"open"}"#), p::Guards::default()).await.unwrap();
+        remote.put(rid("b"), body("note", r#"{"status":"open"}"#), p::Guards::default()).await.unwrap();
+
+        let feed = rid(p::CHANGEFEED_ID);
+        let pulled = remote.pull(&feed, p::Page::default(), None, None).await.unwrap();
+        let items = pulled.value.expect("the changefeed is a pull target");
+        assert_eq!(items.len(), 2, "both writes arrive through pull");
+
+        // `pull`'s element type is the channel's own (L658: `ChangeEvent` for the changefeed), and
+        // it must be the SAME serialized shape the changefeed read produces — not a second
+        // hand-written encoding of the same events. Comparing against `changes` over the same wire
+        // is what proves that, rather than asserting a shape I wrote down myself.
+        let evs = remote.changes(p::Page::default(), None, None).await.unwrap().value.unwrap();
+        let direct: Vec<serde_json::Value> = items
+            .iter()
+            .map(|r| serde_json::from_slice(&r.0).expect("each pulled item is one JSON event"))
+            .collect();
+        assert_eq!(direct.len(), evs.len(), "pull and changes see the same feed");
+        for (raw, ev) in direct.iter().zip(evs.iter()) {
+            assert_eq!(raw["ordinal"].as_u64(), Some(ev.ordinal.0), "{raw}");
+            // `created`, not `create`: the lifecycle op names are past-tense on the wire
+            // (core.lumen L1333, "lowercased (`created` … `call-leave`)") while the trait enum
+            // is `ChangeOp::Create`. This expectation was wrong first time round and the test
+            // caught it, so the citation stays beside the string.
+            assert_eq!(raw["op"].as_str(), Some("created"), "{raw}");
+        }
+
+        // The other target. A declared stream exists in no store in this lane, so the honest
+        // answer is not_implemented — never the changefeed's events under another id.
+        let stream = rid("some/declared/stream");
+        let other = remote.pull(&stream, p::Page::default(), None, None).await.unwrap();
+        assert!(
+            other.not_implemented,
+            "a channel that is not the changefeed must not silently read the changefeed"
+        );
+        assert!(other.value.is_none(), "and it carries no events: {:?}", other.value);
+    })
+    .await;
+}
+
 // ---- the wire itself ------------------------------------------------------------
 
 #[tokio::test]
