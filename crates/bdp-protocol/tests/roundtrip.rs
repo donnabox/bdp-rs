@@ -1913,3 +1913,80 @@ async fn create_refuses_every_service_set_envelope_member_explicitly() {
     })
     .await;
 }
+
+/// THE TENTH FIELD. A tripwire on this crate's own structure, not an implementation of a ruling.
+///
+/// `WireCreateBody` declares all nine members of this revision's `rep<T>` envelope, and the two
+/// handlers partition them: `do_create` refuses the five service-set members, and `into_trait`
+/// carries the four writable ones (`authority`, `type`, `body`, `metadata`) — which is how `put`
+/// ignores the other five. 5 + 4 = 9 is what makes this crate's behaviour identical to the
+/// complement rule (writable set, everything else ignored on put and refused on create), even
+/// though it is spelled per-member.
+///
+/// THE HAZARD IS THE TENTH. Declare a field here without also adding it to `do_create`'s refusals
+/// or deciding it is writable, and it is SILENTLY ACCEPTED on both ops — and `deny_unknown_fields`
+/// cannot help, because declaring the field is exactly what stops it being unknown. That is the
+/// trap the `retired` field doc has warned about since rc2 ("the day a revision of the spec puts
+/// them in the representation they become KNOWN members and are silently accepted again"), and
+/// `id` and `storageClass` were two instances of it: refused at the right status for the wrong
+/// reason until they were declared and handled.
+///
+/// So the declared set is pinned against the two handled sets, and the guard turned out to be TWO
+/// LAYERS — which I learned by breaking it, not by designing it:
+///
+///   1. the struct literal below is EXHAUSTIVE, so declaring a field without touching this test is
+///      a COMPILE error (`missing field ... in initializer`). Measured: that is what a tenth field
+///      actually produced, before any assertion ran.
+///   2. an author who also adds the field to the literal — satisfying the compiler, which is the
+///      diligent-but-incomplete case — then trips the key-set assertion BY NAME. Measured
+///      separately, because layer 1 masks layer 2, and a guard whose second layer is never
+///      exercised is a guard with one layer.
+///
+/// Either way the reader must say which side the new member is on. Lydia's
+/// complement-over-this-revision form makes all of this unnecessary by construction — one check
+/// instead of five arms — and lands when Donna rules; until then the maintenance is per-member and
+/// this is what makes per-member safe.
+#[tokio::test]
+async fn the_create_put_body_declares_exactly_this_revisions_envelope() {
+    // Every field Some, so `skip_serializing_if` hides nothing.
+    let full = bdp_protocol::wire::WireCreateBody {
+        retired: Some(false),
+        id: Some(bdp_protocol::wire::WireResourceId {
+            scope: None,
+            id: "x".into(),
+            rev: None,
+        }),
+        storage_class: Some("durable".into()),
+        provenance: Some(serde_json::value::RawValue::from_string("{}".into()).unwrap()),
+        created_at: Some("2026-01-01T00:00:00Z".into()),
+        authority: None,
+        r#type: "issue".into(),
+        body: serde_json::value::RawValue::from_string("{}".into()).unwrap(),
+        metadata: Some(serde_json::value::RawValue::from_string("{}".into()).unwrap()),
+    };
+    let v: Value = serde_json::from_str(&serde_json::to_string(&full).unwrap()).unwrap();
+    let mut declared: Vec<&str> = v.as_object().unwrap().keys().map(|k| k.as_str()).collect();
+    declared.sort_unstable();
+
+    let service_set = ["createdAt", "id", "provenance", "retired", "storageClass"];
+    let writable = ["authority", "body", "metadata", "type"];
+
+    // `authority` is None above — genuinely optional on a write — so it is named in `writable` and
+    // excluded from what the serialized value is expected to carry.
+    let mut expected: Vec<&str> =
+        service_set.iter().chain(writable.iter()).copied().filter(|k| *k != "authority").collect();
+    expected.sort_unstable();
+    assert_eq!(
+        declared, expected,
+        "the create/put body's declared members changed. A NEW member is silently accepted on \
+         both ops until `do_create` refuses it or it is carried by `into_trait` — decide which \
+         side it is on, then update this test. Service-set: {service_set:?}; writable: {writable:?}"
+    );
+
+    // The partition itself: disjoint, and together the whole envelope. That is the property making
+    // the per-member spelling equivalent to the complement rule.
+    assert_eq!(service_set.len() + writable.len(), 9, "5 service-set + 4 writable = 9");
+    for k in service_set {
+        assert!(!writable.contains(&k), "`{k}` cannot be both service-set and writable");
+    }
+}
