@@ -788,9 +788,27 @@ fn field_value(
         Some("authority") => (authority, &segs[1..]),
         // A first segment that is NOT a root member falls back to body-relative. This is the
         // behaviour core.lumen L1243 forbids, and it is left alone DELIBERATELY: what a non-member
-        // first segment should do (fault 400, or no-match as fs does) is an open ruling, and
-        // changing it here would freeze one answer. The two arms above are not part of that
-        // question — L1243 states those roots resolve.
+        // first segment should do is an open ruling, and changing it here would freeze one answer.
+        // The two arms above are not part of that question — L1243 states those roots resolve.
+        //
+        // THE DIVERGENCE IS WIDER THAN THIS COMMENT USED TO SAY, measured 2026-11-27. It read
+        // "no-match as fs does", which is wrong about fs: `bdp-fs` builds a literal envelope
+        // document `{ id, type, authority, createdAt, body, metadata }` and navigates the path
+        // against it, so it RESOLVES `["id"]` and `["createdAt"]` — names L1243 does not list as
+        // roots — and no-matches only what the envelope lacks. So the two backends answer
+        // differently on a reachable case rather than agreeing:
+        //
+        //   a resource whose BODY carries an `id` member, filtered on `["id"]`
+        //     · inmem — matches the BODY member (this fall-through)
+        //     · fs    — matches the RESOURCE identity (envelope navigation)
+        //
+        // `["nonsense"]` happens to agree (both no-match) only because no body has that member;
+        // put one there and it diverges too, which is agreement by accident, not by rule.
+        //
+        // Both candidate answers are therefore LIVE in this lane, which is useful to whoever
+        // rules it and is the reason neither is being changed first. The harm case is worth
+        // stating: on inmem a caller filtering on identity is silently shadowed by payload
+        // content.
         _ => (props, &segs[..]),
     };
     let mut cur = doc;
