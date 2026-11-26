@@ -1728,6 +1728,21 @@ async fn bdp_openapi_is_404_with_the_reason_in_the_detail() {
 /// the immutable envelope and is nonetheless caller-PROPOSABLE at creation, so a case refusing the
 /// whole envelope would be wrong in the other direction. Here it rides the query string rather
 /// than the body, and must be accepted.
+///
+/// THE DETAIL ASSERTION GUARDS SOMETHING NARROWER THAN I FIRST CLAIMED, and the correction is
+/// worth keeping because the wrong rationale is the one anyone would reach for. I wrote that the
+/// status and code are identical whether a member is refused explicitly or as an unknown field, so
+/// the detail is the only place the reason shows.
+///
+/// **That comparison can no longer happen, and the fix is why.** Once a member is DECLARED there
+/// is no incidental-refusal path left: dropping the explicit guard does not produce a same-code
+/// refusal, it produces a **201** — my own red-green showed exactly that, and I wrote the
+/// superseded rationale anyway, with the evidence in hand.
+///
+/// So the `(status, code)` assertion above is the real discriminator, and this one guards a
+/// smaller true thing: the refusal STATES its reason, so a later rewrite cannot quietly replace an
+/// explanatory refusal with a bare one. A check that fires correctly and explains itself wrongly
+/// sends the next reader somewhere there is nothing to find.
 #[tokio::test]
 async fn create_refuses_service_managed_members_explicitly_but_accepts_a_proposed_id() {
     with_raw(|host| async move {
@@ -1748,9 +1763,8 @@ async fn create_refuses_service_managed_members_explicitly_but_accepts_a_propose
             let detail = r.json().get("detail").and_then(Value::as_str).unwrap_or_default().to_string();
             assert!(
                 detail.contains("service-managed"),
-                "`{member}` must be refused BECAUSE it is service-managed, not as an unknown \
-                 field — the status and code are identical either way, so the detail is the only \
-                 place the reason shows: {detail:?}"
+                "the refusal of `{member}` must STATE its reason, so a later rewrite cannot \
+                 quietly replace an explanatory refusal with a bare one: {detail:?}"
             );
         }
 
