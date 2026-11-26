@@ -1572,6 +1572,24 @@ async fn pull_of_a_retired_channel_is_410_and_of_a_non_channel_id_is_404() {
             other => panic!("pull of an existing NON-channel must fault NotFound (404); got {other:?}"),
         }
 
+        // ...AND THE SAME ANSWER WHEN PULL-INTENT PARAMS ARE PRESENT. Lydia noted (2026-11-27)
+        // that `pull` declares 404 since #456, so a server CAN emit it directly when the client
+        // signals pull-intent — the `format` header or pull's own `after`/`from`/`limit` let a
+        // server route to the pull handler instead of defaulting to `get`. Both realizations are
+        // conformant; this binding is the client-synthesis one, because `get` is
+        // `pathItem=resource` → `/{id}` and `pull` is `pathItem=channel` → `/{channel}`, the SAME
+        // HTTP pattern, so a bare request is genuinely ambiguous.
+        //
+        // Which makes this arm the reachable variant worth pinning: my client sends pull's page
+        // params, and my server ignores them and serves the representation either way. Measured
+        // across `limit`, `after` and `from` — 200 + object in every case — so the synthesis must
+        // not depend on the params being absent.
+        let paged = p::Page { limit: Some(5), ..Default::default() };
+        match remote.pull(&plain, paged, None, None).await {
+            Err(p::BdpError::NotFound(_)) => {}
+            other => panic!("the 404 must not depend on pull params being absent; got {other:?}"),
+        }
+
         // THE DISCRIMINATING ARM: the resource is still readable as a resource, so the 404 is
         // about the CHANNEL space and not about the id being gone. Without this the fix could have
         // been "make pull fail for everything that is not /sys/changes", which is what the
@@ -1618,4 +1636,5 @@ async fn list_and_revisions_are_page_only_and_jsonl_is_an_invalid_parameter() {
     })
     .await;
 }
+
 
