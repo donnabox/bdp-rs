@@ -804,7 +804,23 @@ pub enum ImportResult {
     /// PROCESSED but not applied. It counts toward `accepted_through`, so resume SKIPS it and never
     /// re-offers it — which is what makes a dropped-and-resumed import converge to the same
     /// per-record fates as one uninterrupted call.
-    Conflicted { ordinal: Ordinal, reason: String },
+    /// Carries the SAME four members as [`ImportConflict`], and main `#459` ties the two
+    /// normatively rather than syntactically: Lumen union arms have no type-ref form, so the spec
+    /// inlines the fields here and binds them with a normative line instead.
+    ///
+    /// Reused as one Rust type would be the obvious dedup, and it is deliberately NOT done: the
+    /// spec's two shapes are tied by prose, and an implementation that collapses them cannot
+    /// notice if the prose tie is ever broken. Two structs that must agree is the honest mirror of
+    /// a spec whose coupling is prose — and the id-keyed `conflicts` list was exactly that
+    /// coupling drifting once already.
+    Conflicted {
+        ordinal: Ordinal,
+        /// Context, when the record parsed far enough to carry an id.
+        id: Option<ResourceId>,
+        /// Context: the record's revision, for a revision conflict.
+        revision: Option<Rev>,
+        reason: String,
+    },
 }
 
 /// The import tally — rc1's `ImportReport`, now under its own name. It replaced an opaque
@@ -1504,7 +1520,7 @@ mod tests {
         );
         assert_eq!(import_to_push(ImportResult::Deferred), Some(PushResult::Deferred));
         assert_eq!(
-            import_to_push(ImportResult::Conflicted { ordinal: Ordinal(3), reason: "dup id".into() }),
+            import_to_push(ImportResult::Conflicted { ordinal: Ordinal(3), id: None, revision: None, reason: "dup id".into() }),
             None,
             "Conflicted is the one arm push cannot express"
         );
@@ -1522,7 +1538,7 @@ mod tests {
             retry_after: Some(5),
             results: vec![
                 ImportResult::Accepted { ordinal: Ordinal(1) },
-                ImportResult::Conflicted { ordinal: Ordinal(2), reason: "id taken".into() },
+                ImportResult::Conflicted { ordinal: Ordinal(2), id: None, revision: None, reason: "id taken".into() },
                 ImportResult::Deferred,
             ],
             complete: false,

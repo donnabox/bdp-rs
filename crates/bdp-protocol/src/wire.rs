@@ -62,7 +62,9 @@ fn json_to_raw(v: &serde_json::Value) -> p::RawJson {
 
 // ---- ResourceId <-> { scope?, id, rev? } ---------------------------------------
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+// `PartialEq, Eq` so the types that embed one can derive them — all three members are plain
+// owned strings, so structural equality is the right equality here.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct WireResourceId {
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub scope: Option<String>,
@@ -1265,7 +1267,14 @@ pub enum WireImportResult {
     Accepted { ordinal: u64 },
     Deduped { ordinal: u64 },
     Deferred,
-    Conflicted { ordinal: u64, reason: String },
+    Conflicted {
+        ordinal: u64,
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        id: Option<WireResourceId>,
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        revision: Option<String>,
+        reason: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -1372,6 +1381,64 @@ mod import_conflict_tests {
     /// them apart, so a conflict list keyed on id silently collapses them. Both are asserted here
     /// because both are unrepresentable under the old type: this is the red half of the change,
     /// written so the reason for the key survives the change itself.
+    /// THE PROSE TIE, MADE DETECTABLE. main `#459` gives `ImportReport.conflicts` and
+    /// `ImportResult.Conflicted` the same four members, and ties them with a NORMATIVE LINE rather
+    /// than a type reference, because Lumen union arms have no type-ref form.
+    ///
+    /// A coupling held by prose is a coupling that can drift silently — and this exact pair already
+    /// drifted once, which is the whole reason for the re-key: `conflicts` was `{ id, reason }`
+    /// while `Conflicted` was `{ ordinal, reason }`, two shapes for one concept that nobody had to
+    /// reconcile. So this asserts the member sets AGREE on the wire. It cannot dedup the spec; it
+    /// can fail the moment the spec's prose tie stops holding, which is the next best thing.
+    #[test]
+    fn conflicted_and_importconflict_carry_the_same_members_on_the_wire() {
+        let keys = |v: serde_json::Value| -> Vec<String> {
+            let mut k: Vec<String> = v.as_object().expect("an object").keys().cloned().collect();
+            k.sort();
+            k
+        };
+
+        let conflict = WireImportConflict {
+            ordinal: 7,
+            id: Some(WireResourceId::from_trait(&rid("a"))),
+            revision: Some("r1".into()),
+            reason: "because".into(),
+        };
+        let arm = WireImportResult::Conflicted {
+            ordinal: 7,
+            id: Some(WireResourceId::from_trait(&rid("a"))),
+            revision: Some("r1".into()),
+            reason: "because".into(),
+        };
+
+        // The arm is externally tagged, so its payload is the inner object.
+        let arm_json = serde_json::to_value(&arm).unwrap();
+        let payload = arm_json
+            .as_object()
+            .and_then(|o| o.values().next().cloned())
+            .expect("an externally tagged arm wraps one payload object");
+
+        assert_eq!(
+            keys(serde_json::to_value(&conflict).unwrap()),
+            keys(payload),
+            "`ImportConflict` and `ImportResult::Conflicted` must agree member-for-member; the \
+             spec ties them in prose, so this is the only place the tie can be checked"
+        );
+
+        // and both omit absent context rather than sending null, so the agreement holds in the
+        // shape that actually travels for a malformed record
+        let bare_conflict = WireImportConflict { ordinal: 1, id: None, revision: None, reason: "x".into() };
+        let bare_arm = WireImportResult::Conflicted { ordinal: 1, id: None, revision: None, reason: "x".into() };
+        let bare_payload = serde_json::to_value(&bare_arm)
+            .unwrap()
+            .as_object()
+            .and_then(|o| o.values().next().cloned())
+            .unwrap();
+        assert_eq!(keys(serde_json::to_value(&bare_conflict).unwrap()), keys(bare_payload.clone()));
+        assert_eq!(keys(bare_payload.clone()), vec!["ordinal".to_string(), "reason".to_string()],
+            "absent context is omitted on both: {bare_payload}");
+    }
+
     #[test]
     fn a_conflict_needs_no_id_and_two_may_share_one() {
         let ack = p::ImportAck {
@@ -1435,8 +1502,13 @@ impl WireImportResult {
             p::ImportResult::Accepted { ordinal } => Self::Accepted { ordinal: ordinal.0 },
             p::ImportResult::Deduped { ordinal } => Self::Deduped { ordinal: ordinal.0 },
             p::ImportResult::Deferred => Self::Deferred,
-            p::ImportResult::Conflicted { ordinal, reason } => {
-                Self::Conflicted { ordinal: ordinal.0, reason: reason.clone() }
+            p::ImportResult::Conflicted { ordinal, id, revision, reason } => {
+                Self::Conflicted {
+                    ordinal: ordinal.0,
+                    id: id.as_ref().map(WireResourceId::from_trait),
+                    revision: revision.as_ref().map(|r| r.0.to_string()),
+                    reason: reason.clone(),
+                }
             }
         }
     }
@@ -1446,8 +1518,13 @@ impl WireImportResult {
             Self::Accepted { ordinal } => p::ImportResult::Accepted { ordinal: p::Ordinal(ordinal) },
             Self::Deduped { ordinal } => p::ImportResult::Deduped { ordinal: p::Ordinal(ordinal) },
             Self::Deferred => p::ImportResult::Deferred,
-            Self::Conflicted { ordinal, reason } => {
-                p::ImportResult::Conflicted { ordinal: p::Ordinal(ordinal), reason }
+            Self::Conflicted { ordinal, id, revision, reason } => {
+                p::ImportResult::Conflicted {
+                    ordinal: p::Ordinal(ordinal),
+                    id: id.map(|i| i.to_trait()),
+                    revision: revision.map(|r| p::Rev(std::sync::Arc::from(r.as_str()))),
+                    reason,
+                }
             }
         }
     }
