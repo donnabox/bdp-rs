@@ -16,3 +16,8 @@ serde_json = { version = "1", features = ["raw_value"] }
 # No async runtime dependency: the trait's `async fn`s do only synchronous fs work
 # (no await points), so the crate needs no executor. Tests drive the futures with a
 # tiny dependency-free `block_on` (see `tests/`).
+
+[dev-dependencies]
+# The temp-dir nonce. A PID is not a nonce, and the `Drop` cleanup that used to cover for it
+# does not run when a run is killed -- see tests/scope.rs::tmp.
+uuid = { version = "1", features = ["v4"] }

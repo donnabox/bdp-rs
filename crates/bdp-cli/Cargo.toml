@@ -29,3 +29,5 @@ anyhow = "1"
 # they need only enough to read the JSON it prints, which IS the CLI's contract.
 [dev-dependencies]
 serde_json = "1"
+# The pg resource-id nonce. A PID is not a nonce -- see tests/cli.rs.
+uuid = { version = "1", features = ["v4"] }

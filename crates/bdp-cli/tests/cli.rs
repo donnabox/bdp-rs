@@ -145,7 +145,12 @@ fn created_at_is_strict_rfc_3339() {
     // visibly not running.
     if let Ok(conn) = std::env::var("BDP_PG") {
         let pg = format!("pg:{conn}");
-        let id = format!("cli-ts-{}", std::process::id());
+        // A uuid, not the PID. This writes a real resource into a real database that nothing
+        // truncates, and `put` over an id that already exists is an UPDATE, not a fault -- so a
+        // reused PID would quietly read back the FIRST run's `createdAt`. The assertion would still
+        // pass, on a stale value, while the thing under test here IS `createdAt`. Honest by
+        // accident: the check survives the collision by not being able to see it.
+        let id = format!("cli-ts-{}", uuid::Uuid::new_v4());
         put(&pg, &id, r#"{"n":1}"#);
         let shown = ok_json(&lumen(&pg, &["bd", "show", &id]));
         let ts = shown["createdAt"].as_str().expect("postgres carries createdAt");

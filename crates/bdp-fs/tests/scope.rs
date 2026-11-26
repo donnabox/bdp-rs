@@ -37,11 +37,27 @@ impl Drop for TmpDir {
         let _ = fs::remove_dir_all(&self.0);
     }
 }
+/// A directory no run has used, and `create_dir` rather than `create_dir_all` so that claim is
+/// ENFORCED instead of assumed.
+///
+/// This was `bdp-fs-test-{pid}-{n}` with `create_dir_all`, which is the same defect the pg runners
+/// had (see bdp-conformance/tests/common/mod.rs) on a different durable store. PIDs get reused, and
+/// `create_dir_all` SUCCEEDS on a directory that already exists -- so a leftover tree would be
+/// silently adopted and the test would run against state it did not write.
+///
+/// The `Drop` below looks like the mitigation and is not one: it does not run when the process is
+/// killed, aborts, or is cancelled mid-test, which is exactly the case that leaves a tree behind. A
+/// precondition resting on "the cleanup must have run" rests on the thing the failing case removes.
+/// Connie found this one while checking my pg fix against her own branch.
+///
+/// So: a uuid makes a collision need a uuid clash rather than a PID clash, and `create_dir` makes
+/// adoption IMPOSSIBLE rather than improbable -- it errors on an existing directory, so the guard
+/// is the API call itself and there is no separate check to fall out of date.
 fn tmp() -> TmpDir {
     let mut p = std::env::temp_dir();
     let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-    p.push(format!("bdp-fs-test-{}-{n}", std::process::id()));
-    fs::create_dir_all(&p).unwrap();
+    p.push(format!("bdp-fs-test-{}-{n}", uuid::Uuid::new_v4()));
+    fs::create_dir(&p).expect("tmp dir must be NEW; an existing one would be adopted silently");
     TmpDir(p)
 }
 
