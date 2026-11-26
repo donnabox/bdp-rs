@@ -636,33 +636,49 @@ pub fn reject_partial_restore(records: &[ExportRecord]) -> Result<(), BdpError> 
     Ok(())
 }
 
-/// A scope that advertises no selector must REFUSE one, never ignore it.
+/// `select` on `export` is honored iff the scope ADVERTISES a selector, else refused.
+///
+/// #461 (Lydia, 2026-11-27) gave `ExportCaps` a `selector` field and set the refusal at **400
+/// `invalid-parameter`**, not the `limit-exceeded` (422) this previously raised and not the CATR's
+/// looser 405. The reason is the capability-scope test that settled `/bdp/openapi`:
+/// `capability-not-supported` and its 405 are OPERATION-level — an un-offered primitive — while a
+/// **selector is a read parameter**, so an unsupported one is a parameter fault. Rides export's
+/// existing `[400]`, so no new fault row.
+///
+/// (Donna has a keep-400-vs-405 confirm pending. Moving off 422 is right either way: both live
+/// candidates differ from 422 in the same direction, so this is progress under both, and a flip
+/// is one constant here.)
+///
+/// THE ADVERTISEMENT IS READ, NOT ASSUMED. The flag comes from the scope's own `ExportCaps`, so a
+/// backend that later implements a selector stops refusing without this function changing — the
+/// same shape as `revisions` advertising off `revision_model`. Hardcoding `false` here would make
+/// the wrong pairing writable; deriving it makes the drift unrepresentable.
 ///
 /// rc2 names the silent-failure class itself: "silently ignoring a resume cursor or a transport
-/// selector — returning the whole set from the start, or the default encoding, as if the param were
-/// absent — is NON-CONFORMANT". No backend in this lane implements a selector; all three advertise
-/// `selector: false` on every record that has the field, and `changes` already refuses one at the
-/// trait. `export` was the one that silently dropped it.
-///
-/// FOUND BY MEASUREMENT, after a wrong one. A projected export is labelled `partial` by
-/// [`export_projection`], so a silently-ignored selector made that label assert a projection that
-/// had not happened — the stream came back with every body member intact and marked partial. The
-/// label was the new part; the silent drop predates it.
-///
-/// Shared rather than copied because it is ONE rule in three places (unlike the `format` refusals
-/// on `list`/`revisions` versus `export`, which are two rules and must mirror, not share).
-pub fn reject_unsupported_selector(op: &str, selector: Option<&Selector>) -> Result<(), BdpError> {
-    if selector.is_some() {
-        return Err(BdpError::LimitExceeded {
-            capability: op.into(),
-            limit: "select".into(),
-            detail: format!(
-                "this scope advertises no selector on `{op}`, so it refuses one rather than \
-                 returning unprojected bodies as if `select` were absent"
-            ),
-        });
+/// selector — returning the whole set from the start, or the default encoding, as if the param
+/// were absent — is NON-CONFORMANT". `export` used to drop it silently; that was found by
+/// measurement, after a measurement of mine that was wrong.
+pub fn reject_unsupported_selector(
+    op: &str,
+    selector: Option<&Selector>,
+    caps: &[PrimitiveCapabilities],
+) -> Result<(), BdpError> {
+    if selector.is_none() {
+        return Ok(());
     }
-    Ok(())
+    let advertised = caps.iter().any(|c| {
+        matches!(c, PrimitiveCapabilities::Export(e) if e.selector)
+    });
+    if advertised {
+        return Ok(());
+    }
+    Err(BdpError::InvalidParameter {
+        param: "select".into(),
+        detail: format!(
+            "this scope advertises no selector on `{op}` (`ExportCaps.selector` is false), so it \
+             refuses one rather than returning unprojected bodies as if `select` were absent"
+        ),
+    })
 }
 
 /// Donna's export-projection ruling (2026-11-26, option B) in ONE place.
@@ -1187,7 +1203,22 @@ pub struct ChangesCaps { pub sse: bool, pub jsonl: bool, pub filter: bool, pub s
 pub struct PullCaps { pub sse: bool, pub jsonl: bool, pub filter: bool, pub selector: bool }
 
 #[derive(Clone, Debug, Default)]
-pub struct ExportCaps { pub revisions: bool }
+pub struct ExportCaps {
+    pub revisions: bool,
+    /// Whether this scope honors `select` on `export`.
+    ///
+    /// Added by #461 (Lydia, ruling (a), 2026-11-27). Until it existed, `ExportCaps` was
+    /// `{ revisions }` alone, so a scope could not SAY whether it projected — and a scope that
+    /// did not had to refuse while claiming an advertised absence it had no field to advertise.
+    /// The three sibling records (`GetCaps`, `ResolveCaps`, `ListCaps`) each carry their own
+    /// selector flag and can differ, which is what established that selector support is per-op
+    /// rather than scope-wide; `export` was the one read that could not express it.
+    ///
+    /// Distinct from the Filter vocabulary, which IS scope-wide and advertised once via
+    /// `ListCaps.conditions` — the spec grounds the write guard's grammar in `list`'s by name, so
+    /// `conditions` was deliberately NOT added here.
+    pub selector: bool,
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct CreateCaps { pub server_allocates_id: bool, pub client_proposed_id: bool }
@@ -1668,5 +1699,36 @@ mod tests {
         assert_eq!(ack.tallies.imported, 1, "one written, though two were processed");
         assert_eq!(ack.credit, 0, "hold and retry — still not an error");
         assert!(!ack.complete, "ExportEnd was not consumed on this call");
+    }
+
+    /// THE REFUSAL FOLLOWS THE ADVERTISEMENT, which is the whole point of #461 giving `ExportCaps`
+    /// a `selector` field — before it, a scope could not SAY whether it projected, so a refusal had
+    /// to claim an advertised absence with no field to advertise.
+    ///
+    /// Three arms, and the middle one is the one that would rot if the flag were hardcoded: with
+    /// `selector: true` the selector is HONORED, so a backend that later implements one stops
+    /// refusing without this function changing. Hardcoding `false` would make the wrong pairing
+    /// writable; deriving it makes the drift unrepresentable.
+    #[test]
+    fn the_selector_refusal_is_derived_from_the_advertisement() {
+        let sel = Selector(RawJson(Bytes::from_static(b"[]")));
+        let off = vec![PrimitiveCapabilities::Export(ExportCaps { revisions: true, selector: false })];
+        let on = vec![PrimitiveCapabilities::Export(ExportCaps { revisions: true, selector: true })];
+
+        // no selector supplied → nothing to refuse, whatever is advertised
+        assert!(reject_unsupported_selector("export", None, &off).is_ok());
+
+        // advertised false + a selector → refused, at `invalid-parameter` (not limit-exceeded)
+        match reject_unsupported_selector("export", Some(&sel), &off) {
+            Err(BdpError::InvalidParameter { param, .. }) => assert_eq!(param, "select"),
+            other => panic!("an unadvertised selector must be an invalid parameter; got {other:?}"),
+        }
+
+        // THE DERIVATION ARM: advertised true + a selector → HONORED. Fails if the flag is ever
+        // hardcoded back to a literal.
+        assert!(
+            reject_unsupported_selector("export", Some(&sel), &on).is_ok(),
+            "a scope advertising a selector must not have one refused for it"
+        );
     }
 }

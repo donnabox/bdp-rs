@@ -913,7 +913,12 @@ async fn export_projection_option_b_refuses_history_labels_current_and_blocks_re
     let proj = s.export(&projection, None, false, Page::default()).await.unwrap().value.unwrap();
     assert!(begin_of(&proj).partial, "a projected current-state export must self-label partial");
     // `select` ALONE: on THIS scope the ruling's label rule is unreachable, because the scope
-    // advertises `selector: false` and therefore refuses a selector rather than ignoring it.
+    // advertises `ExportCaps.selector: false` and therefore refuses a selector rather than
+    // ignoring it — at **400 `invalid-parameter`** since #461 (Lydia, 2026-11-27), not the
+    // `limit-exceeded`/422 this first raised. A selector is a read PARAMETER, so an unsupported
+    // one is a parameter fault; `capability-not-supported` and its 405 are operation-level, which
+    // is the same capability-scope test that settled `/bdp/openapi`. Donna has a 400-vs-405
+    // confirm pending, and both candidates differ from 422 in the same direction.
     //
     // This assertion used to require `partial` here, and it was WRONG — found by measurement after
     // a measurement that was itself wrong. The backend silently dropped the selector, so the
@@ -925,7 +930,7 @@ async fn export_projection_option_b_refuses_history_labels_current_and_blocks_re
     // A scope advertising `selector: true` would label; one advertising false must refuse.
     let refused = s.export(&Filter::default(), Some(&select), false, Page::default()).await;
     assert!(
-        matches!(refused, Err(BdpError::LimitExceeded { ref limit, .. }) if limit == "select"),
+        matches!(refused, Err(BdpError::InvalidParameter { ref param, .. }) if param == "select"),
         "a scope advertising no selector must REFUSE one, not return unprojected bodies as if \
          `select` were absent; got {refused:?}"
     );

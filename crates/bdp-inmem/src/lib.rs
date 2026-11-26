@@ -1221,7 +1221,9 @@ impl BdpScope for InMemScope {
             }),
             // acyclicity ON: edges derived + family-scoped cycle check on write (§80 bare refs).
             PrimitiveCapabilities::Apply(ApplyCaps { max_writes: None, acyclicity: true }),
-            PrimitiveCapabilities::Export(ExportCaps { revisions: true }),
+            // `selector: false` — no backend in this lane implements a selector on ANY read, so
+            // this advertisement follows the fact rather than aspiring to it.
+            PrimitiveCapabilities::Export(ExportCaps { revisions: true, selector: false }),
             PrimitiveCapabilities::Import(ImportCaps { history_restore: false, window: None }),
             // `window: None` SAYS one-shot rather than merely being one-shot: this
             // importer is SetCurrent-only and non-resumable, so it advertises no
@@ -1633,7 +1635,7 @@ impl BdpScope for InMemScope {
         // THEN the capability: a selector is REFUSED, not ignored. This scope advertises
         // `selector: false`, and an ignored `select` would make the `partial` label above assert a
         // projection that never happened. Mirrors what `changes` already does.
-        reject_unsupported_selector("export", selector)?;
+        reject_unsupported_selector("export", selector, &self.capabilities())?;
         let mut out = vec![ExportRecord::Begin(ExportBegin {
             cursor: Cursor(Bytes::from(cur_ord.to_string().into_bytes())),
             partial,

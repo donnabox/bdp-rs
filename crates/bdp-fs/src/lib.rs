@@ -121,7 +121,9 @@ impl BdpScope for FsScope {
             // Export CURRENT STATE only: `revisions: false` is the honest advertisement for a store
             // that mints none, and a `revisions: true` request is refused `LimitExceeded` rather
             // than served a downgraded stream.
-            PrimitiveCapabilities::Export(ExportCaps { revisions: false }),
+            // `selector: false` — no backend in this lane implements a selector on ANY read, so
+            // this advertisement follows the fact rather than aspiring to it.
+            PrimitiveCapabilities::Export(ExportCaps { revisions: false, selector: false }),
             // Import is SetCurrent-only and ONE-SHOT. `window: None` SAYS one-shot rather than
             // merely being it: no admission window is advertised, so a caller is told not to expect
             // resume. `history_restore: false` for the same reason export cannot emit history.
@@ -307,7 +309,7 @@ impl BdpScope for FsScope {
         // THEN the capability: a selector is REFUSED, not ignored. This scope advertises
         // `selector: false`, and an ignored `select` would make the `partial` label above assert a
         // projection that never happened. Mirrors what `changes` already does.
-        reject_unsupported_selector("export", selector)?;
+        reject_unsupported_selector("export", selector, &self.capabilities())?;
         let mut out = vec![ExportRecord::Begin(ExportBegin {
             cursor: cut.unwrap_or_else(|| Cursor(bytes::Bytes::new())),
             partial,
