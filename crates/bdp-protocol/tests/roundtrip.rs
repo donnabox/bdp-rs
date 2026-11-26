@@ -1468,3 +1468,39 @@ async fn patch_produces_409_validation_failed_when_it_closes_a_cycle() {
     })
     .await;
 }
+
+/// THE ACYCLICITY ADVERTISEMENT DOES NOT CROSS THE WIRE, and that is rc2 working as ruled.
+///
+/// `InMemScope` advertises `Apply(ApplyCaps { acyclicity: true })` on the trait, and core.lumen is
+/// explicit that "the stdlib packs (apply = batch, eval = query) advertise under their own
+/// packages, not core". rc2 closed `CoreCapabilities` to eleven fields and `caps_to_wire` drops
+/// every key outside them — `apply` among them. So the one field advertising constraint
+/// enforcement is visible in-process and invisible to any client.
+///
+/// Consequence worth pinning: an over-the-wire conformance case CANNOT gate on acyclicity, so it
+/// can require the 409's spelling where a cycle is constructible and never its existence. The
+/// in-process trait view says otherwise, which is exactly how I over-corrected once already.
+///
+/// Discriminating assertions: a core field MUST be present and the record MUST parse, so an
+/// error page or an empty body cannot pass for "acyclicity absent".
+#[tokio::test]
+async fn the_acyclicity_advertisement_is_trait_only_and_never_reaches_a_client() {
+    with_raw(|host| async move {
+        let caps = raw(&host, "GET", "/sys/capabilities", None, "").await;
+        assert_eq!(caps.status, 200, "capabilities must be served: {}", String::from_utf8_lossy(&caps.body));
+        let text = String::from_utf8_lossy(&caps.body).to_string();
+
+        // The record parsed and carries core content, so absence below is absence and not a blank.
+        // `get` sits under `core`, not at the root. My first draft asserted the root and the
+        // discriminating arm caught it, which is the arm earning its place.
+        let v = caps.json();
+        let core = v.get("core").expect("the record must carry a `core` member: {text}");
+        assert!(core.get("get").is_some(), "a core field must be present for this test to mean anything: {text}");
+        // delete's `precondition` DOES cross, which is the core.lumen:1677 MUST made observable.
+        assert_eq!(core.pointer("/delete/precondition").and_then(Value::as_bool), Some(true));
+
+        assert!(!text.contains("acyclicity"), "the acyclicity advertisement must not cross the core record: {text}");
+        assert!(!text.contains("apply"), "`apply` advertises under its own package, not core: {text}");
+    })
+    .await;
+}
