@@ -1012,3 +1012,57 @@ async fn a_field_paths_first_segment_must_be_an_addressable_root() {
         "the write guard's precondition validates too; got {guarded:?}"
     );
 }
+
+/// `isType` IS ROOT-EXEMPT, and the third arm is the one that matters.
+///
+/// Lydia asked me to confirm this after the root ruling (2026-11-27): the spec's `listCondition`
+/// has eight arms, seven carrying a `field` and `isType` carrying a `type: RelativeId` instead, so
+/// it names a type path rather than a `FieldPath` and has no root to validate. Her enum/grammar
+/// drift check came back clean on all eight.
+///
+/// Reading confirms it — `validate_roots` skips `isType` with a `continue`, and the evaluator's
+/// `isType` arm compares against the kind without touching `field_value`. But "skipped by a
+/// `continue`" is a property one refactor can destroy in either direction, so:
+///   1. `isType` alone must NOT fault (it has no root, so there is nothing to reject), and must
+///      still match.
+///   2. mixed with a ROOTED path, still no fault.
+///   3. mixed with an UNROOTED path, it MUST fault — which is what fails if the `continue` ever
+///      becomes an early return, i.e. if `isType` short-circuits validation for the whole filter.
+#[tokio::test]
+async fn istype_is_root_exempt_without_exempting_the_rest_of_the_filter() {
+    let s = scope();
+    s.put(ResourceId::head(Scope::This, Id("t1".into())),
+          body("bead/issue/bug", r#"{"status":"open"}"#), Guards::default()).await.unwrap();
+
+    let istype = || ListCondition::IsType { r#type: RelativeId("bead/issue".into()), exact: false };
+    let rooted = || ListCondition::Compare {
+        field: FieldPath(vec!["body".into(), "status".into()]),
+        op: CompareOp::Eq,
+        value: RawJson(Bytes::from_static(br#""open""#)),
+    };
+    let unrooted = || ListCondition::Compare {
+        field: FieldPath(vec!["status".into()]),
+        op: CompareOp::Eq,
+        value: RawJson(Bytes::from_static(br#""open""#)),
+    };
+
+    // 1. alone: no fault, and it still matches on the type path
+    let hit = s.list(&Filter(vec![istype()]), Page::default()).await
+        .expect("`isType` has no FieldPath, so it has no root to reject")
+        .value.unwrap();
+    assert_eq!(hit.len(), 1, "isType still matches by type path");
+
+    // 2. mixed with a rooted path: no fault
+    s.list(&Filter(vec![istype(), rooted()]), Page::default()).await
+        .expect("a rooted path beside `isType` is fine");
+
+    // 3. THE ARM THAT GUARDS THE SKIP: an unrooted path beside `isType` must still fault, in
+    //    either order, so `isType` exempts ITSELF and not the filter.
+    for conds in [vec![istype(), unrooted()], vec![unrooted(), istype()]] {
+        let r = s.list(&Filter(conds), Page::default()).await;
+        assert!(
+            matches!(r, Err(BdpError::InvalidParameter { .. })),
+            "`isType` must not short-circuit validation of the other conditions; got {r:?}"
+        );
+    }
+}
