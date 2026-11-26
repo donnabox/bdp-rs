@@ -1638,3 +1638,55 @@ async fn list_and_revisions_are_page_only_and_jsonl_is_an_invalid_parameter() {
 }
 
 
+
+/// `/bdp/openapi` ANSWERS 404 `resource-not-found` WHEN NO STATIC DOCUMENT IS SERVED — and this
+/// route had no status coverage at all, so the previous answer (501 `capability-not-supported`)
+/// could be changed with the whole suite green.
+///
+/// Lydia's adjudication (2026-11-27): the old pairing was mis-scoped on both axes.
+/// `capability-not-supported` is the enforce side of the `/sys/capabilities` advertisement
+/// (core.lumen:1611), so it belongs to un-offered primitives and advertised optional features;
+/// `/bdp/*` is reserved and "holds static artifacts only", outside the mandatory floor, so a fixed
+/// artifact path is not a capability. And 501 occurs nowhere in core.lumen.
+///
+/// The arms discriminate: the route must NOT be confused with an absent resource at an arbitrary
+/// path (both are 404, so the detail is what separates them), and the ServiceDescriptor must still
+/// LINK to it — a 404 here is "no static document", not "no such route".
+#[tokio::test]
+async fn bdp_openapi_is_404_with_the_reason_in_the_detail() {
+    with_raw(|host| async move {
+        let r = raw(&host, "GET", "/bdp/openapi", None, "").await;
+        assert_eq!(
+            (r.status, r.code().as_str()),
+            (404, "resource-not-found"),
+            "a reserved static-artifact path with no document is an absent resource: {:?}",
+            r.json()
+        );
+
+        // THE DISTINGUISHING INFORMATION IS IN THE DETAIL, which is the whole reason 404 is
+        // acceptable here rather than losing what the 501 said.
+        let detail = r.json().get("detail").and_then(Value::as_str).unwrap_or_default().to_string();
+        assert!(
+            detail.contains("does not serve /bdp/openapi"),
+            "the reason must survive the status change: {detail:?}"
+        );
+
+        // AND THE ROUTE IS STILL ADVERTISED. A 404 here means "no static document", not "no such
+        // route" — so the ServiceDescriptor keeps linking it, and a client can tell this 404 from
+        // one at a path that was never a route.
+        let desc = raw(&host, "GET", "/", None, "").await;
+        assert_eq!(
+            desc.json().pointer("/links/serviceDesc").and_then(Value::as_str),
+            Some("/bdp/openapi"),
+            "the descriptor still links the artifact path"
+        );
+
+        // ...and an arbitrary absent path is also 404 but carries no such detail, so the two are
+        // distinguishable by the member built for it.
+        let other = raw(&host, "GET", "/never-existed", None, "").await;
+        assert_eq!((other.status, other.code().as_str()), (404, "resource-not-found"));
+        let od = other.json().get("detail").and_then(Value::as_str).unwrap_or_default().to_string();
+        assert!(!od.contains("/bdp/openapi"), "an ordinary 404 must not claim to be the artifact one");
+    })
+    .await;
+}

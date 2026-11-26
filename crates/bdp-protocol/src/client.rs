@@ -216,9 +216,14 @@ fn guards_onto_request(guards: &p::Guards) -> (Vec<(String, String)>, String) {
 /// pushed-to-a-source-channel fault into "this scope has no push", which is a different thing and
 /// would silently hide a caller's mistake.
 ///
-/// 501 is still accepted, for peers that have not moved: it was this binding's own answer until
-/// the D.8 status list was checked, and refusing to understand it would break interop with a
-/// version of ourselves.
+/// 501 is still accepted as LEGACY TOLERANCE, deliberately kept: it was this binding's own answer
+/// until the D.8 status list was checked, and refusing to understand it would break interop with an
+/// older version of ourselves. 501 occurs nowhere in core.lumen, so against a conformant peer this
+/// branch is dead — it is here for the peers that have not moved, not for the protocol.
+///
+/// Lydia confirmed it stays (2026-11-27): lenient inbound, strict outbound, which is the right way
+/// round. Nothing emits 501 here any more — the last site, `/bdp/openapi`, now answers 404
+/// `resource-not-found`.
 fn is_unoffered(resp: &crate::http::HttpResponse) -> bool {
     if resp.status == 501 {
         return true;

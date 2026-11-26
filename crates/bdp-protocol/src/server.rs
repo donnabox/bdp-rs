@@ -26,8 +26,19 @@
 //! refuses is an advertised⟹implemented violation, and the conformance suite could not see it: its
 //! only protocol client is `RemoteScope`, which filtered `export` out on its OWN side, so the
 //! server's over-promise and the client's under-advertisement cancelled to a green probe. Two
-//! correct halves, one wrong whole. `import` is still 501 here, and now INCONSISTENTLY so for the
-//! same reason — see the note on `Route::Import`.
+//! correct halves, one wrong whole.
+//!
+//! BOTH ARE ROUTED NOW, and this paragraph used to end "`import` is still 501 here, and now
+//! INCONSISTENTLY so for the same reason". That is no longer true: `Route::Import` dispatches to
+//! `do_import`, and an un-offered primitive answers 405 `capability-not-supported` through
+//! `not_offered`. **No route in this binding emits 501 any more** — the last one was
+//! `/bdp/openapi`, which now answers 404 `resource-not-found` (Lydia's adjudication, 2026-11-27:
+//! `capability-not-supported` is capability-scoped and a reserved static-artifact path is not a
+//! capability). 501 occurs nowhere in core.lumen.
+//!
+//! The inbound tolerance is the one place 501 survives, deliberately: the client still ACCEPTS a
+//! peer's 501-as-unoffered for interop with an older version of this binding. Lenient inbound,
+//! strict outbound.
 //!
 //! GUARDS ARE PRECONDITIONS, NEVER BODY (D.3). `ifRevision` comes off `If-Match`, `ifAbsent` off
 //! `If-None-Match: *`, and `precondition` off `?precondition=`. So a `put` body is only ever the
@@ -205,14 +216,45 @@ impl<S: BdpScope> Server<S> {
     }
 
     /// `GET /bdp/openapi` — the static contract. This binding does not ship the generated document
-    /// (it is projected from core.lumen by the spec toolchain, not written here), so the route
-    /// exists and says so rather than 404-ing a path a client may hardcode.
+    /// (it is projected from core.lumen by the spec toolchain, not written here).
+    ///
+    /// **404 `resource-not-found`**, and the previous answer — 501 `capability-not-supported` —
+    /// was mis-scoped on BOTH axes (Lydia's adjudication, 2026-11-27, verified at source).
+    ///
+    /// The CODE is capability-scoped: core.lumen:1611 makes `capability-not-supported` the enforce
+    /// side of the `/sys/capabilities` advertisement — "a request that needs an un-offered
+    /// primitive is refused `capability-not-supported`… an optional feature is never
+    /// half-present". It belongs to un-offered primitives and advertised optional features, i.e.
+    /// the à-la-carte capability surface. `/bdp/openapi` is none of those: `/bdp/*` is reserved for
+    /// the protocol and "holds static artifacts only", and the mandatory floor is `get`, the
+    /// `GET /` ServiceDescriptor and a readable `/sys/capabilities` — this route is outside it. A
+    /// fixed artifact path is not a capability, so the code never applied.
+    ///
+    /// The STATUS was absent from the spec entirely: 501 occurs nowhere in core.lumen, and D.8's
+    /// rows are 200/201/202/400/404/405/409/410/412/413/414/415/422 plus the `4xx/5xx` catch-all.
+    ///
+    /// NOT 405 either, which was the tempting repair: 405 is method-shaped and `GET` is not
+    /// disallowed here, so pairing it with `capability-not-supported` would have moved the
+    /// mis-scoping from the status to the code rather than fixing it.
+    ///
+    /// The objection to 404 was that it makes "we do not serve this" indistinguishable from a
+    /// typo'd path. It does not bite here: `/bdp/openapi` is a RESERVED CONSTANT path, so nobody
+    /// arrives by mistyping, and the distinguishing information lives in the `detail` — where
+    /// free-form explanation belongs — rather than in a mis-scoped status and code. Live discovery
+    /// runs through the ServiceDescriptor and `/sys/capabilities` regardless.
+    ///
+    /// The detail string is kept verbatim from the 501 answer: everything it was trying to say
+    /// survives, carried by the member built for saying it.
+    ///
+    /// Beyond this route: `capability-not-supported` being capability-SCOPED means any future
+    /// advertised-but-unserved surface that is not a `/sys/capabilities` capability needs its own
+    /// answer, not this code.
     fn do_openapi(&self) -> HttpResponse {
         problem(
-            501,
+            404,
             WireProblem::of(
-                501,
-                "capability-not-supported",
+                404,
+                "resource-not-found",
                 "No static OpenAPI document",
                 Some("this binding does not serve /bdp/openapi; the document is generated from the \
                       specification source"
