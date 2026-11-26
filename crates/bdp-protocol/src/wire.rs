@@ -1707,8 +1707,16 @@ mod tests {
     #[test]
     fn the_core_record_drops_every_key_outside_rc2s_closed_eleven() {
         use p::*;
-        // A scope that advertises everything this crate can encode, so the filter is exercised
-        // against the full vocabulary rather than the subset one store happens to hold.
+        // A scope advertising the NON-CORE vocabulary, so the filter is exercised against keys
+        // that must not survive rather than the subset one store happens to hold.
+        //
+        // This fixture used to claim it covered "everything this crate can encode". It did not:
+        // `Changes` was missing, and `Changes` is the one capability that is RENAMED on the way
+        // out rather than dropped, so it was the single entry this fixture most needed. The claim
+        // is what kept anyone from noticing — see
+        // `the_changes_capability_is_renamed_outbound_and_is_not_a_key_a_client_may_send`, which
+        // covers the rename in both directions. Keep the two apart: this one is about keys that
+        // must vanish, that one about a key that must change its name.
         let core = vec![
             PrimitiveCapabilities::Get(GetCaps::default()),
             PrimitiveCapabilities::Resolve(ResolveCaps::default()),
@@ -1732,6 +1740,49 @@ mod tests {
                 "{key} is outside rc2's CoreCapabilities record"
             );
         }
+    }
+
+    /// THE REMAPPED FEED, both directions — found by following a peer's live hit.
+    ///
+    /// A peer's gate caught a RETIRED primitive still advertising itself: `changes` was remapped
+    /// onto `pull` earlier today and its wire advertisement outlived it. We had retired that whole
+    /// class between us as hypothetical. It was live in her wire, and only a measurement found it.
+    ///
+    /// So: does it hold here? The fixture above claims it advertises "everything this crate can
+    /// encode" and OMITS `Changes` — the one capability that is renamed on the way out, which is
+    /// exactly the one that fixture needed. Two directions, because they fail differently.
+    #[test]
+    fn the_changes_capability_is_renamed_outbound_and_is_not_a_key_a_client_may_send() {
+        use p::*;
+        // OUTBOUND: the trait keeps `Changes`; the wire must say `pull` and must never say
+        // `changes`. This is the assertion the closed-eleven fixture could not make.
+        let wire = caps_to_wire(&[PrimitiveCapabilities::Changes(ChangesCaps {
+            sse: true,
+            jsonl: false,
+            filter: true,
+            selector: false,
+        })]);
+        let keys: Vec<&str> = wire.keys().map(String::as_str).collect();
+        assert_eq!(keys, vec!["pull"], "a Changes advertisement must emit the `pull` key: {keys:?}");
+        assert!(!wire.contains_key("changes"), "`changes` is not a field of rc2's closed record");
+        // and the field set rode across with it, so this is a rename and not a bare presence flag
+        let pull = &wire["pull"];
+        assert_eq!(pull.get("sse").and_then(serde_json::Value::as_bool), Some(true));
+        assert_eq!(pull.get("filter").and_then(serde_json::Value::as_bool), Some(true));
+
+        // INBOUND: `changes` is not in the closed record, so it is not a key a conformant peer can
+        // send. `WireCapability::Changes` is still a decodable variant here, which is the consumer
+        // -side mirror of the peer's producer-side finding: an arm outliving the vocabulary it
+        // served. Pinned as the CURRENT behaviour, not endorsed — a closed record means an
+        // unrecognised member is non-conformant, and accepting it lets a peer tell this client
+        // something rc2 forbids and be believed.
+        let decoded: Result<WireCapability, _> =
+            serde_json::from_str(r#"{"changes":{"sse":true,"jsonl":false,"filter":false,"selector":false}}"#);
+        assert!(
+            matches!(decoded, Ok(WireCapability::Changes { .. })),
+            "KNOWN: the decoder still has a `changes` arm; if this ever starts failing, rc2 \
+             tightened the consumer and that is the fix, not a regression"
+        );
     }
 
     #[test]
