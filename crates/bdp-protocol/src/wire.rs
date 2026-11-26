@@ -238,6 +238,18 @@ pub struct WireCreateBody {
     /// into the trait body; `do_create` faults on it and `do_put` drops it.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub retired: Option<bool>,
+    /// DECLARED FOR THE SAME REASON AS `retired`, and it was the instance I missed: these two were
+    /// refused only because `deny_unknown_fields` did not recognise them — **incidentally**, at the
+    /// right status for the wrong reason. The day a revision of the spec puts them in the
+    /// representation they become KNOWN members and are silently accepted again, which is exactly
+    /// the trap `retired` is declared to avoid. I diagnosed the class and guarded one member of it.
+    ///
+    /// Never read into the trait body; `do_create` faults on all three because they are
+    /// service-managed. Typed as raw JSON because nothing here interprets them.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub provenance: Option<Box<RawValue>>,
+    #[serde(rename = "createdAt", skip_serializing_if = "Option::is_none", default)]
+    pub created_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub authority: Option<WireResourceId>,
     #[serde(rename = "type")]
@@ -250,8 +262,10 @@ pub struct WireCreateBody {
 impl WireCreateBody {
     pub fn from_trait(b: &p::CreateBody) -> Self {
         Self {
-            // Never emitted by this client: a write cannot set it.
+            // Never emitted by this client: a write cannot set any of the three.
             retired: None,
+            provenance: None,
+            created_at: None,
             authority: b.authority.as_ref().map(WireResourceId::from_trait),
             r#type: b.r#type.0.to_string(),
             body: raw_to_value(&b.body),

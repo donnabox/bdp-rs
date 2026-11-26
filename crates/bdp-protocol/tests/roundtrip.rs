@@ -1712,3 +1712,57 @@ async fn bdp_openapi_is_404_with_the_reason_in_the_detail() {
     .await;
 }
 
+
+
+/// THE SERVICE-MANAGED ENVELOPE MEMBERS ARE REFUSED ON `create` FOR THE RIGHT REASON — and `id`
+/// is the exemption that makes the set non-uniform.
+///
+/// Found by a peer sweeping the class after I named it and guarded one member of it. `retired` was
+/// refused explicitly; `provenance` and `createdAt` were refused only because
+/// `deny_unknown_fields` did not recognise them — the right status for the wrong reason, and only
+/// while they stayed undeclared. A revision that puts them in the representation makes them known
+/// members and they would be silently accepted. Both are now declared and refused explicitly.
+///
+/// THE DISCRIMINATING ARM IS `id`, and it corrects the rule I'd stated too broadly ("the rule is
+/// about the SET"). A named set is not always uniform under the rule that names it: `id` sits in
+/// the immutable envelope and is nonetheless caller-PROPOSABLE at creation, so a case refusing the
+/// whole envelope would be wrong in the other direction. Here it rides the query string rather
+/// than the body, and must be accepted.
+#[tokio::test]
+async fn create_refuses_service_managed_members_explicitly_but_accepts_a_proposed_id() {
+    with_raw(|host| async move {
+        // all three refused, and the DETAIL must say service-managed — which is what separates an
+        // explicit refusal from an unknown-field accident at the same status and code.
+        for (member, body) in [
+            ("retired",    r#"{"type":"issue","body":{},"retired":true}"#),
+            ("provenance", r#"{"type":"issue","body":{},"provenance":{"x":1}}"#),
+            ("createdAt",  r#"{"type":"issue","body":{},"createdAt":"2026-01-01T00:00:00Z"}"#),
+        ] {
+            let r = raw(&host, "POST", "/-/create", Some("application/json"), body).await;
+            assert_eq!(
+                (r.status, r.code().as_str()),
+                (400, "malformed-request"),
+                "create must refuse `{member}`: {:?}",
+                r.json()
+            );
+            let detail = r.json().get("detail").and_then(Value::as_str).unwrap_or_default().to_string();
+            assert!(
+                detail.contains("service-managed"),
+                "`{member}` must be refused BECAUSE it is service-managed, not as an unknown \
+                 field — the status and code are identical either way, so the detail is the only \
+                 place the reason shows: {detail:?}"
+            );
+        }
+
+        // THE EXEMPTION: a caller-proposed id is accepted. The set is not uniform.
+        let ok = raw(&host, "POST", "/-/create?id=proposed-1", Some("application/json"),
+                     r#"{"type":"issue","body":{}}"#).await;
+        assert_eq!(ok.status, 201, "a proposed id is legal at creation: {:?}", ok.json());
+
+        // ...and a plain create still works, so the refusals are not refusing everything.
+        let plain = raw(&host, "POST", "/-/create", Some("application/json"),
+                        r#"{"type":"issue","body":{}}"#).await;
+        assert_eq!(plain.status, 201);
+    })
+    .await;
+}

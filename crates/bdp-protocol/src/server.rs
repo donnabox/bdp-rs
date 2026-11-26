@@ -732,6 +732,23 @@ impl<S: BdpScope> Server<S> {
                 "`retired` is service-managed and minted only by `delete`; `create` refuses it",
             );
         }
+        // AND THE OTHER TWO SERVICE-MANAGED MEMBERS, explicitly rather than incidentally.
+        //
+        // `provenance` and `createdAt` used to be refused only because `deny_unknown_fields` did
+        // not recognise them: the right status for the wrong reason, and only while they stayed
+        // undeclared. A revision that puts them in the representation makes them KNOWN members and
+        // they would be silently accepted — the exact trap `retired` is declared to avoid. Found by
+        // a peer sweeping the class after I had named it and guarded one member of it.
+        if body.provenance.is_some() {
+            return malformed(
+                "`provenance` is service-managed and recorded by the service; `create` refuses it",
+            );
+        }
+        if body.created_at.is_some() {
+            return malformed(
+                "`createdAt` is service-managed and stamped at admission; `create` refuses it",
+            );
+        }
         // The id may be proposed in the query string; the body is only ever the representation.
         let proposed = req.query.get("id").map(|s| p::Id(std::sync::Arc::from(s.as_str())));
         if let Some(id) = &proposed {
