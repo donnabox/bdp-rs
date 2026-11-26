@@ -1243,6 +1243,10 @@ impl BdpScope for PgScope {
         // so a conformance case probing "a history export refuses select" must get the ruling's
         // answer or it reads a conformant subject as broken. Checking capability first made this
         // subject answer `limit-exceeded` where the portable answer is the ruling's 400.
+        // One grammar, one validation (Lydia, 2026-11-27): a field path's first segment must
+        // name an addressable root. Faults `invalid-parameter` rather than silently
+        // no-matching or falling through to the body.
+        filter.validate_roots()?;
         let partial = export_projection(filter, selector, revisions)?;
         // THEN the capability: a selector is REFUSED, not ignored. This scope advertises
         // `selector: false`, and an ignored `select` would make the `partial` label above assert a
@@ -1419,6 +1423,10 @@ impl BdpScope for PgScope {
     /// `Filter`, as pinned refs. The filter lowers to one SQL `WHERE` over the current-state
     /// CTE; `distinct on (id) ... order by ordinal desc` is the latest-rev projection.
     async fn list(&self, filter: &Filter, page: Page) -> Result<BdpResult<Vec<ResourceId>>, BdpError> {
+        // One grammar, one validation (Lydia, 2026-11-27): a field path's first segment must
+        // name an addressable root. Faults `invalid-parameter` rather than silently no-matching or
+        // falling through to the body.
+        filter.validate_roots()?;
         let scope = self.scope_name.clone();
         let mut params: Vec<String> = vec![scope.clone()]; // $1 = scope; conditions append $2..
         let mut where_sql = String::new();

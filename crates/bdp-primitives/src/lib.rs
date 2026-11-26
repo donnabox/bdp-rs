@@ -293,6 +293,82 @@ pub struct FieldPath(pub Vec<String>);
 #[derive(Clone, Debug, Default)]
 pub struct Filter(pub Vec<ListCondition>);
 
+/// The four addressable roots of a representation, closed (core.lumen:1281): *"the first segment
+/// selects the root member (`body`/`metadata`/`type`/`authority`), consistent with root-addressed
+/// `patch`/`selector`."* `patch` spells the corollary — those four are addressable "and the rest is
+/// read-only" — so `id`, `createdAt` and `revision` are present in a representation and are NOT
+/// addressable roots.
+pub const ADDRESSABLE_ROOTS: [&str; 4] = ["body", "metadata", "type", "authority"];
+
+impl Filter {
+    /// Reject a `FieldPath` whose FIRST SEGMENT is not one of [`ADDRESSABLE_ROOTS`].
+    ///
+    /// Lydia's adjudication (2026-11-27, to Donna for ratification): fault `invalid-parameter`
+    /// (400) — not a silent no-match, not a body-relative fall-through. **A filter naming a
+    /// non-existent root is almost always a client bug** (they believe `id` is filterable; it is
+    /// not), and every silent option turns that bug into a wrong answer. This lane had both silent
+    /// options live and measured them: `bdp-inmem` fell through to body-relative, so `["id"]` read
+    /// a body member named `id` and a caller filtering on identity was **shadowed by payload
+    /// content**; `bdp-fs` navigated a literal envelope, so it RESOLVED `["id"]`/`["createdAt"]` —
+    /// two roots 1281's closed enumeration denies. Both non-conformant, in opposite directions.
+    ///
+    /// `["nonsense"]` agreed across both only because no body carried that member, which is
+    /// agreement by accident: add one and they diverge. A filter that silently answers about the
+    /// wrong thing, or silently restricts to nothing, is the worst failure mode a filter has.
+    ///
+    /// THE SUBTLETY, kept crisp because it is the easy thing to get wrong: a VALID root with a
+    /// missing sub-member (`["body","nonexistent"]`) stays a **no-match** — ordinary absent-field
+    /// semantics, unchanged. Only an INVALID FIRST SEGMENT faults. Bad root ⇒ fault; valid root,
+    /// absent member ⇒ no match.
+    ///
+    /// One grammar, one validation: this applies wherever a `Filter` is accepted — `list`'s
+    /// `?where=`, `export`'s `where`, and the write guard's `?precondition=` — which is the same
+    /// scope-wide reading that makes `ListCaps.conditions` the single Filter advertisement.
+    pub fn validate_roots(&self) -> Result<(), BdpError> {
+        for cond in &self.0 {
+            let field = match cond {
+                ListCondition::Compare { field, .. }
+                | ListCondition::Matches { field, .. }
+                | ListCondition::Has { field }
+                | ListCondition::Missing { field }
+                | ListCondition::Contains { field, .. }
+                | ListCondition::ContainsAny { field, .. }
+                | ListCondition::Excludes { field, .. } => field,
+                // `IsType` names a TYPE, not a field path, so it has no root to validate.
+                //
+                // Enumerated rather than caught with `_`: a catch-all here would silently skip
+                // validation for any condition kind added later, which is the same shape as the
+                // silent options this ruling exists to remove. The compiler found three variants
+                // I had not accounted for (`Contains`/`ContainsAny`/`Excludes`) precisely because
+                // the match is exhaustive — keep it that way.
+                ListCondition::IsType { .. } => continue,
+            };
+            match field.0.first() {
+                Some(seg) if ADDRESSABLE_ROOTS.contains(&seg.as_str()) => {}
+                Some(seg) => {
+                    return Err(BdpError::InvalidParameter {
+                        param: "where".into(),
+                        detail: format!(
+                            "`{seg}` is not an addressable root: a field path's first segment \
+                             selects one of {:?} (core.lumen:1281). Members such as `id`, \
+                             `createdAt` and `revision` are present in a representation but are \
+                             not addressable.",
+                            ADDRESSABLE_ROOTS
+                        ),
+                    })
+                }
+                None => {
+                    return Err(BdpError::InvalidParameter {
+                        param: "where".into(),
+                        detail: "a field path must name at least a root member".into(),
+                    })
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum ListCondition {
     Compare { field: FieldPath, op: CompareOp, value: RawJson },
@@ -1249,6 +1325,14 @@ pub enum BdpError {
     /// envelope-spill body form. Wire: `request-too-large`.
     RequestTooLarge { capability: String, detail: String },
     Conflict(ConstraintViolation),
+    /// A parameter whose VALUE is outside the vocabulary the spec defines for it — 400
+    /// `invalid-parameter`, distinct from `Unprocessable`'s 400 `malformed-request` (a bad body).
+    ///
+    /// Added so a BACKEND can raise it. It was previously reachable only from the HTTP layer's
+    /// `bad_param`, which meant a trait-level caller — the conformance grid, an embedder — could
+    /// not be told that a parameter value was invalid, only that something was unprocessable.
+    /// Lydia's `FieldPath` adjudication needs exactly this distinction (2026-11-27).
+    InvalidParameter { param: String, detail: String },
     Unprocessable(String),
     /// The op IS advertised, but this request exceeds that capability's advertised limits — a
     /// REJECTION the client fixes by adjusting the request (a batch past `max_batch`, a `List`

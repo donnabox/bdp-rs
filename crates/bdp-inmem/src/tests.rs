@@ -135,7 +135,11 @@ async fn precondition_state_guard_gates_the_write() {
     s.put(t(), body("Task", r#"{"status":"open"}"#), Guards::default()).await.unwrap();
     let guard = |want: &str| Guards {
         precondition: Some(Filter(vec![ListCondition::Compare {
-            field: FieldPath(vec!["status".into()]),
+            // ROOTED, as core.lumen:1281 requires. This read `["status"]` and passed only
+            // because the old fall-through reinterpreted a non-root first segment as
+            // body-relative — so this test was exercising the non-conformant path, and the
+            // new validation caught it. It is the only unrooted path in the tree.
+            field: FieldPath(vec!["body".into(), "status".into()]),
             op: CompareOp::Eq,
             value: RawJson(Bytes::from(format!("\"{want}\""))),
         }])),
@@ -941,4 +945,70 @@ async fn export_projection_option_b_refuses_history_labels_current_and_blocks_re
         .import(&whole, ImportStrategy::default())
         .await
         .expect("an unlabelled export must still import");
+}
+
+/// A FIELD PATH'S FIRST SEGMENT MUST NAME AN ADDRESSABLE ROOT, and the pair of arms is the point.
+///
+/// core.lumen:1281 closes the set — *"the first segment selects the root member
+/// (`body`/`metadata`/`type`/`authority`)"* — and `patch` spells the corollary: those four are
+/// addressable, "the rest is read-only". Lydia's adjudication (2026-11-27, to Donna for
+/// ratification): an invalid first segment faults `invalid-parameter` (400), not a silent
+/// no-match and not a body-relative fall-through.
+///
+/// THE SUBTLETY IS THE EASY THING TO GET WRONG, so both halves are asserted here: a **bad root**
+/// faults, while a **valid root with an absent sub-member** stays an ordinary no-match. A naive
+/// implementation that faults on "path doesn't resolve" would break the second, and one that
+/// no-matches on "root unknown" would break the first.
+///
+/// Both of this lane's backends were non-conformant before this, in OPPOSITE directions — inmem
+/// fell through to body-relative (so `["id"]` read a body member named `id`, shadowing identity
+/// with payload), fs navigated a literal envelope (so it resolved `["id"]`/`["createdAt"]`, two
+/// roots 1281 denies). The measurement of both is what the ruling was made on.
+#[tokio::test]
+async fn a_field_paths_first_segment_must_be_an_addressable_root() {
+    let s = scope();
+    s.put(ResourceId::head(Scope::This, Id("fp-a".into())),
+          body("Task", r#"{"id":"SHADOW","status":"open"}"#), Guards::default()).await.unwrap();
+
+    let cmp = |segs: &[&str], want: &str| {
+        Filter(vec![ListCondition::Compare {
+            field: FieldPath(segs.iter().map(|s| s.to_string()).collect()),
+            op: CompareOp::Eq,
+            value: RawJson(Bytes::from(format!("\"{want}\"").into_bytes())),
+        }])
+    };
+
+    // 1. BAD ROOT → fault. `id` is in the representation and is NOT addressable; the old
+    //    fall-through would have matched the body's `id` member ("SHADOW") instead.
+    for bad in [vec!["id"], vec!["createdAt"], vec!["nonsense"], vec!["status"]] {
+        let r = s.list(&cmp(&bad, "SHADOW"), Page::default()).await;
+        assert!(
+            matches!(r, Err(BdpError::InvalidParameter { ref param, .. }) if param == "where"),
+            "{bad:?} is not an addressable root and must fault; got {r:?}"
+        );
+    }
+
+    // 2. VALID ROOT, ABSENT SUB-MEMBER → ordinary no-match, NOT a fault.
+    let none = s.list(&cmp(&["body", "nonexistent"], "x"), Page::default()).await
+        .expect("a valid root with an absent member must not fault").value.unwrap();
+    assert!(none.is_empty(), "it simply matches nothing: {none:?}");
+
+    // 3. ...and a valid rooted path still works, so the validation is not refusing everything.
+    let hit = s.list(&cmp(&["body", "status"], "open"), Page::default()).await.unwrap().value.unwrap();
+    assert_eq!(hit.len(), 1, "a rooted path still matches");
+
+    // 4. ONE GRAMMAR, ONE VALIDATION — the same rule on `export` and on the write guard, not just
+    //    on `list`. These are separate entry points and each had to be wired.
+    let exp = s.export(&cmp(&["id"], "SHADOW"), None, false, Page::default()).await;
+    assert!(matches!(exp, Err(BdpError::InvalidParameter { .. })), "export validates too; got {exp:?}");
+
+    let guarded = s.put(
+        ResourceId::head(Scope::This, Id("fp-a".into())),
+        body("Task", r#"{"status":"x"}"#),
+        Guards { precondition: Some(cmp(&["id"], "SHADOW")), ..Default::default() },
+    ).await;
+    assert!(
+        matches!(guarded, Err(BdpError::InvalidParameter { .. })),
+        "the write guard's precondition validates too; got {guarded:?}"
+    );
 }

@@ -242,6 +242,10 @@ impl Inner {
 
     /// Enumerate resources matching `filter`, ordered by id, paged. Returns head refs (rev = None).
     pub fn list(&self, filter: &Filter, page: &Page) -> Result<Vec<ResourceId>, BdpError> {
+        // One grammar, one validation (Lydia, 2026-11-27): a field path's first segment must
+        // name an addressable root. Faults `invalid-parameter` rather than silently
+        // no-matching or falling through to the body.
+        filter.validate_roots()?;
         // A condition beyond the advertised limits (e.g. the Regex matcher fs doesn't advertise) is
         // an OVER-LIMIT request → LimitExceeded, not Unprocessable or not_implemented (Donna's
         // capability ruling). Decided up front so the verdict is independent of the stored data.
@@ -424,6 +428,7 @@ impl Inner {
             }
         }
         if let Some(filter) = &guards.precondition {
+            filter.validate_roots()?;
             let ok = match current {
                 Some(rep) => crate::filter::matches(&query_doc(rep), filter)
                     .map_err(BdpError::Unprocessable)?,

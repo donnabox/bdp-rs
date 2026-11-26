@@ -303,6 +303,13 @@ fn error_from(status: u16, body: &[u8], rid: &p::ResourceId) -> p::BdpError {
                 detail,
             }
         }
+        // CODE-DISCRIMINATED before the status catch-all: 400 carries both `malformed-request`
+        // (a bad body) and `invalid-parameter` (a bad parameter VALUE), and collapsing them would
+        // lose the distinction the FieldPath ruling turns on.
+        (400, Some("invalid-parameter")) => p::BdpError::InvalidParameter {
+            param: String::new(),
+            detail: detail.clone(),
+        },
         (400, _) | (415, _) | (422, _) => p::BdpError::Unprocessable(if detail.is_empty() {
             format!("http {status} {code:?}")
         } else {

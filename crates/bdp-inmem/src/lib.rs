@@ -626,6 +626,9 @@ fn check_guards(head: &Option<Row>, target: &ResourceId, guards: &Guards) -> Res
             }
         }
     }
+    if let Some(f) = &guards.precondition {
+        f.validate_roots()?;
+    }
     if let Some(Filter(conds)) = &guards.precondition {
         let Some(h) = head else {
             return Err(BdpError::PreconditionFailed {
@@ -1354,6 +1357,10 @@ impl BdpScope for InMemScope {
     /// list — current resources in THIS scope (latest-rev-per-id, not deleted) matching a flat
     /// `Filter`, as pinned refs, ordered by id. Mirrors pg's current-state projection.
     async fn list(&self, filter: &Filter, page: Page) -> Result<BdpResult<Vec<ResourceId>>, BdpError> {
+        // One grammar, one validation (Lydia, 2026-11-27): a field path's first segment must
+        // name an addressable root. Faults `invalid-parameter` rather than silently no-matching or
+        // falling through to the body.
+        filter.validate_roots()?;
         let store = self.store.read().unwrap();
         let mut heads: Vec<&Row> = store
             .by_id
@@ -1618,6 +1625,10 @@ impl BdpScope for InMemScope {
         // so a conformance case probing "a history export refuses select" must get the ruling's
         // answer or it reads a conformant subject as broken. Checking capability first made this
         // subject answer `limit-exceeded` where the portable answer is the ruling's 400.
+        // One grammar, one validation (Lydia, 2026-11-27): a field path's first segment must
+        // name an addressable root. Faults `invalid-parameter` rather than silently
+        // no-matching or falling through to the body.
+        filter.validate_roots()?;
         let partial = export_projection(filter, selector, revisions)?;
         // THEN the capability: a selector is REFUSED, not ignored. This scope advertises
         // `selector: false`, and an ignored `select` would make the `partial` label above assert a

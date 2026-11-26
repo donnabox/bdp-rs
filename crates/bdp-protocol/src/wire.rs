@@ -712,6 +712,12 @@ impl WireProblem {
             // D.8 lists no 400 row at all, which is the gap this exposed; Lydia carries that. The
             // round trip holds either way — `client.rs` maps 400 back to `Unprocessable`, and
             // keeps a tolerant `(422, _)` arm for a peer that still answers the old status.
+            p::BdpError::InvalidParameter { param, detail } => (
+                400,
+                "invalid-parameter",
+                "Invalid parameter",
+                Some(format!("{param}: {detail}")),
+            ),
             p::BdpError::Unprocessable(m) => {
                 (400, "malformed-request", "Malformed request", Some(m.clone()))
             }
