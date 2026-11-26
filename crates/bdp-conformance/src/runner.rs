@@ -1,7 +1,7 @@
 //! The per-subject runner: the advertised ⟹ implemented capability checks, then every gated case.
 
 use bdp_primitives::{
-    Guards,
+    Guards, CHANGEFEED_ID,
     BdpError, BdpResult, CreateBody, Cursor, ExportBegin, ExportEnd, ExportRecord, Id, Filter,
     ImportStrategy, Page, PushEvent, RawJson, Request, ResourceId, Scope, Write,
 };
@@ -164,13 +164,20 @@ async fn capability_checks(s: &dyn Subject, caps: &CapSet, ctx: &Ctx) -> Vec<(St
                 ];
                 pick(adv, &s.import(&framed, ImportStrategy::default()).await)
             }
-            // READ-ONLY, and the id is a PROBE resource rather than a real channel: `pull` on an
-            // id that is not a channel cannot stream anything, which is what makes it benign. The
-            // probe asks "is this reachable at all", never "does the framing hold" — `pull`'s
-            // `source` framing is still moving with import's resume work, so a probe that asserted
-            // shape would have to churn with it.
+            // THE CHANGEFEED, because it is the only channel any scope in this lane has.
+            //
+            // THIS PROBE USED TO TARGET `ctx.rid("p")` AND COULD NEVER PASS. Its own comment called
+            // that "benign" -- "`pull` on an id that is not a channel cannot stream anything" -- and
+            // that is precisely the defect: a CONFORMANT `pull` must answer `not_implemented` for a
+            // non-channel, so the advertised ⟹ implemented direction was unsatisfiable by
+            // construction. The row would have failed against any correct implementation. The
+            // comment is why nobody looked: it documented the choice confidently enough to close
+            // the question. Found by Shelly, 2026-11-25.
+            //
+            // Still read-only, so still benign in the sense that mattered; `CHANGEFEED_ID` is a
+            // well-known id (core.lumen#pull names it) rather than a resource this probe mints.
             Pull => {
-                let channel = ctx.rid("p");
+                let channel = ResourceId::head(Scope::This, Id(CHANGEFEED_ID.into()));
                 pick(adv, &s.pull(&channel, Page::default(), None, None).await)
             }
             // `call` INVOKES, so the benign probe is the one that cannot dispatch: the id is a

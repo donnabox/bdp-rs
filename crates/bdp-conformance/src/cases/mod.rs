@@ -1,6 +1,7 @@
 //! The shared case library. The suite is the union of each module's `cases()`.
 
 pub mod core;
+pub(crate) mod feed;
 pub mod errors;
 pub mod query;
 pub mod revision;

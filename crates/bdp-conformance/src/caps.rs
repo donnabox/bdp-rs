@@ -357,6 +357,20 @@ impl CapSet {
 #[derive(Clone, Debug, Default)]
 pub struct Requirements {
     pub caps: Vec<CapKind>,
+    /// Families of which the subject must advertise AT LEAST ONE, rather than all.
+    ///
+    /// WHY AN `any_of` EXISTS AT ALL: one obligation can be reachable through more than one
+    /// advertised surface, and `caps` (an AND) then gates a case off a subject that can perfectly
+    /// well satisfy it. The changefeed is the first real instance — the wire advertises it as
+    /// `pull` while the trait keeps `Changes`, so a protocol-wrapped subject advertises `Pull` and
+    /// a Direct one advertises `Changes`, and the SAME feed is readable either way.
+    ///
+    /// WITHOUT THIS, THE REMAP SILENTLY HALVED COVERAGE. Three behavioural changefeed cases gated
+    /// on `[Changes, …]` went from 9 PASS to 3 pass + 6 skip, and the suite still read `0 fail` —
+    /// eighteen rows left the exercised register for a reason that was not true of the subjects.
+    /// Found by Shelly measuring the combined change before landing it; a green total could not
+    /// have shown it, because a case that stops ASKING cannot fail.
+    pub any_of: Vec<CapKind>,
     /// Case needs a versioned scope (pinned revs honoured). Skipped on an `Unversioned` subject.
     pub needs_versioned: bool,
     /// Case needs `delete` to advertise the `if_match` revision guard.
@@ -405,6 +419,11 @@ impl Requirements {
     // requirement nothing asked for. Found by the compiler the moment these became `pub(crate)`:
     // the FOURTH dead item in this file, and the second the machinery caught rather than a person.
     // It comes back WITH such a case, not before one.
+    /// Require at least one of `caps` — see [`Requirements::any_of`].
+    pub(crate) fn any_of(mut self, caps: &[CapKind]) -> Self {
+        self.any_of = caps.to_vec();
+        self
+    }
     pub(crate) fn delete_if_match(mut self) -> Self {
         self.needs_delete_if_match = true;
         self
@@ -453,6 +472,14 @@ pub fn gate(req: &Requirements, caps: &CapSet) -> Option<String> {
         if !caps.has(*k) {
             return Some(format!("unsupported: {k:?} not advertised"));
         }
+    }
+    // AT LEAST ONE of an alternative set. Empty means "no alternative requirement", so this is a
+    // no-op for every case that does not use it.
+    if !req.any_of.is_empty() && !req.any_of.iter().any(|k| caps.has(*k)) {
+        return Some(format!(
+            "unsupported: none of {:?} advertised",
+            req.any_of
+        ));
     }
     // THE SUITE'S OWN CONTRACT, enforced for `create`'s two halves: "a scope is tested only on what
     // it advertises; unsupported ops are reported as Skip, never Fail." Both `core/create-server-id`

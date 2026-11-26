@@ -698,13 +698,16 @@ fn changefeed_ordering<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outco
         // A create (via put) then a delete — ops the feed must show, in order, for this subject.
         tri!(need(s.put(x.clone(), ctx.body("issue", json!({"n": 1}), json!({})), Guards::default()).await, "put"));
         tri!(need(s.delete(x.clone(), Guards::default()).await, "delete"));
-        let evs = tri!(need(s.changes(bdp_primitives::Page::default(), None, None).await, "changes"));
+        // READ THROUGH WHICHEVER SURFACE IS ADVERTISED -- `Changes` on a Direct subject, `pull` on
+        // a protocol-wrapped one. See `cases::feed`: the wire advertises the feed as `pull` while
+        // the trait keeps `Changes`, so hard-coding `s.changes()` here gated this case off six of
+        // nine subjects whose feed was perfectly readable.
+        let evs = match crate::cases::feed::read_changefeed(s).await {
+            Ok(v) => v,
+            Err(o) => return o,
+        };
         // Find this run's two events for `x` (the shared store may hold others).
-        let mine: Vec<&ChangeOp> = evs
-            .iter()
-            .filter(|e| e.subject.id == x.id)
-            .map(|e| &e.op)
-            .collect();
+        let mine: Vec<&ChangeOp> = evs.iter().filter(|e| e.id == x.id).map(|e| &e.op).collect();
         match mine.as_slice() {
             [first, .., last]
                 if matches!(first, ChangeOp::Create | ChangeOp::Update)
@@ -799,6 +802,10 @@ pub fn cases() -> Vec<Case> {
             requires: r(&[Put, Get]),
             run: storage_class_is_one_the_scope_honors,
         },
-        Case { id: "core/changefeed-ordering", requires: r(&[Changes, Put, Delete]), run: changefeed_ordering },
+        Case {
+            id: "core/changefeed-ordering",
+            requires: r(&[Put, Delete]).any_of(&[Changes, Pull]),
+            run: changefeed_ordering,
+        },
     ]
 }

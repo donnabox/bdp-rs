@@ -194,11 +194,11 @@ fn changes_records_put<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outco
     Box::pin(async move {
         let x = ctx.rid("cfput");
         tri!(need(s.put(x.clone(), ctx.body("issue", json!({"n": 1}), json!({})), Guards::default()).await, "put"));
-        let evs = tri!(need(s.changes(Page::default(), None, None).await, "changes"));
-        let found = evs
-            .iter()
-            .find(|e| e.subject.id == x.id)
-            .map(|e| e.op);
+        let evs = match crate::cases::feed::read_changefeed(s).await {
+            Ok(v) => v,
+            Err(o) => return o,
+        };
+        let found = evs.iter().find(|e| e.id == x.id).map(|e| e.op);
         match found {
             Some(ChangeOp::Create) | Some(ChangeOp::Update) => Outcome::Pass,
             Some(op) => Outcome::Fail(format!("put recorded as {op:?}, expected Create/Update")),
@@ -212,7 +212,10 @@ fn changes_ordinals_monotonic<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a
     Box::pin(async move {
         tri!(need(s.put(ctx.rid("o1"), ctx.body("issue", json!({"n": 1}), json!({})), Guards::default()).await, "put1"));
         tri!(need(s.put(ctx.rid("o2"), ctx.body("issue", json!({"n": 2}), json!({})), Guards::default()).await, "put2"));
-        let evs = tri!(need(s.changes(Page::default(), None, None).await, "changes"));
+        let evs = match crate::cases::feed::read_changefeed(s).await {
+            Ok(v) => v,
+            Err(o) => return o,
+        };
         if evs.windows(2).all(|w| w[0].ordinal <= w[1].ordinal) {
             Outcome::Pass
         } else {
@@ -258,8 +261,16 @@ pub fn cases() -> Vec<Case> {
         Case { id: "query/list-conjunction-filter", requires: r(&[List, Put]), run: list_conjunction_filter },
         Case { id: "query/filter-addresses-named-roots", requires: r(&[List, Put]), run: filter_addresses_named_roots },
         Case { id: "query/list-paging-limit", requires: r(&[List, Put]), run: list_paging_limit },
-        Case { id: "query/changes-records-put", requires: r(&[Changes, Put]), run: changes_records_put },
-        Case { id: "query/changes-ordinals-monotonic", requires: r(&[Changes, Put]), run: changes_ordinals_monotonic },
+        Case {
+            id: "query/changes-records-put",
+            requires: r(&[Put]).any_of(&[Changes, Pull]),
+            run: changes_records_put,
+        },
+        Case {
+            id: "query/changes-ordinals-monotonic",
+            requires: r(&[Put]).any_of(&[Changes, Pull]),
+            run: changes_ordinals_monotonic,
+        },
         Case { id: "query/resolve-matches-get", requires: r(&[Resolve, Put, Get]), run: resolve_matches_get },
     ]
 }
