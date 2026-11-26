@@ -1431,3 +1431,40 @@ async fn an_unoffered_primitive_is_405_with_its_code_not_405_alone() {
     })
     .await;
 }
+
+/// THE PRODUCING CONDITION FOR `patch`/409, over the wire rather than through the trait.
+///
+/// gastownhall/bdp#453 proposes undeclaring 409 from `patch` and `delete` because `ifAbsent` is
+/// the only 409 guard and `ifAbsent` is `put`-only. That holds for `identity-taken`. It does not
+/// hold for the status: the GRAPH capability enforces family-scoped acyclicity on every write that
+/// rederives edges, and the patch path rederives them exactly as `create` and `put` do. The fault
+/// crosses as 409 `validation-failed` — same status as `identity-taken`, different code, which is
+/// precisely why the code member exists.
+///
+/// Asserted on the raw response, because the declaration under review is the status on the PATCH
+/// route, not the trait error behind it. Two arms again: the same patch document applied where it
+/// closes no cycle must return 200, so a malformed body cannot pass for the cycle fault.
+#[tokio::test]
+async fn patch_produces_409_validation_failed_when_it_closes_a_cycle() {
+    with_raw(|host| async move {
+        let dep = |to: &str| format!(r#"{{"type":"issue","body":{{"dependsOn":{{"id":"{to}"}}}}}}"#);
+        let bare = r#"{"type":"issue","body":{}}"#;
+        for (id, rep) in [("A", dep("B")), ("B", dep("C")), ("C", bare.into()), ("Z", bare.into())] {
+            let r = raw(&host, "PUT", &format!("/{id}"), Some("application/json"), &rep).await;
+            assert!(r.status < 300, "seeding /{id} failed: {} {}", r.status, String::from_utf8_lossy(&r.body));
+        }
+
+        let closing = r#"[{"op":"add","path":"/body/dependsOn","value":{"id":"A"}}]"#;
+
+        // C -> A closes A -> B -> C -> A.
+        let cyc = raw(&host, "PATCH", "/C", Some(bdp_protocol::wire::JSON_PATCH_MEDIA_TYPE), closing).await;
+        assert_eq!((cyc.status, cyc.code().as_str()), (409, "validation-failed"),
+            "a patch closing a cycle must be 409 validation-failed; body {}", String::from_utf8_lossy(&cyc.body));
+
+        // THE DISCRIMINATING ARM: identical document, no cycle closed, must apply.
+        let ok = raw(&host, "PATCH", "/Z", Some(bdp_protocol::wire::JSON_PATCH_MEDIA_TYPE), closing).await;
+        assert!(ok.status < 300, "the same patch must apply where it closes no cycle; got {} {}",
+            ok.status, String::from_utf8_lossy(&ok.body));
+    })
+    .await;
+}

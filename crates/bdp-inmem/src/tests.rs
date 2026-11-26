@@ -830,3 +830,37 @@ async fn patch_still_reaches_every_patchable_root() {
         assert_ne!(after.id.rev, r0.rev, "{label} must mint a revision");
     }
 }
+
+/// #453 asks whether `patch` can produce a 409 at all, on the grounds that `ifAbsent` is the only
+/// 409 guard and `ifAbsent` is `put`-only. It can: the GRAPH capability enforces family-scoped
+/// acyclicity on every write that rederives edges, and `Write::Patch` rederives them exactly as
+/// `create` and `put` do. That fault is `Conflict(Cycle)`, which crosses as 409
+/// `validation-failed` — a different CODE from `identity-taken` under the same status.
+///
+/// Two arms on purpose. The cycle arm alone would also pass if the patch were simply malformed,
+/// since that too returns an `Err`; the second arm patches the SAME path with the SAME shape at a
+/// target that closes no cycle and requires it to SUCCEED. So the fault is attributable to the
+/// cycle rather than to the patch document.
+#[tokio::test]
+async fn a_patch_that_closes_a_cycle_faults_409_and_a_well_formed_one_does_not() {
+    let s = scope();
+    s.put(ResourceId::head(Scope::This, Id("A".into())), dep("B"), Guards::default()).await.unwrap();
+    s.put(ResourceId::head(Scope::This, Id("B".into())), dep("C"), Guards::default()).await.unwrap();
+    s.put(ResourceId::head(Scope::This, Id("C".into())), body("Task", "{}"), Guards::default()).await.unwrap();
+    s.put(ResourceId::head(Scope::This, Id("Z".into())), body("Task", "{}"), Guards::default()).await.unwrap();
+
+    // C -> A closes A -> B -> C -> A, reached through `patch`, not `put`.
+    let closing = JsonPatch(RawJson(Bytes::from(
+        r#"[{"op":"add","path":"/body/dependsOn","value":{"id":"A"}}]"#.as_bytes().to_vec())));
+    let r = s.patch(ResourceId::head(Scope::This, Id("C".into())), closing.clone(), Guards::default()).await;
+    assert!(matches!(r, Err(BdpError::Conflict(ConstraintViolation::Cycle { .. }))),
+        "a patch that closes a cycle must fault Conflict(Cycle); got {r:?}");
+
+    // rolled back: no edge from C, and C's head still carries no dependsOn
+    assert!(s.edges_from("C").is_empty(), "the failed patch must leave no edge behind");
+
+    // THE DISCRIMINATING ARM: the identical patch shape on Z closes nothing and must succeed.
+    s.patch(ResourceId::head(Scope::This, Id("Z".into())), closing, Guards::default()).await
+        .expect("the same patch document must apply where it closes no cycle");
+    assert_eq!(s.edges_from("Z"), vec![("dependsOn".to_string(), "A".to_string(), "dependsOn".to_string())]);
+}
