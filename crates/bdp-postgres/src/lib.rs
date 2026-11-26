@@ -228,7 +228,7 @@ impl PgScope {
     /// Forward pivots source->target, reverse target->source. Under 0.2.3 rel-as-resource a
     /// relationship resource contributes ONE adjacency row source->target, so this single-hop pivot
     /// is the real relationship step — it no longer needs a join through the edge resource.
-    /// (Cross-scope targets return under this scope for now.) See [`Self::bfs_reach`] for why this
+    /// (Cross-scope targets return under this scope for now.) See the private `bfs_reach` helper for why this
     /// is iterative rather than a recursive CTE.
     pub async fn walk(
         &self,

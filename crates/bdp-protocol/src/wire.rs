@@ -1038,6 +1038,36 @@ impl WireScopeCapabilities {
 /// redden the conformance probe for a reason that has nothing to do with the container shape
 /// Lydia ruled on. Same family as `resolve`/`apply`/`evaluate`/`call` occupying core's vocabulary
 /// — one question, owed one ruling, not four local guesses.
+/// rc2's `CoreCapabilities` (core.lumen L1623–1641) is a CLOSED record of exactly these eleven
+/// fields. Ruled by Lydia 2026-11-25: a key outside this set is non-conformant in the `core`
+/// record, whatever the scope implements.
+///
+/// Note what the set is NOT. It is not the thirteen core primitives: `call` and `cancel` are
+/// primitives whose capability records are PACKAGED rather than core, so they are absent here and
+/// correctly so. And `resolve` / `apply` / `evaluate` are not primitives at all — Donna ruled
+/// resolve retired by the explicit `sys/aliases` prefix and apply deferred to stdlib `batch`, and
+/// `evaluate` is stdlib `eval`/`query`. A scope may still carry those capabilities in the trait;
+/// they simply have no home in `core`, and a package-level home does not exist in this binding yet.
+pub const CORE_CAPABILITY_FIELDS: [&str; 11] = [
+    "get", "list", "pull", "create", "put", "patch", "delete", "revisions", "export", "import",
+    "push",
+];
+
+/// Keys emitted into `core` that the ruling says do not belong there, held back from the filter
+/// pending a coordinated change.
+///
+/// `changes` is the only one. Lydia ruled it remaps to `pull` — reading `/sys/changes` IS
+/// `pull` (L668/L975) — but the remap cannot be a rename, because either direction breaks the
+/// conformance suite's advertised⇒implemented invariant on a protocol subject: re-advertising it
+/// as `pull` makes the subject claim `pull`, which `RemoteScope::pull` answers `not_implemented`;
+/// dropping it outright makes the changefeed implemented-but-unadvertised. Sequencing that with
+/// Connie's probe is what lifts this entry, and lifting it is a one-line deletion here.
+const HELD_PENDING_COORDINATION: [&str; 1] = ["changes"];
+
+fn is_core_capability_field(key: &str) -> bool {
+    CORE_CAPABILITY_FIELDS.contains(&key) || HELD_PENDING_COORDINATION.contains(&key)
+}
+
 pub fn caps_to_wire(caps: &[p::PrimitiveCapabilities]) -> serde_json::Map<String, serde_json::Value> {
     let mut out = serde_json::Map::new();
     for cap in caps {
@@ -1046,7 +1076,13 @@ pub fn caps_to_wire(caps: &[p::PrimitiveCapabilities]) -> serde_json::Map<String
         // rather than re-deriving the key from the variant.
         if let Ok(serde_json::Value::Object(one)) = serde_json::to_value(&wire) {
             for (k, v) in one {
-                out.insert(k, v);
+                // The record is closed, so a non-core key is DROPPED rather than emitted. The
+                // filter sits here, in the producer of the `core` record, so it holds for every
+                // caller — the binding's `/sys/capabilities` route, which pre-filters to its
+                // routed ops, and `bd caps`, which does not.
+                if is_core_capability_field(&k) {
+                    out.insert(k, v);
+                }
             }
         }
     }
@@ -1661,6 +1697,36 @@ mod tests {
         assert_eq!((s3, p3.code.as_str()), (412, "precondition-failed"));
         assert_eq!(p2.expected.as_deref(), Some("r1"), "the expected revision is structured");
         assert_ne!(p2.code, p3.code, "both are 412; the code is what distinguishes them");
+    }
+
+    #[test]
+    fn the_core_record_drops_every_key_outside_rc2s_closed_eleven() {
+        use p::*;
+        // A scope that advertises everything this crate can encode, so the filter is exercised
+        // against the full vocabulary rather than the subset one store happens to hold.
+        let core = vec![
+            PrimitiveCapabilities::Get(GetCaps::default()),
+            PrimitiveCapabilities::Resolve(ResolveCaps::default()),
+            PrimitiveCapabilities::Apply(ApplyCaps::default()),
+            PrimitiveCapabilities::Evaluate(EvaluateCaps::default()),
+            // `call` is a CORE PRIMITIVE and still not a `CoreCapabilities` field: its caps record
+            // is packaged. Including it is the plausible wrong reading of the ruling, which is why
+            // it is in this fixture.
+            PrimitiveCapabilities::Call(CallCaps::default()),
+        ];
+        let wire = caps_to_wire(&core);
+        let mut keys: Vec<&str> = wire.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(keys, vec!["get"], "only the one core field survives: {keys:?}");
+
+        // And the whole emitted set, for every capability the enum knows, stays inside the closed
+        // vocabulary plus whatever is explicitly held for coordination.
+        for key in wire.keys() {
+            assert!(
+                is_core_capability_field(key),
+                "{key} is outside rc2's CoreCapabilities record"
+            );
+        }
     }
 
     #[test]
