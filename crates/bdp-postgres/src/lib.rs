@@ -16,8 +16,26 @@ use tokio_postgres::error::SqlState;
 use tokio_postgres::{Client, NoTls};
 use uuid::Uuid;
 
-fn be<E: std::fmt::Display>(e: E) -> BdpError {
-    BdpError::Backend(e.to_string())
+/// A backend error, WITH its cause chain.
+///
+/// `tokio_postgres::Error`'s own `Display` is the bare string `"db error"` — the server's message
+/// ("syntax error at or near …", the position, the failing construct) lives in the `DbError` it
+/// wraps as a `source`. Mapping with `to_string()` alone therefore discarded every detail postgres
+/// sent back, and a failing query surfaced as `Backend("db error")`: enough to know something broke
+/// and nothing about what, on the one backend whose predicates are generated SQL rather than Rust.
+///
+/// This cost real time before it got fixed — a generated-SQL defect reported as `Backend("db
+/// error")` has to be re-derived by reading the generator, which is exactly the work the server
+/// already did and told us about.
+fn be<E: std::error::Error>(e: E) -> BdpError {
+    let mut msg = e.to_string();
+    let mut src = e.source();
+    while let Some(cause) = src {
+        msg.push_str(": ");
+        msg.push_str(&cause.to_string());
+        src = cause.source();
+    }
+    BdpError::Backend(msg)
 }
 
 /// An opened, postgres-backed BDP scope, bound to one scope name.
@@ -356,7 +374,14 @@ impl PgScope {
                 }
             }
         }
-        if let Some(Filter(conds)) = &guards.precondition {
+        if let Some(pre @ Filter(conds)) = &guards.precondition {
+            // ONE GRAMMAR, ONE VALIDATION — and this site did not have it. #468: *"The same grammar
+            // and roots govern `list`'s `where`, `export`'s `where`, and a write's
+            // `precondition`."* `list` and `export` validated; the write guard went straight to SQL
+            // lowering, so a precondition naming a non-member root produced whatever the generated
+            // SQL did instead of the ruled 400. Three entry points, and a rule added to two of them
+            // is a rule the third quietly disagrees with.
+            pre.validate_roots()?;
             if head_rev.is_none() {
                 return Err(BdpError::PreconditionFailed {
                     id: target.clone(),
@@ -371,8 +396,14 @@ impl PgScope {
                 where_sql.push_str(&list_condition_sql(cond, &mut params)?);
             }
             let sql = format!(
+                // `*` for the same reason `list` uses it, and this projection was narrower still:
+                // it omitted `type_scope`/`type_id` as well, so a precondition addressing the
+                // `authority` root has been failing with a bare `column does not exist` since the
+                // 0.2.3 pass made that root addressable. The pass widened `list`'s projection and
+                // not this one — the same omission at the second of the three sites, found only
+                // because #468 forced a reading of all three.
                 "with current as ( \
-                    select distinct on (id) id, rev, op, properties, metadata, kind \
+                    select distinct on (id) * \
                     from resources where scope = $1 and id = $2 order by id, ordinal desc \
                  ) select 1 from current where op <> 'delete'{where_sql}"
             );
@@ -723,37 +754,113 @@ fn rfc3339(ts: &str) -> String {
 /// (0.2.3): the first segment names the envelope member and the rest is the jsonb path for
 /// `#>>`/`#>`.
 ///
-/// It returns an expression rather than a column name because only two of the four roots ARE
-/// columns. core.lumen L1243 names all four — `body`, `metadata`, `type`, `authority` — and gives
-/// `["type"]` as its own example, but `type` is the scalar `kind` column and `authority` is the
-/// stored `(type_scope, type_id)` pair, so neither can be a jsonb column reference. Both are lifted
-/// into jsonb here, which keeps ONE mechanism for every root and leaves `#>`/`#>>` working for the
+/// It returns an expression rather than a column name because only TWO of the nine roots are jsonb
+/// columns (#468 made the filterable roots the whole closed envelope). `type` is the scalar `kind`
+/// column, `authority` the stored `(type_scope, type_id)` pair, `id` the `(id, rev)` pair,
+/// `createdAt` a `timestamptz`, `provenance` is built from three columns, `storageClass` is a
+/// constant and `retired` is computed from `op` — none can be a jsonb column reference, so each is
+/// lifted into jsonb here. ONE mechanism for every root, which leaves `#>`/`#>>` working for the
 /// `has`/`missing` arms as much as for `compare`.
 ///
-/// Until this, `["type"]` and `["authority","id"]` matched NOTHING on this backend while fs matched
-/// both correctly — two of four named roots unreachable, and no case noticed because every list
-/// case in the suite addresses `["body", ..]`.
+/// The widening has happened twice now, and the second time was the same miss as the first: before
+/// the 0.2.3 pass `["type"]` and `["authority","id"]` matched NOTHING on this backend while fs
+/// matched both correctly, and no case noticed, because every list case in the suite addressed
+/// `["body", ..]`. Five more roots arrived with #468 and the suite still only addressed `["body",
+/// ..]` plus the two that pass had added. A root nothing exercises is a root nobody knows is
+/// broken, which is why the grid case that came with this change walks all nine by name.
 ///
 /// The `body` member lives in the `properties` COLUMN: that spelling is pre-0.2.3 and stays, because
 /// it is internal and mapped at the trait boundary. The filter grammar's root was the last place the
 /// old spelling was externally visible — the 0.2.2 pass renamed the trait field but not this.
+
+/// The SQL that renders a `timestamptz` column exactly as the READ path renders it.
+///
+/// `resource_from_row` reads `created_at::text` / `committed_at::text` and pushes it through
+/// `rfc3339`, which replaces the date-time space with `T` and spells a `+00` offset as `Z`. A
+/// filter that compared against postgres's own json rendering instead (`to_jsonb(created_at)` →
+/// `…+00:00`) would disagree with the string a client just read back from a `get` — same instant,
+/// different text, and `compare` on a timestamp is LEXICAL in v0, so it would simply never match.
+///
+/// Starting from `::text` is what makes this exact rather than approximately right: the read path
+/// starts from the same `::text` on the same connection, so the session TimeZone and postgres's own
+/// trailing-zero behaviour in the microseconds field are shared rather than re-derived. Mirroring
+/// `rfc3339`'s transformation of a string is reliable; reconstructing its OUTPUT with `to_char`
+/// would need `.US` to guess how many fractional digits postgres chose to print.
+fn rfc3339_sql(col: &str) -> String {
+    format!(
+        "(case when right({col}::text, 3) = '+00' \
+           then replace(left({col}::text, length({col}::text) - 3), ' ', 'T') || 'Z' \
+           when {col}::text ~ '[+-][0-9]{{2}}$' then replace({col}::text, ' ', 'T') || ':00' \
+           else replace({col}::text, ' ', 'T') end)"
+    )
+}
+
 fn pg_path(field: &FieldPath) -> (String, String) {
     let segs = &field.0;
     // `scope` is omitted when absent so the object matches what fs exposes; `jsonb_build_object`
     // would otherwise carry an explicit `"scope": null`.
-    const AUTHORITY: &str = "(case when type_id is null or type_id = '' then 'null'::jsonb \
+    const AUTHORITY: &str = "(case when type_id is null or type_id = '' then null::jsonb \
          when type_scope is null then jsonb_build_object('id', type_id) \
          else jsonb_build_object('scope', type_scope, 'id', type_id) end)";
+    // THE NINE ROOTS, in envelope order (gastownhall/bdp#468, Donna 2026-11-28): the filterable
+    // roots are EXACTLY the closed `rep<T>` envelope. Only `body` and `metadata` are jsonb columns;
+    // the other seven are scalar columns, a derived pair, or computed from `op`, so each is lifted
+    // into jsonb here — ONE mechanism for every root, which keeps `#>`/`#>>` working for the
+    // `has`/`missing` arms as much as for `compare`.
+    //
+    // Every arm mirrors `resource_from_row` member for member, because that is the document a
+    // client actually saw: it filters on what a `get` returned, so the filter's view of a member
+    // and the read's view have to be one document or the filter answers about something else.
+    let id_obj = "jsonb_build_object('id', id, 'rev', rev)";
+    let created = rfc3339_sql("created_at");
+    let committed = rfc3339_sql("committed_at");
+    // `jsonb_strip_nulls` is how a key is OMITTED rather than set to null: `previousRevision` is
+    // absent on a first revision, and `message` is never stored by this backend — matching
+    // `resource_from_row`, which leaves both `None`.
+    let provenance = format!(
+        "jsonb_strip_nulls(jsonb_build_object('principals', '[]'::jsonb, 'inception', \
+         (case when op = 'create' then 'create' else 'unknown' end), 'committedAt', {committed}, \
+         'previousRevision', prev_rev))"
+    );
     let (expr, rest): (String, &[String]) = match segs.first().map(String::as_str) {
-        Some("metadata") => ("metadata".to_string(), &segs[1..]),
-        Some("body") => ("properties".to_string(), &segs[1..]),
-        Some("type") => ("to_jsonb(kind)".to_string(), &segs[1..]),
+        // `{id, rev}`, NOT a bare id string: a pg read returns a PINNED id, so `rev` is present
+        // here and absent on fs (which is `Unversioned`). `scope` is omitted on both — a read of a
+        // resource in the operating scope emits no `scope`.
+        Some("id") => (id_obj.to_string(), &segs[1..]),
         Some("authority") => (AUTHORITY.to_string(), &segs[1..]),
-        // A first segment that is NOT a root member falls back to body-relative. This is what
-        // L1243 forbids, and it is left alone DELIBERATELY: whether a non-member first segment
-        // should fault 400 or no-match (as fs does) is an open ruling, and answering it here would
-        // freeze one side. The arms above are not part of that question.
-        _ => ("properties".to_string(), &segs[..]),
+        Some("type") => ("to_jsonb(kind)".to_string(), &segs[1..]),
+        // SQL NULL (absence) rather than json `null`, which is what the READ returns for a
+        // tombstone's body. The difference is unobservable here and the reason is worth stating
+        // rather than leaving to be rediscovered: both filter sites select `where op <> 'delete'`,
+        // so no tombstone row ever reaches a condition. Absence is the choice that matches inmem's
+        // observable behaviour (its `text_of` maps json null to None, so `missing` matches) if a
+        // future caller ever does reach one.
+        Some("body") => (
+            "(case when op = 'delete' then null::jsonb else properties end)".to_string(),
+            &segs[1..],
+        ),
+        Some("metadata") => ("metadata".to_string(), &segs[1..]),
+        Some("provenance") => (provenance, &segs[1..]),
+        Some("createdAt") => (format!("to_jsonb({created})"), &segs[1..]),
+        Some("storageClass") => ("'\"durable\"'::jsonb".to_string(), &segs[1..]),
+        // Json `null` (⇒ `#>>` yields SQL NULL ⇒ absent) on a live revision rather than `false`,
+        // matching `retired?: bool` on the wire: `missing ["retired"]` selects the live resources.
+        Some("retired") => (
+            "(case when op = 'delete' then 'true'::jsonb else null::jsonb end)".to_string(),
+            &segs[1..],
+        ),
+        // UNREACHABLE: every entry point calls `Filter::validate_roots` first, which faults 400 on
+        // a non-member first segment. It resolves to json `null` — a no-match — rather than falling
+        // back to the body, which #468 forbids outright, and asserts in debug so a caller that
+        // skipped validation fails loudly in tests instead of answering about the wrong member.
+        _ => {
+            debug_assert!(
+                false,
+                "pg_path reached a non-member root {:?}; the caller skipped validate_roots",
+                segs.first()
+            );
+            ("null::jsonb".to_string(), &segs[..])
+        }
     };
     // cleanroom: path segments are structural identifiers from a trusted filter DU; a production
     // impl would pass the path as a `$n::text[]` param rather than interpolate.
@@ -1461,12 +1568,22 @@ impl BdpScope for PgScope {
         }
         let limit_sql = page.limit.map(|n| format!(" limit {n}")).unwrap_or_default();
         let sql = format!(
-            // `type_scope` and `type_id` are projected because a filter may address the
-            // `authority` root, which `pg_path` lowers to an expression over that pair. They were
-            // absent while only body/metadata were reachable, so a filter naming a root the spec
-            // defines produced a bare SQL error rather than a miss.
+            // `*`, NOT AN EXPLICIT COLUMN LIST, and that is the fix for a bug this query has now
+            // had twice. A filter condition becomes SQL over whatever columns `pg_path` lowers the
+            // addressed root to, so the CTE must expose every column any root can reach. The list
+            // was `id, rev, op, properties, metadata` while only `body`/`metadata` were reachable;
+            // the 0.2.3 pass made `type`/`authority` addressable and had to add `kind, type_scope,
+            // type_id`; #468 made the whole nine-member envelope addressable and the same omission
+            // came back for `created_at`, `committed_at` and `prev_rev` — a filter on `["createdAt"]`
+            // failed with `column "created_at" does not exist`, a bare SQL error rather than a miss.
+            //
+            // An explicit list has to be widened in lockstep with `pg_path` every time the root set
+            // grows, with nothing connecting the two, and the failure is loud but late — it needs a
+            // case that addresses the new root, which is precisely what did not exist either time.
+            // `*` removes the coupling: the CTE exposes the table, and `pg_path` decides what to
+            // reach for. The outer select still projects just `id, rev`.
             "with current as ( \
-                select distinct on (id) id, rev, op, properties, metadata, kind, type_scope, type_id \
+                select distinct on (id) * \
                 from resources where scope = $1 order by id, ordinal desc \
              ) select id, rev from current where op <> 'delete'{where_sql} order by id{limit_sql}"
         );

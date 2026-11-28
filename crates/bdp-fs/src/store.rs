@@ -1121,16 +1121,42 @@ fn resource_of(rep: &StoredRep, scope: &Scope) -> Resource {
     }
 }
 
-/// The document `list` filters navigate — ROOT-ADDRESSED (0.2.3), so a `FieldPath` names
-/// `["body","status"]`, `["metadata",…]` or `["type"]` exactly as a JSON Pointer would.
+/// The document `list` filters navigate — ROOT-ADDRESSED, and now the WHOLE closed envelope.
+///
+/// #468 (Donna, 2026-11-28) made the filterable roots EXACTLY the nine `rep<T>` members, so this
+/// document is built to be the one a read returns: `resource_of` is the read side and every member
+/// here mirrors it. That correspondence is the invariant worth protecting — a client filters on
+/// what it saw in a `get`, so a member the filter sees differently from the read is a wrong answer
+/// with no symptom.
+///
+/// This backend was RIGHT about which names resolve (it navigated a literal envelope and so
+/// answered `["id"]` and `["createdAt"]` while the other two backends fell through to the body)
+/// and WRONG about one shape: `id` was the bare id STRING, where the wire's `id` is the object
+/// `{scope?, id, rev?}`. A filter on `["id"]` compared against a string would never match the
+/// object a client read, and `["id","id"]` — the spelling that names the id itself — resolved to
+/// nothing. Resolving the right name to the wrong shape is the quieter half of the same defect.
+///
+/// THREE MEMBERS ARE ABSENT BY MODEL, not by omission, and each is absent in the read too:
+///   * `id.rev` / `id.scope` — this scope is `Unversioned`, so `resource_of` builds a HEAD id
+///     (`rev: None`), and `Scope::This` has no wire token. A filter naming either no-matches,
+///     which is ordinary absent-sub-member semantics, not a fault.
+///   * `provenance.previousRevision` — never stored, never read back.
+///   * `retired` — omitted ENTIRELY rather than set to `null`, because this scope is
+///     `Unversioned` + `Reusable`: a delete unlinks the file and mints no tombstone, so there is
+///     no retired state for either a read or a filter to find. `missing ["retired"]` therefore
+///     selects every resource here, which is the truth about this backend.
 fn query_doc(rep: &StoredRep) -> Value {
     serde_json::json!({
-        "id": rep.id,
-        "type": rep.type_path,
+        "id": { "id": rep.id },
         "authority": rep.authority.as_ref().and_then(|a| serde_json::to_value(a).ok()),
-        "createdAt": rep.created_at,
+        "type": rep.type_path,
         "body": raw_to_value(&rep.body),
         "metadata": raw_to_value(&rep.metadata),
+        "provenance": serde_json::to_value(&rep.provenance).unwrap_or(Value::Null),
+        "createdAt": rep.created_at,
+        // fs persists every record it holds and has no ephemeral or intrinsic tier — the same
+        // unconditional stamp `resource_of` makes.
+        "storageClass": "durable",
     })
 }
 

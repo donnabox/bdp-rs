@@ -641,7 +641,7 @@ fn check_guards(head: &Option<Row>, target: &ResourceId, guards: &Guards) -> Res
         let meta: serde_json::Value =
             serde_json::from_str(h.metadata.as_deref().unwrap_or("{}")).unwrap_or(serde_json::Value::Null);
         for cond in conds {
-            if !matches_condition(&props, &meta, &h.kind, &authority_value(h), cond)? {
+            if !matches_condition(h, &props, &meta, cond)? {
                 return Err(BdpError::PreconditionFailed {
                     id: target.clone(),
                     detail: "precondition: filter not satisfied by the current resource".into(),
@@ -772,49 +772,84 @@ fn authority_value(row: &Row) -> serde_json::Value {
 }
 
 fn field_value(
+    row: &Row,
     props: &serde_json::Value,
     meta: &serde_json::Value,
-    type_path: &str,
-    authority: &serde_json::Value,
     field: &FieldPath,
 ) -> Option<serde_json::Value> {
     let segs = &field.0;
-    // `type` and `authority` are stored as scalar columns, not inside a json doc, so they are lifted
-    // into json values here. core.lumen L1243 names all FOUR roots and gives `["type"]` as its own
-    // example; only `body` and `metadata` used to resolve, which left two named roots unreachable —
-    // a filter on `["type"]` matched NOTHING on this backend while fs matched correctly.
-    let type_v = serde_json::Value::String(type_path.to_string());
+    // THE NINE ROOTS, in envelope order (gastownhall/bdp#468, Donna 2026-11-28): the filterable
+    // roots are EXACTLY the closed `rep<T>` envelope, and a non-member first segment is refused
+    // upstream by `Filter::validate_roots` rather than resolved against the body.
+    //
+    // Only `body` and `metadata` are stored as json docs; the other seven are scalar columns, a
+    // derived pair, or computed from `op`. Each is lifted here into THE SHAPE A READ RETURNS —
+    // that correspondence is the whole point, and it is the thing to keep true: a client filters
+    // on what it saw in a `get`, so the filter's view of a member and the read's view must be one
+    // document. `resource_from_row` is the read side; these arms mirror it member for member.
+    //
+    // `id` is the object `{id, rev}`, NOT a bare id string. `scope` is omitted because a read of a
+    // resource in the operating scope emits no `scope` (the `Scope::This` arm has no wire token),
+    // so `["id","scope"]` no-matches here exactly as it no-matches on the wire document. fs had
+    // this one as a bare string, which resolved the right NAME to the wrong SHAPE.
+    let id_v = serde_json::json!({ "id": row.id, "rev": row.rev });
+    let type_v = serde_json::Value::String(row.kind.clone());
+    // A tombstone's body is `null`, not the empty object a delete row's absent `properties`
+    // parses to — mirroring `resource_from_row`, which exists to keep that distinction.
+    let tombstone = row.op == "delete";
+    let body_null = serde_json::Value::Null;
     let (doc, rest): (&serde_json::Value, &[String]) = match segs.first().map(String::as_str) {
-        Some("metadata") => (meta, &segs[1..]),
-        Some("body") => (props, &segs[1..]),
+        Some("id") => (&id_v, &segs[1..]),
+        Some("authority") => {
+            let a = authority_value(row);
+            return navigate(&a, &segs[1..]);
+        }
         Some("type") => (&type_v, &segs[1..]),
-        Some("authority") => (authority, &segs[1..]),
-        // A first segment that is NOT a root member falls back to body-relative. This is the
-        // behaviour core.lumen L1243 forbids, and it is left alone DELIBERATELY: what a non-member
-        // first segment should do is an open ruling, and changing it here would freeze one answer.
-        // The two arms above are not part of that question — L1243 states those roots resolve.
-        //
-        // THE DIVERGENCE IS WIDER THAN THIS COMMENT USED TO SAY, measured 2026-11-27. It read
-        // "no-match as fs does", which is wrong about fs: `bdp-fs` builds a literal envelope
-        // document `{ id, type, authority, createdAt, body, metadata }` and navigates the path
-        // against it, so it RESOLVES `["id"]` and `["createdAt"]` — names L1243 does not list as
-        // roots — and no-matches only what the envelope lacks. So the two backends answer
-        // differently on a reachable case rather than agreeing:
-        //
-        //   a resource whose BODY carries an `id` member, filtered on `["id"]`
-        //     · inmem — matches the BODY member (this fall-through)
-        //     · fs    — matches the RESOURCE identity (envelope navigation)
-        //
-        // `["nonsense"]` happens to agree (both no-match) only because no body has that member;
-        // put one there and it diverges too, which is agreement by accident, not by rule.
-        //
-        // Both candidate answers are therefore LIVE in this lane, which is useful to whoever
-        // rules it and is the reason neither is being changed first. The harm case is worth
-        // stating: on inmem a caller filtering on identity is silently shadowed by payload
-        // content.
-        _ => (props, &segs[..]),
+        Some("body") => (if tombstone { &body_null } else { props }, &segs[1..]),
+        Some("metadata") => (meta, &segs[1..]),
+        Some("provenance") => {
+            let pv = provenance_value(row);
+            return navigate(&pv, &segs[1..]);
+        }
+        Some("createdAt") => {
+            let c = serde_json::Value::String(row.created_at.clone());
+            return navigate(&c, &segs[1..]);
+        }
+        // Stamped `Durable` for every resource this scope holds, the same unconditional stamp the
+        // read path makes and for the same reason (see `resource_from_row`).
+        Some("storageClass") => {
+            let sc = serde_json::Value::String("durable".to_string());
+            return navigate(&sc, &segs[1..]);
+        }
+        // Absent (not `false`) on a live revision, matching `retired?: bool` on the wire — so
+        // `missing ["retired"]` selects the live resources and `has` selects the tombstones.
+        Some("retired") => {
+            let r = if tombstone { serde_json::Value::Bool(true) } else { serde_json::Value::Null };
+            return navigate(&r, &segs[1..]);
+        }
+        // UNREACHABLE: every entry point calls `Filter::validate_roots` first, which faults 400 on
+        // a non-member first segment. The arm returns `None` rather than falling back to
+        // body-relative — the fall-back is what #468 forbids outright — and asserts in debug so a
+        // caller that skips validation fails loudly in tests instead of silently no-matching,
+        // which is the quiet half of the same bug.
+        _ => {
+            debug_assert!(
+                false,
+                "field_value reached a non-member root {:?}; the caller skipped validate_roots",
+                segs.first()
+            );
+            return None;
+        }
     };
-    let mut cur = doc;
+    navigate(doc, rest)
+}
+
+/// Walk the remaining segments of a `FieldPath` from a root value. A segment naming something the
+/// document does not have is `None` — a NO-MATCH, which #468 keeps distinct from the 400 a bad
+/// ROOT earns: *"A first segment that IS an envelope field but whose named sub-member is absent on
+/// a given resource is a NO-MATCH for that resource, not a fault."*
+fn navigate(root: &serde_json::Value, rest: &[String]) -> Option<serde_json::Value> {
+    let mut cur = root;
     for s in rest {
         cur = match cur {
             serde_json::Value::Object(m) => m.get(s)?,
@@ -823,6 +858,23 @@ fn field_value(
         };
     }
     Some(cur.clone())
+}
+
+/// The `provenance` root as the json a read returns — `WireProvenance`'s member names, built from
+/// the same row fields `provenance_of` reads, so the filter and the read agree. `message` is never
+/// stored by this backend, so it is omitted rather than null: absent is what the wire means.
+fn provenance_value(row: &Row) -> serde_json::Value {
+    let mut m = serde_json::Map::new();
+    m.insert("principals".into(), serde_json::Value::Array(vec![]));
+    m.insert(
+        "inception".into(),
+        serde_json::Value::String(if row.op == "create" { "create" } else { "unknown" }.to_string()),
+    );
+    m.insert("committedAt".into(), serde_json::Value::String(row.committed_at.clone()));
+    if let Some(prev) = &row.prev_rev {
+        m.insert("previousRevision".into(), serde_json::Value::String(prev.clone()));
+    }
+    serde_json::Value::Object(m)
 }
 
 /// The text form `#>>` returns: a string field yields the unquoted string; null → None (absent);
@@ -849,16 +901,20 @@ fn rhs_text(v: &RawJson) -> String {
 /// comparison; Has/Missing test presence; IsType is the kind-path prefix. An unadvertised kind is
 /// `InvalidParameter` (400, ea2495c6 + ae703386); an unwired sub-option (Glob/In) is `Unprocessable` —
 /// exactly as pg emits.
+/// One `ListCondition` against one row. Takes the ROW rather than loose pieces: seven of the nine
+/// addressable roots (#468) are not json docs at all, so a predicate that only ever saw
+/// `props`/`meta`/`kind`/`authority` could not reach `id`, `provenance`, `createdAt`,
+/// `storageClass` or `retired`. `props`/`meta` stay as parsed arguments so a multi-condition filter
+/// parses each row's json once rather than once per condition.
 fn matches_condition(
+    row: &Row,
     props: &serde_json::Value,
     meta: &serde_json::Value,
-    kind: &str,
-    authority: &serde_json::Value,
     cond: &ListCondition,
 ) -> Result<bool, BdpError> {
     Ok(match cond {
         ListCondition::Compare { field, op, value } => {
-            let lhs = field_value(props, meta, kind, authority, field).and_then(|v| text_of(&v));
+            let lhs = field_value(row, props, meta, field).and_then(|v| text_of(&v));
             let lhs = match lhs {
                 Some(t) => t,
                 None => return Ok(false), // null LHS → SQL null → not matched
@@ -875,7 +931,7 @@ fn matches_condition(
             }
         }
         ListCondition::Matches { field, pattern, using } => {
-            let lhs = match field_value(props, meta, kind, authority, field).and_then(|v| text_of(&v)) {
+            let lhs = match field_value(row, props, meta, field).and_then(|v| text_of(&v)) {
                 Some(t) => t,
                 None => return Ok(false),
             };
@@ -886,15 +942,15 @@ fn matches_condition(
             }
         }
         ListCondition::Has { field } => {
-            matches!(field_value(props, meta, kind, authority, field).and_then(|v| text_of(&v)), Some(t) if !t.is_empty())
+            matches!(field_value(row, props, meta, field).and_then(|v| text_of(&v)), Some(t) if !t.is_empty())
         }
-        ListCondition::Missing { field } => field_value(props, meta, kind, authority, field).and_then(|v| text_of(&v)).is_none(),
+        ListCondition::Missing { field } => field_value(row, props, meta, field).and_then(|v| text_of(&v)).is_none(),
         ListCondition::IsType { r#type, exact } => {
             let t = &r#type.0;
             if *exact {
-                kind == t
+                row.kind == *t
             } else {
-                kind == t || kind.starts_with(&format!("{t}/"))
+                row.kind == *t || row.kind.starts_with(&format!("{t}/"))
             }
         }
         // a condition KIND beyond the advertised set (Compare/Matches/Has/Missing/IsType) is
@@ -1394,7 +1450,7 @@ impl BdpScope for InMemScope {
                 serde_json::from_str(row.metadata.as_deref().unwrap_or("{}")).unwrap_or(serde_json::Value::Null);
             let mut keep = true;
             for cond in &filter.0 {
-                if !matches_condition(&props, &meta, &row.kind, &authority_value(row), cond)? {
+                if !matches_condition(row, &props, &meta, cond)? {
                     keep = false;
                     break;
                 }

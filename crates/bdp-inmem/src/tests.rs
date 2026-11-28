@@ -1051,21 +1051,24 @@ async fn export_projection_option_b_refuses_history_labels_current_and_blocks_re
 
 /// A FIELD PATH'S FIRST SEGMENT MUST NAME AN ADDRESSABLE ROOT, and the pair of arms is the point.
 ///
-/// core.lumen:1281 closes the set — *"the first segment selects the root member
-/// (`body`/`metadata`/`type`/`authority`)"* — and `patch` spells the corollary: those four are
-/// addressable, "the rest is read-only". Lydia's adjudication (2026-11-27, to Donna for
-/// ratification): an invalid first segment faults `invalid-parameter` (400), not a silent
-/// no-match and not a body-relative fall-through.
+/// RATIFIED 2026-11-28 (Donna, gastownhall/bdp#468) on both halves: the roots are EXACTLY the nine
+/// closed `rep<T>` envelope fields, and a first segment outside them faults `invalid-parameter`
+/// (400) — *"a malformed filter, not an unsatisfied one"* — rather than resolving against the body.
 ///
 /// THE SUBTLETY IS THE EASY THING TO GET WRONG, so both halves are asserted here: a **bad root**
 /// faults, while a **valid root with an absent sub-member** stays an ordinary no-match. A naive
 /// implementation that faults on "path doesn't resolve" would break the second, and one that
 /// no-matches on "root unknown" would break the first.
 ///
-/// Both of this lane's backends were non-conformant before this, in OPPOSITE directions — inmem
-/// fell through to body-relative (so `["id"]` read a body member named `id`, shadowing identity
-/// with payload), fs navigated a literal envelope (so it resolved `["id"]`/`["createdAt"]`, two
-/// roots 1281 denies). The measurement of both is what the ruling was made on.
+/// THE ANTI-SHADOWING ARM IS THE ONE THIS LANE EXISTS TO HOLD. The fixture's body carries its own
+/// `id` member, `"SHADOW"`. Before the widening this backend fell through to body-relative, so a
+/// filter on `["id"]` read that body member and a caller filtering on identity got payload content
+/// instead — a wrong answer with no symptom. #468 states the rule directly: *"a filter on `["id"]`
+/// names the resource's identity, never a body member called `id`"*. So `["id"]` is now a VALID
+/// root that must not fault, and must not match `"SHADOW"` either. Those are two different
+/// assertions and the fixture is built to tell them apart: an implementation that merely added `id`
+/// to the accepted list while leaving the body fall-through in place would pass the first and fail
+/// the second.
 #[tokio::test]
 async fn a_field_paths_first_segment_must_be_an_addressable_root() {
     let s = scope();
@@ -1080,9 +1083,10 @@ async fn a_field_paths_first_segment_must_be_an_addressable_root() {
         }])
     };
 
-    // 1. BAD ROOT → fault. `id` is in the representation and is NOT addressable; the old
-    //    fall-through would have matched the body's `id` member ("SHADOW") instead.
-    for bad in [vec!["id"], vec!["createdAt"], vec!["nonsense"], vec!["status"]] {
+    // 1. BAD ROOT → fault. `status` is the interesting one: it is a real member OF THE BODY, so the
+    //    old fall-through resolved it happily. A client that forgot the `body` prefix now learns
+    //    so instead of silently filtering on nothing.
+    for bad in [vec!["nonsense"], vec!["status"], vec!["rev"], vec!["updatedAt"]] {
         let r = s.list(&cmp(&bad, "SHADOW"), Page::default()).await;
         assert!(
             matches!(r, Err(BdpError::InvalidParameter { ref param, .. }) if param == "where"),
@@ -1090,29 +1094,125 @@ async fn a_field_paths_first_segment_must_be_an_addressable_root() {
         );
     }
 
-    // 2. VALID ROOT, ABSENT SUB-MEMBER → ordinary no-match, NOT a fault.
-    let none = s.list(&cmp(&["body", "nonexistent"], "x"), Page::default()).await
-        .expect("a valid root with an absent member must not fault").value.unwrap();
-    assert!(none.is_empty(), "it simply matches nothing: {none:?}");
+    // 2. ALL NINE ENVELOPE FIELDS ARE ACCEPTED — no fault, whatever they match. Walked by name
+    //    rather than trusting the constant, so a root that is in `ADDRESSABLE_ROOTS` but has no arm
+    //    in the evaluator still shows up here.
+    for root in ["id", "authority", "type", "body", "metadata", "provenance", "createdAt",
+                 "storageClass", "retired"] {
+        let r = s.list(&cmp(&[root], "no-such-value"), Page::default()).await;
+        assert!(r.is_ok(), "`{root}` is an envelope field and must not fault; got {r:?}");
+    }
 
-    // 3. ...and a valid rooted path still works, so the validation is not refusing everything.
+    // 3. THE ANTI-SHADOWING ARM. `["id"]` must not match the body's `id` member...
+    let shadow = s.list(&cmp(&["id"], "SHADOW"), Page::default()).await
+        .expect("`id` is a valid root and must not fault").value.unwrap();
+    assert!(
+        shadow.is_empty(),
+        "`[\"id\"]` must name the resource's identity, never the body member called `id`; \
+         matching \"SHADOW\" means the body fall-through is still live: {shadow:?}"
+    );
+    // ...and must name the identity, which is the object `{id, rev}` on the wire.
+    let ident = s.list(&cmp(&["id", "id"], "fp-a"), Page::default()).await.unwrap().value.unwrap();
+    assert_eq!(ident.len(), 1, "`[\"id\",\"id\"]` names the resource's own id");
+
+    // 4. VALID ROOT, ABSENT SUB-MEMBER → ordinary no-match, NOT a fault. Asserted on a root that
+    //    EXISTS (`body`) and on one this resource simply has nothing under, so the no-match arm is
+    //    not accidentally relying on the root being populated.
+    for absent in [vec!["body", "nonexistent"], vec!["metadata", "nope"], vec!["id", "scope"]] {
+        let none = s.list(&cmp(&absent, "x"), Page::default()).await
+            .expect("a valid root with an absent member must not fault").value.unwrap();
+        assert!(none.is_empty(), "{absent:?} simply matches nothing: {none:?}");
+    }
+
+    // 5. ...and a valid rooted path still works, so the validation is not refusing everything.
     let hit = s.list(&cmp(&["body", "status"], "open"), Page::default()).await.unwrap().value.unwrap();
     assert_eq!(hit.len(), 1, "a rooted path still matches");
 
-    // 4. ONE GRAMMAR, ONE VALIDATION — the same rule on `export` and on the write guard, not just
-    //    on `list`. These are separate entry points and each had to be wired.
-    let exp = s.export(&cmp(&["id"], "SHADOW"), None, false, Page::default()).await;
+    // 6. ONE GRAMMAR, ONE VALIDATION — #468 names the three sites in one breath (*"The same grammar
+    //    and roots govern `list`'s `where`, `export`'s `where`, and a write's `precondition`"*).
+    //    These are separate entry points and each had to be wired.
+    let exp = s.export(&cmp(&["nonsense"], "SHADOW"), None, false, Page::default()).await;
     assert!(matches!(exp, Err(BdpError::InvalidParameter { .. })), "export validates too; got {exp:?}");
 
     let guarded = s.put(
         ResourceId::head(Scope::This, Id("fp-a".into())),
         body("Task", r#"{"status":"x"}"#),
-        Guards { precondition: Some(cmp(&["id"], "SHADOW")), ..Default::default() },
+        Guards { precondition: Some(cmp(&["nonsense"], "SHADOW")), ..Default::default() },
     ).await;
     assert!(
         matches!(guarded, Err(BdpError::InvalidParameter { .. })),
         "the write guard's precondition validates too; got {guarded:?}"
     );
+}
+
+/// THE FILTER'S VIEW OF A MEMBER AND THE READ'S VIEW MUST BE ONE DOCUMENT.
+///
+/// #468 made all nine envelope fields filterable, which creates a failure mode the four-root era
+/// could not have: a client reads a representation, takes a value out of it, and filters on that
+/// value. If the filter renders the member even slightly differently from the read — a bare `id`
+/// string where the read returned `{id, rev}`, a timestamp with a space where the read put a `T` —
+/// the filter silently matches nothing. Same instant, different text, and v0 `compare` is LEXICAL.
+///
+/// So this walks the members a client can realistically round-trip and asserts the filter finds the
+/// resource using THE READ'S OWN OUTPUT as the value. It is deliberately not a comparison against
+/// a literal I typed: a literal would pin my idea of the shape, and my idea of the shape is exactly
+/// what was wrong on fs (right name, wrong shape).
+#[tokio::test]
+async fn a_filter_matches_the_value_the_read_returned() {
+    let s = scope();
+    let rid = ResourceId::head(Scope::This, Id("rt-1".into()));
+    s.put(rid.clone(), body("Task", r#"{"status":"open"}"#), Guards::default()).await.unwrap();
+
+    let rep = s.get(&rid, None).await.unwrap().value.unwrap();
+
+    let eq = |segs: &[&str], v: &str| {
+        Filter(vec![ListCondition::Compare {
+            field: FieldPath(segs.iter().map(|x| x.to_string()).collect()),
+            op: CompareOp::Eq,
+            value: RawJson(Bytes::from(format!("\"{v}\"").into_bytes())),
+        }])
+    };
+
+    let created = rep.created_at.as_ref().expect("the read returns createdAt").0.to_string();
+    let committed = rep.provenance.as_ref().expect("the read returns provenance")
+        .committed_at.0.to_string();
+    let cases: Vec<(&str, Vec<&str>, String)> = vec![
+        ("id.id", vec!["id", "id"], rep.id.id.0.to_string()),
+        ("id.rev", vec!["id", "rev"], rep.id.rev.as_ref().unwrap().0.to_string()),
+        ("type", vec!["type"], rep.r#type.0.to_string()),
+        ("createdAt", vec!["createdAt"], created),
+        ("provenance.committedAt", vec!["provenance", "committedAt"], committed),
+        // Read off the representation, not typed in: my first pass hard-coded `"unknown"` here and
+        // the test caught it, because a creating `put` records `create`. A literal pins MY idea of
+        // the value, which is the mistake this test exists to find.
+        ("provenance.inception", vec!["provenance", "inception"], match rep.provenance.as_ref().unwrap().inception {
+            bdp_primitives::Inception::Create => "create",
+            bdp_primitives::Inception::Import => "import",
+            bdp_primitives::Inception::Unknown => "unknown",
+        }.to_string()),
+        ("storageClass", vec!["storageClass"], "durable".to_string()),
+    ];
+    for (name, path, value) in cases {
+        let got = s.list(&eq(&path, &value), Page::default()).await
+            .unwrap_or_else(|e| panic!("{name} must not fault: {e:?}"))
+            .value.unwrap();
+        assert_eq!(
+            got.len(), 1,
+            "filtering on `{name}` = {value:?} — the value the READ returned — found {} resources; \
+             the filter renders this member differently from the read, so a client that \
+             round-trips its own read silently matches nothing",
+            got.len()
+        );
+    }
+
+    // `retired` is absent on a live revision, not `false` — so `missing` selects the live ones and
+    // `has` selects the tombstones. This is the member most easily implemented as a plain `false`,
+    // which would make `missing ["retired"]` select nothing at all.
+    let live = s.list(
+        &Filter(vec![ListCondition::Missing { field: FieldPath(vec!["retired".into()]) }]),
+        Page::default(),
+    ).await.unwrap().value.unwrap();
+    assert_eq!(live.len(), 1, "a live revision carries no `retired` key: {live:?}");
 }
 
 /// `isType` IS ROOT-EXEMPT, and the third arm is the one that matters.

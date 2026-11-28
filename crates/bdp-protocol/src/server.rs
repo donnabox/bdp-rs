@@ -739,10 +739,19 @@ impl<S: BdpScope> Server<S> {
 
     /// `POST /-/create` — 201 with `Location` naming the new resource.
     async fn do_create(&self, req: &HttpRequest) -> HttpResponse {
+        // CLOSEDNESS FIRST, and the order is the whole point. The strict parse below refuses an
+        // undefined member too — `deny_unknown_fields` — but as a deserialization error, which
+        // surfaces as `malformed-request` and is indistinguishable from a genuine syntax error.
+        // #468 pins `invalid-parameter` for a member Core does not define, so the named check runs
+        // first and the strict parse stays behind it as the structural backstop. A body that is
+        // not JSON at all passes through this check untouched and is still `malformed-request`.
+        if let Some(resp) = reject_undefined_envelope_members(&req.body) {
+            return resp;
+        }
         let body: WireCreateBody = match serde_json::from_slice(&req.body) {
             Ok(w) => w,
-            // `create` input is CLOSED, so an unknown envelope member lands here as a refusal
-            // rather than being ignored.
+            // Reached only for a genuine parse failure now, or for an undefined member if the
+            // check above and this struct's field list ever disagree.
             Err(e) => return malformed(&format!("bad create body: {e}")),
         };
         // `retired` IS REFUSED HERE and ignored on `put` — rc2 makes `retired` service-managed,
@@ -750,20 +759,37 @@ impl<S: BdpScope> Server<S> {
         // one member, and the difference is the point: a client cannot FORGE a tombstone at birth,
         // while a `put` round-tripping a representation it read (tombstone or not) is not punished
         // for carrying a field it does not control.
+        // ONE CODE WITH THE OTHERS, and the reason this arm is the unruled one.
+        //
+        // #468 keys the create-refusal on the `serviceManaged`/`computed` ACCESS MODE, not on
+        // envelope membership, and names `id` as exactly why: it "is an envelope member a client
+        // MAY propose at `create` where the scope advertises `clientProposedId`, so a set-wide
+        // reading that refused a proposed id would break that capability". `id` is therefore NOT
+        // service-managed and §472's refusal does not reach it; closedness does not either, since
+        // Core defines the name. So the spec says nothing about a body `id` at `create`.
+        //
+        // This binding carries a proposed id on `?id=` and refuses the body spelling — refusing a
+        // REDUNDANT spelling, not the proposal. That is this lane's choice and it is flagged to
+        // Lydia rather than presented as conformance. The CODE is aligned with the rest so a
+        // client has one handler; if the ruling later says the body may carry a proposed id, this
+        // arm goes away and only this arm does.
         if body.id.is_some() {
-            return malformed(
-                "`id` is not a body member on `create`; a proposed id rides `?id=` and `create` \
-                 input is CLOSED (core.lumen:4)",
+            return refused_member(
+                "id",
+                "is not a body member on `create`; a proposed id rides `?id=` where the scope \
+                 advertises `clientProposedId`",
             );
         }
         if body.storage_class.is_some() {
-            return malformed(
-                "`storageClass` is service-determined and set by the service; `create` refuses it",
+            return refused_member(
+                "storageClass",
+                "is service-determined — how a resource is kept is set by the service, never proposed by a writer",
             );
         }
         if body.retired.is_some() {
-            return malformed(
-                "`retired` is service-managed and minted only by `delete`; `create` refuses it",
+            return refused_member(
+                "retired",
+                "is service-managed and minted only by `delete`; a writer MUST NOT forge a tombstone at birth",
             );
         }
         // AND THE OTHER TWO SERVICE-MANAGED MEMBERS, explicitly rather than incidentally.
@@ -774,13 +800,15 @@ impl<S: BdpScope> Server<S> {
         // they would be silently accepted — the exact trap `retired` is declared to avoid. Found by
         // a peer sweeping the class after I had named it and guarded one member of it.
         if body.provenance.is_some() {
-            return malformed(
-                "`provenance` is service-managed and recorded by the service; `create` refuses it",
+            return refused_member(
+                "provenance",
+                "is service-managed and recorded by the service; a writer MUST NOT forge a provenance at birth",
             );
         }
         if body.created_at.is_some() {
-            return malformed(
-                "`createdAt` is service-managed and stamped at admission; `create` refuses it",
+            return refused_member(
+                "createdAt",
+                "is service-managed and stamped at admission; a writer MUST NOT forge a birth time",
             );
         }
         // The id may be proposed in the query string; the body is only ever the representation.
@@ -811,6 +839,15 @@ impl<S: BdpScope> Server<S> {
     /// `PUT /{id}` — the body is EXACTLY the representation; every guard rides the request line.
     async fn do_put(&self, req: &HttpRequest, id: &str) -> HttpResponse {
         if let Some(resp) = reject_fence_id(id) {
+            return resp;
+        }
+        // `put`'s INPUT IS CLOSED TOO as of #468 — the half of the write model that changed. Same
+        // check and same code as `create`: an undefined envelope member is REFUSED, while a
+        // service-managed one is IGNORED below, so a `get` → `put` round-trip stays safe.
+        //
+        // Ahead of the parse, because `deny_unknown_fields` would otherwise answer it first as a
+        // deserialization error, which surfaces as `malformed-request`.
+        if let Some(resp) = reject_undefined_envelope_members(&req.body) {
             return resp;
         }
         let body: WireCreateBody = match serde_json::from_slice(&req.body) {
@@ -1146,6 +1183,69 @@ fn problem_response(e: &p::BdpError) -> HttpResponse {
 
 fn malformed(detail: &str) -> HttpResponse {
     problem(400, WireProblem::of(400, "malformed-request", "Malformed request", Some(detail.to_string())))
+}
+
+/// The nine envelope members Core DEFINES, for the input-closedness check below. This is the
+/// `rep<T>` member list, not the writable subset — closedness is about whether Core defines the
+/// NAME at all, and a defined-but-read-only member is answered separately (refused on `create`,
+/// ignored on `put`).
+const DEFINED_ENVELOPE_MEMBERS: [&str; 9] = [
+    "id", "authority", "type", "body", "metadata", "provenance", "createdAt", "storageClass",
+    "retired",
+];
+
+/// A member supplied on a write that Core does not allow there: 400 `invalid-parameter`.
+///
+/// NOT `malformed-request`, and the distinction is the whole point of this helper. #468 pins ONE
+/// code for both halves of the write model — *"an envelope member Core does not define is refused
+/// `400` (`invalid-parameter`)"* and a read-only member on `create` *"is refused `400`
+/// (`invalid-parameter`)"*. This lane answered every one of them `malformed-request`: the right
+/// STATUS for the wrong CODE, which a client branching on `code` reads as a syntax error in its own
+/// serializer rather than as "you sent a member you do not control". `malformed-request` stays for
+/// a body that genuinely does not parse.
+fn refused_member(member: &str, detail: &str) -> HttpResponse {
+    problem(
+        400,
+        WireProblem::of(
+            400,
+            "invalid-parameter",
+            "Invalid parameter",
+            Some(format!("`{member}`: {detail}")),
+        ),
+    )
+}
+
+/// INPUT CLOSEDNESS for `create` and `put` — an envelope member Core does not define is REFUSED.
+///
+/// #468 made `put`'s input closed as `create`'s already was. The structural guard is
+/// `#[serde(deny_unknown_fields)]` on `WireCreateBody`, and it was already refusing these — but at
+/// `malformed-request`, because an unknown field surfaces as a deserialization error
+/// indistinguishable from a syntax error. The code is the part the ruling pins, so the check is
+/// done HERE, before the strict parse, where the offending member can be named.
+///
+/// It inspects only TOP-LEVEL keys and deliberately does not reach inside `body`/`metadata`: *"this
+/// does not reach inside `body`/`metadata`, which Core does not interpret"*. A domain type's body
+/// may carry anything, including a property called `storageClass`.
+///
+/// `deny_unknown_fields` is left in place behind this as a backstop rather than removed: two guards
+/// where one is about the CODE and one is structural, and if this list ever drifts from the struct
+/// the strict parse still refuses rather than silently accepting.
+fn reject_undefined_envelope_members(raw: &[u8]) -> Option<HttpResponse> {
+    let v: serde_json::Value = serde_json::from_slice(raw).ok()?;
+    let obj = v.as_object()?;
+    for key in obj.keys() {
+        if !DEFINED_ENVELOPE_MEMBERS.contains(&key.as_str()) {
+            return Some(refused_member(
+                key,
+                &format!(
+                    "is not an envelope member Core defines, and a write's input is CLOSED \
+                     (gastownhall/bdp#468) — it is refused, not ignored. Core defines \
+                     {DEFINED_ENVELOPE_MEMBERS:?}; a domain property belongs inside `body`"
+                ),
+            ));
+        }
+    }
+    None
 }
 
 fn bad_param(name: &str, detail: &str) -> HttpResponse {

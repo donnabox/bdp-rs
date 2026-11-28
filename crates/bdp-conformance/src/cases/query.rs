@@ -5,7 +5,7 @@
 //! from every other case's without needing a private scope.
 
 use bdp_primitives::{
-    Guards,
+    BdpError, Guards, StorageClass,
     ChangeOp, CompareOp, FieldPath, Id, ListCondition, Filter, Page, PrimitiveCapabilities, RawJson,
     ResolvedResource, Resource, ResourceId, Scope, Selector, CHANGEFEED_ID,
 };
@@ -105,21 +105,25 @@ fn list_conjunction_filter<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, O
     })
 }
 
-/// Every root member core.lumen L1243 names is addressable by a filter.
+/// EVERY ROOT MEMBER IS ADDRESSABLE BY A FILTER — and now there are nine of them.
 ///
-/// L1243 is normative and already on main: "Field paths are root-addressed `FieldPath` ARRAYS
-/// (`["body","status"]`, `["metadata","x"]`, `["type"]`) — ... the first segment selects the root
-/// member (`body`/`metadata`/`type`/`authority`)". Only `body` and `metadata` were ever exercised,
-/// by this module and by every precondition case, so on two of three backends `["type"]` and
-/// `["authority","id"]` matched NOTHING and a green grid said otherwise. Each root is conjoined
-/// with the marker so the filter is isolated to this case's own resource.
+/// Donna ruled the set 2026-11-28 (gastownhall/bdp#468): the filterable roots are EXACTLY the
+/// closed `rep<T>` envelope — `id`, `authority`, `type`, `body`, `metadata`, `provenance`,
+/// `createdAt`, `storageClass`, `retired`. Before the ruling this case pinned four and explicitly
+/// declined to pin the other half, because neither four nor nine was derivable from a tagged
+/// normative line. It is derivable now, so the case asserts it.
 ///
-/// WHAT THIS CASE DOES NOT PIN, and deliberately:
-///   * a first segment that is NOT a root member (`["status"]`) — fs no-matches, inmem and postgres
-///     fall back to body-relative, and which is correct is an open ruling;
-///   * whether the root set is CLOSED to these four or extends to the representation's other
-///     top-level members (`id`, `createdAt`, which fs allows) — the same ruling's second half.
-/// Asserting either would freeze an answer nobody has given yet.
+/// THE CASE DRIVES OFF A READ, not off literals. The invariant that matters to a client is: take a
+/// value out of a representation you just read, filter on it, get that resource back. Every
+/// member's value therefore comes from `get`, and a member the read did not return is SKIPPED
+/// rather than guessed — which is also what makes one case work across subjects with different
+/// models (an `Unversioned` scope returns no `id.rev`; a scope that mints no tombstones returns no
+/// `retired`).
+///
+/// A literal would pin the author's idea of each shape, and the author's idea of the shape is
+/// precisely what was wrong in this lane: `bdp-fs` resolved `["id"]` to a bare id STRING where the
+/// wire's `id` is `{scope?, id, rev?}` — the right NAME to the wrong SHAPE, which a four-root case
+/// could never see and a literal-valued nine-root case would have hard-coded around.
 fn filter_addresses_named_roots<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome> {
     Box::pin(async move {
         let marker = ctx.id("mk").0.to_string();
@@ -134,27 +138,182 @@ fn filter_addresses_named_roots<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<
             json!({"marker": marker.clone()}),
         );
         tri!(need(s.put(rid.clone(), body, Guards::default()).await, "put"));
+        let rep = tri!(need(s.get(&rid, None).await, "get"));
 
         let marker_cond =
             ListCondition::Compare { field: fp(&["body", "marker"]), op: CompareOp::Eq, value: raw(json!(marker)) };
 
-        for (label, field, want) in [
-            ("body", fp(&["body", "status"]), json!("open")),
-            ("metadata", fp(&["metadata", "marker"]), json!(marker.clone())),
-            ("type", fp(&["type"]), json!("issue")),
-            ("authority", fp(&["authority", "id"]), json!("BeadType:issue")),
-        ] {
+        // Each entry is (label, path, the value THE READ returned). `None` ⇒ the read did not
+        // carry that member on this subject, so there is nothing to round-trip and it is skipped.
+        let mut probes: Vec<(&str, Vec<&str>, Option<Value>)> = vec![
+            ("body", vec!["body", "status"], Some(json!("open"))),
+            ("metadata", vec!["metadata", "marker"], Some(json!(marker.clone()))),
+            ("type", vec!["type"], Some(json!(rep.r#type.0.to_string()))),
+            ("id.id", vec!["id", "id"], Some(json!(rep.id.id.0.to_string()))),
+            ("id.rev", vec!["id", "rev"], rep.id.rev.as_ref().map(|r| json!(r.0.to_string()))),
+            (
+                "authority.id",
+                vec!["authority", "id"],
+                rep.authority.as_ref().map(|a| json!(a.id.0.to_string())),
+            ),
+            (
+                "createdAt",
+                vec!["createdAt"],
+                rep.created_at.as_ref().map(|c| json!(c.0.to_string())),
+            ),
+            (
+                "provenance.committedAt",
+                vec!["provenance", "committedAt"],
+                rep.provenance.as_ref().map(|pr| json!(pr.committed_at.0.to_string())),
+            ),
+            (
+                "storageClass",
+                vec!["storageClass"],
+                rep.storage_class.map(|sc| json!(match sc {
+                    StorageClass::Durable => "durable",
+                    StorageClass::Ephemeral => "ephemeral",
+                    StorageClass::Intrinsic => "intrinsic",
+                })),
+            ),
+        ];
+        probes.retain(|(_, _, v)| v.is_some());
+
+        let mut exercised = 0usize;
+        for (label, path, want) in &probes {
+            let want = want.clone().unwrap();
             let filter = Filter(vec![
                 marker_cond.clone(),
-                ListCondition::Compare { field, op: CompareOp::Eq, value: raw(want.clone()) },
+                ListCondition::Compare { field: fp(path), op: CompareOp::Eq, value: raw(want.clone()) },
             ]);
             let ids = tri!(need(s.list(&filter, Page::default()).await, &format!("list(root {label})")));
             if !ids.iter().any(|i| i.id == rid.id) {
                 return Outcome::Fail(format!(
-                    "a filter on the `{label}` root did not reach the resource; L1243 names it a root \
-                     member, so `{want}` must match (got {ids:?})"
+                    "a filter on the `{label}` root did not reach the resource. #468 makes it \
+                     one of the nine addressable roots, and {want} is the value THIS SUBJECT'S OWN \
+                     `get` just returned for it — so the filter renders the member differently \
+                     from the read, and a client that round-trips its own read matches nothing \
+                     (got {ids:?})"
                 ));
             }
+            exercised += 1;
+        }
+
+        // `retired` is absent on a live revision rather than `false`, so `missing` is how it is
+        // addressed — and a subject that implements it as a plain `false` selects nothing here.
+        let live = Filter(vec![
+            marker_cond.clone(),
+            ListCondition::Missing { field: fp(&["retired"]) },
+        ]);
+        let ids = tri!(need(s.list(&live, Page::default()).await, "list(missing retired)"));
+        if !ids.iter().any(|i| i.id == rid.id) {
+            return Outcome::Fail(format!(
+                "`missing [\"retired\"]` did not reach a LIVE resource. `retired?: bool` is \
+                 absent on a live revision, not `false`, so this is how the root is addressed \
+                 (got {ids:?})"
+            ));
+        }
+
+        // A floor, not a formality: the probe list is built from what the read returned, so a
+        // subject whose read went quiet would silently shrink this case to `body` + `metadata` and
+        // still pass every assertion above. That is the shape of the bug this case was widened to
+        // catch, so the count is pinned.
+        if exercised < 4 {
+            return Outcome::Fail(format!(
+                "only {exercised} roots were exercisable — the read returned too few envelope \
+                 members for this case to mean anything. body/metadata/type/id.id are present on \
+                 every subject"
+            ));
+        }
+        Outcome::Pass
+    })
+}
+
+/// THE ROOT SET IS CLOSED, AND A FILTER ON `["id"]` NAMES IDENTITY — NEVER A BODY MEMBER.
+///
+/// The second half of #468, and the half with a victim: *"A first segment that is not one of those
+/// fields faults `400` (`invalid-parameter`) — a malformed filter, not an unsatisfied one — and a
+/// scope MUST NOT resolve it against the body (so a filter on `["id"]` names the resource's
+/// identity, never a body member called `id`)."*
+///
+/// This lane had BOTH silent alternatives live and measured them, which is what the ruling was made
+/// on: two backends fell through to body-relative, so a caller filtering on identity was silently
+/// shadowed by payload content; one no-matched. `["nonsense"]` agreed across all three only because
+/// no body carried that member — agreement by accident, which is why this case puts an `id` member
+/// IN the body and asserts the two outcomes separately:
+///   1. `["status"]` (a real BODY member, unrooted) must FAULT, not quietly resolve;
+///   2. `["id"]` must not fault AND must not match the body's `id` value.
+/// An implementation that only added the five new names to its accept-list passes (1) and fails
+/// (2), which is the whole reason they are different assertions.
+fn filter_root_set_is_closed<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome> {
+    Box::pin(async move {
+        let marker = ctx.id("mk").0.to_string();
+        let rid = ctx.rid("closed");
+        let shadow = format!("SHADOW-{marker}");
+        let body = ctx.body(
+            "issue",
+            json!({"status": "open", "marker": marker.clone(), "id": shadow.clone()}),
+            json!({}),
+        );
+        tri!(need(s.put(rid.clone(), body, Guards::default()).await, "put"));
+
+        let eq = |path: &[&str], v: Value| {
+            Filter(vec![ListCondition::Compare { field: fp(path), op: CompareOp::Eq, value: raw(v) }])
+        };
+
+        // 1. A non-member first segment faults. `status` is a real member of the body, so a
+        //    body-relative fall-through would resolve it and answer about the wrong thing.
+        //
+        //    THE FAULT'S `param` IS NOT ASSERTED, deliberately. `BdpError::InvalidParameter`
+        //    carries a `param`, but `Problem.param` is a wire EXTENSION member still held pending
+        //    the 0.2.4 `capability: <op>.<field>` convergence, so it does not survive a protocol
+        //    hop: the direct subjects report `param: "where"` while the protocol and mixed subjects
+        //    report `param: ""` with the name folded into the detail. Asserting it would fail six
+        //    of nine subjects over a wire member nobody has ruled yet. The CODE is the conformance
+        //    surface; `param` is a local nicety until 0.2.4 says otherwise.
+        for bad in [vec!["status"], vec!["nonsense"], vec!["rev"]] {
+            match s.list(&eq(&bad, json!("open")), Page::default()).await {
+                Err(BdpError::InvalidParameter { .. }) => {}
+                other => {
+                    return Outcome::Fail(format!(
+                        "a filter rooted at {bad:?} must fault 400 `invalid-parameter` (#468: a \
+                         malformed filter, not an unsatisfied one). Got {other:?} — a scope that \
+                         no-matches here hides a client bug, and one that resolves it against the \
+                         body answers about a different member entirely"
+                    ))
+                }
+            }
+        }
+
+        // 1b. THE SAME RULE ON THE WRITE GUARD. #468 names the three sites in one breath — "The
+        //     same grammar and roots govern `list`'s `where`, `export`'s `where`, and a write's
+        //     `precondition`" — and they are separate entry points that each have to be wired.
+        //     This arm exists because `bdp-postgres` validated `list` and `export` and not the
+        //     write guard, so a precondition naming a non-member root went straight to SQL
+        //     lowering. A rule added to two of three sites is a rule the third quietly disagrees
+        //     with, and only a portable case says so for every subject at once.
+        let guarded = s.put(
+            rid.clone(),
+            ctx.body("issue", json!({"status": "x"}), json!({})),
+            Guards { precondition: Some(eq(&["nonsense"], json!("open"))), ..Default::default() },
+        ).await;
+        if !matches!(guarded, Err(BdpError::InvalidParameter { .. })) {
+            return Outcome::Fail(format!(
+                "a write guard's `precondition` rooted at [\"nonsense\"] must fault 400 \
+                 `invalid-parameter`, exactly as `list`'s `where` does — #468 governs all three \
+                 filter sites with one rule. Got {guarded:?}"
+            ));
+        }
+
+        // 2. `["id"]` is a VALID root, so it must not fault — and it must name the identity, so it
+        //    must not match the body member either. Both halves, separately.
+        let got = tri!(need(s.list(&eq(&["id"], json!(shadow.clone())), Page::default()).await, "list(id)"));
+        if got.iter().any(|i| i.id == rid.id) {
+            return Outcome::Fail(format!(
+                "a filter on `[\"id\"]` matched the BODY member `id` ({shadow:?}). #468: it \
+                 names the resource's identity, never a body member called `id` — the body \
+                 fall-through is still live and a caller filtering on identity is shadowed by \
+                 payload content"
+            ));
         }
         Outcome::Pass
     })
@@ -348,7 +507,8 @@ pub fn cases() -> Vec<Case> {
     vec![
         Case { id: "query/list-returns-matching-ids", requires: r(&[List, Put]), run: list_returns_matching_ids },
         Case { id: "query/list-conjunction-filter", requires: r(&[List, Put]), run: list_conjunction_filter },
-        Case { id: "query/filter-addresses-named-roots", requires: r(&[List, Put]), run: filter_addresses_named_roots },
+        Case { id: "query/filter-addresses-named-roots", requires: r(&[List, Put, Get]), run: filter_addresses_named_roots },
+        Case { id: "query/filter-root-set-is-closed", requires: r(&[List, Put]), run: filter_root_set_is_closed },
         Case { id: "query/list-paging-limit", requires: r(&[List, Put]), run: list_paging_limit },
         Case {
             id: "query/changes-records-put",

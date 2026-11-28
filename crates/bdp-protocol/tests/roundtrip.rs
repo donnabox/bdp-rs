@@ -599,7 +599,20 @@ async fn a_closed_create_body_refuses_an_unknown_envelope_member() {
         )
         .await;
         assert_eq!(bad.status, 400, "{:?}", bad.json());
-        assert_eq!(bad.code(), "malformed-request");
+        // `invalid-parameter` since gastownhall/bdp#468 (Donna, 2026-11-28), which pins the code
+        // for input closedness on BOTH ops: "an envelope member Core does not define is refused
+        // `400` (`invalid-parameter`), not ignored". The status was already right; the code was
+        // `malformed-request` because closedness was enforced incidentally, by
+        // `deny_unknown_fields`, and an unknown field is a deserialization error. A client
+        // branching on `code` was told to look for a bug in its own serializer.
+        assert_eq!(bad.code(), "invalid-parameter", "{:?}", bad.json());
+        // ...and the member is NAMED, which an unknown-field parse error could not do while the
+        // refusal came out of serde.
+        let detail = bad.json().get("detail").and_then(Value::as_str).unwrap_or_default().to_string();
+        assert!(
+            detail.contains("properties"),
+            "the refusal must name the offending member: {detail:?}"
+        );
         // Nothing was created.
         assert_eq!(raw(&host, "GET", "/closed-1", None, "").await.status, 404);
     })
@@ -1783,9 +1796,14 @@ async fn create_refuses_service_managed_members_explicitly_but_accepts_a_propose
             ("createdAt",  r#"{"type":"issue","body":{},"createdAt":"2026-01-01T00:00:00Z"}"#),
         ] {
             let r = raw(&host, "POST", "/-/create", Some("application/json"), body).await;
+            // `invalid-parameter`, NOT `malformed-request`, since gastownhall/bdp#468 (Donna,
+            // 2026-11-28): a read-only member supplied on `create` "is refused `400`
+            // (`invalid-parameter`)". The status never moved; the CODE did, and the code is what a
+            // client branches on — `malformed-request` told it to go look for a bug in its own
+            // serializer.
             assert_eq!(
                 (r.status, r.code().as_str()),
-                (400, "malformed-request"),
+                (400, "invalid-parameter"),
                 "create must refuse `{member}`: {:?}",
                 r.json()
             );
@@ -1912,27 +1930,84 @@ async fn a_body_id_is_ignored_when_it_matches_the_url_and_faults_when_it_does_no
     .await;
 }
 
-/// `create` refuses all five service-set envelope members, including the two that were previously
-/// refused only because `deny_unknown_fields` did not recognise them.
+/// EVERY WRITE REFUSAL CARRIES ONE CODE — `invalid-parameter` — AND THE COUNT IS PINNED.
+///
+/// #468 (Donna, 2026-11-28) pins a single code across both halves of the write model: a read-only
+/// member on `create`, and an undefined envelope member on EITHER `create` or `put` (put's input
+/// became closed in the same ruling). This lane answered all of them `malformed-request` — the
+/// right status for the wrong code.
+///
+/// THIS TEST IS ALSO THE ANSWER TO A SCANNER PROBLEM, and that is deliberate. The refusals share
+/// one emit helper (`refused_member`), so a check that counts emit sites by reading LITERAL
+/// (status, code) pairs out of the source sees ONE site here, not seven — a peer lost two sites
+/// to exactly that collapse. The fix is not to scatter the literal back across seven arms, which
+/// is how six arms drift from the seventh: it is to pin the behaviour of every arm and the COUNT
+/// of arms here, where the assertion is about what the binding answers rather than about what its
+/// source text looks like. A behavioural enumeration is what a registry check should read.
 #[tokio::test]
 async fn create_refuses_every_service_set_envelope_member_explicitly() {
     with_raw(|host| async move {
-        for (member, frag) in [
+        // The service-managed four, plus `id`. #468 keys the create-refusal on the
+        // `serviceManaged`/`computed` ACCESS MODE and not on envelope membership, and names `id`
+        // as the reason why: it "is an envelope member a client MAY propose at `create` where the
+        // scope advertises `clientProposedId`". This binding carries a proposed id on `?id=` (the
+        // control below proves that path works), so refusing it in the BODY refuses a redundant
+        // spelling rather than the proposal itself — but that refusal is this lane's own choice,
+        // not something #468 states. Flagged to Lydia; the arm asserts today's behaviour and says
+        // so rather than claiming the ruling requires it.
+        let refusals: [(&str, &str); 6] = [
             ("id", r#""id":{"id":"x"}"#),
             ("storageClass", r#""storageClass":"durable""#),
             ("retired", r#""retired":true"#),
             ("provenance", r#""provenance":{}"#),
             ("createdAt", r#""createdAt":"2026-01-01T00:00:00Z""#),
-        ] {
+            // CLOSEDNESS: a member Core does not define at all. Refused, not ignored.
+            ("undefined-member", r#""frobnicate":1"#),
+        ];
+        for (member, frag) in refusals {
             let b = format!(r#"{{"type":"issue","body":{{}},{frag}}}"#);
             let r = raw(&host, "POST", "/-/create?id=c1", Some("application/json"), &b).await;
             assert_eq!(
                 (r.status, r.code().as_str()),
-                (400, "malformed-request"),
-                "`create` must refuse the service-set `{member}`: {:?}",
+                (400, "invalid-parameter"),
+                "`create` must refuse `{member}` at 400 `invalid-parameter` (#468 pins one code \
+                 for the whole write model): {:?}",
                 r.json()
             );
         }
+        assert_eq!(
+            refusals.len(), 6,
+            "the refusal set is pinned at six arms. They share one emit helper, so this count is \
+             the only thing standing between a dropped arm and a check that counts source literals \
+             and sees one site either way"
+        );
+
+        // `put` IS CLOSED TOO as of #468, and only for UNDEFINED members: a service-managed member
+        // on `put` is IGNORED, never faulted, so a `get` → `put` round-trip stays safe. Both
+        // halves, because a binding that refused the second would break the round-trip the ruling
+        // exists to protect.
+        let r = raw(&host, "POST", "/-/create?id=p1", Some("application/json"),
+                    r#"{"type":"issue","body":{}}"#).await;
+        assert_eq!(r.status, 201, "seed for the put arms: {:?}", r.json());
+
+        let r = raw(&host, "PUT", "/p1", Some("application/json"),
+                    r#"{"type":"issue","body":{},"frobnicate":1}"#).await;
+        assert_eq!(
+            (r.status, r.code().as_str()),
+            (400, "invalid-parameter"),
+            "`put`'s input is CLOSED as of #468 — an undefined envelope member is refused, not \
+             ignored, at the same code `create` gives: {:?}",
+            r.json()
+        );
+
+        let r = raw(&host, "PUT", "/p1", Some("application/json"),
+                    r#"{"type":"issue","body":{},"retired":true,"createdAt":"2026-01-01T00:00:00Z","storageClass":"durable","provenance":{}}"#).await;
+        assert_eq!(
+            r.status, 200,
+            "a service-managed member on `put` is IGNORED, never faulted (#468 keeps 472's \
+             round-trip safety): {:?}",
+            r.json()
+        );
 
         // The control: without any of them the same create succeeds, so the five assertions above
         // are about those members and not about a body this route rejects for another reason.

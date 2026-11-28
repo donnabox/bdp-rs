@@ -293,24 +293,49 @@ pub struct FieldPath(pub Vec<String>);
 #[derive(Clone, Debug, Default)]
 pub struct Filter(pub Vec<ListCondition>);
 
-/// The four addressable roots of a representation, closed (core.lumen:1281): *"the first segment
-/// selects the root member (`body`/`metadata`/`type`/`authority`), consistent with root-addressed
-/// `patch`/`selector`."* `patch` spells the corollary — those four are addressable "and the rest is
-/// read-only" — so `id`, `createdAt` and `revision` are present in a representation and are NOT
-/// addressable roots.
-pub const ADDRESSABLE_ROOTS: [&str; 4] = ["body", "metadata", "type", "authority"];
+/// The NINE addressable roots of a representation: EXACTLY the closed `rep<T>` envelope.
+///
+/// Donna-ruled 2026-11-28 (gastownhall/bdp#468, `listCondition`), which replaced the four-name
+/// parenthetical this lane used to cite: *"the first segment names a root member: one of the
+/// resource's CLOSED envelope fields (`id`, `authority`, `type`, `body`, `metadata`, `provenance`,
+/// `createdAt`, `storageClass`, `retired`)"*, and *"The filterable roots are EXACTLY that closed
+/// envelope."*
+///
+/// The old four-name reading was NOT a misreading of a clear line — core.lumen:1282's parenthetical
+/// had no closing word, so neither four nor nine was derivable from a tagged normative line, and
+/// exactly one `/// normative:` line in the whole document spoke to filter roots at all. The ruling
+/// is what closed it; this list is the ruling, not an inference from the shape of a list.
+///
+/// ORDER IS THE ENVELOPE'S, not alphabetical, so this reads against `rep<T>` member by member.
+pub const ADDRESSABLE_ROOTS: [&str; 9] = [
+    "id",
+    "authority",
+    "type",
+    "body",
+    "metadata",
+    "provenance",
+    "createdAt",
+    "storageClass",
+    "retired",
+];
 
 impl Filter {
     /// Reject a `FieldPath` whose FIRST SEGMENT is not one of [`ADDRESSABLE_ROOTS`].
     ///
-    /// Lydia's adjudication (2026-11-27, to Donna for ratification): fault `invalid-parameter`
-    /// (400) — not a silent no-match, not a body-relative fall-through. **A filter naming a
-    /// non-existent root is almost always a client bug** (they believe `id` is filterable; it is
-    /// not), and every silent option turns that bug into a wrong answer. This lane had both silent
-    /// options live and measured them: `bdp-inmem` fell through to body-relative, so `["id"]` read
-    /// a body member named `id` and a caller filtering on identity was **shadowed by payload
-    /// content**; `bdp-fs` navigated a literal envelope, so it RESOLVED `["id"]`/`["createdAt"]` —
-    /// two roots 1281's closed enumeration denies. Both non-conformant, in opposite directions.
+    /// RATIFIED 2026-11-28 (Donna, gastownhall/bdp#468) on both halves at once — the FAULT and the
+    /// SET. A non-member first segment faults `invalid-parameter` (400), *"a malformed filter, not
+    /// an unsatisfied one"*, and *"a scope MUST NOT resolve it against the body (so a filter on
+    /// `["id"]` names the resource's identity, never a body member called `id`)"*.
+    ///
+    /// The ruling went the way this lane did NOT predict, and the record is worth keeping straight:
+    /// both silent options were live here and both were measured. `bdp-inmem` fell through to
+    /// body-relative, so `["id"]` read a body member named `id` and a caller filtering on identity
+    /// was **shadowed by payload content** — that one the ruling kills outright. `bdp-fs` navigated
+    /// a literal envelope, so it RESOLVED `["id"]`/`["createdAt"]`, which the four-name reading
+    /// called non-conformant and the ruling calls CORRECT. fs was right about which names resolve
+    /// and wrong only about the SHAPE it resolved them to (a bare `id` string, where the wire's
+    /// `id` is `{scope?, id, rev?}`). An impl can be non-conformant in the direction the spec was
+    /// about to move.
     ///
     /// `["nonsense"]` agreed across both only because no body carried that member, which is
     /// agreement by accident: add one and they diverge. A filter that silently answers about the
@@ -350,9 +375,11 @@ impl Filter {
                         param: "where".into(),
                         detail: format!(
                             "`{seg}` is not an addressable root: a field path's first segment \
-                             selects one of {:?} (core.lumen:1281). Members such as `id`, \
-                             `createdAt` and `revision` are present in a representation but are \
-                             not addressable.",
+                             names one of the resource's closed envelope fields {:?} \
+                             (gastownhall/bdp#468). The list is EXHAUSTIVE — every name it \
+                             refuses is refused, and `{seg}` is not resolved against the body. A \
+                             valid root whose named sub-member is absent is a no-match, not this \
+                             fault.",
                             ADDRESSABLE_ROOTS
                         ),
                     })
