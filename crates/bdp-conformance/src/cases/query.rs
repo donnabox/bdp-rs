@@ -284,26 +284,6 @@ fn filter_root_set_is_closed<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a,
             }
         }
 
-        // 1b. THE SAME RULE ON THE WRITE GUARD. #468 names the three sites in one breath — "The
-        //     same grammar and roots govern `list`'s `where`, `export`'s `where`, and a write's
-        //     `precondition`" — and they are separate entry points that each have to be wired.
-        //     This arm exists because `bdp-postgres` validated `list` and `export` and not the
-        //     write guard, so a precondition naming a non-member root went straight to SQL
-        //     lowering. A rule added to two of three sites is a rule the third quietly disagrees
-        //     with, and only a portable case says so for every subject at once.
-        let guarded = s.put(
-            rid.clone(),
-            ctx.body("issue", json!({"status": "x"}), json!({})),
-            Guards { precondition: Some(eq(&["nonsense"], json!("open"))), ..Default::default() },
-        ).await;
-        if !matches!(guarded, Err(BdpError::InvalidParameter { .. })) {
-            return Outcome::Fail(format!(
-                "a write guard's `precondition` rooted at [\"nonsense\"] must fault 400 \
-                 `invalid-parameter`, exactly as `list`'s `where` does — #468 governs all three \
-                 filter sites with one rule. Got {guarded:?}"
-            ));
-        }
-
         // 2. `["id"]` is a VALID root, so it must not fault — and it must name the identity, so it
         //    must not match the body member either. Both halves, separately.
         let got = tri!(need(s.list(&eq(&["id"], json!(shadow.clone())), Page::default()).await, "list(id)"));
@@ -316,6 +296,84 @@ fn filter_root_set_is_closed<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a,
             ));
         }
         Outcome::Pass
+    })
+}
+
+/// THE SAME ROOT RULE ON `export`'s `where` — the second of #468's three filter sites.
+///
+/// *"The same grammar and roots govern `list`'s `where`, `export`'s `where`, and a write's
+/// `precondition`."* Three separate entry points, each of which has to be wired, and a rule added
+/// to two of them is a rule the third quietly disagrees with. Gated on the `Export` capability, so
+/// a subject that does not offer export reports a SKIP with a reason rather than passing because
+/// the site is not there.
+fn filter_root_fault_on_export_where<'a>(s: &'a dyn Subject, _ctx: &'a Ctx) -> BoxFut<'a, Outcome> {
+    Box::pin(async move {
+        let bad = Filter(vec![ListCondition::Compare {
+            field: fp(&["nonsense"]),
+            op: CompareOp::Eq,
+            value: raw(json!("x")),
+        }]);
+        match s.export(&bad, None, false, Page::default()).await {
+            Err(BdpError::InvalidParameter { .. }) => Outcome::Pass,
+            other => Outcome::Fail(format!(
+                "`export`'s `where` must validate roots exactly as `list`'s does and fault 400 \
+                 `invalid-parameter` on a non-member first segment (#468 governs all three filter \
+                 sites with one rule). Got {other:?}"
+            )),
+        }
+    })
+}
+
+/// THE SAME ROOT RULE ON A WRITE'S `precondition` — the third site, and the one that was broken.
+///
+/// `bdp-postgres` validated `list` and `export` and NOT the write guard, so a precondition naming a
+/// non-member root went straight to SQL lowering instead of the ruled 400. That is why this is its
+/// own case rather than an arm of another: a subject that simply LACKS the guard must report the
+/// site ABSENT, not satisfy the obligation by not having one. Connie's point, and she is right —
+/// had this ridden along inside the closed-set case, a lane with no state guard would pass at
+/// 2-of-3 sites while exactly the third was the broken one, and the failure would be invisible
+/// anywhere it was not already wired.
+///
+/// There is no `CapKind` for `precondition` — it is a sub-flag of `PutCaps`, not a primitive — so
+/// the harness cannot gate this case by `requires` and the gate is read here, returning a reported
+/// `Skip` rather than a silent `Pass`.
+fn filter_root_fault_on_write_precondition<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome> {
+    Box::pin(async move {
+        let advertises = s.capabilities().into_iter().any(|c| match c {
+            PrimitiveCapabilities::Put(p) => p.precondition,
+            _ => false,
+        });
+        if !advertises {
+            return Outcome::Skip(
+                "this subject advertises no `precondition` state guard on `put`, so the third \
+                 filter site does not exist here — reported absent rather than satisfied by its \
+                 absence"
+                    .into(),
+            );
+        }
+        let rid = ctx.rid("preroot");
+        tri!(need(
+            s.put(rid.clone(), ctx.body("issue", json!({"status": "open"}), json!({})), Guards::default()).await,
+            "put(seed)"
+        ));
+        let bad = Filter(vec![ListCondition::Compare {
+            field: fp(&["nonsense"]),
+            op: CompareOp::Eq,
+            value: raw(json!("open")),
+        }]);
+        let guarded = s.put(
+            rid.clone(),
+            ctx.body("issue", json!({"status": "x"}), json!({})),
+            Guards { precondition: Some(bad), ..Default::default() },
+        ).await;
+        match guarded {
+            Err(BdpError::InvalidParameter { .. }) => Outcome::Pass,
+            other => Outcome::Fail(format!(
+                "a write guard's `precondition` rooted at [\"nonsense\"] must fault 400 \
+                 `invalid-parameter`, exactly as `list`'s `where` does — this subject ADVERTISES \
+                 the guard, so the site exists and the rule reaches it. Got {other:?}"
+            )),
+        }
     })
 }
 
@@ -509,6 +567,8 @@ pub fn cases() -> Vec<Case> {
         Case { id: "query/list-conjunction-filter", requires: r(&[List, Put]), run: list_conjunction_filter },
         Case { id: "query/filter-addresses-named-roots", requires: r(&[List, Put, Get]), run: filter_addresses_named_roots },
         Case { id: "query/filter-root-set-is-closed", requires: r(&[List, Put]), run: filter_root_set_is_closed },
+        Case { id: "query/filter-root-fault-on-export-where", requires: r(&[Export]), run: filter_root_fault_on_export_where },
+        Case { id: "query/filter-root-fault-on-write-precondition", requires: r(&[Put]), run: filter_root_fault_on_write_precondition },
         Case { id: "query/list-paging-limit", requires: r(&[List, Put]), run: list_paging_limit },
         Case {
             id: "query/changes-records-put",
