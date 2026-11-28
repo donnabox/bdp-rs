@@ -882,10 +882,20 @@ impl<S: BdpScope> Server<S> {
                 // THE PREFIX ARM IS DECLINED, and the tagged shape is what makes declining honest.
                 // `BdpScope::create` takes an exact `Id` and no backend here mints a leaf under a
                 // prefix, so this scope does exact proposals only — and because the arm is TAGGED,
-                // it can say so precisely instead of guessing from which field arrived. Donna kept
-                // `clientProposedId` a single bool covering both arms, so a client cannot discover
-                // this from the advertisement; that discoverability gap is the open question I
-                // raised and it is hers, not something to paper over here.
+                // it can say so precisely instead of guessing from which field arrived.
+                //
+                // CONFORMANT BY TEXT, not merely defensible. `CreateCaps.clientProposedId` is "one
+                // bool across both RequestedId arms — a scope advertising `true` MAY support a
+                // subset (e.g. `exact` but not `prefix`) and declines an unsupported arm `400`;
+                // per-arm support is discovered by proposing" (core.lumen:1767, #472 at 04e3c9a2).
+                // So declining an arm is the sanctioned behaviour and this refusal IS the discovery
+                // channel the spec names.
+                //
+                // That line also records the bool's one accepted cost — a prefix-minting scope and
+                // an exact-only scope advertise identically — where a future revisit of the flag
+                // would read it. This comment used to say the gap was an open question of mine;
+                // it was ruled, and the ruling went to the subset rule rather than to splitting
+                // the flag.
                 "prefix" => {
                     return bad_param(
                         "requestedId",
