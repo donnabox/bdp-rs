@@ -268,7 +268,7 @@ fn a_guard_the_store_does_not_advertise_is_refused_and_advertised_as_absent() {
         &["bd", "put", "a1", "--type", "issue", "--body", r#"{"n":2}"#, "--if-revision", "r1"],
     );
     // 400 `invalid-parameter`, not 422: an advertised-false write guard is not a bound a smaller
-    // request clears (ae703386).
+    // request clears (ea2495c6 + ae703386).
     fails_with(&o, 400, "invalid-parameter");
 
     // `ifRevision`, NOT `ifMatch` — rc2's cap keys are the SEMANTIC names (`PutCaps.ifRevision`,

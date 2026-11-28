@@ -847,7 +847,7 @@ fn rhs_text(v: &RawJson) -> String {
 
 /// Does `row` satisfy one `ListCondition`? Mirrors pg's lowering: Compare/Matches use `#>>` text
 /// comparison; Has/Missing test presence; IsType is the kind-path prefix. An unadvertised kind is
-/// `InvalidParameter` (400, ae703386); an unwired sub-option (Glob/In) is `Unprocessable` —
+/// `InvalidParameter` (400, ea2495c6 + ae703386); an unwired sub-option (Glob/In) is `Unprocessable` —
 /// exactly as pg emits.
 fn matches_condition(
     props: &serde_json::Value,
@@ -898,7 +898,7 @@ fn matches_condition(
             }
         }
         // a condition KIND beyond the advertised set (Compare/Matches/Has/Missing/IsType) is
-        // OUT OF VOCABULARY, not over a bound — 400 `invalid-parameter` (ae703386), not
+        // OUT OF VOCABULARY, not over a bound — 400 `invalid-parameter` (ea2495c6 + ae703386), not
         // not_implemented and not a generic payload error.
         //
         // `capability: "list"` IS CORRECT FOR EVERY CALLER, which is worth stating because it
@@ -923,7 +923,7 @@ fn matches_condition(
         other => {
             // Outside the advertised vocabulary, not past a bound: dropping the condition is the
             // only fix and no smaller request succeeds, so 400 `invalid-parameter` and not 422
-            // `limit-exceeded` (Donna, ae703386; core.lumen:1457, :2082).
+            // `limit-exceeded` (Donna, ea2495c6 + ae703386; core.lumen:1457, :2082).
             return Err(BdpError::InvalidParameter {
                 param: "where".into(),
                 detail: format!(
@@ -1445,7 +1445,7 @@ impl BdpScope for InMemScope {
         // guarantee transport-dependent.
         if selector.is_some() {
             // An advertised-false option on an offered primitive: the caller omits `select`, so
-            // 400 `invalid-parameter` and not 422 `limit-exceeded` (Donna, ae703386;
+            // 400 `invalid-parameter` and not 422 `limit-exceeded` (Donna, ea2495c6 + ae703386;
             // core.lumen:1457).
             return Err(BdpError::InvalidParameter {
                 param: "select".into(),
@@ -1550,7 +1550,7 @@ impl BdpScope for InMemScope {
         // would have found it and a protocol-only suite would have called it conformant.
         if selector.is_some() {
             // `RevisionsCaps` carries no selector field at all, so none is advertised and the
-            // caller omits `select`: 400 `invalid-parameter`, not 422 (Donna, ae703386;
+            // caller omits `select`: 400 `invalid-parameter`, not 422 (Donna, ea2495c6 + ae703386;
             // core.lumen:1457). `revisions` declares [400,404] and never 422, so the old code
             // answered a status its own operation does not declare.
             return Err(BdpError::InvalidParameter {
@@ -1741,7 +1741,7 @@ impl BdpScope for InMemScope {
         reject_partial_restore(records)?;
         if strategy.id_root.is_some() {
             // `idRoot` is a caller field this scope does not offer. No smaller stream succeeds —
-            // the caller drops `idRoot` — so 400 `invalid-parameter`, not 422 (Donna, ae703386).
+            // the caller drops `idRoot` — so 400 `invalid-parameter`, not 422 (Donna, ea2495c6 + ae703386).
             return Err(BdpError::InvalidParameter {
                 param: "idRoot".into(),
                 detail: "id remapping is not implemented; rc1 does not fix the join semantics, so \
@@ -1762,10 +1762,12 @@ impl BdpScope for InMemScope {
             // un-offered PRIMITIVE is 405, an advertised-false OPTION on an offered primitive is
             // 400 `invalid-parameter`.
             //
-            // What the same commit overturned is the other half. This read the advertise/enforce
-            // dual as putting the enforce side at `limit-exceeded` (422); 422 is now reserved for
-            // a request past a NUMERIC bound, which shrinking fixes. No smaller history stream is
-            // accepted here, so 422 was the wrong register and the move is to 400.
+            // What a DIFFERENT commit overturned is the other half, and the distinction matters
+            // because it is two rulings and not one: ea2495c6 (2026-11-26 13:19 -0800) wrote D.8's
+            // 422 MEMBERSHIP TEST — a fault belongs at 422 iff shrinking the request fixes it.
+            // This read the advertise/enforce dual as putting the enforce side at `limit-exceeded`;
+            // no smaller history stream is accepted here, so 422 was the wrong register. ae703386
+            // mentions 422 zero times; it settles 405-vs-400, not 422-vs-400. Caught by Connie.
             //
             // CAVEAT CARRIED TO LYDIA: rc1 removed the caller's history mode field, so
             // `historyRestore` is a capability field and NOT a wire parameter. `param` names it

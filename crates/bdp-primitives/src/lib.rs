@@ -1374,8 +1374,15 @@ pub enum BdpError {
     /// "push"/"maxBatch".
     ///
     /// THE EXAMPLE LIST USED TO READ "a `List` condition kind not advertised, a selector when
-    /// `selector:false`" AND THOSE ARE NO LONGER THIS VARIANT. ae703386 (Donna, 2026-11-27)
-    /// settled the register on the FIXABILITY axis: an advertised-false or out-of-vocabulary
+    /// `selector:false`" AND THOSE ARE NO LONGER THIS VARIANT. TWO commits did it, which is worth
+    /// separating because citing one for both halves is wrong and I did exactly that first:
+    /// **ea2495c6** (2026-11-26 13:19 -0800) wrote D.8's 422 MEMBERSHIP TEST — a fault belongs at
+    /// 422 iff SHRINKING the request fixes it — which is what evicts this family; **ae703386**
+    /// (2026-11-27 10:08 -0800) then chose between the two remaining codes, 405 for an un-offered
+    /// PRIMITIVE and 400 `invalid-parameter` for an advertised-false OPTION on an offered one.
+    /// `ae703386` mentions 422 zero times. Connie measured that and corrected me.
+    /// Together they settle the register on the FIXABILITY axis: an advertised-false or
+    /// out-of-vocabulary
     /// OPTION on an offered primitive is `400 invalid-parameter`, because no smaller request
     /// succeeds — the caller omits the option. `bdp-protocol/LIMIT-EXCEEDED.md` (approved
     /// 2026-11-14) argued the opposite on the word "adjust" and is superseded for that family;

@@ -521,11 +521,13 @@ fn revisions_advertisement_agrees_with_revision_model<'a>(
 /// `select` on `revisions` is REFUSED, not honoured and not ignored.
 ///
 /// `RevisionsCaps` is empty — presence is the whole advertisement — so no scope advertises a
-/// selector for it. ae703386 (Donna, 2026-11-27) settled the register on the FIXABILITY axis: an
-/// advertised-false OPTION on an offered primitive is `400 invalid-parameter`, because the caller
-/// omits the option and no smaller request succeeds. This case asserted `LimitExceeded` (422) on
-/// the reading that an unadvertised selector "exceeds a static bound" — that is exactly the
-/// reading the commit overturned. `revisions` declares `[400,404]` and never 422, so the old
+/// selector for it. TWO commits settle this cell and they are easy to conflate: ea2495c6 (Donna,
+/// 2026-11-26) wrote D.8's 422 MEMBERSHIP TEST — 422 iff SHRINKING the request fixes it — which is
+/// what evicts this case from 422; ae703386 (2026-11-27) then chose 400 `invalid-parameter` over
+/// 405 on the fixability axis, because the caller omits the option and no smaller request
+/// succeeds. This case asserted `LimitExceeded` (422) on the reading that an unadvertised selector
+/// "exceeds a static bound" — exactly the reading ea2495c6 overturned (`ae703386` mentions 422
+/// zero times; Connie measured that after I had cited it for both halves). `revisions` declares `[400,404]` and never 422, so the old
 /// expectation also asked for a status this operation does not declare.
 ///
 /// ASSERTS THE VARIANT AND THAT THE REFUSAL NAMES `select`, ACROSS BOTH SHAPES. A direct subject
@@ -581,7 +583,7 @@ fn revisions_select_is_refused<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'
             ),
             Err(e) => Outcome::Fail(format!(
                 "a selector on `revisions` must be refused InvalidParameter (400 \
-                 `invalid-parameter`, ae703386), not {e:?}"
+                 `invalid-parameter`, ea2495c6 + ae703386), not {e:?}"
             )),
         }
     })

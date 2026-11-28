@@ -253,7 +253,7 @@ impl Inner {
             // The unsupported dimension is fs's advertised MATCHER set (Substring + Glob, not
             // Regex), not the condition-kind set (fs advertises all kinds). A matcher outside that
             // set is not a bound a smaller request clears, so 400 `invalid-parameter` and not 422
-            // (Donna, ae703386). `param` names the Filter the caller sent, matching the field-path
+            // (Donna, ea2495c6 + ae703386). `param` names the Filter the caller sent, matching the field-path
             // refusals; `list` declares [400] and never 422, so the old code answered a status its
             // own operation does not declare.
             return Err(BdpError::InvalidParameter {
@@ -412,7 +412,7 @@ impl Inner {
         if guards.if_revision.is_some() {
             // An advertised-false write guard on an offered primitive: the caller drops the
             // `If-Match` header, and no smaller request succeeds, so 400 `invalid-parameter` and
-            // not 422 (Donna, ae703386). NOTE the naming gap carried to Lydia: the capability
+            // not 422 (Donna, ea2495c6 + ae703386). NOTE the naming gap carried to Lydia: the capability
             // field is `ifMatch` while the spec's parameter is `ifRevision` (header `If-Match`).
             // `param` keeps `ifMatch`, the name the caller read in capabilities.
             return Err(BdpError::InvalidParameter {

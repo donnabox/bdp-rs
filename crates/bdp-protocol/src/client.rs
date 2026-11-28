@@ -502,7 +502,7 @@ impl BdpScope for RemoteScope {
         page: p::Page,
     ) -> Result<p::BdpResult<Vec<p::Resource>>, p::BdpError> {
         if selector.is_some() {
-            // Matches the server's answer for the same request (ae703386; core.lumen:1457) so a
+            // Matches the server's answer for the same request (ea2495c6 + ae703386; core.lumen:1457) so a
             // RemoteScope and a local scope refuse identically — the symmetry this crate exists
             // to hold.
             return Err(p::BdpError::InvalidParameter {

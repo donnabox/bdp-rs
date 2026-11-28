@@ -331,7 +331,7 @@ impl<S: BdpScope> Server<S> {
     async fn do_changes(&self, req: &HttpRequest) -> HttpResponse {
         if req.query.contains_key("select") {
             // An advertised-false option on an offered primitive: the caller omits `select`, so
-            // 400 `invalid-parameter` and not 422 (Donna, ae703386; core.lumen:1457).
+            // 400 `invalid-parameter` and not 422 (Donna, ea2495c6 + ae703386; core.lumen:1457).
             return bad_param("select", "the changefeed advertises no selector");
         }
         let filter = match req.query.get("where") {
@@ -438,7 +438,7 @@ impl<S: BdpScope> Server<S> {
         // session this binding does not keep: a caller would send batch two and have it applied as
         // if it were batch one, with ordinals restarting at 1 and `acceptedThrough` meaningless.
         // 400 `invalid-parameter`: `window: None` is UNADVERTISED, not a bound exceeded, so no
-        // smaller request succeeds (ae703386). `limit-exceeded` would be right for a resume point
+        // smaller request succeeds (ea2495c6 + ae703386). `limit-exceeded` would be right for a resume point
         // outside a window a scope DOES advertise; none here does.
         //
         // `fromOrdinal = 1` is accepted because it IS the one-shot case — rc2: "Omit ⇒ `1` (a
@@ -450,7 +450,7 @@ impl<S: BdpScope> Server<S> {
             {
                 // `window: None` is UNADVERTISED, not a bound exceeded: the caller drops
                 // `importId`/`fromOrdinal` and no smaller request succeeds, so 400
-                // `invalid-parameter` and not 422 (Donna, ae703386). A genuine `window` bound —
+                // `invalid-parameter` and not 422 (Donna, ea2495c6 + ae703386). A genuine `window` bound —
                 // a resume point outside a window a scope DOES advertise — would stay at 422;
                 // no store here advertises one.
                 return bad_param("importId", &window_missing);
@@ -495,12 +495,12 @@ impl<S: BdpScope> Server<S> {
     ///
     /// `select` is refused for the same reason as on `export`: `RevisionsCaps` is empty, so no
     /// scope advertises a selector. The code is `invalid-parameter` (400) — the caller omits
-    /// `select` and no smaller request succeeds (ae703386; core.lumen:1457). `revisions` declares
+    /// `select` and no smaller request succeeds (ea2495c6 + ae703386; core.lumen:1457). `revisions` declares
     /// `[400,404]` and never 422, so the 422 this answered was undeclared for the operation.
     async fn do_revisions(&self, req: &HttpRequest, id: &str) -> HttpResponse {
         if req.query.contains_key("select") {
             // `RevisionsCaps` carries no selector field, so none is advertised: 400
-            // `invalid-parameter` (Donna, ae703386; core.lumen:1457). `revisions` declares
+            // `invalid-parameter` (Donna, ea2495c6 + ae703386; core.lumen:1457). `revisions` declares
             // [400,404] and never 422, so the old code answered an undeclared status.
             return bad_param("select", "this scope does not advertise a selector on revisions");
         }

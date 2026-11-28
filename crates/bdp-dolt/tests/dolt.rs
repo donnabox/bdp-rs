@@ -254,7 +254,7 @@ async fn list_unadvertised_condition_is_limit_exceeded() {
         value: RawJson(Bytes::from(b"\"x\"".to_vec())),
     }]);
     let r = s.list(&filter, Page::default()).await;
-    // Moved to 400 `invalid-parameter` with the rest of the advertised-false family (ae703386).
+    // Moved to 400 `invalid-parameter` with the rest of the advertised-false family (ea2495c6 + ae703386).
     // UNVERIFIED BY ANY BUILD: `bdp-dolt` does not compile at this head for reasons predating this
     // change (it implements an older `BdpScope` — missing `scope_capabilities`, three-arg `put`),
     // which is why the workspace test command excludes it. Changed for consistency so the crate

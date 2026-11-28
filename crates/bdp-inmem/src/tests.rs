@@ -476,7 +476,7 @@ async fn list_unadvertised_condition_is_limit_exceeded() {
     }]);
     let r = s.list(&filter, Page::default()).await;
     // Asserts the PARAM, not just the variant: a refusal that arrives for some other reason
-    // would have satisfied the old variant-only check. 400 `invalid-parameter` per ae703386.
+    // would have satisfied the old variant-only check. 400 `invalid-parameter` per ea2495c6 + ae703386.
     match &r {
         Err(BdpError::InvalidParameter { param, .. }) => assert_eq!(param, "where"),
         other => panic!("unadvertised condition kind -> InvalidParameter; got {other:?}"),

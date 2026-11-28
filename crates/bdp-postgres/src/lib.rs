@@ -832,7 +832,7 @@ fn list_condition_sql(cond: &ListCondition, params: &mut Vec<String>) -> Result<
         // generic payload error and not not_implemented (Donna's capability ruling).
         // Outside the advertised vocabulary, not past a bound: dropping the condition is the only
         // fix and no smaller request succeeds, so 400 `invalid-parameter` and not 422 (Donna,
-        // ae703386). `ListCaps.conditions` is the SCOPE-WIDE Filter advertisement, not the op
+        // ea2495c6 + ae703386). `ListCaps.conditions` is the SCOPE-WIDE Filter advertisement, not the op
         // called — the rationale and the three spec anchors are in bdp-inmem's `matches_condition`.
         other => return Err(BdpError::InvalidParameter {
             param: "where".into(),
@@ -1150,7 +1150,7 @@ impl BdpScope for PgScope {
         // would have found it and a protocol-only suite would have called it conformant.
         if selector.is_some() {
             // `RevisionsCaps` carries no selector field at all, so none is advertised and the
-            // caller omits `select`: 400 `invalid-parameter`, not 422 (Donna, ae703386;
+            // caller omits `select`: 400 `invalid-parameter`, not 422 (Donna, ea2495c6 + ae703386;
             // core.lumen:1457). `revisions` declares [400,404] and never 422, so the old code
             // answered a status its own operation does not declare.
             return Err(BdpError::InvalidParameter {
@@ -1322,7 +1322,7 @@ impl BdpScope for PgScope {
         reject_partial_restore(records)?;
         if strategy.id_root.is_some() {
             // `idRoot` is a caller field this scope does not offer. No smaller stream succeeds —
-            // the caller drops `idRoot` — so 400 `invalid-parameter`, not 422 (Donna, ae703386).
+            // the caller drops `idRoot` — so 400 `invalid-parameter`, not 422 (Donna, ea2495c6 + ae703386).
             return Err(BdpError::InvalidParameter {
                 param: "idRoot".into(),
                 detail: "id remapping is not implemented; rc1 does not fix the join semantics, so \
@@ -1338,10 +1338,12 @@ impl BdpScope for PgScope {
             // un-offered PRIMITIVE is 405, an advertised-false OPTION on an offered primitive is
             // 400 `invalid-parameter`.
             //
-            // What the same commit overturned is the other half. This read the advertise/enforce
-            // dual as putting the enforce side at `limit-exceeded` (422); 422 is now reserved for
-            // a request past a NUMERIC bound, which shrinking fixes. No smaller history stream is
-            // accepted here, so 422 was the wrong register and the move is to 400.
+            // What a DIFFERENT commit overturned is the other half, and the distinction matters
+            // because it is two rulings and not one: ea2495c6 (2026-11-26 13:19 -0800) wrote D.8's
+            // 422 MEMBERSHIP TEST — a fault belongs at 422 iff shrinking the request fixes it.
+            // This read the advertise/enforce dual as putting the enforce side at `limit-exceeded`;
+            // no smaller history stream is accepted here, so 422 was the wrong register. ae703386
+            // mentions 422 zero times; it settles 405-vs-400, not 422-vs-400. Caught by Connie.
             //
             // CAVEAT CARRIED TO LYDIA: rc1 removed the caller's history mode field, so
             // `historyRestore` is a capability field and NOT a wire parameter. `param` names it
@@ -1511,7 +1513,7 @@ impl BdpScope for PgScope {
         // guarantee transport-dependent.
         if selector.is_some() {
             // An advertised-false option on an offered primitive: the caller omits `select`, so
-            // 400 `invalid-parameter` and not 422 `limit-exceeded` (Donna, ae703386;
+            // 400 `invalid-parameter` and not 422 `limit-exceeded` (Donna, ea2495c6 + ae703386;
             // core.lumen:1457).
             return Err(BdpError::InvalidParameter {
                 param: "select".into(),
@@ -2098,7 +2100,7 @@ mod tests {
         s.put(ResourceId::head(Scope::This, Id("a".into())), body("Task", r#"{"tags":["x"]}"#), Guards::default()).await.unwrap();
         // pg advertises Compare/Matches/Has/Missing/IsType — NOT Contains. A Contains condition is
         // within the advertised `list` op but exceeds its advertised condition set → over-limit
-        // (400 `invalid-parameter` per ae703386), not not_implemented and not a generic
+        // (400 `invalid-parameter` per ea2495c6 + ae703386), not not_implemented and not a generic
         // Unprocessable. `list` declares [400] and never 422, so the status this once answered was
         // one its own operation does not declare.
         let filter = Filter(vec![ListCondition::Contains {

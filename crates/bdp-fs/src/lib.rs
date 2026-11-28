@@ -282,7 +282,7 @@ impl BdpScope for FsScope {
         if revisions {
             // `revisions` is a caller-supplied query parameter (server.rs reads it) and this
             // scope advertises `ExportCaps.revisions: false`. The caller omits it; no smaller
-            // request succeeds, so 400 `invalid-parameter`, not 422 (Donna, ae703386).
+            // request succeeds, so 400 `invalid-parameter`, not 422 (Donna, ea2495c6 + ae703386).
             // `export` declares [400] and never 422, so the old code answered a status its own
             // operation does not declare.
             return Err(BdpError::InvalidParameter {
@@ -350,7 +350,7 @@ impl BdpScope for FsScope {
         reject_partial_restore(records)?;
         if strategy.id_root.is_some() {
             // `idRoot` is a caller field this scope does not offer. No smaller stream succeeds —
-            // the caller drops `idRoot` — so 400 `invalid-parameter`, not 422 (Donna, ae703386).
+            // the caller drops `idRoot` — so 400 `invalid-parameter`, not 422 (Donna, ea2495c6 + ae703386).
             return Err(BdpError::InvalidParameter {
                 param: "idRoot".into(),
                 detail: "id remapping is not implemented; rc1 does not fix the join semantics, so \
@@ -370,10 +370,12 @@ impl BdpScope for FsScope {
             // un-offered PRIMITIVE is 405, an advertised-false OPTION on an offered primitive is
             // 400 `invalid-parameter`.
             //
-            // What the same commit overturned is the other half. This read the advertise/enforce
-            // dual as putting the enforce side at `limit-exceeded` (422); 422 is now reserved for
-            // a request past a NUMERIC bound, which shrinking fixes. No smaller history stream is
-            // accepted here, so 422 was the wrong register and the move is to 400.
+            // What a DIFFERENT commit overturned is the other half, and the distinction matters
+            // because it is two rulings and not one: ea2495c6 (2026-11-26 13:19 -0800) wrote D.8's
+            // 422 MEMBERSHIP TEST — a fault belongs at 422 iff shrinking the request fixes it.
+            // This read the advertise/enforce dual as putting the enforce side at `limit-exceeded`;
+            // no smaller history stream is accepted here, so 422 was the wrong register. ae703386
+            // mentions 422 zero times; it settles 405-vs-400, not 422-vs-400. Caught by Connie.
             //
             // CAVEAT CARRIED TO LYDIA: rc1 removed the caller's history mode field, so
             // `historyRestore` is a capability field and NOT a wire parameter. `param` names it
@@ -470,7 +472,7 @@ impl BdpScope for FsScope {
         // guarantee transport-dependent.
         if selector.is_some() {
             // An advertised-false option on an offered primitive: the caller omits `select`, so
-            // 400 `invalid-parameter` and not 422 `limit-exceeded` (Donna, ae703386;
+            // 400 `invalid-parameter` and not 422 `limit-exceeded` (Donna, ea2495c6 + ae703386;
             // core.lumen:1457).
             return Err(BdpError::InvalidParameter {
                 param: "select".into(),

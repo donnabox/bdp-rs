@@ -27,7 +27,7 @@ pub fn matches(doc: &Value, filter: &Filter) -> Result<bool, String> {
 /// advertises every condition KIND (see `FsScope::capabilities`); its one unadvertised sub-case is
 /// the Regex matcher — it advertises `Matches` = Substring + Glob only. Such a request is OUTSIDE
 /// THE ADVERTISED VOCABULARY rather than past a bound — no smaller request succeeds — which the
-/// caller maps to `BdpError::InvalidParameter` (400 `invalid-parameter`, ae703386), never a payload
+/// caller maps to `BdpError::InvalidParameter` (400 `invalid-parameter`, ea2495c6 + ae703386), never a payload
 /// error and never not_implemented. Renamed from `over_limit`, which named the old register.
 /// Returns a detail
 /// string for the first offending condition, else `None`. Checked up front so the verdict does not

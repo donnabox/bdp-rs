@@ -4,12 +4,16 @@
 > REJECTION the client fixes by **adjusting** the request" (§1, §5), and on that wording it put the
 > advertised-false family — an unadvertised selector, an out-of-vocabulary `list` condition kind, an
 > unoffered import mode, a write guard advertised off — at `422 limit-exceeded`. The spec's test is
-> **shrinking** (core.lumen:688, :1552, :2082), and `ae703386` resolved the collision on the
-> fixability axis: an un-offered PRIMITIVE is `405 capability-not-supported`; an advertised-false
-> OPTION on an offered primitive is `400 invalid-parameter`, because no smaller request succeeds.
+> **shrinking**, written into D.8 as an explicit MEMBERSHIP TEST by `ea2495c6` (2026-11-26) and
+> carried at core.lumen:688, :1552, :2082, :2103-2106. `ae703386` (2026-11-27) then resolved which
+> of the two 400-adjacent codes applies, on the fixability axis: an un-offered PRIMITIVE is
+> `405 capability-not-supported`; an advertised-false OPTION on an offered primitive is
+> `400 invalid-parameter`, because no smaller request succeeds. Two commits, two halves — citing
+> `ae703386` for the 422 half is wrong, and this document said so for an hour before Connie
+> measured it (`git show ae703386 | grep -c 422` is 0).
 >
 > What SURVIVES: the case for a distinguished code rather than `501`/`not_implemented` (§2), which
-> is the argument this document actually makes and which `ae703386` adopted. What is SUPERSEDED: the
+> is the argument this document actually makes and which both commits adopted. What is SUPERSEDED: the
 > status and code for that family, and §7's rejection of `400` as "too generic" — written 10 days
 > before the clause that gave `invalid-parameter` its own dedicated code and reaction.
 >

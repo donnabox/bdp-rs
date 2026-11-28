@@ -493,7 +493,7 @@ fn list_over_limit_condition_is_limit_exceeded() {
 
     // fs advertises `Matches` = Substring + Glob, NOT Regex. A Regex matcher is OUTSIDE THE
     // ADVERTISED VOCABULARY rather than past a bound — no smaller request succeeds — so
-    // `InvalidParameter` (400 `invalid-parameter`, ae703386), not Unprocessable and not
+    // `InvalidParameter` (400 `invalid-parameter`, ea2495c6 + ae703386), not Unprocessable and not
     // not_implemented. `list` declares [400] and never 422, so the status this once expected was
     // one the operation does not declare. Mirrors pg.
     let f = Filter(vec![ListCondition::Matches {
@@ -506,7 +506,7 @@ fn list_over_limit_condition_is_limit_exceeded() {
         Err(BdpError::InvalidParameter { param, .. }) => {
             // The unsupported dimension is fs's matcher set (Substring+Glob, not Regex), not
             // the condition-kind set it advertises in full. Outside a vocabulary, not past a
-            // bound, so 400 `invalid-parameter` (ae703386); `param` names the Filter sent.
+            // bound, so 400 `invalid-parameter` (ea2495c6 + ae703386); `param` names the Filter sent.
             assert_eq!(param, "where");
         }
         other => panic!("regex matcher -> InvalidParameter; got {other:?}"),

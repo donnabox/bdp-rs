@@ -1,9 +1,10 @@
 //! Error-shape conformance cases, built on Donna's Q1/Q2 rulings (2026-11-13):
 //! - an UNSUPPORTED op answers `not_implemented` (= ABSENT) — asserted by the runner's negative check;
 //! - an op given a request it cannot serve must answer its OWN code, NOT `not_implemented`. The
-//!   CODE for that moved: ae703386 (Donna, 2026-11-27) reserves `limit-exceeded`/422 for a numeric
-//!   bound shrinking fixes, and puts an advertised-false or out-of-vocabulary option at
-//!   `invalid-parameter`/400. Donna's Q1/Q2 rulings named the obligation; they did not fix this code.
+//!   CODE for that moved, by TWO commits and not one: ea2495c6 (2026-11-26) wrote D.8's 422
+//!   membership test — 422 iff shrinking the request fixes it — and ae703386 (2026-11-27) put an
+//!   advertised-false option on an offered primitive at `invalid-parameter`/400, resolving
+//!   405-vs-400. Donna's Q1/Q2 rulings named the obligation; they did not fix this code.
 //!
 //! It also pins the 409 taxonomy: an existence conflict (`create` of an already-existing id) must
 //! answer `BdpError::IdentityTaken` (409 `already-exists`, Lydia §71-72), DISTINCT from a declared
@@ -559,9 +560,10 @@ fn notfound_without_tombstones<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'
 /// `not_implemented`/absent (only legal for an unsupported OP), NOT a generic `Unprocessable` — or
 /// honour it (a scope may support more than it advertises).
 ///
-/// THE NAME STILL SAYS "over-limit" AND THE CONDITION NO LONGER IS. ae703386 (Donna, 2026-11-27)
-/// put an advertised-false or out-of-vocabulary option at 400 on the fixability axis — no smaller
-/// request succeeds — and reserved 422 for a numeric bound shrinking fixes. `list` declares
+/// THE NAME STILL SAYS "over-limit" AND THE CONDITION NO LONGER IS. ea2495c6 (Donna, 2026-11-26)
+/// reserved 422 for a numeric bound shrinking fixes, and ae703386 (2026-11-27) put an
+/// advertised-false or out-of-vocabulary option at 400 on the fixability axis — no smaller
+/// request succeeds. `list` declares
 /// `[400]` and never 422, so the old expectation asked for a status this operation does not
 /// declare. The registered case id is kept so the coverage manifest and the per-subject waivers do
 /// not move under another lane; the rename is carried as a follow-up.
@@ -630,7 +632,7 @@ fn list_over_limit_condition<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a,
             Ok(_) => Outcome::Pass,
             Err(e) => Outcome::Fail(format!(
                 "out-of-vocabulary list rejected as {e:?}, expected \
-                 BdpError::InvalidParameter{{param:\"where\"}} (400, ae703386)"
+                 BdpError::InvalidParameter{{param:\"where\"}} (400, ea2495c6 + ae703386)"
             )),
         }
     })
