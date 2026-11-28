@@ -1961,6 +1961,52 @@ mod tests {
         }
     }
 
+    /// EVERY `BdpError` VARIANT'S NAME, as a second exhaustive match with no `_` arm.
+    ///
+    /// The census compares the SET of variants sampled against the set expected, and this is what
+    /// turns a sample back into its variant so the set can be built. Connie's finding, measuring my
+    /// construction against her own tree: a count pin plus code-distinctness is correct only where
+    /// samples map 1:1 to variants, and mine do NOT — `Conflict` is sampled three times, once per
+    /// `ConstraintViolation` arm, because the `from_error` arm matches all three and sets a
+    /// different structured discriminator for each. Against that shape:
+    ///   * a count pin of 14 is satisfied by dropping a variant and adding a fourth `Conflict`;
+    ///   * code-distinctness is FALSE outright, since all three `Conflict` samples carry
+    ///     `validation-failed`.
+    /// A SET fixes both: a dropped sample shrinks it and the assertion names which, a duplicate
+    /// cannot restore it, and a variant sampled N times counts once — the case a count structurally
+    /// cannot express. My pair would have had to be weakened the moment I added the two missing
+    /// constraint samples, which is the tell that it was the wrong instrument rather than a
+    /// too-tight one.
+    fn variant_name(e: &p::BdpError) -> &'static str {
+        match e {
+            p::BdpError::NotFound(_) => "NotFound",
+            p::BdpError::Erased { .. } => "Erased",
+            p::BdpError::IdentityTaken(_) => "IdentityTaken",
+            p::BdpError::RevisionMismatch { .. } => "RevisionMismatch",
+            p::BdpError::PreconditionFailed { .. } => "PreconditionFailed",
+            p::BdpError::RequestTooLarge { .. } => "RequestTooLarge",
+            p::BdpError::Conflict(_) => "Conflict",
+            p::BdpError::InvalidParameter { .. } => "InvalidParameter",
+            p::BdpError::Unprocessable(_) => "Unprocessable",
+            p::BdpError::LimitExceeded { .. } => "LimitExceeded",
+            p::BdpError::CursorExpired(_) => "CursorExpired",
+            p::BdpError::Backend(_) => "Backend",
+            // NO `_` ARM. A new variant fails to compile here and at `expected_fault`, so it must
+            // be named twice and added to EXPECTED_VARIANTS below — which the set assertion then
+            // demands a sample for.
+        }
+    }
+
+    /// The twelve variants the census must sample. Hand-written, and the one thing here the
+    /// compiler cannot derive — Rust has no way to enumerate an enum's variants without a macro,
+    /// so this is the residue. A new variant reddens both matches above first and names itself,
+    /// which is what makes forgetting this list hard rather than silent.
+    const EXPECTED_VARIANTS: [&str; 12] = [
+        "NotFound", "Erased", "IdentityTaken", "RevisionMismatch", "PreconditionFailed",
+        "RequestTooLarge", "Conflict", "InvalidParameter", "Unprocessable", "LimitExceeded",
+        "CursorExpired", "Backend",
+    ];
+
     #[test]
     fn problem_codes_are_the_closed_d9_vocabulary_with_tag_uris() {
         // One sample per variant, all twelve. The compiler cannot force a vec to be complete, so
@@ -1972,6 +2018,22 @@ mod tests {
             p::BdpError::RevisionMismatch { id: rid("x"), expected: p::Rev(Arc::from("r1")), found: None },
             p::BdpError::PreconditionFailed { id: rid("x"), detail: "no".into() },
             p::BdpError::RequestTooLarge { capability: "put".into(), detail: "big".into() },
+            // ALL THREE `ConstraintViolation` ARMS, because `from_error` matches all three and
+            // sets a different structured discriminator for each (`uniqueness`/`cycle`/
+            // `cardinality`) with different companion fields. Sampling one exercised a third of
+            // the arm while the census claimed the closed vocabulary. These three share the
+            // `validation-failed` CODE — one code for the declared-constraint family — which is
+            // exactly why the set is keyed on the VARIANT and the discriminators are asserted
+            // separately below.
+            p::BdpError::Conflict(p::ConstraintViolation::Uniqueness {
+                fromprop: "owner".into(),
+                to: rid("other"),
+            }),
+            p::BdpError::Conflict(p::ConstraintViolation::Cycle {
+                family: "blocks".into(),
+                from: rid("a"),
+                to: rid("b"),
+            }),
             p::BdpError::Conflict(p::ConstraintViolation::Cardinality {
                 fromprop: "owner".into(),
                 detail: "too many".into(),
@@ -1995,20 +2057,8 @@ mod tests {
             "temporarily-unavailable", "capability-not-supported", "callable-not-found",
             "callable-unavailable", "mode-not-supported", "mode-refused",
         ];
-        // TWELVE, pinned. `expected_fault` has one arm per variant and no `_`, so the count here is
-        // the only thing a dropped SAMPLE could slip past: the match would still compile, and a
-        // variant with no sample would simply never be exercised. This is the hand-written residue
-        // that cannot be delegated to the compiler, so it is stated as a number rather than left
-        // implicit in the length of a list.
-        assert_eq!(
-            cases.len(),
-            12,
-            "one sample per `BdpError` variant. If a variant was added, `expected_fault` already \
-             failed to compile and told you its name — add its sample here too, or it is mapped, \
-             stated, and never actually emitted by a test"
-        );
-
-        let mut seen: Vec<&str> = Vec::new();
+        let mut seen_variants: Vec<&str> = Vec::new();
+        let mut constraints: Vec<String> = Vec::new();
         for err in &cases {
             let (want_status, want_code) = expected_fault(err);
             let (status, prob) = WireProblem::from_error(err);
@@ -2018,19 +2068,42 @@ mod tests {
             // A stable `tag:` URI per code — never a dereferenceable https URL.
             assert_eq!(prob.r#type, format!("tag:bdp.dev,2026:problem/{want_code}"));
             assert!(!prob.r#type.starts_with("http"));
-            seen.push(want_code);
+            seen_variants.push(variant_name(err));
+            if let Some(c) = &prob.constraint {
+                constraints.push(c.clone());
+            }
         }
 
-        // ...and the samples are twelve DISTINCT variants, not one variant twelve times. Without
-        // this, the count above is satisfied by duplicates and the census is complete by arithmetic
-        // rather than by coverage.
-        let mut distinct = seen.clone();
-        distinct.sort_unstable();
-        distinct.dedup();
+        // THE SET, not a count. A dropped sample shrinks it and the assertion NAMES which variant
+        // went missing; a duplicate cannot restore it; and `Conflict`, sampled three times, counts
+        // once. Both directions are reported, because a sample for a variant nobody expected is
+        // also worth knowing about.
+        let mut seen_sorted: Vec<&str> = seen_variants.clone();
+        seen_sorted.sort_unstable();
+        seen_sorted.dedup();
+        let mut want_sorted: Vec<&str> = EXPECTED_VARIANTS.to_vec();
+        want_sorted.sort_unstable();
+        let missing: Vec<&&str> = want_sorted.iter().filter(|v| !seen_sorted.contains(v)).collect();
+        let unexpected: Vec<&&str> = seen_sorted.iter().filter(|v| !want_sorted.contains(v)).collect();
+        assert!(
+            missing.is_empty() && unexpected.is_empty(),
+            "the census must sample every `BdpError` variant. Missing: {missing:?}. Unexpected: \
+             {unexpected:?}. A variant that is MAPPED and NAMED but never sampled is never \
+             actually emitted by a test, and both exhaustive matches above still compile without \
+             it — which is the gap a count pin cannot see once a variant is sampled more than once"
+        );
+
+        // THE THREE `Conflict` SAMPLES EARN THEIR KEEP ONLY IF THEY DIFFER. They share one code, so
+        // the loop above cannot tell them apart; what distinguishes them is the structured
+        // discriminator `from_error` sets per `ConstraintViolation` arm. Without this, three
+        // samples of one variant are three copies of one assertion.
+        constraints.sort();
+        constraints.dedup();
         assert_eq!(
-            distinct.len(),
-            seen.len(),
-            "the twelve samples must be twelve different variants; duplicated codes: {seen:?}"
+            constraints,
+            vec!["cardinality".to_string(), "cycle".to_string(), "uniqueness".to_string()],
+            "each `ConstraintViolation` arm must set its own `constraint` discriminator under the \
+             shared `validation-failed` code"
         );
     }
 
