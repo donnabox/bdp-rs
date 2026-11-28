@@ -722,7 +722,23 @@ impl WireProblem {
                 // One `validation-failed` code for the declared-constraint family; the specific
                 // constraint is a structured discriminator, so a new constraint type rides the same
                 // code instead of proliferating codes.
-                out = Self::of(409, "validation-failed", "Constraint violation", None);
+                //
+                // 400, NOT 409, SINCE 2026-11-28. Relayed in writing by Lydia as Donna's Decision 2
+                // (prose in gastownhall/bdp PR #466, held for Donna) — recorded as a RELAY and not
+                // as the owner's own word, because under one shared account an author field proves
+                // nothing. D.8:2103-2106's membership test excludes 422 (a schema violation is not
+                // fixed by shrinking) and positively assigns the "well-formed body simply unusable"
+                // case to 400; the 409 this answered rested only on D.8:2084-2085's open "also some
+                // Problems" slot, which is a slot and not an assignment.
+                //
+                // Declaration-neutral: `Conflict` is emitted from create/put/patch, which declare
+                // [400,409,422], [400,409,410,412,422] and [400,404,409,410,412,415,422] — all
+                // carry 400, so no fault row moves and the rc1 wire freeze is untouched.
+                //
+                // THREE TREES DISAGREED AND THE RULING LANDED WHERE NONE OF THEM SAT: this tree and
+                // Connie's subject both answered 409, the TS suite 422. Our two 409s were ONE fleet
+                // reading implemented twice, which is why "two trees agree" was refused as evidence.
+                out = Self::of(400, "validation-failed", "Constraint violation", None);
                 let msg = match c {
                     p::ConstraintViolation::Uniqueness { fromprop, to } => {
                         out.constraint = Some("uniqueness".to_string());
@@ -741,7 +757,13 @@ impl WireProblem {
                     }
                 };
                 out.detail = Some(msg);
-                return (409, out);
+                // THE HTTP STATUS AND THE PROBLEM'S OWN `status` MEMBER ARE SET IN TWO PLACES and
+                // can disagree. Moving `Self::of(409, …)` to 400 above left this `return (409, …)`
+                // behind, and the result served HTTP 409 with a body reading `"status":400` — a
+                // self-contradicting Problem. Caught by `roundtrip.rs` asserting the raw response
+                // status rather than the body's claim about itself, which is exactly why that test
+                // reads the response and not the envelope.
+                return (400, out);
             }
             // 400, NOT 422. Donna-ruled 2026-11-23, on Lydia's reading from #432: a malformed or
             // incomplete request body is a MALFORMED request, while 422 is the status core.lumen

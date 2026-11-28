@@ -206,8 +206,14 @@ fn guards_onto_request(guards: &p::Guards) -> (Vec<(String, String)>, String) {
 }
 
 /// Decode a non-2xx response into a `BdpError`, keyed on the Problem `code` — the machine-readable
-/// member, not the status, because several codes share a status (409 `identity-taken` vs
-/// `validation-failed`; 412 `revision-mismatch` vs `precondition-failed`).
+/// member, not the status, because several codes share a status (412 `revision-mismatch` vs
+/// `precondition-failed`; 400 `malformed-request` vs `invalid-parameter` vs `validation-failed`).
+///
+/// THE EXAMPLE USED TO BE "409 `identity-taken` vs `validation-failed`" AND THAT PAIR NO LONGER
+/// SHARES A STATUS: `validation-failed` moved to 400 on 2026-11-28 (Decision 2, relayed by Lydia,
+/// PR #466). The point it illustrated survives and is now carried by the 400 block, where three
+/// codes share one status — which is a better example, since that is the status this binding
+/// discriminates most often.
 /// Is this reply "the scope does not offer this primitive"?
 ///
 /// 405 WITH THE CODE, not 405 alone. D.8 gives 405 two meanings — "pull / push on the wrong channel
@@ -256,7 +262,10 @@ fn error_from(status: u16, body: &[u8], rid: &p::ResourceId) -> p::BdpError {
                 .unwrap_or(p::Rev(Arc::from(""))),
         },
         (409, Some("identity-taken")) => p::BdpError::IdentityTaken(rid.clone()),
-        (409, Some("validation-failed")) => {
+        // 400 since the Decision 2 relay; the `(409, …)` spelling is kept TOLERANT below for a
+        // peer still answering the old status, exactly as the `(422, _)` arm is kept for the
+        // pre-ruling `limit-exceeded` spelling.
+        (400, Some("validation-failed")) | (409, Some("validation-failed")) => {
             let pb = prob.as_ref().expect("code came from a parsed problem");
             // Reconstruct the specific violation from the `constraint` discriminator. Uniqueness is
             // the fully-structured case (property + existing holder); the others carry the

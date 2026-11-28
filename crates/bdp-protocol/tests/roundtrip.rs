@@ -1494,14 +1494,18 @@ async fn an_unoffered_primitive_is_405_with_its_code_not_405_alone() {
 /// the only 409 guard and `ifAbsent` is `put`-only. That holds for `identity-taken`. It does not
 /// hold for the status: the GRAPH capability enforces family-scoped acyclicity on every write that
 /// rederives edges, and the patch path rederives them exactly as `create` and `put` do. The fault
-/// crosses as 409 `validation-failed` — same status as `identity-taken`, different code, which is
-/// precisely why the code member exists.
+/// crosses as `validation-failed`, which is a different code AND — since the 2026-11-28 Decision 2
+/// relay (Lydia, PR #466) — a different STATUS: 400, not 409. The original note said "same status as
+/// `identity-taken`, different code, which is precisely why the code member exists", and that
+/// reasoning was correct about the code member and is no longer an instance of it. The code member
+/// still earns its keep on the 400 block, where `malformed-request`, `invalid-parameter` and
+/// `validation-failed` share a status.
 ///
 /// Asserted on the raw response, because the declaration under review is the status on the PATCH
 /// route, not the trait error behind it. Two arms again: the same patch document applied where it
 /// closes no cycle must return 200, so a malformed body cannot pass for the cycle fault.
 #[tokio::test]
-async fn patch_produces_409_validation_failed_when_it_closes_a_cycle() {
+async fn patch_produces_400_validation_failed_when_it_closes_a_cycle() {
     with_raw(|host| async move {
         let dep = |to: &str| format!(r#"{{"type":"issue","body":{{"dependsOn":{{"id":"{to}"}}}}}}"#);
         let bare = r#"{"type":"issue","body":{}}"#;
@@ -1514,8 +1518,8 @@ async fn patch_produces_409_validation_failed_when_it_closes_a_cycle() {
 
         // C -> A closes A -> B -> C -> A.
         let cyc = raw(&host, "PATCH", "/C", Some(bdp_protocol::wire::JSON_PATCH_MEDIA_TYPE), closing).await;
-        assert_eq!((cyc.status, cyc.code().as_str()), (409, "validation-failed"),
-            "a patch closing a cycle must be 409 validation-failed; body {}", String::from_utf8_lossy(&cyc.body));
+        assert_eq!((cyc.status, cyc.code().as_str()), (400, "validation-failed"),
+            "a patch closing a cycle must be 400 validation-failed; body {}", String::from_utf8_lossy(&cyc.body));
 
         // THE DISCRIMINATING ARM: identical document, no cycle closed, must apply.
         let ok = raw(&host, "PATCH", "/Z", Some(bdp_protocol::wire::JSON_PATCH_MEDIA_TYPE), closing).await;
