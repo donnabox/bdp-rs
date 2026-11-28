@@ -4,6 +4,9 @@
 **Date:** 2026-11-13 · **Spec pin:** `gastownhall/bdp` spec/nolinks @ `b555931c` (resource-model.md §7–8)
 **Crate:** `crates/bdp-conformance` (new) · **Status:** DESIGN — not built broadly yet, awaiting your read.
 
+> **The pin line above is a DATED RECORD, not a current claim** — it is scoped by the `Date:` beside it and stays as written. For the spec state this code actually implements, provenance is per-site (a sha, a PR and a normative line); `../bdp-protocol/PIN.md` carries the pin history and the open question of whether these crates pin at all. For live grid figures run the full-grid command rather than reading a number here.
+
+
 ---
 
 ## 0. What this is

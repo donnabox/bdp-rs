@@ -82,6 +82,9 @@
 **Spec pin:** `gastownhall/bdp` spec/nolinks @ `b555931c` (resource-model.md §7-8)
 **Code:** `crates/bdp-conformance` on branch `cleanroom-conformance` (merged `cleanroom-inmem` efca678 — all fixes + AlreadyExists + LimitExceeded emit-wave + inmem backend in)
 **Scope:** local only — nothing pushed, nothing outward. Companion: `DESIGN.md` (same directory).
+
+> **The pin line above is a DATED RECORD, not a current claim** — it is scoped by the `Date:` beside it and stays as written. For the spec state this code actually implements, provenance is per-site (a sha, a PR and a normative line); `../bdp-protocol/PIN.md` carries the pin history and the open question of whether these crates pin at all. For live grid figures run the full-grid command rather than reading a number here.
+
 **Run it:** `cargo test -p bdp-conformance --test conformance -- --nocapture`
 
 Three readers in mind: **Portia** (the findings — all yours to fix, §4/§5), **Lydia** (what the two
