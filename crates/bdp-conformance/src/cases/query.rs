@@ -6,8 +6,8 @@
 
 use bdp_primitives::{
     Guards,
-    ChangeOp, CompareOp, FieldPath, ListCondition, Filter, Page, RawJson, ResolvedResource,
-    Resource,
+    ChangeOp, CompareOp, FieldPath, Id, ListCondition, Filter, Page, PrimitiveCapabilities, RawJson,
+    ResolvedResource, Resource, ResourceId, Scope, Selector, CHANGEFEED_ID,
 };
 use bytes::Bytes;
 use serde_json::{json, Value};
@@ -190,6 +190,95 @@ fn list_paging_limit<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome
 // ---- changes -----------------------------------------------------------------
 
 /// the changefeed records a put as a create/update event for that subject.
+/// AN ADVERTISED-FALSE CHANGEFEED OPTION MUST BE REFUSED, NOT SILENTLY DROPPED.
+///
+/// `ChangesCaps`/`PullCaps` carry FOUR flags and two of them are request options: `filter` and
+/// `selector`. This case reads what the subject ADVERTISES and asserts the behaviour that
+/// advertisement promises, in both directions — false must refuse, true must not refuse. It does
+/// NOT pin the problem code, because which 400-adjacent code applies to this class is the open
+/// ruling; a refusal of any kind is the property, and the silent 200 is the defect.
+///
+/// WHY THIS IS A GRID CASE AND NOT A UNIT TEST. Both backends in this workspace dropped `filter`
+/// silently — `_filter` underscore-bound, never read — while the binding parsed `?where=` and
+/// passed it, so a caller's filter vanished behind a 200. 230 unit tests and 513 grid cases were
+/// green across it. A Direct subject advertises `Changes` and a protocol-wrapped one advertises
+/// `Pull` for the same feed (caps.rs:365), so only the grid checks both transports, which is the
+/// same reason bdp-rs#5 needed it.
+///
+/// Added after Connie found the identical pair in her own subject and measured that a new case
+/// cannot move her surface (it is derived from the generated OpenAPI at run time, not from case
+/// counts).
+fn changes_refuses_unadvertised_options<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome> {
+    Box::pin(async move {
+        let x = ctx.rid("cfopt");
+        tri!(need(s.put(x.clone(), ctx.body("issue", json!({"n": 1}), json!({})), Guards::default()).await, "put"));
+
+        // The advertisement, read from the subject under either spelling — AND which spelling,
+        // because that decides the method to call. A Direct subject advertises `Changes` and a
+        // protocol-wrapped one advertises `Pull` for the same feed (caps.rs:365), and
+        // `RemoteScope::changes` is RETIRED to not_implemented, so calling `changes`
+        // unconditionally probes a method that does not answer on half the grid. The first draft
+        // of this case did exactly that and reported "silently dropped" for six subjects whose
+        // real answer was "not implemented on this path" — a probe failing for the wrong cause,
+        // reporting identically to one failing for the right cause.
+        let caps = s.capabilities();
+        let (adv_filter, adv_selector, via_pull) = match caps.iter().find_map(|c| match c {
+            PrimitiveCapabilities::Changes(x) => Some((x.filter, x.selector, false)),
+            PrimitiveCapabilities::Pull(x) => Some((x.filter, x.selector, true)),
+            _ => None,
+        }) {
+            Some(v) => v,
+            None => return Outcome::Skip("no changefeed capability advertised".into()),
+        };
+
+        let filter = Filter(vec![ListCondition::Has { field: FieldPath(vec!["body".into(), "n".into()]) }]);
+        let sel = Selector(RawJson(Bytes::from_static(br#"["/body"]"#)));
+        let channel = ResourceId::head(Scope::This, Id(CHANGEFEED_ID.into()));
+
+        for (name, advertised, with_filter) in
+            [("filter", adv_filter, true), ("selector", adv_selector, false)]
+        {
+            let (f, sl) = if with_filter { (Some(&filter), None) } else { (None, Some(&sel)) };
+            let refused = if via_pull {
+                match s.pull(&channel, Page::default(), f, sl).await {
+                    Ok(br) if br.not_implemented => {
+                        return Outcome::Fail(
+                            "pull: advertised but returned not_implemented".into(),
+                        )
+                    }
+                    Ok(_) => false,
+                    Err(_) => true,
+                }
+            } else {
+                match s.changes(Page::default(), f, sl).await {
+                    Ok(br) if br.not_implemented => {
+                        return Outcome::Fail(
+                            "changes: advertised but returned not_implemented".into(),
+                        )
+                    }
+                    Ok(_) => false,
+                    Err(_) => true,
+                }
+            };
+
+            if !advertised && !refused {
+                return Outcome::Fail(format!(
+                    "`{name}` is advertised FALSE on the changefeed and the request was ACCEPTED \
+                     — silently dropped, not refused. A caller gets 200 and the whole feed with \
+                     no indication their `{name}` was ignored."
+                ));
+            }
+            if advertised && refused {
+                return Outcome::Fail(format!(
+                    "`{name}` is advertised TRUE on the changefeed and the request was REFUSED — \
+                     a client reads the advertisement and is then denied."
+                ));
+            }
+        }
+        Outcome::Pass
+    })
+}
+
 fn changes_records_put<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome> {
     Box::pin(async move {
         let x = ctx.rid("cfput");
@@ -270,6 +359,11 @@ pub fn cases() -> Vec<Case> {
             id: "query/changes-ordinals-monotonic",
             requires: r(&[Put]).any_of(&[Changes, Pull]),
             run: changes_ordinals_monotonic,
+        },
+        Case {
+            id: "query/changes-refuses-unadvertised-options",
+            requires: r(&[Put]).any_of(&[Changes, Pull]),
+            run: changes_refuses_unadvertised_options,
         },
         Case { id: "query/resolve-matches-get", requires: r(&[Resolve, Put, Get]), run: resolve_matches_get },
     ]

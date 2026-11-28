@@ -471,7 +471,29 @@ impl BdpScope for RemoteScope {
         // a primitive is supported iff its capability is present). The channel is a resource, so
         // its absence is the origin's to report: 404 for one that never existed, 410 for a
         // retired one, which `error_from` already maps. Donna's ruling, 2026-11-26.
-        let _ = selector;
+        // A SELECTOR WAS DISCARDED HERE AND THE DROP WAS SILENT. `let _ = selector;` meant the
+        // client never sent it, the server never saw it, and the caller got 200 with the whole
+        // feed — rc2's named silent-failure class, on the one path the trait-level guards cannot
+        // reach. Found by `query/changes-refuses-unadvertised-options`, which failed on exactly
+        // the `protocol` and `mixed` subjects while every Direct one passed.
+        //
+        // REFUSED LOCALLY, matching the `revisions` and `export` selector sites in this file. The
+        // alternative — send `select=` and let the server answer — would mean INVENTING A WIRE
+        // ENCODING: no client here has ever serialized a selector, and `do_changes` only tests
+        // `contains_key("select")` without parsing a value. That is a protocol question for
+        // Lydia, not a gap to fill in a client.
+        //
+        // NOT A NEW CHOICE OF FAULT: the same request answers `invalid-parameter` at the trait and
+        // at the binding, so this makes the three agree. Still HARDCODED rather than read from
+        // `PullCaps.selector`, exactly like its two siblings — a scope advertising `selector:
+        // true` would be refused by this client. That derivation is the #461 move and it is the
+        // same cell going to Lydia.
+        if selector.is_some() {
+            return Err(p::BdpError::InvalidParameter {
+                param: "select".into(),
+                detail: "this changefeed does not support `select`; re-send without it".into(),
+            });
+        }
         let res = self.fetch_channel(channel, page, filter).await?;
         // `pull`'s element type is the channel's own (`ChangeEvent` for the changefeed, per
         // L658), carried as the opaque bytes `pull` returns. Re-encoding through the SAME wire
