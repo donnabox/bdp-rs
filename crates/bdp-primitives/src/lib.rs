@@ -1397,10 +1397,16 @@ pub enum BdpError {
     ///
     /// THE TWO FAILED INSTRUMENTS, recorded because each returned empty and read as proof:
     /// an adjacency regex (`max_batch` next to a comparison operator) cannot see a cap bound to a
-    /// local first, as in `events.len() as u64 > mb`; and `\s` SILENTLY DOES NOT WORK in
-    /// `git grep -E` here — `ResolveCaps\s*\{` matches 0 files where the plain string matches 6,
-    /// so a check written with `\s` cannot match whatever the content is. Both were caught by
-    /// Connie pushing back, not by me. Enumerate declarations and read them.
+    /// local first, as in `events.len() as u64 > mb`; and `\s` IS TOOL-SPLIT — `grep -E 'a\sb'`
+    /// matches here, while `git grep -E 'ResolveCaps\s*\{'` matches 0 files where `-F` matches 6
+    /// and `git grep -P` matches. `git grep` carries its own engine. The hazard is therefore the
+    /// ORDINARY workflow: validate a pattern interactively in `grep -E`, wire it into a repo-wide
+    /// `git grep -E`, and it returns silently empty at the step after you believe you validated
+    /// it. In `git grep` use `-P`, `[[:space:]]`, or a fixed string.
+    ///
+    /// Both failures were caught by Connie pushing back, not by me — and my first write-up of the
+    /// second one said "POSIX ERE has no `\s`", which is false and would have pointed a reader at
+    /// the wrong tool. Enumerate declarations and read them.
     ///
     /// The variant, its wire mapping and the client's inverse map are kept because the obligation
     /// is real as soon as a scope advertises a numeric cap — but it is advertise-side only today.
