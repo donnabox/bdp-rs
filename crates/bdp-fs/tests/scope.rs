@@ -962,7 +962,7 @@ fn import_refuses_a_truncated_stream_before_writing_anything() {
     // 400 `invalid-parameter`, NOT 405/501. `import` is an offered primitive; what is unoffered
     // is a MODE of it. This asserted `not_implemented` until Connie caught that it conflated an
     // absent OP with an unadvertised MODE of a present one, then asserted 422 on the
-    // advertise/enforce dual. ae703386 (Donna, 2026-11-27) kept the first correction and
+    // advertise/enforce dual. ae703386 (PR #460, 2026-11-27) kept the first correction and
     // overturned the second: 422 is for a NUMERIC bound that shrinking fixes, and no smaller
     // history stream is accepted here. The obligation never moved; only the register did, twice.
     match block_on(s.import(&two_for_one, ImportStrategy::default())) {

@@ -282,7 +282,7 @@ impl BdpScope for FsScope {
         if revisions {
             // `revisions` is a caller-supplied query parameter (server.rs reads it) and this
             // scope advertises `ExportCaps.revisions: false`. The caller omits it; no smaller
-            // request succeeds, so 400 `invalid-parameter`, not 422 (Donna, ea2495c6 + ae703386).
+            // request succeeds, so 400 `invalid-parameter`, not 422 (ea2495c6 + ae703386, PR #460).
             // `export` declares [400] and never 422, so the old code answered a status its own
             // operation does not declare.
             return Err(BdpError::InvalidParameter {
@@ -350,7 +350,7 @@ impl BdpScope for FsScope {
         reject_partial_restore(records)?;
         if strategy.id_root.is_some() {
             // `idRoot` is a caller field this scope does not offer. No smaller stream succeeds —
-            // the caller drops `idRoot` — so 400 `invalid-parameter`, not 422 (Donna, ea2495c6 + ae703386).
+            // the caller drops `idRoot` — so 400 `invalid-parameter`, not 422 (ea2495c6 + ae703386, PR #460).
             return Err(BdpError::InvalidParameter {
                 param: "idRoot".into(),
                 detail: "id remapping is not implemented; rc1 does not fix the join semantics, so \
@@ -365,7 +365,7 @@ impl BdpScope for FsScope {
         if ExportRecord::implies_history_restore(records) {
             // NOT 405/501: `import` IS an offered primitive, so `capability-not-supported` is the
             // wrong register — that is the answer for an op a scope does not offer at all. What is
-            // not offered here is a MODE of a present op. ae703386 (Donna, 2026-11-27) settled
+            // not offered here is a MODE of a present op. ae703386 (PR #460, 2026-11-27) settled
             // that collision on the FIXABILITY axis and kept this half of the old reasoning: an
             // un-offered PRIMITIVE is 405, an advertised-false OPTION on an offered primitive is
             // 400 `invalid-parameter`.

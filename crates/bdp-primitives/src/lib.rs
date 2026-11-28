@@ -1381,6 +1381,20 @@ pub enum BdpError {
     /// (2026-11-27 10:08 -0800) then chose between the two remaining codes, 405 for an un-offered
     /// PRIMITIVE and 400 `invalid-parameter` for an advertised-false OPTION on an offered one.
     /// `ae703386` mentions 422 zero times. Connie measured that and corrected me.
+    ///
+    /// NEITHER IS ATTRIBUTED TO A PERSON HERE, AND I HAD BOTH AS "Donna" UNTIL NOW. The fleet
+    /// commits under ONE shared account, so both carry `author: Donna Box <dbox@boxenllc.com>` and
+    /// that field is evidence of nothing — it reads the same for anyone's work. The checkable
+    /// provenance is the BRANCH and the PR: both arrived through **PR #460** from
+    /// `gastownhall/lydia/rc3-vocab-405-422`, which points at Lydia, not Donna. I reported these to
+    /// the owner several times as "your own commit, authored this morning"; that was the author
+    /// field talking.
+    ///
+    /// So cite the sha, the PR and the normative line — all three checkable by anyone — and never
+    /// the author name. Under a shared account "check who wrote it" returns the owner's name for
+    /// someone else's inference, which is worse than returning nothing because it reads as
+    /// corroboration. Connie withdrew an attribution of exactly this shape that was about to
+    /// reverse a live ruling, and told me to check mine.
     /// Together they settle the register on the FIXABILITY axis: an advertised-false or
     /// out-of-vocabulary
     /// OPTION on an offered primitive is `400 invalid-parameter`, because no smaller request

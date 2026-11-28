@@ -1,6 +1,6 @@
 # Proposal: a distinguished `limit-exceeded` error (absent vs over-limit)
 
-> **SUPERSEDED IN PART, 2026-11-27 (ae703386, Donna).** This document's membership test is "a
+> **SUPERSEDED IN PART, 2026-11-27 (ae703386, PR #460).** This document's membership test is "a
 > REJECTION the client fixes by **adjusting** the request" (§1, §5), and on that wording it put the
 > advertised-false family — an unadvertised selector, an out-of-vocabulary `list` condition kind, an
 > unoffered import mode, a write guard advertised off — at `422 limit-exceeded`. The spec's test is

@@ -560,7 +560,7 @@ fn notfound_without_tombstones<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'
 /// `not_implemented`/absent (only legal for an unsupported OP), NOT a generic `Unprocessable` — or
 /// honour it (a scope may support more than it advertises).
 ///
-/// THE NAME STILL SAYS "over-limit" AND THE CONDITION NO LONGER IS. ea2495c6 (Donna, 2026-11-26)
+/// THE NAME STILL SAYS "over-limit" AND THE CONDITION NO LONGER IS. ea2495c6 (PR #460, 2026-11-26)
 /// reserved 422 for a numeric bound shrinking fixes, and ae703386 (2026-11-27) put an
 /// advertised-false or out-of-vocabulary option at 400 on the fixability axis — no smaller
 /// request succeeds. `list` declares

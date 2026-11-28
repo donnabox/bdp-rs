@@ -457,7 +457,7 @@ impl<S: BdpScope> Server<S> {
             {
                 // `window: None` is UNADVERTISED, not a bound exceeded: the caller drops
                 // `importId`/`fromOrdinal` and no smaller request succeeds, so 400
-                // `invalid-parameter` and not 422 (Donna, ea2495c6 + ae703386). A genuine `window` bound —
+                // `invalid-parameter` and not 422 (ea2495c6 + ae703386, PR #460). A genuine `window` bound —
                 // a resume point outside a window a scope DOES advertise — would stay at 422;
                 // no store here advertises one.
                 return bad_param("importId", &window_missing);
@@ -521,7 +521,7 @@ impl<S: BdpScope> Server<S> {
     async fn do_revisions(&self, req: &HttpRequest, id: &str) -> HttpResponse {
         if req.query.contains_key("select") {
             // `RevisionsCaps` carries no selector field, so none is advertised: 400
-            // `invalid-parameter` (Donna, ea2495c6 + ae703386; core.lumen:1457). `revisions` declares
+            // `invalid-parameter` (ea2495c6 + ae703386, PR #460; core.lumen:1457). `revisions` declares
             // [400,404] and never 422, so the old code answered an undeclared status.
             return bad_param("select", "this scope does not advertise a selector on revisions");
         }
