@@ -825,10 +825,12 @@ fn list_condition_sql(cond: &ListCondition) -> Result<String, BdpError> {
         }
         ListCondition::IsType { r#type, .. } => format!("kind = {}", sql_str(&r#type.0)),
         // An advertised `list` op given a condition KIND beyond its advertised set
-        // (dolt advertises Compare/Matches/Has/Missing/IsType) is an OVER-LIMIT request, not a
-        // generic payload error and not not_implemented (Donna's capability ruling). Mirrors pg.
-        // Outside the advertised vocabulary, not past a bound: no smaller request succeeds, so
-        // 400 `invalid-parameter` and not 422 (ea2495c6 + ae703386, PR #460).
+        // (dolt advertises Compare/Matches/Has/Missing/IsType) is refused. Mirrors pg.
+        //
+        // In vocabulary and unsupported: `ListCaps.conditions` advertises the kind set, so a kind
+        // outside it is an advertised-false OPTION, which #466 puts at `invalid-parameter` --
+        // `malformed-request` is for an input the operation does not have. Not past a bound either,
+        // so not 422 (ea2495c6 + ae703386, PR #460; relayed by Lydia 2026-11-28, PR #466).
         other => return Err(BdpError::InvalidParameter {
             param: "where".into(),
             detail: format!("condition kind not in the advertised set: {other:?}. Omit the condition."),

@@ -828,10 +828,18 @@ fn list_condition_sql(cond: &ListCondition, params: &mut Vec<String>) -> Result<
             }
         }
         // An advertised `list` op given a condition KIND beyond its advertised set
-        // (pg advertises Compare/Matches/Has/Missing/IsType) is an OVER-LIMIT request, not a
-        // generic payload error and not not_implemented (Donna's capability ruling).
-        // Outside the advertised vocabulary, not past a bound: dropping the condition is the only
-        // fix and no smaller request succeeds, so 400 `invalid-parameter` and not 422 (ea2495c6 +
+        // (pg advertises Compare/Matches/Has/Missing/IsType) is refused, not answered as a
+        // generic payload error and not not_implemented.
+        // IN VOCABULARY AND UNSUPPORTED, which is the ruled class and NOT what this comment
+        // used to say. It read "Outside the advertised vocabulary", and #466 reframes D.8's
+        // 400 block on exactly that word: OUT-of-vocabulary is `malformed-request` (an input
+        // the operation does not have, like `If-None-Match` on `patch`), while an IN-vocabulary
+        // option the scope cannot honour is `invalid-parameter`. `ListCaps.conditions`
+        // advertises the kind set, so a kind outside it is an advertised-false option and
+        // squarely in vocabulary. The answer never moved; the words for it did, and they were
+        // the other code's. Relayed by Lydia 2026-11-28, prose in PR #466 (held for Donna).
+        //
+        // Not past a bound either, so not 422 (ea2495c6 +
         // ae703386, PR #460). `ListCaps.conditions` is the SCOPE-WIDE Filter advertisement, not the op
         // called — the rationale and the three spec anchors are in bdp-inmem's `matches_condition`.
         other => return Err(BdpError::InvalidParameter {
@@ -1547,10 +1555,13 @@ impl BdpScope for PgScope {
         // status can be observed and reported, silence cannot. Found by Connie auditing her own
         // subject for the same pair after I sent her a retraction she had accepted uncritically.
         //
-        // NOT A NEW CHOICE OF FAULT. The sibling field in this same caps record already answers
-        // 400 `invalid-parameter`; this extends that answer to the field beside it, so the two
-        // move together if Lydia rules the class differently. Picking a DIFFERENT code here would
-        // be the unruled decision.
+        // NOW DIRECTLY RULED, where this rested on a consistency argument. #466's 400 block gains
+        // "a declared option the scope does not support, advertised at no finer granularity" ->
+        // `invalid-parameter`, written generally so it reaches `revisions`/`select`, `idRoot`,
+        // matcher sub-options AND this filter (Lydia, relayed 2026-11-28, PR #466, held for Donna).
+        // The sibling-field argument that stood here was sound and is no longer load-bearing: the
+        // class has its own line, which a per-op `filter` flag needed precisely because -- as I
+        // measured and Lydia confirmed -- core.lumen carries no per-op filter sentence.
         if filter.is_some() {
             return Err(BdpError::InvalidParameter {
                 param: "where".into(),
