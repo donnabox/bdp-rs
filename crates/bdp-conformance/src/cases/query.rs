@@ -124,6 +124,34 @@ fn list_conjunction_filter<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, O
 /// precisely what was wrong in this lane: `bdp-fs` resolved `["id"]` to a bare id STRING where the
 /// wire's `id` is `{scope?, id, rev?}` — the right NAME to the wrong SHAPE, which a four-root case
 /// could never see and a literal-valued nine-root case would have hard-coded around.
+///
+/// WHAT THIS CASE PROVES, AND WHAT IT DOES NOT. It proves that the FILTER path and the READ path
+/// render each member IDENTICALLY. It does NOT prove either is correct in absolute terms: two paths
+/// that render a member wrongly in the SAME way pass this case, because the expectation is taken
+/// from one of the two paths under test. Driving off the read removes the author's idea of the
+/// shape from the loop, which was the defect it was built for — it does not remove the subject's.
+///
+/// That matters most on `createdAt`, where the two paths are genuinely separate code. `bdp-postgres`
+/// reads `created_at::text` and normalizes through `rfc3339`, while the filter lowers the same
+/// column through `rfc3339_sql`; getting the second to mirror the first is the whole reason that
+/// helper exists, and had I instead made BOTH render a space-separated timestamp this case would be
+/// green and the wire would be wrong.
+///
+/// MEASURED, NOT ARGUED: both paths were broken to emit `+00:00` where RFC 3339 wants `Z`, and this
+/// grid stayed FULLY GREEN — 549 pass · 0 fail — while every timestamp on the wire was wrong. The
+/// blind spot is real and that is its size.
+///
+/// SO THE CORRECTNESS OF EACH PATH IS ANCHORED ABSOLUTELY, ELSEWHERE, against literals rather than
+/// against each other: `rfc3339` by `postgres_timestamps_are_normalized_to_rfc3339`, and
+/// `rfc3339_sql` by `rfc3339_sql_matches_rfc3339_on_literals`, which runs the generated SQL against
+/// postgres and compares the output to the same literals. Both failed under that break while this
+/// case passed, which is what makes them the anchors and this case the corroboration.
+///
+/// The SQL-side anchor was added for this reason. Before it, only the read side was pinned and the
+/// filter was correct only TRANSITIVELY — through a chain resting on one unit test in another
+/// crate's test module, where anyone editing it could not see what depended on it. An anchor one
+/// crate away is still an anchor, and it is exactly the kind that gets deleted by someone who
+/// cannot see the load on it.
 fn filter_addresses_named_roots<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome> {
     Box::pin(async move {
         let marker = ctx.id("mk").0.to_string();

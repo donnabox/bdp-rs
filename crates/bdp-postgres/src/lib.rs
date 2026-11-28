@@ -1800,6 +1800,53 @@ mod tests {
         PgScope::connect(CONN, format!("test-{}", Uuid::new_v4())).await.unwrap()
     }
 
+    /// `rfc3339_sql` RENDERS THE SAME LITERALS `rfc3339` DOES — asserted against literals, in SQL.
+    ///
+    /// The filter path lowers `created_at` through `rfc3339_sql` while the read path normalizes
+    /// `created_at::text` through `rfc3339`, and the grid case that exercises a `["createdAt"]`
+    /// filter takes its expected value FROM A READ. That case therefore proves the two paths AGREE;
+    /// it cannot prove either is right, because the expectation comes from one of the two things
+    /// under test. Two paths rendering a timestamp wrongly in the same way pass it.
+    ///
+    /// Until this test, the only absolute anchor was on the READ side — `rfc3339`'s literal-valued
+    /// unit tests — so the filter was pinned only transitively, through a dependency living in
+    /// another crate's test module where nobody editing it could see what rested on it. This gives
+    /// the SQL side its own anchor, against the same literals, so neither side's correctness is
+    /// contingent on the other's test surviving.
+    ///
+    /// `SET TIME ZONE 'UTC'` because `::text` renders a `timestamptz` in the SESSION timezone, which
+    /// is also why the read path's own normalization starts from `::text` on the same connection:
+    /// both sides inherit one timezone rather than re-deriving it. Pinning it here makes the
+    /// assertion deterministic without changing what is being tested, the transformation.
+    #[tokio::test]
+    async fn rfc3339_sql_matches_rfc3339_on_literals() {
+        let s = scope().await;
+        s.client.batch_execute("set time zone 'UTC'").await.unwrap();
+        let expr = rfc3339_sql("ts");
+        for (input, want) in [
+            ("2026-11-23 17:17:01.352115+00", "2026-11-23T17:17:01.352115Z"),
+            ("2026-11-23 17:17:01+00", "2026-11-23T17:17:01Z"),
+        ] {
+            // `$1::text::timestamptz`, not `$1::timestamptz`: the single cast makes postgres infer
+            // the PARAMETER as a timestamptz and reject a Rust `&str` outright. Going through
+            // `text` keeps the literal a string on the wire and does the parsing server-side, which
+            // is also what a stored row's value went through.
+            let sql = format!("select {expr} from (select $1::text::timestamptz as ts) t");
+            let row = s.client.query_one(&sql, &[&input]).await.unwrap();
+            let got: String = row.get(0);
+            assert_eq!(
+                got, want,
+                "rfc3339_sql({input:?}) rendered {got:?}; `rfc3339` renders the same input as \
+                 {want:?} in its own unit test. The filter and the read must produce ONE string \
+                 for one instant — v0 `compare` is lexical, so a client round-tripping its own \
+                 read matches nothing when they differ"
+            );
+            // ...and the Rust side agrees on the same literal, which is what makes the grid case's
+            // agreement check meaningful rather than circular.
+            assert_eq!(rfc3339(input), want, "the read path's anchor, restated beside the SQL one");
+        }
+    }
+
     #[tokio::test]
     async fn put_get_roundtrip() {
         let s = scope().await;
