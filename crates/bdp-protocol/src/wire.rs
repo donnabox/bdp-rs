@@ -2071,9 +2071,19 @@ mod tests {
             assert_eq!(prob.r#type, format!("tag:bdp.dev,2026:problem/{want_code}"));
             assert!(!prob.r#type.starts_with("http"));
             seen_variants.push(variant_name(err));
-            // EVERY `Conflict` SAMPLE'S EMITTED SHAPE, read off the problem `from_error` produced
-            // rather than off the sample that produced it. Reading the EMITTED side is what makes
-            // one assertion cover three defects instead of one — see the assertion below.
+            // EVERY `Conflict` SAMPLE'S EMITTED SHAPE, read off the problem `from_error` PRODUCED
+            // rather than off the sample that produced it.
+            //
+            // THE REFACTOR TO RESIST, stated because this line is right for a reason its author did
+            // not hold when writing it: reading `prob.constraint` here is load-bearing, and reading
+            // the same information off the SAMPLE instead would look simpler, read as equivalent,
+            // and remove the need for the `Option` below. It is not equivalent. The sample always
+            // knows which `ConstraintViolation` arm it is, so a shape derived from the sample is
+            // derived from the INPUT and an arm that forgot to set its discriminator would still
+            // produce the correct row. Only the emitted side can be silent. I read it off `prob`
+            // because that was the value in hand, not because I held this reason — and a check that
+            // is right for a reason its author did not hold is one the next person refactors away,
+            // also not holding it.
             //
             // `constraint` is kept as an `Option` rather than filtered to `Some`: an arm that
             // forgets its discriminator then shows up as `None` and NAMES itself, where filtering
