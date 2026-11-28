@@ -6,6 +6,14 @@
 //!   advertised-false option on an offered primitive at `invalid-parameter`/400, resolving
 //!   405-vs-400. Donna's Q1/Q2 rulings named the obligation; they did not fix this code.
 //!
+//!   THAT MEMBERSHIP TEST NO LONGER EXISTS. #469 (Donna ACK'd, 2026-11-28) drops 422 from the
+//!   fault surface entirely: an over-bound request answers 400 and keeps the `limit-exceeded`
+//!   CODE, so there is no longer a status that distinguishes "shrink the request" from any other
+//!   400 — *"the fault surface does not split them by status"*. The paragraph above is kept as the
+//!   HISTORY of how the code was settled, because the two commits it names are still why the code
+//!   is what it is; it is no longer a description of the surface, and nothing in this module
+//!   should be read as asserting a 422 row.
+//!
 //! It also pins the 409 taxonomy: an existence conflict (`create` of an already-existing id) must
 //! answer `BdpError::IdentityTaken` (409 `already-exists`, Lydia §71-72), DISTINCT from a declared
 //! `constraint-violation` (`Conflict`) and from `RevisionMismatch`.

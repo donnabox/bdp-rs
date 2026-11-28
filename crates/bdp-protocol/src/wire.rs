@@ -797,11 +797,24 @@ impl WireProblem {
             // An advertised op, a request past its advertised bounds: a REJECTION the client fixes
             // by adjusting the request. Distinct from `capability-not-supported` (not advertised)
             // and from `malformed-request` (not over-bound).
+            //
+            // 400, NOT 422 — gastownhall/bdp#469 (Donna ACK'd, 2026-11-28) drops 422 from the
+            // fault surface entirely: *"exceeding the bound declines `400` (`invalid-parameter`),
+            // the same status as requesting a BOOLEAN capability advertised `false` — the fault
+            // surface does not split them by status"*. The CODE is unchanged: `push`/`import` still
+            // say `limit-exceeded` (`400`) in their own normative lines, so a numeric bound keeps
+            // its advisory code and only the status moves. A client that discriminated the
+            // over-bound case by STATUS must now read `code`, which is what every other 400 in this
+            // surface already required.
+            //
+            // This was the LAST 422 this binding emitted, so after it there is no 422 producer
+            // here at all — `http.rs`'s reason-phrase table keeps its row because that table maps
+            // statuses generally and is not a declaration that this binding emits one.
             p::BdpError::LimitExceeded { capability, limit, detail } => {
-                out = Self::of(422, "limit-exceeded", "Request exceeds advertised limits", Some(detail.clone()));
+                out = Self::of(400, "limit-exceeded", "Request exceeds advertised limits", Some(detail.clone()));
                 out.capability = Some(capability.clone());
                 out.limit = Some(limit.clone());
-                return (422, out);
+                return (400, out);
             }
             p::BdpError::CursorExpired(_) => {
                 (410, "cursor-expired", "Cursor expired", None)

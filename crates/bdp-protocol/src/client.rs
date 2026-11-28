@@ -309,7 +309,13 @@ fn error_from(status: u16, body: &[u8], rid: &p::ResourceId) -> p::BdpError {
             capability: prob.as_ref().and_then(|pb| pb.capability.clone()).unwrap_or_default(),
             detail,
         },
-        (422, Some("limit-exceeded")) => {
+        // 400 FIRST, 422 KEPT AS THE TOLERANT ARM. #469 (Donna ACK'd, 2026-11-28) moves an
+        // over-bound request from 422 to 400 and leaves the `limit-exceeded` CODE alone, so this
+        // decodes on the code and accepts either status: a peer still on the old status is READ,
+        // not rejected, which is the same tolerant-reader shape the `(422, _)` catch-all below
+        // already had. Both arms are spelled out rather than matched with a status wildcard, so a
+        // reader can see which status this binding now EMITS and which it merely still accepts.
+        (400, Some("limit-exceeded")) | (422, Some("limit-exceeded")) => {
             let pb = prob.as_ref().expect("code came from a parsed problem");
             p::BdpError::LimitExceeded {
                 capability: pb.capability.clone().unwrap_or_default(),
@@ -789,15 +795,17 @@ mod tests {
         (status, serde_json::to_vec(&prob).unwrap())
     }
 
-    /// The two faults that shared 422 must stay apart now that only one of them holds it.
+    /// THE TWO FAULTS THAT SHARED 422 ARE NOW BOTH ON 400, AND MUST STILL STAY APART.
     ///
-    /// Donna ruled malformed-request to 400 (2026-11-23), leaving 422 to `limit-exceeded` alone,
-    /// as core.lumen D.8 describes it. Both directions of the seam: a malformed request round-trips
-    /// through its new status instead of falling through to the `Backend` catch-all, and
-    /// `limit-exceeded` still resolves on 422 with its capability and limit intact rather than
-    /// being flattened into `Unprocessable` by the tolerant arm beside it.
+    /// History, because the seam moved twice and the reason differs each time: Donna ruled
+    /// `malformed-request` to 400 on 2026-11-23, leaving 422 to `limit-exceeded` alone as D.8
+    /// described it; #469 (Donna ACK'd, 2026-11-28) then dropped 422 from the fault surface
+    /// entirely, so `limit-exceeded` moves to 400 too and keeps its CODE. The status no longer
+    /// separates them at all — only `code` does, which is what makes the code-discriminated arm in
+    /// `error_from` load-bearing rather than a convenience. Flattening either into the other is
+    /// now a one-character mistake away, so both directions are asserted here.
     #[test]
-    fn malformed_request_round_trips_on_400_and_limit_exceeded_keeps_422() {
+    fn malformed_request_and_limit_exceeded_share_400_and_stay_distinct() {
         let (status, body) = wire(&p::BdpError::Unprocessable("bad".into()));
         assert_eq!(status, 400, "malformed-request is answered on 400");
         let back = error_from(status, &body, &rid());
@@ -808,22 +816,54 @@ mod tests {
             limit: "maxConditions".into(),
             detail: "too many".into(),
         });
-        assert_eq!(status, 422, "limit-exceeded keeps 422");
+        assert_eq!(status, 400, "#469 drops 422: an over-bound request is answered on 400");
+        // ...and it is NOT flattened into `Unprocessable` by the `(400, _)` catch-all beside it,
+        // which is the failure mode the shared status creates: same status, and the capability and
+        // limit are carried by the problem rather than by the code.
         match error_from(status, &body, &rid()) {
             p::BdpError::LimitExceeded { capability, limit, .. } => {
                 assert_eq!(capability, "list");
                 assert_eq!(limit, "maxConditions");
             }
-            other => panic!("422 limit-exceeded must stay LimitExceeded, got {other:?}"),
+            other => panic!("400 limit-exceeded must stay LimitExceeded, got {other:?}"),
         }
+
+        // THIS BINDING EMITS NO 422 AT ALL NOW. Asserted on the one error that used to produce it,
+        // because "we dropped 422" is the kind of claim that stays true in prose long after an arm
+        // is added back.
+        let (status, _) = wire(&p::BdpError::LimitExceeded {
+            capability: "push".into(),
+            limit: "maxBatch".into(),
+            detail: "batch over bound".into(),
+        });
+        assert_ne!(status, 422, "#469 leaves this binding with no 422 producer");
     }
 
-    /// A peer still answering the OLD status is read, not rejected. The tolerant `(422, _)` arm is
-    /// deliberate back-compat, and it must not swallow `limit-exceeded` on the way past.
+    /// A PEER STILL ANSWERING 422 IS READ, NOT REJECTED — for `limit-exceeded` as well as for a
+    /// malformed body.
+    ///
+    /// The tolerant arms are what make the status migration safe in a mixed fleet: this binding
+    /// stopped emitting 422 at #469, but a peer that has not moved still answers it, and dropping
+    /// the old status from the DECODER would turn every such reply into an `Unprocessable` with the
+    /// capability and limit thrown away. Reading an old status is not the same as emitting it.
     #[test]
-    fn a_peer_still_answering_422_for_malformed_is_still_understood() {
+    fn a_peer_still_answering_422_is_still_understood() {
         let (_, body) = wire(&p::BdpError::Unprocessable("bad".into()));
         let back = error_from(422, &body, &rid());
         assert!(matches!(back, p::BdpError::Unprocessable(_)), "{back:?}");
+
+        let (_, body) = wire(&p::BdpError::LimitExceeded {
+            capability: "list".into(),
+            limit: "maxConditions".into(),
+            detail: "too many".into(),
+        });
+        match error_from(422, &body, &rid()) {
+            p::BdpError::LimitExceeded { capability, limit, .. } => {
+                assert_eq!(capability, "list");
+                assert_eq!(limit, "maxConditions");
+            }
+            other => panic!("a peer's 422 limit-exceeded must still resolve, got {other:?}"),
+        }
     }
+
 }

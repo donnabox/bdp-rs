@@ -761,12 +761,19 @@ impl<S: BdpScope> Server<S> {
         // for carrying a field it does not control.
         // ONE CODE WITH THE OTHERS, and the reason this arm is the unruled one.
         //
-        // #468 keys the create-refusal on the `serviceManaged`/`computed` ACCESS MODE, not on
-        // envelope membership, and names `id` as exactly why: it "is an envelope member a client
-        // MAY propose at `create` where the scope advertises `clientProposedId`, so a set-wide
-        // reading that refused a proposed id would break that capability". `id` is therefore NOT
-        // service-managed and §472's refusal does not reach it; closedness does not either, since
-        // Core defines the name. So the spec says nothing about a body `id` at `create`.
+        // #468 keys the create-refusal on a member being SERVICE-SET / READ-ONLY, not on envelope
+        // membership, and names `id` as exactly why: it "is an envelope member a client MAY propose
+        // at `create` where the scope advertises `clientProposedId`, so a set-wide reading that
+        // refused a proposed id would break that capability". `id` is therefore not service-set and
+        // §472's refusal does not reach it; closedness does not either, since Core defines the
+        // name. So the spec says nothing about a body `id` at `create`.
+        //
+        // The KEY was restated at 4e0dfeb3 after I reported that `computed`/`serviceManaged` are
+        // body-property modifiers (core.lumen:362) that no envelope member carries, so the clause
+        // reached `createdAt`/`provenance`/`retired`/`storageClass` only by implication. It now
+        // names both kinds outright. That confirmed this binding's BEHAVIOUR and moved its
+        // REASONS: citing the access-mode annotations here would now describe a narrower key than
+        // the clause has, which is why this comment says service-set rather than `serviceManaged`.
         //
         // This binding carries a proposed id on `?id=` and refuses the body spelling — refusing a
         // REDUNDANT spelling, not the proposal. That is this lane's choice and it is flagged to
