@@ -1106,6 +1106,19 @@ async fn a_selector_is_refused_on_every_read_that_advertises_none() {
             let r = raw(&host, "GET", target, None, "").await;
             assert_eq!(r.status, 400, "{target} must refuse a selector: {:?}", r.json());
             assert_eq!(r.code(), "invalid-parameter", "{target}");
+
+            // THE BODY'S `status` MEMBER MUST EQUAL THE HTTP STATUS LINE, which is normative
+            // (Lydia, 2026-11-28; RFC 9457 makes the body's copy advisory and SHOULD-match). The
+            // two were set in separate statements until `problem()` took ownership of the copy, and
+            // moving `validation-failed` to 400 updated only one of them -- the binding served
+            // HTTP 409 with a body reading `"status":400`. Nothing asserted the pair, so the
+            // structural fix would have been removable in silence; this is what makes it stick.
+            assert_eq!(
+                r.json()["status"].as_u64().map(|n| n as u16),
+                Some(r.status),
+                "{target}: the Problem body's `status` must equal the HTTP status line; body {:?}",
+                r.json()
+            );
         }
 
         // And each still works WITHOUT one — a guard that refused everything would satisfy the

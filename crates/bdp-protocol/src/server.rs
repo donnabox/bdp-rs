@@ -1118,7 +1118,21 @@ fn reject_fence_id(id: &str) -> Option<HttpResponse> {
     None
 }
 
-fn problem(status: u16, prob: WireProblem) -> HttpResponse {
+/// THE HTTP STATUS LINE IS NORMATIVE AND THE BODY'S `status` MEMBER IS A COPY OF IT, so this
+/// overwrites the copy rather than trusting it. Lydia, 2026-11-28: the status line is the
+/// authoritative wire status and the Problem body's `status` is advisory and MUST equal it (RFC 9457
+/// makes it SHOULD-match), so a reply carrying HTTP 409 with `"status":400` is a defect.
+///
+/// IT WAS EXACTLY THAT DEFECT AN HOUR AGO. The two were set in separate statements — `WireProblem::of(…)`
+/// chose one and the arm's `return (…, out)` chose the other — and moving `validation-failed` to 400
+/// updated only the first, so the binding served 409 with a body claiming 400. A test caught it only
+/// because it asserts the RAW response status; an envelope describing itself is not evidence about
+/// the envelope.
+///
+/// Deriving the copy here makes the drift UNREPRESENTABLE instead of merely tested, which is the
+/// fix that doesn't need anyone to remember it. Every fault reply in this binding goes through here.
+fn problem(status: u16, mut prob: WireProblem) -> HttpResponse {
+    prob.status = status;
     let mut r = HttpResponse::new(status);
     r.headers.push(("content-type".into(), "application/problem+json".into()));
     r.body = serde_json::to_vec(&prob).unwrap();
