@@ -1251,7 +1251,27 @@ async fn export_rejects_an_ordinal_resume_at_every_transport() {
         // asks — the bdp-rs#5 defect was a guard that lived only in the binding, and this is the
         // first chance to not repeat it rather than the second chance to fix it.
         let r = raw(&host, "GET", "/-/export?from=1", None, "").await;
-        assert_eq!(r.code(), "malformed-request", "{:?}", r.json());
+        // `invalid-parameter` since #470 (Donna, 2026-11-28), which made `from` pull-only across
+        // every snapshot read: "`from` ... applies ONLY to a changefeed (`pull`) ... a SNAPSHOT read
+        // (`list` / `revisions` / `export` / stdlib `query`) ... REJECTS `from` with `400`
+        // (`invalid-parameter`)". The refusal itself is older than the ruling — export alone already
+        // refused — and it refused as `malformed-request`, which is the wrong code for a parameter
+        // that is simply not valid for this operation.
+        assert_eq!(r.code(), "invalid-parameter", "{:?}", r.json());
+
+        // AND THE RULING REACHES THE READS THAT DID NOT REFUSE IT, which is the part export's own
+        // guard concealed: `list` accepted `from` on `bdp-fs` (as an index offset) and IGNORED it
+        // on inmem and postgres, so a client that passed it got a resumed page on one backend and
+        // the whole set on two others, with nothing anywhere saying which it had received.
+        for target in ["/-/list?from=1", "/x1/-/revisions?from=1"] {
+            let r = raw(&host, "GET", target, None, "").await;
+            assert_eq!(r.status, 400, "{target}: {:?}", r.json());
+            assert_eq!(r.code(), "invalid-parameter", "{target}: {:?}", r.json());
+        }
+        // ...while the changefeed, the one reader for which an ordinal IS the coordinate, still
+        // takes it. A rule applied to every read would have broken `pull`, which is the whole
+        // distinction #470 draws.
+        assert_eq!(raw(&host, "GET", "/sys/changes?from=1", None, "").await.status, 200);
     })
     .await;
 }

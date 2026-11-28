@@ -1252,6 +1252,8 @@ impl BdpScope for PgScope {
     /// without a second round trip.
     async fn revisions(&self, resource: &ResourceId, selector: Option<&Selector>, page: Page)
         -> Result<BdpResult<Vec<Resource>>, BdpError> {
+        // `from` is pull-only (#470): a snapshot read refuses it rather than resuming by it.
+        page.reject_from("revisions")?;
         // A SELECTOR IS REFUSED, NOT IGNORED (bdp-rs#5, Connie). `RevisionsCaps` is empty, so no
         // scope can advertise one, and of the three available answers accepting-and-ignoring is
         // the worst: refusing tells the caller to shrink the request, honouring does what was
@@ -1348,13 +1350,10 @@ impl BdpScope for PgScope {
         // the one the cut fixed. Refused rather than ignored, and refused AT THE TRAIT so the
         // answer does not depend on the transport — the bdp-rs#5 lesson, applied before it can
         // become another instance.
-        if page.from.is_some() {
-            return Err(BdpError::Unprocessable(
-                "export: `from` (an ordinal) is not a valid resume coordinate for a snapshot; \
-                 resume from the cut `Cursor` with `after`"
-                    .into(),
-            ));
-        }
+        // `from` IS PULL-ONLY (#470). Was a hand-rolled refusal here at `Unprocessable` (wire
+        // `malformed-request`); the shared helper puts it at `invalid-parameter` and applies the
+        // same rule to `list` and `revisions`, which did NOT refuse it.
+        page.reject_from("export")?;
         let scope = self.scope_name.clone();
         let cur_ord: i64 = self.client
             .query_one("select coalesce(max(ordinal),0) from resources where scope=$1", &[&scope])
@@ -1555,6 +1554,8 @@ impl BdpScope for PgScope {
     /// `Filter`, as pinned refs. The filter lowers to one SQL `WHERE` over the current-state
     /// CTE; `distinct on (id) ... order by ordinal desc` is the latest-rev projection.
     async fn list(&self, filter: &Filter, page: Page) -> Result<BdpResult<Vec<ResourceId>>, BdpError> {
+        // `from` is pull-only (#470): a snapshot read refuses it rather than resuming by it.
+        page.reject_from("list")?;
         // One grammar, one validation (Lydia, 2026-11-27): a field path's first segment must
         // name an addressable root. Faults `invalid-parameter` rather than silently no-matching or
         // falling through to the body.

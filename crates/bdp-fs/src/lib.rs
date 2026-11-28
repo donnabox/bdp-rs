@@ -177,6 +177,10 @@ impl BdpScope for FsScope {
         filter: &Filter,
         page: Page,
     ) -> Result<BdpResult<Vec<ResourceId>>, BdpError> {
+        // `from` is pull-only (#470), and this backend was the one that HONORED it: `page_start`
+        // treats it as an index offset into the id list, so `list` resumed by ordinal here while
+        // inmem and postgres ignored it entirely. Refused before the store sees it.
+        page.reject_from("list")?;
         let ids = self.lock().list(filter, &page)?;
         // THIS STORE ALREADY HONORED `after` (store.rs `page_start` resumes after the cursor's id,
         // and it picked the same last-id encoding the versioned stores have only just adopted) --
@@ -272,13 +276,10 @@ impl BdpScope for FsScope {
         // the one the cut fixed. Refused rather than ignored, and refused AT THE TRAIT so the
         // answer does not depend on the transport — the bdp-rs#5 lesson, applied before it can
         // become another instance.
-        if page.from.is_some() {
-            return Err(BdpError::Unprocessable(
-                "export: `from` (an ordinal) is not a valid resume coordinate for a snapshot; \
-                 resume from the cut `Cursor` with `after`"
-                    .into(),
-            ));
-        }
+        // `from` IS PULL-ONLY (#470). Was a hand-rolled refusal here at `Unprocessable` (wire
+        // `malformed-request`); the shared helper puts it at `invalid-parameter` and applies the
+        // same rule to `list` and `revisions`, which did NOT refuse it.
+        page.reject_from("export")?;
         if revisions {
             // `revisions` is a caller-supplied query parameter (server.rs reads it) and this
             // scope advertises `ExportCaps.revisions: false`. The caller omits it; no smaller

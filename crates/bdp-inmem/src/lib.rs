@@ -1428,6 +1428,8 @@ impl BdpScope for InMemScope {
     /// list — current resources in THIS scope (latest-rev-per-id, not deleted) matching a flat
     /// `Filter`, as pinned refs, ordered by id. Mirrors pg's current-state projection.
     async fn list(&self, filter: &Filter, page: Page) -> Result<BdpResult<Vec<ResourceId>>, BdpError> {
+        // `from` is pull-only (#470): a snapshot read refuses it rather than resuming by it.
+        page.reject_from("list")?;
         // One grammar, one validation (Lydia, 2026-11-27): a field path's first segment must
         // name an addressable root. Faults `invalid-parameter` rather than silently no-matching or
         // falling through to the body.
@@ -1641,6 +1643,8 @@ impl BdpScope for InMemScope {
     /// not that a caller could ask for the next.
     async fn revisions(&self, resource: &ResourceId, selector: Option<&Selector>, page: Page)
         -> Result<BdpResult<Vec<Resource>>, BdpError> {
+        // `from` is pull-only (#470): a snapshot read refuses it rather than resuming by it.
+        page.reject_from("revisions")?;
         // A SELECTOR IS REFUSED, NOT IGNORED (bdp-rs#5, Connie). `RevisionsCaps` is empty, so no
         // scope can advertise one, and of the three available answers accepting-and-ignoring is
         // the worst: refusing tells the caller to shrink the request, honouring does what was
@@ -1722,13 +1726,10 @@ impl BdpScope for InMemScope {
         // the one the cut fixed. Refused rather than ignored, and refused AT THE TRAIT so the
         // answer does not depend on the transport — the bdp-rs#5 lesson, applied before it can
         // become another instance.
-        if page.from.is_some() {
-            return Err(BdpError::Unprocessable(
-                "export: `from` (an ordinal) is not a valid resume coordinate for a snapshot; \
-                 resume from the cut `Cursor` with `after`"
-                    .into(),
-            ));
-        }
+        // `from` IS PULL-ONLY (#470). Was a hand-rolled refusal here at `Unprocessable` (wire
+        // `malformed-request`); the shared helper puts it at `invalid-parameter` and applies the
+        // same rule to `list` and `revisions`, which did NOT refuse it.
+        page.reject_from("export")?;
         let cur_ord = {
             let store = self.store.read().unwrap();
             store.log.iter().filter(|r| r.scope == self.scope_name).map(|r| r.ordinal).max().unwrap_or(0)

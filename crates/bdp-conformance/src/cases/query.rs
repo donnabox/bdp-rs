@@ -7,7 +7,7 @@
 use bdp_primitives::{
     BdpError, Guards, StorageClass,
     ChangeOp, CompareOp, FieldPath, Id, ListCondition, Filter, Page, PrimitiveCapabilities, RawJson,
-    ResolvedResource, Resource, ResourceId, Scope, Selector, CHANGEFEED_ID,
+    Ordinal, ResolvedResource, Resource, ResourceId, Scope, Selector, CHANGEFEED_ID,
 };
 use bytes::Bytes;
 use serde_json::{json, Value};
@@ -503,6 +503,85 @@ fn filter_root_fault_on_write_precondition<'a>(s: &'a dyn Subject, ctx: &'a Ctx)
     })
 }
 
+/// `from` IS PULL-ONLY — one case per snapshot read, plus the positive arm on the changefeed.
+///
+/// Donna-ruled 2026-11-28 (gastownhall/bdp#470, core.lumen:642): *"`from` (an Ordinal) applies ONLY
+/// to a changefeed (`pull`) ... A SNAPSHOT read (`list` / `revisions` / `export` / stdlib `query`)
+/// has no stable ordinals, so it REJECTS `from` with `400` (`invalid-parameter`) and resumes only by
+/// `after` (a Cursor)."*
+///
+/// WHY THIS IS PORTABLE AND NOT A UNIT TEST: before the ruling this lane had THREE answers to the
+/// same parameter, and none was a refusal. `bdp-fs`'s `list` HONOURED `from` as an index offset;
+/// inmem and postgres IGNORED it and returned the whole set; `revisions` accepted it as a resume
+/// coordinate on inmem and postgres. A client passing `from` got a resumed page on one backend and
+/// every match on two others, with nothing anywhere saying which it had received. An IGNORED resume
+/// coordinate is the worst of the three, because the caller believes it resumed — and only a case
+/// that runs on every subject reports that they disagree.
+///
+/// One case per site, each gated by its own capability, so a subject that does not offer the read
+/// reports a SKIP rather than passing because the site is absent.
+fn from_rejected_by_list<'a>(s: &'a dyn Subject, _ctx: &'a Ctx) -> BoxFut<'a, Outcome> {
+    Box::pin(async move { from_must_fault(s.list(&Filter(vec![]), ordinal_page()).await.map(|_| ()), "list") })
+}
+
+fn from_rejected_by_revisions<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome> {
+    Box::pin(async move {
+        let rid = ctx.rid("fromrev");
+        tri!(need(s.put(rid.clone(), ctx.body("issue", json!({}), json!({})), Guards::default()).await, "put"));
+        from_must_fault(s.revisions(&rid, None, ordinal_page()).await.map(|_| ()), "revisions")
+    })
+}
+
+fn from_rejected_by_export<'a>(s: &'a dyn Subject, _ctx: &'a Ctx) -> BoxFut<'a, Outcome> {
+    Box::pin(async move {
+        from_must_fault(s.export(&Filter(vec![]), None, false, ordinal_page()).await.map(|_| ()), "export")
+    })
+}
+
+/// THE POSITIVE ARM, and it is why the rule is not "reads reject `from`". A changefeed is the one
+/// reader for which an ordinal IS the coordinate, so a scope that refused `from` everywhere would
+/// break `pull` while passing all three cases above. Without this, "reject `from`" is a rule a
+/// subject can over-apply and still look conformant.
+fn from_accepted_by_changes<'a>(s: &'a dyn Subject, _ctx: &'a Ctx) -> BoxFut<'a, Outcome> {
+    Box::pin(async move {
+        match s.changes(ordinal_page(), None, None).await {
+            Ok(_) => Outcome::Pass,
+            Err(BdpError::InvalidParameter { ref param, .. }) if param == "from" => Outcome::Fail(
+                "the changefeed REFUSED `from`. #470 makes an Ordinal pull-only, not forbidden: a \
+                 changefeed is a position in a monotonic stream and `from` is its resume \
+                 coordinate. A scope that refuses it everywhere breaks `pull` while satisfying \
+                 every snapshot-read case"
+                    .into(),
+            ),
+            Err(e) => Outcome::Fail(format!("changes(from) failed for another reason: {e:?}")),
+        }
+    })
+}
+
+/// A `Page` carrying only `from`, which is the shape under test in all four cases above.
+fn ordinal_page() -> Page {
+    Page { after: None, from: Some(Ordinal(1)), limit: None }
+}
+
+/// The shared verdict: a snapshot read must fault 400 `invalid-parameter`, not ignore and not
+/// resume. `param` is deliberately not asserted — it is a wire extension held pending the 0.2.4
+/// `capability: <op>.<field>` convergence and does not survive a protocol hop.
+fn from_must_fault(r: Result<(), BdpError>, op: &str) -> Outcome {
+    match r {
+        Err(BdpError::InvalidParameter { .. }) => Outcome::Pass,
+        Ok(()) => Outcome::Fail(format!(
+            "`{op}` accepted `from` instead of faulting 400 `invalid-parameter` (#470: `from` is \
+             pull-only). Succeeding here is the dangerous answer either way — ignoring the \
+             parameter tells the caller it resumed when it received everything, and honouring it \
+             resumes against an ordering the snapshot does not have"
+        )),
+        Err(e) => Outcome::Fail(format!(
+            "`{op}` refused `from` with {e:?}; #470 puts it at 400 `invalid-parameter` — a \
+             parameter that is not valid for this operation, not a malformed request"
+        )),
+    }
+}
+
 /// list paging respects `limit`: a limit of 1 over a 2-match filter returns a single (matching) id.
 fn list_paging_limit<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome> {
     Box::pin(async move {
@@ -696,6 +775,10 @@ pub fn cases() -> Vec<Case> {
         Case { id: "query/filter-root-fault-on-export-where", requires: r(&[Export]), run: filter_root_fault_on_export_where },
         Case { id: "query/filter-root-fault-on-write-precondition", requires: r(&[Put]), run: filter_root_fault_on_write_precondition },
         Case { id: "query/list-paging-limit", requires: r(&[List, Put]), run: list_paging_limit },
+        Case { id: "query/from-rejected-by-list", requires: r(&[List]), run: from_rejected_by_list },
+        Case { id: "query/from-rejected-by-revisions", requires: r(&[Revisions, Put]), run: from_rejected_by_revisions },
+        Case { id: "query/from-rejected-by-export", requires: r(&[Export]), run: from_rejected_by_export },
+        Case { id: "query/from-accepted-by-changes", requires: r(&[Changes]), run: from_accepted_by_changes },
         Case {
             id: "query/changes-records-put",
             requires: r(&[Put]).any_of(&[Changes, Pull]),

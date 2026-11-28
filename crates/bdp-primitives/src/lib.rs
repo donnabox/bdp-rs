@@ -319,6 +319,44 @@ pub const ADDRESSABLE_ROOTS: [&str; 9] = [
     "retired",
 ];
 
+impl Page {
+    /// Reject `from` on a SNAPSHOT read. `from` is pull-only.
+    ///
+    /// Donna-ruled 2026-11-28 (gastownhall/bdp#470, core.lumen:642): *"`from` (an Ordinal) applies
+    /// ONLY to a changefeed (`pull`) — a position in a monotonic stream. A SNAPSHOT read (`list` /
+    /// `revisions` / `export` / stdlib `query`) has no stable ordinals, so it REJECTS `from` with
+    /// `400` (`invalid-parameter`) and resumes only by `after` (a Cursor)."*
+    ///
+    /// ONE HELPER FOR EVERY SNAPSHOT READ, because this lane had THREE different answers to the
+    /// same parameter and none of them was a refusal:
+    ///   * `bdp-fs`'s `list` HONOURED it, as an index offset into the id list;
+    ///   * `bdp-inmem` and `bdp-postgres` IGNORED it on `list`, returning the whole set;
+    ///   * `revisions` on inmem and postgres accepted it as a resume coordinate, while fs did not.
+    /// So a client that passed `from` to `list` got a resumed page on one backend and every
+    /// matching resource on two others, with no error anywhere to say which it had received. An
+    /// ignored resume coordinate is the worst of the three: the caller believes it resumed.
+    ///
+    /// `export` already refused it, which is why the refusal's WORDING is kept — but it refused as
+    /// `Unprocessable` (wire `malformed-request`), and #470 puts it at `invalid-parameter`. A
+    /// parameter that is wrong for this operation is not a malformed request.
+    ///
+    /// NOT called by `changes`/`pull`: a changefeed is the one reader for which `from` is the
+    /// correct coordinate, and it is the whole point of the rule.
+    pub fn reject_from(&self, op: &str) -> Result<(), BdpError> {
+        if self.from.is_some() {
+            return Err(BdpError::InvalidParameter {
+                param: "from".into(),
+                detail: format!(
+                    "`from` (an Ordinal) is pull-only: `{op}` is a snapshot read and has no stable \
+                     ordinals, so it resumes from a cut `Cursor` with `after` \
+                     (gastownhall/bdp#470)"
+                ),
+            });
+        }
+        Ok(())
+    }
+}
+
 impl Filter {
     /// Reject a `FieldPath` whose FIRST SEGMENT is not one of [`ADDRESSABLE_ROOTS`].
     ///
