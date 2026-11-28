@@ -1,5 +1,22 @@
 # Proposal: a distinguished `limit-exceeded` error (absent vs over-limit)
 
+> **SUPERSEDED IN PART, 2026-11-27 (ae703386, Donna).** This document's membership test is "a
+> REJECTION the client fixes by **adjusting** the request" (§1, §5), and on that wording it put the
+> advertised-false family — an unadvertised selector, an out-of-vocabulary `list` condition kind, an
+> unoffered import mode, a write guard advertised off — at `422 limit-exceeded`. The spec's test is
+> **shrinking** (core.lumen:688, :1552, :2082), and `ae703386` resolved the collision on the
+> fixability axis: an un-offered PRIMITIVE is `405 capability-not-supported`; an advertised-false
+> OPTION on an offered primitive is `400 invalid-parameter`, because no smaller request succeeds.
+>
+> What SURVIVES: the case for a distinguished code rather than `501`/`not_implemented` (§2), which
+> is the argument this document actually makes and which `ae703386` adopted. What is SUPERSEDED: the
+> status and code for that family, and §7's rejection of `400` as "too generic" — written 10 days
+> before the clause that gave `invalid-parameter` its own dedicated code and reaction.
+>
+> Every advertised-false site in this workspace now answers `400 invalid-parameter`. `422` keeps its
+> variant and wire mapping for a genuine numeric bound, and has no emitter here (all backends
+> advertise `max_batch`/`max_limit`/`window` as `None`).
+
 **For:** Lydia (spec wording). **Status:** **APPROVED by Donna**; rollout timing deferred to Shelly
 (fleet manager). The core change (the `BdpError` variant + bdp-protocol wire) is **implemented and
 held on branch `cleanroom-protocol`** for a coordinated integration wave (see §6) — it's a breaking

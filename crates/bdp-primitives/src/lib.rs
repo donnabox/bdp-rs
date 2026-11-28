@@ -1365,12 +1365,27 @@ pub enum BdpError {
     /// Lydia's `FieldPath` adjudication needs exactly this distinction (2026-11-27).
     InvalidParameter { param: String, detail: String },
     Unprocessable(String),
-    /// The op IS advertised, but this request exceeds that capability's advertised limits — a
-    /// REJECTION the client fixes by adjusting the request (a batch past `max_batch`, a `List`
-    /// condition kind not advertised, a selector when `selector:false`, …). Distinct from
-    /// `not_implemented` (absent — the op isn't advertised) and `Unprocessable` (malformed, not
-    /// over-bound). Donna-ruled; wire = HTTP 422, problem code `limit-exceeded` (see
-    /// `bdp-protocol/LIMIT-EXCEEDED.md`). `capability`/`limit` name the bound, e.g. "apply"/"maxWrites".
+    /// The op IS advertised, and this request is past a NUMERIC bound it advertises — a rejection
+    /// the client fixes by SHRINKING the request (a batch past `max_batch`, a page past
+    /// `max_limit`, a resume point outside an advertised `window`). Distinct from
+    /// `not_implemented` (absent — the op isn't advertised), `Unprocessable` (malformed, not
+    /// over-bound) and `InvalidParameter` (in vocabulary, but not a bound shrinking clears).
+    /// Wire = HTTP 422, problem code `limit-exceeded`. `capability`/`limit` name the bound, e.g.
+    /// "push"/"maxBatch".
+    ///
+    /// THE EXAMPLE LIST USED TO READ "a `List` condition kind not advertised, a selector when
+    /// `selector:false`" AND THOSE ARE NO LONGER THIS VARIANT. ae703386 (Donna, 2026-11-27)
+    /// settled the register on the FIXABILITY axis: an advertised-false or out-of-vocabulary
+    /// OPTION on an offered primitive is `400 invalid-parameter`, because no smaller request
+    /// succeeds — the caller omits the option. `bdp-protocol/LIMIT-EXCEEDED.md` (approved
+    /// 2026-11-14) argued the opposite on the word "adjust" and is superseded for that family;
+    /// its membership test was the one word this turned on.
+    ///
+    /// NOTHING IN THIS WORKSPACE EMITS THIS VARIANT AS OF 2026-11-27. All four backends advertise
+    /// `max_batch: None`, `max_limit: None` and `window: None`, so no request quantity is ever
+    /// compared against a cap, and `push` has only the default trait impl. The variant, its wire
+    /// mapping and the client's inverse map are kept because the obligation is real as soon as a
+    /// scope advertises a numeric cap — but it is advertise-side only today.
     LimitExceeded { capability: String, limit: String, detail: String },
     CursorExpired(Cursor),
     Backend(String),

@@ -847,7 +847,8 @@ fn rhs_text(v: &RawJson) -> String {
 
 /// Does `row` satisfy one `ListCondition`? Mirrors pg's lowering: Compare/Matches use `#>>` text
 /// comparison; Has/Missing test presence; IsType is the kind-path prefix. An unadvertised kind is
-/// `LimitExceeded`; an unwired sub-option (Glob/In) is `Unprocessable` — exactly as pg emits.
+/// `InvalidParameter` (400, ae703386); an unwired sub-option (Glob/In) is `Unprocessable` —
+/// exactly as pg emits.
 fn matches_condition(
     props: &serde_json::Value,
     meta: &serde_json::Value,
@@ -896,8 +897,9 @@ fn matches_condition(
                 kind == t || kind.starts_with(&format!("{t}/"))
             }
         }
-        // a condition KIND beyond the advertised set (Compare/Matches/Has/Missing/IsType) is an
-        // OVER-LIMIT request — LimitExceeded, not not_implemented and not a generic payload error.
+        // a condition KIND beyond the advertised set (Compare/Matches/Has/Missing/IsType) is
+        // OUT OF VOCABULARY, not over a bound — 400 `invalid-parameter` (ae703386), not
+        // not_implemented and not a generic payload error.
         //
         // `capability: "list"` IS CORRECT FOR EVERY CALLER, which is worth stating because it
         // reads like a defect: this predicate serves `list`, `export` AND the write-guard
@@ -919,14 +921,16 @@ fn matches_condition(
         // RECORD — `ScopeCapabilities` would be its home. That is with Donna as its own item and
         // is not this predicate's business.)
         other => {
-            return Err(BdpError::LimitExceeded {
-                capability: "list".into(),
-                limit: "conditions".into(),
+            // Outside the advertised vocabulary, not past a bound: dropping the condition is the
+            // only fix and no smaller request succeeds, so 400 `invalid-parameter` and not 422
+            // `limit-exceeded` (Donna, ae703386; core.lumen:1457, :2082).
+            return Err(BdpError::InvalidParameter {
+                param: "where".into(),
                 detail: format!(
-                    "condition kind not in the advertised set: {other:?}. `list` is named \
-                     because `ListCaps.conditions` is the Filter vocabulary for the whole scope, \
-                     which `export` and the write-guard `precondition` defer to; it is not a \
-                     claim that `list` was the operation called."
+                    "condition kind not in the advertised set: {other:?}. `ListCaps.conditions` \
+                     is the Filter vocabulary for the whole scope, which `export` and the \
+                     write-guard `precondition` defer to, so this is not a claim that `list` was \
+                     the operation called. Omit the condition."
                 ),
             })
         }
@@ -1440,10 +1444,12 @@ impl BdpScope for InMemScope {
         // and in-process driving is a supported path, so a guard in the binding alone makes the
         // guarantee transport-dependent.
         if selector.is_some() {
-            return Err(BdpError::LimitExceeded {
-                capability: "changes".into(),
-                limit: "select".into(),
-                detail: "the changefeed advertises no selector".into(),
+            // An advertised-false option on an offered primitive: the caller omits `select`, so
+            // 400 `invalid-parameter` and not 422 `limit-exceeded` (Donna, ae703386;
+            // core.lumen:1457).
+            return Err(BdpError::InvalidParameter {
+                param: "select".into(),
+                detail: "the changefeed advertises no selector; re-send without `select`".into(),
             });
         }
         let store = self.store.read().unwrap();
@@ -1543,10 +1549,15 @@ impl BdpScope for InMemScope {
         // like this has to live. Caught by one store behind two transports; a direct-only suite
         // would have found it and a protocol-only suite would have called it conformant.
         if selector.is_some() {
-            return Err(BdpError::LimitExceeded {
-                capability: "revisions".into(),
-                limit: "select".into(),
-                detail: "revisions advertises no selector (RevisionsCaps is empty)".into(),
+            // `RevisionsCaps` carries no selector field at all, so none is advertised and the
+            // caller omits `select`: 400 `invalid-parameter`, not 422 (Donna, ae703386;
+            // core.lumen:1457). `revisions` declares [400,404] and never 422, so the old code
+            // answered a status its own operation does not declare.
+            return Err(BdpError::InvalidParameter {
+                param: "select".into(),
+                detail: "revisions advertises no selector (RevisionsCaps is empty); re-send \
+                         without `select`"
+                    .into(),
             });
         }
         let store = self.store.read().unwrap();
@@ -1729,36 +1740,42 @@ impl BdpScope for InMemScope {
         // rule, so the three backends cannot drift.
         reject_partial_restore(records)?;
         if strategy.id_root.is_some() {
-            return Err(BdpError::LimitExceeded {
-                capability: "import".into(),
-                limit: "idRoot".into(),
+            // `idRoot` is a caller field this scope does not offer. No smaller stream succeeds —
+            // the caller drops `idRoot` — so 400 `invalid-parameter`, not 422 (Donna, ae703386).
+            return Err(BdpError::InvalidParameter {
+                param: "idRoot".into(),
                 detail: "id remapping is not implemented; rc1 does not fix the join semantics, so \
-                         this scope declines rather than inventing ids"
+                         this scope declines rather than inventing ids. Re-send without `idRoot`."
                     .into(),
             });
         }
         // HISTORY-RESTORE IS INFERRED FROM THE STREAM, not requested — rc1 removed the caller's
         // mode field. This scope advertises `history_restore: false`, so a history file is declined
         // rather than collapsed to its last revision, which would silently destroy the chain it was
-        // handed. Checked BEFORE the truncation check so an un-offered mode answers
-        // not_implemented rather than a validation fault that would imply the mode exists.
+        // handed. Checked BEFORE the truncation check so an un-offered mode is refused on its own
+        // terms rather than as a validation fault that would imply the mode exists.
         if ExportRecord::implies_history_restore(records) {
-            // 422, NOT 501, and this was inconsistent with the resume refusal three lines down
-            // until Connie caught it. `import` IS an offered primitive, so
-            // `capability-not-supported` (501) is the wrong register — that is the answer for an
-            // op a scope does not offer at all. What is not offered here is a MODE of a present
-            // op, which is exactly rc2's advertise/enforce dual: `ImportCaps.historyRestore` is
-            // the advertise side and `limit-exceeded` (422) is the enforce side, the same pairing
-            // that makes an unadvertised `window` a 422.
+            // NOT 405/501: `import` IS an offered primitive, so `capability-not-supported` is the
+            // wrong register — that is the answer for an op a scope does not offer at all. What is
+            // not offered here is a MODE of a present op. ae703386 (Donna, 2026-11-27) settled
+            // that collision on the FIXABILITY axis and kept this half of the old reasoning: an
+            // un-offered PRIMITIVE is 405, an advertised-false OPTION on an offered primitive is
+            // 400 `invalid-parameter`.
             //
-            // The practical difference to a caller: 501 says "stop asking this scope for import",
-            // 422 says "this stream exceeds what it advertised — send current state instead". One
-            // is a dead end and the other is actionable.
-            return Err(BdpError::LimitExceeded {
-                capability: "import".into(),
-                limit: "historyRestore".into(),
-                detail: "this scope advertises `historyRestore: false`; it sets current state and cannot \
-                         rebuild a revision chain".into(),
+            // What the same commit overturned is the other half. This read the advertise/enforce
+            // dual as putting the enforce side at `limit-exceeded` (422); 422 is now reserved for
+            // a request past a NUMERIC bound, which shrinking fixes. No smaller history stream is
+            // accepted here, so 422 was the wrong register and the move is to 400.
+            //
+            // CAVEAT CARRIED TO LYDIA: rc1 removed the caller's history mode field, so
+            // `historyRestore` is a capability field and NOT a wire parameter. `param` names it
+            // for lack of anything the caller actually sends; if `param` is meant strictly as a
+            // wire parameter, this cell needs its own answer.
+            return Err(BdpError::InvalidParameter {
+                param: "historyRestore".into(),
+                detail: "this scope advertises `historyRestore: false`; it sets current state and \
+                         cannot rebuild a revision chain. Send current state instead of history."
+                    .into(),
             });
         }
         // Before the first write: "MUST NOT treat it as whole" is not satisfied by a refusal that

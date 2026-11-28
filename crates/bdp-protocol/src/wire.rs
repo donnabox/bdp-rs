@@ -749,9 +749,18 @@ impl WireProblem {
             // bound (`limit-exceeded`)". Both codes answering 422 put malformed-request on a
             // status the spec reserves for the other one, distinguishable only by reading `code`.
             //
-            // D.8 lists no 400 row at all, which is the gap this exposed; Lydia carries that. The
-            // round trip holds either way — `client.rs` maps 400 back to `Unprocessable`, and
-            // keeps a tolerant `(422, _)` arm for a peer that still answers the old status.
+            // BOTH SENTENCES HERE WERE STALE AND SAID THE OPPOSITE OF THE TREE. D.8 now carries a
+            // 400 row naming both codes (core.lumen:2071-2083, "Both `malformed-request` and
+            // `invalid-parameter` resolve here"), and `client.rs` maps 400 `invalid-parameter` to
+            // `InvalidParameter` — not to `Unprocessable` — discriminating on `code` before the
+            // status catch-all. The tolerant `(422, _)` arm stays for a peer still on the old
+            // status.
+            //
+            // THE `param` MEMBER DOES NOT REACH THE WIRE: it is concatenated into `detail` below
+            // and `client.rs` rebuilds the error with `param` EMPTY. A round trip therefore loses
+            // the structured field and keeps only the prose. Carried to Lydia as a question —
+            // giving the Problem a `param` member would be a wire change, and the core wire is
+            // frozen at bdp-core-0.2.3-rc1.
             p::BdpError::InvalidParameter { param, detail } => (
                 400,
                 "invalid-parameter",

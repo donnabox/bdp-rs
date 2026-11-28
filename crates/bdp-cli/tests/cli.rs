@@ -253,7 +253,7 @@ fn if_absent_on_an_occupied_id_reports_409_identity_taken() {
     assert_eq!(shown["body"]["n"], 1, "the refused put still wrote: {shown}");
 }
 
-/// A guard the store does not advertise is refused as `limit-exceeded`, and `caps` agrees.
+/// A guard the store does not advertise is refused as `invalid-parameter`, and `caps` agrees.
 ///
 /// Two readings of one fact, which is the point: the fault alone could be a backend that rejects
 /// every revision guard, and the advertisement alone could be a scope that lies. `fs` says
@@ -267,7 +267,9 @@ fn a_guard_the_store_does_not_advertise_is_refused_and_advertised_as_absent() {
         &store,
         &["bd", "put", "a1", "--type", "issue", "--body", r#"{"n":2}"#, "--if-revision", "r1"],
     );
-    fails_with(&o, 422, "limit-exceeded");
+    // 400 `invalid-parameter`, not 422: an advertised-false write guard is not a bound a smaller
+    // request clears (ae703386).
+    fails_with(&o, 400, "invalid-parameter");
 
     // `ifRevision`, NOT `ifMatch` — rc2's cap keys are the SEMANTIC names (`PutCaps.ifRevision`,
     // `ifAbsent`); `If-Match`/`If-None-Match` are the HTTP headers those guards map onto. This

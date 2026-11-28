@@ -806,9 +806,11 @@ async fn the_export_route_serves_jsonl_and_guards_its_query_string() {
         let r = raw(&host, "GET", "/-/export?revisions=yes", None, "").await;
         assert_eq!(r.status, 400, "a misspelled revisions flag must not be read as false");
 
-        // A selector is a refusal the caller fixes (422 limit-exceeded), not an absent primitive.
+        // A selector is a refusal the caller fixes (400 invalid-parameter per ae703386), not an
+        // absent primitive.
         let r = raw(&host, "GET", "/-/export?select=/body", None, "").await;
-        assert_eq!(r.status, 422);
+        assert_eq!(r.status, 400);
+        assert_eq!(r.code(), "invalid-parameter");
     })
     .await;
 }
@@ -918,7 +920,9 @@ async fn the_revisions_route_refuses_a_selector_and_advertises_itself() {
         assert!(arr["cursor"].is_null(), "null once head, per rc2");
 
         // A selector is a refusal the caller fixes, not an absent primitive.
-        assert_eq!(raw(&host, "GET", "/h3/-/revisions?select=/body", None, "").await.status, 422);
+        let r = raw(&host, "GET", "/h3/-/revisions?select=/body", None, "").await;
+        assert_eq!(r.status, 400);
+        assert_eq!(r.code(), "invalid-parameter", "revisions declares [400,404] and never 422");
 
         // ADVERTISED, because inmem is versioned. The whole point of the capability family is that
         // a client reads this once rather than probing the route.
@@ -1071,8 +1075,9 @@ async fn the_import_route_guards_its_strategy_and_its_media_type() {
         assert_eq!(raw(&host, "POST", "/-/import?dryRun=yes", Some("application/jsonl"), stream).await.status, 400);
         assert_eq!(raw(&host, "POST", "/-/import?dryRun=true", Some("application/jsonl"), stream).await.status, 200);
 
-        // `idRoot` is declined rather than guessed: rc1 does not fix the join semantics.
-        assert_eq!(raw(&host, "POST", "/-/import?idRoot=team-a", Some("application/jsonl"), stream).await.status, 422);
+        // `idRoot` is declined rather than guessed: rc1 does not fix the join semantics. 400, not
+        // 422: the caller drops `idRoot`, and no smaller stream succeeds (ae703386).
+        assert_eq!(raw(&host, "POST", "/-/import?idRoot=team-a", Some("application/jsonl"), stream).await.status, 400);
 
         // A stream with no terminator is refused — the reader's obligation, over the wire — and
         // with 400, NOT 422. I expected 422 and was wrong: rc1's `ExportEnd` says outright that "a
@@ -1099,8 +1104,8 @@ async fn a_selector_is_refused_on_every_read_that_advertises_none() {
         // read added here has an obvious precedent to match.
         for target in ["/-/export?select=/body", "/s1/-/revisions?select=/body", "/sys/changes?select=/body"] {
             let r = raw(&host, "GET", target, None, "").await;
-            assert_eq!(r.status, 422, "{target} must refuse a selector: {:?}", r.json());
-            assert_eq!(r.code(), "limit-exceeded", "{target}");
+            assert_eq!(r.status, 400, "{target} must refuse a selector: {:?}", r.json());
+            assert_eq!(r.code(), "invalid-parameter", "{target}");
         }
 
         // And each still works WITHOUT one — a guard that refused everything would satisfy the
@@ -1301,16 +1306,21 @@ async fn a_history_stream_is_refused_422_not_501() {
             .value
             .unwrap();
 
-        // 422, not 501: `import` IS offered, and what is unoffered is a MODE of it — rc2's
-        // advertise/enforce dual, where `ImportCaps.historyRestore` advertises and
-        // `limit-exceeded` enforces. 501 tells a caller to stop asking this scope for import at
-        // all; 422 tells them this stream exceeds what it advertised and current state would work.
+        // 400, not 405/501: `import` IS offered, and what is unoffered is a MODE of it. 405 tells
+        // a caller to stop asking this scope for import at all; 400 tells them this stream is not
+        // one it accepts and current state would work. ae703386 moved this off 422, which is now
+        // reserved for a numeric bound shrinking fixes.
+        //
+        // ASSERTS THE DETAIL, NOT `param`: the Problem has no `param` member, so `wire.rs` folds
+        // the name into `detail` and `client.rs` rebuilds the error with `param` EMPTY. That is
+        // pre-existing and carried to Lydia as a question; pinning `param` here would assert a
+        // field the wire does not carry.
         match remote.import(&hist, p::ImportStrategy::default()).await {
-            Err(p::BdpError::LimitExceeded { capability, limit, .. }) => {
-                assert_eq!(capability, "import");
-                assert_eq!(limit, "historyRestore");
+            Err(p::BdpError::InvalidParameter { param, detail }) => {
+                assert!(param.is_empty(), "the wire carries no `param` member; got {param:?}");
+                assert!(detail.contains("historyRestore"), "the refusal must name the mode: {detail}");
             }
-            other => panic!("expected 422 limit-exceeded; got {other:?}"),
+            other => panic!("expected 400 invalid-parameter; got {other:?}"),
         }
     })
     .await;
@@ -1332,8 +1342,10 @@ async fn the_import_route_follows_rc2_on_type_and_resume() {
         // `importId`/`fromOrdinal` would promise a session this binding does not keep — batch two
         // would be applied as batch one with ordinals restarting at 1.
         let jl = Some("application/jsonl");
-        assert_eq!(raw(&host, "POST", "/-/import?importId=abc", jl, stream).await.status, 422);
-        assert_eq!(raw(&host, "POST", "/-/import?fromOrdinal=7", jl, stream).await.status, 422);
+        // 400, not 422: `window: None` is UNADVERTISED rather than a bound exceeded, so the
+        // caller drops the param and no smaller request succeeds (ae703386).
+        assert_eq!(raw(&host, "POST", "/-/import?importId=abc", jl, stream).await.status, 400);
+        assert_eq!(raw(&host, "POST", "/-/import?fromOrdinal=7", jl, stream).await.status, 400);
 
         // BUT `fromOrdinal=1` IS THE ONE-SHOT CASE — rc2: "Omit ⇒ 1 (a fresh import)" — so a
         // caller who states the default explicitly must not be punished for it. Refusing this too

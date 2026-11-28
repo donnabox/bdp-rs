@@ -330,12 +330,9 @@ impl<S: BdpScope> Server<S> {
     /// hand on. `export` and `revisions` already refuse here; this makes the three consistent.
     async fn do_changes(&self, req: &HttpRequest) -> HttpResponse {
         if req.query.contains_key("select") {
-            let (status, prob) = WireProblem::from_error(&p::BdpError::LimitExceeded {
-                capability: "changes".into(),
-                limit: "select".into(),
-                detail: "the changefeed advertises no selector".into(),
-            });
-            return problem(status, prob);
+            // An advertised-false option on an offered primitive: the caller omits `select`, so
+            // 400 `invalid-parameter` and not 422 (Donna, ae703386; core.lumen:1457).
+            return bad_param("select", "the changefeed advertises no selector");
         }
         let filter = match req.query.get("where") {
             Some(s) => match crate::wire::filter_from_json(s) {
@@ -440,7 +437,9 @@ impl<S: BdpScope> Server<S> {
         // Every store here advertises `window: None`, so accepting either param would promise a
         // session this binding does not keep: a caller would send batch two and have it applied as
         // if it were batch one, with ordinals restarting at 1 and `acceptedThrough` meaningless.
-        // `limit-exceeded` is the code for a request past an advertised bound.
+        // 400 `invalid-parameter`: `window: None` is UNADVERTISED, not a bound exceeded, so no
+        // smaller request succeeds (ae703386). `limit-exceeded` would be right for a resume point
+        // outside a window a scope DOES advertise; none here does.
         //
         // `fromOrdinal = 1` is accepted because it IS the one-shot case — rc2: "Omit ⇒ `1` (a
         // fresh import)" — so a caller who states the default explicitly is not punished for it.
@@ -449,12 +448,12 @@ impl<S: BdpScope> Server<S> {
             if req.query.contains_key("importId")
                 || req.query.get("fromOrdinal").is_some_and(|v| v != "1")
             {
-                let (status, prob) = WireProblem::from_error(&p::BdpError::LimitExceeded {
-                    capability: "import".into(),
-                    limit: "window".into(),
-                    detail: window_missing,
-                });
-                return problem(status, prob);
+                // `window: None` is UNADVERTISED, not a bound exceeded: the caller drops
+                // `importId`/`fromOrdinal` and no smaller request succeeds, so 400
+                // `invalid-parameter` and not 422 (Donna, ae703386). A genuine `window` bound —
+                // a resume point outside a window a scope DOES advertise — would stay at 422;
+                // no store here advertises one.
+                return bad_param("importId", &window_missing);
             }
         }
         let strategy = match crate::wire::import_strategy_from_query(&req.query) {
@@ -495,15 +494,15 @@ impl<S: BdpScope> Server<S> {
     /// bulk reads genuinely differ here and the difference is easy to smooth over.
     ///
     /// `select` is refused for the same reason as on `export`: `RevisionsCaps` is empty, so no
-    /// scope advertises a selector, and `limit-exceeded` is the code for a selector that is not.
+    /// scope advertises a selector. The code is `invalid-parameter` (400) — the caller omits
+    /// `select` and no smaller request succeeds (ae703386; core.lumen:1457). `revisions` declares
+    /// `[400,404]` and never 422, so the 422 this answered was undeclared for the operation.
     async fn do_revisions(&self, req: &HttpRequest, id: &str) -> HttpResponse {
         if req.query.contains_key("select") {
-            let (status, prob) = WireProblem::from_error(&p::BdpError::LimitExceeded {
-                capability: "revisions".into(),
-                limit: "select".into(),
-                detail: "this scope does not advertise a selector on revisions".into(),
-            });
-            return problem(status, prob);
+            // `RevisionsCaps` carries no selector field, so none is advertised: 400
+            // `invalid-parameter` (Donna, ae703386; core.lumen:1457). `revisions` declares
+            // [400,404] and never 422, so the old code answered an undeclared status.
+            return bad_param("select", "this scope does not advertise a selector on revisions");
         }
         if let Err(resp) = self.snapshot_format(req) {
             return resp;
@@ -534,9 +533,13 @@ impl<S: BdpScope> Server<S> {
     /// well-formed JSONL and nothing downstream can tell them apart, so a misspelled value faults
     /// instead of defaulting to `false`.
     ///
-    /// A `select` is NOT accepted. `ExportCaps` carries no selector knob, so no scope here
-    /// advertises one; `limit-exceeded` is the spec's code for "a selector when `selector:false`",
-    /// which is a refusal the caller fixes, not an absent primitive.
+    /// A `select` is accepted only where the scope advertises `ExportCaps.selector` (#461 added
+    /// the field). Where it does not, the refusal is `invalid-parameter` (400) — core.lumen:1457
+    /// is normative: "A scope advertising `selector: false` faults a `select` request `400`
+    /// (`invalid-parameter`): the capability is advertised, so a client reads it and omits
+    /// `select` rather than being refused." This binding answered 422 while
+    /// `reject_unsupported_selector` already answered 400, so the two layers disagreed on the
+    /// same request.
     async fn do_export(&self, req: &HttpRequest) -> HttpResponse {
         let filter = match req.query.get("where") {
             Some(s) => match crate::wire::filter_from_json(s) {
@@ -546,14 +549,13 @@ impl<S: BdpScope> Server<S> {
             None => p::Filter::default(),
         };
         if req.query.contains_key("select") {
-            let (status, prob) = WireProblem::from_error(&p::BdpError::LimitExceeded {
-                capability: "export".into(),
-                limit: "select".into(),
-                detail: "this scope does not advertise a selector on export; re-send without \
-                         `select`"
-                    .into(),
-            });
-            return problem(status, prob);
+            // #461 set export's selector refusal at 400 `invalid-parameter` in
+            // `reject_unsupported_selector`; this binding still answered 422, so the two layers
+            // disagreed on the same request. core.lumen:1457 is normative for it.
+            return bad_param(
+                "select",
+                "this scope does not advertise a selector on export; re-send without `select`",
+            );
         }
         let revisions = match req.query.get("revisions").map(|s| s.as_str()) {
             None => false,

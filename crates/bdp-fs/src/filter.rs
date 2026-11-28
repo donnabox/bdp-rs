@@ -25,12 +25,14 @@ pub fn matches(doc: &Value, filter: &Filter) -> Result<bool, String> {
 
 /// Scan `filter` for a condition that exceeds the fs backend's ADVERTISED `list` limits. fs
 /// advertises every condition KIND (see `FsScope::capabilities`); its one unadvertised sub-case is
-/// the Regex matcher — it advertises `Matches` = Substring + Glob only. Such a request is OVER-LIMIT
-/// (advertised op, request beyond advertised limits — Donna's capability ruling), which the caller
-/// maps to `BdpError::LimitExceeded`, never a payload error or not_implemented. Returns a detail
+/// the Regex matcher — it advertises `Matches` = Substring + Glob only. Such a request is OUTSIDE
+/// THE ADVERTISED VOCABULARY rather than past a bound — no smaller request succeeds — which the
+/// caller maps to `BdpError::InvalidParameter` (400 `invalid-parameter`, ae703386), never a payload
+/// error and never not_implemented. Renamed from `over_limit`, which named the old register.
+/// Returns a detail
 /// string for the first offending condition, else `None`. Checked up front so the verdict does not
 /// depend on whether any stored resource happens to match the field.
-pub fn over_limit(filter: &Filter) -> Option<String> {
+pub fn unsupported_condition(filter: &Filter) -> Option<String> {
     for cond in &filter.0 {
         if let ListCondition::Matches { using: MatchKind::Regex, .. } = cond {
             return Some(

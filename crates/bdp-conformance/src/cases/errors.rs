@@ -1,17 +1,22 @@
 //! Error-shape conformance cases, built on Donna's Q1/Q2 rulings (2026-11-13):
 //! - an UNSUPPORTED op answers `not_implemented` (= ABSENT) — asserted by the runner's negative check;
-//! - an op given an OVER-LIMIT request must answer its OWN code (`BdpError::LimitExceeded`, wire 422),
-//!   NOT `not_implemented`.
+//! - an op given a request it cannot serve must answer its OWN code, NOT `not_implemented`. The
+//!   CODE for that moved: ae703386 (Donna, 2026-11-27) reserves `limit-exceeded`/422 for a numeric
+//!   bound shrinking fixes, and puts an advertised-false or out-of-vocabulary option at
+//!   `invalid-parameter`/400. Donna's Q1/Q2 rulings named the obligation; they did not fix this code.
 //!
 //! It also pins the 409 taxonomy: an existence conflict (`create` of an already-existing id) must
 //! answer `BdpError::IdentityTaken` (409 `already-exists`, Lydia §71-72), DISTINCT from a declared
 //! `constraint-violation` (`Conflict`) and from `RevisionMismatch`.
 //!
-//! This module covers the revision-guard and tombstone error shapes, plus the limits-exceeded path:
-//! `list_over_limit_condition` asserts the `LimitExceeded` code SPECIFICALLY (wire 422) with
-//! `capability == "list"`, kept DISTINCT from the `not_implemented`/absent bucket so an over-limit
-//! refusal is never silently folded into "absent". The probe is PER-BACKEND (each subject's over-limit
-//! boundary is where ITS advertised list caps end) and the transitional `Unprocessable` stand-in is gone.
+//! This module covers the revision-guard and tombstone error shapes, plus the out-of-vocabulary
+//! path: `list_over_limit_condition` asserts `InvalidParameter` (wire 400 `invalid-parameter`)
+//! naming the `where` parameter, kept DISTINCT from the `not_implemented`/absent bucket so the
+//! refusal is never silently folded into "absent". The probe is PER-BACKEND (each subject's
+//! boundary is where ITS advertised list vocabulary ends) and the transitional `Unprocessable`
+//! stand-in is gone. The case's NAME still says "over-limit": its registered id is kept so the
+//! coverage manifest and per-subject waivers do not move under another lane, and the rename is a
+//! follow-up.
 
 use bdp_primitives::{
     Guards,
@@ -549,10 +554,17 @@ fn notfound_without_tombstones<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'
 
 // ---- limits-exceeded (Donna's capability-boundary code) ----------------------
 
-/// A `list` request that exceeds the subject's advertised list caps must reject with the DISTINCT
-/// `BdpError::LimitExceeded { capability: "list", .. }` (wire 422) — NOT `not_implemented`/absent
-/// (only legal for an unsupported OP), NOT a generic `Unprocessable` — or honour it (a scope may
-/// support more than it advertises).
+/// A `list` request OUTSIDE the subject's advertised list vocabulary must reject with
+/// `BdpError::InvalidParameter { param: "where", .. }` (wire 400 `invalid-parameter`) — NOT
+/// `not_implemented`/absent (only legal for an unsupported OP), NOT a generic `Unprocessable` — or
+/// honour it (a scope may support more than it advertises).
+///
+/// THE NAME STILL SAYS "over-limit" AND THE CONDITION NO LONGER IS. ae703386 (Donna, 2026-11-27)
+/// put an advertised-false or out-of-vocabulary option at 400 on the fixability axis — no smaller
+/// request succeeds — and reserved 422 for a numeric bound shrinking fixes. `list` declares
+/// `[400]` and never 422, so the old expectation asked for a status this operation does not
+/// declare. The registered case id is kept so the coverage manifest and the per-subject waivers do
+/// not move under another lane; the rename is carried as a follow-up.
 ///
 /// The over-limit probe is PER-BACKEND, because each backend's boundary is where ITS advertised caps
 /// end (Shelly / caps co-design):
@@ -596,21 +608,29 @@ fn list_over_limit_condition<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a,
         };
 
         match s.list(&filter, Page::default()).await {
-            // The limits-exceeded path: its own variant + capability:"list". The `limit` string
-            // ("conditions" for a kind, "matches" for a mode) is backend-specific/provisional and the
-            // caps/Types co-design finalizes its vocabulary, so it is deliberately NOT asserted here.
-            Err(BdpError::LimitExceeded { ref capability, .. }) if capability == "list" => Outcome::Pass,
-            Err(BdpError::LimitExceeded { capability, limit, .. }) => Outcome::Fail(format!(
-                "over-limit list → LimitExceeded but capability={capability:?} (expected \"list\"), limit={limit:?}"
+            // `param` names the Filter the caller sent, matching the field-path refusals. A
+            // direct subject carries "where"; a protocol subject arrives with `param` EMPTY,
+            // because the Problem has no `param` member and `client.rs` rebuilds from `detail`.
+            // Both shapes are accepted; pinning `param` alone would fail every protocol subject.
+            Err(BdpError::InvalidParameter { ref param, ref detail })
+                if param == "where" || detail.contains("where") || detail.contains("condition") =>
+            {
+                Outcome::Pass
+            }
+            Err(BdpError::InvalidParameter { param, detail }) => Outcome::Fail(format!(
+                "out-of-vocabulary list → InvalidParameter but param={param:?} detail={detail:?} \
+                 (expected the refusal to name `where` or the condition)"
             )),
             // Absent is WRONG here: list IS advertised; over-limit must not degrade to not_implemented.
             Ok(br) if br.not_implemented => Outcome::Fail(
-                "over-limit list answered not_implemented (absent); over-limit needs the distinct LimitExceeded code".into(),
+                "out-of-vocabulary list answered not_implemented (absent); `list` IS advertised, so \
+                 the refusal needs the distinct `invalid-parameter` code".into(),
             ),
             // A scope may actually support the probed kind/mode — honouring it is acceptable.
             Ok(_) => Outcome::Pass,
             Err(e) => Outcome::Fail(format!(
-                "over-limit list rejected as {e:?}, expected BdpError::LimitExceeded{{capability:\"list\"}} (422)"
+                "out-of-vocabulary list rejected as {e:?}, expected \
+                 BdpError::InvalidParameter{{param:\"where\"}} (400, ae703386)"
             )),
         }
     })

@@ -249,14 +249,15 @@ impl Inner {
         // A condition beyond the advertised limits (e.g. the Regex matcher fs doesn't advertise) is
         // an OVER-LIMIT request → LimitExceeded, not Unprocessable or not_implemented (Donna's
         // capability ruling). Decided up front so the verdict is independent of the stored data.
-        if let Some(detail) = crate::filter::over_limit(filter) {
-            return Err(BdpError::LimitExceeded {
-                capability: "list".into(),
-                // The exceeded dimension is fs's advertised MATCHER set (Substring + Glob, not
-                // Regex), not the condition-kind set (fs advertises all kinds). `limit` names which
-                // advertised limit the request exceeded, so "matches" — provisional until the full
-                // limit-field vocabulary finalizes with the caps/Types co-design.
-                limit: "matches".into(),
+        if let Some(detail) = crate::filter::unsupported_condition(filter) {
+            // The unsupported dimension is fs's advertised MATCHER set (Substring + Glob, not
+            // Regex), not the condition-kind set (fs advertises all kinds). A matcher outside that
+            // set is not a bound a smaller request clears, so 400 `invalid-parameter` and not 422
+            // (Donna, ae703386). `param` names the Filter the caller sent, matching the field-path
+            // refusals; `list` declares [400] and never 422, so the old code answered a status its
+            // own operation does not declare.
+            return Err(BdpError::InvalidParameter {
+                param: "where".into(),
                 detail,
             });
         }
@@ -409,12 +410,17 @@ impl Inner {
         guards: &Guards,
     ) -> Result<(), BdpError> {
         if guards.if_revision.is_some() {
-            return Err(BdpError::LimitExceeded {
-                capability: op.into(),
-                limit: "ifMatch".into(),
-                detail: "fs is an unversioned scope and advertises ifMatch:false — it mints no \
-                         revisions, so there is no revision to match"
-                    .into(),
+            // An advertised-false write guard on an offered primitive: the caller drops the
+            // `If-Match` header, and no smaller request succeeds, so 400 `invalid-parameter` and
+            // not 422 (Donna, ae703386). NOTE the naming gap carried to Lydia: the capability
+            // field is `ifMatch` while the spec's parameter is `ifRevision` (header `If-Match`).
+            // `param` keeps `ifMatch`, the name the caller read in capabilities.
+            return Err(BdpError::InvalidParameter {
+                param: "ifMatch".into(),
+                detail: format!(
+                    "fs is an unversioned scope and advertises ifMatch:false — it mints no \
+                     revisions, so there is no revision for `{op}` to match"
+                ),
             });
         }
         if guards.if_absent {

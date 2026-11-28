@@ -502,9 +502,11 @@ impl BdpScope for RemoteScope {
         page: p::Page,
     ) -> Result<p::BdpResult<Vec<p::Resource>>, p::BdpError> {
         if selector.is_some() {
-            return Err(p::BdpError::LimitExceeded {
-                capability: "revisions".into(),
-                limit: "select".into(),
+            // Matches the server's answer for the same request (ae703386; core.lumen:1457) so a
+            // RemoteScope and a local scope refuse identically — the symmetry this crate exists
+            // to hold.
+            return Err(p::BdpError::InvalidParameter {
+                param: "select".into(),
                 detail: "revisions advertises no selector".into(),
             });
         }
@@ -534,7 +536,7 @@ impl BdpScope for RemoteScope {
     ///
     /// The selector is refused HERE rather than round-tripped: `ExportCaps` carries no selector
     /// knob, so no scope this client can reach advertises one, and the answer is the same
-    /// `limit-exceeded` the server would give. Refusing locally keeps the client's advertised set
+    /// `invalid-parameter` (400) the server would give. Refusing locally keeps the client's set
     /// and its behaviour the same statement — the rule this module already applies to ops, applied
     /// to one op's options.
     ///
@@ -550,9 +552,10 @@ impl BdpScope for RemoteScope {
         page: p::Page,
     ) -> Result<p::BdpResult<Vec<p::ExportRecord>>, p::BdpError> {
         if selector.is_some() {
-            return Err(p::BdpError::LimitExceeded {
-                capability: "export".into(),
-                limit: "select".into(),
+            // Matches the server's answer and `reject_unsupported_selector` (#461) for the same
+            // request, so a RemoteScope and a local scope refuse identically.
+            return Err(p::BdpError::InvalidParameter {
+                param: "select".into(),
                 detail: "export advertises no selector".into(),
             });
         }

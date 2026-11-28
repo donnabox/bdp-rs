@@ -475,7 +475,12 @@ async fn list_unadvertised_condition_is_limit_exceeded() {
         value: RawJson(Bytes::from(b"\"x\"".to_vec())),
     }]);
     let r = s.list(&filter, Page::default()).await;
-    assert!(matches!(r, Err(BdpError::LimitExceeded { .. })), "unadvertised condition kind -> LimitExceeded; got {r:?}");
+    // Asserts the PARAM, not just the variant: a refusal that arrives for some other reason
+    // would have satisfied the old variant-only check. 400 `invalid-parameter` per ae703386.
+    match &r {
+        Err(BdpError::InvalidParameter { param, .. }) => assert_eq!(param, "where"),
+        other => panic!("unadvertised condition kind -> InvalidParameter; got {other:?}"),
+    }
 }
 
 // --- changes: the changefeed (the append-log tailed by a cursor) ---
@@ -722,17 +727,17 @@ async fn honest_unadvertised_ops_are_not_implemented() {
         });
         vec![r(1), r(2), ExportRecord::End(ExportEnd { count: 2 })]
     };
-    // 422 `limit-exceeded`, NOT 501. `import` is an offered primitive; what is unoffered is a
-    // MODE of it, which is rc2's advertise/enforce dual -- `ImportCaps.historyRestore` advertises
-    // and `limit-exceeded` enforces. This asserted `not_implemented` until Connie caught that it
-    // conflated an absent OP with an unadvertised MODE of a present one. Re-derived rather than
-    // deleted, because the obligation is real and only the register was wrong.
+    // 400 `invalid-parameter`, NOT 405/501. `import` is an offered primitive; what is unoffered
+    // is a MODE of it. This asserted `not_implemented` until Connie caught that it conflated an
+    // absent OP with an unadvertised MODE of a present one, then asserted 422 on the
+    // advertise/enforce dual. ae703386 (Donna, 2026-11-27) kept the first correction and
+    // overturned the second: 422 is for a NUMERIC bound that shrinking fixes, and no smaller
+    // history stream is accepted here. The obligation never moved; only the register did, twice.
     match s.import(&hist, ImportStrategy::default()).await {
-        Err(BdpError::LimitExceeded { capability, limit, .. }) => {
-            assert_eq!(capability, "import");
-            assert_eq!(limit, "historyRestore");
-        }
-        other => panic!("a history stream must be refused 422, not 501; got {other:?}"),
+        Err(BdpError::InvalidParameter { param, .. }) => assert_eq!(param, "historyRestore"),
+        other => panic!(
+            "a history stream must be refused 400 invalid-parameter, not 405/501; got {other:?}"
+        ),
     }
     // `push` and `cancel` exist on the trait and nowhere else yet. Asserting them HERE keeps their
     // arrival honest: each must answer not_implemented until this backend advertises it, so a

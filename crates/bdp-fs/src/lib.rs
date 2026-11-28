@@ -280,9 +280,13 @@ impl BdpScope for FsScope {
             ));
         }
         if revisions {
-            return Err(BdpError::LimitExceeded {
-                capability: "export".into(),
-                limit: "revisions".into(),
+            // `revisions` is a caller-supplied query parameter (server.rs reads it) and this
+            // scope advertises `ExportCaps.revisions: false`. The caller omits it; no smaller
+            // request succeeds, so 400 `invalid-parameter`, not 422 (Donna, ae703386).
+            // `export` declares [400] and never 422, so the old code answered a status its own
+            // operation does not declare.
+            return Err(BdpError::InvalidParameter {
+                param: "revisions".into(),
                 detail: "this scope is unversioned and mints no revisions, so it cannot export \
                          history; git owns history here. Re-send without `revisions`."
                     .into(),
@@ -345,11 +349,12 @@ impl BdpScope for FsScope {
         // rule, so the three backends cannot drift.
         reject_partial_restore(records)?;
         if strategy.id_root.is_some() {
-            return Err(BdpError::LimitExceeded {
-                capability: "import".into(),
-                limit: "idRoot".into(),
+            // `idRoot` is a caller field this scope does not offer. No smaller stream succeeds —
+            // the caller drops `idRoot` — so 400 `invalid-parameter`, not 422 (Donna, ae703386).
+            return Err(BdpError::InvalidParameter {
+                param: "idRoot".into(),
                 detail: "id remapping is not implemented; rc1 does not fix the join semantics, so \
-                         this scope declines rather than inventing ids"
+                         this scope declines rather than inventing ids. Re-send without `idRoot`."
                     .into(),
             });
         }
@@ -358,22 +363,28 @@ impl BdpScope for FsScope {
         // revision identity, and this scope is `Unversioned`. Declining beats collapsing a history
         // file to its last revision, which would silently discard what it was handed.
         if ExportRecord::implies_history_restore(records) {
-            // 422, NOT 501, and this was inconsistent with the resume refusal three lines down
-            // until Connie caught it. `import` IS an offered primitive, so
-            // `capability-not-supported` (501) is the wrong register — that is the answer for an
-            // op a scope does not offer at all. What is not offered here is a MODE of a present
-            // op, which is exactly rc2's advertise/enforce dual: `ImportCaps.historyRestore` is
-            // the advertise side and `limit-exceeded` (422) is the enforce side, the same pairing
-            // that makes an unadvertised `window` a 422.
+            // NOT 405/501: `import` IS an offered primitive, so `capability-not-supported` is the
+            // wrong register — that is the answer for an op a scope does not offer at all. What is
+            // not offered here is a MODE of a present op. ae703386 (Donna, 2026-11-27) settled
+            // that collision on the FIXABILITY axis and kept this half of the old reasoning: an
+            // un-offered PRIMITIVE is 405, an advertised-false OPTION on an offered primitive is
+            // 400 `invalid-parameter`.
             //
-            // The practical difference to a caller: 501 says "stop asking this scope for import",
-            // 422 says "this stream exceeds what it advertised — send current state instead". One
-            // is a dead end and the other is actionable.
-            return Err(BdpError::LimitExceeded {
-                capability: "import".into(),
-                limit: "historyRestore".into(),
-                detail: "this scope advertises `historyRestore: false` and is Unversioned, so it has no \
-                         revision identity with which to rebuild a chain".into(),
+            // What the same commit overturned is the other half. This read the advertise/enforce
+            // dual as putting the enforce side at `limit-exceeded` (422); 422 is now reserved for
+            // a request past a NUMERIC bound, which shrinking fixes. No smaller history stream is
+            // accepted here, so 422 was the wrong register and the move is to 400.
+            //
+            // CAVEAT CARRIED TO LYDIA: rc1 removed the caller's history mode field, so
+            // `historyRestore` is a capability field and NOT a wire parameter. `param` names it
+            // for lack of anything the caller actually sends; if `param` is meant strictly as a
+            // wire parameter, this cell needs its own answer.
+            return Err(BdpError::InvalidParameter {
+                param: "historyRestore".into(),
+                detail: "this scope advertises `historyRestore: false` and is Unversioned, so it \
+                         has no revision identity with which to rebuild a chain. Send current \
+                         state instead of history."
+                    .into(),
             });
         }
         // Before the first write, so a refused stream leaves nothing behind. One `commit` for the
@@ -458,10 +469,12 @@ impl BdpScope for FsScope {
         // and in-process driving is a supported path, so a guard in the binding alone makes the
         // guarantee transport-dependent.
         if selector.is_some() {
-            return Err(BdpError::LimitExceeded {
-                capability: "changes".into(),
-                limit: "select".into(),
-                detail: "the changefeed advertises no selector".into(),
+            // An advertised-false option on an offered primitive: the caller omits `select`, so
+            // 400 `invalid-parameter` and not 422 `limit-exceeded` (Donna, ae703386;
+            // core.lumen:1457).
+            return Err(BdpError::InvalidParameter {
+                param: "select".into(),
+                detail: "the changefeed advertises no selector; re-send without `select`".into(),
             });
         }
         let (events, cursor, head) = self.lock().changes(&page)?;

@@ -491,9 +491,11 @@ fn list_over_limit_condition_is_limit_exceeded() {
     // A resource that WOULD match, to prove the verdict is up front and not data-dependent.
     block_on(s.put(rid("n1"), body("note", json!({"text": "hello"}), json!({})), Guards::default())).unwrap();
 
-    // fs advertises `Matches` = Substring + Glob, NOT Regex. A Regex matcher is an over-limit
-    // request (advertised `list` op, beyond advertised condition limits) → LimitExceeded, not
-    // Unprocessable and not not_implemented (Donna's capability ruling; mirrors pg).
+    // fs advertises `Matches` = Substring + Glob, NOT Regex. A Regex matcher is OUTSIDE THE
+    // ADVERTISED VOCABULARY rather than past a bound — no smaller request succeeds — so
+    // `InvalidParameter` (400 `invalid-parameter`, ae703386), not Unprocessable and not
+    // not_implemented. `list` declares [400] and never 422, so the status this once expected was
+    // one the operation does not declare. Mirrors pg.
     let f = Filter(vec![ListCondition::Matches {
         field: FieldPath(vec!["body".into(), "text".into()]),
         pattern: "hel.o".into(),
@@ -501,13 +503,13 @@ fn list_over_limit_condition_is_limit_exceeded() {
     }]);
     let r = block_on(s.list(&f, Page::default()));
     match r {
-        Err(BdpError::LimitExceeded { capability, limit, .. }) => {
-            assert_eq!(capability, "list");
-            // fs's exceeded dimension is its matcher set (Substring+Glob, not Regex), not the
-            // condition-kind set it advertises in full — so the limit is "matches".
-            assert_eq!(limit, "matches");
+        Err(BdpError::InvalidParameter { param, .. }) => {
+            // The unsupported dimension is fs's matcher set (Substring+Glob, not Regex), not
+            // the condition-kind set it advertises in full. Outside a vocabulary, not past a
+            // bound, so 400 `invalid-parameter` (ae703386); `param` names the Filter sent.
+            assert_eq!(param, "where");
         }
-        other => panic!("regex matcher -> LimitExceeded; got {other:?}"),
+        other => panic!("regex matcher -> InvalidParameter; got {other:?}"),
     }
 }
 
@@ -591,11 +593,8 @@ fn if_revision_guard_is_refused_as_over_limit() {
         body("issue", json!({"v": 2}), json!({})),
         Guards::if_revision(Rev("whatever".into())),
     )) {
-        Err(BdpError::LimitExceeded { capability, limit, .. }) => {
-            assert_eq!(capability, "put");
-            assert_eq!(limit, "ifMatch");
-        }
-        other => panic!("ifRevision on an unversioned scope -> LimitExceeded; got {other:?}"),
+        Err(BdpError::InvalidParameter { param, .. }) => assert_eq!(param, "ifMatch"),
+        other => panic!("ifRevision on an unversioned scope -> InvalidParameter; got {other:?}"),
     }
     // And the advertised set says so, so a client can tell before asking.
     let caps = s.capabilities();
@@ -902,12 +901,9 @@ fn a_history_export_is_refused_rather_than_downgraded() {
     // serving current state instead would return a well-formed stream that is not the backup the
     // caller asked for — undetectable from the stream itself, and discovered at restore time.
     match block_on(s.export(&Filter::default(), None, true, Page::default())) {
-        Err(BdpError::LimitExceeded { capability, limit, .. }) => {
-            assert_eq!(capability, "export");
-            assert_eq!(limit, "revisions");
-        }
+        Err(BdpError::InvalidParameter { param, .. }) => assert_eq!(param, "revisions"),
         Ok(_) => panic!("a history export must be refused by an unversioned store, not downgraded"),
-        other => panic!("expected LimitExceeded; got {other:?}"),
+        other => panic!("expected InvalidParameter; got {other:?}"),
     }
 
     // And the advertisement agrees with the behaviour, which is the pairing that makes the refusal
@@ -963,17 +959,15 @@ fn import_refuses_a_truncated_stream_before_writing_anything() {
         ExportRecord::Record(rep2),
         ExportRecord::End(ExportEnd { count: 2 }),
     ];
-    // 422 `limit-exceeded`, NOT 501. `import` is an offered primitive; what is unoffered is a
-    // MODE of it, which is rc2's advertise/enforce dual -- `ImportCaps.historyRestore` advertises
-    // and `limit-exceeded` enforces. This asserted `not_implemented` until Connie caught that it
-    // conflated an absent OP with an unadvertised MODE of a present one. Re-derived rather than
-    // deleted, because the obligation is real and only the register was wrong.
+    // 400 `invalid-parameter`, NOT 405/501. `import` is an offered primitive; what is unoffered
+    // is a MODE of it. This asserted `not_implemented` until Connie caught that it conflated an
+    // absent OP with an unadvertised MODE of a present one, then asserted 422 on the
+    // advertise/enforce dual. ae703386 (Donna, 2026-11-27) kept the first correction and
+    // overturned the second: 422 is for a NUMERIC bound that shrinking fixes, and no smaller
+    // history stream is accepted here. The obligation never moved; only the register did, twice.
     match block_on(s.import(&two_for_one, ImportStrategy::default())) {
-        Err(BdpError::LimitExceeded { capability, limit, .. }) => {
-            assert_eq!(capability, "import");
-            assert_eq!(limit, "historyRestore");
-        }
-        other => panic!("a history stream must be refused 422, not 501; got {other:?}"),
+        Err(BdpError::InvalidParameter { param, .. }) => assert_eq!(param, "historyRestore"),
+        other => panic!("a history stream must be refused 400 invalid-parameter, not 405/501; got {other:?}"),
     }
 }
 

@@ -827,10 +827,11 @@ fn list_condition_sql(cond: &ListCondition) -> Result<String, BdpError> {
         // An advertised `list` op given a condition KIND beyond its advertised set
         // (dolt advertises Compare/Matches/Has/Missing/IsType) is an OVER-LIMIT request, not a
         // generic payload error and not not_implemented (Donna's capability ruling). Mirrors pg.
-        other => return Err(BdpError::LimitExceeded {
-            capability: "list".into(),
-            limit: "conditions".into(),
-            detail: format!("condition kind not in the advertised set: {other:?}"),
+        // Outside the advertised vocabulary, not past a bound: no smaller request succeeds, so
+        // 400 `invalid-parameter` and not 422 (Donna, ae703386).
+        other => return Err(BdpError::InvalidParameter {
+            param: "where".into(),
+            detail: format!("condition kind not in the advertised set: {other:?}. Omit the condition."),
         }),
     })
 }

@@ -521,14 +521,18 @@ fn revisions_advertisement_agrees_with_revision_model<'a>(
 /// `select` on `revisions` is REFUSED, not honoured and not ignored.
 ///
 /// `RevisionsCaps` is empty — presence is the whole advertisement — so no scope advertises a
-/// selector for it, and a request carrying one exceeds a static bound. That is `LimitExceeded`
-/// (422), the hard refusal, and specifically NOT the soft backpressure path.
+/// selector for it. ae703386 (Donna, 2026-11-27) settled the register on the FIXABILITY axis: an
+/// advertised-false OPTION on an offered primitive is `400 invalid-parameter`, because the caller
+/// omits the option and no smaller request succeeds. This case asserted `LimitExceeded` (422) on
+/// the reading that an unadvertised selector "exceeds a static bound" — that is exactly the
+/// reading the commit overturned. `revisions` declares `[400,404]` and never 422, so the old
+/// expectation also asked for a status this operation does not declare.
 ///
-/// ASSERTS THE VARIANT AND THE `capability`, AND IS DELIBERATELY LENIENT ON `limit`. The convention
-/// elsewhere is `capability` = the operation and `limit` = the feature, so `limit` would read
-/// something like "selector" — but I have not been told that string, and pinning a value I inferred
-/// from a sibling is how the first draft of the paging case went wrong. The part that matters is
-/// that the refusal names THIS primitive rather than arriving as a generic rejection.
+/// ASSERTS THE VARIANT AND THAT THE REFUSAL NAMES `select`, ACROSS BOTH SHAPES. A direct subject
+/// carries `param: "select"`; a protocol subject arrives with `param` EMPTY, because the Problem
+/// has no `param` member — `wire.rs` folds the name into `detail` and `client.rs` rebuilds the
+/// error from `detail` alone. Pinning `param` would fail every protocol subject for a reason that
+/// is not about this obligation. That lossiness is carried to Lydia as a question.
 fn revisions_select_is_refused<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome> {
     Box::pin(async move {
         let rid = ctx.rid("revsel");
@@ -538,13 +542,15 @@ fn revisions_select_is_refused<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'
         ));
         let sel = Selector(RawJson(bytes::Bytes::from_static(br#"["/body"]"#)));
         match s.revisions(&rid, Some(&sel), Page::default()).await {
-            Err(BdpError::LimitExceeded { capability, .. }) if capability.contains("revision") => {
+            Err(BdpError::InvalidParameter { ref param, ref detail })
+                if param == "select" || detail.contains("select") =>
+            {
                 Outcome::Pass
             }
-            Err(BdpError::LimitExceeded { capability, limit, .. }) => Outcome::Fail(format!(
-                "a selector on `revisions` was refused LimitExceeded, correctly, but named \
-                 capability={capability:?} limit={limit:?} — the refusal should name `revisions`, \
-                 or a client cannot tell which request it must shrink"
+            Err(BdpError::InvalidParameter { param, detail }) => Outcome::Fail(format!(
+                "a selector on `revisions` was refused InvalidParameter, correctly, but named \
+                 param={param:?} detail={detail:?} — the refusal should name `select`, or a \
+                 client cannot tell which parameter to drop"
             )),
             Ok(br) if br.not_implemented => {
                 Outcome::Fail("revisions: advertised but returned not_implemented".into())
@@ -574,8 +580,8 @@ fn revisions_select_is_refused<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'
                     .into(),
             ),
             Err(e) => Outcome::Fail(format!(
-                "a selector on `revisions` must be refused LimitExceeded (422, the hard bound), not \
-                 {e:?}"
+                "a selector on `revisions` must be refused InvalidParameter (400 \
+                 `invalid-parameter`, ae703386), not {e:?}"
             )),
         }
     })
