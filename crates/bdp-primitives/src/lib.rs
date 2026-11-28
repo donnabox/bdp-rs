@@ -1297,12 +1297,24 @@ pub struct CreateCaps {
     /// MAY ignore the header (best-effort)."* So the field exists to make the advertisement
     /// truthful rather than absent, and ignoring the header is a conformant answer today.
     ///
-    /// WHAT HONORING IT WOULD TAKE, recorded so the `false` is a decision and not an oversight: the
-    /// key rides an HTTP header, and `BdpScope::create` has no parameter to carry it — so a scope
-    /// could not see the key even if it wanted to honor it. Turning this on needs the key threaded
-    /// through the trait plus per-scope replay state with a window, which is a design question for
-    /// the trait surface rather than a backend fix. Idempotent create at a KNOWN id already needs
-    /// no key: it is `put` under `If-None-Match: *`.
+    /// WHAT HONORING IT WOULD TAKE, recorded so the `false` is a decision and not an oversight:
+    /// `BdpScope::create` has no parameter to carry the key, so a scope here could not see it even
+    /// if it wanted to honor it.
+    ///
+    /// THE CARRIER IS SPECIFIED, and I first wrote this comment saying it was an open design
+    /// question for the trait surface — Lydia corrected it and she is right. `command create`
+    /// gained `idempotencyKey?: IdempotencyKey` as its last parameter (`IdempotencyKey is string`),
+    /// lowered from the `Idempotency-Key` header by its own openapi annotation, and the replay
+    /// WINDOW is explicitly scope-defined, so it needs no spec surface at all. The trait change is
+    /// therefore MECHANICAL — thread `Option<IdempotencyKey>` onto `create` and key per-scope
+    /// replay state on it — not a question about what shape the carrier should take.
+    ///
+    /// So what is open is only WHETHER TO BUILD the honoring for rc3, which is Donna's call. The
+    /// spec side is complete either way; this `false` is the truthful advertisement until it is
+    /// built, not a placeholder for an undecided design. (#470 is OPEN as this is written, so the
+    /// carrier is specified in a PR rather than on main.)
+    ///
+    /// Idempotent create at a KNOWN id already needs no key: it is `put` under `If-None-Match: *`.
     pub idempotency_key: bool,
 }
 
