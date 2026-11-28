@@ -1284,3 +1284,56 @@ fn not_offered(detail: &str) -> HttpResponse {
         WireProblem::of(405, "capability-not-supported", "Capability not supported", Some(detail.to_string())),
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `DEFINED_ENVELOPE_MEMBERS` MUST BE `WireCreateBody`'S FIELDS, ENFORCED BY THE COMPILER.
+    ///
+    /// Input closedness is checked against this hand-written list of nine names, so a member that
+    /// is on the struct and NOT on the list would be accepted by `reject_undefined_envelope_members`
+    /// — and a member on the list and not on the struct would be let past this check only to be
+    /// refused by serde as `malformed-request`, which is the exact code #468 moved off. Either
+    /// drift re-opens the hole the named check exists to close, and nothing tied the two together.
+    ///
+    /// The destructuring has no `..`, so a field added to `WireCreateBody` fails to compile HERE
+    /// and names itself. `deny_unknown_fields` remains the structural backstop; this is what keeps
+    /// the two guards from disagreeing silently.
+    #[test]
+    fn defined_envelope_members_are_exactly_the_create_body_fields() {
+        let body: WireCreateBody = serde_json::from_str(r#"{"type":"issue","body":{}}"#)
+            .expect("a minimal representation parses");
+        // NO `..`: a new field on `WireCreateBody` is a compile error on this line.
+        let WireCreateBody {
+            retired: _,
+            id: _,
+            storage_class: _,
+            provenance: _,
+            created_at: _,
+            authority: _,
+            r#type: _,
+            body: _,
+            metadata: _,
+        } = body;
+
+        // The wire names, matching the destructuring above field for field. Order differs from the
+        // envelope's because this struct is ordered by how the two write ops answer each member,
+        // and the closedness check is a membership test, not an ordered one — so this compares as
+        // a SET while the envelope const compares as a sequence.
+        let mut from_struct = [
+            "retired", "id", "storageClass", "provenance", "createdAt", "authority", "type",
+            "body", "metadata",
+        ];
+        let mut declared = DEFINED_ENVELOPE_MEMBERS;
+        from_struct.sort_unstable();
+        declared.sort_unstable();
+        assert_eq!(
+            declared.to_vec(),
+            from_struct.to_vec(),
+            "the closedness check must enumerate exactly the members `WireCreateBody` declares. \
+             If the destructuring above compiled and this failed, the const and the struct have \
+             drifted and closedness is answering about a different set than the parser"
+        );
+    }
+}

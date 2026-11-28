@@ -1920,29 +1920,71 @@ mod tests {
         assert!(serde_json::from_str::<WireCreateBody>(nested).is_ok());
     }
 
+    /// THE EXPECTED `(status, code)` FOR EVERY `BdpError`, as an EXHAUSTIVE match with no `_` arm.
+    ///
+    /// This function is the guard, and it exists because the census below was NOT one. The `cases`
+    /// vec listed EIGHT of the twelve variants and the test called itself "the closed D.9
+    /// vocabulary", so it reported itself as this binding's emitted fault set while excluding four
+    /// of them: `Conflict`, `InvalidParameter`, `LimitExceeded` and `CursorExpired`.
+    ///
+    /// The two omissions that matter are the two that moved in the RC3 pass. `InvalidParameter` is
+    /// the variant the whole fault-vocabulary pass ADDS — Connie found the identical hole in her
+    /// own sweep, which is what sent me looking. `LimitExceeded`'s status I changed MYSELF earlier
+    /// today, 422 → 400 for #469, and nothing in this census checked it either way.
+    ///
+    /// WHY THE HOLE SURVIVED: `WireProblem::from_error` is already an exhaustive match, so adding a
+    /// variant is a compile error there and the MAPPING always gets written. A `vec![]` of samples
+    /// is demanded by nothing, so the TESTING does not. The enforced work gets done and the census
+    /// quietly does not, which is the whole shape — a check whose subject is "every fault this
+    /// binding emits" has to be denominated by the compiler, not by whoever last edited a list.
+    fn expected_fault(e: &p::BdpError) -> (u16, &'static str) {
+        match e {
+            p::BdpError::NotFound(_) => (404, "resource-not-found"),
+            p::BdpError::Erased { .. } => (410, "resource-erased"),
+            p::BdpError::IdentityTaken(_) => (409, "identity-taken"),
+            p::BdpError::RevisionMismatch { .. } => (412, "revision-mismatch"),
+            p::BdpError::PreconditionFailed { .. } => (412, "precondition-failed"),
+            p::BdpError::RequestTooLarge { .. } => (413, "request-too-large"),
+            // 400 since #466 — one code for the declared-constraint family, the specific constraint
+            // riding as a structured discriminator.
+            p::BdpError::Conflict(_) => (400, "validation-failed"),
+            p::BdpError::InvalidParameter { .. } => (400, "invalid-parameter"),
+            p::BdpError::Unprocessable(_) => (400, "malformed-request"),
+            // 400 since #469, keeping the `limit-exceeded` CODE: the fault surface no longer splits
+            // an over-bound request from any other 400 by status.
+            p::BdpError::LimitExceeded { .. } => (400, "limit-exceeded"),
+            p::BdpError::CursorExpired(_) => (410, "cursor-expired"),
+            p::BdpError::Backend(_) => (503, "temporarily-unavailable"),
+            // NO `_` ARM, deliberately. Adding a variant to `BdpError` must fail to compile HERE,
+            // in the test module, so whoever adds it states its status and code rather than
+            // inheriting silence.
+        }
+    }
+
     #[test]
     fn problem_codes_are_the_closed_d9_vocabulary_with_tag_uris() {
-        let cases: Vec<(p::BdpError, u16, &str)> = vec![
-            (p::BdpError::NotFound(rid("x")), 404, "resource-not-found"),
-            (p::BdpError::Erased { id: rid("x"), at: p::Rev(Arc::from("r1")) }, 410, "resource-erased"),
-            (p::BdpError::IdentityTaken(rid("x")), 409, "identity-taken"),
-            (
-                p::BdpError::RevisionMismatch { id: rid("x"), expected: p::Rev(Arc::from("r1")), found: None },
-                412,
-                "revision-mismatch",
-            ),
-            (
-                p::BdpError::PreconditionFailed { id: rid("x"), detail: "no".into() },
-                412,
-                "precondition-failed",
-            ),
-            (
-                p::BdpError::RequestTooLarge { capability: "put".into(), detail: "big".into() },
-                413,
-                "request-too-large",
-            ),
-            (p::BdpError::Unprocessable("bad".into()), 400, "malformed-request"),
-            (p::BdpError::Backend("down".into()), 503, "temporarily-unavailable"),
+        // One sample per variant, all twelve. The compiler cannot force a vec to be complete, so
+        // the length is pinned below against the arms of `expected_fault` — which it CAN force.
+        let cases: Vec<p::BdpError> = vec![
+            p::BdpError::NotFound(rid("x")),
+            p::BdpError::Erased { id: rid("x"), at: p::Rev(Arc::from("r1")) },
+            p::BdpError::IdentityTaken(rid("x")),
+            p::BdpError::RevisionMismatch { id: rid("x"), expected: p::Rev(Arc::from("r1")), found: None },
+            p::BdpError::PreconditionFailed { id: rid("x"), detail: "no".into() },
+            p::BdpError::RequestTooLarge { capability: "put".into(), detail: "big".into() },
+            p::BdpError::Conflict(p::ConstraintViolation::Cardinality {
+                fromprop: "owner".into(),
+                detail: "too many".into(),
+            }),
+            p::BdpError::InvalidParameter { param: "where".into(), detail: "bad root".into() },
+            p::BdpError::Unprocessable("bad".into()),
+            p::BdpError::LimitExceeded {
+                capability: "push".into(),
+                limit: "maxBatch".into(),
+                detail: "over".into(),
+            },
+            p::BdpError::CursorExpired(p::Cursor(Bytes::from_static(b"c"))),
+            p::BdpError::Backend("down".into()),
         ];
         // The D.9 list, as the spec spells it.
         let vocabulary = [
@@ -1953,15 +1995,43 @@ mod tests {
             "temporarily-unavailable", "capability-not-supported", "callable-not-found",
             "callable-unavailable", "mode-not-supported", "mode-refused",
         ];
-        for (err, want_status, want_code) in cases {
-            let (status, prob) = WireProblem::from_error(&err);
-            assert_eq!(status, want_status, "{want_code}");
-            assert_eq!(prob.code, want_code);
+        // TWELVE, pinned. `expected_fault` has one arm per variant and no `_`, so the count here is
+        // the only thing a dropped SAMPLE could slip past: the match would still compile, and a
+        // variant with no sample would simply never be exercised. This is the hand-written residue
+        // that cannot be delegated to the compiler, so it is stated as a number rather than left
+        // implicit in the length of a list.
+        assert_eq!(
+            cases.len(),
+            12,
+            "one sample per `BdpError` variant. If a variant was added, `expected_fault` already \
+             failed to compile and told you its name — add its sample here too, or it is mapped, \
+             stated, and never actually emitted by a test"
+        );
+
+        let mut seen: Vec<&str> = Vec::new();
+        for err in &cases {
+            let (want_status, want_code) = expected_fault(err);
+            let (status, prob) = WireProblem::from_error(err);
+            assert_eq!(status, want_status, "{want_code} status");
+            assert_eq!(prob.code, want_code, "{want_code} code");
             assert!(vocabulary.contains(&prob.code.as_str()), "{} is not a D.9 code", prob.code);
             // A stable `tag:` URI per code — never a dereferenceable https URL.
             assert_eq!(prob.r#type, format!("tag:bdp.dev,2026:problem/{want_code}"));
             assert!(!prob.r#type.starts_with("http"));
+            seen.push(want_code);
         }
+
+        // ...and the samples are twelve DISTINCT variants, not one variant twelve times. Without
+        // this, the count above is satisfied by duplicates and the census is complete by arithmetic
+        // rather than by coverage.
+        let mut distinct = seen.clone();
+        distinct.sort_unstable();
+        distinct.dedup();
+        assert_eq!(
+            distinct.len(),
+            seen.len(),
+            "the twelve samples must be twelve different variants; duplicated codes: {seen:?}"
+        );
     }
 
     #[test]

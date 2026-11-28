@@ -1647,6 +1647,57 @@ pub trait BdpScope: Send + Sync {
 
 #[cfg(test)]
 mod tests {
+    /// `ADDRESSABLE_ROOTS` MUST BE THE `Rep<T>` ENVELOPE, ENFORCED BY THE COMPILER.
+    ///
+    /// The const is a hand-written list of nine strings. Nothing tied it to the struct it claims to
+    /// enumerate, so a tenth envelope member would be added to `Rep<T>` — where the compiler has
+    /// plenty to say — and silently NOT become filterable, with every existing test still green.
+    /// That is the same shape as a fault census built from a `vec![]`: the enforced work gets done
+    /// and the list quietly does not.
+    ///
+    /// The destructuring below has no `..`, so adding or removing a field on `Rep<T>` fails to
+    /// compile HERE and names the field. The binding names then have to be spelled out, which is
+    /// also where the wire-vs-Rust spelling is pinned: `created_at`/`storage_class` are
+    /// `createdAt`/`storageClass` on the wire, and the filter roots are the WIRE names.
+    #[test]
+    fn addressable_roots_are_exactly_the_rep_envelope() {
+        let r: Resource = Rep {
+            id: ResourceId::head(Scope::This, Id("x".into())),
+            authority: None,
+            r#type: Kind("t".into()),
+            body: RawJson(bytes::Bytes::from_static(b"null")),
+            metadata: None,
+            provenance: None,
+            created_at: None,
+            storage_class: None,
+            retired: None,
+        };
+        // NO `..`: a new field on `Rep<T>` is a compile error on this line.
+        let Rep {
+            id: _,
+            authority: _,
+            r#type: _,
+            body: _,
+            metadata: _,
+            provenance: _,
+            created_at: _,
+            storage_class: _,
+            retired: _,
+        } = r;
+
+        // The wire names, in envelope order, matching the destructuring above field for field.
+        let from_struct = [
+            "id", "authority", "type", "body", "metadata", "provenance", "createdAt",
+            "storageClass", "retired",
+        ];
+        assert_eq!(
+            ADDRESSABLE_ROOTS.to_vec(),
+            from_struct.to_vec(),
+            "the filterable roots are EXACTLY the closed envelope (gastownhall/bdp#468). If the \
+             destructuring above compiled and this failed, the const and the struct have drifted"
+        );
+    }
+
     use super::*;
 
     fn begin() -> ExportRecord {
