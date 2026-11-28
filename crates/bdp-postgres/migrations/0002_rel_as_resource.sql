@@ -1,4 +1,4 @@
--- BDP v0.2.3 (pin aa439827) — rel-as-resource adjacency + the traversal indexes.
+-- BDP v0.2.3 — rel-as-resource adjacency + the traversal indexes.
 --
 -- Under 0.2.3 a relationship is its OWN resource carrying a structural source/target pair in its
 -- body. Derived as plain holder ref-properties that produced TWO rows per relationship

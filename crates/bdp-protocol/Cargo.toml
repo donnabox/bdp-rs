@@ -8,7 +8,8 @@ publish = false
 # ONLY crates already in the workspace tree (tokio/serde/serde_json/bytes) — the HTTP/1.1 transport
 # is hand-rolled (`src/http.rs`) to keep every status code, header and route the protocol code's own
 # choice rather than a framework's, which is what makes the binding checkable.
-# Pin: gastownhall/bdp @ aa439827 (spec v0.2.3).
+# No spec pin here: a hand-written sha went four days stale and predated the rulings this crate
+# implements. Provenance is per-site (sha + PR + normative line). See src/lib.rs.
 [dependencies]
 bdp-primitives = { path = "../bdp-primitives" }
 bytes = "1"

@@ -1,4 +1,4 @@
-//! Routing for the BDP HTTP binding, v0.2.3 (pin `aa439827`, core.lumen Appendix D.1).
+//! Routing for the BDP HTTP binding, v0.2.3 (core.lumen Appendix D.1).
 //!
 //! THE SPIKE'S RECOMMENDATION WAS REJECTED, and this file is the rewrite. The earlier prototype
 //! compared a `:verb` custom-method suffix against a `/verb` sub-path and recommended `:verb`,

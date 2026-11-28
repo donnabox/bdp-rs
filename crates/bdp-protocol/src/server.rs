@@ -1,5 +1,5 @@
 //! The SERVER: wraps any `impl BdpScope` and exposes its primitives over the v0.2.3 HTTP binding
-//! (pin `aa439827`, core.lumen Appendix D).
+//! (core.lumen Appendix D).
 //!
 //! Generic over `S: BdpScope` (not `dyn`): the trait's `async fn`s are not dyn-safe without boxing.
 //!

@@ -12,7 +12,7 @@
 //! fails validation leaves the store untouched. Writes are serialized by the `Mutex` around `Inner`
 //! in `lib.rs`.
 //!
-//! v0.2.3 (pin `aa439827`): the stored record IS the `rep<T>` envelope — `{id, type, authority?,
+//! v0.2.3: the stored record IS the `rep<T>` envelope — `{id, type, authority?,
 //! body, metadata, provenance, createdAt}`.
 //!
 //! THIS SCOPE KEEPS NO TOMBSTONES, and says so by advertising `idModel: Reusable` (Donna's ruling,

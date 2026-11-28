@@ -6,8 +6,7 @@
 //!
 //!     cargo test -p bdp-conformance --features full-grid --test conformance -- --nocapture
 //!
-//! THE GRID IS inmem · fs · postgres × Direct · Protocol · Mixed = 9 columns, at spec v0.2.3 (pin
-//! `aa439827`). `terminus` and `dolt` are NOT here: those backends are other lanes and still
+//! THE GRID IS inmem · fs · postgres × Direct · Protocol · Mixed = 9 columns, at spec v0.2.3. `terminus` and `dolt` are NOT here: those backends are other lanes and still
 //! pre-0.2.2, so including them would mean reporting columns for implementations that cannot answer
 //! the 0.2.3 suite at all. They come back when they are ported.
 //!

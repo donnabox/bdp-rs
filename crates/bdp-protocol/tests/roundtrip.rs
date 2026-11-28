@@ -1,4 +1,4 @@
-//! End-to-end wire acceptance for the v0.2.3 HTTP binding (pin `aa439827`).
+//! End-to-end wire acceptance for the v0.2.3 HTTP binding.
 //!
 //! These tests stand a [`Server`] over a REAL backend — `bdp-inmem`, the 0.2.3 reference
 //! implementation — and drive it through [`RemoteScope`] over actual HTTP on loopback. That matters:

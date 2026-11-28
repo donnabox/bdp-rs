@@ -1,5 +1,4 @@
-//! `lumen` — a hand-driving CLI facade over the shared `BdpScope` trait, at v0.2.3 (pin
-//! `aa439827`).
+//! `lumen` — a hand-driving CLI facade over the shared `BdpScope` trait, at v0.2.3.
 //!
 //! Sibling to the HTTP facade (`bdp-protocol`): same trait, different front end. A `--store` flag
 //! picks what to drive, and every verb maps to a trait primitive. Output is the JSON wire

@@ -1,4 +1,4 @@
-//! Wire DTOs (serde) for the BDP JSON representation at pin `aa439827` (v0.2.3), plus conversions
+//! Wire DTOs (serde) for the BDP JSON representation at v0.2.3, plus conversions
 //! to and from the runtime-native `bdp_primitives` types.
 //!
 //! DTOs live HERE, not in `bdp-primitives`: the shared trait stays free of serde/wire concerns, and

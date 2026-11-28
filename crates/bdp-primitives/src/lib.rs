@@ -13,7 +13,7 @@
 //! `capabilities()` advertises the supported set; its per-op limit records are Shelly's draft,
 //! Lydia BDP-ifies them into the spec.
 //!
-//! v0.2.3 model (pin `aa439827`, core.lumen §1.4): a resource splits into a uniform protocol
+//! v0.2.3 model (core.lumen §1.4): a resource splits into a uniform protocol
 //! ENVELOPE and a typed BODY — `rep<T>` is the envelope around `body: T`, and `Resource = rep<any>`.
 //! 0.2.3 REINTRODUCES `rep<T>` (0.2.2 had dropped it); the envelope members are fixed and closed,
 //! so a domain type contributes only `body`, never a new envelope member.
