@@ -485,6 +485,46 @@ async fn list_unadvertised_condition_is_limit_exceeded() {
 
 // --- changes: the changefeed (the append-log tailed by a cursor) ---
 
+/// `ExportCaps.selector: false` IS LOAD-BEARING, because NOTHING IN THIS WORKSPACE PROJECTS.
+///
+/// There is no projection function anywhere (`git grep` for one finds nothing), and every `get`
+/// takes `_selector` underscore-bound and never reads it. So the honoured path does not exist —
+/// only the refusal does, and the refusal is correct precisely because the advertisement is
+/// `false`.
+///
+/// WHAT BREAKS IF SOMEONE FLIPS THE FLAG, and it is worse than a silent drop:
+///   1. `reject_unsupported_selector` returns Ok, so the selector is accepted;
+///   2. `export_projection` computes `projected` from `selector.is_some()` (primitives:705) —
+///      PRESENCE, not projection — so the stream is labelled `partial: true`;
+///   3. nothing projects, so the records are complete representations;
+///   4. `reject_partial_restore` then refuses that stream as a restore source.
+/// The result is an export that LIES about being projected and is rejected as a backup for it.
+/// `export`'s own comment says an ignored `select` "would make the `partial` label assert a
+/// projection that never happened" — the guard prevents that only while this value stays false.
+///
+/// So this asserts a CONFIGURATION, deliberately, and it is meant to fail the day someone
+/// implements projection: read this note, then flip the flag. Connie asked whether my `export`
+/// projects when the flag is true after finding that hers forwarded a selector into a `get` that
+/// discarded it. Mine never takes that branch; this is what keeps it that way.
+#[tokio::test]
+async fn export_selector_stays_unadvertised_while_nothing_projects() {
+    let caps = scope().capabilities();
+    let ex = caps
+        .iter()
+        .find_map(|c| match c {
+            PrimitiveCapabilities::Export(x) => Some(x),
+            _ => None,
+        })
+        .expect("inmem advertises Export");
+    assert!(
+        !ex.selector,
+        "ExportCaps.selector is advertised TRUE but nothing in this workspace projects: a \
+         selector would be accepted, the stream labelled `partial: true` by presence alone, and \
+         the unprojected result then refused as a restore source. Implement projection (and make \
+         `get` read its selector) before advertising it."
+    );
+}
+
 /// BOTH advertised-false options on the changefeed are REFUSED, not dropped.
 ///
 /// `ChangesCaps` advertises `filter: false` AND `selector: false`. Only the selector was guarded;
