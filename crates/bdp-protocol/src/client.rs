@@ -21,7 +21,7 @@ use bdp_primitives::BdpScope;
 use crate::http::{pct_encode, send, Outgoing};
 use crate::route::id_target;
 use crate::wire::{
-    WireChangeEvent, WireCreateBody, WireProblem, WireRep, WireResourceId, WireRev,
+    WireChangeEvent, WireCreateBody, WireProblem, WireRep, WireRequestedId, WireResourceId, WireRev,
     JSON_PATCH_MEDIA_TYPE,
 };
 
@@ -664,14 +664,22 @@ impl BdpScope for RemoteScope {
         id: Option<p::Id>,
         body: p::CreateBody,
     ) -> Result<p::BdpResult<p::ResourceId>, p::BdpError> {
-        let payload = serde_json::to_vec(&WireCreateBody::from_trait(&body)).unwrap();
+        // THE PROPOSAL RIDES THE BODY (#472 at 614560f4, Donna), as the tagged `requestedId`.
+        //
+        // It rode `?id=` here, under a comment saying "the body is only ever the representation, so
+        // there is nowhere in it for an identity to live". That reasoning was sound and the premise
+        // moved: `WriteBody` is now the representation PLUS `requestedId`, so there is somewhere,
+        // and it is the one proposal channel. A trait `id` of `Some` is the `exact` arm —
+        // `RemoteScope`'s trait signature carries only an exact `Id`, so it cannot express the
+        // `prefix` arm and never emits one.
+        let mut wire = WireCreateBody::from_trait(&body);
+        wire.requested_id = id.as_ref().map(|i| WireRequestedId {
+            kind: "exact".to_string(),
+            value: i.0.to_string(),
+        });
+        let payload = serde_json::to_vec(&wire).unwrap();
         let headers = vec![("content-type".into(), "application/json".into())];
-        // The proposed id rides the query string: the body is only ever the representation, so
-        // there is nowhere in it for an identity to live.
-        let target = match &id {
-            Some(i) => format!("/-/create?id={}", pct_encode(&i.0)),
-            None => "/-/create".to_string(),
-        };
+        let target = "/-/create".to_string();
         let resp = self.request("POST", &target, headers, payload).await?;
         if resp.status == 201 {
             write_result(&resp)

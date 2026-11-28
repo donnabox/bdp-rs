@@ -89,6 +89,25 @@ impl Raw {
     }
 }
 
+/// `create` PROPOSING AN EXACT ID, with the proposal in the BODY.
+///
+/// #472 (Donna, 2026-11-28) moved the caller-proposed identity out of `?id=` — this lane's own
+/// undeclared query parameter — into `WriteBody.requestedId`, the tagged `{kind, value}` shape, and
+/// made it "the one proposal channel". Fifteen call sites here posted to `/-/create?id=X`; this is
+/// the one place the new spelling is built, so a later change to the channel edits one function
+/// rather than fifteen string literals.
+///
+/// The field is injected by PARSING the caller's body and inserting, rather than by string
+/// splicing: the bodies at those sites differ (some carry metadata, one is built at runtime, two
+/// interpolate the id), and a textual splice would have to know where each one's braces are.
+async fn create_proposing(host: &str, id: &str, body: &str) -> Raw {
+    let mut v: serde_json::Value = serde_json::from_str(body).expect("create body is JSON");
+    v.as_object_mut()
+        .expect("create body is an object")
+        .insert("requestedId".into(), serde_json::json!({"kind": "exact", "value": id}));
+    raw(host, "POST", "/-/create", Some("application/json"), &v.to_string()).await
+}
+
 async fn raw(host: &str, method: &str, target: &str, ct: Option<&str>, body: &str) -> Raw {
     let mut headers = Vec::new();
     if let Some(ct) = ct {
@@ -477,11 +496,9 @@ async fn the_discovery_floor_is_at_its_fixed_paths() {
 async fn the_action_fence_carries_actions_and_an_unknown_one_is_404() {
     with_raw(|host| async move {
         // Create is a scope-level action at the fence with an EMPTY left side.
-        let created = raw(
+        let created = create_proposing(
             &host,
-            "POST",
-            "/-/create?id=fence-1",
-            Some("application/json"),
+            "fence-1",
             r#"{"type":"issue","body":{}}"#,
         )
         .await;
@@ -590,11 +607,9 @@ async fn a_closed_create_body_refuses_an_unknown_envelope_member() {
     with_raw(|host| async move {
         // `create` input is CLOSED: an envelope member Core does not define is REFUSED, not ignored.
         // Ignoring it would silently drop data the caller believed it had sent.
-        let bad = raw(
+        let bad = create_proposing(
             &host,
-            "POST",
-            "/-/create?id=closed-1",
-            Some("application/json"),
+            "closed-1",
             r#"{"type":"issue","body":{},"properties":{"legacy":true}}"#,
         )
         .await;
@@ -791,7 +806,7 @@ async fn export_crosses_the_wire_as_jsonl_and_stays_whole() {
 #[tokio::test]
 async fn the_export_route_serves_jsonl_and_guards_its_query_string() {
     with_raw(|host| async move {
-        let r = raw(&host, "POST", "/-/create?id=x1", Some("application/json"), r#"{"type":"issue","body":{}}"#).await;
+        let r = create_proposing(&host, "x1", r#"{"type":"issue","body":{}}"#).await;
         assert_eq!(r.status, 201);
 
         let r = raw(&host, "GET", "/-/export", None, "").await;
@@ -919,7 +934,7 @@ async fn revisions_pages_and_separates_absent_from_empty() {
 #[tokio::test]
 async fn the_revisions_route_refuses_a_selector_and_advertises_itself() {
     with_raw(|host| async move {
-        let r = raw(&host, "POST", "/-/create?id=h3", Some("application/json"), r#"{"type":"issue","body":{}}"#).await;
+        let r = create_proposing(&host, "h3", r#"{"type":"issue","body":{}}"#).await;
         assert_eq!(r.status, 201);
 
         let r = raw(&host, "GET", "/h3/-/revisions", None, "").await;
@@ -1108,7 +1123,7 @@ async fn the_import_route_guards_its_strategy_and_its_media_type() {
 #[tokio::test]
 async fn a_selector_is_refused_on_every_read_that_advertises_none() {
     with_raw(|host| async move {
-        let r = raw(&host, "POST", "/-/create?id=s1", Some("application/json"), r#"{"type":"issue","body":{}}"#).await;
+        let r = create_proposing(&host, "s1", r#"{"type":"issue","body":{}}"#).await;
         assert_eq!(r.status, 201);
 
         // All three reads that advertise `selector: false` answer the SAME way. They did not
@@ -1183,11 +1198,11 @@ async fn retired_is_service_managed_on_the_wire() {
     with_raw(|host| async move {
         // REFUSED ON CREATE. `create`'s input is closed (rc2), and `retired` is service-managed —
         // minted only by `delete` — so a client cannot forge a tombstone at birth.
-        let r = raw(&host, "POST", "/-/create?id=sm1", Some("application/json"),
+        let r = create_proposing(&host, "sm1",
                     r#"{"type":"issue","body":{},"retired":true}"#).await;
         assert_eq!(r.status, 400, "create must refuse a forged `retired`: {:?}", r.json());
 
-        let r = raw(&host, "POST", "/-/create?id=sm1", Some("application/json"), r#"{"type":"issue","body":{}}"#).await;
+        let r = create_proposing(&host, "sm1", r#"{"type":"issue","body":{}}"#).await;
         assert_eq!(r.status, 201);
 
         // AND READ-ONLY TO PATCH. `/retired` joins `/id`, `/provenance`, `/createdAt` in rc2's
@@ -1237,7 +1252,7 @@ async fn retired_is_service_managed_on_the_wire() {
 #[tokio::test]
 async fn export_rejects_an_ordinal_resume_at_every_transport() {
     with_raw(|host| async move {
-        let r = raw(&host, "POST", "/-/create?id=x1", Some("application/json"), r#"{"type":"issue","body":{}}"#).await;
+        let r = create_proposing(&host, "x1", r#"{"type":"issue","body":{}}"#).await;
         assert_eq!(r.status, 201);
 
         // rc2 (`a61a499e`) rejects `from` on export: a snapshot resumes by cut `Cursor`, and an
@@ -1405,7 +1420,7 @@ async fn the_import_route_follows_rc2_on_type_and_resume() {
 async fn export_is_jsonl_native_and_refuses_every_other_transport() {
     with_raw(|host| async move {
         for id in ["p1", "p2", "p3"] {
-            let r = raw(&host, "POST", &format!("/-/create?id={id}"), Some("application/json"),
+            let r = create_proposing(&host, id,
                         r#"{"type":"issue","body":{}}"#).await;
             assert_eq!(r.status, 201);
         }
@@ -1836,7 +1851,7 @@ async fn create_refuses_service_managed_members_explicitly_but_accepts_a_propose
         }
 
         // THE EXEMPTION: a caller-proposed id is accepted. The set is not uniform.
-        let ok = raw(&host, "POST", "/-/create?id=proposed-1", Some("application/json"),
+        let ok = create_proposing(&host, "proposed-1",
                      r#"{"type":"issue","body":{}}"#).await;
         assert_eq!(ok.status, 201, "a proposed id is legal at creation: {:?}", ok.json());
 
@@ -1866,7 +1881,7 @@ async fn create_refuses_service_managed_members_explicitly_but_accepts_a_propose
 #[tokio::test]
 async fn a_read_representation_round_trips_through_put_whole() {
     with_raw(|host| async move {
-        let r = raw(&host, "POST", "/-/create?id=rt1", Some("application/json"),
+        let r = create_proposing(&host, "rt1",
                     r#"{"type":"issue","body":{"n":1}}"#).await;
         assert_eq!(r.status, 201, "create: {:?}", r.json());
 
@@ -1908,7 +1923,7 @@ async fn a_read_representation_round_trips_through_put_whole() {
 async fn a_body_id_is_ignored_when_it_matches_the_url_and_faults_when_it_does_not() {
     with_raw(|host| async move {
         for id in ["m1", "m2"] {
-            let r = raw(&host, "POST", &format!("/-/create?id={id}"), Some("application/json"),
+            let r = create_proposing(&host, id,
                         r#"{"type":"issue","body":{"n":0}}"#).await;
             assert_eq!(r.status, 201, "create {id}: {:?}", r.json());
         }
@@ -1986,7 +2001,7 @@ async fn create_refuses_every_service_set_envelope_member_explicitly() {
         ];
         for (member, frag) in refusals {
             let b = format!(r#"{{"type":"issue","body":{{}},{frag}}}"#);
-            let r = raw(&host, "POST", "/-/create?id=c1", Some("application/json"), &b).await;
+            let r = create_proposing(&host, "c1", &b).await;
             assert_eq!(
                 (r.status, r.code().as_str()),
                 (400, "invalid-parameter"),
@@ -2006,7 +2021,7 @@ async fn create_refuses_every_service_set_envelope_member_explicitly() {
         // on `put` is IGNORED, never faulted, so a `get` → `put` round-trip stays safe. Both
         // halves, because a binding that refused the second would break the round-trip the ruling
         // exists to protect.
-        let r = raw(&host, "POST", "/-/create?id=p1", Some("application/json"),
+        let r = create_proposing(&host, "p1",
                     r#"{"type":"issue","body":{}}"#).await;
         assert_eq!(r.status, 201, "seed for the put arms: {:?}", r.json());
 
@@ -2031,7 +2046,7 @@ async fn create_refuses_every_service_set_envelope_member_explicitly() {
 
         // The control: without any of them the same create succeeds, so the five assertions above
         // are about those members and not about a body this route rejects for another reason.
-        let r = raw(&host, "POST", "/-/create?id=c1", Some("application/json"),
+        let r = create_proposing(&host, "c1",
                     r#"{"type":"issue","body":{}}"#).await;
         assert_eq!(r.status, 201, "control create: {:?}", r.json());
     })
@@ -2070,6 +2085,77 @@ async fn create_refuses_every_service_set_envelope_member_explicitly() {
 /// complement-over-this-revision form makes all of this unnecessary by construction — one check
 /// instead of five arms — and lands when Donna rules; until then the maintenance is per-member and
 /// this is what makes per-member safe.
+/// THE PROPOSAL CHANNEL IS THE BODY, THE OLD ONE IS REFUSED, AND THE ARM WE DO NOT DO IS DECLINED.
+///
+/// #472 (Donna, 2026-11-28) made `WriteBody.requestedId` — tagged `{kind, value}` — "the one
+/// proposal channel". Four arms here, because each is a different way to get this wrong:
+///
+///   1. `requestedId` with `kind: "exact"` proposes the id. (The happy path, also exercised by the
+///      fifteen call sites that used to post `?id=`.)
+///   2. `?id=` is REFUSED, not ignored. This was this lane's own undeclared query parameter, and
+///      dropping it silently would mint a DIFFERENT id and answer 201 — a caller who asked for
+///      `x` getting a uuid and a success. That is the accepted-and-ignored defect this binding
+///      spent the day removing from `from`, `select` and the write model, so retiring a parameter
+///      is the one moment it would have been easiest to reintroduce.
+///   3. `kind: "prefix"` is DECLINED, cleanly. `BdpScope::create` carries an exact `Id` and no
+///      backend here mints a leaf under a prefix, so this scope does the exact arm only — and
+///      because the shape is TAGGED it can say which arm it refuses instead of guessing from which
+///      field arrived. Donna kept `clientProposedId` a single bool across both arms, so a client
+///      cannot discover this from the advertisement; the refusal is the only channel, which is the
+///      discoverability gap I raised and she holds.
+///   4. An unknown `kind` is a 400 naming both arms — not a deserialization error, which is why
+///      `kind` is a `String` on the wire type rather than a Rust enum.
+#[tokio::test]
+async fn the_id_proposal_rides_the_body_and_the_prefix_arm_is_declined() {
+    with_raw(|host| async move {
+        // 1. the exact arm proposes the id, and the resource is really there under it.
+        let ok = create_proposing(&host, "prop-exact", r#"{"type":"issue","body":{}}"#).await;
+        assert_eq!(ok.status, 201, "an exact proposal is accepted: {:?}", ok.json());
+        assert_eq!(raw(&host, "GET", "/prop-exact", None, "").await.status, 200);
+
+        // 2. the retired query channel is refused, and nothing is created by it.
+        let old = raw(&host, "POST", "/-/create?id=prop-query", Some("application/json"),
+                      r#"{"type":"issue","body":{}}"#).await;
+        assert_eq!(old.status, 400, "`?id=` is refused: {:?}", old.json());
+        assert_eq!(old.code(), "invalid-parameter", "{:?}", old.json());
+        assert!(
+            old.json().get("detail").and_then(Value::as_str).unwrap_or_default().contains("requestedId"),
+            "the refusal must name where the proposal went: {:?}", old.json()
+        );
+        assert_eq!(
+            raw(&host, "GET", "/prop-query", None, "").await.status, 404,
+            "a refused proposal creates nothing — least of all under the id it named"
+        );
+
+        // 3. the prefix arm is declined, and declined as `requestedId` rather than as a bad body.
+        let pre = raw(&host, "POST", "/-/create", Some("application/json"),
+                      r#"{"type":"issue","body":{},"requestedId":{"kind":"prefix","value":"tree/"}}"#).await;
+        assert_eq!(pre.status, 400, "the prefix arm is declined: {:?}", pre.json());
+        assert_eq!(pre.code(), "invalid-parameter", "{:?}", pre.json());
+
+        // 4. an unknown kind names both arms rather than failing as a malformed body.
+        let bad = raw(&host, "POST", "/-/create", Some("application/json"),
+                      r#"{"type":"issue","body":{},"requestedId":{"kind":"nearby","value":"x"}}"#).await;
+        assert_eq!(bad.status, 400, "{:?}", bad.json());
+        assert_eq!(
+            bad.code(), "invalid-parameter",
+            "an unknown `kind` is a parameter fault, not `malformed-request`: {:?}", bad.json()
+        );
+
+        // ...and `put` IGNORES a `requestedId` it is handed, so a body carrying one still
+        // round-trips. The URL is authoritative on `put`; the proposal is a create-time thing and
+        // faulting here would break the round-trip §472 keeps safe.
+        let p = raw(&host, "PUT", "/prop-exact", Some("application/json"),
+                    r#"{"type":"issue","body":{"n":1},"requestedId":{"kind":"exact","value":"somewhere-else"}}"#).await;
+        assert_eq!(p.status, 200, "put ignores a requestedId rather than faulting: {:?}", p.json());
+        assert_eq!(
+            raw(&host, "GET", "/somewhere-else", None, "").await.status, 404,
+            "and ignoring it means it did NOT re-target the write"
+        );
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn the_create_put_body_declares_exactly_this_revisions_envelope() {
     // Every field Some, so `skip_serializing_if` hides nothing.
@@ -2087,6 +2173,10 @@ async fn the_create_put_body_declares_exactly_this_revisions_envelope() {
         r#type: "issue".into(),
         body: serde_json::value::RawValue::from_string("{}".into()).unwrap(),
         metadata: Some(serde_json::value::RawValue::from_string("{}".into()).unwrap()),
+        requested_id: Some(bdp_protocol::wire::WireRequestedId {
+            kind: "exact".into(),
+            value: "x".into(),
+        }),
     };
     let v: Value = serde_json::from_str(&serde_json::to_string(&full).unwrap()).unwrap();
     let mut declared: Vec<&str> = v.as_object().unwrap().keys().map(|k| k.as_str()).collect();
@@ -2094,11 +2184,22 @@ async fn the_create_put_body_declares_exactly_this_revisions_envelope() {
 
     let service_set = ["createdAt", "id", "provenance", "retired", "storageClass"];
     let writable = ["authority", "body", "metadata", "type"];
+    // A THIRD CATEGORY, added with `requestedId` (#472). It is neither service-set — no service
+    // ever sets it — nor writable into the representation, because it is not part of any
+    // representation at all: it is a create-time PROPOSAL, read by `create` and ignored by `put`.
+    // Forcing it into either of the two existing buckets would have made the partition assert
+    // something false about it, so the partition grew a bucket instead.
+    let proposal = ["requestedId"];
 
     // `authority` is None above — genuinely optional on a write — so it is named in `writable` and
     // excluded from what the serialized value is expected to carry.
-    let mut expected: Vec<&str> =
-        service_set.iter().chain(writable.iter()).copied().filter(|k| *k != "authority").collect();
+    let mut expected: Vec<&str> = service_set
+        .iter()
+        .chain(writable.iter())
+        .chain(proposal.iter())
+        .copied()
+        .filter(|k| *k != "authority")
+        .collect();
     expected.sort_unstable();
     assert_eq!(
         declared, expected,
@@ -2109,8 +2210,16 @@ async fn the_create_put_body_declares_exactly_this_revisions_envelope() {
 
     // The partition itself: disjoint, and together the whole envelope. That is the property making
     // the per-member spelling equivalent to the complement rule.
-    assert_eq!(service_set.len() + writable.len(), 9, "5 service-set + 4 writable = 9");
+    assert_eq!(
+        service_set.len() + writable.len() + proposal.len(),
+        10,
+        "5 service-set + 4 writable + 1 proposal = 10"
+    );
     for k in service_set {
         assert!(!writable.contains(&k), "`{k}` cannot be both service-set and writable");
+        assert!(!proposal.contains(&k), "`{k}` cannot be both service-set and a proposal");
+    }
+    for k in writable {
+        assert!(!proposal.contains(&k), "`{k}` cannot be both writable and a proposal");
     }
 }

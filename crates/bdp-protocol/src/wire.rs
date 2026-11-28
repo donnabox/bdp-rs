@@ -242,6 +242,24 @@ impl WireRep {
 /// `id` and `storageClass` were the two this struct did NOT declare, and they are exactly the two a
 /// `get` emits that `put` then choked on: a representation this server produced, refused by its own
 /// `put` with "unknown field `id`". See `tests/roundtrip.rs`.
+/// A caller-proposed identity at `create` — TAGGED, so a reader branches on `kind` rather than
+/// inferring the arm from which field is present.
+///
+/// Donna-ruled 2026-11-28 (gastownhall/bdp#472 at 614560f4): `RequestedId = { kind: "exact" |
+/// "prefix", value: string }`, carried in the create BODY and not on the query string, and it is
+/// "the one proposal channel" — §472 now refuses a bare `id` on `create` precisely BECAUSE the
+/// proposal rides here, so refusing one does not break `clientProposedId`.
+///
+/// `kind` is a plain `String`, not a Rust enum, so an unknown value is a 400 this binding issues
+/// naming both arms rather than a deserialization error surfacing as `malformed-request`. Same
+/// reason the closedness check runs ahead of the strict parse.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct WireRequestedId {
+    pub kind: String,
+    pub value: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WireCreateBody {
@@ -257,6 +275,10 @@ pub struct WireCreateBody {
     /// request line, never the body, so a round-tripped `rev` is not a silent `If-Match`.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub id: Option<WireResourceId>,
+    /// The caller-proposed identity (#472). Read by `create`; IGNORED by `put`, which takes its
+    /// identity from the URL — so a `get` → `put` round-trip of a body carrying one is safe.
+    #[serde(rename = "requestedId", skip_serializing_if = "Option::is_none", default)]
+    pub requested_id: Option<WireRequestedId>,
     /// Service-determined ("how the resource is kept"), and the member `rep<T>` declares that
     /// core.lumen:1133's immutable-envelope list does NOT name — so a reader implementing that list
     /// as a blacklist leaves `/storageClass` writable. Refused on `create`, ignored on `put`.
@@ -289,6 +311,9 @@ impl WireCreateBody {
             // Never emitted by this client: a write cannot set any of the five.
             retired: None,
             id: None,
+            // Nor a proposal: that is made by the caller of `create`, not reconstructed from a
+            // trait body that has already been admitted.
+            requested_id: None,
             storage_class: None,
             provenance: None,
             created_at: None,

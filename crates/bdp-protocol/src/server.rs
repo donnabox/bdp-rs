@@ -858,8 +858,53 @@ impl<S: BdpScope> Server<S> {
                 "is service-managed and stamped at admission; a writer MUST NOT forge a birth time",
             );
         }
-        // The id may be proposed in the query string; the body is only ever the representation.
-        let proposed = req.query.get("id").map(|s| p::Id(std::sync::Arc::from(s.as_str())));
+        // THE PROPOSAL CHANNEL MOVED TO THE BODY (#472 at 614560f4, Donna). It was `?id=` here —
+        // this lane's own undeclared invention, which is why §472 could say "the one proposal
+        // channel" and mean `requestedId`.
+        //
+        // `?id=` IS REFUSED, NOT IGNORED. Dropping it silently would hand a server-minted id to a
+        // caller who asked for a specific one and answer 201 — an accepted-and-ignored input, the
+        // defect class this binding spent the day removing from `from`, `select` and the
+        // write-model. A client still on the old spelling learns where the proposal went.
+        if req.query.contains_key("id") {
+            return bad_param(
+                "id",
+                "the caller-proposed identity moved into the request body as `requestedId` \
+                 ({kind: \"exact\"|\"prefix\", value}) — gastownhall/bdp#472. `?id=` was never a \
+                 declared parameter and is refused rather than ignored, because ignoring it would \
+                 mint a different id and report success",
+            );
+        }
+        let proposed = match &body.requested_id {
+            None => None,
+            Some(r) => match r.kind.as_str() {
+                "exact" => Some(p::Id(std::sync::Arc::from(r.value.as_str()))),
+                // THE PREFIX ARM IS DECLINED, and the tagged shape is what makes declining honest.
+                // `BdpScope::create` takes an exact `Id` and no backend here mints a leaf under a
+                // prefix, so this scope does exact proposals only — and because the arm is TAGGED,
+                // it can say so precisely instead of guessing from which field arrived. Donna kept
+                // `clientProposedId` a single bool covering both arms, so a client cannot discover
+                // this from the advertisement; that discoverability gap is the open question I
+                // raised and it is hers, not something to paper over here.
+                "prefix" => {
+                    return bad_param(
+                        "requestedId",
+                        "this scope proposes ids by `kind: \"exact\"` only; it does not mint a leaf \
+                         under a prefix. `clientProposedId` advertises the capability without \
+                         distinguishing the two arms, so this refusal is the only way to learn it",
+                    )
+                }
+                other => {
+                    return bad_param(
+                        "requestedId",
+                        &format!(
+                            "unknown `kind` {other:?}; `RequestedId.kind` is `\"exact\"` (propose \
+                             `value` verbatim) or `\"prefix\"` (mint a leaf under `value`)"
+                        ),
+                    )
+                }
+            },
+        };
         if let Some(id) = &proposed {
             if let Some(resp) = reject_fence_id(&id.0) {
                 return resp;
@@ -1232,13 +1277,20 @@ fn malformed(detail: &str) -> HttpResponse {
     problem(400, WireProblem::of(400, "malformed-request", "Malformed request", Some(detail.to_string())))
 }
 
-/// The nine envelope members Core DEFINES, for the input-closedness check below. This is the
-/// `rep<T>` member list, not the writable subset — closedness is about whether Core defines the
-/// NAME at all, and a defined-but-read-only member is answered separately (refused on `create`,
-/// ignored on `put`).
-const DEFINED_ENVELOPE_MEMBERS: [&str; 9] = [
+/// The TEN members a write body may name, for the input-closedness check below.
+///
+/// RENAMED from `DEFINED_WRITE_BODY_MEMBERS` when `requestedId` arrived (#472), because it is no
+/// longer the envelope: `WriteBody` is the full `rep<T>` representation PLUS `requestedId`, which is
+/// a create-time proposal and not a member of any representation. Keeping the old name would have
+/// made the const assert something false about its own contents — the defect class this file has
+/// been clearing all day.
+///
+/// Closedness is about whether Core defines the NAME at all, not whether a writer may SET it: a
+/// defined-but-read-only member is answered separately (refused on `create`, ignored on `put`), and
+/// `requestedId` is read by `create` and ignored by `put`.
+const DEFINED_WRITE_BODY_MEMBERS: [&str; 10] = [
     "id", "authority", "type", "body", "metadata", "provenance", "createdAt", "storageClass",
-    "retired",
+    "retired", "requestedId",
 ];
 
 /// A member supplied on a write that Core does not allow there: 400 `invalid-parameter`.
@@ -1281,13 +1333,13 @@ fn reject_undefined_envelope_members(raw: &[u8]) -> Option<HttpResponse> {
     let v: serde_json::Value = serde_json::from_slice(raw).ok()?;
     let obj = v.as_object()?;
     for key in obj.keys() {
-        if !DEFINED_ENVELOPE_MEMBERS.contains(&key.as_str()) {
+        if !DEFINED_WRITE_BODY_MEMBERS.contains(&key.as_str()) {
             return Some(refused_member(
                 key,
                 &format!(
                     "is not an envelope member Core defines, and a write's input is CLOSED \
                      (gastownhall/bdp#468) — it is refused, not ignored. Core defines \
-                     {DEFINED_ENVELOPE_MEMBERS:?}; a domain property belongs inside `body`"
+                     {DEFINED_WRITE_BODY_MEMBERS:?}; a domain property belongs inside `body`"
                 ),
             ));
         }
@@ -1329,7 +1381,7 @@ fn not_offered(detail: &str) -> HttpResponse {
 mod tests {
     use super::*;
 
-    /// `DEFINED_ENVELOPE_MEMBERS` MUST BE `WireCreateBody`'S FIELDS, ENFORCED BY THE COMPILER.
+    /// `DEFINED_WRITE_BODY_MEMBERS` MUST BE `WireCreateBody`'S FIELDS, ENFORCED BY THE COMPILER.
     ///
     /// Input closedness is checked against this hand-written list of nine names, so a member that
     /// is on the struct and NOT on the list would be accepted by `reject_undefined_envelope_members`
@@ -1341,7 +1393,7 @@ mod tests {
     /// and names itself. `deny_unknown_fields` remains the structural backstop; this is what keeps
     /// the two guards from disagreeing silently.
     #[test]
-    fn defined_envelope_members_are_exactly_the_create_body_fields() {
+    fn defined_write_body_members_are_exactly_the_create_body_fields() {
         let body: WireCreateBody = serde_json::from_str(r#"{"type":"issue","body":{}}"#)
             .expect("a minimal representation parses");
         // NO `..`: a new field on `WireCreateBody` is a compile error on this line.
@@ -1355,6 +1407,7 @@ mod tests {
             r#type: _,
             body: _,
             metadata: _,
+            requested_id: _,
         } = body;
 
         // The wire names, matching the destructuring above field for field. Order differs from the
@@ -1363,9 +1416,9 @@ mod tests {
         // a SET while the envelope const compares as a sequence.
         let mut from_struct = [
             "retired", "id", "storageClass", "provenance", "createdAt", "authority", "type",
-            "body", "metadata",
+            "body", "metadata", "requestedId",
         ];
-        let mut declared = DEFINED_ENVELOPE_MEMBERS;
+        let mut declared = DEFINED_WRITE_BODY_MEMBERS;
         from_struct.sort_unstable();
         declared.sort_unstable();
         assert_eq!(
