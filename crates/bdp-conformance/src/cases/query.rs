@@ -200,6 +200,12 @@ fn filter_addresses_named_roots<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<
 
         // `retired` is absent on a live revision rather than `false`, so `missing` is how it is
         // addressed — and a subject that implements it as a plain `false` selects nothing here.
+        //
+        // THIS ARM IS WEAK ON ITS OWN and says so rather than being trusted: no ordinary body
+        // carries a `retired` key, so a subject that resolved the root against the BODY would
+        // satisfy this trivially, for everything. The discriminating version — a body that shadows
+        // `retired` with `true` on a live resource — lives in `filter_root_set_is_closed`. Kept
+        // here because it pins the absent-not-`false` rendering, which is a different defect.
         let live = Filter(vec![
             marker_cond.clone(),
             ListCondition::Missing { field: fp(&["retired"]) },
@@ -249,9 +255,21 @@ fn filter_root_set_is_closed<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a,
         let marker = ctx.id("mk").0.to_string();
         let rid = ctx.rid("closed");
         let shadow = format!("SHADOW-{marker}");
+        // THE BODY SHADOWS FIVE ENVELOPE ROOTS BY NAME. Each value is one a correct scope can never
+        // return for that member — a bogus id, a type this resource is not, `retired: true` on a
+        // resource that is live, a birth time in 1999, an `ephemeral` class — so every arm below
+        // discriminates by its VALUE and not merely by whether something resolved.
         let body = ctx.body(
             "issue",
-            json!({"status": "open", "marker": marker.clone(), "id": shadow.clone()}),
+            json!({
+                "status": "open",
+                "marker": marker.clone(),
+                "id": shadow.clone(),
+                "type": "shadow/not-this-type",
+                "retired": true,
+                "createdAt": "1999-01-01T00:00:00Z",
+                "storageClass": "ephemeral",
+            }),
             json!({}),
         );
         tri!(need(s.put(rid.clone(), body, Guards::default()).await, "put"));
@@ -294,6 +312,68 @@ fn filter_root_set_is_closed<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a,
                  fall-through is still live and a caller filtering on identity is shadowed by \
                  payload content"
             ));
+        }
+
+        // 3. `missing ["retired"]` MUST STILL SELECT THIS LIVE RESOURCE, whose BODY carries
+        //    `retired: true`.
+        //
+        //    This arm exists because the obvious one is VACUOUS. "`missing [\"retired\"]` selects
+        //    the live resources" passes on a subject that never reads the envelope at all, since no
+        //    ordinary body carries a `retired` key and the condition is then trivially satisfied for
+        //    everything — Connie measured exactly that in her lane. The natural fix, a tombstone
+        //    that must NOT be selected, is vacuous HERE for a different reason: every list and
+        //    precondition path in this workspace selects `op <> 'delete'` before any condition runs,
+        //    so a tombstone never reaches root resolution and the arm would pass upstream of the
+        //    thing it claims to test. A body that shadows the member is the discriminator that
+        //    survives both models: under body resolution the key is present and this resource is
+        //    excluded; under envelope resolution `retired` is absent on a live revision and it is
+        //    selected.
+        let live = Filter(vec![
+            ListCondition::Compare { field: fp(&["body", "marker"]), op: CompareOp::Eq, value: raw(json!(marker)) },
+            ListCondition::Missing { field: fp(&["retired"]) },
+        ]);
+        let ids = tri!(need(s.list(&live, Page::default()).await, "list(missing retired)"));
+        if !ids.iter().any(|i| i.id == rid.id) {
+            return Outcome::Fail(format!(
+                "`missing [\"retired\"]` did not select a LIVE resource whose BODY carries \
+                 `retired: true`. The envelope's `retired` is absent on a live revision, so this \
+                 resource must be selected; excluding it means the filter read the BODY member and \
+                 the envelope never came into it (got {ids:?})"
+            ));
+        }
+
+        // 4. THE SAME DISCRIMINATOR ON THREE MORE ROOTS, each compared against the value THIS
+        //    SUBJECT'S READ returns while the body offers a different one under the same name. An
+        //    arm that only checked "something resolved" would pass on the shadow.
+        let rep = tri!(need(s.get(&rid, None).await, "get"));
+        let mut probes: Vec<(&str, Vec<&str>, Option<String>)> = vec![
+            ("type", vec!["type"], Some(rep.r#type.0.to_string())),
+            ("createdAt", vec!["createdAt"], rep.created_at.as_ref().map(|c| c.0.to_string())),
+            (
+                "storageClass",
+                vec!["storageClass"],
+                rep.storage_class.map(|sc| match sc {
+                    StorageClass::Durable => "durable".to_string(),
+                    StorageClass::Ephemeral => "ephemeral".to_string(),
+                    StorageClass::Intrinsic => "intrinsic".to_string(),
+                }),
+            ),
+        ];
+        probes.retain(|(_, _, v)| v.is_some());
+        for (label, path, want) in &probes {
+            let want = want.clone().unwrap();
+            let f = Filter(vec![
+                ListCondition::Compare { field: fp(&["body", "marker"]), op: CompareOp::Eq, value: raw(json!(marker)) },
+                ListCondition::Compare { field: fp(path), op: CompareOp::Eq, value: raw(json!(want)) },
+            ]);
+            let ids = tri!(need(s.list(&f, Page::default()).await, &format!("list({label} shadowed)")));
+            if !ids.iter().any(|i| i.id == rid.id) {
+                return Outcome::Fail(format!(
+                    "a filter on `{label}` did not match {want:?} — the value this subject's own \
+                     `get` returned — while the BODY carries a different value under the same \
+                     name. The filter resolved the body member, not the envelope one (got {ids:?})"
+                ));
+            }
         }
         Outcome::Pass
     })
