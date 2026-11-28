@@ -461,7 +461,7 @@ impl BdpScope for FsScope {
     async fn changes(
         &self,
         page: Page,
-        _filter: Option<&Filter>,
+        filter: Option<&Filter>,
         selector: Option<&Selector>,
     ) -> Result<BdpResult<Vec<ChangeEvent>>, BdpError> {
         // A SELECTOR IS REFUSED, NOT IGNORED — the same defect as bdp-rs#5 on `revisions`, in the
@@ -483,14 +483,37 @@ impl BdpScope for FsScope {
             // refused. Same shape as the `ExportCaps.selector` derivation #461 landed, and it
             // should be fixed the same way.
             //
-            // SEPARATELY, `changes` IS NOT A SPEC OPERATION: no `fn changes(` in specs/src, and
-            // core.lumen's closed set of 13 operationIds does not contain it. `ChangesCaps`
-            // mirrors `PullCaps` field-for-field and no backend advertises `Pull` at all, which
-            // is the evidence that this is the tree's own name for the spec's `pull` over the
-            // changefeed. That naming question is Lydia's; it does not change the status here.
+            // AND THE WIRE IS `pull`, WHICH RETRACTS WHAT THIS COMMENT SAID TWO COMMITS AGO. It
+            // claimed `changes` is an operation the spec does not have. Measured: `/sys/changes`
+            // parses to `Route::Pull` (route.rs:112), `C::Changes` emits the `pull` KEY on the
+            // wire (wire.rs:940, pinned at wire.rs:2055 "a Changes advertisement must emit the
+            // `pull` key"), and the binding asks `scope.pull` first with `changes` only as the
+            // fallback. So a client sees `pull`, at the path the spec itself names as the
+            // well-known changefeed. Only the TRAIT METHOD NAME is legacy; nothing invented
+            // reaches the wire. A peer's hypothesis that this is `pull` was right at the route,
+            // the wire and the call, and my refutation of it was wrong at all three.
             return Err(BdpError::InvalidParameter {
                 param: "select".into(),
                 detail: "this changefeed does not support `select`; re-send without it".into(),
+            });
+        }
+        // A FILTER IS REFUSED FOR THE SAME REASON, AND IT WAS SILENTLY DROPPED UNTIL NOW.
+        // `ChangesCaps` advertises TWO false options here, `filter` and `selector`, and only the
+        // selector was guarded: `_filter` was underscore-bound and never read, while the binding
+        // parses `?where=` and passes it (server.rs:392). A caller's filter vanished and the
+        // answer was 200 with the whole feed — rc2's named silent-failure class, one line below a
+        // comment citing that class about the other field. Invisible is worse than wrong: a bad
+        // status can be observed and reported, silence cannot. Found by Connie auditing her own
+        // subject for the same pair after I sent her a retraction she had accepted uncritically.
+        //
+        // NOT A NEW CHOICE OF FAULT. The sibling field in this same caps record already answers
+        // 400 `invalid-parameter`; this extends that answer to the field beside it, so the two
+        // move together if Lydia rules the class differently. Picking a DIFFERENT code here would
+        // be the unruled decision.
+        if filter.is_some() {
+            return Err(BdpError::InvalidParameter {
+                param: "where".into(),
+                detail: "this changefeed does not support `where`; re-send without it".into(),
             });
         }
         let (events, cursor, head) = self.lock().changes(&page)?;

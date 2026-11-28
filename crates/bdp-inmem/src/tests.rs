@@ -485,6 +485,55 @@ async fn list_unadvertised_condition_is_limit_exceeded() {
 
 // --- changes: the changefeed (the append-log tailed by a cursor) ---
 
+/// BOTH advertised-false options on the changefeed are REFUSED, not dropped.
+///
+/// `ChangesCaps` advertises `filter: false` AND `selector: false`. Only the selector was guarded;
+/// `_filter` was underscore-bound and never read while the binding parsed `?where=` and passed it
+/// (server.rs:392), so a caller's filter vanished and the answer was 200 with the whole feed —
+/// rc2's named silent-failure class.
+///
+/// NOTHING IN THE SUITE CAUGHT IT. 230 tests and 513 grid cases were green across the drop, which
+/// is why this test exists at the TRAIT: `Subject` is a blanket impl over `BdpScope`, so an
+/// in-process caller is a supported path and a guard in the binding alone would leave the
+/// guarantee transport-dependent.
+#[tokio::test]
+async fn changes_refuses_both_advertised_false_options() {
+    let s = scope();
+    s.put(ResourceId::head(Scope::This, Id("c1".into())), body("Task", r#"{"n":1}"#), Guards::default())
+        .await
+        .unwrap();
+
+    // The advertisement this asserts against, read rather than assumed — if a scope ever
+    // advertises either option true, this test must be revisited rather than silently inverted.
+    let caps = s.capabilities();
+    let ch = caps
+        .iter()
+        .find_map(|c| match c {
+            PrimitiveCapabilities::Changes(x) => Some(x),
+            _ => None,
+        })
+        .expect("inmem advertises Changes");
+    assert!(!ch.filter, "this test is written for `filter: false`");
+    assert!(!ch.selector, "this test is written for `selector: false`");
+
+    let filter = Filter(vec![ListCondition::Has { field: FieldPath(vec!["body".into(), "n".into()]) }]);
+    match s.changes(Page::default(), Some(&filter), None).await {
+        Err(BdpError::InvalidParameter { param, .. }) => assert_eq!(param, "where"),
+        other => panic!("a filter on an advertised `filter: false` changefeed must be refused, not dropped; got {other:?}"),
+    }
+
+    let sel = Selector(RawJson(Bytes::from_static(b"[\"/body\"]")));
+    match s.changes(Page::default(), None, Some(&sel)).await {
+        Err(BdpError::InvalidParameter { param, .. }) => assert_eq!(param, "select"),
+        other => panic!("a selector must be refused; got {other:?}"),
+    }
+
+    // AND THE FEED STILL WORKS WITHOUT EITHER — a guard that refused everything would satisfy
+    // both arms above while breaking the primitive.
+    let ok = s.changes(Page::default(), None, None).await.expect("plain changes must work");
+    assert!(!ok.value.unwrap_or_default().is_empty(), "the feed must still serve its events");
+}
+
 #[tokio::test]
 async fn changes_reads_the_append_log() {
     let s = scope();
