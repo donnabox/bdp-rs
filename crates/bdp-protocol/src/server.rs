@@ -330,9 +330,16 @@ impl<S: BdpScope> Server<S> {
     /// hand on. `export` and `revisions` already refuse here; this makes the three consistent.
     async fn do_changes(&self, req: &HttpRequest) -> HttpResponse {
         if req.query.contains_key("select") {
-            // An advertised-false option on an offered primitive: the caller omits `select`, so
-            // 400 `invalid-parameter` and not 422 (Donna, ea2495c6 + ae703386; core.lumen:1457).
-            return bad_param("select", "the changefeed advertises no selector");
+            // NOTHING ADVERTISES THIS, AND THE RATIONALE THIS CARRIED WAS FALSE — see the trait
+            // sites. `changes` is not one of core.lumen's 13 operationIds and no `fn changes(`
+            // exists in specs/src; the spec reads the changefeed through `fn pull`, whose
+            // `PullCaps.selector` exists to advertise a selector and which no backend here reads.
+            // The refusal is unconditional rather than derived. 400 is defensible; the mechanism
+            // is not settled. Carried to Lydia with the routing question.
+            return bad_param(
+                "select",
+                "this changefeed does not support `select`; re-send without it",
+            );
         }
         let filter = match req.query.get("where") {
             Some(s) => match crate::wire::filter_from_json(s) {
@@ -495,8 +502,22 @@ impl<S: BdpScope> Server<S> {
     ///
     /// `select` is refused for the same reason as on `export`: `RevisionsCaps` is empty, so no
     /// scope advertises a selector. The code is `invalid-parameter` (400) — the caller omits
-    /// `select` and no smaller request succeeds (ea2495c6 + ae703386; core.lumen:1457). `revisions` declares
-    /// `[400,404]` and never 422, so the 422 this answered was undeclared for the operation.
+    /// `select` and no smaller request succeeds (ea2495c6 + ae703386; core.lumen:1457). `revisions`
+    /// declares `[400,404]` and never 422, so the 422 this answered was undeclared for the operation.
+    ///
+    /// THIS IS IN-VOCABULARY, NOT OUT OF IT, AND THE SPEC SAYS SO IN TWO PLACES THAT DISAGREE.
+    /// `fn revisions` DECLARES `select?: selector` in its signature (core.lumen:1223, "Projection
+    /// per revision"), so the parameter is squarely part of the operation — while `RevisionsCaps {}`
+    /// is empty, so no field can advertise it. In-vocabulary and unadvertisable is a THIRD class,
+    /// distinct from D.8's out-of-vocabulary guard case (`If-None-Match` on `patch`, where no field
+    /// exists AND the input is not a parameter of the op). Which 400-adjacent code it takes is
+    /// unruled; `invalid-parameter` is what this answers.
+    ///
+    /// AND the `openapi =` annotation one line above `fn revisions` lists only `after`/`limit`/
+    /// `format` — it omits the `select` the signature declares. Two renderings of one operation,
+    /// disagreeing. Carried to Lydia. I had measured the annotation and called `select` absent;
+    /// Connie measured the signature and called it declared. Both readings were right about their
+    /// own artefact, which is why neither of us caught it alone.
     async fn do_revisions(&self, req: &HttpRequest, id: &str) -> HttpResponse {
         if req.query.contains_key("select") {
             // `RevisionsCaps` carries no selector field, so none is advertised: 400

@@ -1512,12 +1512,21 @@ impl BdpScope for PgScope {
         // and in-process driving is a supported path, so a guard in the binding alone makes the
         // guarantee transport-dependent.
         if selector.is_some() {
-            // An advertised-false option on an offered primitive: the caller omits `select`, so
-            // 400 `invalid-parameter` and not 422 `limit-exceeded` (Donna, ea2495c6 + ae703386;
-            // core.lumen:1457).
+            // NOTHING ADVERTISES THIS, AND THE RATIONALE THIS CARRIED WAS FALSE. It read "an
+            // advertised-false option on an offered primitive", which is wrong twice: no caps
+            // record is consulted here (the refusal is unconditional), and `changes` IS NOT A
+            // SPEC OPERATION — there is no `fn changes(` anywhere in specs/src, and core.lumen's
+            // closed set of 13 operationIds does not contain it. `fn pull` is what the spec uses
+            // for "the changefeed or a declared stream", and `PullCaps.selector` EXISTS to
+            // advertise exactly this. No backend in this tree reads `PullCaps` at all.
+            //
+            // So 400 is defensible but it is not DERIVED: if the changefeed is `pull`, the answer
+            // should come from `PullCaps.selector` and a scope advertising it should HONOUR a
+            // selector rather than refuse one. Carried to Lydia with the routing question; found
+            // by Connie reading the spec side while I read my own trait.
             return Err(BdpError::InvalidParameter {
                 param: "select".into(),
-                detail: "the changefeed advertises no selector; re-send without `select`".into(),
+                detail: "this changefeed does not support `select`; re-send without it".into(),
             });
         }
         let scope = self.scope_name.clone();

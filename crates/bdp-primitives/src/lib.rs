@@ -1388,11 +1388,22 @@ pub enum BdpError {
     /// 2026-11-14) argued the opposite on the word "adjust" and is superseded for that family;
     /// its membership test was the one word this turned on.
     ///
-    /// NOTHING IN THIS WORKSPACE EMITS THIS VARIANT AS OF 2026-11-27. All four backends advertise
-    /// `max_batch: None`, `max_limit: None` and `window: None`, so no request quantity is ever
-    /// compared against a cap, and `push` has only the default trait impl. The variant, its wire
-    /// mapping and the client's inverse map are kept because the obligation is real as soon as a
-    /// scope advertises a numeric cap — but it is advertise-side only today.
+    /// NOTHING IN THIS WORKSPACE EMITS THIS VARIANT AS OF 2026-11-27, and the claim rests on an
+    /// ENUMERATION rather than a pattern, because two patterns failed first. Every caps
+    /// construction in the tree was listed and read: four `ResolveCaps` with `max_batch: None`,
+    /// three `ImportCaps` with `window: None`, four `ListCaps` with `max_limit: None`, and
+    /// `PushCaps` constructed nowhere but wire deserialisation plus one `::default()` — no backend
+    /// advertises `push` at all. So no request quantity can be compared against a cap.
+    ///
+    /// THE TWO FAILED INSTRUMENTS, recorded because each returned empty and read as proof:
+    /// an adjacency regex (`max_batch` next to a comparison operator) cannot see a cap bound to a
+    /// local first, as in `events.len() as u64 > mb`; and `\s` SILENTLY DOES NOT WORK in
+    /// `git grep -E` here — `ResolveCaps\s*\{` matches 0 files where the plain string matches 6,
+    /// so a check written with `\s` cannot match whatever the content is. Both were caught by
+    /// Connie pushing back, not by me. Enumerate declarations and read them.
+    ///
+    /// The variant, its wire mapping and the client's inverse map are kept because the obligation
+    /// is real as soon as a scope advertises a numeric cap — but it is advertise-side only today.
     LimitExceeded { capability: String, limit: String, detail: String },
     CursorExpired(Cursor),
     Backend(String),
