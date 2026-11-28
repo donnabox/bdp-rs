@@ -1390,10 +1390,18 @@ pub enum BdpError {
     ///
     /// NOTHING IN THIS WORKSPACE EMITS THIS VARIANT AS OF 2026-11-27, and the claim rests on an
     /// ENUMERATION rather than a pattern, because two patterns failed first. Every caps
-    /// construction in the tree was listed and read: four `ResolveCaps` with `max_batch: None`,
-    /// three `ImportCaps` with `window: None`, four `ListCaps` with `max_limit: None`, and
-    /// `PushCaps` constructed nowhere but wire deserialisation plus one `::default()` — no backend
-    /// advertises `push` at all. So no request quantity can be compared against a cap.
+    /// construction carrying a NUMERIC field was listed and read: four `ResolveCaps` with
+    /// `max_batch: None`, three `ImportCaps` with `window: None`, four `ListCaps` with
+    /// `max_limit: None`, and `PushCaps` constructed nowhere but wire deserialisation plus one
+    /// `::default()` — no backend advertises `push` at all. So no request quantity can be compared
+    /// against a cap.
+    ///
+    /// SCOPED TO NUMERIC FIELDS, which is narrower than "every caps construction" — the phrasing
+    /// I first used. `ExportCaps`, `ChangesCaps`, `PullCaps` and `RevisionsCaps` were NOT in that
+    /// enumeration, and leaving `ChangesCaps` out of it is how I came to assert that nothing
+    /// advertises a changefeed selector when `ChangesCaps.selector` exists and is advertised
+    /// `false` by all three backends. None of them carries a numeric field, so the claim above is
+    /// unaffected — but the enumeration's POPULATION is part of the claim and belongs in it.
     ///
     /// THE TWO FAILED INSTRUMENTS, recorded because each returned empty and read as proof:
     /// an adjacency regex (`max_batch` next to a comparison operator) cannot see a cap bound to a

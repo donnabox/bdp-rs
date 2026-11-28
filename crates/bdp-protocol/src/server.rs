@@ -330,12 +330,12 @@ impl<S: BdpScope> Server<S> {
     /// hand on. `export` and `revisions` already refuse here; this makes the three consistent.
     async fn do_changes(&self, req: &HttpRequest) -> HttpResponse {
         if req.query.contains_key("select") {
-            // NOTHING ADVERTISES THIS, AND THE RATIONALE THIS CARRIED WAS FALSE — see the trait
-            // sites. `changes` is not one of core.lumen's 13 operationIds and no `fn changes(`
-            // exists in specs/src; the spec reads the changefeed through `fn pull`, whose
-            // `PullCaps.selector` exists to advertise a selector and which no backend here reads.
-            // The refusal is unconditional rather than derived. 400 is defensible; the mechanism
-            // is not settled. Carried to Lydia with the routing question.
+            // Class 1, advertised-false: `ChangesCaps.selector` exists and every backend here
+            // advertises it `false`, so 400 `invalid-parameter` (ea2495c6 + ae703386). The defect
+            // is that this is HARDCODED rather than read from that field — see the trait sites.
+            // `changes` is also not one of core.lumen's 13 operationIds, and `ChangesCaps` mirrors
+            // `PullCaps` field-for-field while no backend advertises `Pull`; that naming question
+            // is Lydia's and does not change the status.
             return bad_param(
                 "select",
                 "this changefeed does not support `select`; re-send without it",

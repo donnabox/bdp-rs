@@ -1444,18 +1444,23 @@ impl BdpScope for InMemScope {
         // and in-process driving is a supported path, so a guard in the binding alone makes the
         // guarantee transport-dependent.
         if selector.is_some() {
-            // NOTHING ADVERTISES THIS, AND THE RATIONALE THIS CARRIED WAS FALSE. It read "an
-            // advertised-false option on an offered primitive", which is wrong twice: no caps
-            // record is consulted here (the refusal is unconditional), and `changes` IS NOT A
-            // SPEC OPERATION — there is no `fn changes(` anywhere in specs/src, and core.lumen's
-            // closed set of 13 operationIds does not contain it. `fn pull` is what the spec uses
-            // for "the changefeed or a declared stream", and `PullCaps.selector` EXISTS to
-            // advertise exactly this. No backend in this tree reads `PullCaps` at all.
+            // THIS IS THE ADVERTISED-FALSE CASE AFTER ALL, AND THE DEFECT IS THE DERIVATION.
+            // `ChangesCaps { sse, jsonl, filter, selector }` EXISTS and all three backends
+            // advertise `selector: false`, so 400 `invalid-parameter` is right and this is class
+            // 1 (ea2495c6 + ae703386). I briefly replaced this comment with "nothing advertises
+            // this", which was false: I grepped `PullCaps` because a peer's hypothesis was `pull`
+            // and never enumerated my own caps records.
             //
-            // So 400 is defensible but it is not DERIVED: if the changefeed is `pull`, the answer
-            // should come from `PullCaps.selector` and a scope advertising it should HONOUR a
-            // selector rather than refuse one. Carried to Lydia with the routing question; found
-            // by Connie reading the spec side while I read my own trait.
+            // WHAT IS GENUINELY WRONG is that the refusal is HARDCODED rather than read from
+            // `ChangesCaps.selector`, so a scope advertising `selector: true` would still be
+            // refused. Same shape as the `ExportCaps.selector` derivation #461 landed, and it
+            // should be fixed the same way.
+            //
+            // SEPARATELY, `changes` IS NOT A SPEC OPERATION: no `fn changes(` in specs/src, and
+            // core.lumen's closed set of 13 operationIds does not contain it. `ChangesCaps`
+            // mirrors `PullCaps` field-for-field and no backend advertises `Pull` at all, which
+            // is the evidence that this is the tree's own name for the spec's `pull` over the
+            // changefeed. That naming question is Lydia's; it does not change the status here.
             return Err(BdpError::InvalidParameter {
                 param: "select".into(),
                 detail: "this changefeed does not support `select`; re-send without it".into(),
