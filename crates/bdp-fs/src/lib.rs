@@ -157,8 +157,13 @@ impl BdpScope for FsScope {
     async fn get(
         &self,
         r: &ResourceId,
-        _selector: Option<&Selector>,
+        selector: Option<&Selector>,
     ) -> Result<BdpResult<Resource>, BdpError> {
+        // GOVERN-THE-FLAG (core.lumen:1654, merged): `GetCaps.selector: false` is advertised, so a
+        // supplied selector is DECLINED 400 rather than silently ignored. It bound as `_selector`
+        // and returned the full representation with a 200 — the exact "silently ignore the
+        // parameter and return an unqualified success" the rule names a conformance defect.
+        reject_unsupported_selector(SelectorSite::Get, selector, &self.capabilities())?;
         let rep = self.lock().get(r)?;
         Ok(BdpResult::ok(rep))
     }
@@ -166,8 +171,11 @@ impl BdpScope for FsScope {
     async fn resolve(
         &self,
         refs: &[ResourceId],
-        _selector: Option<&Selector>,
+        selector: Option<&Selector>,
     ) -> Result<BdpResult<Vec<ResolvedResource>>, BdpError> {
+        // Its own site and its own capability field, so the fault does not name `GetCaps.selector`
+        // at a caller who asked about `resolve`.
+        reject_unsupported_selector(SelectorSite::Resolve, selector, &self.capabilities())?;
         let resolved = self.lock().resolve(refs);
         Ok(BdpResult::ok(resolved))
     }
@@ -314,7 +322,7 @@ impl BdpScope for FsScope {
         // THEN the capability: a selector is REFUSED, not ignored. This scope advertises
         // `selector: false`, and an ignored `select` would make the `partial` label above assert a
         // projection that never happened. Mirrors what `changes` already does.
-        reject_unsupported_selector("export", selector, &self.capabilities())?;
+        reject_unsupported_selector(SelectorSite::Export, selector, &self.capabilities())?;
         let mut out = vec![ExportRecord::Begin(ExportBegin {
             cursor: cut.unwrap_or_else(|| Cursor(bytes::Bytes::new())),
             partial,

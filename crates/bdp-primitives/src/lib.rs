@@ -723,25 +723,88 @@ pub fn reject_partial_restore(records: &[ExportRecord]) -> Result<(), BdpError> 
 /// selector — returning the whole set from the start, or the default encoding, as if the param
 /// were absent — is NON-CONFORMANT". `export` used to drop it silently; that was found by
 /// measurement, after a measurement of mine that was wrong.
+/// WHICH READ a selector is being offered to. An ENUM, not the `&str` this took before.
+///
+/// The old signature took `op: &str` for the message and then read `ExportCaps.selector`
+/// unconditionally, whatever op it had been handed. That was correct while `export` was the only
+/// caller and silently wrong the moment it was not: asked about `get`, it consulted EXPORT's flag,
+/// so a scope advertising a selector on export and not on get would have had a selector accepted on
+/// get. A latent defect that only a second caller could expose, and this is that second caller.
+///
+/// The enum makes a new read a compile error here rather than a wrong answer at the call site.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SelectorSite {
+    Get,
+    Resolve,
+    List,
+    Revisions,
+    Export,
+}
+
+/// Decline a selector a scope advertises `false` — 400 `invalid-parameter`.
+///
+/// GOVERN-THE-FLAG, core.lumen:1654 (merged): *"An advertised capability value GOVERNS behaviour;
+/// it is not decorative. A scope MUST act on what it advertises — honour an option it advertises
+/// support for, and decline the request `400` when it advertises `false` — and MUST NOT silently
+/// ignore the parameter and return an unqualified success. A discovery flag a client cannot rely on
+/// to predict the outcome is a conformance defect, not a nicety."*
+///
+/// The status is the same one a numeric bound declines with (core.lumen:1653): a BOOLEAN capability
+/// advertised false declines `400` (`invalid-parameter`) — the fault surface does not split the two
+/// by status.
+///
+/// THE FAULT NAMES THE SITE'S OWN CAPABILITY FIELD, which matters most for `resolve`: it forwards
+/// to `get` internally, and naming `GetCaps.selector` in the fault would leak that forwarding to a
+/// client who asked about `resolve` and would send them to the wrong flag to fix it.
+///
+/// `Revisions` has no selector field in its capability record at all, so none can ever be
+/// advertised and the refusal is unconditional — stated as such rather than as a `false` flag,
+/// because "the record does not carry the option" and "the option is advertised off" are different
+/// facts and a client reading the advertisement can tell them apart.
 pub fn reject_unsupported_selector(
-    op: &str,
+    site: SelectorSite,
     selector: Option<&Selector>,
     caps: &[PrimitiveCapabilities],
 ) -> Result<(), BdpError> {
     if selector.is_none() {
         return Ok(());
     }
-    let advertised = caps.iter().any(|c| {
-        matches!(c, PrimitiveCapabilities::Export(e) if e.selector)
-    });
+    // NO `_` ARM: a read added to the protocol must be classified here.
+    let (advertised, field) = match site {
+        SelectorSite::Get => (
+            caps.iter().any(|c| matches!(c, PrimitiveCapabilities::Get(g) if g.selector)),
+            "`GetCaps.selector`",
+        ),
+        SelectorSite::Resolve => (
+            caps.iter().any(|c| matches!(c, PrimitiveCapabilities::Resolve(r) if r.selector)),
+            "`ResolveCaps.selector`",
+        ),
+        SelectorSite::List => (
+            caps.iter().any(|c| matches!(c, PrimitiveCapabilities::List(l) if l.selector)),
+            "`ListCaps.selector`",
+        ),
+        SelectorSite::Revisions => (false, "`RevisionsCaps` (which carries no selector field)"),
+        SelectorSite::Export => (
+            caps.iter().any(|c| matches!(c, PrimitiveCapabilities::Export(e) if e.selector)),
+            "`ExportCaps.selector`",
+        ),
+    };
     if advertised {
         return Ok(());
     }
+    let op = match site {
+        SelectorSite::Get => "get",
+        SelectorSite::Resolve => "resolve",
+        SelectorSite::List => "list",
+        SelectorSite::Revisions => "revisions",
+        SelectorSite::Export => "export",
+    };
     Err(BdpError::InvalidParameter {
         param: "select".into(),
         detail: format!(
-            "this scope advertises no selector on `{op}` (`ExportCaps.selector` is false), so it \
-             refuses one rather than returning unprojected bodies as if `select` were absent"
+            "this scope advertises no selector on `{op}` ({field} is false), so it refuses one \
+             rather than returning unprojected bodies as if `select` were absent — an advertised \
+             capability governs behaviour (core.lumen:1654)"
         ),
     })
 }
@@ -1923,10 +1986,10 @@ mod tests {
         let on = vec![PrimitiveCapabilities::Export(ExportCaps { revisions: true, selector: true })];
 
         // no selector supplied → nothing to refuse, whatever is advertised
-        assert!(reject_unsupported_selector("export", None, &off).is_ok());
+        assert!(reject_unsupported_selector(SelectorSite::Export, None, &off).is_ok());
 
         // advertised false + a selector → refused, at `invalid-parameter` (not limit-exceeded)
-        match reject_unsupported_selector("export", Some(&sel), &off) {
+        match reject_unsupported_selector(SelectorSite::Export, Some(&sel), &off) {
             Err(BdpError::InvalidParameter { param, .. }) => assert_eq!(param, "select"),
             other => panic!("an unadvertised selector must be an invalid parameter; got {other:?}"),
         }
@@ -1934,7 +1997,7 @@ mod tests {
         // THE DERIVATION ARM: advertised true + a selector → HONORED. Fails if the flag is ever
         // hardcoded back to a literal.
         assert!(
-            reject_unsupported_selector("export", Some(&sel), &on).is_ok(),
+            reject_unsupported_selector(SelectorSite::Export, Some(&sel), &on).is_ok(),
             "a scope advertising a selector must not have one refused for it"
         );
     }

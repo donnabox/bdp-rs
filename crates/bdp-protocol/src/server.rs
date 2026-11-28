@@ -294,6 +294,39 @@ impl<S: BdpScope> Server<S> {
 
     /// `GET /-/list` — `?where=` is the flat-AND Filter as URL-encoded JSON, plus the paging params.
     async fn do_list(&self, req: &HttpRequest) -> HttpResponse {
+        // `?select=` ON LIST WAS DROPPED ENTIRELY — not ignored downstream, DROPPED here: this
+        // function never mentioned `select`, so nothing below it ever saw one. A client asking for a
+        // projection got 200 and whole bodies, which govern-the-flag (core.lumen:1654, merged) names
+        // outright: a scope "MUST NOT silently ignore the parameter and return an unqualified
+        // success", and `ListCaps.selector: false` is advertised here.
+        //
+        // READ OFF THE ADVERTISEMENT, not hardcoded, so the guard follows the flag rather than
+        // restating today's value of it: a scope that later advertises a list selector gets the
+        // honouring path by changing its capabilities, not by remembering to delete this.
+        //
+        // THIS GUARD IS ROUTE-ONLY AND THAT IS A KNOWN WEAKNESS, stated rather than left for
+        // someone to discover. `BdpScope::list` takes NO selector parameter, so unlike `get`,
+        // `resolve`, `revisions` and `export` the refusal cannot live at the trait and is not
+        // portable across transports — a non-HTTP caller reaching the trait directly still gets no
+        // refusal, and the grid cannot exercise this one because the grid goes through the trait.
+        // My own roundtrip comment warns about exactly this shape ("the bdp-rs#5 defect was a guard
+        // that lived only in the binding"). Refusing in the binding is still required — the rule
+        // forbids the silent success, and the binding is the only place that can see the parameter
+        // today — but the durable fix is a selector parameter on the trait's `list`, which is a
+        // trait-surface change and is with Lydia.
+        if req.query.contains_key("select") {
+            let advertised = self.scope.capabilities().iter().any(|c| {
+                matches!(c, p::PrimitiveCapabilities::List(l) if l.selector)
+            });
+            if !advertised {
+                return bad_param(
+                    "select",
+                    "this scope advertises no selector on `list` (`ListCaps.selector` is false), \
+                     so it refuses one rather than returning unprojected bodies as if `select` \
+                     were absent — an advertised capability governs behaviour (core.lumen:1654)",
+                );
+            }
+        }
         let filter = match req.query.get("where") {
             Some(s) => match crate::wire::filter_from_json(s) {
                 Ok(f) => f,

@@ -1149,7 +1149,13 @@ impl BdpScope for PgScope {
         }
     }
 
-    async fn get(&self, r: &ResourceId, _selector: Option<&Selector>) -> Result<BdpResult<Resource>, BdpError> {
+    async fn get(&self, r: &ResourceId, selector: Option<&Selector>) -> Result<BdpResult<Resource>, BdpError> {
+        // GOVERN-THE-FLAG (core.lumen:1654, merged): this scope advertises `GetCaps.selector:
+        // false`, so a supplied selector is DECLINED 400 rather than silently ignored. It used to
+        // bind as `_selector` and return the full representation with a 200 — "MUST NOT silently
+        // ignore the parameter and return an unqualified success ... a discovery flag a client
+        // cannot rely on to predict the outcome is a conformance defect, not a nicety."
+        reject_unsupported_selector(SelectorSite::Get, selector, &self.capabilities())?;
         let scope = self.scope_str(&r.scope);
         let id = r.id.0.to_string();
         let cols = "rev, op, kind, type_scope, type_id, properties::text, metadata::text, created_at::text, committed_at::text, prev_rev";
@@ -1187,6 +1193,11 @@ impl BdpScope for PgScope {
     /// with `get`.)
     async fn resolve(&self, refs: &[ResourceId], selector: Option<&Selector>)
         -> Result<BdpResult<Vec<ResolvedResource>>, BdpError> {
+        // REFUSED HERE, BEFORE THE FORWARD TO `get`. `resolve` loops over `get` internally, so
+        // letting get's guard catch it would answer a caller who asked about `resolve` with a fault
+        // naming `GetCaps.selector` — leaking an implementation detail and sending them to the
+        // wrong flag to fix it. Its own site, its own capability field.
+        reject_unsupported_selector(SelectorSite::Resolve, selector, &self.capabilities())?;
         let mut out = Vec::with_capacity(refs.len());
         for r in refs {
             let resolved = match self.get(r, selector).await {
@@ -1374,7 +1385,7 @@ impl BdpScope for PgScope {
         // THEN the capability: a selector is REFUSED, not ignored. This scope advertises
         // `selector: false`, and an ignored `select` would make the `partial` label above assert a
         // projection that never happened. Mirrors what `changes` already does.
-        reject_unsupported_selector("export", selector, &self.capabilities())?;
+        reject_unsupported_selector(SelectorSite::Export, selector, &self.capabilities())?;
         let mut out = vec![ExportRecord::Begin(ExportBegin {
             cursor: Cursor(Bytes::from(cur_ord.to_string().into_bytes())),
             partial,
