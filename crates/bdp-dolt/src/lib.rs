@@ -873,7 +873,7 @@ impl BdpScope for DoltScope {
         vec![
             PrimitiveCapabilities::Get(GetCaps { selector: false }),
             PrimitiveCapabilities::Resolve(ResolveCaps { selector: false, max_batch: None }),
-            PrimitiveCapabilities::Create(CreateCaps { server_allocates_id: true, client_proposed_id: true }),
+            PrimitiveCapabilities::Create(CreateCaps { server_allocates_id: true, client_proposed_id: true, idempotency_key: false }),
             PrimitiveCapabilities::Put(PutCaps {}),
             PrimitiveCapabilities::Patch(PatchCaps { if_match: true }),
             PrimitiveCapabilities::Delete(DeleteCaps { if_match: true }),

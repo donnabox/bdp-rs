@@ -1090,7 +1090,7 @@ impl BdpScope for PgScope {
         let mut caps = vec![
             PrimitiveCapabilities::Get(GetCaps { selector: false }),
             PrimitiveCapabilities::Resolve(ResolveCaps { selector: false, max_batch: None }),
-            PrimitiveCapabilities::Create(CreateCaps { server_allocates_id: true, client_proposed_id: true }),
+            PrimitiveCapabilities::Create(CreateCaps { server_allocates_id: true, client_proposed_id: true, idempotency_key: false }),
             // 0.2.3 guards: all three honored on the ops that carry them. `envelope_spill` is OFF —
             // an over-budget guard faults `RequestTooLarge` rather than spilling to a body.
             PrimitiveCapabilities::Put(PutCaps {

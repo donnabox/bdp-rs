@@ -101,7 +101,7 @@ impl BdpScope for FsScope {
                 sort: false,
                 max_limit: None,
             }),
-            PrimitiveCapabilities::Create(CreateCaps { server_allocates_id: true, client_proposed_id: true }),
+            PrimitiveCapabilities::Create(CreateCaps { server_allocates_id: true, client_proposed_id: true, idempotency_key: false }),
             // 0.2.3 guards: `if_match` (ifRevision) is unsupported without revisioning, so a request
             // carrying one is refused `LimitExceeded` rather than silently passing. `if_none_match`
             // (ifAbsent) and `precondition` need no revision identity, so both are honored —

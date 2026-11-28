@@ -870,6 +870,10 @@ pub enum WireCapability {
     Create {
         #[serde(rename = "serverAllocatesId", default)] server_allocates_id: bool,
         #[serde(rename = "clientProposedId", default)] client_proposed_id: bool,
+        /// #470 C3. `default` so a peer that predates the ruling and omits it reads as `false`,
+        /// which is also the conformant "MAY ignore the header" answer — an older peer is read as
+        /// not advertising rather than as malformed.
+        #[serde(rename = "idempotencyKey", default)] idempotency_key: bool,
     },
     // The 0.2.3 guards, advertised per write op: `ifMatch` = ifRevision, `ifNoneMatch` = ifAbsent
     // (put only), `precondition` = the Filter state guard, `bodyFormSpill` = the optional body-form
@@ -979,7 +983,11 @@ impl WireCapability {
             C::Changes(x) => WireCapability::Pull { sse: x.sse, jsonl: x.jsonl, filter: x.filter, selector: x.selector },
             C::Pull(x) => WireCapability::Pull { sse: x.sse, jsonl: x.jsonl, filter: x.filter, selector: x.selector },
             C::Export(x) => WireCapability::Export { revisions: x.revisions, selector: x.selector },
-            C::Create(x) => WireCapability::Create { server_allocates_id: x.server_allocates_id, client_proposed_id: x.client_proposed_id },
+            C::Create(x) => WireCapability::Create {
+                server_allocates_id: x.server_allocates_id,
+                client_proposed_id: x.client_proposed_id,
+                idempotency_key: x.idempotency_key,
+            },
             C::Put(x) => WireCapability::Put {
                 if_match: x.if_match,
                 if_none_match: x.if_none_match,
@@ -1021,7 +1029,9 @@ impl WireCapability {
             WireCapability::Export { revisions, selector } => {
                 PrimitiveCapabilities::Export(ExportCaps { revisions, selector })
             }
-            WireCapability::Create { server_allocates_id, client_proposed_id } => PrimitiveCapabilities::Create(CreateCaps { server_allocates_id, client_proposed_id }),
+            WireCapability::Create { server_allocates_id, client_proposed_id, idempotency_key } => {
+                PrimitiveCapabilities::Create(CreateCaps { server_allocates_id, client_proposed_id, idempotency_key })
+            }
             WireCapability::Put { if_match, if_none_match, precondition } => {
                 PrimitiveCapabilities::Put(PutCaps { if_match, if_none_match, precondition })
             }
@@ -2008,6 +2018,61 @@ mod tests {
         "RequestTooLarge", "Conflict", "InvalidParameter", "Unprocessable", "LimitExceeded",
         "CursorExpired", "Backend",
     ];
+
+    /// `CreateCaps.idempotencyKey` SURVIVES THE WIRE IN BOTH DIRECTIONS, asserted with the flag
+    /// TRUE.
+    ///
+    /// #470 C3 added the field, and every scope in this lane advertises it FALSE — which the ruling
+    /// permits ("a scope that does not advertise it MAY ignore the header"). That is exactly why
+    /// this test sets it TRUE: the capability round-trip beside it builds its fixtures from
+    /// `Default`, so every boolean in it is `false`, and a field dropped in either serde direction
+    /// round-trips `false → false` and passes. A new boolean capability is invisible to a
+    /// default-valued fixture, which is the shape that lets one go in unplumbed.
+    ///
+    /// Both directions and the wire SPELLING, because a camelCase rename is the other way this goes
+    /// wrong: a peer reads `idempotencyKey` and a Rust field named `idempotency_key` serializes as
+    /// `idempotency_key` without the rename, so the advertisement would be silently absent to every
+    /// client while round-tripping perfectly against itself.
+    #[test]
+    fn create_caps_idempotency_key_survives_the_wire() {
+        let caps = p::CreateCaps {
+            server_allocates_id: true,
+            client_proposed_id: false,
+            idempotency_key: true,
+        };
+        let wire = WireCapability::from_trait(&p::PrimitiveCapabilities::Create(caps.clone()));
+        let json = serde_json::to_string(&wire).unwrap();
+        assert!(
+            json.contains(r#""idempotencyKey":true"#),
+            "the wire spelling is camelCase `idempotencyKey`, not the Rust field name: {json}"
+        );
+
+        let back: WireCapability = serde_json::from_str(&json).unwrap();
+        match back.into_trait() {
+            p::PrimitiveCapabilities::Create(c) => {
+                assert!(c.idempotency_key, "advertised true must come back true: {json}");
+                assert!(c.server_allocates_id, "and its neighbours are not disturbed");
+                assert!(!c.client_proposed_id);
+            }
+            other => panic!("round-tripped into the wrong capability: {other:?}"),
+        }
+
+        // ...and FALSE is what an older peer that omits the key reads as, which is also the
+        // conformant "does not advertise" answer rather than a parse failure.
+        let older = r#"{"create":{"serverAllocatesId":true,"clientProposedId":true}}"#;
+        let w: std::collections::BTreeMap<String, serde_json::Value> =
+            serde_json::from_str(older).unwrap();
+        assert!(w.contains_key("create"), "fixture shape");
+        let as_cap: WireCapability =
+            serde_json::from_value(serde_json::json!({"create": w["create"].clone()})).unwrap();
+        match as_cap.into_trait() {
+            p::PrimitiveCapabilities::Create(c) => assert!(
+                !c.idempotency_key,
+                "a peer predating #470 omits the field and must read as NOT advertising it"
+            ),
+            other => panic!("{other:?}"),
+        }
+    }
 
     #[test]
     fn problem_codes_are_the_closed_d9_vocabulary_with_tag_uris() {

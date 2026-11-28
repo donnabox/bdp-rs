@@ -1286,7 +1286,25 @@ pub struct ExportCaps {
 }
 
 #[derive(Clone, Debug, Default)]
-pub struct CreateCaps { pub server_allocates_id: bool, pub client_proposed_id: bool }
+pub struct CreateCaps {
+    pub server_allocates_id: bool,
+    pub client_proposed_id: bool,
+    /// Whether `create` honors an `Idempotency-Key` header — a replay within a scope-defined
+    /// window returns the ORIGINAL created ref, never a second resource and never `identity-taken`.
+    ///
+    /// gastownhall/bdp#470 C3 (Donna-ruled 2026-11-28, core.lumen:1085). ADVERTISED FALSE by every
+    /// scope in this lane, which the ruling permits outright: *"A scope that does not advertise it
+    /// MAY ignore the header (best-effort)."* So the field exists to make the advertisement
+    /// truthful rather than absent, and ignoring the header is a conformant answer today.
+    ///
+    /// WHAT HONORING IT WOULD TAKE, recorded so the `false` is a decision and not an oversight: the
+    /// key rides an HTTP header, and `BdpScope::create` has no parameter to carry it — so a scope
+    /// could not see the key even if it wanted to honor it. Turning this on needs the key threaded
+    /// through the trait plus per-scope replay state with a window, which is a design question for
+    /// the trait surface rather than a backend fix. Idempotent create at a KNOWN id already needs
+    /// no key: it is `put` under `If-None-Match: *`.
+    pub idempotency_key: bool,
+}
 
 /// 0.2.3 guards advertised per write op. `if_match` = `ifRevision`; `if_none_match` = `ifAbsent`
 /// (put only); `precondition` = the `Filter` state guard. `envelope_spill` advertises the OPTIONAL
