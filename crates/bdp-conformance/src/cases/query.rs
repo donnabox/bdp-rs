@@ -12,7 +12,7 @@ use bdp_primitives::{
 use bytes::Bytes;
 use serde_json::{json, Value};
 
-use crate::caps::{CapKind::*, Requirements};
+use crate::caps::{CapKind::*, CapSet, Requirements};
 use crate::case::{Case, Ctx, Outcome};
 use crate::subject::Subject;
 use crate::BoxFut;
@@ -219,15 +219,33 @@ fn filter_addresses_named_roots<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<
             ));
         }
 
-        // A floor, not a formality: the probe list is built from what the read returned, so a
-        // subject whose read went quiet would silently shrink this case to `body` + `metadata` and
-        // still pass every assertion above. That is the shape of the bug this case was widened to
-        // catch, so the count is pinned.
-        if exercised < 4 {
+        // THE COUNT IS PINNED TO THE SUBJECT'S DECLARED MODEL, not to a floor.
+        //
+        // It was `< 4` and that was too weak to be worth having: the probe list is built from what
+        // the read returned, so a subject whose read goes quiet silently shrinks this case, and a
+        // floor of 4 on a NINE-member envelope tolerates losing five of them while still reporting
+        // a pass. A floor is exactly the shape that survives the change it exists to report.
+        //
+        // Measured rather than guessed: inmem and postgres exercise 9, fs exercises 8. That
+        // difference is not a quirk, it is fs's DECLARED revision model — `Unversioned`, so its
+        // read builds a head id with no `rev` and `["id","rev"]` has nothing to round-trip. The
+        // expectation is therefore derived from the declaration: nine members, less `id.rev` when
+        // the scope says it is unversioned.
+        //
+        // Deriving it from the declared model rather than from the read is what makes this an
+        // assertion instead of a restatement of whatever came back. It now catches a read that
+        // drops a member this case would have probed, AND a subject whose read disagrees with the
+        // model it advertises. EQUALITY, not a floor, so a probe list that grows without this
+        // expectation growing is also a failure.
+        let unversioned = CapSet::from_caps(&s.capabilities(), &s.scope_capabilities()).unversioned();
+        let want = if unversioned { 8 } else { 9 };
+        if exercised != want {
             return Outcome::Fail(format!(
-                "only {exercised} roots were exercisable — the read returned too few envelope \
-                 members for this case to mean anything. body/metadata/type/id.id are present on \
-                 every subject"
+                "exercised {exercised} of the nine envelope roots, expected {want} for a scope \
+                 declaring itself {} (nine members, less `id.rev` when unversioned). Either the \
+                 read dropped a member this case would otherwise have probed, or the subject's \
+                 read disagrees with its own declared revision model",
+                if unversioned { "unversioned" } else { "versioned" }
             ));
         }
         Outcome::Pass
