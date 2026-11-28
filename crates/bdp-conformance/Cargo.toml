@@ -14,7 +14,13 @@ publish = false
 #                            runner is `examples/local_matrix.rs` + `tests/conformance.rs` (both may
 #                            use dev-deps), not a bin (a bin cannot).
 #
-# In-tree deps only. Pin: gastownhall/bdp spec/nolinks @ b555931c (resource-model.md §7-8). See DESIGN.md.
+# In-tree deps only.
+#
+# NO SPEC PIN HERE. This said "Pin: gastownhall/bdp spec/nolinks @ b555931c" -- 2026-11-13, fifteen
+# days stale, on a branch, and the fourth incompatible pin value this workspace carried. I swept the
+# other eleven by grepping the VALUE I had found (`aa439827`) instead of the CLASS, so this one
+# survived the sweep that was meant to end them; found by sweeping pin-SHAPED claims instead.
+# Provenance is per-site: a sha, a PR and a normative line. See DESIGN.md and ../bdp-protocol/PIN.md.
 [dependencies]
 bdp-primitives = { path = "../bdp-primitives" }
 # The wire transport and fs are OPTIONAL, gated by `full-grid`, so the DEFAULT build stays a
