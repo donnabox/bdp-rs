@@ -544,8 +544,20 @@ fn from_rejected_by_export<'a>(s: &'a dyn Subject, _ctx: &'a Ctx) -> BoxFut<'a, 
 /// subject can over-apply and still look conformant.
 fn from_accepted_by_changes<'a>(s: &'a dyn Subject, _ctx: &'a Ctx) -> BoxFut<'a, Outcome> {
     Box::pin(async move {
+        // `need`, NOT a bare `Ok(_)` — AND THIS IS THE WHOLE REASON THE CASE IS WRITTEN THIS WAY.
+        //
+        // My first version matched `Ok(_) => Pass`, which made it VACUOUS: a subject that
+        // implements nothing answers `Ok` with `not_implemented: true`, so the case passed against
+        // a backend that does nothing at all. The repo's own `null_subject` harness caught it —
+        // it runs every case against a subject advertising everything and implementing nothing,
+        // and requires each to FAIL — and it named this case as the only vacuous one in the suite.
+        //
+        // A POSITIVE arm is where this is easy to get wrong, which is the general shape worth
+        // keeping. The three negative arms beside it assert a FAULT, so "did nothing" cannot
+        // satisfy them. This one asserts an ABSENCE of fault, and "did nothing" satisfies that
+        // perfectly. Every positive assertion needs a second clause saying the operation actually
+        // happened; `need` is that clause, and it is why the rest of this module uses it.
         match s.changes(ordinal_page(), None, None).await {
-            Ok(_) => Outcome::Pass,
             Err(BdpError::InvalidParameter { ref param, .. }) if param == "from" => Outcome::Fail(
                 "the changefeed REFUSED `from`. #470 makes an Ordinal pull-only, not forbidden: a \
                  changefeed is a position in a monotonic stream and `from` is its resume \
@@ -553,7 +565,10 @@ fn from_accepted_by_changes<'a>(s: &'a dyn Subject, _ctx: &'a Ctx) -> BoxFut<'a,
                  every snapshot-read case"
                     .into(),
             ),
-            Err(e) => Outcome::Fail(format!("changes(from) failed for another reason: {e:?}")),
+            other => match need(other, "changes(from)") {
+                Ok(_) => Outcome::Pass,
+                Err(o) => o,
+            },
         }
     })
 }
