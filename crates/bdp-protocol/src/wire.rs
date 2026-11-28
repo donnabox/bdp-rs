@@ -2115,15 +2115,51 @@ mod tests {
             p::BdpError::CursorExpired(p::Cursor(Bytes::from_static(b"c"))),
             p::BdpError::Backend("down".into()),
         ];
-        // The D.9 list, as the spec spells it.
+        // D.9's register, TWENTY-THREE codes, in the spec's own order so this diffs against
+        // core.lumen:2138-2144 line by line. Reconciled against MERGED main (23d34444) 2026-11-28.
+        //
+        // IT WAS WRONG IN BOTH DIRECTIONS AND THE COUNT HID IT. The array held 22 and was described
+        // as "the D.9 list, as the spec spells it": it carried `resource-pruned`, which appears
+        // ZERO times anywhere in core.lumen, and omitted BOTH `channel-not-pullable` and
+        // `channel-not-pushable`, which D.9 registers and D.8 pairs with 405 for a pull/push on the
+        // wrong channel direction. Two missing and one spurious nets to one short, so "22 vs 23"
+        // understated it — a net count conceals offsetting errors, and this array had one of each.
+        //
+        // Lydia's live gate parse (23 pre-#473, 18 after) is what prompted the check; she inferred
+        // "one code missing" from the net, which is what a net supports. The composition needed the
+        // diff.
+        //
+        // NO BEHAVIOURAL EXPOSURE TODAY, and it is worth saying which direction each error could
+        // have bitten. The spurious entry only ever PERMITTED a code the spec does not register, so
+        // it could never fail a conformant emission. The two omissions are the dangerous half: had
+        // this binding emitted either channel code, the assertion below would have rejected it as
+        // "not a D.9 code" — a false failure against the spec's own register. It does not emit them
+        // (no `BdpError` variant carries them; the only mention in this workspace is a doc comment
+        // on `push`), so the gap stayed latent.
+        //
+        // WHEN #473 MERGES this becomes 18 Core codes + 5 pack codes (type-not-installed and the
+        // four call-dispatch codes leave Core's D.9), and the two registers want separating rather
+        // than unioning under one name. Not pre-applied: #473 is open, and an assertion that
+        // anticipates a PR asserts something no merged spec says.
         let vocabulary = [
             "malformed-request", "invalid-parameter", "unauthenticated", "forbidden",
-            "resource-not-found", "resource-pruned", "resource-erased", "revision-mismatch",
+            "resource-not-found", "resource-erased", "revision-mismatch",
             "precondition-failed", "identity-taken", "validation-failed", "type-not-installed",
             "cursor-expired", "request-too-large", "limit-exceeded", "rate-limited",
             "temporarily-unavailable", "capability-not-supported", "callable-not-found",
             "callable-unavailable", "mode-not-supported", "mode-refused",
+            "channel-not-pullable", "channel-not-pushable",
         ];
+        assert_eq!(
+            vocabulary.len(),
+            23,
+            "D.9 registers 23 codes on merged main (23d34444). Pinned because this array is \
+             hand-transcribed from a comment block the test cannot parse. WHAT THIS CATCHES: net \
+             drift, which is what the last error was (22 against 23). WHAT IT CANNOT: an \
+             equal-sized swap — one spurious entry replacing one omitted — which keeps the count \
+             and breaks the register. Only diffing against the spec would see that, and this test \
+             cannot read the spec"
+        );
         let mut seen_variants: Vec<&str> = Vec::new();
         let mut conflict_shapes: Vec<(Option<String>, bool, bool)> = Vec::new();
         for err in &cases {
