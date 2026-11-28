@@ -1508,7 +1508,7 @@ async fn an_unoffered_primitive_is_405_with_its_code_not_405_alone() {
 /// hold for the status: the GRAPH capability enforces family-scoped acyclicity on every write that
 /// rederives edges, and the patch path rederives them exactly as `create` and `put` do. The fault
 /// crosses as `validation-failed`, which is a different code AND — since the 2026-11-28 Decision 2
-/// relay (Lydia, PR #466) — a different STATUS: 400, not 409. The original note said "same status as
+/// ruling (Decision 2; PR #466 merged at `bf3b6b67`) — a different STATUS: 400, not 409. The original note said "same status as
 /// `identity-taken`, different code, which is precisely why the code member exists", and that
 /// reasoning was correct about the code member and is no longer an instance of it. The code member
 /// still earns its keep on the 400 block, where `malformed-request`, `invalid-parameter` and

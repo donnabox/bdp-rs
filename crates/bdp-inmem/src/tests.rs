@@ -934,7 +934,7 @@ async fn patch_still_reaches_every_patchable_root() {
 /// acyclicity on every write that rederives edges, and `Write::Patch` rederives them exactly as
 /// `create` and `put` do. That fault is `Conflict(Cycle)`, which crosses as 409
 /// `validation-failed` at 400 — a different code AND a different status from `identity-taken`
-/// (409) since the 2026-11-28 Decision 2 relay (Lydia, PR #466). This line read "a different CODE
+/// (409) since Decision 2 (PR #466, merged at `bf3b6b67`). This line read "a different CODE
 /// from `identity-taken` under the same status", which was the whole point of the assertion and
 /// stopped being true of this pair when the status moved.
 ///

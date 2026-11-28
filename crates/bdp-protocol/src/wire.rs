@@ -723,10 +723,12 @@ impl WireProblem {
                 // constraint is a structured discriminator, so a new constraint type rides the same
                 // code instead of proliferating codes.
                 //
-                // 400, NOT 409, SINCE 2026-11-28. Relayed in writing by Lydia as Donna's Decision 2
-                // (prose in gastownhall/bdp PR #466, held for Donna) — recorded as a RELAY and not
-                // as the owner's own word, because under one shared account an author field proves
-                // nothing. D.8:2103-2106's membership test excludes 422 (a schema violation is not
+                // 400, NOT 409, SINCE 2026-11-28. Donna's Decision 2, and the prose is now MERGED:
+                // gastownhall/bdp PR #466 at `bf3b6b67`, on main. It was implemented a few hours
+                // earlier against Lydia's written relay of the staged text, recorded then as a
+                // relay rather than as the owner's own word — under one shared account an author
+                // field proves nothing. The authority now rests on the merged clause, so the relay
+                // is history rather than grounds. D.8:2103-2106's membership test excludes 422 (a schema violation is not
                 // fixed by shrinking) and positively assigns the "well-formed body simply unusable"
                 // case to 400; the 409 this answered rested only on D.8:2084-2085's open "also some
                 // Problems" slot, which is a slot and not an assignment.

@@ -210,8 +210,8 @@ fn guards_onto_request(guards: &p::Guards) -> (Vec<(String, String)>, String) {
 /// `precondition-failed`; 400 `malformed-request` vs `invalid-parameter` vs `validation-failed`).
 ///
 /// THE EXAMPLE USED TO BE "409 `identity-taken` vs `validation-failed`" AND THAT PAIR NO LONGER
-/// SHARES A STATUS: `validation-failed` moved to 400 on 2026-11-28 (Decision 2, relayed by Lydia,
-/// PR #466). The point it illustrated survives and is now carried by the 400 block, where three
+/// SHARES A STATUS: `validation-failed` moved to 400 on 2026-11-28 (Decision 2; PR #466 merged at
+/// `bf3b6b67`). The point it illustrated survives and is now carried by the 400 block, where three
 /// codes share one status — which is a better example, since that is the status this binding
 /// discriminates most often.
 /// Is this reply "the scope does not offer this primitive"?

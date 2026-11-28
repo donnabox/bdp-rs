@@ -509,7 +509,7 @@ impl BdpScope for FsScope {
         // NOW DIRECTLY RULED, where this rested on a consistency argument. #466's 400 block gains
         // "a declared option the scope does not support, advertised at no finer granularity" ->
         // `invalid-parameter`, written generally so it reaches `revisions`/`select`, `idRoot`,
-        // matcher sub-options AND this filter (Lydia, relayed 2026-11-28, PR #466, held for Donna).
+        // matcher sub-options AND this filter (PR #466, merged at `bf3b6b67`).
         // The sibling-field argument that stood here was sound and is no longer load-bearing: the
         // class has its own line, which a per-op `filter` flag needed precisely because -- as I
         // measured and Lydia confirmed -- core.lumen carries no per-op filter sentence.

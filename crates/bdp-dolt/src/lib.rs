@@ -830,7 +830,7 @@ fn list_condition_sql(cond: &ListCondition) -> Result<String, BdpError> {
         // In vocabulary and unsupported: `ListCaps.conditions` advertises the kind set, so a kind
         // outside it is an advertised-false OPTION, which #466 puts at `invalid-parameter` --
         // `malformed-request` is for an input the operation does not have. Not past a bound either,
-        // so not 422 (ea2495c6 + ae703386, PR #460; relayed by Lydia 2026-11-28, PR #466).
+        // so not 422 (ea2495c6 + ae703386, PR #460; PR #466 merged at `bf3b6b67`).
         other => return Err(BdpError::InvalidParameter {
             param: "where".into(),
             detail: format!("condition kind not in the advertised set: {other:?}. Omit the condition."),
