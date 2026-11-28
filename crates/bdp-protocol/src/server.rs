@@ -457,9 +457,16 @@ impl<S: BdpScope> Server<S> {
             {
                 // `window: None` is UNADVERTISED, not a bound exceeded: the caller drops
                 // `importId`/`fromOrdinal` and no smaller request succeeds, so 400
-                // `invalid-parameter` and not 422 (ea2495c6 + ae703386, PR #460). A genuine `window` bound —
-                // a resume point outside a window a scope DOES advertise — would stay at 422;
-                // no store here advertises one.
+                // `invalid-parameter` and not 422 (ea2495c6 + ae703386, PR #460).
+                //
+                // THE 422 THIS USED TO CONTRAST WITH IS GONE. The sentence here promised that a
+                // genuine `window` bound — a resume point outside a window a scope DOES advertise —
+                // "would stay at 422", and #469 (Donna, 2026-11-28) removed 422 from the fault
+                // surface entirely: an over-bound request now answers 400 and keeps the
+                // `limit-exceeded` CODE. So the two cases no longer differ by STATUS at all, only
+                // by code — which is the point #469 settles, and it makes this contrast a
+                // distinction a client must read `code` to see. No store here advertises a window,
+                // so neither case is reachable in this lane today.
                 return bad_param("importId", &window_missing);
             }
         }
