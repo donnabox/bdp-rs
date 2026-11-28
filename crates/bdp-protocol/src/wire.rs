@@ -746,10 +746,12 @@ impl WireProblem {
                         out.constraint = Some("uniqueness".to_string());
                         out.property = Some(fromprop.clone());
                         out.conflicts_with = Some(to.id.0.to_string());
+
                         format!("property '{fromprop}' value already held by {}", to.id.0)
                     }
                     p::ConstraintViolation::Cycle { family, from, to } => {
                         out.constraint = Some("cycle".to_string());
+        
                         format!("cycle in '{family}': {} -> {}", from.id.0, to.id.0)
                     }
                     p::ConstraintViolation::Cardinality { fromprop, detail } => {
@@ -2058,7 +2060,7 @@ mod tests {
             "callable-unavailable", "mode-not-supported", "mode-refused",
         ];
         let mut seen_variants: Vec<&str> = Vec::new();
-        let mut constraints: Vec<String> = Vec::new();
+        let mut conflict_shapes: Vec<(Option<String>, bool, bool)> = Vec::new();
         for err in &cases {
             let (want_status, want_code) = expected_fault(err);
             let (status, prob) = WireProblem::from_error(err);
@@ -2069,8 +2071,19 @@ mod tests {
             assert_eq!(prob.r#type, format!("tag:bdp.dev,2026:problem/{want_code}"));
             assert!(!prob.r#type.starts_with("http"));
             seen_variants.push(variant_name(err));
-            if let Some(c) = &prob.constraint {
-                constraints.push(c.clone());
+            // EVERY `Conflict` SAMPLE'S EMITTED SHAPE, read off the problem `from_error` produced
+            // rather than off the sample that produced it. Reading the EMITTED side is what makes
+            // one assertion cover three defects instead of one — see the assertion below.
+            //
+            // `constraint` is kept as an `Option` rather than filtered to `Some`: an arm that
+            // forgets its discriminator then shows up as `None` and NAMES itself, where filtering
+            // would make it merely vanish and be indistinguishable from a dropped sample.
+            if variant_name(err) == "Conflict" {
+                conflict_shapes.push((
+                    prob.constraint.clone(),
+                    prob.property.is_some(),
+                    prob.conflicts_with.is_some(),
+                ));
             }
         }
 
@@ -2093,17 +2106,37 @@ mod tests {
              it — which is the gap a count pin cannot see once a variant is sampled more than once"
         );
 
-        // THE THREE `Conflict` SAMPLES EARN THEIR KEEP ONLY IF THEY DIFFER. They share one code, so
-        // the loop above cannot tell them apart; what distinguishes them is the structured
-        // discriminator `from_error` sets per `ConstraintViolation` arm. Without this, three
-        // samples of one variant are three copies of one assertion.
-        constraints.sort();
-        constraints.dedup();
+        // THE THREE `Conflict` SAMPLES EARN THEIR KEEP ONLY IF THEY DIFFER, and the SET above
+        // cannot tell: it tolerates multi-sampling by design — which is what makes it right for
+        // `Conflict` — so `Conflict` counts once however many samples carry it, and dropping one of
+        // the three leaves the set silent. That is the set's own blind spot, and this is where it
+        // is closed.
+        //
+        // THE WHOLE EMITTED SHAPE, not just the discriminator. The three arms differ in their
+        // COMPANION FIELDS as well: `uniqueness` sets `property` and `conflicts_with`, `cardinality`
+        // sets `property` alone, and `cycle` sets neither (its `family`/`from`/`to` ride the detail
+        // prose). An arm that keeps its discriminator and drops a companion field is a changed WIRE
+        // SHAPE, and checking `constraint` alone passed it — Connie's point about an unexercised arm
+        // being an unexercised shape rather than a duplicate of its siblings, which applies to the
+        // companion fields exactly as it does to the arm.
+        //
+        // ONE ASSERTION, THREE DEFECTS, because the values are read off what `from_error` EMITS:
+        //   * a DROPPED SAMPLE — one row short;
+        //   * a SILENT ARM that forgets its discriminator — a `None` row, naming itself rather than
+        //     merely vanishing;
+        //   * a DROPPED COMPANION FIELD — the shape's booleans change.
+        conflict_shapes.sort();
+        let want_shapes: Vec<(Option<String>, bool, bool)> = vec![
+            (Some("cardinality".to_string()), true, false),
+            (Some("cycle".to_string()), false, false),
+            (Some("uniqueness".to_string()), true, true),
+        ];
         assert_eq!(
-            constraints,
-            vec!["cardinality".to_string(), "cycle".to_string(), "uniqueness".to_string()],
-            "each `ConstraintViolation` arm must set its own `constraint` discriminator under the \
-             shared `validation-failed` code"
+            conflict_shapes, want_shapes,
+            "each `ConstraintViolation` arm must emit its own shape under the shared \
+             `validation-failed` code — (constraint, has_property, has_conflicts_with). A `None` \
+             constraint is an arm that forgot its discriminator; a missing row is an unsampled arm; \
+             changed booleans are a changed wire shape"
         );
     }
 
