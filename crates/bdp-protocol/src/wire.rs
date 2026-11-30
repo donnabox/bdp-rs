@@ -245,10 +245,14 @@ impl WireRep {
 /// A caller-proposed identity at `create` — TAGGED, so a reader branches on `kind` rather than
 /// inferring the arm from which field is present.
 ///
-/// Donna-ruled 2026-11-28 (gastownhall/bdp#472 at 614560f4): `RequestedId = { kind: "exact" |
-/// "prefix", value: string }`, carried in the create BODY and not on the query string, and it is
-/// "the one proposal channel" — §472 now refuses a bare `id` on `create` precisely BECAUSE the
-/// proposal rides here, so refusing one does not break `clientProposedId`.
+/// Donna-ruled 2026-11-28, authored in gastownhall/bdp#472 at 614560f4: `RequestedId = { kind:
+/// "exact" | "prefix", value: string }`, carried in the create BODY and not on the query string,
+/// and it is "the one proposal channel" — #472 refuses a bare `id` on `create` precisely BECAUSE
+/// the proposal rides here, so refusing one does not break `clientProposedId`.
+///
+/// #472 IS OPEN. The shape is Donna's decision, which merging does not change, but the text
+/// carrying it lives on `lydia/rc3-group-b-writebody` and not on spec main — so cite the wording,
+/// which has held across all three shas on that branch, rather than a line number that has not.
 ///
 /// `kind` is a plain `String`, not a Rust enum, so an unknown value is a 400 this binding issues
 /// naming both arms rather than a deserialization error surfacing as `malformed-request`. Same

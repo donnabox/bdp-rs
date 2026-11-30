@@ -91,8 +91,9 @@ impl Raw {
 
 /// `create` PROPOSING AN EXACT ID, with the proposal in the BODY.
 ///
-/// #472 (Donna, 2026-11-28) moved the caller-proposed identity out of `?id=` — this lane's own
-/// undeclared query parameter — into `WriteBody.requestedId`, the tagged `{kind, value}` shape, and
+/// #472 (Donna, 2026-11-28; the PR is still OPEN, so this is authored spec text) moved the
+/// caller-proposed identity out of `?id=` — this lane's own undeclared query parameter — into
+/// `WriteBody.requestedId`, the tagged `{kind, value}` shape, and
 /// made it "the one proposal channel". Fifteen call sites here posted to `/-/create?id=X`; this is
 /// the one place the new spelling is built, so a later change to the channel edits one function
 /// rather than fifteen string literals.
@@ -2087,8 +2088,9 @@ async fn create_refuses_every_service_set_envelope_member_explicitly() {
 /// this is what makes per-member safe.
 /// THE PROPOSAL CHANNEL IS THE BODY, THE OLD ONE IS REFUSED, AND THE ARM WE DO NOT DO IS DECLINED.
 ///
-/// #472 (Donna, 2026-11-28) made `WriteBody.requestedId` — tagged `{kind, value}` — "the one
-/// proposal channel". Four arms here, because each is a different way to get this wrong:
+/// #472 (Donna, 2026-11-28; the PR is still OPEN, so this is authored spec text) made
+/// `WriteBody.requestedId` — tagged `{kind, value}` — "the one proposal channel". Four arms here,
+/// because each is a different way to get this wrong:
 ///
 ///   1. `requestedId` with `kind: "exact"` proposes the id. (The happy path, also exercised by the
 ///      fifteen call sites that used to post `?id=`.)

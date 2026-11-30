@@ -858,9 +858,12 @@ impl<S: BdpScope> Server<S> {
                 "is service-managed and stamped at admission; a writer MUST NOT forge a birth time",
             );
         }
-        // THE PROPOSAL CHANNEL MOVED TO THE BODY (#472 at 614560f4, Donna). It was `?id=` here —
-        // this lane's own undeclared invention, which is why §472 could say "the one proposal
-        // channel" and mean `requestedId`.
+        // THE PROPOSAL CHANNEL MOVED TO THE BODY (#472 at 614560f4, Donna — PR still OPEN, so the
+        // text is authored and not merged). It was `?id=` here — this lane's own undeclared
+        // invention, which is why #472 could say "the one proposal channel" and mean `requestedId`.
+        //
+        // The refusal below does not rest on #472 merging: `?id=` was never declared anywhere, so
+        // dropping it silently would be the accepted-and-ignored defect with or without the PR.
         //
         // `?id=` IS REFUSED, NOT IGNORED. Dropping it silently would hand a server-minted id to a
         // caller who asked for a specific one and answer 201 — an accepted-and-ignored input, the
