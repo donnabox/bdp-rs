@@ -2234,10 +2234,25 @@ mod tests {
         // two readings of one artefact is corroboration only of the reading.
         //
         // PACK_CODES is a NEGATIVE list for this surface, not a mirror of someone else's register:
-        // this is a Core binding and must never emit a pack code, which is true whether or not the
-        // pack appendices exist yet. Lydia is drafting them; when they land the five want checking
-        // against the declared registers, and until they land there is nothing to point at — which
-        // is the same mistake as reading an open PR as the spec.
+        // this is a Core binding and must never emit a pack code, which holds whether or not any
+        // pack ever registers them. That framing is load-bearing rather than pedantic, because
+        // MEASURED 2026-11-29 ON MERGED MAIN, NO PACK REGISTERS THEM. The published packs are
+        // issue, memory, ops and stdlib; there is no `packs/types/types.lumen` and nothing for a
+        // call pack anywhere, and across all of `specs/` these five codes occur only in #473's own
+        // removal notice ("`type-not-installed` moves to the Types pack; …") plus its generated
+        // rendering, plus two incidental prose mentions in `types.md`. Two of the five —
+        // `callable-not-found` and `callable-unavailable` — appear in that one sentence and nowhere
+        // else. They are in no register and bound to no status row.
+        //
+        // And the gap hides behind the notice that creates it: because the sentence NAMES all five,
+        // a membership grep over the D.9 block reports every code present, which is exactly the
+        // 23-of-23 that Connie got over a register of 17. The prose that de-registers them is
+        // indistinguishable from prose that registers them.
+        //
+        // So this array cannot be a mirror even in principle today, and pointing it at the pack
+        // appendices is further off than "being drafted" suggests: writing the call pack's
+        // appendix means creating the call pack. Flagged to Lydia (spec shape) and Connie (her
+        // used-but-unregistered check is blinded by the same flat array). Nothing here waits on it.
         const CORE_D9: [&str; 17] = [
             "malformed-request", "invalid-parameter", "unauthenticated", "forbidden",
             "resource-not-found", "resource-erased", "revision-mismatch",
@@ -2306,10 +2321,13 @@ mod tests {
             let code = prob.code.as_str();
             if PACK_CODES.contains(&code) {
                 panic!(
-                    "{code} left Core's D.9 in #473 and belongs to a pack register; the Core fault \
-                     path must not emit it. This binding answers `Route::Call(_)` with \
-                     `not_offered` (405 `capability-not-supported`), so reaching here means a new \
-                     variant took a pack code rather than Core's"
+                    "{code} left Core's D.9 in #473 and is not Core's to emit; the Core fault path \
+                     must not carry it. This binding answers `Route::Call(_)` with `not_offered` \
+                     (405 `capability-not-supported`), so reaching here means a new variant took a \
+                     pack code rather than Core's. NOT 'belongs to a pack register' — measured \
+                     2026-11-29, no pack registers it: the Types and call packs do not exist in \
+                     the spec tree and these codes appear under specs/ only in #473's own removal \
+                     notice"
                 );
             } else if OFF_SURFACE_5XX.contains(&code) {
                 assert_eq!(
