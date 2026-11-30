@@ -2227,6 +2227,32 @@ mod tests {
         // all 23 and would have vouched for the old flat array; parsing only the enumeration gives
         // 17. I reproduced both numbers off merged main before trusting either.
         //
+        // WHAT THIS CENSUS DOES NOT COVER, and it is a PRODUCER BOUNDARY rather than an oversight —
+        // Connie's finding on her own tree, which I then measured on mine. This test drives
+        // `WireProblem::from_error` and nothing else, so the three registers below guard the TRAIT
+        // producer only. `server.rs` emits at the HTTP layer through its own helpers
+        // (`refused_member`, `bad_param`, `not_offered`) and six direct `problem(...)` sites, none
+        // of which pass through `from_error` and none of which this classification sees.
+        //
+        // MEASURED 2026-11-29 — every `WireProblem::of(` in server.rs, 8 sites, 5 distinct
+        // (code, status) pairs:
+        //
+        //   capability-not-supported  405      invalid-parameter  400     malformed-request  400
+        //   resource-not-found        404      invalid-parameter  415
+        //
+        // All five codes are CORE_D9 members, so the direct path is conformant — and it is
+        // conformant UNGUARDED. That is correct-by-luck in Connie's exact sense: nothing here would
+        // catch it if a new HTTP-layer refusal reached for a pack code or an unregistered one, and
+        // the call pack's codes are precisely what a `call` route would naturally emit. Her tree
+        // has the mirror image: `mode-refused` is emitted at her HTTP layer and is invisible to her
+        // trait-level array, which is why her stale 23 was latent rather than live.
+        //
+        // EXTENDING IT MEANS A BEHAVIOURAL CENSUS OVER THE ROUTES, not a literal scan of server.rs
+        // — the codes sit inside shared helpers, so a scanner counts one site either way
+        // ([[helper-hides-the-literal]], and the 8-vs-5 split above is that gap in miniature). The
+        // roundtrip suite already drives most of these refusals individually; what is missing is
+        // the SET assertion over them. Not built here, and named rather than left implied.
+        //
         // So the two routes that agree on 17 are NOT independent — both parse the enumeration, one
         // by a hand-chosen line range and one anchored on the D.9 header and the parenthetical that
         // ends it. The anchored one is what removes the line-number fragility, and it diffs against
