@@ -2293,28 +2293,30 @@ mod tests {
         // it derives from the authoritative artefact — but that is now a hypothetical about a
         // future change, not a live tension in shipped text.
         //
-        // AND THE CLAUSE IS BEING REMOVED ANYWAY, in #482 (OPEN at `d9812047`, "close the
-        // widening-invitation"), held for Connie's nod because it re-opens text she signed off.
-        // Measured against that branch rather than taken from the description, since an expiry's
-        // trigger and its PAYLOAD are two claims and only the trigger gets checked:
+        // #482 WAS OPENED TO REWORD THE CLAUSE AND IS NOW CLOSED, UNMERGED. `f89b11f3`'s wording
+        // above is therefore the CURRENT text, not a historical record of a superseded one.
+        // Probed at the target rather than diffed, which is Connie's method and the one that would
+        // have saved me the error below:
         //
-        //   "A pack code … rides this same member but is declared and validated by …"
-        //     becomes
-        //   "… the seventeen Core codes, Appendix D.9) — IT NEVER WIDENS TO ADMIT A PACK CODE.
-        //    Where a scope offers packs, a pack-owned code is declared and validated by …"
+        //   "rides this same member"   on origin/main -> 1
+        //   "never widens to admit"    on origin/main -> 0
+        //   #482                        CLOSED, merged=<none>
         //
-        //   ProblemCode enum under #482: still 17 members.
+        // AND THE HONEST VERSION OF WHY, which supersedes what this comment said an hour ago.
+        // I had written that my misreading "surfaced a real weakness" — that Lydia agreed the
+        // clause invites the widen-to-23 repair, so the flag was lucky rather than sound. That was
+        // still too kind. She reports she read the full sentence, judged it MARGINALLY ambiguous,
+        // built #482 on that margin, and closed it once I retracted: not ambiguous, I misread.
         //
-        // So the widening is ruled out in the text instead of left to a careful reader, and the
-        // quoted "after" above is `f89b11f3`'s wording — a record of what that commit did, which
-        // stays true, not a claim about current text once #482 lands.
+        // So there was no weakness. The appearance of one was a peer REMEDIATING something I had
+        // wrongly flagged — and a remediation is indistinguishable from a confirmation, because
+        // both arrive as someone else changing their work in the direction you pointed. I then
+        // recorded that as a finding. The flag manufactured its own evidence, through a colleague,
+        // and I banked it.
         //
-        // THE CREDIT HONESTLY, because this is easy to misread as my having been right: my FACTUAL
-        // claim was wrong and retracted. What turned out to be worth something was a reading I
-        // produced BY MISREADING — I quoted the fix's opening clause as the defect, and Lydia
-        // agreed the clause does invite the widen-to-23 repair in shipped normative text. A
-        // misreading surfaced a real weakness. That is luck, not method, and it does not redeem
-        // the measurement that produced it.
+        // Nothing in this census ever depended on it: the guard below is about a FUTURE widening
+        // of the type, which is unaffected by how the member's description is phrased. That is the
+        // only reason this cost nothing but two retractions.
         //
         // So: DO NOT generate from `ProblemCode` without checking it is still closed at seventeen,
         // and keep the pinned count BESIDE any derivation rather than replacing it. A derived
