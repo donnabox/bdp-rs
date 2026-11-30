@@ -664,8 +664,8 @@ impl BdpScope for RemoteScope {
         id: Option<p::Id>,
         body: p::CreateBody,
     ) -> Result<p::BdpResult<p::ResourceId>, p::BdpError> {
-        // THE PROPOSAL RIDES THE BODY (#472 at 614560f4, Donna — PR still OPEN, so this is authored
-        // spec text and not yet merged spec text), as the tagged `requestedId`.
+        // THE PROPOSAL RIDES THE BODY (#472, Donna; MERGED at e96a7f04), as the tagged
+        // `requestedId`.
         //
         // It rode `?id=` here, under a comment saying "the body is only ever the representation, so
         // there is nowhere in it for an identity to live". That reasoning was sound and the premise

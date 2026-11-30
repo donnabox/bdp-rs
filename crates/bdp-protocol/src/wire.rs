@@ -245,14 +245,15 @@ impl WireRep {
 /// A caller-proposed identity at `create` — TAGGED, so a reader branches on `kind` rather than
 /// inferring the arm from which field is present.
 ///
-/// Donna-ruled 2026-11-28, authored in gastownhall/bdp#472 at 614560f4: `RequestedId = { kind:
+/// Donna-ruled 2026-11-28, gastownhall/bdp#472, MERGED at e96a7f04: `RequestedId = { kind:
 /// "exact" | "prefix", value: string }`, carried in the create BODY and not on the query string,
 /// and it is "the one proposal channel" — #472 refuses a bare `id` on `create` precisely BECAUSE
 /// the proposal rides here, so refusing one does not break `clientProposedId`.
 ///
-/// #472 IS OPEN. The shape is Donna's decision, which merging does not change, but the text
-/// carrying it lives on `lydia/rc3-group-b-writebody` and not on spec main — so cite the wording,
-/// which has held across all three shas on that branch, rather than a line number that has not.
+/// Cite that wording rather than a line number: it has been byte-stable across all four shas the
+/// sentence has lived at, where the line number is guaranteed by nothing. WHO decided (Donna) and
+/// WHETHER it binds (the merge) are separate facts, and a commit sha establishes only that the
+/// words exist somewhere — `merge-base --is-ancestor` is what establishes force.
 ///
 /// `kind` is a plain `String`, not a Rust enum, so an unknown value is a 400 this binding issues
 /// naming both arms rather than a deserialization error surfacing as `malformed-request`. Same
@@ -2166,28 +2167,70 @@ mod tests {
         // (no `BdpError` variant carries them; the only mention in this workspace is a doc comment
         // on `push`), so the gap stayed latent.
         //
-        // WHEN #473 MERGES this becomes 18 Core codes + 5 pack codes (type-not-installed and the
-        // four call-dispatch codes leave Core's D.9), and the two registers want separating rather
-        // than unioning under one name. Not pre-applied: #473 is open, and an assertion that
-        // anticipates a PR asserts something no merged spec says.
-        let vocabulary = [
+        // #473 MERGED (12232597; spec main 50f8c084), so the split this comment promised is below.
+        // ONE ARRAY BECAME THREE REGISTERS, and I had predicted two — I wrote "18 Core codes + 5
+        // pack codes" and the merged text reads 17 + 5 + 1:
+        //
+        //   * SEVENTEEN Core D.9 codes. Counted off merged main, not off my old array minus five.
+        //   * FIVE codes that LEFT Core — `type-not-installed` to the Types pack, and the four
+        //     call-dispatch codes to the call pack, because "`call`/`cancel` advertise under their
+        //     own package, not `core`".
+        //   * `temporarily-unavailable`, which left the register ENTIRELY rather than staying in
+        //     Core: D.8 now says the whole 5xx band is off-surface, and that this code is "the
+        //     blessed convention shape for a deliberate backpressure signal, but it is off-surface
+        //     like the rest of the band — not a declared row and not a registered D.9 code".
+        //
+        // 17 + 5 + 1 = 23, which is exactly the old array, so the arithmetic reconciles and the
+        // SHAPE is what changed. My "18" came from subtracting the five pack codes from 23 and
+        // keeping everything else in Core — the operation the old flat array invites, since a flat
+        // list of accepted strings has nowhere to record that one member is accepted for a
+        // different reason than the rest.
+        //
+        // THE SPLIT TIGHTENS THE GUARD rather than merely restating it. The old array ACCEPTED all
+        // five pack codes on the Core fault path. This binding answers `Route::Call(_)` with
+        // `not_offered` (405 `capability-not-supported`) and has no `BdpError` variant carrying a
+        // call-pack code, so emitting one would have been a defect the assertion waved through.
+        // Now it fails, and with a message that says which register the code belongs to.
+        //
+        // `temporarily-unavailable` is asserted as off-surface, not unioned into the register:
+        // `BdpError::Backend` is this binding's catch-all and emits it at 503, which is conformant
+        // as a convention shape and is NOT evidence of a declared row. A client "MUST treat any
+        // 5xx as a generic, possibly-retryable transport/server failure, NEVER a protocol outcome
+        // to branch on", so this one is deliberately held apart from the codes that ARE branchable.
+        const CORE_D9: [&str; 17] = [
             "malformed-request", "invalid-parameter", "unauthenticated", "forbidden",
             "resource-not-found", "resource-erased", "revision-mismatch",
-            "precondition-failed", "identity-taken", "validation-failed", "type-not-installed",
+            "precondition-failed", "identity-taken", "validation-failed",
             "cursor-expired", "request-too-large", "limit-exceeded", "rate-limited",
-            "temporarily-unavailable", "capability-not-supported", "callable-not-found",
-            "callable-unavailable", "mode-not-supported", "mode-refused",
+            "capability-not-supported",
             "channel-not-pullable", "channel-not-pushable",
         ];
+        // MOVED OUT by #473. Named rather than merely omitted, so that emitting one fails as
+        // "belongs to a pack, not Core" instead of the indistinguishable "not a D.9 code" — which
+        // would read as a typo and send the next reader to the register looking for a misspelling.
+        const PACK_CODES: [&str; 5] = [
+            "type-not-installed",
+            "callable-not-found", "callable-unavailable", "mode-not-supported", "mode-refused",
+        ];
+        const OFF_SURFACE_5XX: [&str; 1] = ["temporarily-unavailable"];
         assert_eq!(
-            vocabulary.len(),
+            CORE_D9.len() + PACK_CODES.len() + OFF_SURFACE_5XX.len(),
             23,
-            "D.9 registers 23 codes on merged main (23d34444). Pinned because this array is \
-             hand-transcribed from a comment block the test cannot parse. WHAT THIS CATCHES: net \
-             drift, which is what the last error was (22 against 23). WHAT IT CANNOT: an \
-             equal-sized swap — one spurious entry replacing one omitted — which keeps the count \
-             and breaks the register. Only diffing against the spec would see that, and this test \
-             cannot read the spec"
+            "the three registers must still account for every code the single pre-#473 array held, \
+             so a code cannot be dropped from Core without landing in one of the other two. WHAT \
+             THIS CATCHES: a member lost in the split. WHAT IT CANNOT: a member moved to the WRONG \
+             register, which preserves the total — the per-register counts below are what pin that, \
+             and only reading merged core.lumen pins those"
+        );
+        assert_eq!(
+            CORE_D9.len(),
+            17,
+            "D.9's Core register is 17 codes on spec main 50f8c084, after #473 (12232597) moved 5 \
+             out and dropped `temporarily-unavailable` from the register. Hand-transcribed, because \
+             the register is a comment block this test cannot parse. I recorded this as 18 before \
+             measuring it — the error was subtracting the pack codes from the old total instead of \
+             counting the merged register, so pin the COUNT OF WHAT IS THERE, never the arithmetic \
+             that should have produced it"
         );
         let mut seen_variants: Vec<&str> = Vec::new();
         let mut conflict_shapes: Vec<(Option<String>, bool, bool)> = Vec::new();
@@ -2196,7 +2239,38 @@ mod tests {
             let (status, prob) = WireProblem::from_error(err);
             assert_eq!(status, want_status, "{want_code} status");
             assert_eq!(prob.code, want_code, "{want_code} code");
-            assert!(vocabulary.contains(&prob.code.as_str()), "{} is not a D.9 code", prob.code);
+            // THREE-WAY CLASSIFICATION. The old single `contains` could only say "is not a D.9
+            // code", which is the wrong diagnosis for two of the three ways this can now fail.
+            let code = prob.code.as_str();
+            if PACK_CODES.contains(&code) {
+                panic!(
+                    "{code} left Core's D.9 in #473 and belongs to a pack register; the Core fault \
+                     path must not emit it. This binding answers `Route::Call(_)` with \
+                     `not_offered` (405 `capability-not-supported`), so reaching here means a new \
+                     variant took a pack code rather than Core's"
+                );
+            } else if OFF_SURFACE_5XX.contains(&code) {
+                assert_eq!(
+                    status, 503,
+                    "{code} is the blessed CONVENTION shape for deliberate backpressure, not a \
+                     registered code and not a declared row. It is conformant in the 5xx band and \
+                     nowhere else — emitting it at a 4xx would claim a branchable protocol outcome \
+                     that D.8 says does not exist"
+                );
+            } else {
+                assert!(
+                    CORE_D9.contains(&code),
+                    "{code} is in none of the three registers: not Core's D.9, not a pack code \
+                     moved out by #473, and not the off-surface 5xx convention"
+                );
+                assert!(
+                    status < 500,
+                    "{code} is a REGISTERED D.9 code, so it must carry a status a client can \
+                     branch on; D.8 puts the whole 5xx band off-surface and requires a client to \
+                     treat any 5xx as a generic retryable failure, so a registered code emitted \
+                     there is unbranchable by construction"
+                );
+            }
             // A stable `tag:` URI per code — never a dereferenceable https URL.
             assert_eq!(prob.r#type, format!("tag:bdp.dev,2026:problem/{want_code}"));
             assert!(!prob.r#type.starts_with("http"));

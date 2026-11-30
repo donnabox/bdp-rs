@@ -91,7 +91,7 @@ impl Raw {
 
 /// `create` PROPOSING AN EXACT ID, with the proposal in the BODY.
 ///
-/// #472 (Donna, 2026-11-28; the PR is still OPEN, so this is authored spec text) moved the
+/// #472 (Donna, 2026-11-28; MERGED at e96a7f04) moved the
 /// caller-proposed identity out of `?id=` — this lane's own undeclared query parameter — into
 /// `WriteBody.requestedId`, the tagged `{kind, value}` shape, and
 /// made it "the one proposal channel". Fifteen call sites here posted to `/-/create?id=X`; this is
@@ -2088,7 +2088,7 @@ async fn create_refuses_every_service_set_envelope_member_explicitly() {
 /// this is what makes per-member safe.
 /// THE PROPOSAL CHANNEL IS THE BODY, THE OLD ONE IS REFUSED, AND THE ARM WE DO NOT DO IS DECLINED.
 ///
-/// #472 (Donna, 2026-11-28; the PR is still OPEN, so this is authored spec text) made
+/// #472 (Donna, 2026-11-28; MERGED at e96a7f04) made
 /// `WriteBody.requestedId` — tagged `{kind, value}` — "the one proposal channel". Four arms here,
 /// because each is a different way to get this wrong:
 ///
@@ -2102,12 +2102,10 @@ async fn create_refuses_every_service_set_envelope_member_explicitly() {
 ///   3. `kind: "prefix"` is DECLINED, cleanly. `BdpScope::create` carries an exact `Id` and no
 ///      backend here mints a leaf under a prefix, so this scope does the exact arm only — and
 ///      because the shape is TAGGED it can say which arm it refuses instead of guessing from which
-///      field arrived. And the refusal is sanctioned by AUTHORED text rather than merely
-///      defensible: `clientProposedId` is "one bool across both RequestedId arms — a scope
-///      advertising `true` MAY support a subset ... and declines an unsupported arm `400`; per-arm
-///      support is discovered by proposing" — #472 at 04e3c9a2, core.lumen:1767 there. #472 is
-///      OPEN and that sentence is absent from spec main, so this is authored-conformant until it
-///      merges; the assertions below do not change when it does.
+///      field arrived. And the refusal is conformant, not merely defensible: `clientProposedId` is
+///      "one bool across both RequestedId arms — a scope advertising `true` MAY support a subset
+///      ... and declines an unsupported arm `400`; per-arm support is discovered by proposing" —
+///      #472, MERGED at e96a7f04. Locate it by that wording rather than a line number.
 ///   4. An unknown `kind` is a 400 naming both arms — not a deserialization error, which is why
 ///      `kind` is a `String` on the wire type rather than a Rust enum.
 #[tokio::test]

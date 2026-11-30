@@ -858,12 +858,12 @@ impl<S: BdpScope> Server<S> {
                 "is service-managed and stamped at admission; a writer MUST NOT forge a birth time",
             );
         }
-        // THE PROPOSAL CHANNEL MOVED TO THE BODY (#472 at 614560f4, Donna — PR still OPEN, so the
-        // text is authored and not merged). It was `?id=` here — this lane's own undeclared
-        // invention, which is why #472 could say "the one proposal channel" and mean `requestedId`.
+        // THE PROPOSAL CHANNEL MOVED TO THE BODY (#472, Donna; MERGED at e96a7f04). It was `?id=`
+        // here — this lane's own undeclared invention, which is why #472 could say "the one
+        // proposal channel" and mean `requestedId`.
         //
-        // The refusal below does not rest on #472 merging: `?id=` was never declared anywhere, so
-        // dropping it silently would be the accepted-and-ignored defect with or without the PR.
+        // The refusal below never rested on #472: `?id=` was declared nowhere, so dropping it
+        // silently would be the accepted-and-ignored defect with or without the spec change.
         //
         // `?id=` IS REFUSED, NOT IGNORED. Dropping it silently would hand a server-minted id to a
         // caller who asked for a specific one and answer 201 — an accepted-and-ignored input, the
@@ -887,15 +887,18 @@ impl<S: BdpScope> Server<S> {
                 // prefix, so this scope does exact proposals only — and because the arm is TAGGED,
                 // it can say so precisely instead of guessing from which field arrived.
                 //
-                // SANCTIONED BY AUTHORED TEXT — which is not yet merged text, and the distinction
-                // is the whole of this paragraph's honesty. `CreateCaps.clientProposedId` is "one
-                // bool across both RequestedId arms — a scope advertising `true` MAY support a
-                // subset (e.g. `exact` but not `prefix`) and declines an unsupported arm `400`;
-                // per-arm support is discovered by proposing". That is #472 at 04e3c9a2, where it
-                // sits at core.lumen:1767. #472 is OPEN: the sentence is absent from spec main
-                // (checked at b1cf81c1, zero occurrences), so declining an arm is
-                // AUTHORED-conformant, not conformant, until the PR merges — and the line number
-                // moves when it does, so re-locate by the quoted words, not by 1767.
+                // CONFORMANT, not merely defensible. `CreateCaps.clientProposedId` is "one bool
+                // across both RequestedId arms — a scope advertising `true` MAY support a subset
+                // (e.g. `exact` but not `prefix`) and declines an unsupported arm `400`; per-arm
+                // support is discovered by proposing". That is #472, MERGED at e96a7f04 — verified
+                // reachable from spec main, not taken from the relay that announced it, because
+                // "it merged" is the same kind of claim as "it is normative" and wants the same
+                // one-line check: `git merge-base --is-ancestor e96a7f04 origin/main`.
+                //
+                // Find that sentence by its WORDING, which has been byte-stable across every sha
+                // it has lived at, rather than by a line number. (It is at core.lumen:1767 on main
+                // and was also 1767 pre-merge, so the number happens to have survived here — the
+                // point is that nothing guarantees it, not that it moved.)
                 //
                 // That line also records the bool's one accepted cost — a prefix-minting scope and
                 // an exact-only scope advertise identically — where a future revisit of the flag
