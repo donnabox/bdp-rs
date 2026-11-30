@@ -2205,6 +2205,20 @@ mod tests {
         // FROM core.lumen, so it is the same producer, not a second one. There is nothing to diff
         // against, which is why the counts below are pinned rather than computed.
         //
+        // WHAT WOULD RETIRE THIS WHOLE PARAGRAPH, named as an event rather than left as a standing
+        // claim: a closed `ProblemCode` type in core.lumen. The generator ALREADY lowers closed
+        // types to JSON enums — 18 of them in `core.schema.json`, including `ConditionKind` (eight
+        // string tags, structurally identical to a code register) and `RequestedId`'s own
+        // `kind: ['exact','prefix']` — while `/$defs/Problem/properties/code` is a bare
+        // `{"type": "string"}`. So the register is prose by omission, not because the toolchain
+        // cannot express it. Connie has asked Lydia for exactly this in the packs and I have asked
+        // that it reach Core too; if it lands, these three arrays become derivable from
+        // `core.schema.json` and the right move is to generate them and delete this comment.
+        //
+        // Stated this way because a paragraph asserting "nothing to diff against" goes FALSE the
+        // moment someone acts, and nothing would fire — which is the failure this file spent the
+        // day correcting in the other direction.
+        //
         // AND THE VALIDATION THAT WOULD CONFIRM A WRONG ARRAY — Connie's catch, 2026-11-29, worth
         // more than the fix. The obvious way to check this list is to grep the D.9 block for each
         // code. That returns 23 of 23 PRESENT, because the block's closing parenthetical NAMES the
