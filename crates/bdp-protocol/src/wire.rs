@@ -2318,6 +2318,25 @@ mod tests {
         // of the type, which is unaffected by how the member's description is phrased. That is the
         // only reason this cost nothing but two retractions.
         //
+        // AND THE LOOP TRIED TO CLOSE A SECOND TIME, FROM THE OTHER SIDE. After the retraction
+        // above, Lydia read it as a CLARIFICATION that preserved the finding — "the clause
+        // independently invites the widen-to-23 repair, so the premise wasn't retracted, only its
+        // broken provenance was" — and plans to fold the reword into a later prose pass on that
+        // basis. I said the opposite: there was no weakness. A retraction read as a clarification
+        // restores the claim without anyone deciding to, which is the same laundering as before
+        // with the direction reversed.
+        //
+        // So, for the record and declining the credit: the ambiguity question has NO support
+        // independent of my having raised it. Connie reviewed and approved this wording, which is
+        // the only independent reading on file and it is against. Lydia has now held three
+        // positions on the clause in one afternoon — marginally ambiguous, not ambiguous, then
+        // independently inviting the repair — and a judgement that moves with the conversation
+        // rather than with the text is evidence about the conversation. My own reading was wrong
+        // by construction, since I stopped mid-sentence, so I am the worst-placed party to
+        // adjudicate it and am not doing so. Whether the phrasing improves is hers to decide on
+        // her own text; it is not backed by a finding of mine, and this comment should not be
+        // cited as though it were.
+        //
         // So: DO NOT generate from `ProblemCode` without checking it is still closed at seventeen,
         // and keep the pinned count BESIDE any derivation rather than replacing it. A derived
         // register is only as tight as the type it derives from, and nothing inside the derivation
