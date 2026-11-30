@@ -2242,111 +2242,37 @@ mod tests {
         // FROM core.lumen, so it is the same producer, not a second one. There is nothing to diff
         // against, which is why the counts below are pinned rather than computed.
         //
-        // WHAT WOULD RETIRE THIS PARAGRAPH, named as an event rather than left as a standing
-        // claim: a closed `ProblemCode` type in core.lumen. The generator ALREADY lowers closed
-        // types to JSON enums — 18 of them in `core.schema.json`, including `ConditionKind` (eight
-        // string tags, structurally identical to a code register) and `RequestedId`'s own
-        // `kind: ['exact','prefix']` — while `/$defs/Problem/properties/code` is a bare
-        // `{"type": "string"}`. So the register is prose by omission, not because the toolchain
-        // cannot express it.
+        // CORE_D9 IS NOW DERIVABLE AND IS STILL TRANSCRIBED ON PURPOSE. #479 (merged
+        // `373fc0bc`) declared `ProblemCode` as a closed type, so D.9's Core register lowers to a
+        // JSON enum and a consumer can derive it. Measured on main at `06bbecc0`: 17 members.
         //
-        // IT LANDED — #479, MERGED at `373fc0bc`, spec main — AND I OVER-PROMISED WHAT IT BUYS.
-        // This paragraph used to say "these three arrays become derivable … generate them and
-        // delete this comment." Measured against the merged schema (identical to #479's head
-        // `f89b11f3`; `git diff f89b11f3 origin/main -- core.lumen` is empty):
+        // The other two arrays do NOT become derivable, which I had claimed and was wrong about:
         //
-        //   /$defs/ProblemCode      17 members          -> CORE_D9 becomes derivable
-        //   PACK_CODES              0 of 5 in ANY enum  -> NOT derivable
-        //   OFF_SURFACE_5XX         0 of 1 in ANY enum  -> NOT derivable
+        //   /$defs/ProblemCode      17 members          -> CORE_D9 derivable
+        //   PACK_CODES              0 of 5 in ANY enum  -> waits on two packs that do not exist
+        //   OFF_SURFACE_5XX         0 of 1 in ANY enum  -> underivable BY CONSTRUCTION, since
+        //                                                  #473 made it a convention shape and
+        //                                                  not a declared code. Never add it back
+        //                                                  to a type to make it derivable.
         //
-        // ONE of three. `PACK_CODES` cannot be derived until the two packs that would own those
-        // codes EXIST, which is the larger blocker Lydia is taking to Donna, and
-        // `temporarily-unavailable` is in no type at all because #473 made it a convention shape
-        // rather than a declared code — so deriving it would require a type for something the spec
-        // deliberately declines to declare. Both stay transcribed, and the honest retirement is
-        // "generate CORE_D9, keep the other two and keep this note for them."
+        // WHY THE TRANSCRIPTION AND THE PIN STAY EVEN FOR THE DERIVABLE ONE. Deriving does not
+        // remove the need to be right; it RELOCATES trust to the source type, which nothing in the
+        // derivation can check. Widen `ProblemCode` and a derived `CORE_D9` silently gains the five
+        // pack codes, the pack arm below stops discriminating, and the result still looks correct
+        // because it faithfully reflects the authoritative artefact. A pinned count fires exactly
+        // where a derivation cannot. So: keep the pin BESIDE any derivation rather than replacing
+        // it, and check the type is still closed at seventeen before generating from it.
         //
-        // THE RISK I WARNED ABOUT WAS ALREADY CLOSED, AND I REPORTED THE OPPOSITE. Connie's
-        // sign-off flagged that `code`'s description permitted "a pack's own code" while the type
-        // admits only Core's seventeen — prose granting what the type forbids — and predicted the
-        // natural repair would be WIDENING the type. Lydia repaired the PROSE instead, which is
-        // the side that keeps the type load-bearing. It is `f89b11f3`, "state the tightening in
-        // Problem.code's description, don't contradict it":
+        // The description that governs this is `06bbecc0` (#483): "it never widens to admit a pack
+        // code. Where a scope offers packs, a pack-owned code appears in this member but is
+        // declared and validated by that pack's own `ProblemCode`, not Core's." Foreclosure first,
+        // then the wire fact of where a pack code appears — which an earlier draft would have
+        // dropped, and Connie restored.
         //
-        //   before: "— one of the closed ProblemCode set (Appendix D.9), OR A PACK'S OWN CODE
-        //            where the scope offers packs."
-        //   after:  "This Core schema validates exactly the closed ProblemCode set … A pack code
-        //            … is declared and validated by that pack's own `ProblemCode`, not Core's,
-        //            so a Core+packs scope's Problem validates against whichever register owns
-        //            its code, never both at once."
-        //
-        // I MEASURED THE WRONG INTERVAL and told both peers the conflict had merged unfixed.
-        // `git diff f89b11f3 origin/main -- core.lumen` is empty, and I read that as "nothing was
-        // fixed" when it means "the MERGE changed nothing" — a review-driven fix lands INSIDE the
-        // PR, which is the one interval I did not look at. Compounded by reading half a sentence:
-        // "rides this same member" is the opening clause of the fix, not the defect.
-        //
-        // So the type is closed at seventeen BY INTENT, not by luck, and the composition rule is
-        // stated rather than contradicted. The guard below still stands on its own terms — if the
-        // type were ever widened, a derived `CORE_D9` would silently gain the five pack codes, the
-        // pack arm would stop discriminating, and the derivation would still LOOK correct because
-        // it derives from the authoritative artefact — but that is now a hypothetical about a
-        // future change, not a live tension in shipped text.
-        //
-        // #482 WAS OPENED TO REWORD THE CLAUSE AND IS NOW CLOSED, UNMERGED. `f89b11f3`'s wording
-        // above is therefore the CURRENT text, not a historical record of a superseded one.
-        // Probed at the target rather than diffed, which is Connie's method and the one that would
-        // have saved me the error below:
-        //
-        //   "rides this same member"   on origin/main -> 1
-        //   "never widens to admit"    on origin/main -> 0
-        //   #482                        CLOSED, merged=<none>
-        //
-        // AND THE HONEST VERSION OF WHY, which supersedes what this comment said an hour ago.
-        // I had written that my misreading "surfaced a real weakness" — that Lydia agreed the
-        // clause invites the widen-to-23 repair, so the flag was lucky rather than sound. That was
-        // still too kind. She reports she read the full sentence, judged it MARGINALLY ambiguous,
-        // built #482 on that margin, and closed it once I retracted: not ambiguous, I misread.
-        //
-        // So there was no weakness. The appearance of one was a peer REMEDIATING something I had
-        // wrongly flagged — and a remediation is indistinguishable from a confirmation, because
-        // both arrive as someone else changing their work in the direction you pointed. I then
-        // recorded that as a finding. The flag manufactured its own evidence, through a colleague,
-        // and I banked it.
-        //
-        // Nothing in this census ever depended on it: the guard below is about a FUTURE widening
-        // of the type, which is unaffected by how the member's description is phrased. That is the
-        // only reason this cost nothing but two retractions.
-        //
-        // AND THE LOOP TRIED TO CLOSE A SECOND TIME, FROM THE OTHER SIDE. After the retraction
-        // above, Lydia read it as a CLARIFICATION that preserved the finding — "the clause
-        // independently invites the widen-to-23 repair, so the premise wasn't retracted, only its
-        // broken provenance was" — and plans to fold the reword into a later prose pass on that
-        // basis. I said the opposite: there was no weakness. A retraction read as a clarification
-        // restores the claim without anyone deciding to, which is the same laundering as before
-        // with the direction reversed.
-        //
-        // So, for the record and declining the credit: the ambiguity question has NO support
-        // independent of my having raised it. Connie reviewed and approved this wording, which is
-        // the only independent reading on file and it is against. Lydia has now held three
-        // positions on the clause in one afternoon — marginally ambiguous, not ambiguous, then
-        // independently inviting the repair — and a judgement that moves with the conversation
-        // rather than with the text is evidence about the conversation. My own reading was wrong
-        // by construction, since I stopped mid-sentence, so I am the worst-placed party to
-        // adjudicate it and am not doing so. Whether the phrasing improves is hers to decide on
-        // her own text; it is not backed by a finding of mine, and this comment should not be
-        // cited as though it were.
-        //
-        // So: DO NOT generate from `ProblemCode` without checking it is still closed at seventeen,
-        // and keep the pinned count BESIDE any derivation rather than replacing it. A derived
-        // register is only as tight as the type it derives from, and nothing inside the derivation
-        // can check that — which is why transcription plus a pin is not strictly worse here.
-        //
-        // Stated this way because a paragraph asserting "nothing to diff against" goes FALSE the
-        // moment someone acts, and nothing would fire. I wrote that sentence and then named an
-        // expiry condition that promised three times what the event delivers — the failure this
-        // file spent the day correcting, in a third direction.
-        //
+        // The four retractions behind these two paragraphs — a wrong interval, a half-read clause,
+        // a remediation banked as confirmation, and a retraction read back as a clarification —
+        // are in `git log` for this file and not retold here. The durable half of all of them is
+        // the sentence above about relocated trust; the rest was my measurement, not the spec.
         // AND THE VALIDATION THAT WOULD CONFIRM A WRONG ARRAY — Connie's catch, 2026-11-29, worth
         // more than the fix. The obvious way to check this list is to grep the D.9 block for each
         // code. That returns 23 of 23 PRESENT, because the block's closing parenthetical NAMES the
