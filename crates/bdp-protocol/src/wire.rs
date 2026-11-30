@@ -2266,18 +2266,32 @@ mod tests {
         // deliberately declines to declare. Both stay transcribed, and the honest retirement is
         // "generate CORE_D9, keep the other two and keep this note for them."
         //
-        // THE LIVE RISK, AND IT IS ON MAIN RATHER THAN PENDING. Connie's sign-off on #479 flagged
-        // that `code: ProblemCode` is closed to the seventeen while the member's own description
-        // says a pack code "rides this same member" — prose granting what the type forbids — and
-        // she predicted the natural repair is WIDENING the type. Measured on merged main: the type
-        // IS still closed at seventeen (17 enum members, so `CORE_D9` is derivable in principle),
-        // and the PROSE IS UNCHANGED, so the conflict merged with it. It is not a pending question
-        // any more; it is a tension in shipped text, and the repair direction is still open.
+        // THE RISK I WARNED ABOUT WAS ALREADY CLOSED, AND I REPORTED THE OPPOSITE. Connie's
+        // sign-off flagged that `code`'s description permitted "a pack's own code" while the type
+        // admits only Core's seventeen — prose granting what the type forbids — and predicted the
+        // natural repair would be WIDENING the type. Lydia repaired the PROSE instead, which is
+        // the side that keeps the type load-bearing. It is `f89b11f3`, "state the tightening in
+        // Problem.code's description, don't contradict it":
         //
-        // If it is ever resolved by widening the type, a derived `CORE_D9` silently gains the five
-        // pack codes, the pack arm of this census stops discriminating, and the derivation still
-        // LOOKS correct because it derives from the authoritative artefact. That is the exact
-        // tightening this split exists for, undone by an upstream fix that looks local.
+        //   before: "— one of the closed ProblemCode set (Appendix D.9), OR A PACK'S OWN CODE
+        //            where the scope offers packs."
+        //   after:  "This Core schema validates exactly the closed ProblemCode set … A pack code
+        //            … is declared and validated by that pack's own `ProblemCode`, not Core's,
+        //            so a Core+packs scope's Problem validates against whichever register owns
+        //            its code, never both at once."
+        //
+        // I MEASURED THE WRONG INTERVAL and told both peers the conflict had merged unfixed.
+        // `git diff f89b11f3 origin/main -- core.lumen` is empty, and I read that as "nothing was
+        // fixed" when it means "the MERGE changed nothing" — a review-driven fix lands INSIDE the
+        // PR, which is the one interval I did not look at. Compounded by reading half a sentence:
+        // "rides this same member" is the opening clause of the fix, not the defect.
+        //
+        // So the type is closed at seventeen BY INTENT, not by luck, and the composition rule is
+        // stated rather than contradicted. The guard below still stands on its own terms — if the
+        // type were ever widened, a derived `CORE_D9` would silently gain the five pack codes, the
+        // pack arm would stop discriminating, and the derivation would still LOOK correct because
+        // it derives from the authoritative artefact — but that is now a hypothetical about a
+        // future change, not a live tension in shipped text.
         //
         // So: DO NOT generate from `ProblemCode` without checking it is still closed at seventeen,
         // and keep the pinned count BESIDE any derivation rather than replacing it. A derived
