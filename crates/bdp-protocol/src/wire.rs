@@ -2250,9 +2250,10 @@ mod tests {
         // `{"type": "string"}`. So the register is prose by omission, not because the toolchain
         // cannot express it.
         //
-        // IT IS NOW IN FLIGHT AS #479 (OPEN), AND I OVER-PROMISED WHAT IT BUYS. This paragraph used
-        // to say "these three arrays become derivable … generate them and delete this comment."
-        // Measured against #479's generated schema at `f89b11f3`:
+        // IT LANDED — #479, MERGED at `373fc0bc`, spec main — AND I OVER-PROMISED WHAT IT BUYS.
+        // This paragraph used to say "these three arrays become derivable … generate them and
+        // delete this comment." Measured against the merged schema (identical to #479's head
+        // `f89b11f3`; `git diff f89b11f3 origin/main -- core.lumen` is empty):
         //
         //   /$defs/ProblemCode      17 members          -> CORE_D9 becomes derivable
         //   PACK_CODES              0 of 5 in ANY enum  -> NOT derivable
@@ -2265,15 +2266,23 @@ mod tests {
         // deliberately declines to declare. Both stay transcribed, and the honest retirement is
         // "generate CORE_D9, keep the other two and keep this note for them."
         //
-        // WORSE, AND THE REASON THIS IS NOT MERELY A SCOPE CORRECTION: Connie's sign-off on #479
-        // flags that `code: ProblemCode` is closed to the seventeen while the member's own
-        // description permits a pack's code to ride the same member — prose granting what the type
-        // forbids — and she predicts the natural repair is WIDENING the type. If that is how it is
-        // repaired, a derived `CORE_D9` silently gains the pack codes and the pack arm of this
-        // census stops discriminating: the exact tightening this split exists for, undone by an
-        // upstream fix that looks local. So DO NOT generate from `ProblemCode` without checking
-        // that it is still closed at seventeen, and prefer the pinned count surviving beside the
-        // derivation to replacing it.
+        // THE LIVE RISK, AND IT IS ON MAIN RATHER THAN PENDING. Connie's sign-off on #479 flagged
+        // that `code: ProblemCode` is closed to the seventeen while the member's own description
+        // says a pack code "rides this same member" — prose granting what the type forbids — and
+        // she predicted the natural repair is WIDENING the type. Measured on merged main: the type
+        // IS still closed at seventeen (17 enum members, so `CORE_D9` is derivable in principle),
+        // and the PROSE IS UNCHANGED, so the conflict merged with it. It is not a pending question
+        // any more; it is a tension in shipped text, and the repair direction is still open.
+        //
+        // If it is ever resolved by widening the type, a derived `CORE_D9` silently gains the five
+        // pack codes, the pack arm of this census stops discriminating, and the derivation still
+        // LOOKS correct because it derives from the authoritative artefact. That is the exact
+        // tightening this split exists for, undone by an upstream fix that looks local.
+        //
+        // So: DO NOT generate from `ProblemCode` without checking it is still closed at seventeen,
+        // and keep the pinned count BESIDE any derivation rather than replacing it. A derived
+        // register is only as tight as the type it derives from, and nothing inside the derivation
+        // can check that — which is why transcription plus a pin is not strictly worse here.
         //
         // Stated this way because a paragraph asserting "nothing to diff against" goes FALSE the
         // moment someone acts, and nothing would fire. I wrote that sentence and then named an
