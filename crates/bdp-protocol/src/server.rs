@@ -1516,21 +1516,31 @@ mod tests {
         for (at, _) in src.match_indices(mark.as_str()) {
             mentions += 1;
             let rest = &src[at + mark.len()..];
-            let status: String = rest
-                .chars()
-                .skip_while(|c| c.is_whitespace())
-                .take_while(|c| c.is_ascii_digit())
-                .collect();
-            // NOT A CALL WITH LITERALS: a doc comment naming the constructor, or a call whose
-            // status is a variable. Either way there is no (status, code) pair to classify, and
-            // skipping is right — but see the pair count below, which is what notices if a real
-            // site ever moves into this branch.
-            if status.is_empty() {
+            // POSITIONALLY ANCHORED AT EVERY STEP, AND NO FORWARD SEARCH ANYWHERE. Connie's
+            // design, taken after her description of it exposed a live hole in mine: my first
+            // version anchored the STATUS and then hunted forward for the next `"` to get the
+            // code. Measured on this file, that read the TITLE as the code — and when the title
+            // happened to be a string already in the pair set, dedup absorbed it, both counts
+            // held, and the census PASSED while the site's real code went unclassified. A silent
+            // wrong answer in a guard I had shipped an hour earlier.
+            //
+            // Each step below either matches immediately or `continue`s. A dropped site is NOT
+            // silent: it lowers `sites.len()` and the pin at 8 fires. That is the two defences
+            // composing — anchoring refuses to guess, and the count notices the refusal.
+            let after_mark = rest.trim_start();
+            let digits: String = after_mark.chars().take_while(|c| c.is_ascii_digit()).collect();
+            if digits.is_empty() {
                 continue;
             }
-            let code: String =
-                rest.chars().skip_while(|&c| c != '"').skip(1).take_while(|&c| c != '"').collect();
-            sites.push((status.parse().expect("digits"), code));
+            let after_status = after_mark[digits.len()..].trim_start();
+            let Some(after_comma) = after_status.strip_prefix(',') else {
+                continue;
+            };
+            let Some(open_quote) = after_comma.trim_start().strip_prefix('"') else {
+                continue;
+            };
+            let code: String = open_quote.chars().take_while(|&c| c != '"').collect();
+            sites.push((digits.parse().expect("digits"), code));
         }
 
         assert_eq!(
