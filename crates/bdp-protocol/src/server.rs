@@ -884,18 +884,22 @@ impl<S: BdpScope> Server<S> {
                 // prefix, so this scope does exact proposals only — and because the arm is TAGGED,
                 // it can say so precisely instead of guessing from which field arrived.
                 //
-                // CONFORMANT BY TEXT, not merely defensible. `CreateCaps.clientProposedId` is "one
+                // SANCTIONED BY AUTHORED TEXT — which is not yet merged text, and the distinction
+                // is the whole of this paragraph's honesty. `CreateCaps.clientProposedId` is "one
                 // bool across both RequestedId arms — a scope advertising `true` MAY support a
                 // subset (e.g. `exact` but not `prefix`) and declines an unsupported arm `400`;
-                // per-arm support is discovered by proposing" (core.lumen:1767, #472 at 04e3c9a2).
-                // So declining an arm is the sanctioned behaviour and this refusal IS the discovery
-                // channel the spec names.
+                // per-arm support is discovered by proposing". That is #472 at 04e3c9a2, where it
+                // sits at core.lumen:1767. #472 is OPEN: the sentence is absent from spec main
+                // (checked at b1cf81c1, zero occurrences), so declining an arm is
+                // AUTHORED-conformant, not conformant, until the PR merges — and the line number
+                // moves when it does, so re-locate by the quoted words, not by 1767.
                 //
                 // That line also records the bool's one accepted cost — a prefix-minting scope and
                 // an exact-only scope advertise identically — where a future revisit of the flag
-                // would read it. This comment used to say the gap was an open question of mine;
-                // it was ruled, and the ruling went to the subset rule rather than to splitting
-                // the flag.
+                // would read it. This comment used to say the gap was an open question of mine; it
+                // was ruled, and the ruling went to the subset rule rather than to splitting the
+                // flag. Either way this refusal is the discovery channel that text names, so the
+                // behaviour needs no revisit when #472 lands — only this status note does.
                 "prefix" => {
                     return bad_param(
                         "requestedId",

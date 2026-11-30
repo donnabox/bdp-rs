@@ -2100,10 +2100,12 @@ async fn create_refuses_every_service_set_envelope_member_explicitly() {
 ///   3. `kind: "prefix"` is DECLINED, cleanly. `BdpScope::create` carries an exact `Id` and no
 ///      backend here mints a leaf under a prefix, so this scope does the exact arm only — and
 ///      because the shape is TAGGED it can say which arm it refuses instead of guessing from which
-///      field arrived. And it is conformant by text: `clientProposedId` is "one bool across both
-///      RequestedId arms — a scope advertising `true` MAY support a subset ... and declines an
-///      unsupported arm `400`; per-arm support is discovered by proposing" (core.lumen:1767, #472
-///      at 04e3c9a2). So this refusal IS the discovery channel the spec names, not a gap in it.
+///      field arrived. And the refusal is sanctioned by AUTHORED text rather than merely
+///      defensible: `clientProposedId` is "one bool across both RequestedId arms — a scope
+///      advertising `true` MAY support a subset ... and declines an unsupported arm `400`; per-arm
+///      support is discovered by proposing" — #472 at 04e3c9a2, core.lumen:1767 there. #472 is
+///      OPEN and that sentence is absent from spec main, so this is authored-conformant until it
+///      merges; the assertions below do not change when it does.
 ///   4. An unknown `kind` is a 400 naming both arms — not a deserialization error, which is why
 ///      `kind` is a `String` on the wire type rather than a Rust enum.
 #[tokio::test]
