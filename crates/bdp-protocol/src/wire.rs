@@ -2242,19 +2242,43 @@ mod tests {
         // FROM core.lumen, so it is the same producer, not a second one. There is nothing to diff
         // against, which is why the counts below are pinned rather than computed.
         //
-        // WHAT WOULD RETIRE THIS WHOLE PARAGRAPH, named as an event rather than left as a standing
+        // WHAT WOULD RETIRE THIS PARAGRAPH, named as an event rather than left as a standing
         // claim: a closed `ProblemCode` type in core.lumen. The generator ALREADY lowers closed
         // types to JSON enums — 18 of them in `core.schema.json`, including `ConditionKind` (eight
         // string tags, structurally identical to a code register) and `RequestedId`'s own
         // `kind: ['exact','prefix']` — while `/$defs/Problem/properties/code` is a bare
         // `{"type": "string"}`. So the register is prose by omission, not because the toolchain
-        // cannot express it. Connie has asked Lydia for exactly this in the packs and I have asked
-        // that it reach Core too; if it lands, these three arrays become derivable from
-        // `core.schema.json` and the right move is to generate them and delete this comment.
+        // cannot express it.
+        //
+        // IT IS NOW IN FLIGHT AS #479 (OPEN), AND I OVER-PROMISED WHAT IT BUYS. This paragraph used
+        // to say "these three arrays become derivable … generate them and delete this comment."
+        // Measured against #479's generated schema at `f89b11f3`:
+        //
+        //   /$defs/ProblemCode      17 members          -> CORE_D9 becomes derivable
+        //   PACK_CODES              0 of 5 in ANY enum  -> NOT derivable
+        //   OFF_SURFACE_5XX         0 of 1 in ANY enum  -> NOT derivable
+        //
+        // ONE of three. `PACK_CODES` cannot be derived until the two packs that would own those
+        // codes EXIST, which is the larger blocker Lydia is taking to Donna, and
+        // `temporarily-unavailable` is in no type at all because #473 made it a convention shape
+        // rather than a declared code — so deriving it would require a type for something the spec
+        // deliberately declines to declare. Both stay transcribed, and the honest retirement is
+        // "generate CORE_D9, keep the other two and keep this note for them."
+        //
+        // WORSE, AND THE REASON THIS IS NOT MERELY A SCOPE CORRECTION: Connie's sign-off on #479
+        // flags that `code: ProblemCode` is closed to the seventeen while the member's own
+        // description permits a pack's code to ride the same member — prose granting what the type
+        // forbids — and she predicts the natural repair is WIDENING the type. If that is how it is
+        // repaired, a derived `CORE_D9` silently gains the pack codes and the pack arm of this
+        // census stops discriminating: the exact tightening this split exists for, undone by an
+        // upstream fix that looks local. So DO NOT generate from `ProblemCode` without checking
+        // that it is still closed at seventeen, and prefer the pinned count surviving beside the
+        // derivation to replacing it.
         //
         // Stated this way because a paragraph asserting "nothing to diff against" goes FALSE the
-        // moment someone acts, and nothing would fire — which is the failure this file spent the
-        // day correcting in the other direction.
+        // moment someone acts, and nothing would fire. I wrote that sentence and then named an
+        // expiry condition that promised three times what the event delivers — the failure this
+        // file spent the day correcting, in a third direction.
         //
         // AND THE VALIDATION THAT WOULD CONFIRM A WRONG ARRAY — Connie's catch, 2026-11-29, worth
         // more than the fix. The obvious way to check this list is to grep the D.9 block for each
