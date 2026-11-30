@@ -2232,6 +2232,27 @@ mod tests {
              counting the merged register, so pin the COUNT OF WHAT IS THERE, never the arithmetic \
              that should have produced it"
         );
+        // EACH OF THE THREE ARMS BELOW WAS RUN TO FAILURE, 2026-11-29, because a green suite says
+        // only that the split compiles. Breaks applied to BOTH `expected_fault` and `from_error`
+        // together — changing the census alone fires the earlier `prob.code` equality and never
+        // reaches this classification, which is the trap of breaking a layer you do not enter:
+        //
+        //   1. `Unprocessable` emitting `mode-refused` (a Core arm taking a pack code)
+        //        -> the PACK_CODES panic, and nothing earlier.
+        //   2. `Backend` emitting `temporarily-unavailable` at 400 instead of 503
+        //        -> the off-surface status assertion.
+        //   3. `CursorExpired` emitting `cursor-expired` at 503 instead of 410
+        //        -> the registered-code-must-be-branchable assertion.
+        //
+        // AND THE PART THAT MAKES (1) EVIDENCE OF A GAP RATHER THAN OF A WORKING TEST: the
+        // pre-#473 flat array was restored over the SAME break and the test reported `ok`. A
+        // single `contains` over 23 strings accepted `mode-refused` on the Core fault path,
+        // because the array held it. Measured, not reasoned.
+        //
+        // For (2) and (3) the old check's silence is structural rather than measured, and the
+        // distinction is worth keeping: the pre-#473 assertion was `contains(&prob.code)` with no
+        // `status` term anywhere in it, so it was incapable of catching a status move. That is
+        // readable from the expression and was not run.
         let mut seen_variants: Vec<&str> = Vec::new();
         let mut conflict_shapes: Vec<(Option<String>, bool, bool)> = Vec::new();
         for err in &cases {
