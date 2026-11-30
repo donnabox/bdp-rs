@@ -1509,7 +1509,31 @@ mod tests {
     /// QUANTITY: this file's text mentions the constructor more often than it calls it.
     #[test]
     fn every_code_this_file_emits_directly_is_in_core_d9() {
-        let src = include_str!("server.rs");
+        // COMMENT LINES ARE STRIPPED BEFORE THE SCAN, and this is the SECOND defence against
+        // prose, not a duplicate of the runtime-built marker. Connie framed these as alternatives
+        // chosen by geometry — scanner inside the scanned file takes a runtime marker, scanner
+        // outside it strips comments — and for her tree that is right. For mine it is incomplete,
+        // measured: the runtime marker only stops THE SCANNER'S OWN literal from self-counting.
+        // Every OTHER doc comment in this file is an independent source, there is already one at
+        // line ~1285 naming the constructor, and a syntactically COMPLETE example in a comment
+        // parses as a call — injected one and the count went 8 -> 9, with the obvious "fix" being
+        // to bump the pin and thereby assert over prose.
+        //
+        // So a scanner living inside the file it scans needs BOTH: the marker unspellable so the
+        // scanner cannot count itself, and comments stripped so the file can document its own
+        // helpers freely. This file SHOULD explain these emit sites; the instrument must tolerate
+        // that rather than the file being written around the instrument.
+        //
+        // Whole-line only, which is the conservative choice: a trailing comment after code is left
+        // alone, so no string literal containing `//` can be truncated. It would not matter here
+        // either way — a trailing comment cannot precede the marker on its line — but a stripper
+        // that can corrupt a code line is a worse instrument than one that keeps a few.
+        let src: String = include_str!("server.rs")
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("//"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let src = src.as_str();
         let mark = format!("WireProblem{}of(", "::");
         let mut sites: Vec<(u16, String)> = Vec::new();
         let mut mentions = 0usize;
