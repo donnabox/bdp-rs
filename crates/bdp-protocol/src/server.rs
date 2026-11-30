@@ -1459,4 +1459,131 @@ mod tests {
              drifted and closedness is answering about a different set than the parser"
         );
     }
+
+    /// EVERY CODE THIS FILE EMITS DIRECTLY, CLASSIFIED — the other side of a producer boundary.
+    ///
+    /// `wire.rs`'s census drives `WireProblem::from_error` and sees nothing emitted here. This
+    /// file reaches the wire through `refused_member`, `bad_param`, `not_offered` and six direct
+    /// `problem(...)` sites, none of which passes through `from_error`, so until this test the
+    /// HTTP layer was conformant-but-unwatched: all five of its codes are registered, and nothing
+    /// would have caught a new refusal reaching for a pack code or an unregistered one. The call
+    /// pack's four codes are exactly what a `call` route would naturally reach for.
+    ///
+    /// CONNIE'S DESIGN, taken rather than rebuilt (`conformance/gate/src/http_problem_codes.rs`
+    /// is the same guard on her tree, where the mirror holds: her HTTP layer is guarded and her
+    /// trait-level array is stale-but-latent, because none of its stale entries is reachable from
+    /// her `from_error`). Two of her four checks transfer and two do not, and the ones that do not
+    /// are worth saying out loud:
+    ///
+    ///   * her register of KNOWN-UNREGISTERED sites, pinned at 16, has no counterpart here: all
+    ///     five of my codes are in `CORE_D9`, so the register would be empty, and an empty
+    ///     known-gap list asserted non-vacuous is a branch that cannot execute. Instead the
+    ///     membership assertion below covers EVERY site, with no exemption list to go stale.
+    ///   * her staleness direction — "the register names only LIVE gaps" — is what stops a
+    ///     repaired site leaving a false entry behind. With no exemption register there is no
+    ///     entry to go stale, which is why that check is absent rather than forgotten. The moment
+    ///     anything here needs an exemption, it needs her check too.
+    ///
+    /// TWO COUNTS, NOT ONE, and this is the lesson she paid a run for. She funnelled refusals
+    /// through a shared helper with the code in a VARIABLE instead of a literal per arm, and her
+    /// scanner's site count fell 26→24 while the unregistered count fell 16→14 — which reads
+    /// exactly like two repairs. Indistinguishable from progress, in the direction that closes an
+    /// audit. So the SITE count and the DISTINCT-PAIR count are different quantities and both are
+    /// pinned: a helper refactor moves one while you are reading the other.
+    ///
+    /// The scan is a literal one, which is the weak instrument ([[helper-hides-the-literal]]) and
+    /// is used deliberately for the DENOMINATOR only — how many emit sites exist is a question
+    /// about this file's text, and behaviour cannot answer it. What each site actually emits is
+    /// asserted behaviourally by the roundtrip suite. Note the scanner reads its own source, so
+    /// THE MARKER IS BUILT AT RUNTIME so that it cannot be spelled anywhere in this file — not in
+    /// prose, not in this comment. I wrote the first version with the marker as a string literal
+    /// and the token in the doc above it, and the scan found ELEVEN sites against eight calls: two
+    /// of mine and one PRE-EXISTING doc comment at line 1285 that mentions the constructor. The
+    /// trap I had just written a warning about, one paragraph below the warning.
+    ///
+    /// Worse than the count: the first parser skipped forward to the next DIGIT, so a prose
+    /// mention ran on into the following real call and mis-parsed it — a silent wrong answer, not
+    /// just a wrong total. So the parse now requires a status literal IMMEDIATELY after the open
+    /// paren (whitespace only), which is what distinguishes a call from a mention and is the
+    /// quantity this test is actually about. A bare-marker count is 11 and is a DIFFERENT
+    /// QUANTITY: this file's text mentions the constructor more often than it calls it.
+    #[test]
+    fn every_code_this_file_emits_directly_is_in_core_d9() {
+        let src = include_str!("server.rs");
+        let mark = format!("WireProblem{}of(", "::");
+        let mut sites: Vec<(u16, String)> = Vec::new();
+        let mut mentions = 0usize;
+        for (at, _) in src.match_indices(mark.as_str()) {
+            mentions += 1;
+            let rest = &src[at + mark.len()..];
+            let status: String = rest
+                .chars()
+                .skip_while(|c| c.is_whitespace())
+                .take_while(|c| c.is_ascii_digit())
+                .collect();
+            // NOT A CALL WITH LITERALS: a doc comment naming the constructor, or a call whose
+            // status is a variable. Either way there is no (status, code) pair to classify, and
+            // skipping is right — but see the pair count below, which is what notices if a real
+            // site ever moves into this branch.
+            if status.is_empty() {
+                continue;
+            }
+            let code: String =
+                rest.chars().skip_while(|&c| c != '"').skip(1).take_while(|&c| c != '"').collect();
+            sites.push((status.parse().expect("digits"), code));
+        }
+
+        assert_eq!(
+            sites.len(),
+            8,
+            "expected 8 literal emit CALLS in server.rs, found {} (the marker is mentioned \
+             {mentions} times in all — prose included, which is why the two are counted \
+             separately). This is the DENOMINATOR: a new emit site nobody classified moves it. If \
+             a refactor funnelled these through a helper taking the code as a VARIABLE, this count \
+             FALLS and reads like a cleanup — the one failure mode a literal scanner has, and the \
+             reason the distinct-pair count below is pinned separately",
+            sites.len()
+        );
+        assert!(!sites.is_empty(), "the scan found nothing; the marker or the parse is broken");
+
+        let mut pairs: Vec<(u16, String)> = sites.clone();
+        pairs.sort();
+        pairs.dedup();
+        assert_eq!(
+            pairs.len(),
+            5,
+            "expected 5 distinct (status, code) pairs, found {}: {pairs:?}. Pinned SEPARATELY from \
+             the site count because the two move independently — eight sites answering five \
+             distinct ways today, and a helper refactor changes the first without touching the \
+             second",
+            pairs.len()
+        );
+
+        for (status, code) in &pairs {
+            let c = code.as_str();
+            assert!(
+                !crate::wire::PACK_CODES.contains(&c),
+                "{c} left Core's D.9 in #473 and is not Core's to emit, but an HTTP-layer site \
+                 here emits it at {status}. This is the hole this test exists for: `wire.rs`'s \
+                 census cannot see this file"
+            );
+            assert!(
+                !crate::wire::OFF_SURFACE_5XX.contains(&c),
+                "{c} is the 503 convention shape, not a declared code; a direct refusal site here \
+                 emitted it at {status}. Backend faults reach the wire through `from_error`, which \
+                 `wire.rs` already guards — a literal here means a refusal path is claiming a \
+                 transport failure"
+            );
+            assert!(
+                crate::wire::CORE_D9.contains(&c),
+                "{c} (emitted at {status}) is in none of the three registers: not Core's D.9, not \
+                 a pack code moved out by #473, not the off-surface 5xx convention"
+            );
+            assert!(
+                *status < 500,
+                "{c} is a registered D.9 code emitted at {status}; D.8 puts the whole 5xx band \
+                 off-surface, so a registered code there is unbranchable by construction"
+            );
+        }
+    }
 }

@@ -1878,6 +1878,43 @@ pub fn export_from_jsonl(body: &[u8]) -> Result<Vec<p::ExportRecord>, String> {
     Ok(out)
 }
 
+/// D.9's Core register — SEVENTEEN codes, transcribed from merged spec main (#473 at `12232597`).
+///
+/// MODULE LEVEL AND `pub(crate)` BECAUSE THERE ARE TWO PRODUCERS. The census in this file's test
+/// module guards `WireProblem::from_error`; `server.rs`'s guards its own HTTP-layer emit sites.
+/// Both read these three, so the spec sentence is transcribed once. A second copy in `server.rs`
+/// would be a register that can drift from this one, and a register is the one thing where
+/// duplication buys nothing — it is a transcription, not an independent instrument, so two copies
+/// are two chances to be wrong rather than two chances to disagree usefully.
+///
+/// The provenance, the three-way split and what the counts catch are documented at the census in
+/// `mod tests` below. Do not add a code here without reading that.
+#[cfg(test)]
+pub(crate) const CORE_D9: [&str; 17] = [
+    "malformed-request", "invalid-parameter", "unauthenticated", "forbidden",
+    "resource-not-found", "resource-erased", "revision-mismatch",
+    "precondition-failed", "identity-taken", "validation-failed",
+    "cursor-expired", "request-too-large", "limit-exceeded", "rate-limited",
+    "capability-not-supported",
+    "channel-not-pullable", "channel-not-pushable",
+];
+
+/// The five codes #473 MOVED OUT of Core's D.9 — and that no pack registers, measured 2026-11-29.
+///
+/// Named rather than merely omitted so that emitting one fails as "not Core's to emit" instead of
+/// the indistinguishable "not a D.9 code", which reads as a typo and sends the next reader hunting
+/// for a misspelling.
+#[cfg(test)]
+pub(crate) const PACK_CODES: [&str; 5] = [
+    "type-not-installed",
+    "callable-not-found", "callable-unavailable", "mode-not-supported", "mode-refused",
+];
+
+/// `temporarily-unavailable` — the blessed 503 convention shape, which #473 removed from the
+/// register entirely. Conformant in the 5xx band and nowhere else.
+#[cfg(test)]
+pub(crate) const OFF_SURFACE_5XX: [&str; 1] = ["temporarily-unavailable"];
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2279,22 +2316,11 @@ mod tests {
         // appendices is further off than "being drafted" suggests: writing the call pack's
         // appendix means creating the call pack. Flagged to Lydia (spec shape) and Connie (her
         // used-but-unregistered check is blinded by the same flat array). Nothing here waits on it.
-        const CORE_D9: [&str; 17] = [
-            "malformed-request", "invalid-parameter", "unauthenticated", "forbidden",
-            "resource-not-found", "resource-erased", "revision-mismatch",
-            "precondition-failed", "identity-taken", "validation-failed",
-            "cursor-expired", "request-too-large", "limit-exceeded", "rate-limited",
-            "capability-not-supported",
-            "channel-not-pullable", "channel-not-pushable",
-        ];
-        // MOVED OUT by #473. Named rather than merely omitted, so that emitting one fails as
-        // "belongs to a pack, not Core" instead of the indistinguishable "not a D.9 code" — which
-        // would read as a typo and send the next reader to the register looking for a misspelling.
-        const PACK_CODES: [&str; 5] = [
-            "type-not-installed",
-            "callable-not-found", "callable-unavailable", "mode-not-supported", "mode-refused",
-        ];
-        const OFF_SURFACE_5XX: [&str; 1] = ["temporarily-unavailable"];
+        // THE REGISTERS LIVE AT MODULE LEVEL (see `CORE_D9` above this test module), because
+        // `server.rs`'s own census reads the same three. One transcription, two producers: a
+        // second copy over there would be a register that can drift from this one, and a register
+        // is the one thing where duplication buys nothing — it is a transcription of a single
+        // spec sentence, not an independent instrument.
         assert_eq!(
             CORE_D9.len() + PACK_CODES.len() + OFF_SURFACE_5XX.len(),
             23,
