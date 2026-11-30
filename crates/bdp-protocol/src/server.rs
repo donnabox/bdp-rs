@@ -815,16 +815,26 @@ impl<S: BdpScope> Server<S> {
         // REASONS: citing the access-mode annotations here would now describe a narrower key than
         // the clause has, which is why this comment says service-set rather than `serviceManaged`.
         //
-        // This binding carries a proposed id on `?id=` and refuses the body spelling — refusing a
-        // REDUNDANT spelling, not the proposal. That is this lane's choice and it is flagged to
-        // Lydia rather than presented as conformance. The CODE is aligned with the rest so a
-        // client has one handler; if the ruling later says the body may carry a proposed id, this
-        // arm goes away and only this arm does.
+        // A PROPOSED ID RIDES `requestedId` IN THIS BODY, so refusing a body `id` refuses a
+        // REDUNDANT spelling and not the proposal. `id` and `requestedId` are different members:
+        // `id` is the envelope's identity, which `create` does not accept, and `requestedId` is the
+        // tagged proposal, which it does.
+        //
+        // THIS COMMENT AND THE MESSAGE BELOW BOTH SAID `?id=` UNTIL 2026-11-29, and the message was
+        // on the WIRE — it told a client to propose on a query parameter this same handler refuses
+        // a few lines down, so anyone who followed it earned a second 400. The arm was always
+        // right; only its explanation named a channel that had moved.
+        //
+        // It also said the refusal was "this lane's choice, flagged to Lydia rather than presented
+        // as conformance, and if the ruling later says the body may carry a proposed id this arm
+        // goes away". The ruling said exactly that (#472, merged e96a7f04) and the arm did NOT go
+        // away, because what the body carries is `requestedId` and not `id`.
         if body.id.is_some() {
             return refused_member(
                 "id",
-                "is not a body member on `create`; a proposed id rides `?id=` where the scope \
-                 advertises `clientProposedId`",
+                "is not a body member on `create`; propose an identity with `requestedId` \
+                 ({kind: \"exact\"|\"prefix\", value}) where the scope advertises \
+                 `clientProposedId`",
             );
         }
         if body.storage_class.is_some() {

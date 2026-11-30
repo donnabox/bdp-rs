@@ -1986,11 +1986,14 @@ async fn create_refuses_every_service_set_envelope_member_explicitly() {
         // The service-managed four, plus `id`. #468 keys the create-refusal on the
         // `serviceManaged`/`computed` ACCESS MODE and not on envelope membership, and names `id`
         // as the reason why: it "is an envelope member a client MAY propose at `create` where the
-        // scope advertises `clientProposedId`". This binding carries a proposed id on `?id=` (the
-        // control below proves that path works), so refusing it in the BODY refuses a redundant
-        // spelling rather than the proposal itself — but that refusal is this lane's own choice,
-        // not something #468 states. Flagged to Lydia; the arm asserts today's behaviour and says
-        // so rather than claiming the ruling requires it.
+        // scope advertises `clientProposedId`". This binding carries a proposed id on the body's
+        // `requestedId` (the control below proves that path works), so refusing `id` in the BODY
+        // refuses a redundant spelling rather than the proposal itself.
+        //
+        // That reading used to be flagged as this lane's own choice rather than conformance, and
+        // #472 (merged e96a7f04) settled it: `requestedId` is "the one proposal channel", so the
+        // two members are distinct and refusing `id` cannot break `clientProposedId`. This comment
+        // said `?id=` until 2026-11-29 — the proposal moved and the sentence did not.
         let refusals: [(&str, &str); 6] = [
             ("id", r#""id":{"id":"x"}"#),
             ("storageClass", r#""storageClass":"durable""#),
@@ -2016,6 +2019,32 @@ async fn create_refuses_every_service_set_envelope_member_explicitly() {
             "the refusal set is pinned at six arms. They share one emit helper, so this count is \
              the only thing standing between a dropped arm and a check that counts source literals \
              and sees one site either way"
+        );
+
+        // THE `id` REFUSAL'S DETAIL MUST POINT AT THE LIVE PROPOSAL CHANNEL.
+        //
+        // Why this assertion exists: until 2026-11-29 that detail read "a proposed id rides `?id=`
+        // where the scope advertises `clientProposedId`" — a WIRE-VISIBLE instruction to use a
+        // query parameter this same handler refuses, so a client who followed it earned a second
+        // 400. The arms above assert status and code and never read the message, so the suite was
+        // green across the whole rot. A refusal that names the alternative is only useful if the
+        // alternative is real, and nothing here was checking that.
+        //
+        // BOTH DIRECTIONS OVER THE SAME PROBE, because either alone is satisfiable by an accident:
+        // a bare `!contains("?id=")` passes on an empty detail, and a bare `contains("requestedId")`
+        // passes on a message that offers both channels.
+        let r = create_proposing(&host, "c1", r#"{"type":"issue","body":{},"id":{"id":"x"}}"#).await;
+        let detail = r.json().get("detail").and_then(Value::as_str).unwrap_or_default().to_string();
+        assert!(
+            detail.contains("requestedId"),
+            "the body-`id` refusal must name `requestedId` as the live proposal channel, since a \
+             client reading only this message has to learn where the proposal went: {detail:?}"
+        );
+        assert!(
+            !detail.contains("?id="),
+            "the body-`id` refusal must NOT point at `?id=`: that parameter is itself refused a \
+             few lines later in the same handler, so naming it sends a conformant client into a \
+             second 400: {detail:?}"
         );
 
         // `put` IS CLOSED TOO as of #468, and only for UNDEFINED members: a service-managed member

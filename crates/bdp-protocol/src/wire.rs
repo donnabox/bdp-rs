@@ -276,7 +276,7 @@ pub struct WireCreateBody {
     pub retired: Option<bool>,
     /// The identity. On `put` it is REDUNDANT — the URL is authoritative — so a body `id` naming the
     /// same resource is ignored and one naming a different resource faults 400; `create` refuses it
-    /// outright (a proposed id rides `?id=`). `rev` inside it is ignored on both: guards ride the
+    /// outright (a proposed id rides the sibling `requestedId`). `rev` inside it is ignored on both: guards ride the
     /// request line, never the body, so a round-tripped `rev` is not a silent `If-Match`.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub id: Option<WireResourceId>,
