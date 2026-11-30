@@ -2197,6 +2197,33 @@ mod tests {
         // as a convention shape and is NOT evidence of a declared row. A client "MUST treat any
         // 5xx as a generic, possibly-retryable transport/server failure, NEVER a protocol outcome
         // to branch on", so this one is deliberately held apart from the codes that ARE branchable.
+        //
+        // WHY THIS IS HAND-TRANSCRIBED AND NOT DERIVED: D.9's register has exactly ONE producer,
+        // and it is a prose comment block in core.lumen. Checked across every generated artefact
+        // on spec main — `core.openapi.json`, the five `*.schema.json`, the four `*.callables.json`
+        // — and none carries the code register; `core.md` has two tag-URI mentions and is rendered
+        // FROM core.lumen, so it is the same producer, not a second one. There is nothing to diff
+        // against, which is why the counts below are pinned rather than computed.
+        //
+        // AND THE VALIDATION THAT WOULD CONFIRM A WRONG ARRAY — Connie's catch, 2026-11-29, worth
+        // more than the fix. The obvious way to check this list is to grep the D.9 block for each
+        // code. That returns 23 of 23 PRESENT, because the block's closing parenthetical NAMES the
+        // five pack codes and `temporarily-unavailable` in the course of saying they have moved
+        // out. Presence in the prose is not membership in the register. Her first check reported
+        // all 23 and would have vouched for the old flat array; parsing only the enumeration gives
+        // 17. I reproduced both numbers off merged main before trusting either.
+        //
+        // So the two routes that agree on 17 are NOT independent — both parse the enumeration, one
+        // by a hand-chosen line range and one anchored on the D.9 header and the parenthetical that
+        // ends it. The anchored one is what removes the line-number fragility, and it diffs against
+        // CORE_D9 member-for-member with no difference in either direction. Concordance between
+        // two readings of one artefact is corroboration only of the reading.
+        //
+        // PACK_CODES is a NEGATIVE list for this surface, not a mirror of someone else's register:
+        // this is a Core binding and must never emit a pack code, which is true whether or not the
+        // pack appendices exist yet. Lydia is drafting them; when they land the five want checking
+        // against the declared registers, and until they land there is nothing to point at — which
+        // is the same mistake as reading an open PR as the spec.
         const CORE_D9: [&str; 17] = [
             "malformed-request", "invalid-parameter", "unauthenticated", "forbidden",
             "resource-not-found", "resource-erased", "revision-mismatch",
