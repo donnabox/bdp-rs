@@ -280,7 +280,7 @@ fn list_filtering_and_paging() {
         ListCondition::Compare { field: fp(&["body", "status"]), op: CompareOp::Eq, value: raw(json!("open")) },
         ListCondition::Compare { field: fp(&["body", "prio"]), op: CompareOp::Ge, value: raw(json!(2)) },
     ]);
-    let ids = block_on(s.list(&filter, Page::default())).unwrap().value.unwrap();
+    let ids = block_on(s.list(&filter, None, Page::default())).unwrap().value.unwrap();
     assert_eq!(ids.len(), 1);
     assert_eq!(&*ids[0].id.0, "i-open-2");
 
@@ -290,7 +290,7 @@ fn list_filtering_and_paging() {
         op: CompareOp::Eq,
         value: raw(json!("open")),
     }]);
-    let page1 = block_on(s.list(&open, Page { after: None, from: None, limit: Some(1) })).unwrap().value.unwrap();
+    let page1 = block_on(s.list(&open, None, Page { after: None, from: None, limit: Some(1) })).unwrap().value.unwrap();
     assert_eq!(page1.len(), 1);
     assert_eq!(&*page1[0].id.0, "i-open-1");
 }
@@ -382,7 +382,7 @@ fn markdown_file_projected_as_bead() {
     );
 
     // it also shows up in list
-    let ids = block_on(s.list(&Filter::default(), Page::default())).unwrap().value.unwrap();
+    let ids = block_on(s.list(&Filter::default(), None, Page::default())).unwrap().value.unwrap();
     assert_eq!(ids.len(), 1);
     assert_eq!(&*ids[0].id.0, "note-1");
 }
@@ -501,7 +501,7 @@ fn list_over_limit_condition_is_limit_exceeded() {
         pattern: "hel.o".into(),
         using: MatchKind::Regex,
     }]);
-    let r = block_on(s.list(&f, Page::default()));
+    let r = block_on(s.list(&f, None, Page::default()));
     match r {
         Err(BdpError::InvalidParameter { param, .. }) => {
             // The unsupported dimension is fs's matcher set (Substring+Glob, not Regex), not
@@ -640,7 +640,7 @@ fn is_type_filter_tests_the_type_path_by_prefix() {
     block_on(s.put(rid("k-note"), body("note", json!({}), json!({})), Guards::default())).unwrap();
 
     let ids = |f: Filter| {
-        let mut v: Vec<String> = block_on(s.list(&f, Page::default()))
+        let mut v: Vec<String> = block_on(s.list(&f, None, Page::default()))
             .unwrap()
             .value
             .unwrap()
@@ -883,7 +883,7 @@ fn export_round_trips_current_state_into_a_second_store() {
     let ack = block_on(sb.import(&stream, ImportStrategy::default())).unwrap().value.expect("an ack");
     assert!(ack.complete && ack.tallies.imported == 2, "{ack:?}");
 
-    let ids = block_on(sb.list(&Filter::default(), Page::default())).unwrap().value.unwrap();
+    let ids = block_on(sb.list(&Filter::default(), None, Page::default())).unwrap().value.unwrap();
     assert_eq!(ids.len(), 2, "both resources arrived");
     let got = block_on(sb.get(&ResourceId::head(Scope::This, Id("e2".into())), None)).unwrap().value.unwrap();
     let props: Value = serde_json::from_slice(&got.body.0).unwrap();
@@ -946,7 +946,7 @@ fn import_refuses_a_truncated_stream_before_writing_anything() {
         Err(BdpError::Unprocessable(d)) => assert!(d.contains("import"), "{d}"),
         other => panic!("expected Unprocessable for a truncated stream; got {other:?}"),
     }
-    let ids = block_on(s.list(&Filter::default(), Page::default())).unwrap().value.unwrap();
+    let ids = block_on(s.list(&Filter::default(), None, Page::default())).unwrap().value.unwrap();
     assert!(ids.is_empty(), "a refused import must leave the store untouched, found {ids:?}");
 
     // HistoryRestore is advertised false and answers not_implemented rather than faulting, so a

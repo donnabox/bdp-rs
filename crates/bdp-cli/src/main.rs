@@ -281,7 +281,10 @@ async fn run_bd<S: BdpScope>(scope: &S, cmd: Bd, store: &str) -> Result<()> {
                 None => p::Filter::default(),
             };
             let page = p::Page { after: None, from: None, limit };
-            match scope.list(&filter, page).await {
+            // `None`: `bd list` has no `--select` flag, and the selector's CLI spelling is the
+            // same unsettled question as `requestedId`'s above. `print_refs` is what this path
+            // prints, which is consistent with `list` returning refs today.
+            match scope.list(&filter, None, page).await {
                 Ok(res) if res.not_implemented => unimpl("list"),
                 Ok(res) => print_refs(res.value.unwrap_or_default()),
                 Err(e) => Err(be(e)),

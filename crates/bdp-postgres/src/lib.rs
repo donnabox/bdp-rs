@@ -1415,7 +1415,7 @@ impl BdpScope for PgScope {
                 .map(|r| ResourceId::head(Scope::This, Id(r.get::<_, String>(0).into())))
                 .collect()
         } else {
-            self.list(filter, page).await?.value.unwrap_or_default()
+            self.list(filter, None, page).await?.value.unwrap_or_default()
         };
         let scope_du = Scope::Named(ScopeName(scope.clone().into()));
         let mut count = 0u64;
@@ -1577,7 +1577,13 @@ impl BdpScope for PgScope {
     /// list — current resources in this scope (latest-rev-per-id, not deleted) matching a flat
     /// `Filter`, as pinned refs. The filter lowers to one SQL `WHERE` over the current-state
     /// CTE; `distinct on (id) ... order by ordinal desc` is the latest-rev projection.
-    async fn list(&self, filter: &Filter, page: Page) -> Result<BdpResult<Vec<ResourceId>>, BdpError> {
+    async fn list(&self, filter: &Filter, selector: Option<&Selector>, page: Page) -> Result<BdpResult<Vec<ResourceId>>, BdpError> {
+        // THE REFUSAL LIVES HERE, NOT IN THE BINDING. It was HTTP-only, so `direct` subjects
+        // accepted and ignored a selector while every `protocol` subject refused one — the same
+        // transport-dependent guarantee bdp-rs#5 was. Reads `ListCaps.selector` from this scope's
+        // own advertisement, so a scope that later offers one stops refusing by changing its
+        // capabilities rather than by someone remembering to delete this line.
+        reject_unsupported_selector(SelectorSite::List, selector, &self.capabilities())?;
         // `from` is pull-only (#470): a snapshot read refuses it rather than resuming by it.
         page.reject_from("list")?;
         // One grammar, one validation (Lydia, 2026-11-27): a field path's first segment must
@@ -2190,7 +2196,7 @@ mod tests {
         assert_eq!(ack.accepted_through, Ordinal(2));
         assert_eq!(ack.tallies.imported, 2);
         assert_eq!(ack.results.len(), 2, "one fate per offered record");
-        assert_eq!(b.list(&Filter::default(), Page::default()).await.unwrap().value.unwrap().len(), 2, "both beads imported");
+        assert_eq!(b.list(&Filter::default(), None, Page::default()).await.unwrap().value.unwrap().len(), 2, "both beads imported");
         match b.get(&ResourceId::head(Scope::This, Id("x".into())), None).await.unwrap().value.unwrap() {
             Resource { r#type: kind, body: properties, .. } => {
                 assert_eq!(kind.0.as_ref(), "Task", "kind survived the round-trip");
@@ -2318,15 +2324,15 @@ mod tests {
         // isType(bead/issue, exact:false) = the kind-path PREFIX → every bead/issue/* (indexed range scan)
         let sub = Filter(vec![ListCondition::IsType { r#type: RelativeId("bead/issue".into()), exact: false }]);
         let t = std::time::Instant::now();
-        let got = s.list(&sub, Page::default()).await.unwrap().value.unwrap();
+        let got = s.list(&sub, None, Page::default()).await.unwrap().value.unwrap();
         let dt = t.elapsed();
         assert_eq!(got.len(), n / 2, "subtype prefix matched every bead/issue/* and no bead/task");
 
         // exact:true on the leaf matches the leaves; exact:true on the interior path matches nothing stored
         let leaf = Filter(vec![ListCondition::IsType { r#type: RelativeId("bead/issue/bug".into()), exact: true }]);
-        assert_eq!(s.list(&leaf, Page::default()).await.unwrap().value.unwrap().len(), n / 2, "exact leaf");
+        assert_eq!(s.list(&leaf, None, Page::default()).await.unwrap().value.unwrap().len(), n / 2, "exact leaf");
         let interior = Filter(vec![ListCondition::IsType { r#type: RelativeId("bead/issue".into()), exact: true }]);
-        assert_eq!(s.list(&interior, Page::default()).await.unwrap().value.unwrap().len(), 0, "exact interior matches no stored bead");
+        assert_eq!(s.list(&interior, None, Page::default()).await.unwrap().value.unwrap().len(), 0, "exact interior matches no stored bead");
 
         println!("isType subtype-prefix over {n} beads: {dt:?}");
         assert!(dt < std::time::Duration::from_millis(500), "indexed prefix scan should be quick; was {dt:?}");
@@ -2345,7 +2351,7 @@ mod tests {
             field: FieldPath(vec!["body".into(), "tags".into()]),
             value: RawJson(Bytes::from(b"\"x\"".to_vec())),
         }]);
-        let r = s.list(&filter, Page::default()).await;
+        let r = s.list(&filter, None, Page::default()).await;
         match &r {
             Err(BdpError::InvalidParameter { param, .. }) => assert_eq!(param, "where"),
             other => panic!("unadvertised condition kind -> InvalidParameter; got {other:?}"),
@@ -2417,7 +2423,7 @@ mod tests {
         s.put(ResourceId::head(Scope::This, Id("b".into())), body("Task", r#"{"status":"closed"}"#), Guards::default()).await.unwrap();
         s.put(ResourceId::head(Scope::This, Id("c".into())), body("Task", r#"{"status":"open"}"#), Guards::default()).await.unwrap();
         // empty filter -> all current
-        let all = s.list(&Filter::default(), Page::default()).await.unwrap().value.unwrap();
+        let all = s.list(&Filter::default(), None, Page::default()).await.unwrap().value.unwrap();
         assert_eq!(all.len(), 3);
         assert!(all.iter().all(|r| r.rev.is_some()), "list returns pinned refs");
         // status == "open" -> a, c (ordered by id)
@@ -2426,7 +2432,7 @@ mod tests {
             op: CompareOp::Eq,
             value: RawJson(Bytes::from(r#""open""#.to_string())),
         }]);
-        let open: Vec<String> = s.list(&f, Page::default()).await.unwrap().value.unwrap()
+        let open: Vec<String> = s.list(&f, None, Page::default()).await.unwrap().value.unwrap()
             .iter().map(|r| r.id.0.to_string()).collect();
         assert_eq!(open, vec!["a".to_string(), "c".to_string()]);
     }
@@ -2438,12 +2444,12 @@ mod tests {
         s.put(ResourceId::head(Scope::This, Id("y".into())), body("Bug", "{}"), Guards::default()).await.unwrap();
         let ids = |v: Vec<ResourceId>| v.iter().map(|r| r.id.0.to_string()).collect::<Vec<_>>();
         let has = Filter(vec![ListCondition::Has { field: FieldPath(vec!["body".into(), "assignee".into()]) }]);
-        assert_eq!(ids(s.list(&has, Page::default()).await.unwrap().value.unwrap()), vec!["x".to_string()]);
+        assert_eq!(ids(s.list(&has, None, Page::default()).await.unwrap().value.unwrap()), vec!["x".to_string()]);
         let missing = Filter(vec![ListCondition::Missing { field: FieldPath(vec!["body".into(), "assignee".into()]) }]);
-        assert_eq!(ids(s.list(&missing, Page::default()).await.unwrap().value.unwrap()), vec!["y".to_string()]);
+        assert_eq!(ids(s.list(&missing, None, Page::default()).await.unwrap().value.unwrap()), vec!["y".to_string()]);
         let is_bug = Filter(vec![ListCondition::IsType { r#type: RelativeId("Bug".into()), exact: false }]);
-        assert_eq!(ids(s.list(&is_bug, Page::default()).await.unwrap().value.unwrap()), vec!["y".to_string()]);
-        let limited = s.list(&Filter::default(), Page { limit: Some(1), ..Default::default() }).await.unwrap().value.unwrap();
+        assert_eq!(ids(s.list(&is_bug, None, Page::default()).await.unwrap().value.unwrap()), vec!["y".to_string()]);
+        let limited = s.list(&Filter::default(), None, Page { limit: Some(1), ..Default::default() }).await.unwrap().value.unwrap();
         assert_eq!(limited.len(), 1);
     }
 

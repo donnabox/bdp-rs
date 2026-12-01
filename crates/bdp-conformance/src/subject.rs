@@ -26,7 +26,7 @@ pub trait Subject: Send + Sync {
     fn resolve<'a>(&'a self, refs: &'a [ResourceId], sel: Option<&'a Selector>)
         -> BoxFut<'a, R<Vec<ResolvedResource>>>;
 
-    fn list<'a>(&'a self, filter: &'a Filter, page: Page) -> BoxFut<'a, R<Vec<ResourceId>>>;
+    fn list<'a>(&'a self, filter: &'a Filter, selector: Option<&'a Selector>, page: Page) -> BoxFut<'a, R<Vec<ResourceId>>>;
 
     fn changes<'a>(&'a self, page: Page, filter: Option<&'a Filter>, sel: Option<&'a Selector>)
         -> BoxFut<'a, R<Vec<ChangeEvent>>>;
@@ -131,8 +131,8 @@ impl<S: BdpScope + ?Sized> Subject for S {
         Box::pin(BdpScope::resolve(self, refs, sel))
     }
 
-    fn list<'a>(&'a self, filter: &'a Filter, page: Page) -> BoxFut<'a, R<Vec<ResourceId>>> {
-        Box::pin(BdpScope::list(self, filter, page))
+    fn list<'a>(&'a self, filter: &'a Filter, selector: Option<&'a Selector>, page: Page) -> BoxFut<'a, R<Vec<ResourceId>>> {
+        Box::pin(BdpScope::list(self, filter, selector, page))
     }
 
     fn changes<'a>(&'a self, page: Page, filter: Option<&'a Filter>, sel: Option<&'a Selector>) -> BoxFut<'a, R<Vec<ChangeEvent>>> {

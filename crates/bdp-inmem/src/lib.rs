@@ -1454,7 +1454,13 @@ impl BdpScope for InMemScope {
 
     /// list — current resources in THIS scope (latest-rev-per-id, not deleted) matching a flat
     /// `Filter`, as pinned refs, ordered by id. Mirrors pg's current-state projection.
-    async fn list(&self, filter: &Filter, page: Page) -> Result<BdpResult<Vec<ResourceId>>, BdpError> {
+    async fn list(&self, filter: &Filter, selector: Option<&Selector>, page: Page) -> Result<BdpResult<Vec<ResourceId>>, BdpError> {
+        // THE REFUSAL LIVES HERE, NOT IN THE BINDING. It was HTTP-only, so `direct` subjects
+        // accepted and ignored a selector while every `protocol` subject refused one — the same
+        // transport-dependent guarantee bdp-rs#5 was. Reads `ListCaps.selector` from this scope's
+        // own advertisement, so a scope that later offers one stops refusing by changing its
+        // capabilities rather than by someone remembering to delete this line.
+        reject_unsupported_selector(SelectorSite::List, selector, &self.capabilities())?;
         // `from` is pull-only (#470): a snapshot read refuses it rather than resuming by it.
         page.reject_from("list")?;
         // One grammar, one validation (Lydia, 2026-11-27): a field path's first segment must
@@ -1811,7 +1817,7 @@ impl BdpScope for InMemScope {
             }
             seen
         } else {
-            self.list(filter, page).await?.value.unwrap_or_default()
+            self.list(filter, None, page).await?.value.unwrap_or_default()
         };
         let scope_du = Scope::Named(ScopeName(self.scope_name.clone().into()));
         let mut count = 0u64;

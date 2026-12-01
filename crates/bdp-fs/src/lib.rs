@@ -183,8 +183,15 @@ impl BdpScope for FsScope {
     async fn list(
         &self,
         filter: &Filter,
+        selector: Option<&Selector>,
         page: Page,
     ) -> Result<BdpResult<Vec<ResourceId>>, BdpError> {
+        // THE REFUSAL LIVES HERE, NOT IN THE BINDING. It was HTTP-only, so `direct` subjects
+        // accepted and ignored a selector while every `protocol` subject refused one — the same
+        // transport-dependent guarantee bdp-rs#5 was. Reads `ListCaps.selector` from this scope's
+        // own advertisement, so a scope that later offers one stops refusing by changing its
+        // capabilities rather than by someone remembering to delete this line.
+        reject_unsupported_selector(SelectorSite::List, selector, &self.capabilities())?;
         // `from` is pull-only (#470), and this backend was the one that HONORED it: `page_start`
         // treats it as an index offset into the id list, so `list` resumed by ordinal here while
         // inmem and postgres ignored it entirely. Refused before the store sees it.
@@ -302,7 +309,7 @@ impl BdpScope for FsScope {
             });
         }
         let cut = self.lock().export_cut();
-        let ids = self.list(filter, page).await?.value.unwrap_or_default();
+        let ids = self.list(filter, None, page).await?.value.unwrap_or_default();
         // The begin line is emitted with whatever cut the store HAS — an absent one is an empty
         // cursor rather than a fabricated hash, because a non-git store has no transaction
         // identity to resume a changefeed from.

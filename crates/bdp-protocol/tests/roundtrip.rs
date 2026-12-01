@@ -328,7 +328,7 @@ async fn list_and_the_changefeed_cross_the_wire() {
             r#type: p::RelativeId("issue".into()),
             exact: true,
         }]);
-        let ids = remote.list(&f, p::Page::default()).await.unwrap().value.unwrap();
+        let ids = remote.list(&f, None, p::Page::default()).await.unwrap().value.unwrap();
         let names: Vec<String> = ids.iter().map(|r| r.id.0.to_string()).collect();
         assert_eq!(names, vec!["a"], "the filter survived the query string: got {names:?}");
 
@@ -932,6 +932,55 @@ async fn revisions_pages_and_separates_absent_from_empty() {
     .await;
 }
 
+/// `GET /-/list?select=` IS REFUSED ON THE WIRE, and this test exists because measuring the grid
+/// showed nothing covered it.
+///
+/// THREE GUARDS SIT ON THIS ONE RULE, on three different inputs, and each is reachable alone:
+///   1. this route guard, which reads `?select=` off the request line — no in-process caller can
+///      produce that, and the grid never sends it, because `RemoteScope::list` does not serialize
+///      a selector. Covered by THIS test and by nothing else.
+///   2. `RemoteScope::list`'s local refusal, which covers the six `protocol`/`mixed` grid
+///      subjects. Measured: removing it reddens exactly those six and leaves the three `direct`
+///      ones green.
+///   3. `BdpScope::list`'s `reject_unsupported_selector`, which covers the three `direct`
+///      subjects. Measured: removing it reddens exactly those three and leaves the six others
+///      green.
+///
+/// Complementary, not redundant — the two grid runs partition the nine subjects 3 + 6 with no
+/// overlap, so neither guard is passing on the other's work. That is the test a pair of guards has
+/// to survive before both are worth keeping, and it is the test the `base`/`under` double-trim in
+/// `RequestedId` failed earlier today.
+#[tokio::test]
+async fn the_list_route_refuses_a_selector_on_the_wire() {
+    with_raw(|host| async move {
+        let r = create_proposing(&host, "lsel-1", r#"{"type":"issue","body":{}}"#).await;
+        assert_eq!(r.status, 201);
+
+        // THE CONTROL FIRST. Without it "400" is satisfied by a route that is simply broken, and
+        // the refusal below would read as a guard while proving nothing about `select`.
+        let ok = raw(&host, "GET", "/-/list", None, "").await;
+        assert_eq!(ok.status, 200, "list answers without a selector: {:?}", ok.json());
+
+        let r = raw(&host, "GET", "/-/list?select=/body", None, "").await;
+        assert_eq!(r.status, 400, "an unadvertised selector is refused: {:?}", r.json());
+        assert_eq!(r.code(), "invalid-parameter", "list declares [400] only: {:?}", r.json());
+        assert!(
+            r.json().get("detail").and_then(Value::as_str).unwrap_or_default().contains("ListCaps.selector"),
+            "the refusal names the flag the caller should read: {:?}", r.json()
+        );
+
+        // AND THE ADVERTISEMENT AGREES WITH THE BEHAVIOUR. A refusal is only correct here because
+        // the scope advertises `false`; if this flag ever reads `true` the refusal becomes the
+        // defect, which is why the guard reads the advertisement rather than restating it.
+        let doc: Value = serde_json::from_slice(&raw(&host, "GET", "/sys/capabilities", None, "").await.body).unwrap();
+        assert_eq!(
+            doc["core"]["list"]["selector"], Value::Bool(false),
+            "this test asserts a refusal, which is right only while the flag is false: {:#}", doc["core"]["list"]
+        );
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn the_revisions_route_refuses_a_selector_and_advertises_itself() {
     with_raw(|host| async move {
@@ -1053,7 +1102,7 @@ async fn import_crosses_the_wire_and_acks_each_record() {
 
         // And the resources actually arrived — an ack claiming two imports over a store that wrote
         // nothing is the failure the ack alone cannot reveal.
-        let ids = remote.list(&p::Filter::default(), p::Page::default()).await.unwrap().value.unwrap();
+        let ids = remote.list(&p::Filter::default(), None, p::Page::default()).await.unwrap().value.unwrap();
         assert_eq!(ids.len(), 2, "both resources landed: {ids:?}");
     })
     .await;
@@ -1078,7 +1127,7 @@ async fn a_dry_run_import_writes_nothing_and_still_acks() {
 
         // Nothing written is the whole contract of a dry run, and the tally cannot attest to it —
         // the ack looks identical to a real import's.
-        let ids = remote.list(&p::Filter::default(), p::Page::default()).await.unwrap().value.unwrap();
+        let ids = remote.list(&p::Filter::default(), None, p::Page::default()).await.unwrap().value.unwrap();
         assert!(ids.is_empty(), "dryRun must write nothing, found {ids:?}");
     })
     .await;
@@ -1493,7 +1542,7 @@ async fn a_list_page_can_actually_be_resumed() {
         // and fails as the suite grows, and the failure then reads as a binding bug. A derived
         // bound cannot drift from the thing it bounds.
         let whole: Vec<String> = remote
-            .list(&p::Filter::default(), p::Page::default())
+            .list(&p::Filter::default(), None, p::Page::default())
             .await
             .unwrap()
             .value
@@ -1512,7 +1561,7 @@ async fn a_list_page_can_actually_be_resumed() {
         // Bounded so an IGNORED cursor fails with a diagnostic instead of looping forever — a
         // non-terminating test reports nothing at all.
         for step in 0..whole.len() {
-            let res = remote.list(&p::Filter::default(), page.clone()).await.unwrap();
+            let res = remote.list(&p::Filter::default(), None, page.clone()).await.unwrap();
             let batch = res.value.expect("a page");
             assert_eq!(batch.len(), 1, "step {step}");
             seen.push(batch[0].id.0.to_string());

@@ -71,7 +71,7 @@ fn list_returns_matching_ids<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a,
             op: CompareOp::Eq,
             value: raw(json!(marker)),
         }]);
-        let ids = tri!(need(s.list(&filter, Page::default()).await, "list"));
+        let ids = tri!(need(s.list(&filter, None, Page::default()).await, "list"));
         let mut got: Vec<String> = ids.iter().map(|r| r.id.0.to_string()).collect();
         got.sort();
         let mut want = vec![a.id.0.to_string(), b.id.0.to_string()];
@@ -97,7 +97,7 @@ fn list_conjunction_filter<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, O
             ListCondition::Compare { field: fp(&["body", "marker"]), op: CompareOp::Eq, value: raw(json!(marker)) },
             ListCondition::Compare { field: fp(&["body", "status"]), op: CompareOp::Eq, value: raw(json!("open")) },
         ]);
-        let ids = tri!(need(s.list(&filter, Page::default()).await, "list"));
+        let ids = tri!(need(s.list(&filter, None, Page::default()).await, "list"));
         match ids.as_slice() {
             [only] if only.id == open.id => Outcome::Pass,
             other => Outcome::Fail(format!("conjunction filter returned {:?}, expected [{:?}]", other, open.id)),
@@ -213,7 +213,7 @@ fn filter_addresses_named_roots<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<
                 marker_cond.clone(),
                 ListCondition::Compare { field: fp(path), op: CompareOp::Eq, value: raw(want.clone()) },
             ]);
-            let ids = tri!(need(s.list(&filter, Page::default()).await, &format!("list(root {label})")));
+            let ids = tri!(need(s.list(&filter, None, Page::default()).await, &format!("list(root {label})")));
             if !ids.iter().any(|i| i.id == rid.id) {
                 return Outcome::Fail(format!(
                     "a filter on the `{label}` root did not reach the resource. #468 makes it \
@@ -238,7 +238,7 @@ fn filter_addresses_named_roots<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<
             marker_cond.clone(),
             ListCondition::Missing { field: fp(&["retired"]) },
         ]);
-        let ids = tri!(need(s.list(&live, Page::default()).await, "list(missing retired)"));
+        let ids = tri!(need(s.list(&live, None, Page::default()).await, "list(missing retired)"));
         if !ids.iter().any(|i| i.id == rid.id) {
             return Outcome::Fail(format!(
                 "`missing [\"retired\"]` did not reach a LIVE resource. `retired?: bool` is \
@@ -335,7 +335,7 @@ fn filter_root_set_is_closed<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a,
         //    of nine subjects over a wire member nobody has ruled yet. The CODE is the conformance
         //    surface; `param` is a local nicety until 0.2.4 says otherwise.
         for bad in [vec!["status"], vec!["nonsense"], vec!["rev"]] {
-            match s.list(&eq(&bad, json!("open")), Page::default()).await {
+            match s.list(&eq(&bad, json!("open")), None, Page::default()).await {
                 Err(BdpError::InvalidParameter { .. }) => {}
                 other => {
                     return Outcome::Fail(format!(
@@ -350,7 +350,7 @@ fn filter_root_set_is_closed<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a,
 
         // 2. `["id"]` is a VALID root, so it must not fault — and it must name the identity, so it
         //    must not match the body member either. Both halves, separately.
-        let got = tri!(need(s.list(&eq(&["id"], json!(shadow.clone())), Page::default()).await, "list(id)"));
+        let got = tri!(need(s.list(&eq(&["id"], json!(shadow.clone())), None, Page::default()).await, "list(id)"));
         if got.iter().any(|i| i.id == rid.id) {
             return Outcome::Fail(format!(
                 "a filter on `[\"id\"]` matched the BODY member `id` ({shadow:?}). #468: it \
@@ -378,7 +378,7 @@ fn filter_root_set_is_closed<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a,
             ListCondition::Compare { field: fp(&["body", "marker"]), op: CompareOp::Eq, value: raw(json!(marker)) },
             ListCondition::Missing { field: fp(&["retired"]) },
         ]);
-        let ids = tri!(need(s.list(&live, Page::default()).await, "list(missing retired)"));
+        let ids = tri!(need(s.list(&live, None, Page::default()).await, "list(missing retired)"));
         if !ids.iter().any(|i| i.id == rid.id) {
             return Outcome::Fail(format!(
                 "`missing [\"retired\"]` did not select a LIVE resource whose BODY carries \
@@ -412,7 +412,7 @@ fn filter_root_set_is_closed<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a,
                 ListCondition::Compare { field: fp(&["body", "marker"]), op: CompareOp::Eq, value: raw(json!(marker)) },
                 ListCondition::Compare { field: fp(path), op: CompareOp::Eq, value: raw(json!(want)) },
             ]);
-            let ids = tri!(need(s.list(&f, Page::default()).await, &format!("list({label} shadowed)")));
+            let ids = tri!(need(s.list(&f, None, Page::default()).await, &format!("list({label} shadowed)")));
             if !ids.iter().any(|i| i.id == rid.id) {
                 return Outcome::Fail(format!(
                     "a filter on `{label}` did not match {want:?} — the value this subject's own \
@@ -521,7 +521,7 @@ fn filter_root_fault_on_write_precondition<'a>(s: &'a dyn Subject, ctx: &'a Ctx)
 /// One case per site, each gated by its own capability, so a subject that does not offer the read
 /// reports a SKIP rather than passing because the site is absent.
 fn from_rejected_by_list<'a>(s: &'a dyn Subject, _ctx: &'a Ctx) -> BoxFut<'a, Outcome> {
-    Box::pin(async move { from_must_fault(s.list(&Filter(vec![]), ordinal_page()).await.map(|_| ()), "list") })
+    Box::pin(async move { from_must_fault(s.list(&Filter(vec![]), None, ordinal_page()).await.map(|_| ()), "list") })
 }
 
 fn from_rejected_by_revisions<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome> {
@@ -611,7 +611,7 @@ fn list_paging_limit<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome
             op: CompareOp::Eq,
             value: raw(json!(marker)),
         }]);
-        let page1 = tri!(need(s.list(&filter, Page { after: None, from: None, limit: Some(1) }).await, "list limit=1"));
+        let page1 = tri!(need(s.list(&filter, None, Page { after: None, from: None, limit: Some(1) }).await, "list limit=1"));
         if page1.len() != 1 {
             return Outcome::Fail(format!("limit=1 returned {} ids, expected 1", page1.len()));
         }
@@ -627,6 +627,70 @@ fn list_paging_limit<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome
 // ---- changes -----------------------------------------------------------------
 
 /// the changefeed records a put as a create/update event for that subject.
+/// AN ADVERTISED-FALSE SELECTOR ON `list` MUST BE REFUSED, NOT SILENTLY DROPPED — and until
+/// 2026-11-30 this case could not be written.
+///
+/// `BdpScope::list` took no selector parameter, so the refusal lived only in the HTTP binding.
+/// That made the guarantee transport-dependent in the one direction the grid could not see: every
+/// `protocol` and `mixed` subject refused correctly because the binding was in the path, while
+/// every `direct` subject accepted-and-ignored — and the grid drives the TRAIT, so it could not
+/// express the input at all. The binding's own comment named the weakness and named the fix as a
+/// trait-surface change held with Lydia. Donna lifted the hold; this is the case that was waiting
+/// for it.
+///
+/// BOTH DIRECTIONS, read from the advertisement rather than from today's value of it: false must
+/// refuse, true must not. Modelled on `changes-refuses-unadvertised-options`, which exists because
+/// the identical silent drop was green across 230 unit tests and 513 grid cases.
+///
+/// The problem code is NOT pinned, for the same reason that case does not pin one: a refusal of any
+/// kind is the property under test and the silent 200 is the defect.
+fn list_refuses_an_unadvertised_selector<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome> {
+    Box::pin(async move {
+        let x = ctx.rid("lsel");
+        tri!(need(s.put(x.clone(), ctx.body("issue", json!({"n": 1}), json!({})), Guards::default()).await, "put"));
+
+        let caps = s.capabilities();
+        let advertised = match caps.iter().find_map(|c| match c {
+            PrimitiveCapabilities::List(l) => Some(l.selector),
+            _ => None,
+        }) {
+            Some(v) => v,
+            None => return Outcome::Skip("list not advertised".into()),
+        };
+
+        let sel = Selector(RawJson(Bytes::from_static(br#"["/body"]"#)));
+        // A CONTROL, and it is what stops this case passing on a subject that refuses every list.
+        // Without it "refused" is satisfied by a store that is simply broken, and the assertion
+        // below would read as a guard while testing nothing about the selector at all.
+        tri!(need(s.list(&Filter::default(), None, Page::default()).await, "list without a selector"));
+
+        let refused = match s.list(&Filter::default(), Some(&sel), Page::default()).await {
+            Ok(br) if br.not_implemented => {
+                return Outcome::Fail("list: advertised but returned not_implemented".into())
+            }
+            Ok(_) => false,
+            Err(_) => true,
+        };
+
+        if !advertised && !refused {
+            return Outcome::Fail(
+                "`ListCaps.selector` is advertised FALSE and a selector was ACCEPTED — silently \
+                 dropped, not refused. The caller gets 200 and unprojected bodies with no \
+                 indication their `select` was ignored (core.lumen:1654)."
+                    .into(),
+            );
+        }
+        if advertised && refused {
+            return Outcome::Fail(
+                "`ListCaps.selector` is advertised TRUE and a selector was REFUSED — a client \
+                 reads the advertisement and is then denied."
+                    .into(),
+            );
+        }
+        Outcome::Pass
+    })
+}
+
 /// AN ADVERTISED-FALSE CHANGEFEED OPTION MUST BE REFUSED, NOT SILENTLY DROPPED.
 ///
 /// `ChangesCaps`/`PullCaps` carry FOUR flags and two of them are request options: `filter` and
@@ -803,6 +867,11 @@ pub fn cases() -> Vec<Case> {
             id: "query/changes-ordinals-monotonic",
             requires: r(&[Put]).any_of(&[Changes, Pull]),
             run: changes_ordinals_monotonic,
+        },
+        Case {
+            id: "query/list-refuses-an-unadvertised-selector",
+            requires: r(&[List, Put]),
+            run: list_refuses_an_unadvertised_selector,
         },
         Case {
             id: "query/changes-refuses-unadvertised-options",

@@ -1697,7 +1697,31 @@ pub trait BdpScope: Send + Sync {
         Ok(BdpResult::not_implemented())
     }
 
-    async fn list(&self, _filter: &Filter, _page: Page)
+    /// list — the scope's current resources matching a flat `Filter`, as pinned refs.
+    ///
+    /// `selector` IS A PARAMETER HERE, and it was not until 2026-11-30. The refusal for an
+    /// unadvertised selector lived only in the HTTP binding, which made the guarantee
+    /// TRANSPORT-DEPENDENT: every `protocol` and `mixed` subject refused correctly while `direct`
+    /// accepted and ignored. `Subject` is a blanket impl over this trait precisely so in-process
+    /// driving is supported, so a guarantee like this has to live at the trait. This is the same
+    /// defect `revisions` had and the same fix — bdp-rs#5, found by Connie on one store behind two
+    /// transports, which a direct-only suite would have found and a protocol-only suite would have
+    /// called conformant.
+    ///
+    /// Pass it to [`reject_unsupported_selector`] with [`SelectorSite::List`], which reads
+    /// `ListCaps.selector` from this scope's own advertisement rather than restating today's value
+    /// of it: a scope that later advertises one stops refusing by changing its capabilities.
+    ///
+    /// WHAT A HONOURED SELECTOR RETURNS IS NOT SETTLED, and this signature deliberately does not
+    /// decide it. `list` is `snapshot<Resource>` in the spec and `select` is "projection applied to
+    /// each result"; `revisions` — declared "list-shaped like `list`" — says `select` "controls
+    /// payload (ids-only vs full representations)". Under that reading refs are the DEFAULT payload
+    /// (what this returns, and what the spec repo's own subject returns) and a selector upgrades
+    /// them, which `Vec<ResourceId>` cannot express. No scope advertises `ListCaps.selector`, so
+    /// the refusal is the whole behaviour today and nothing here is unreachable; the return shape
+    /// is a question for the spec, asked rather than guessed, because guessing it would put this
+    /// binding's wire at odds with the other implementation's.
+    async fn list(&self, _filter: &Filter, _selector: Option<&Selector>, _page: Page)
         -> Result<BdpResult<Vec<ResourceId>>, BdpError> {
         Ok(BdpResult::not_implemented())
     }

@@ -304,16 +304,22 @@ impl<S: BdpScope> Server<S> {
         // restating today's value of it: a scope that later advertises a list selector gets the
         // honouring path by changing its capabilities, not by remembering to delete this.
         //
-        // THIS GUARD IS ROUTE-ONLY AND THAT IS A KNOWN WEAKNESS, stated rather than left for
-        // someone to discover. `BdpScope::list` takes NO selector parameter, so unlike `get`,
-        // `resolve`, `revisions` and `export` the refusal cannot live at the trait and is not
-        // portable across transports — a non-HTTP caller reaching the trait directly still gets no
-        // refusal, and the grid cannot exercise this one because the grid goes through the trait.
-        // My own roundtrip comment warns about exactly this shape ("the bdp-rs#5 defect was a guard
-        // that lived only in the binding"). Refusing in the binding is still required — the rule
-        // forbids the silent success, and the binding is the only place that can see the parameter
-        // today — but the durable fix is a selector parameter on the trait's `list`, which is a
-        // trait-surface change and is with Lydia.
+        // THE ROUTE-ONLY WEAKNESS IS CLOSED, and this guard stays — the two are not duplicates.
+        //
+        // It used to say the refusal "is not portable across transports — a non-HTTP caller
+        // reaching the trait directly still gets no refusal, and the grid cannot exercise this one
+        // because the grid goes through the trait", and that the durable fix was a selector
+        // parameter on the trait's `list`. Donna lifted the hold on that signature change on
+        // 2026-11-30; `BdpScope::list` now takes one and refuses through
+        // `reject_unsupported_selector(SelectorSite::List, ..)`, so the `direct` subjects are
+        // covered and the grid can reach it.
+        //
+        // KEEPING BOTH IS NOT THE SHADOWED-GUARD DEFECT. The two read DIFFERENT INPUTS on
+        // DIFFERENT PATHS: this one sees `?select=` on the request line, which no in-process
+        // caller can produce, and the trait's sees the `Option<&Selector>` argument, which no HTTP
+        // request can produce — because this binding has no selector PARSER, and passes `None`
+        // down a few lines below. Breaking either leaves a reachable silent success, which is the
+        // test a pair of guards has to pass before both are worth having.
         if req.query.contains_key("select") {
             let advertised = self.scope.capabilities().iter().any(|c| {
                 matches!(c, p::PrimitiveCapabilities::List(l) if l.selector)
@@ -342,7 +348,11 @@ impl<S: BdpScope> Server<S> {
             Err(resp) => return resp,
         };
         let limit = page.limit;
-        match self.scope.list(&filter, page).await {
+        // `None`, NOT the request's `select`: nothing in this binding parses a selector off the
+        // wire (every `"select"` site here refuses on PRESENCE alone, and so does the client), so
+        // there is no value to forward. The day a scope advertises `ListCaps.selector` the wire
+        // encoding has to be settled first — the same question the `changes` site sends to Lydia.
+        match self.scope.list(&filter, None, page).await {
             Ok(res) if res.not_implemented => not_offered("list is not implemented by this scope"),
             Ok(res) => {
                 let ids = res.value.unwrap_or_default();

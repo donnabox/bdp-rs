@@ -402,8 +402,29 @@ impl BdpScope for RemoteScope {
     async fn list(
         &self,
         filter: &p::Filter,
+        selector: Option<&p::Selector>,
         page: p::Page,
     ) -> Result<p::BdpResult<Vec<p::ResourceId>>, p::BdpError> {
+        // REFUSED LOCALLY, for the same reason as the `revisions`, `export` and `changes` sites in
+        // this file: no client here has ever serialized a selector, so sending `select=` would mean
+        // INVENTING A WIRE ENCODING, and `do_list` only tests `contains_key("select")` without
+        // parsing a value. That is a protocol question for Lydia, not a gap to fill in a client.
+        //
+        // The alternative is the defect this parameter exists to remove. `list` took no selector
+        // until today, so a caller driving a `RemoteScope` in process could pass one nowhere —
+        // and the moment the parameter arrives, the easy thing is `let _ = selector;`, which is
+        // precisely the silent drop that cost the `changes` path a 200 over the whole feed.
+        //
+        // Still HARDCODED rather than read from `ListCaps.selector`, exactly like its siblings: a
+        // peer advertising `selector: true` would be refused by this client. That derivation is
+        // the #461 move and it is the same cell going to Lydia.
+        if selector.is_some() {
+            return Err(p::BdpError::InvalidParameter {
+                param: "select".into(),
+                detail: "this client does not serialize a selector on `list`; re-send without it"
+                    .into(),
+            });
+        }
         let mut q = Vec::new();
         if !filter.0.is_empty() {
             q.push(format!("where={}", pct_encode(&crate::wire::filter_to_json(filter))));

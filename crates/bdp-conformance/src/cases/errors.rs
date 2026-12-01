@@ -618,7 +618,7 @@ fn list_over_limit_condition<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a,
             }]),
         };
 
-        match s.list(&filter, Page::default()).await {
+        match s.list(&filter, None, Page::default()).await {
             // `param` names the Filter the caller sent, matching the field-path refusals. A
             // direct subject carries "where"; a protocol subject arrives with `param` EMPTY,
             // because the Problem has no `param` member and `client.rs` rebuilds from `detail`.

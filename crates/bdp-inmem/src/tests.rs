@@ -304,7 +304,7 @@ async fn apply_multi_write_commits_together() {
     let refs = s.apply(&writes).await.unwrap().value.unwrap();
     assert_eq!(refs.len(), 2);
     assert!(refs.iter().all(|r| r.rev.is_some()));
-    assert_eq!(s.list(&Filter::default(), Page::default()).await.unwrap().value.unwrap().len(), 2);
+    assert_eq!(s.list(&Filter::default(), None, Page::default()).await.unwrap().value.unwrap().len(), 2);
 }
 
 #[tokio::test]
@@ -375,10 +375,10 @@ async fn pinned_rev_get_is_time_travel() {
 async fn volatility_fresh_scope_is_empty_and_scopes_isolate() {
     let s1 = InMemScope::new("alpha");
     s1.put(ResourceId::head(Scope::This, Id("x".into())), body("Task", "{}"), Guards::default()).await.unwrap();
-    assert_eq!(s1.list(&Filter::default(), Page::default()).await.unwrap().value.unwrap().len(), 1);
+    assert_eq!(s1.list(&Filter::default(), None, Page::default()).await.unwrap().value.unwrap().len(), 1);
     // a separate scope (= a separate RAM store) sees nothing — ephemeral, local, isolated
     let s2 = InMemScope::new("beta");
-    assert!(s2.list(&Filter::default(), Page::default()).await.unwrap().value.unwrap().is_empty());
+    assert!(s2.list(&Filter::default(), None, Page::default()).await.unwrap().value.unwrap().is_empty());
     assert!(matches!(s2.get(&ResourceId::head(Scope::This, Id("x".into())), None).await, Err(BdpError::NotFound(_))));
 }
 
@@ -396,7 +396,7 @@ async fn list_empty_and_compare() {
     s.put(ResourceId::head(Scope::This, Id("a".into())), body("Task", r#"{"status":"open"}"#), Guards::default()).await.unwrap();
     s.put(ResourceId::head(Scope::This, Id("b".into())), body("Task", r#"{"status":"closed"}"#), Guards::default()).await.unwrap();
     s.put(ResourceId::head(Scope::This, Id("c".into())), body("Task", r#"{"status":"open"}"#), Guards::default()).await.unwrap();
-    let all = s.list(&Filter::default(), Page::default()).await.unwrap().value.unwrap();
+    let all = s.list(&Filter::default(), None, Page::default()).await.unwrap().value.unwrap();
     assert_eq!(all.len(), 3);
     assert!(all.iter().all(|r| r.rev.is_some()), "list returns pinned refs");
     let f = Filter(vec![ListCondition::Compare {
@@ -404,7 +404,7 @@ async fn list_empty_and_compare() {
         op: CompareOp::Eq,
         value: RawJson(Bytes::from(r#""open""#.to_string())),
     }]);
-    assert_eq!(ids(s.list(&f, Page::default()).await.unwrap().value.unwrap()), vec!["a".to_string(), "c".to_string()]);
+    assert_eq!(ids(s.list(&f, None, Page::default()).await.unwrap().value.unwrap()), vec!["a".to_string(), "c".to_string()]);
 }
 
 #[tokio::test]
@@ -420,8 +420,8 @@ async fn list_excludes_deleted_and_shows_latest() {
         value: RawJson(Bytes::from(r#""closed""#.to_string())),
     }]);
     // a's latest is closed (matches); b is deleted (excluded)
-    assert_eq!(ids(s.list(&open, Page::default()).await.unwrap().value.unwrap()), vec!["a".to_string()]);
-    assert_eq!(ids(s.list(&Filter::default(), Page::default()).await.unwrap().value.unwrap()), vec!["a".to_string()]);
+    assert_eq!(ids(s.list(&open, None, Page::default()).await.unwrap().value.unwrap()), vec!["a".to_string()]);
+    assert_eq!(ids(s.list(&Filter::default(), None, Page::default()).await.unwrap().value.unwrap()), vec!["a".to_string()]);
 }
 
 #[tokio::test]
@@ -430,19 +430,19 @@ async fn list_has_missing_matches_type_limit() {
     s.put(ResourceId::head(Scope::This, Id("x".into())), body("Task", r#"{"assignee":"kai","title":"Fix the Login"}"#), Guards::default()).await.unwrap();
     s.put(ResourceId::head(Scope::This, Id("y".into())), body("Bug", "{}"), Guards::default()).await.unwrap();
     let has = Filter(vec![ListCondition::Has { field: FieldPath(vec!["body".into(), "assignee".into()]) }]);
-    assert_eq!(ids(s.list(&has, Page::default()).await.unwrap().value.unwrap()), vec!["x".to_string()]);
+    assert_eq!(ids(s.list(&has, None, Page::default()).await.unwrap().value.unwrap()), vec!["x".to_string()]);
     let missing = Filter(vec![ListCondition::Missing { field: FieldPath(vec!["body".into(), "assignee".into()]) }]);
-    assert_eq!(ids(s.list(&missing, Page::default()).await.unwrap().value.unwrap()), vec!["y".to_string()]);
+    assert_eq!(ids(s.list(&missing, None, Page::default()).await.unwrap().value.unwrap()), vec!["y".to_string()]);
     let is_bug = Filter(vec![ListCondition::IsType { r#type: RelativeId("Bug".into()), exact: false }]);
-    assert_eq!(ids(s.list(&is_bug, Page::default()).await.unwrap().value.unwrap()), vec!["y".to_string()]);
+    assert_eq!(ids(s.list(&is_bug, None, Page::default()).await.unwrap().value.unwrap()), vec!["y".to_string()]);
     // case-insensitive substring match
     let m = Filter(vec![ListCondition::Matches {
         field: FieldPath(vec!["body".into(), "title".into()]),
         pattern: "login".into(),
         using: MatchKind::Substring,
     }]);
-    assert_eq!(ids(s.list(&m, Page::default()).await.unwrap().value.unwrap()), vec!["x".to_string()]);
-    let limited = s.list(&Filter::default(), Page { limit: Some(1), ..Default::default() }).await.unwrap().value.unwrap();
+    assert_eq!(ids(s.list(&m, None, Page::default()).await.unwrap().value.unwrap()), vec!["x".to_string()]);
+    let limited = s.list(&Filter::default(), None, Page { limit: Some(1), ..Default::default() }).await.unwrap().value.unwrap();
     assert_eq!(limited.len(), 1);
 }
 
@@ -457,11 +457,11 @@ async fn istype_subtype_prefix() {
     }
     s.apply(&writes).await.unwrap();
     let sub = Filter(vec![ListCondition::IsType { r#type: RelativeId("bead/issue".into()), exact: false }]);
-    assert_eq!(s.list(&sub, Page::default()).await.unwrap().value.unwrap().len(), n / 2, "subtype prefix matched every bead/issue/*");
+    assert_eq!(s.list(&sub, None, Page::default()).await.unwrap().value.unwrap().len(), n / 2, "subtype prefix matched every bead/issue/*");
     let leaf = Filter(vec![ListCondition::IsType { r#type: RelativeId("bead/issue/bug".into()), exact: true }]);
-    assert_eq!(s.list(&leaf, Page::default()).await.unwrap().value.unwrap().len(), n / 2, "exact leaf");
+    assert_eq!(s.list(&leaf, None, Page::default()).await.unwrap().value.unwrap().len(), n / 2, "exact leaf");
     let interior = Filter(vec![ListCondition::IsType { r#type: RelativeId("bead/issue".into()), exact: true }]);
-    assert_eq!(s.list(&interior, Page::default()).await.unwrap().value.unwrap().len(), 0, "exact interior matches no stored bead");
+    assert_eq!(s.list(&interior, None, Page::default()).await.unwrap().value.unwrap().len(), 0, "exact interior matches no stored bead");
 }
 
 #[tokio::test]
@@ -474,7 +474,7 @@ async fn list_unadvertised_condition_is_limit_exceeded() {
         field: FieldPath(vec!["body".into(), "tags".into()]),
         value: RawJson(Bytes::from(b"\"x\"".to_vec())),
     }]);
-    let r = s.list(&filter, Page::default()).await;
+    let r = s.list(&filter, None, Page::default()).await;
     // Asserts the PARAM, not just the variant: a refusal that arrives for some other reason
     // would have satisfied the old variant-only check. 400 `invalid-parameter` per ea2495c6 + ae703386.
     match &r {
@@ -650,7 +650,7 @@ async fn export_import_roundtrip_set_current() {
         "one fate per offered record, in stream order"
     );
 
-    assert_eq!(b.list(&Filter::default(), Page::default()).await.unwrap().value.unwrap().len(), 2, "both beads imported");
+    assert_eq!(b.list(&Filter::default(), None, Page::default()).await.unwrap().value.unwrap().len(), 2, "both beads imported");
     match b.get(&ResourceId::head(Scope::This, Id("x".into())), None).await.unwrap().value.unwrap() {
         Resource { r#type: kind, body: properties, .. } => {
             assert_eq!(kind.0.as_ref(), "Task", "kind survived the round-trip");
@@ -736,7 +736,7 @@ async fn apply_rollback_restores_edges_and_allocated_ids() {
     assert!(matches!(r, Err(BdpError::Conflict(ConstraintViolation::Cycle { .. }))), "got {r:?}");
     // FULL rollback: the allocated-id create is gone (no dangling index), A's edge is still A->B,
     // and the changefeed holds only the original put.
-    assert_eq!(s.list(&Filter::default(), Page::default()).await.unwrap().value.unwrap().len(), 1, "only A survives");
+    assert_eq!(s.list(&Filter::default(), None, Page::default()).await.unwrap().value.unwrap().len(), 1, "only A survives");
     assert_eq!(s.edges_from("A"), vec![("dependsOn".to_string(), "B".to_string(), "dependsOn".to_string())], "A's edge restored to A->B");
     assert_eq!(s.changes(Page::default(), None, None).await.unwrap().value.unwrap().len(), 1, "only the original put in the log");
 }
@@ -1087,7 +1087,7 @@ async fn a_field_paths_first_segment_must_be_an_addressable_root() {
     //    old fall-through resolved it happily. A client that forgot the `body` prefix now learns
     //    so instead of silently filtering on nothing.
     for bad in [vec!["nonsense"], vec!["status"], vec!["rev"], vec!["updatedAt"]] {
-        let r = s.list(&cmp(&bad, "SHADOW"), Page::default()).await;
+        let r = s.list(&cmp(&bad, "SHADOW"), None, Page::default()).await;
         assert!(
             matches!(r, Err(BdpError::InvalidParameter { ref param, .. }) if param == "where"),
             "{bad:?} is not an addressable root and must fault; got {r:?}"
@@ -1099,12 +1099,12 @@ async fn a_field_paths_first_segment_must_be_an_addressable_root() {
     //    in the evaluator still shows up here.
     for root in ["id", "authority", "type", "body", "metadata", "provenance", "createdAt",
                  "storageClass", "retired"] {
-        let r = s.list(&cmp(&[root], "no-such-value"), Page::default()).await;
+        let r = s.list(&cmp(&[root], "no-such-value"), None, Page::default()).await;
         assert!(r.is_ok(), "`{root}` is an envelope field and must not fault; got {r:?}");
     }
 
     // 3. THE ANTI-SHADOWING ARM. `["id"]` must not match the body's `id` member...
-    let shadow = s.list(&cmp(&["id"], "SHADOW"), Page::default()).await
+    let shadow = s.list(&cmp(&["id"], "SHADOW"), None, Page::default()).await
         .expect("`id` is a valid root and must not fault").value.unwrap();
     assert!(
         shadow.is_empty(),
@@ -1112,20 +1112,20 @@ async fn a_field_paths_first_segment_must_be_an_addressable_root() {
          matching \"SHADOW\" means the body fall-through is still live: {shadow:?}"
     );
     // ...and must name the identity, which is the object `{id, rev}` on the wire.
-    let ident = s.list(&cmp(&["id", "id"], "fp-a"), Page::default()).await.unwrap().value.unwrap();
+    let ident = s.list(&cmp(&["id", "id"], "fp-a"), None, Page::default()).await.unwrap().value.unwrap();
     assert_eq!(ident.len(), 1, "`[\"id\",\"id\"]` names the resource's own id");
 
     // 4. VALID ROOT, ABSENT SUB-MEMBER → ordinary no-match, NOT a fault. Asserted on a root that
     //    EXISTS (`body`) and on one this resource simply has nothing under, so the no-match arm is
     //    not accidentally relying on the root being populated.
     for absent in [vec!["body", "nonexistent"], vec!["metadata", "nope"], vec!["id", "scope"]] {
-        let none = s.list(&cmp(&absent, "x"), Page::default()).await
+        let none = s.list(&cmp(&absent, "x"), None, Page::default()).await
             .expect("a valid root with an absent member must not fault").value.unwrap();
         assert!(none.is_empty(), "{absent:?} simply matches nothing: {none:?}");
     }
 
     // 5. ...and a valid rooted path still works, so the validation is not refusing everything.
-    let hit = s.list(&cmp(&["body", "status"], "open"), Page::default()).await.unwrap().value.unwrap();
+    let hit = s.list(&cmp(&["body", "status"], "open"), None, Page::default()).await.unwrap().value.unwrap();
     assert_eq!(hit.len(), 1, "a rooted path still matches");
 
     // 6. ONE GRAMMAR, ONE VALIDATION — #468 names the three sites in one breath (*"The same grammar
@@ -1193,7 +1193,7 @@ async fn a_filter_matches_the_value_the_read_returned() {
         ("storageClass", vec!["storageClass"], "durable".to_string()),
     ];
     for (name, path, value) in cases {
-        let got = s.list(&eq(&path, &value), Page::default()).await
+        let got = s.list(&eq(&path, &value), None, Page::default()).await
             .unwrap_or_else(|e| panic!("{name} must not fault: {e:?}"))
             .value.unwrap();
         assert_eq!(
@@ -1210,6 +1210,7 @@ async fn a_filter_matches_the_value_the_read_returned() {
     // which would make `missing ["retired"]` select nothing at all.
     let live = s.list(
         &Filter(vec![ListCondition::Missing { field: FieldPath(vec!["retired".into()]) }]),
+        None,
         Page::default(),
     ).await.unwrap().value.unwrap();
     assert_eq!(live.len(), 1, "a live revision carries no `retired` key: {live:?}");
@@ -1249,19 +1250,19 @@ async fn istype_is_root_exempt_without_exempting_the_rest_of_the_filter() {
     };
 
     // 1. alone: no fault, and it still matches on the type path
-    let hit = s.list(&Filter(vec![istype()]), Page::default()).await
+    let hit = s.list(&Filter(vec![istype()]), None, Page::default()).await
         .expect("`isType` has no FieldPath, so it has no root to reject")
         .value.unwrap();
     assert_eq!(hit.len(), 1, "isType still matches by type path");
 
     // 2. mixed with a rooted path: no fault
-    s.list(&Filter(vec![istype(), rooted()]), Page::default()).await
+    s.list(&Filter(vec![istype(), rooted()]), None, Page::default()).await
         .expect("a rooted path beside `isType` is fine");
 
     // 3. THE ARM THAT GUARDS THE SKIP: an unrooted path beside `isType` must still fault, in
     //    either order, so `isType` exempts ITSELF and not the filter.
     for conds in [vec![istype(), unrooted()], vec![unrooted(), istype()]] {
-        let r = s.list(&Filter(conds), Page::default()).await;
+        let r = s.list(&Filter(conds), None, Page::default()).await;
         assert!(
             matches!(r, Err(BdpError::InvalidParameter { .. })),
             "`isType` must not short-circuit validation of the other conditions; got {r:?}"

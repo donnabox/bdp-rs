@@ -114,7 +114,7 @@ async fn capability_checks(s: &dyn Subject, caps: &CapSet, ctx: &Ctx) -> Vec<(St
                 let rid = ctx.rid("p");
                 pick(adv, &s.resolve(std::slice::from_ref(&rid), None).await)
             }
-            List => pick(adv, &s.list(&Filter::default(), Page::default()).await),
+            List => pick(adv, &s.list(&Filter::default(), None, Page::default()).await),
             Changes => pick(adv, &s.changes(Page::default(), None, None).await),
             Create => {
                 let id = if caps.create_server_id() { None } else { Some(RequestedId::Exact(ctx.id("p"))) };
