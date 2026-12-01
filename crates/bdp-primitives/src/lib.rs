@@ -1697,7 +1697,7 @@ pub trait BdpScope: Send + Sync {
         Ok(BdpResult::not_implemented())
     }
 
-    /// list — the scope's current resources matching a flat `Filter`, as pinned refs.
+    /// list — the scope's current resources matching a flat `Filter`, as representations.
     ///
     /// `selector` IS A PARAMETER HERE, and it was not until 2026-11-30. The refusal for an
     /// unadvertised selector lived only in the HTTP binding, which made the guarantee
@@ -1712,17 +1712,35 @@ pub trait BdpScope: Send + Sync {
     /// `ListCaps.selector` from this scope's own advertisement rather than restating today's value
     /// of it: a scope that later advertises one stops refusing by changing its capabilities.
     ///
-    /// WHAT A HONOURED SELECTOR RETURNS IS NOT SETTLED, and this signature deliberately does not
-    /// decide it. `list` is `snapshot<Resource>` in the spec and `select` is "projection applied to
-    /// each result"; `revisions` — declared "list-shaped like `list`" — says `select` "controls
-    /// payload (ids-only vs full representations)". Under that reading refs are the DEFAULT payload
-    /// (what this returns, and what the spec repo's own subject returns) and a selector upgrades
-    /// them, which `Vec<ResourceId>` cannot express. No scope advertises `ListCaps.selector`, so
-    /// the refusal is the whole behaviour today and nothing here is unreachable; the return shape
-    /// is a question for the spec, asked rather than guessed, because guessing it would put this
-    /// binding's wire at odds with the other implementation's.
+    /// THE RETURN SHAPE IS NOW THE SPEC'S, not this lane's reading of it. This returned
+    /// `Vec<ResourceId>` — pinned refs — and the doc here recorded the element type as an open
+    /// question, on the grounds that `revisions` is declared "list-shaped like `list`" and its
+    /// `select` "controls payload (ids-only vs full representations)", which reads as though refs
+    /// were the default payload a selector upgrades. That inference was BACKWARDS: `ids-only`
+    /// occurs twice in core.lumen and both are on `revisions`, so "list-shaped" describes the PAGE
+    /// shape and never the payload rule.
+    ///
+    /// bdp#487 settled it and merged (spec `main`, 2026-12-01): `list` and `revisions` both pin
+    /// `success = { status = 200, schema = "ResourcePage" }`, and `ResourcePage` is a `Page` whose
+    /// `items` are `Resource` — "each projected by the request's selection parameters … absent ⇒
+    /// the full representation". So the full representation IS the unprojected answer, and a
+    /// selector narrows it rather than upgrading from refs.
+    ///
+    /// Why this could sit wrong and stay green: until #487 the generated OpenAPI gave the read
+    /// responses `{"description": "success"}` with NO schema, so nothing a gate could read
+    /// distinguished a page of refs from a page of representations — this binding and the spec
+    /// repo's own subject both returned refs and both conformed. The element type is machine-
+    /// readable for the first time, which is what made this a non-conformance rather than a
+    /// divergence.
+    ///
+    /// `selector` IS STILL REFUSED when unadvertised, and that is unchanged by the flip: it is
+    /// honoured "iff the scope advertises it ([[core.lumen#ExportCaps]] `selector`), exactly as
+    /// `get`/`list`/`pull` advertise their own selector per-op" (core.lumen:1490), and a scope
+    /// advertising `selector: false` faults `400 invalid-parameter`. No scope here advertises one,
+    /// so every caller gets the full representation — which is now exactly what the spec says an
+    /// absent selector returns.
     async fn list(&self, _filter: &Filter, _selector: Option<&Selector>, _page: Page)
-        -> Result<BdpResult<Vec<ResourceId>>, BdpError> {
+        -> Result<BdpResult<Vec<Resource>>, BdpError> {
         Ok(BdpResult::not_implemented())
     }
 

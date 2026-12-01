@@ -676,6 +676,16 @@ fn scope_from_opt(s: Option<String>) -> Scope {
 /// `export` (every revision). Column order: rev, op, kind, type_scope, type_id, properties, metadata,
 /// created_at, committed_at, prev_rev. `type_id`→`authority` (absent ⇒ ad-hoc), `properties`→`body`;
 /// a postgres scope is `Durable`. Callers handle the op=="delete" tombstone case themselves.
+/// The envelope columns, IN THE ORDER [`resource_from_row`] READS THEM (positions 0..=9).
+///
+/// One spelling, because it was four: `get`, `revisions`, `export` and now `list` each wrote this
+/// list out, and `resource_from_row` reads it POSITIONALLY — so a column added to one spelling and
+/// not the others does not fail to compile and does not fail loudly. It mis-reads, with `rev`
+/// taking an id's value and every field after it shifted by one. A caller appending its own column
+/// (`revisions` needs `ordinal`, `list` needs `id`) appends it AFTER these, never before.
+const ENVELOPE_COLS: &str = "rev, op, kind, type_scope, type_id, properties::text, \
+                             metadata::text, created_at::text, committed_at::text, prev_rev";
+
 fn resource_from_row(scope: &Scope, id: &Id, row: &tokio_postgres::Row) -> Resource {
     let rev: String = row.get(0);
     let op: String = row.get(1);
@@ -1171,7 +1181,7 @@ impl BdpScope for PgScope {
         reject_unsupported_selector(SelectorSite::Get, selector, &self.capabilities())?;
         let scope = self.scope_str(&r.scope);
         let id = r.id.0.to_string();
-        let cols = "rev, op, kind, type_scope, type_id, properties::text, metadata::text, created_at::text, committed_at::text, prev_rev";
+        let cols = ENVELOPE_COLS;
         let row = match &r.rev {
             Some(rev) => {
                 self.client
@@ -1336,10 +1346,11 @@ impl BdpScope for PgScope {
         let rows = self
             .client
             .query(
-                "select rev, op, kind, type_scope, type_id, properties::text, metadata::text, \
-                 created_at::text, committed_at::text, prev_rev, ordinal \
-                 from resources where scope=$1 and id=$2 and ordinal>$3 \
-                 order by ordinal asc limit $4",
+                &format!(
+                    "select {ENVELOPE_COLS}, ordinal \
+                     from resources where scope=$1 and id=$2 and ordinal>$3 \
+                     order by ordinal asc limit $4"
+                ),
                 &[&scope, &id, &after, &probe],
             )
             .await
@@ -1406,7 +1417,7 @@ impl BdpScope for PgScope {
         // An unfiltered history export enumerates every id the log has ever held, not just live
         // ones -- see inmem for why: `list` cannot see a retired id, so `--revisions` was losing
         // the whole history of every deleted resource. A filtered one still goes through `list`.
-        let ids = if revisions && filter.0.is_empty() {
+        let ids: Vec<ResourceId> = if revisions && filter.0.is_empty() {
             self.client
                 .query("select distinct id from resources where scope=$1 order by id", &[&scope])
                 .await
@@ -1415,16 +1426,38 @@ impl BdpScope for PgScope {
                 .map(|r| ResourceId::head(Scope::This, Id(r.get::<_, String>(0).into())))
                 .collect()
         } else {
-            self.list(filter, None, page).await?.value.unwrap_or_default()
+            // IDS, DELIBERATELY DISCARDING THE REPRESENTATIONS `list` NOW RETURNS. They are right
+            // here and re-reading each one through `get` below looks like pure waste, which is
+            // exactly why this needs saying: `list` and `export` carry SEPARATE selector
+            // contracts. Each advertises its own (`ListCaps.selector`, `ExportCaps.selector`), and
+            // core.lumen:1490 is explicit that "selector support MAY differ across reads".
+            //
+            // Consuming these reps would silently make export's records whatever `list` produced.
+            // Today both scopes advertise `selector: false` and both refuse, so the two paths
+            // agree and the bug is LATENT — it costs nothing now and it is not observable. The day
+            // a scope advertises `ListCaps.selector` and honours it, a `--revisions`-less export
+            // would start emitting PROJECTED records while `export_projection` labelled the stream
+            // by its OWN selector argument, which is `None` — a partial payload reported complete.
+            //
+            // So export keeps producing its own records under its own contract, and pays a read to
+            // do it.
+            self.list(filter, None, page)
+                .await?
+                .value
+                .unwrap_or_default()
+                .iter()
+                .map(|r| r.id.clone())
+                .collect()
         };
         let scope_du = Scope::Named(ScopeName(scope.clone().into()));
         let mut count = 0u64;
         for rid in &ids {
             if revisions {
                 let rows = self.client.query(
-                    "select rev, op, kind, type_scope, type_id, properties::text, metadata::text, \
-                     created_at::text, committed_at::text, prev_rev \
-                     from resources where scope=$1 and id=$2 order by ordinal asc",
+                    &format!(
+                        "select {ENVELOPE_COLS} \
+                         from resources where scope=$1 and id=$2 order by ordinal asc"
+                    ),
                     &[&scope, &rid.id.0.to_string()]).await.map_err(be)?;
                 for row in &rows {
                     // A history export carries tombstones as of rc2 -- see inmem for why: import
@@ -1577,7 +1610,7 @@ impl BdpScope for PgScope {
     /// list — current resources in this scope (latest-rev-per-id, not deleted) matching a flat
     /// `Filter`, as pinned refs. The filter lowers to one SQL `WHERE` over the current-state
     /// CTE; `distinct on (id) ... order by ordinal desc` is the latest-rev projection.
-    async fn list(&self, filter: &Filter, selector: Option<&Selector>, page: Page) -> Result<BdpResult<Vec<ResourceId>>, BdpError> {
+    async fn list(&self, filter: &Filter, selector: Option<&Selector>, page: Page) -> Result<BdpResult<Vec<Resource>>, BdpError> {
         // THE REFUSAL LIVES HERE, NOT IN THE BINDING. It was HTTP-only, so `direct` subjects
         // accepted and ignored a selector while every `protocol` subject refused one — the same
         // transport-dependent guarantee bdp-rs#5 was. Reads `ListCaps.selector` from this scope's
@@ -1591,13 +1624,33 @@ impl BdpScope for PgScope {
         // falling through to the body.
         filter.validate_roots()?;
         let scope = self.scope_name.clone();
+        let cols = ENVELOPE_COLS;
         let mut params: Vec<String> = vec![scope.clone()]; // $1 = scope; conditions append $2..
         let mut where_sql = String::new();
         for cond in &filter.0 {
             where_sql.push_str(" and ");
             where_sql.push_str(&list_condition_sql(cond, &mut params)?);
         }
-        let limit_sql = page.limit.map(|n| format!(" limit {n}")).unwrap_or_default();
+        // `after` IS A SQL PREDICATE NOW, and that is the fix for silent row loss on a resumed
+        // page. It used to be applied in Rust AFTER the query, with `limit` inside it — so the
+        // window took the first `n` rows of the WHOLE set and the skip then threw them away. A
+        // resumed page came back SHORT, or empty, while matches remained: `--limit 1 --cursor <2nd
+        // id>` returned nothing and every paged walk over this store ended at row one, reporting
+        // 200 the whole way. The old comment here reasoned that pushing `after` down "would need
+        // the window and the cursor to agree across two expressions, and getting that wrong
+        // silently drops rows". The hazard was real and the conclusion was backwards: in ONE
+        // expression they agree by construction, because SQL applies the predicate before the
+        // window. Found by `query/list-walks-to-exhaustion`, which walks to the end — the
+        // single-page case this store passed for weeks cannot see it.
+        if let Some(c) = &page.after {
+            params.push(String::from_utf8_lossy(&c.0).to_string());
+            where_sql.push_str(&format!(" and id > ${}", params.len()));
+        }
+        // ONE MORE THAN THE WINDOW, as `revisions` already does with its `probe`: the extra row is
+        // how this learns whether anything REMAINS, instead of inferring it from a filled limit.
+        // A final page that exactly fills `limit` is indistinguishable from a truncated one, so the
+        // heuristic reported `head: false` at the end of every exact-fit walk.
+        let limit_sql = page.limit.map(|n| format!(" limit {}", n as u64 + 1)).unwrap_or_default();
         let sql = format!(
             // `*`, NOT AN EXPLICIT COLUMN LIST, and that is the fix for a bug this query has now
             // had twice. A filter condition becomes SQL over whatever columns `pg_path` lowers the
@@ -1612,36 +1665,39 @@ impl BdpScope for PgScope {
             // grows, with nothing connecting the two, and the failure is loud but late — it needs a
             // case that addresses the new root, which is precisely what did not exist either time.
             // `*` removes the coupling: the CTE exposes the table, and `pg_path` decides what to
-            // reach for. The outer select still projects just `id, rev`.
+            // reach for.
+            //
+            // THE OUTER SELECT NOW PROJECTS THE WHOLE ENVELOPE, not `id, rev`: bdp#487 pins
+            // `list`'s 200 to `ResourcePage`, whose items are `Resource`. `id` IS APPENDED LAST,
+            // after `cols`, for the reason `revisions` appends `ordinal` last — `resource_from_row`
+            // reads positions 0..=9 and prepending a column would silently shift every one of
+            // them, which types as `rev` reading an id and no compiler complaint.
             "with current as ( \
                 select distinct on (id) * \
                 from resources where scope = $1 order by id, ordinal desc \
-             ) select id, rev from current where op <> 'delete'{where_sql} order by id{limit_sql}"
+             ) select {cols}, id from current where op <> 'delete'{where_sql} order by id{limit_sql}"
         );
         let refs: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> =
             params.iter().map(|s| s as &(dyn tokio_postgres::types::ToSql + Sync)).collect();
         let rows = self.client.query(&sql, &refs).await.map_err(be)?;
-        let mut out: Vec<ResourceId> = rows
+        let scope_du = Scope::Named(ScopeName(scope.clone().into()));
+        let mut out: Vec<Resource> = rows
             .iter()
             .map(|r| {
-                ResourceId::pinned(
-                    Scope::Named(ScopeName(scope.clone().into())),
-                    Id(r.get::<_, String>(0).into()),
-                    Rev(r.get::<_, String>(1).into()),
-                )
+                // Position 10 — the appended `id`. The same helper `get` and `revisions` use, so a
+                // listed resource and the same resource read on its own are built by one builder.
+                resource_from_row(&scope_du, &Id(r.get::<_, String>(10).into()), r)
             })
             .collect();
-        // `after` is honored here rather than in SQL, deliberately: the `limit` already rode into
-        // the query, so pushing `after` down too would need the window and the cursor to agree
-        // across two expressions, and getting that wrong silently drops rows. Mirrors inmem, and
-        // the cursor is the last id emitted. See inmem for why this was non-conformant before.
-        if let Some(c) = &page.after {
-            let after_id = String::from_utf8_lossy(&c.0).to_string();
-            out.retain(|r| *r.id.0 > *after_id.as_str());
+        // The probe row is the EVIDENCE that more remains, so `truncated` is measured rather than
+        // guessed; it is dropped before the page goes out. The cursor is the last id EMITTED
+        // (after the drop), which is what `after` above resumes strictly past.
+        let truncated = page.limit.is_some_and(|n| out.len() as u64 > n as u64);
+        if truncated {
+            out.truncate(page.limit.unwrap_or(0) as usize);
         }
-        let truncated = page.limit.is_some_and(|n| out.len() as u32 >= n);
         let cursor = if truncated {
-            out.last().map(|r| Cursor(Bytes::from(r.id.0.to_string().into_bytes())))
+            out.last().map(|r| Cursor(Bytes::from(r.id.id.0.to_string().into_bytes())))
         } else {
             None
         };
@@ -2425,7 +2481,12 @@ mod tests {
         // empty filter -> all current
         let all = s.list(&Filter::default(), None, Page::default()).await.unwrap().value.unwrap();
         assert_eq!(all.len(), 3);
-        assert!(all.iter().all(|r| r.rev.is_some()), "list returns pinned refs");
+        // `r.id.rev` — the item is a `Resource` and its identity is nested. Same assertion: a
+        // versioned scope pins what it lists, so a caller can re-read the exact revision it saw.
+        assert!(
+            all.iter().all(|r| r.id.rev.is_some()),
+            "list returns pinned representations"
+        );
         // status == "open" -> a, c (ordered by id)
         let f = Filter(vec![ListCondition::Compare {
             field: FieldPath(vec!["body".into(), "status".into()]),
@@ -2433,7 +2494,7 @@ mod tests {
             value: RawJson(Bytes::from(r#""open""#.to_string())),
         }]);
         let open: Vec<String> = s.list(&f, None, Page::default()).await.unwrap().value.unwrap()
-            .iter().map(|r| r.id.0.to_string()).collect();
+            .iter().map(|r| r.id.id.0.to_string()).collect();
         assert_eq!(open, vec!["a".to_string(), "c".to_string()]);
     }
 
@@ -2442,7 +2503,7 @@ mod tests {
         let s = scope().await;
         s.put(ResourceId::head(Scope::This, Id("x".into())), body("Task", r#"{"assignee":"kai"}"#), Guards::default()).await.unwrap();
         s.put(ResourceId::head(Scope::This, Id("y".into())), body("Bug", "{}"), Guards::default()).await.unwrap();
-        let ids = |v: Vec<ResourceId>| v.iter().map(|r| r.id.0.to_string()).collect::<Vec<_>>();
+        let ids = |v: Vec<Resource>| v.iter().map(|r| r.id.id.0.to_string()).collect::<Vec<_>>();
         let has = Filter(vec![ListCondition::Has { field: FieldPath(vec!["body".into(), "assignee".into()]) }]);
         assert_eq!(ids(s.list(&has, None, Page::default()).await.unwrap().value.unwrap()), vec!["x".to_string()]);
         let missing = Filter(vec![ListCondition::Missing { field: FieldPath(vec!["body".into(), "assignee".into()]) }]);

@@ -23,6 +23,14 @@ fn ids(v: Vec<ResourceId>) -> Vec<String> {
     v.iter().map(|r| r.id.0.to_string()).collect()
 }
 
+/// The same projection for a page of REPRESENTATIONS, which is what `list` returns as of bdp#487.
+/// `ids` stays for `walk`, which really does yield refs — one helper taking both would have to be
+/// generic over "has an id somewhere inside", and the two shapes are worth telling apart at a
+/// glance in an assertion.
+fn rep_ids(v: Vec<Resource>) -> Vec<String> {
+    v.iter().map(|r| r.id.id.0.to_string()).collect()
+}
+
 #[tokio::test]
 async fn put_get_roundtrip() {
     let s = scope();
@@ -398,13 +406,19 @@ async fn list_empty_and_compare() {
     s.put(ResourceId::head(Scope::This, Id("c".into())), body("Task", r#"{"status":"open"}"#), Guards::default()).await.unwrap();
     let all = s.list(&Filter::default(), None, Page::default()).await.unwrap().value.unwrap();
     assert_eq!(all.len(), 3);
-    assert!(all.iter().all(|r| r.rev.is_some()), "list returns pinned refs");
+    // `r.id.rev`, NOT `r.rev`: the item is a `Resource` now and its identity is nested. The
+    // assertion is the same one and still worth making — a versioned scope pins what it lists, so
+    // a caller can re-read exactly the revision it saw.
+    assert!(
+        all.iter().all(|r| r.id.rev.is_some()),
+        "list returns pinned representations"
+    );
     let f = Filter(vec![ListCondition::Compare {
         field: FieldPath(vec!["body".into(), "status".into()]),
         op: CompareOp::Eq,
         value: RawJson(Bytes::from(r#""open""#.to_string())),
     }]);
-    assert_eq!(ids(s.list(&f, None, Page::default()).await.unwrap().value.unwrap()), vec!["a".to_string(), "c".to_string()]);
+    assert_eq!(rep_ids(s.list(&f, None, Page::default()).await.unwrap().value.unwrap()), vec!["a".to_string(), "c".to_string()]);
 }
 
 #[tokio::test]
@@ -420,8 +434,8 @@ async fn list_excludes_deleted_and_shows_latest() {
         value: RawJson(Bytes::from(r#""closed""#.to_string())),
     }]);
     // a's latest is closed (matches); b is deleted (excluded)
-    assert_eq!(ids(s.list(&open, None, Page::default()).await.unwrap().value.unwrap()), vec!["a".to_string()]);
-    assert_eq!(ids(s.list(&Filter::default(), None, Page::default()).await.unwrap().value.unwrap()), vec!["a".to_string()]);
+    assert_eq!(rep_ids(s.list(&open, None, Page::default()).await.unwrap().value.unwrap()), vec!["a".to_string()]);
+    assert_eq!(rep_ids(s.list(&Filter::default(), None, Page::default()).await.unwrap().value.unwrap()), vec!["a".to_string()]);
 }
 
 #[tokio::test]
@@ -430,18 +444,18 @@ async fn list_has_missing_matches_type_limit() {
     s.put(ResourceId::head(Scope::This, Id("x".into())), body("Task", r#"{"assignee":"kai","title":"Fix the Login"}"#), Guards::default()).await.unwrap();
     s.put(ResourceId::head(Scope::This, Id("y".into())), body("Bug", "{}"), Guards::default()).await.unwrap();
     let has = Filter(vec![ListCondition::Has { field: FieldPath(vec!["body".into(), "assignee".into()]) }]);
-    assert_eq!(ids(s.list(&has, None, Page::default()).await.unwrap().value.unwrap()), vec!["x".to_string()]);
+    assert_eq!(rep_ids(s.list(&has, None, Page::default()).await.unwrap().value.unwrap()), vec!["x".to_string()]);
     let missing = Filter(vec![ListCondition::Missing { field: FieldPath(vec!["body".into(), "assignee".into()]) }]);
-    assert_eq!(ids(s.list(&missing, None, Page::default()).await.unwrap().value.unwrap()), vec!["y".to_string()]);
+    assert_eq!(rep_ids(s.list(&missing, None, Page::default()).await.unwrap().value.unwrap()), vec!["y".to_string()]);
     let is_bug = Filter(vec![ListCondition::IsType { r#type: RelativeId("Bug".into()), exact: false }]);
-    assert_eq!(ids(s.list(&is_bug, None, Page::default()).await.unwrap().value.unwrap()), vec!["y".to_string()]);
+    assert_eq!(rep_ids(s.list(&is_bug, None, Page::default()).await.unwrap().value.unwrap()), vec!["y".to_string()]);
     // case-insensitive substring match
     let m = Filter(vec![ListCondition::Matches {
         field: FieldPath(vec!["body".into(), "title".into()]),
         pattern: "login".into(),
         using: MatchKind::Substring,
     }]);
-    assert_eq!(ids(s.list(&m, None, Page::default()).await.unwrap().value.unwrap()), vec!["x".to_string()]);
+    assert_eq!(rep_ids(s.list(&m, None, Page::default()).await.unwrap().value.unwrap()), vec!["x".to_string()]);
     let limited = s.list(&Filter::default(), None, Page { limit: Some(1), ..Default::default() }).await.unwrap().value.unwrap();
     assert_eq!(limited.len(), 1);
 }

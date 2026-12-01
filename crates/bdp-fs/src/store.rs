@@ -240,8 +240,9 @@ impl Inner {
             .collect()
     }
 
-    /// Enumerate resources matching `filter`, ordered by id, paged. Returns head refs (rev = None).
-    pub fn list(&self, filter: &Filter, page: &Page) -> Result<Vec<ResourceId>, BdpError> {
+    /// Enumerate resources matching `filter`, ordered by id, paged. Returns head representations
+    /// (`rev = None` — this scope is `Unversioned`, so there is no revision identity to pin).
+    pub fn list(&self, filter: &Filter, page: &Page) -> Result<Vec<Resource>, BdpError> {
         // One grammar, one validation (Lydia, 2026-11-27): a field path's first segment must
         // name an addressable root. Faults `invalid-parameter` rather than silently
         // no-matching or falling through to the body.
@@ -274,7 +275,10 @@ impl Inner {
             }
             let rep = &self.reps[id];
             if crate::filter::matches(&query_doc(rep), filter).map_err(BdpError::Unprocessable)? {
-                out.push(ResourceId::head(self.scope.clone(), Id(id.as_str().into())));
+                // `resource_of`, the builder `get` and `resolve` already share: bdp#487 pins
+                // `list`'s 200 to `ResourcePage`, whose items are `Resource`. The rep is the value
+                // the filter just matched against, so the page costs no second lookup.
+                out.push(resource_of(rep, &self.scope));
             }
         }
         Ok(out)

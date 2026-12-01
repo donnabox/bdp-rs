@@ -185,7 +185,7 @@ impl BdpScope for FsScope {
         filter: &Filter,
         selector: Option<&Selector>,
         page: Page,
-    ) -> Result<BdpResult<Vec<ResourceId>>, BdpError> {
+    ) -> Result<BdpResult<Vec<Resource>>, BdpError> {
         // THE REFUSAL LIVES HERE, NOT IN THE BINDING. It was HTTP-only, so `direct` subjects
         // accepted and ignored a selector while every `protocol` subject refused one — the same
         // transport-dependent guarantee bdp-rs#5 was. Reads `ListCaps.selector` from this scope's
@@ -196,18 +196,29 @@ impl BdpScope for FsScope {
         // treats it as an index offset into the id list, so `list` resumed by ordinal here while
         // inmem and postgres ignored it entirely. Refused before the store sees it.
         page.reject_from("list")?;
-        let ids = self.lock().list(filter, &page)?;
+        // ONE MORE THAN THE WINDOW. `truncated` was `reps.len() >= limit`, which cannot tell a
+        // FINAL page that exactly fills the limit from a truncated one — so the last page of every
+        // exact-fit walk reported `head: false` and handed back a cursor, and a client looping on
+        // `head` asked again for a page it had already finished. Asking the store for `limit + 1`
+        // makes the extra row the EVIDENCE that something remains; it never leaves this function.
+        // Found by `query/list-walks-to-exhaustion`; the single-page case could not see it.
+        let probe = Page { limit: page.limit.map(|n| n + 1), ..page.clone() };
+        let mut reps = self.lock().list(filter, &probe)?;
         // THIS STORE ALREADY HONORED `after` (store.rs `page_start` resumes after the cursor's id,
         // and it picked the same last-id encoding the versioned stores have only just adopted) --
         // but it emitted no cursor, so a caller could resume only from a position it had no way to
         // learn. Half a loop: the input was conformant and the output did not close it.
-        let truncated = page.limit.is_some_and(|n| ids.len() as u32 >= n);
+        let truncated = page.limit.is_some_and(|n| reps.len() as u64 > n as u64);
+        if truncated {
+            reps.truncate(page.limit.unwrap_or(0) as usize);
+        }
+        // The last id EMITTED, computed after the probe row is dropped.
         let cursor = if truncated {
-            ids.last().map(|r| Cursor(bytes::Bytes::from(r.id.0.to_string().into_bytes())))
+            reps.last().map(|r| Cursor(bytes::Bytes::from(r.id.id.0.to_string().into_bytes())))
         } else {
             None
         };
-        let mut out = BdpResult::ok(ids);
+        let mut out = BdpResult::ok(reps);
         out.protocol.cursor = cursor;
         out.protocol.head = Some(!truncated);
         Ok(out)
@@ -309,7 +320,23 @@ impl BdpScope for FsScope {
             });
         }
         let cut = self.lock().export_cut();
-        let ids = self.list(filter, None, page).await?.value.unwrap_or_default();
+        // IDS, DELIBERATELY DISCARDING THE REPRESENTATIONS `list` NOW RETURNS — and on this
+        // backend the waste is at its most glaring, because the store held the rep in memory and
+        // `get` is about to fetch the very same one. The reason is the contract, not the cost:
+        // `list` and `export` advertise SEPARATE selectors (`ListCaps.selector`,
+        // `ExportCaps.selector`) and core.lumen:1490 says "selector support MAY differ across
+        // reads". Consuming these reps would put export's records under `list`'s projection while
+        // `export_projection` labels the stream by export's own selector argument — a projected
+        // payload reported complete. Latent today (both advertise `false`, both refuse), real the
+        // day a scope honours a list selector.
+        let ids: Vec<ResourceId> = self
+            .list(filter, None, page)
+            .await?
+            .value
+            .unwrap_or_default()
+            .iter()
+            .map(|r| r.id.clone())
+            .collect();
         // The begin line is emitted with whatever cut the store HAS — an absent one is an empty
         // cursor rather than a fabricated hash, because a non-git store has no transaction
         // identity to resume a changefeed from.

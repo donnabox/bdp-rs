@@ -404,7 +404,7 @@ impl BdpScope for RemoteScope {
         filter: &p::Filter,
         selector: Option<&p::Selector>,
         page: p::Page,
-    ) -> Result<p::BdpResult<Vec<p::ResourceId>>, p::BdpError> {
+    ) -> Result<p::BdpResult<Vec<p::Resource>>, p::BdpError> {
         // REFUSED LOCALLY, for the same reason as the `revisions`, `export` and `changes` sites in
         // this file: no client here has ever serialized a selector, so sending `select=` would mean
         // INVENTING A WIRE ENCODING, and `do_list` only tests `contains_key("select")` without
@@ -436,9 +436,15 @@ impl BdpScope for RemoteScope {
             // A `Page`, not a bare array — rc2's return-unified rule. The cursor and `head` ride
             // IN THE BODY, so they are lifted onto `protocol` here: the trait returns a plain
             // `Vec`, and a caller that cannot see the envelope cannot resume.
-            let page: crate::wire::WirePage<WireResourceId> = serde_json::from_slice(&resp.body)
+            // `WirePage<WireRep>` — bdp#487 pins `list`'s 200 to `ResourcePage`, whose items are
+            // `Resource`. This decoded `WirePage<WireResourceId>`, which is why a peer serving the
+            // spec's shape would have failed HERE, as `bad list response`, rather than anywhere
+            // that named the real disagreement.
+            let page: crate::wire::WirePage<WireRep> = serde_json::from_slice(&resp.body)
                 .map_err(|e| p::BdpError::Backend(format!("bad list response: {e}")))?;
-            let mut res = p::BdpResult::ok(page.items.iter().map(|w| w.to_trait()).collect());
+            let mut res = p::BdpResult::ok(
+                page.items.iter().map(|w| w.to_trait()).collect::<Vec<_>>(),
+            );
             res.protocol = crate::wire::protocol_from_headers(&resp);
             res.protocol.head = Some(page.head);
             if let Some(c) = &page.cursor {

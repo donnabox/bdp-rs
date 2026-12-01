@@ -98,6 +98,14 @@ enum Bd {
         r#where: Option<String>,
         #[arg(long)]
         limit: Option<u32>,
+        /// Resume AFTER this cursor (exclusive) — the `cursor` a previous page printed.
+        ///
+        /// `docs/cli-design/bdp-cli.md` §5: "`--limit <n>` caps the window, `--cursor <c>`
+        /// resumes after it". This flag did not exist and `after` was hardcoded `None`, so a
+        /// `--limit`ed walk could read page one and had no way to ask for page two — the stores
+        /// have emitted a usable cursor since the `after` fix, and nothing on this side spent it.
+        #[arg(long)]
+        cursor: Option<String>,
     },
     /// create — admit a new resource (the store allocates the id when `--id` is omitted).
     Create {
@@ -275,18 +283,25 @@ async fn run_bd<S: BdpScope>(scope: &S, cmd: Bd, store: &str) -> Result<()> {
                 Err(e) => Err(be(e)),
             }
         }
-        Bd::List { r#where, limit } => {
+        Bd::List { r#where, limit, cursor } => {
             let filter = match &r#where {
                 Some(s) => parse_filter(s).context("`--where`")?,
                 None => p::Filter::default(),
             };
-            let page = p::Page { after: None, from: None, limit };
+            // Base64url, THE ENCODING THIS COMMAND PRINTS, so the value a caller pastes back is
+            // the value it was handed. `Cursor` is "opaque" in the spec and the HTTP binding
+            // already encodes it this way, so a cursor from a remote scope and one from a local
+            // store are the same string to a script either way.
+            let after = cursor
+                .as_deref()
+                .map(|c| p::Cursor(Bytes::from(bdp_protocol::http::b64url_decode(c))));
+            let page = p::Page { after, from: None, limit };
             // `None`: `bd list` has no `--select` flag, and the selector's CLI spelling is the
             // same unsettled question as `requestedId`'s above. `print_refs` is what this path
             // prints, which is consistent with `list` returning refs today.
             match scope.list(&filter, None, page).await {
                 Ok(res) if res.not_implemented => unimpl("list"),
-                Ok(res) => print_refs(res.value.unwrap_or_default()),
+                Ok(res) => print_page(res.value.unwrap_or_default(), &res.protocol),
                 Err(e) => Err(be(e)),
             }
         }
@@ -568,9 +583,34 @@ fn default_scope_base(store: &str) -> String {
     }
 }
 
+/// `apply`'s output — a write-set really does return pinned refs.
 fn print_refs(refs: Vec<p::ResourceId>) -> Result<()> {
     let w: Vec<wire::WireResourceId> = refs.iter().map(wire::WireResourceId::from_trait).collect();
     print_json(&w)
+}
+
+/// `list`'s output — `Page {items, cursor, head}`, which is what both the CLI design doc and the
+/// wire say a list read returns.
+///
+/// IT PRINTED A BARE ARRAY, and that dropped the two fields a caller needs to page: the cursor it
+/// must send back and the `head` that tells it to stop. The stores were computing both and the
+/// binding was serializing both; only this path threw them away, so `bd list --limit 2` looked
+/// like a complete answer and a script had nothing to loop on.
+///
+/// This builds the SAME `WirePage` the HTTP binding serializes, rather than a struct of its own,
+/// so the local and remote backends cannot print different shapes for one command.
+fn print_page(reps: Vec<p::Resource>, meta: &p::ProtocolMeta) -> Result<()> {
+    let page = wire::WirePage {
+        items: reps.iter().map(wire::WireRep::from_trait).collect::<Vec<_>>(),
+        cursor: meta
+            .cursor
+            .as_ref()
+            .map(|c| bdp_protocol::http::b64url_encode(&c.0)),
+        // Absent ⇒ `true`: a scope that supplies no `head` emitted no cursor either, so there is
+        // nothing to resume from and the window is the whole answer.
+        head: meta.head.unwrap_or(true),
+    };
+    print_json(&page)
 }
 
 fn print_json<T: serde::Serialize>(v: &T) -> Result<()> {

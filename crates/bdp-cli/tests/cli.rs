@@ -315,20 +315,77 @@ fn list_where_takes_a_root_addressed_field_path() {
     put(&store, "a1", r#"{"status":"open"}"#);
     put(&store, "a2", r#"{"status":"done"}"#);
 
+    // A `Page {items, cursor, head}`, NOT A BARE ARRAY, and the items are representations.
+    //
+    // Both halves changed with bdp#487: `list`'s 200 is `ResourcePage`, whose items are
+    // `Resource`. This command printed a bare array of refs, so `id` was a plain string here and
+    // there was no envelope at all. Reading `items` and `id.id` is what that costs a caller.
     let all = ok_json(&lumen(&store, &["bd", "list"]));
-    assert_eq!(all.as_array().map(Vec::len), Some(2), "both resources should list: {all:#}");
+    assert_eq!(
+        all["items"].as_array().map(Vec::len),
+        Some(2),
+        "both resources should list: {all:#}"
+    );
+    assert!(all["head"].as_bool().unwrap_or(false), "an unlimited list is at the head: {all:#}");
+    assert!(all["cursor"].is_null(), "nothing was held back, so there is nothing to resume: {all:#}");
+    // The item is a representation: a ref carries neither of these.
+    assert_eq!(all["items"][0]["type"], "issue", "items are representations: {all:#}");
+    assert!(all["items"][0]["body"].is_object(), "items carry their body: {all:#}");
 
     let filtered = ok_json(&lumen(
         &store,
         &["bd", "list", "--where", r#"[{"kind":"compare","field":["body","status"],"op":"eq","value":"open"}]"#],
     ));
-    let ids: Vec<&str> = filtered
+    let ids: Vec<&str> = filtered["items"]
         .as_array()
-        .expect("list prints an array")
+        .expect("list prints a page with items")
         .iter()
-        .map(|r| r["id"].as_str().unwrap_or("?"))
+        .map(|r| r["id"]["id"].as_str().unwrap_or("?"))
         .collect();
     assert_eq!(ids, ["a1"], "the filter should select only the open one: {filtered:#}");
+}
+
+/// `--limit` and `--cursor` page a list, end to end, through the CLI.
+///
+/// NEITHER END OF THIS WORKED BEFORE. The stores computed a cursor, but `bd list` printed a bare
+/// array that dropped it and had no `--cursor` flag to spend one, so a `--limit`ed walk could read
+/// page one and had no way to ask for page two — `docs/cli-design/bdp-cli.md` §5 says "`--limit
+/// <n>` caps the window, `--cursor <c>` resumes after it". Walking to exhaustion is the assertion
+/// because it is the thing a script does, and it fails if either end is broken OR if `head` lies.
+#[test]
+fn list_pages_with_limit_and_cursor() {
+    let store = store_dir("paging");
+    put(&store, "p1", r#"{"n":1}"#);
+    put(&store, "p2", r#"{"n":2}"#);
+    put(&store, "p3", r#"{"n":3}"#);
+
+    let mut seen: Vec<String> = Vec::new();
+    let mut cursor: Option<String> = None;
+    for step in 0..3 {
+        let mut args: Vec<String> =
+            ["bd", "list", "--limit", "1"].iter().map(|s| s.to_string()).collect();
+        if let Some(c) = &cursor {
+            args.push("--cursor".into());
+            args.push(c.clone());
+        }
+        let argv: Vec<&str> = args.iter().map(String::as_str).collect();
+        let page = ok_json(&lumen(&store, &argv));
+        let items = page["items"].as_array().expect("a page has items");
+        assert_eq!(items.len(), 1, "step {step}: limit=1 yields one item: {page:#}");
+        seen.push(items[0]["id"]["id"].as_str().expect("an id").to_string());
+
+        let last = step == 2;
+        assert_eq!(
+            page["head"].as_bool(),
+            Some(last),
+            "step {step}: `head` marks only the final page: {page:#}"
+        );
+        cursor = page["cursor"].as_str().map(str::to_string);
+        if !last {
+            assert!(cursor.is_some(), "step {step}: a non-final page must hand back a cursor");
+        }
+    }
+    assert_eq!(seen, ["p1", "p2", "p3"], "the walk visited every resource exactly once, in order");
 }
 
 /// A delete is visible to the next process, and the id then reads as absent.

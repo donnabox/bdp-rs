@@ -57,6 +57,74 @@ fn marked(ctx: &Ctx, marker: &str, mut props: Value) -> bdp_primitives::CreateBo
 
 // ---- list --------------------------------------------------------------------
 
+/// `list` returns REPRESENTATIONS, not refs — bdp#487's `ResourcePage`.
+///
+/// WHY THIS CASE EXISTS AT ALL, when every other list case here already reads `r.id.id`: the
+/// suite could not tell the two shapes apart. Each case projected the ids out of whatever it got
+/// and compared those, so a subject returning a page of bare refs and one returning a page of full
+/// representations produced IDENTICAL verdicts on all of them. The generated OpenAPI could not tell
+/// them apart either — before #487 the read responses were `{"description": "success"}` with no
+/// schema — which is exactly how this binding served refs and stayed green for weeks.
+///
+/// So this asserts the members a ref CANNOT carry: `type` and `body`. The expectation comes from
+/// what this case itself wrote, not from anything the subject returned, so a subject that is wrong
+/// in the same way twice cannot satisfy it by agreeing with itself.
+fn list_returns_representations<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome> {
+    Box::pin(async move {
+        let marker = ctx.id("rep").0.to_string();
+        let rid = ctx.rid("lrep");
+        tri!(need(
+            s.put(rid.clone(), marked(ctx, &marker, json!({"n": 7})), Guards::default()).await,
+            "put"
+        ));
+
+        let filter = Filter(vec![ListCondition::Compare {
+            field: fp(&["body", "marker"]),
+            op: CompareOp::Eq,
+            value: raw(json!(marker)),
+        }]);
+        let found = tri!(need(s.list(&filter, None, Page::default()).await, "list"));
+        let item = match found.iter().find(|r| r.id.id == rid.id) {
+            Some(i) => i,
+            None => {
+                return Outcome::Fail(format!(
+                    "list did not return the bead this case just wrote ({:?})",
+                    rid.id
+                ))
+            }
+        };
+
+        // 1. `type` — a ref has no type path.
+        if &*item.r#type.0 != "issue" {
+            return Outcome::Fail(format!(
+                "listed item's `type` is {:?}, expected \"issue\" — the kind this case created it \
+                 with. A `ResourcePage` item is a `Resource`, and a `Resource` carries its type",
+                item.r#type.0
+            ));
+        }
+
+        // 2. `body` — a ref has no body, and an EMPTY body would pass a mere presence check, so
+        //    this reads the marker back out. The marker is this case's own value.
+        let body: Value = match serde_json::from_slice(&item.body.0) {
+            Ok(v) => v,
+            Err(e) => {
+                return Outcome::Fail(format!(
+                    "listed item's `body` is not JSON ({e}) — `list` returns `ResourcePage`, whose \
+                     items are full representations with the body the resource was written with"
+                ))
+            }
+        };
+        match body.get("marker").and_then(|m| m.as_str()) {
+            Some(m) if m == marker => Outcome::Pass,
+            other => Outcome::Fail(format!(
+                "listed item's body carries marker {other:?}, expected {marker:?}. The body is \
+                 present but not this resource's, so the page is not carrying representations of \
+                 what it matched"
+            )),
+        }
+    })
+}
+
 /// list returns exactly the ids a filter matches (here, this case's two marked beads).
 fn list_returns_matching_ids<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome> {
     Box::pin(async move {
@@ -71,8 +139,8 @@ fn list_returns_matching_ids<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a,
             op: CompareOp::Eq,
             value: raw(json!(marker)),
         }]);
-        let ids = tri!(need(s.list(&filter, None, Page::default()).await, "list"));
-        let mut got: Vec<String> = ids.iter().map(|r| r.id.0.to_string()).collect();
+        let found = tri!(need(s.list(&filter, None, Page::default()).await, "list"));
+        let mut got: Vec<String> = found.iter().map(|r| r.id.id.0.to_string()).collect();
         got.sort();
         let mut want = vec![a.id.0.to_string(), b.id.0.to_string()];
         want.sort();
@@ -97,9 +165,9 @@ fn list_conjunction_filter<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, O
             ListCondition::Compare { field: fp(&["body", "marker"]), op: CompareOp::Eq, value: raw(json!(marker)) },
             ListCondition::Compare { field: fp(&["body", "status"]), op: CompareOp::Eq, value: raw(json!("open")) },
         ]);
-        let ids = tri!(need(s.list(&filter, None, Page::default()).await, "list"));
-        match ids.as_slice() {
-            [only] if only.id == open.id => Outcome::Pass,
+        let found = tri!(need(s.list(&filter, None, Page::default()).await, "list"));
+        match found.as_slice() {
+            [only] if only.id.id == open.id => Outcome::Pass,
             other => Outcome::Fail(format!("conjunction filter returned {:?}, expected [{:?}]", other, open.id)),
         }
     })
@@ -213,14 +281,14 @@ fn filter_addresses_named_roots<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<
                 marker_cond.clone(),
                 ListCondition::Compare { field: fp(path), op: CompareOp::Eq, value: raw(want.clone()) },
             ]);
-            let ids = tri!(need(s.list(&filter, None, Page::default()).await, &format!("list(root {label})")));
-            if !ids.iter().any(|i| i.id == rid.id) {
+            let found = tri!(need(s.list(&filter, None, Page::default()).await, &format!("list(root {label})")));
+            if !found.iter().any(|i| i.id.id == rid.id) {
                 return Outcome::Fail(format!(
                     "a filter on the `{label}` root did not reach the resource. #468 makes it \
                      one of the nine addressable roots, and {want} is the value THIS SUBJECT'S OWN \
                      `get` just returned for it — so the filter renders the member differently \
                      from the read, and a client that round-trips its own read matches nothing \
-                     (got {ids:?})"
+                     (got {found:?})"
                 ));
             }
             exercised += 1;
@@ -238,12 +306,12 @@ fn filter_addresses_named_roots<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<
             marker_cond.clone(),
             ListCondition::Missing { field: fp(&["retired"]) },
         ]);
-        let ids = tri!(need(s.list(&live, None, Page::default()).await, "list(missing retired)"));
-        if !ids.iter().any(|i| i.id == rid.id) {
+        let found = tri!(need(s.list(&live, None, Page::default()).await, "list(missing retired)"));
+        if !found.iter().any(|i| i.id.id == rid.id) {
             return Outcome::Fail(format!(
                 "`missing [\"retired\"]` did not reach a LIVE resource. `retired?: bool` is \
                  absent on a live revision, not `false`, so this is how the root is addressed \
-                 (got {ids:?})"
+                 (got {found:?})"
             ));
         }
 
@@ -351,7 +419,7 @@ fn filter_root_set_is_closed<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a,
         // 2. `["id"]` is a VALID root, so it must not fault — and it must name the identity, so it
         //    must not match the body member either. Both halves, separately.
         let got = tri!(need(s.list(&eq(&["id"], json!(shadow.clone())), None, Page::default()).await, "list(id)"));
-        if got.iter().any(|i| i.id == rid.id) {
+        if got.iter().any(|i| i.id.id == rid.id) {
             return Outcome::Fail(format!(
                 "a filter on `[\"id\"]` matched the BODY member `id` ({shadow:?}). #468: it \
                  names the resource's identity, never a body member called `id` — the body \
@@ -378,13 +446,13 @@ fn filter_root_set_is_closed<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a,
             ListCondition::Compare { field: fp(&["body", "marker"]), op: CompareOp::Eq, value: raw(json!(marker)) },
             ListCondition::Missing { field: fp(&["retired"]) },
         ]);
-        let ids = tri!(need(s.list(&live, None, Page::default()).await, "list(missing retired)"));
-        if !ids.iter().any(|i| i.id == rid.id) {
+        let found = tri!(need(s.list(&live, None, Page::default()).await, "list(missing retired)"));
+        if !found.iter().any(|i| i.id.id == rid.id) {
             return Outcome::Fail(format!(
                 "`missing [\"retired\"]` did not select a LIVE resource whose BODY carries \
                  `retired: true`. The envelope's `retired` is absent on a live revision, so this \
                  resource must be selected; excluding it means the filter read the BODY member and \
-                 the envelope never came into it (got {ids:?})"
+                 the envelope never came into it (got {found:?})"
             ));
         }
 
@@ -412,12 +480,12 @@ fn filter_root_set_is_closed<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a,
                 ListCondition::Compare { field: fp(&["body", "marker"]), op: CompareOp::Eq, value: raw(json!(marker)) },
                 ListCondition::Compare { field: fp(path), op: CompareOp::Eq, value: raw(json!(want)) },
             ]);
-            let ids = tri!(need(s.list(&f, None, Page::default()).await, &format!("list({label} shadowed)")));
-            if !ids.iter().any(|i| i.id == rid.id) {
+            let found = tri!(need(s.list(&f, None, Page::default()).await, &format!("list({label} shadowed)")));
+            if !found.iter().any(|i| i.id.id == rid.id) {
                 return Outcome::Fail(format!(
                     "a filter on `{label}` did not match {want:?} — the value this subject's own \
                      `get` returned — while the BODY carries a different value under the same \
-                     name. The filter resolved the body member, not the envelope one (got {ids:?})"
+                     name. The filter resolved the body member, not the envelope one (got {found:?})"
                 ));
             }
         }
@@ -613,13 +681,119 @@ fn list_paging_limit<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome
         }]);
         let page1 = tri!(need(s.list(&filter, None, Page { after: None, from: None, limit: Some(1) }).await, "list limit=1"));
         if page1.len() != 1 {
-            return Outcome::Fail(format!("limit=1 returned {} ids, expected 1", page1.len()));
+            return Outcome::Fail(format!("limit=1 returned {} items, expected 1", page1.len()));
         }
-        let got = page1[0].id.0.to_string();
+        let got = page1[0].id.id.0.to_string();
         if got == a.id.0.to_string() || got == b.id.0.to_string() {
             Outcome::Pass
         } else {
             Outcome::Fail(format!("paged id {got} is not one of this case's beads"))
+        }
+    })
+}
+
+/// `list` WALKED TO EXHAUSTION with `limit` + `after`: every match exactly once, and `head` true
+/// only on the final page.
+///
+/// The existing `list_paging_limit` reads ONE page and stops, which is why this is a separate case
+/// rather than an extra assertion there: a one-page check cannot see either of the two things that
+/// break on a real walk.
+///
+///   1. `head` on the LAST page. A final page that exactly FILLS the limit looks identical to a
+///      truncated one, so a backend inferring "more remains" from `items.len() >= limit` reports
+///      `head: false` at the end of the walk and a client looping on it asks again.
+///   2. Whether resuming `after` a cursor drops rows. If a backend applies `limit` and `after` in
+///      the wrong order — windowing first and skipping second — a resumed page comes back short or
+///      empty while matches remain, and the walk ENDS EARLY. That is silent loss: every response
+///      is a well-formed 200 and the client cannot tell a finished walk from a truncated one.
+///
+/// The seeds are this case's own, so the expected set comes from what it wrote, not from a first
+/// unpaged read it would then be comparing against itself.
+fn list_walks_to_exhaustion<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome> {
+    Box::pin(async move {
+        let marker = ctx.id("walk").0.to_string();
+        let mut want: Vec<String> = Vec::new();
+        for n in 0..3 {
+            let rid = ctx.rid(&format!("w{n}"));
+            tri!(need(
+                s.put(rid.clone(), marked(ctx, &marker, json!({"n": n})), Guards::default()).await,
+                "put"
+            ));
+            want.push(rid.id.0.to_string());
+        }
+        want.sort();
+
+        let filter = Filter(vec![ListCondition::Compare {
+            field: fp(&["body", "marker"]),
+            op: CompareOp::Eq,
+            value: raw(json!(marker)),
+        }]);
+
+        let mut seen: Vec<String> = Vec::new();
+        let mut after: Option<bdp_primitives::Cursor> = None;
+        // A hard stop, so a backend that never sets `head` fails the case instead of looping here.
+        for step in 0..(want.len() + 2) {
+            let res = match s
+                .list(&filter, None, Page { after: after.clone(), from: None, limit: Some(1) })
+                .await
+            {
+                Ok(r) if r.not_implemented => return Outcome::Skip("list not implemented".into()),
+                Ok(r) => r,
+                Err(e) => return Outcome::Fail(format!("list at step {step}: {e:?}")),
+            };
+            let items = res.value.unwrap_or_default();
+            let head = res.protocol.head;
+
+            if items.is_empty() {
+                return Outcome::Fail(format!(
+                    "the walk ran dry at step {step} with {} of {} matches seen ({seen:?} of \
+                     {want:?}). A page came back EMPTY while matches remained, so resuming `after` \
+                     a cursor is dropping rows — most often `limit` applied BEFORE the `after` \
+                     skip, which windows the head of the set and then discards it",
+                    seen.len(),
+                    want.len()
+                ));
+            }
+            if items.len() != 1 {
+                return Outcome::Fail(format!(
+                    "step {step}: limit=1 returned {} items — `limit` is a floor control a read \
+                     MUST honour (core.lumen:643)",
+                    items.len()
+                ));
+            }
+            seen.push(items[0].id.id.0.to_string());
+
+            let last = seen.len() == want.len();
+            if head == Some(!last) || (last && head.is_none()) {
+                return Outcome::Fail(format!(
+                    "step {step}: `head` is {head:?} after {} of {} matches. `head` means caught \
+                     up to the live edge, so it is true ONLY on the final page — and a final page \
+                     that exactly fills `limit` is the case that breaks a backend inferring it \
+                     from `items.len() >= limit` rather than from whether anything remains",
+                    seen.len(),
+                    want.len()
+                ));
+            }
+            if last {
+                break;
+            }
+            match res.protocol.cursor.clone() {
+                Some(c) => after = Some(c),
+                None => {
+                    return Outcome::Fail(format!(
+                        "step {step}: a non-final page handed back no cursor, so the walk cannot \
+                         be resumed — the window was applied and the position to resume from was \
+                         not returned"
+                    ))
+                }
+            }
+        }
+
+        seen.sort();
+        if seen == want {
+            Outcome::Pass
+        } else {
+            Outcome::Fail(format!("the walk saw {seen:?}, expected exactly {want:?}"))
         }
     })
 }
@@ -867,6 +1041,16 @@ pub fn cases() -> Vec<Case> {
             id: "query/changes-ordinals-monotonic",
             requires: r(&[Put]).any_of(&[Changes, Pull]),
             run: changes_ordinals_monotonic,
+        },
+        Case {
+            id: "query/list-walks-to-exhaustion",
+            requires: r(&[List, Put]),
+            run: list_walks_to_exhaustion,
+        },
+        Case {
+            id: "query/list-returns-representations",
+            requires: r(&[List, Put]),
+            run: list_returns_representations,
         },
         Case {
             id: "query/list-refuses-an-unadvertised-selector",

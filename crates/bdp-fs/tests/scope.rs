@@ -282,7 +282,7 @@ fn list_filtering_and_paging() {
     ]);
     let ids = block_on(s.list(&filter, None, Page::default())).unwrap().value.unwrap();
     assert_eq!(ids.len(), 1);
-    assert_eq!(&*ids[0].id.0, "i-open-2");
+    assert_eq!(&*ids[0].id.id.0, "i-open-2");
 
     // all open, paged by limit
     let open = Filter(vec![ListCondition::Compare {
@@ -292,7 +292,7 @@ fn list_filtering_and_paging() {
     }]);
     let page1 = block_on(s.list(&open, None, Page { after: None, from: None, limit: Some(1) })).unwrap().value.unwrap();
     assert_eq!(page1.len(), 1);
-    assert_eq!(&*page1[0].id.0, "i-open-1");
+    assert_eq!(&*page1[0].id.id.0, "i-open-1");
 }
 
 // ---- apply: atomic write-set -------------------------------------------------
@@ -384,7 +384,7 @@ fn markdown_file_projected_as_bead() {
     // it also shows up in list
     let ids = block_on(s.list(&Filter::default(), None, Page::default())).unwrap().value.unwrap();
     assert_eq!(ids.len(), 1);
-    assert_eq!(&*ids[0].id.0, "note-1");
+    assert_eq!(&*ids[0].id.id.0, "note-1");
 }
 
 #[test]
@@ -645,7 +645,7 @@ fn is_type_filter_tests_the_type_path_by_prefix() {
             .value
             .unwrap()
             .iter()
-            .map(|r| r.id.0.to_string())
+            .map(|r| r.id.id.0.to_string())
             .collect();
         v.sort();
         v

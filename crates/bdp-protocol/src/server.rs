@@ -355,9 +355,11 @@ impl<S: BdpScope> Server<S> {
         match self.scope.list(&filter, None, page).await {
             Ok(res) if res.not_implemented => not_offered("list is not implemented by this scope"),
             Ok(res) => {
-                let ids = res.value.unwrap_or_default();
-                let items: Vec<WireResourceId> =
-                    ids.iter().map(WireResourceId::from_trait).collect();
+                // `WireRep`, NOT `WireResourceId` — and the same two lines `do_revisions` has run
+                // all along. bdp#487 pins both reads' 200 to `ResourcePage`, so the two routes
+                // emitting different element types was the divergence; now one shape, one mapper.
+                let reps = res.value.unwrap_or_default();
+                let items: Vec<WireRep> = reps.iter().map(WireRep::from_trait).collect();
                 attach(page_response(items, limit, &res.protocol), &res.protocol)
             }
             Err(e) => problem_response(&e),

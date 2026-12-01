@@ -328,8 +328,8 @@ async fn list_and_the_changefeed_cross_the_wire() {
             r#type: p::RelativeId("issue".into()),
             exact: true,
         }]);
-        let ids = remote.list(&f, None, p::Page::default()).await.unwrap().value.unwrap();
-        let names: Vec<String> = ids.iter().map(|r| r.id.0.to_string()).collect();
+        let items = remote.list(&f, None, p::Page::default()).await.unwrap().value.unwrap();
+        let names: Vec<String> = items.iter().map(|r| r.id.id.0.to_string()).collect();
         assert_eq!(names, vec!["a"], "the filter survived the query string: got {names:?}");
 
         // The feed is read through `pull` — `changes` retired as a capability name when the wire
@@ -1548,7 +1548,7 @@ async fn a_list_page_can_actually_be_resumed() {
             .value
             .unwrap()
             .iter()
-            .map(|r| r.id.0.to_string())
+            .map(|r| r.id.id.0.to_string())
             .collect();
         // EXACT, not `>= 3`: the scope is fresh and three ids were seeded, so the floor admitted
         // a fourth that should not exist. The paging arithmetic below depends on the total being
@@ -1564,7 +1564,7 @@ async fn a_list_page_can_actually_be_resumed() {
             let res = remote.list(&p::Filter::default(), None, page.clone()).await.unwrap();
             let batch = res.value.expect("a page");
             assert_eq!(batch.len(), 1, "step {step}");
-            seen.push(batch[0].id.0.to_string());
+            seen.push(batch[0].id.id.0.to_string());
             let last = step == whole.len() - 1;
             assert_eq!(res.protocol.head, Some(last), "step {step}: head marks only the last page");
             match res.protocol.cursor.clone() {

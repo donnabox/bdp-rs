@@ -1454,7 +1454,7 @@ impl BdpScope for InMemScope {
 
     /// list — current resources in THIS scope (latest-rev-per-id, not deleted) matching a flat
     /// `Filter`, as pinned refs, ordered by id. Mirrors pg's current-state projection.
-    async fn list(&self, filter: &Filter, selector: Option<&Selector>, page: Page) -> Result<BdpResult<Vec<ResourceId>>, BdpError> {
+    async fn list(&self, filter: &Filter, selector: Option<&Selector>, page: Page) -> Result<BdpResult<Vec<Resource>>, BdpError> {
         // THE REFUSAL LIVES HERE, NOT IN THE BINDING. It was HTTP-only, so `direct` subjects
         // accepted and ignored a selector while every `protocol` subject refused one — the same
         // transport-dependent guarantee bdp-rs#5 was. Reads `ListCaps.selector` from this scope's
@@ -1491,10 +1491,15 @@ impl BdpScope for InMemScope {
                 }
             }
             if keep {
-                out.push(ResourceId::pinned(
-                    Scope::Named(ScopeName(self.scope_name.clone().into())),
-                    Id(row.id.clone().into()),
-                    Rev(row.rev.clone().into()),
+                // THE SAME HELPER `get` USES, deliberately: the row is already in hand, so a page
+                // of representations costs no extra read, and routing both reads through one
+                // builder is what keeps a listed resource byte-identical to the same resource read
+                // on its own. Building the rep inline here would be a second place for the
+                // envelope to drift.
+                out.push(resource_from_row(
+                    &Scope::Named(ScopeName(self.scope_name.clone().into())),
+                    &Id(row.id.clone().into()),
+                    row,
                 ));
             }
         }
@@ -1510,7 +1515,7 @@ impl BdpScope for InMemScope {
         // ("resumes AFTER its last item, exclusive").
         if let Some(c) = &page.after {
             let after_id = String::from_utf8_lossy(&c.0).to_string();
-            out.retain(|r| *r.id.0 > *after_id.as_str());
+            out.retain(|r| *r.id.id.0 > *after_id.as_str());
         }
         let total = out.len();
         if let Some(n) = page.limit {
@@ -1520,7 +1525,7 @@ impl BdpScope for InMemScope {
         // complement, and the binding's Page prefers this over its own limit heuristic.
         let truncated = out.len() < total;
         let cursor = if truncated {
-            out.last().map(|r| Cursor(Bytes::from(r.id.0.to_string().into_bytes())))
+            out.last().map(|r| Cursor(Bytes::from(r.id.id.0.to_string().into_bytes())))
         } else {
             None
         };
@@ -1817,7 +1822,28 @@ impl BdpScope for InMemScope {
             }
             seen
         } else {
-            self.list(filter, None, page).await?.value.unwrap_or_default()
+            // IDS, DELIBERATELY DISCARDING THE REPRESENTATIONS `list` NOW RETURNS. They are right
+            // here and re-reading each one through `get` below looks like pure waste, which is
+            // exactly why this needs saying: `list` and `export` carry SEPARATE selector
+            // contracts. Each advertises its own (`ListCaps.selector`, `ExportCaps.selector`), and
+            // core.lumen:1490 is explicit that "selector support MAY differ across reads".
+            //
+            // Consuming these reps would silently make export's records whatever `list` produced.
+            // Today both scopes advertise `selector: false` and both refuse, so the two paths
+            // agree and the bug is LATENT — it costs nothing now and it is not observable. The day
+            // a scope advertises `ListCaps.selector` and honours it, a `--revisions`-less export
+            // would start emitting PROJECTED records while `export_projection` labelled the stream
+            // by its OWN selector argument, which is `None` — a partial payload reported complete.
+            //
+            // So export keeps producing its own records under its own contract, and pays a read to
+            // do it.
+            self.list(filter, None, page)
+                .await?
+                .value
+                .unwrap_or_default()
+                .iter()
+                .map(|r| r.id.clone())
+                .collect()
         };
         let scope_du = Scope::Named(ScopeName(self.scope_name.clone().into()));
         let mut count = 0u64;
