@@ -2072,7 +2072,18 @@ mod tests {
         assert!(!ack.complete, "ExportEnd was not consumed on this call");
     }
 
-    /// `export_projection` CARRIES A DONNA RULING AND HAD NO TEST — three callers, zero coverage.
+    /// `export_projection` CARRIES A DONNA RULING AND HAD NO DIRECT TEST — three callers, pinned
+    /// through ONE of them.
+    ///
+    /// THE FIRST VERSION OF THIS COMMENT SAID "zero coverage", AND THAT WAS WRONG. The ruling's
+    /// BEHAVIOUR is covered end to end, in `bdp-inmem`'s own tests: a filtered current-state export
+    /// is asserted `partial`, a history export refuses both narrowings, an unnarrowed export is
+    /// asserted NOT labelled, and `import` is shown refusing the labelled stream. What was missing
+    /// is narrower and still worth closing — the shared FUNCTION had no test of its own, so pg's
+    /// and fs's use of it rested entirely on inmem's behavioural arms. The whole point of putting
+    /// the rule in one function is that a divergence becomes a compile error rather than a
+    /// behaviour difference; a helper pinned through only one of its three callers gives that up
+    /// halfway.
     ///
     /// Found by measuring reachability rather than reading the call site. Every backend here
     /// advertises `ExportCaps { selector: false }` and runs `reject_unsupported_selector` right
