@@ -2072,6 +2072,76 @@ mod tests {
         assert!(!ack.complete, "ExportEnd was not consumed on this call");
     }
 
+    /// `export_projection` CARRIES A DONNA RULING AND HAD NO TEST — three callers, zero coverage.
+    ///
+    /// Found by measuring reachability rather than reading the call site. Every backend here
+    /// advertises `ExportCaps { selector: false }` and runs `reject_unsupported_selector` right
+    /// after this function, so the SELECTOR argument is refused before it can reach anything
+    /// downstream: `self.get(rid, selector)` in all three exports is a provably-`None` argument
+    /// today. That made me call this function's `partial` arm unreachable — and it is not, because
+    /// `projected` is `filter OR selector` and a non-empty FILTER reaches it with nothing refusing
+    /// it. The dead half is the selector; the live half is the filter.
+    ///
+    /// WHICH ALSO SETTLES WHAT `partial` MEANS, and it is not what I first assumed. A filtered
+    /// current-state export emits FULL records and is still `partial: true` — because the flag
+    /// describes the STREAM's completeness (it omits resources, so it is not a restore source),
+    /// not the records' shape. "A complete payload labelled partial" is therefore not a defect
+    /// here; it is the flag working.
+    ///
+    /// Donna's ruling, 2026-11-26 (option B), is what the first arm enforces: history + any
+    /// narrowing is REFUSED rather than labelled, because a narrowed history cannot say which
+    /// revisions it omitted. Both narrowings must refuse, which is the pairing a test over one of
+    /// them would miss.
+    #[test]
+    fn the_export_projection_ruling_refuses_a_narrowed_history_and_labels_a_narrowed_snapshot() {
+        let sel = Selector(RawJson(Bytes::from_static(b"[]")));
+        let none = Filter::default();
+        let some = Filter(vec![ListCondition::Has { field: FieldPath(vec!["body".into()]) }]);
+
+        // ---- history (`revisions: true`): every narrowing refuses, by EITHER route ----
+        match export_projection(&some, None, true) {
+            Err(BdpError::Unprocessable(_)) => {}
+            other => panic!("history + filter must refuse; got {other:?}"),
+        }
+        match export_projection(&none, Some(&sel), true) {
+            Err(BdpError::Unprocessable(_)) => {}
+            other => panic!("history + selector must refuse; got {other:?}"),
+        }
+        // BOTH AT ONCE still refuses — not an arm anyone would write, but the `||` makes the two
+        // routes indistinguishable here and a reader should not have to work out whether the pair
+        // short-circuits into something else.
+        match export_projection(&some, Some(&sel), true) {
+            Err(BdpError::Unprocessable(_)) => {}
+            other => panic!("history + both must refuse; got {other:?}"),
+        }
+        // A WHOLE history is the point of the op and must NOT refuse. Without this arm the three
+        // above are satisfied by a function that refuses every history export.
+        assert_eq!(
+            export_projection(&none, None, true).expect("a whole history export is the backup case"),
+            false,
+            "an unnarrowed history is not partial"
+        );
+
+        // ---- current state: narrowing is LABELLED, not refused ----
+        assert_eq!(
+            export_projection(&some, None, false).expect("a filtered snapshot is allowed"),
+            true,
+            "a filtered current-state export omits RESOURCES, so the stream is partial"
+        );
+        assert_eq!(
+            export_projection(&none, Some(&sel), false).expect("a projected snapshot is allowed"),
+            true,
+            "a projected current-state export omits FIELDS, so the stream is partial"
+        );
+        // The control, and it is what stops every assertion above passing on a function that
+        // returns `true` unconditionally.
+        assert_eq!(
+            export_projection(&none, None, false).expect("an unnarrowed snapshot is allowed"),
+            false,
+            "a whole current-state export is not partial"
+        );
+    }
+
     /// THE REFUSAL FOLLOWS THE ADVERTISEMENT, which is the whole point of #461 giving `ExportCaps`
     /// a `selector` field — before it, a scope could not SAY whether it projected, so a refusal had
     /// to claim an advertised absence with no field to advertise.
