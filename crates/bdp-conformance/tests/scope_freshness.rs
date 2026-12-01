@@ -13,7 +13,7 @@
 //! Skipped, not failed, when :5433 is down, matching the runners.
 
 use bytes::Bytes;
-use bdp_primitives::{BdpScope, CreateBody, Id, Kind, RawJson, ResourceId, Scope, ScopeName};
+use bdp_primitives::{BdpScope, CreateBody, Id, Kind, RawJson, ResourceId, Scope, ScopeName, RequestedId};
 
 mod common;
 
@@ -61,7 +61,7 @@ async fn the_freshness_count_discriminates_an_empty_scope_from_a_dirty_one() {
     // ARM 2 (the one the collision took, and the reason this test exists): one real write through
     // the real producer must make the same count say NO.
     let pg = bdp_postgres::PgScope::connect(PG_CONN, scope.clone()).await.unwrap();
-    pg.create(Some(Id("collide".into())), a_resource()).await.unwrap();
+    pg.create(Some(RequestedId::Exact(Id("collide".into()))), a_resource()).await.unwrap();
     let n = common::scope_row_count(PG_CONN, &scope).await;
     assert!(
         n > 0,

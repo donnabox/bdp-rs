@@ -289,7 +289,21 @@ async fn run_bd<S: BdpScope>(scope: &S, cmd: Bd, store: &str) -> Result<()> {
         }
         Bd::Create { type_, authority, id, body, metadata } => {
             let cb = create_body(&type_, authority.as_deref(), &body, metadata.as_deref())?;
-            write_out(scope.create(id.map(id_of), cb).await, "create")
+            // `--id` IS THE `exact` ARM, and the `prefix` arm HAS NO CLI SPELLING YET.
+            //
+            // Not an omission I can close here: no CLI surface for `requestedId` is specified
+            // anywhere in the spec repo — not in `core.lumen`, not in `docs/cli-design` — so a
+            // flag invented here would be this lane's own undeclared invention. That is exactly
+            // what `?id=` was, and it cost a wire-visible refusal pointing clients at a parameter
+            // this binding refuses. Asked rather than invented; until it is answered the CLI can
+            // reach one of the two arms the trait and the HTTP binding both now carry, which is a
+            // real gap for a playtest driven from the CLI.
+            write_out(
+                scope
+                    .create(id.map(|i| p::RequestedId::Exact(id_of(i))), cb)
+                    .await,
+                "create",
+            )
         }
         Bd::Put { id, type_, authority, body, metadata, guards } => {
             let cb = create_body(&type_, authority.as_deref(), &body, metadata.as_deref())?;
@@ -480,7 +494,14 @@ fn parse_write_set(text: &str) -> Result<Vec<p::Write>> {
             )
         };
         out.push(match op {
-            "create" => p::Write::Create { id: id.map(|s| id_of(s.to_string())), body: cb()? },
+            // Same arm, same reason as `Bd::Create` above: a batch record's `id` is an exact
+            // proposal. The spec's own spelling for the other arm is a `requestedId` OBJECT
+            // (`{kind, value}`), so this record shape could carry it without inventing anything —
+            // but what a batch record looks like is a CLI-surface question, not mine to settle.
+            "create" => p::Write::Create {
+                requested: id.map(|s| p::RequestedId::Exact(id_of(s.to_string()))),
+                body: cb()?,
+            },
             "put" => p::Write::Put {
                 target: rid_of(id.ok_or_else(|| anyhow!("{}: `put` needs an `id`", at()))?, None),
                 body: cb()?,

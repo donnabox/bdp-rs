@@ -6,6 +6,7 @@ use bdp_primitives::{
     Guards,
     BdpError, BdpResult, ChangeOp, ExportBegin, ExportEnd, ExportRecord, Filter, ImportStrategy,
     JsonPatch, Page, RawJson, ResolvedResource, Resource, ResourceId, Scope, StorageClass, Write,
+    RequestedId,
 };
 use bytes::Bytes;
 use serde_json::{json, Value};
@@ -137,11 +138,79 @@ fn create_client_id<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome>
     Box::pin(async move {
         let id = ctx.id("cli");
         let want = ResourceId::head(Scope::This, id.clone());
-        let got = tri!(need(s.create(Some(id.clone()), ctx.body("note", json!({"text": "x"}), json!({}))).await, "create"));
+        let got = tri!(need(s.create(Some(RequestedId::Exact(id.clone())), ctx.body("note", json!({"text": "x"}), json!({}))).await, "create"));
         if got.id != id {
             return Outcome::Fail(format!("create(client id) returned {:?}, expected {id:?}", got.id));
         }
         tri!(need(s.get(&want, None).await, "get(client id)"));
+        Outcome::Pass
+    })
+}
+
+/// create with `requestedId.kind = "prefix"` — the scope mints a FRESH LEAF under the value.
+///
+/// WHY THIS CASE EXISTS AT THE TRAIT AND NOT ONLY IN THE HTTP TESTS. The binding's roundtrip test
+/// proves the arm end to end over HTTP against one backend. That is one backend and one transport;
+/// this grid runs nine subjects, and the arm is a STORE capability — each store mints in its own
+/// way (uuid here and in pg, a counter in fs), so "the join is segment-bounded" is a claim about
+/// each of them, not about the binding that forwards it.
+///
+/// A SUBSET-DECLINE IS A PASS, and that is not leniency. core.lumen:1084: `clientProposedId`
+/// "does NOT distinguish its RequestedId arms: a scope advertising it MAY support a subset —
+/// `exact` but not `prefix`, say — and declines an unsupported arm `400` (`invalid-parameter`)
+/// naming it, so a client discovers per-arm support only by proposing." So a scope that refuses
+/// here is conformant and a scope that mints here is conformant; what neither may do is accept the
+/// proposal and mint OUTSIDE the prefix, which is the silent-success defect this case is really
+/// aimed at. The refusal is accepted only as `Unprocessable` — the 400 family — and NOT as a
+/// success, so "declined" cannot be reached by a store that simply ignored the arm.
+fn create_prefix_mints_a_leaf<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome> {
+    Box::pin(async move {
+        let base = ctx.id("nest");
+        let first = match s.create(
+            Some(RequestedId::Prefix(base.0.clone())),
+            ctx.body("note", json!({"n": 1}), json!({})),
+        ).await {
+            // The declining arm the subset rule allows. Named rather than lumped into a catch-all,
+            // so a store that faults for some OTHER reason still fails this case.
+            Err(BdpError::Unprocessable(_)) => return Outcome::Pass,
+            other => tri!(need(other, "create(prefix)")),
+        };
+
+        // UNDER the prefix, and at a `/` boundary. `starts_with(base)` alone would pass on
+        // `nest-1/x` for a prefix of `nest`, which is a SIBLING presented as a child — the
+        // false-match the spec's own prefix rule is segment-bounded to avoid (core.lumen:428).
+        let want_prefix = format!("{}/", base.0);
+        if !first.id.0.starts_with(&want_prefix) {
+            return Outcome::Fail(format!(
+                "create(prefix {:?}) minted {:?}, which is not a leaf under it at a `/` boundary",
+                base.0, first.id.0
+            ));
+        }
+        if first.id.0.len() <= want_prefix.len() {
+            return Outcome::Fail(format!(
+                "create(prefix {:?}) minted {:?} — the leaf is empty", base.0, first.id.0
+            ));
+        }
+
+        // THE MINTED ID IS WHERE THE RESOURCE REALLY IS. A 201 naming an id that does not resolve
+        // is the accepted-and-ignored defect wearing a success, and it is invisible to any check
+        // that only reads the write's own answer.
+        tri!(need(s.get(&ResourceId::head(Scope::This, first.id.clone()), None).await, "get(minted)"));
+
+        // FRESH, not a restatement of the prefix: a second mint must not collide with the first.
+        let second = tri!(need(
+            s.create(
+                Some(RequestedId::Prefix(base.0.clone())),
+                ctx.body("note", json!({"n": 2}), json!({})),
+            ).await,
+            "create(prefix)#2"
+        ));
+        if second.id == first.id {
+            return Outcome::Fail(format!(
+                "two mints under {:?} returned the same id {:?} — the leaf is not fresh",
+                base.0, first.id.0
+            ));
+        }
         Outcome::Pass
     })
 }
@@ -152,8 +221,8 @@ fn create_client_id<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome>
 fn create_duplicate_rejected<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome> {
     Box::pin(async move {
         let id = ctx.id("dup");
-        tri!(need(s.create(Some(id.clone()), ctx.body("note", json!({}), json!({}))).await, "create#1"));
-        match s.create(Some(id.clone()), ctx.body("note", json!({}), json!({}))).await {
+        tri!(need(s.create(Some(RequestedId::Exact(id.clone())), ctx.body("note", json!({}), json!({}))).await, "create#1"));
+        match s.create(Some(RequestedId::Exact(id.clone())), ctx.body("note", json!({}), json!({}))).await {
             Err(BdpError::IdentityTaken(_)) | Err(BdpError::Unprocessable(_)) | Err(BdpError::Conflict(_)) => Outcome::Pass,
             Err(e) => Outcome::Fail(format!("expected AlreadyExists/Unprocessable/Conflict on duplicate create, got {e:?}")),
             Ok(_) => Outcome::Fail("duplicate create was accepted (should be rejected)".into()),
@@ -734,12 +803,12 @@ fn apply_atomic_rollback<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Out
     Box::pin(async move {
         let existing = ctx.rid("exist");
         let new = ctx.rid("newish");
-        tri!(need(s.create(Some(existing.id.clone()), ctx.body("issue", json!({"v": "orig"}), json!({}))).await, "pre-create"));
+        tri!(need(s.create(Some(RequestedId::Exact(existing.id.clone())), ctx.body("issue", json!({"v": "orig"}), json!({}))).await, "pre-create"));
 
         // put `new`, then CREATE a duplicate id → the create fails, the whole set must roll back.
         let writes = vec![
             Write::Put { target: new.clone(), body: ctx.body("issue", json!({"v": "x"}), json!({})), guards: Guards::default() },
-            Write::Create { id: Some(existing.id.clone()), body: ctx.body("issue", json!({"v": "dupe"}), json!({})) },
+            Write::Create { requested: Some(RequestedId::Exact(existing.id.clone())), body: ctx.body("issue", json!({"v": "dupe"}), json!({})) },
         ];
         match s.apply(&writes).await {
             Err(_) => {} // expected: the duplicate create fails the set
@@ -775,6 +844,11 @@ pub fn cases() -> Vec<Case> {
             id: "core/create-client-id",
             requires: r(&[Create, Get]).create_client_id(),
             run: create_client_id,
+        },
+        Case {
+            id: "core/create-prefix-mints-a-leaf",
+            requires: r(&[Create, Get]).create_client_id(),
+            run: create_prefix_mints_a_leaf,
         },
         Case { id: "core/create-duplicate-rejected", requires: r(&[Create, Get]), run: create_duplicate_rejected },
         Case { id: "core/patch-roundtrip", requires: r(&[Patch, Put, Get]), run: patch_roundtrip },

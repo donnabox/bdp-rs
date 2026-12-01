@@ -208,11 +208,11 @@ impl BdpScope for FsScope {
 
     async fn create(
         &self,
-        id: Option<Id>,
+        requested: Option<RequestedId>,
         body: CreateBody,
     ) -> Result<BdpResult<ResourceId>, BdpError> {
         let mut inner = self.lock();
-        let mut results = inner.commit(&[Write::Create { id, body }])?;
+        let mut results = inner.commit(&[Write::Create { requested, body }])?;
         Ok(Self::single(results.remove(0)))
     }
 

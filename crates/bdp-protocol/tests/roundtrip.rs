@@ -777,8 +777,8 @@ async fn a_fault_crosses_the_wire_without_losing_its_structured_fields() {
 #[tokio::test]
 async fn export_crosses_the_wire_as_jsonl_and_stays_whole() {
     with_remote(|remote| async move {
-        remote.create(Some(p::Id(Arc::from("e1"))), body("issue", r#"{"n":1}"#)).await.unwrap();
-        remote.create(Some(p::Id(Arc::from("e2"))), body("issue", r#"{"n":2}"#)).await.unwrap();
+        remote.create(Some(p::RequestedId::Exact(p::Id(Arc::from("e1")))), body("issue", r#"{"n":1}"#)).await.unwrap();
+        remote.create(Some(p::RequestedId::Exact(p::Id(Arc::from("e2")))), body("issue", r#"{"n":2}"#)).await.unwrap();
 
         let out = remote.export(&p::Filter::default(), None, false, p::Page::default()).await.unwrap();
         assert!(!out.not_implemented, "export must be served now that the route is bound");
@@ -882,7 +882,7 @@ async fn the_capabilities_document_advertises_only_what_the_binding_routes() {
 #[tokio::test]
 async fn revisions_crosses_the_wire_oldest_first() {
     with_remote(|remote| async move {
-        remote.create(Some(p::Id(Arc::from("h1"))), body("issue", r#"{"n":1}"#)).await.unwrap();
+        remote.create(Some(p::RequestedId::Exact(p::Id(Arc::from("h1")))), body("issue", r#"{"n":1}"#)).await.unwrap();
         remote.put(rid("h1"), body("issue", r#"{"n":2}"#), p::Guards::default()).await.unwrap();
         remote.put(rid("h1"), body("issue", r#"{"n":3}"#), p::Guards::default()).await.unwrap();
 
@@ -913,7 +913,7 @@ async fn revisions_crosses_the_wire_oldest_first() {
 #[tokio::test]
 async fn revisions_pages_and_separates_absent_from_empty() {
     with_remote(|remote| async move {
-        remote.create(Some(p::Id(Arc::from("h2"))), body("issue", r#"{"n":1}"#)).await.unwrap();
+        remote.create(Some(p::RequestedId::Exact(p::Id(Arc::from("h2")))), body("issue", r#"{"n":1}"#)).await.unwrap();
         remote.put(rid("h2"), body("issue", r#"{"n":2}"#), p::Guards::default()).await.unwrap();
 
         let page = p::Page { after: None, from: None, limit: Some(1) };
@@ -970,7 +970,7 @@ async fn the_revisions_route_refuses_a_selector_and_advertises_itself() {
 #[tokio::test]
 async fn a_revisions_page_can_actually_be_resumed() {
     with_remote(|remote| async move {
-        remote.create(Some(p::Id(Arc::from("r1"))), body("issue", r#"{"n":1}"#)).await.unwrap();
+        remote.create(Some(p::RequestedId::Exact(p::Id(Arc::from("r1")))), body("issue", r#"{"n":1}"#)).await.unwrap();
         remote.put(rid("r1"), body("issue", r#"{"n":2}"#), p::Guards::default()).await.unwrap();
         remote.put(rid("r1"), body("issue", r#"{"n":3}"#), p::Guards::default()).await.unwrap();
 
@@ -1023,8 +1023,8 @@ async fn a_revisions_page_can_actually_be_resumed() {
 async fn import_crosses_the_wire_and_acks_each_record() {
     with_remote(|remote| async move {
         let src = InMemScope::new("src");
-        src.create(Some(p::Id(Arc::from("i1"))), body("issue", r#"{"n":1}"#)).await.unwrap();
-        src.create(Some(p::Id(Arc::from("i2"))), body("issue", r#"{"n":2}"#)).await.unwrap();
+        src.create(Some(p::RequestedId::Exact(p::Id(Arc::from("i1")))), body("issue", r#"{"n":1}"#)).await.unwrap();
+        src.create(Some(p::RequestedId::Exact(p::Id(Arc::from("i2")))), body("issue", r#"{"n":2}"#)).await.unwrap();
         let stream = src
             .export(&p::Filter::default(), None, false, p::Page::default())
             .await
@@ -1063,7 +1063,7 @@ async fn import_crosses_the_wire_and_acks_each_record() {
 async fn a_dry_run_import_writes_nothing_and_still_acks() {
     with_remote(|remote| async move {
         let src = InMemScope::new("src");
-        src.create(Some(p::Id(Arc::from("d1"))), body("issue", r#"{"n":1}"#)).await.unwrap();
+        src.create(Some(p::RequestedId::Exact(p::Id(Arc::from("d1")))), body("issue", r#"{"n":1}"#)).await.unwrap();
         let stream = src
             .export(&p::Filter::default(), None, false, p::Page::default())
             .await
@@ -1164,7 +1164,7 @@ async fn a_selector_is_refused_on_every_read_that_advertises_none() {
 #[tokio::test]
 async fn a_tombstone_crosses_the_wire_and_stays_pinnable() {
     with_remote(|remote| async move {
-        remote.create(Some(p::Id(Arc::from("t9"))), body("issue", r#"{"n":1}"#)).await.unwrap();
+        remote.create(Some(p::RequestedId::Exact(p::Id(Arc::from("t9")))), body("issue", r#"{"n":1}"#)).await.unwrap();
         remote.put(rid("t9"), body("issue", r#"{"n":2}"#), p::Guards::default()).await.unwrap();
         let tomb_rev = remote.delete(rid("t9"), p::Guards::default()).await.unwrap();
         let tomb_rev = tomb_rev.protocol.rev.or_else(|| tomb_rev.value.and_then(|r| r.rev))
@@ -1295,7 +1295,7 @@ async fn export_rejects_an_ordinal_resume_at_every_transport() {
 #[tokio::test]
 async fn a_current_state_import_of_a_tombstone_leaves_the_id_retired() {
     with_remote(|remote| async move {
-        remote.create(Some(p::Id(Arc::from("k1"))), body("issue", r#"{"n":1}"#)).await.unwrap();
+        remote.create(Some(p::RequestedId::Exact(p::Id(Arc::from("k1")))), body("issue", r#"{"n":1}"#)).await.unwrap();
 
         // THE STREAM IS BUILT BY HAND, and the reason is the finding. A tombstone reaches an
         // importer only in a stream that carries one, and this scope's own `export` cannot produce
@@ -1309,7 +1309,7 @@ async fn a_current_state_import_of_a_tombstone_leaves_the_id_retired() {
         // explicitly. Had I only driven this from my own export I would have concluded the branch
         // was unreachable and deleted it.
         let src = InMemScope::new("src");
-        src.create(Some(p::Id(Arc::from("k2"))), body("issue", r#"{"n":2}"#)).await.unwrap();
+        src.create(Some(p::RequestedId::Exact(p::Id(Arc::from("k2")))), body("issue", r#"{"n":2}"#)).await.unwrap();
         let live = src
             .export(&p::Filter::default(), None, false, p::Page::default())
             .await
@@ -1359,7 +1359,7 @@ async fn a_current_state_import_of_a_tombstone_leaves_the_id_retired() {
 async fn a_history_stream_is_refused_422_not_501() {
     with_remote(|remote| async move {
         let src = InMemScope::new("src");
-        src.create(Some(p::Id(Arc::from("h7"))), body("issue", r#"{"n":1}"#)).await.unwrap();
+        src.create(Some(p::RequestedId::Exact(p::Id(Arc::from("h7")))), body("issue", r#"{"n":1}"#)).await.unwrap();
         src.put(rid("h7"), body("issue", r#"{"n":2}"#), p::Guards::default()).await.unwrap();
         let hist = src
             .export(&p::Filter::default(), None, true, p::Page::default())
@@ -1476,7 +1476,7 @@ async fn export_is_jsonl_native_and_refuses_every_other_transport() {
 async fn a_list_page_can_actually_be_resumed() {
     with_remote(|remote| async move {
         for id in ["a1", "a2", "a3"] {
-            remote.create(Some(p::Id(Arc::from(id))), body("issue", r#"{}"#)).await.unwrap();
+            remote.create(Some(p::RequestedId::Exact(p::Id(Arc::from(id)))), body("issue", r#"{}"#)).await.unwrap();
         }
 
         // `after` WAS SILENTLY IGNORED on list in both versioned stores — only `limit` was read,
@@ -2115,7 +2115,7 @@ async fn create_refuses_every_service_set_envelope_member_explicitly() {
 /// complement-over-this-revision form makes all of this unnecessary by construction — one check
 /// instead of five arms — and lands when Donna rules; until then the maintenance is per-member and
 /// this is what makes per-member safe.
-/// THE PROPOSAL CHANNEL IS THE BODY, THE OLD ONE IS REFUSED, AND THE ARM WE DO NOT DO IS DECLINED.
+/// THE PROPOSAL CHANNEL IS THE BODY, THE OLD ONE IS REFUSED, AND BOTH ARMS ARE HONOURED.
 ///
 /// #472 (Donna, 2026-11-28; MERGED at e96a7f04) made
 /// `WriteBody.requestedId` — tagged `{kind, value}` — "the one proposal channel". Four arms here,
@@ -2128,17 +2128,21 @@ async fn create_refuses_every_service_set_envelope_member_explicitly() {
 ///      `x` getting a uuid and a success. That is the accepted-and-ignored defect this binding
 ///      spent the day removing from `from`, `select` and the write model, so retiring a parameter
 ///      is the one moment it would have been easiest to reintroduce.
-///   3. `kind: "prefix"` is DECLINED, cleanly. `BdpScope::create` carries an exact `Id` and no
-///      backend here mints a leaf under a prefix, so this scope does the exact arm only — and
-///      because the shape is TAGGED it can say which arm it refuses instead of guessing from which
-///      field arrived. And the refusal is conformant, not merely defensible: `clientProposedId` is
-///      "one bool across both RequestedId arms — a scope advertising `true` MAY support a subset
-///      ... and declines an unsupported arm `400`; per-arm support is discovered by proposing" —
-///      #472, MERGED at e96a7f04. Locate it by that wording rather than a line number.
+///   3. `kind: "prefix"` MINTS a fresh leaf under the value, segment-bounded at `/`, and the
+///      minted id resolves. It was DECLINED 400 here until 2026-11-30, under a long argument that
+///      the decline was conformant — which it was: `clientProposedId` is "one bool across both
+///      RequestedId arms — a scope advertising `true` MAY support a subset ... and declines an
+///      unsupported arm `400`; per-arm support is discovered by proposing" (#472, MERGED at
+///      e96a7f04; locate it by that wording rather than a line number). What changed is not the
+///      spec and not a defect — `BdpScope::create` took an exact `Id`, so no backend COULD mint,
+///      and the refusal reported a real limit truthfully. Donna lifted the hold on the trait
+///      signature and the three live backends now mint. **A conformant refusal was never a settled
+///      design**: the subset rule makes per-arm support discoverable, which is what lets a scope
+///      ship one arm — not a reason to stop at one.
 ///   4. An unknown `kind` is a 400 naming both arms — not a deserialization error, which is why
 ///      `kind` is a `String` on the wire type rather than a Rust enum.
 #[tokio::test]
-async fn the_id_proposal_rides_the_body_and_the_prefix_arm_is_declined() {
+async fn the_id_proposal_rides_the_body_and_both_arms_are_honoured() {
     with_raw(|host| async move {
         // 1. the exact arm proposes the id, and the resource is really there under it.
         let ok = create_proposing(&host, "prop-exact", r#"{"type":"issue","body":{}}"#).await;
@@ -2159,11 +2163,50 @@ async fn the_id_proposal_rides_the_body_and_the_prefix_arm_is_declined() {
             "a refused proposal creates nothing — least of all under the id it named"
         );
 
-        // 3. the prefix arm is declined, and declined as `requestedId` rather than as a bad body.
+        // 3. the prefix arm MINTS a leaf, segment-bounded, and the resource is there under it.
+        //
+        // The value carries a TRAILING SLASH on purpose: `tree/` and `tree` must mint the same
+        // shape, so a doubled separator (`tree//uuid`) would be a different id than the one a
+        // caller spelling it the other way would get. Two implementations in a playtest are
+        // exactly where that disagreement would surface, which is why the join lives in one
+        // function and is asserted here rather than trusted.
         let pre = raw(&host, "POST", "/-/create", Some("application/json"),
                       r#"{"type":"issue","body":{},"requestedId":{"kind":"prefix","value":"tree/"}}"#).await;
-        assert_eq!(pre.status, 400, "the prefix arm is declined: {:?}", pre.json());
-        assert_eq!(pre.code(), "invalid-parameter", "{:?}", pre.json());
+        assert_eq!(pre.status, 201, "the prefix arm mints a leaf: {:?}", pre.json());
+        let minted = pre.json().get("id").and_then(Value::as_str).unwrap_or_default().to_string();
+        assert!(
+            minted.starts_with("tree/"),
+            "a minted leaf lives UNDER the prefix: got {minted:?}"
+        );
+        let leaf = &minted["tree/".len()..];
+        assert!(
+            !leaf.is_empty() && !leaf.starts_with('/'),
+            "the separator is applied once and the leaf is non-empty: got {minted:?}"
+        );
+        assert_eq!(
+            raw(&host, "GET", &format!("/{minted}"), None, "").await.status, 200,
+            "the minted id is the id the resource is really at — a 201 reporting an id that does \
+             not resolve is the accepted-and-ignored defect wearing a success"
+        );
+
+        // 3b. A FRESH LEAF EACH TIME. One mint proves the join; two prove it is a mint and not a
+        // deterministic restatement of the prefix, which would make the second create collide
+        // with the first and turn `prefix` into a one-shot.
+        let pre2 = raw(&host, "POST", "/-/create", Some("application/json"),
+                       r#"{"type":"issue","body":{},"requestedId":{"kind":"prefix","value":"tree"}}"#).await;
+        assert_eq!(pre2.status, 201, "a second mint under the same prefix succeeds: {:?}", pre2.json());
+        let minted2 = pre2.json().get("id").and_then(Value::as_str).unwrap_or_default().to_string();
+        assert!(minted2.starts_with("tree/"), "spelled without the trailing slash: {minted2:?}");
+        assert_ne!(minted, minted2, "each mint is a FRESH leaf, not the same id twice");
+
+        // 3c. THE FENCE IS CHECKED ON THIS ARM TOO. `-` as a prefix would mint `-/{uuid}`, whose
+        // first segment is the action fence, so the resource could never be addressed. The exact
+        // arm has always been refused for this; the prefix arm reaches the same defect by the
+        // other route, and a guard that reads only one arm would let it through.
+        let fence = raw(&host, "POST", "/-/create", Some("application/json"),
+                        r#"{"type":"issue","body":{},"requestedId":{"kind":"prefix","value":"-"}}"#).await;
+        assert_eq!(fence.status, 400, "a bare-fence prefix is refused: {:?}", fence.json());
+        assert_eq!(fence.code(), "invalid-parameter", "{:?}", fence.json());
 
         // 4. an unknown kind names both arms rather than failing as a malformed body.
         let bad = raw(&host, "POST", "/-/create", Some("application/json"),

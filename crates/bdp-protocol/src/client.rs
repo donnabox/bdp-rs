@@ -661,7 +661,7 @@ impl BdpScope for RemoteScope {
 
     async fn create(
         &self,
-        id: Option<p::Id>,
+        requested: Option<p::RequestedId>,
         body: p::CreateBody,
     ) -> Result<p::BdpResult<p::ResourceId>, p::BdpError> {
         // THE PROPOSAL RIDES THE BODY (#472, Donna; MERGED at e96a7f04), as the tagged
@@ -670,13 +670,24 @@ impl BdpScope for RemoteScope {
         // It rode `?id=` here, under a comment saying "the body is only ever the representation, so
         // there is nowhere in it for an identity to live". That reasoning was sound and the premise
         // moved: `WriteBody` is now the representation PLUS `requestedId`, so there is somewhere,
-        // and it is the one proposal channel. A trait `id` of `Some` is the `exact` arm —
-        // `RemoteScope`'s trait signature carries only an exact `Id`, so it cannot express the
-        // `prefix` arm and never emits one.
+        // and it is the one proposal channel.
+        //
+        // BOTH ARMS NOW CROSS THE WIRE. The comment here used to say this client "cannot express
+        // the `prefix` arm and never emits one" — true of the signature it had, which took an
+        // `Option<Id>`, and that was the whole reason the arm could not be exercised end to end.
+        // The tag is written from the ARM rather than hardcoded to `"exact"`, so the two sides
+        // cannot disagree about which arm a proposal is.
         let mut wire = WireCreateBody::from_trait(&body);
-        wire.requested_id = id.as_ref().map(|i| WireRequestedId {
-            kind: "exact".to_string(),
-            value: i.0.to_string(),
+        wire.requested_id = requested.as_ref().map(|r| match (r.exact(), r.base()) {
+            (Some(exact), _) => WireRequestedId {
+                kind: "exact".to_string(),
+                value: exact.0.to_string(),
+            },
+            (None, Some(base)) => WireRequestedId {
+                kind: "prefix".to_string(),
+                value: base.to_string(),
+            },
+            (None, None) => unreachable!("RequestedId has exactly two arms"),
         });
         let payload = serde_json::to_vec(&wire).unwrap();
         let headers = vec![("content-type".into(), "application/json".into())];
@@ -687,7 +698,16 @@ impl BdpScope for RemoteScope {
         } else if is_unoffered(&resp) {
             not_implemented()
         } else {
-            let rid = p::ResourceId::head(p::Scope::This, id.unwrap_or(p::Id(Arc::from(""))));
+            // THE FAULT'S SUBJECT IS THE PROPOSED ID WHERE THERE IS ONE TO NAME. A `prefix`
+            // proposal names no id — the server would have minted the leaf — so there is nothing
+            // to put here but the empty id, which is what an absent proposal already used.
+            let rid = p::ResourceId::head(
+                p::Scope::This,
+                requested
+                    .as_ref()
+                    .and_then(|r| r.exact().cloned())
+                    .unwrap_or(p::Id(Arc::from(""))),
+            );
             Err(error_from(resp.status, &resp.body, &rid))
         }
     }

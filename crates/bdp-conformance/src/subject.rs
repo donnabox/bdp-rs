@@ -4,10 +4,9 @@
 
 use bdp_primitives::{
     BdpError, BdpResult, BdpScope, CallValue, ChangeEvent, CreateBody, ExportRecord, Filter, Guards,
-    Id, ImportAck, ImportStrategy, JsonPatch, Outcome, Page, PrimitiveCapabilities, RawJson,
+    ImportAck, ImportStrategy, JsonPatch, Outcome, Page, PrimitiveCapabilities, RawJson,
     PushAck, PushEvent, Refusal, Request, Resource, ResolvedResource, ResourceId, ScopeCapabilities,
-    Selector, Write,
-};
+    Selector, Write, RequestedId,};
 
 use crate::BoxFut;
 
@@ -32,7 +31,10 @@ pub trait Subject: Send + Sync {
     fn changes<'a>(&'a self, page: Page, filter: Option<&'a Filter>, sel: Option<&'a Selector>)
         -> BoxFut<'a, R<Vec<ChangeEvent>>>;
 
-    fn create<'a>(&'a self, id: Option<Id>, body: CreateBody) -> BoxFut<'a, R<ResourceId>>;
+    /// `requested` carries the ARM, so a case can exercise `prefix` as well as `exact`. It was
+    /// `Option<Id>` while only the exact arm existed, which is why the grid could not reach the
+    /// other one: the harness could not express the input.
+    fn create<'a>(&'a self, requested: Option<RequestedId>, body: CreateBody) -> BoxFut<'a, R<ResourceId>>;
 
     fn put<'a>(&'a self, target: ResourceId, body: CreateBody, guards: Guards) -> BoxFut<'a, R<ResourceId>>;
 
@@ -137,8 +139,8 @@ impl<S: BdpScope + ?Sized> Subject for S {
         Box::pin(BdpScope::changes(self, page, filter, sel))
     }
 
-    fn create<'a>(&'a self, id: Option<Id>, body: CreateBody) -> BoxFut<'a, R<ResourceId>> {
-        Box::pin(BdpScope::create(self, id, body))
+    fn create<'a>(&'a self, requested: Option<RequestedId>, body: CreateBody) -> BoxFut<'a, R<ResourceId>> {
+        Box::pin(BdpScope::create(self, requested, body))
     }
 
     fn put<'a>(&'a self, target: ResourceId, body: CreateBody, guards: Guards) -> BoxFut<'a, R<ResourceId>> {

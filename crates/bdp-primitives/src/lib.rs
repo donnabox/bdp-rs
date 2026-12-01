@@ -51,6 +51,74 @@ pub struct ScopeName(pub Arc<str>);
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Id(pub Arc<str>);
 
+/// The caller-proposed identity on `create` — the TAGGED two-arm union of
+/// [[core.lumen#RequestedId]], carried as a type rather than as an `Option<Id>`.
+///
+/// WHY THIS IS A TYPE AND NOT A BOOL BESIDE AN `Id`. `CreateCaps.clientProposedId` is one bool
+/// across both arms, and core.lumen:1084 makes that the client's only discovery channel: a scope
+/// "MAY support a subset — `exact` but not `prefix`, say — and declines an unsupported arm `400`
+/// naming it, so a client discovers per-arm support only by proposing". A flag coarser than the
+/// capability it gates cannot say which arm it honours, so the ARM has to survive the trip to the
+/// backend intact — an `Option<Id>` collapses it at the binding and makes a prefix proposal
+/// indistinguishable from an exact one spelled the same way.
+///
+/// `exact` proposes `value` as the id verbatim and fails `identity-taken` if it is taken;
+/// `prefix` asks the scope to mint a fresh leaf under `value` (core.lumen:1075-1077).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RequestedId {
+    /// Propose this id verbatim. Already in use, or used and retired ⇒ `IdentityTaken`.
+    Exact(Id),
+    /// Mint a fresh leaf under this prefix. Cannot collide, so it never faults `IdentityTaken`.
+    Prefix(Arc<str>),
+}
+
+impl RequestedId {
+    /// The proposed id, when the arm is `exact`.
+    pub fn exact(&self) -> Option<&Id> {
+        match self {
+            RequestedId::Exact(id) => Some(id),
+            RequestedId::Prefix(_) => None,
+        }
+    }
+
+    /// The prefix to mint under, VERBATIM, when the arm is `prefix`.
+    ///
+    /// NO NORMALIZING HERE, and that is the point. This returned a trimmed value until a
+    /// red-green caught what the duplication costs: `under` also trims, so breaking either trim
+    /// left the other one covering it and no test could tell the two apart. A guard duplicated at
+    /// two sites is a guard at neither — each one's test passes on the other's work. Normalization
+    /// lives in [`RequestedId::under`] alone, which is the only place that builds an id; this is an
+    /// accessor and returns what the caller sent.
+    ///
+    /// A verbatim prefix is also what the fence check wants: `id_segment_is_bare_fence` splits on
+    /// `/` and tests each segment, so it sees `-` in `-/` without this trimming it away first.
+    pub fn base(&self) -> Option<&str> {
+        match self {
+            RequestedId::Exact(_) => None,
+            RequestedId::Prefix(p) => Some(p),
+        }
+    }
+
+    /// Join a minted leaf to its prefix — THE ONE PLACE `/` IS APPLIED.
+    ///
+    /// SEGMENT-BOUNDED, and that is the whole reason this is a function. `/` is the id's segment
+    /// separator — the same boundary the spec's type-path prefix match is bounded at (core.lumen:428:
+    /// "a prefix matches only at a `/`") — so minting `issueabc` under `issue` would make a sibling
+    /// look like a child. Three backends each spelling the join is three chances to differ, and a
+    /// playtest against another implementation is exactly where that difference would surface.
+    ///
+    /// An empty base yields the bare leaf rather than a leading `/`, so `prefix: ""` means the same
+    /// as proposing nothing — a root-level mint, not an id that starts at the route's fence.
+    pub fn under(base: &str, leaf: &str) -> Id {
+        let base = base.trim_end_matches('/');
+        if base.is_empty() {
+            Id(Arc::from(leaf))
+        } else {
+            Id(Arc::from(format!("{base}/{leaf}").as_str()))
+        }
+    }
+}
+
 /// Opaque revision token — equality ONLY; no order/time/allocation in its spelling.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Rev(pub Arc<str>);
@@ -536,7 +604,10 @@ impl Guards {
 pub enum Write {
     /// bCreate — server allocates the id when `id` is `None`. Guards do not apply: `create` is
     /// already fail-if-exists, and create-if-absent at a known id is `put` with `if_absent`.
-    Create { id: Option<Id>, body: CreateBody },
+    /// `requested` is the TAGGED proposal ([`RequestedId`]), not an `Option<Id>`: the `prefix`
+    /// arm has to reach the store intact so the store can mint a leaf under it. It was
+    /// `id: Option<Id>` until the arm landed, which collapsed `prefix` at the binding.
+    Create { requested: Option<RequestedId>, body: CreateBody },
     /// bPut — client-id full-state upsert.
     Put { target: ResourceId, body: CreateBody, guards: Guards },
     /// bPatch — root-addressed JSON Patch delta.
@@ -1698,8 +1769,14 @@ pub trait BdpScope: Send + Sync {
     }
 
     // ---- OPTIONAL writes / state mutation ----
-    /// create — first revision; `id = None` => the scope allocates the id.
-    async fn create(&self, _id: Option<Id>, _body: CreateBody)
+    /// create — first revision; `requested = None` => the scope allocates the id.
+    ///
+    /// `requested` carries the ARM ([`RequestedId`]): `Exact` proposes an id verbatim and faults
+    /// `IdentityTaken` if it is taken, `Prefix` asks this scope to mint a fresh leaf under it.
+    /// A scope that does not mint under a prefix returns `BdpError::Unprocessable` naming the arm
+    /// — that refusal is the client's only way to discover per-arm support (core.lumen:1084), so
+    /// it must name `requestedId`, and it belongs HERE rather than in one transport binding.
+    async fn create(&self, _requested: Option<RequestedId>, _body: CreateBody)
         -> Result<BdpResult<ResourceId>, BdpError> {
         Ok(BdpResult::not_implemented())
     }

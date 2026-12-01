@@ -311,14 +311,30 @@ fn journal_touch(store: &Store, journal: &mut Vec<Undo>, key: &(String, String))
 /// it — pg's in-transaction visibility). Any `Err` leaves `commit` to roll the whole set back.
 fn apply_one(store: &mut Store, scope_name: &str, w: &Write, txn: &str, journal: &mut Vec<Undo>) -> Result<ResourceId, BdpError> {
     match w {
-        Write::Create { id, body } => {
+        Write::Create { requested, body } => {
             let scope = scope_name.to_string();
-            let id_s = id.clone().map(|i| i.0.to_string()).unwrap_or_else(|| Uuid::new_v4().to_string());
+            // THE ARM DECIDES THE SPELLING; the freshness check below covers all three cases.
+            //
+            // A MINTED LEAF IS CHECKED TOO, and that is deliberate. The leaf is a uuid, so a
+            // collision under a prefix is as impossible as one on a server-minted id — but
+            // "impossible" is the reasoning, not the guard, and the guard costs one map lookup.
+            // What it buys: if the minter is ever changed to something ordered (fs mints from a
+            // counter), a prefix mint that lands on an existing child faults instead of silently
+            // overwriting a resource the caller never named.
+            let id = match &requested {
+                None => Id(Uuid::new_v4().to_string().into()),
+                Some(r) => match (r.exact(), r.base()) {
+                    (Some(exact), _) => exact.clone(),
+                    (None, Some(base)) => RequestedId::under(base, &Uuid::new_v4().to_string()),
+                    (None, None) => unreachable!("RequestedId has exactly two arms"),
+                },
+            };
+            let id_s = id.0.to_string();
             // A client-proposed id that is already claimed is an EXISTENCE conflict (409
             // `identity-taken`); a generated uuid is fresh and can't collide. `store.head` returns
             // a TOMBSTONE row too, so this also covers an id that was used and retired — 0.2.3
             // deletion is terminal, and a retired id is never reused.
-            if id.is_some() && store.head(&scope, &id_s).is_some() {
+            if store.head(&scope, &id_s).is_some() {
                 return Err(BdpError::IdentityTaken(ResourceId::head(
                     Scope::Named(ScopeName(scope.into())),
                     Id(id_s.into()),
@@ -1405,8 +1421,8 @@ impl BdpScope for InMemScope {
         Ok(BdpResult::ok(out))
     }
 
-    async fn create(&self, id: Option<Id>, body: CreateBody) -> Result<BdpResult<ResourceId>, BdpError> {
-        let r = self.commit(&[Write::Create { id, body }])?.pop().unwrap();
+    async fn create(&self, requested: Option<RequestedId>, body: CreateBody) -> Result<BdpResult<ResourceId>, BdpError> {
+        let r = self.commit(&[Write::Create { requested, body }])?.pop().unwrap();
         Ok(one(r))
     }
 

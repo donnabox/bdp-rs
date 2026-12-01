@@ -31,6 +31,7 @@ use bdp_primitives::{
     Guards,
     BdpError, CompareOp, ConditionKind, FieldPath, JsonPatch, ListCondition, Filter, MatchKind,
     Page, PrimitiveCapabilities, RawJson, Resource, Rev,
+    RequestedId,
 };
 use bytes::Bytes;
 use serde_json::json;
@@ -87,9 +88,9 @@ fn create_already_exists<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Out
     Box::pin(async move {
         let id = ctx.id("ae");
         // a client-proposed id lands the first time
-        tri!(need(s.create(Some(id.clone()), ctx.body("note", json!({}), json!({}))).await, "create#1"));
+        tri!(need(s.create(Some(RequestedId::Exact(id.clone())), ctx.body("note", json!({}), json!({}))).await, "create#1"));
         // the SAME id again is an existence conflict → AlreadyExists specifically (not some other reject)
-        match s.create(Some(id.clone()), ctx.body("note", json!({}), json!({}))).await {
+        match s.create(Some(RequestedId::Exact(id.clone())), ctx.body("note", json!({}), json!({}))).await {
             Err(BdpError::IdentityTaken(_)) => Outcome::Pass,
             Err(e) => Outcome::Fail(format!("create-of-existing: expected AlreadyExists (409), got {e:?}")),
             Ok(_) => Outcome::Fail("create of an existing id was accepted; expected AlreadyExists".into()),
@@ -494,7 +495,7 @@ fn retired_identity_is_terminal<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<
             }
         }
         // `create` at the same id must agree: one id-taken answer, however the caller asks.
-        match s.create(Some(rid.id.clone()), ctx.body("issue", json!({"v": 3}), json!({}))).await {
+        match s.create(Some(RequestedId::Exact(rid.id.clone())), ctx.body("issue", json!({"v": 3}), json!({}))).await {
             Err(BdpError::IdentityTaken(_)) => {}
             Ok(br) if br.not_implemented => {} // create not offered: nothing to check here
             Err(e) => return Outcome::Fail(format!("create over a retired id: expected IdentityTaken, got {e:?}")),

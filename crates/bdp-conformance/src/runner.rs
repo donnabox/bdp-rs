@@ -4,6 +4,7 @@ use bdp_primitives::{
     Guards, CHANGEFEED_ID,
     BdpError, BdpResult, CreateBody, Cursor, ExportBegin, ExportEnd, ExportRecord, Id, Filter,
     ImportStrategy, Page, PushEvent, RawJson, Request, ResourceId, Scope, Write,
+    RequestedId,
 };
 use bytes::Bytes;
 
@@ -116,7 +117,7 @@ async fn capability_checks(s: &dyn Subject, caps: &CapSet, ctx: &Ctx) -> Vec<(St
             List => pick(adv, &s.list(&Filter::default(), Page::default()).await),
             Changes => pick(adv, &s.changes(Page::default(), None, None).await),
             Create => {
-                let id = if caps.create_server_id() { None } else { Some(ctx.id("p")) };
+                let id = if caps.create_server_id() { None } else { Some(RequestedId::Exact(ctx.id("p"))) };
                 pick(adv, &s.create(id, body("pc")).await)
             }
             Put => {

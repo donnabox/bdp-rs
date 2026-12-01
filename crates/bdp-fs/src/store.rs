@@ -458,21 +458,33 @@ impl Inner {
         staged: &HashMap<String, Option<StoredRep>>,
     ) -> Result<Planned, BdpError> {
         match w {
-            Write::Create { id, body } => {
-                let id = match id {
-                    Some(given) => {
-                        // A LIVE resource at the name is the only claimant here: this scope keeps no
-                        // tombstones, so a deleted id is free again (advertised — see the module note).
-                        if self.effective(staged, &given.0).is_some() {
-                            return Err(BdpError::IdentityTaken(ResourceId::head(
-                                self.scope.clone(),
-                                given.clone(),
-                            )));
+            Write::Create { requested, body } => {
+                // THIS STORE MINTS FROM A COUNTER, NOT A UUID, so a prefix mint genuinely can
+                // collide: `b-00000001` created exactly under `issue` and then a mint under
+                // `issue` would reach the same id. `alloc_id` therefore takes the prefix and
+                // tests the WHOLE candidate in its own untaken-loop — the loop that already
+                // existed, now asking the right question. Resolving the prefix outside it would
+                // have checked the bare leaf and overwritten a resource nobody named.
+                let id = match requested {
+                    None => Id(self.alloc_id(staged, None).into()),
+                    Some(r) => match (r.exact(), r.base()) {
+                        (Some(exact), _) => {
+                            // A LIVE resource at the name is the only claimant here: this scope
+                            // keeps no tombstones, so a deleted id is free again (advertised —
+                            // see the module note).
+                            if self.effective(staged, &exact.0).is_some() {
+                                return Err(BdpError::IdentityTaken(ResourceId::head(
+                                    self.scope.clone(),
+                                    exact.clone(),
+                                )));
+                            }
+                            exact.clone()
                         }
-                        given.0.to_string()
-                    }
-                    None => self.alloc_id(staged),
+                        (None, Some(base)) => Id(self.alloc_id(staged, Some(base)).into()),
+                        (None, None) => unreachable!("RequestedId has exactly two arms"),
+                    },
                 };
+                let id = id.0.to_string();
                 let rep = self.make_rep(&id, body, now, now, "create")?;
                 let result = CommittedWrite::minted(&rep, &self.scope);
                 Ok(Planned::Upsert { rep, result })
@@ -603,11 +615,21 @@ impl Inner {
         }
     }
 
-    fn alloc_id(&self, staged: &HashMap<String, Option<StoredRep>>) -> String {
+    /// Allocate a free id, optionally as a leaf UNDER `base` (`requestedId.kind = "prefix"`).
+    ///
+    /// The untaken-test is on the WHOLE candidate, prefix included. That is the point of passing
+    /// the base in rather than joining the result afterwards: this store's ids are a counter, so
+    /// testing the bare leaf and then prefixing it would hand back an id that is free as a leaf
+    /// and taken as a child.
+    fn alloc_id(&self, staged: &HashMap<String, Option<StoredRep>>, base: Option<&str>) -> String {
         let mut n = self.alloc_counter;
         loop {
             n += 1;
-            let candidate = format!("b-{n:08x}");
+            let leaf = format!("b-{n:08x}");
+            let candidate = match base {
+                None => leaf,
+                Some(base) => RequestedId::under(base, &leaf).0.to_string(),
+            };
             let taken = matches!(staged.get(&candidate), Some(Some(_))) || self.reps.contains_key(&candidate);
             if !taken {
                 return candidate;

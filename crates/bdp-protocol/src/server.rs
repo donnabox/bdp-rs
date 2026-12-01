@@ -888,42 +888,29 @@ impl<S: BdpScope> Server<S> {
                  mint a different id and report success",
             );
         }
+        // BOTH ARMS ARE HONOURED, and the arm travels to the store as a TYPE rather than
+        // collapsing to an `Option<Id>` here.
+        //
+        // THE `prefix` ARM WAS DECLINED 400 UNTIL 2026-11-30, with a long note arguing the
+        // decline was conformant. It was: core.lumen:1084 lets a scope "support a subset — `exact`
+        // but not `prefix`, say — and declines an unsupported arm `400` naming it". That argument
+        // is why the decline survived as long as it did, and it is worth being precise about what
+        // changed. **Not the spec, and not a defect — the capability.** `BdpScope::create` took an
+        // exact `Id`, so no backend here COULD mint under a prefix; the refusal reported a real
+        // limit truthfully. Donna lifted the hold on the trait-signature change on 2026-11-30 and
+        // the three live backends now mint, so the honest answer moved from a decline to a mint.
+        //
+        // What this means for anyone reading the old comment in `git log`: a conformant refusal is
+        // not a settled design. The subset rule makes per-arm support DISCOVERABLE, which is what
+        // lets a scope ship one arm — it does not make shipping one arm the end state. A decline
+        // that is conformant today still tells every client that this scope cannot do the thing.
         let proposed = match &body.requested_id {
             None => None,
             Some(r) => match r.kind.as_str() {
-                "exact" => Some(p::Id(std::sync::Arc::from(r.value.as_str()))),
-                // THE PREFIX ARM IS DECLINED, and the tagged shape is what makes declining honest.
-                // `BdpScope::create` takes an exact `Id` and no backend here mints a leaf under a
-                // prefix, so this scope does exact proposals only — and because the arm is TAGGED,
-                // it can say so precisely instead of guessing from which field arrived.
-                //
-                // CONFORMANT, not merely defensible. `CreateCaps.clientProposedId` is "one bool
-                // across both RequestedId arms — a scope advertising `true` MAY support a subset
-                // (e.g. `exact` but not `prefix`) and declines an unsupported arm `400`; per-arm
-                // support is discovered by proposing". That is #472, MERGED at e96a7f04 — verified
-                // reachable from spec main, not taken from the relay that announced it, because
-                // "it merged" is the same kind of claim as "it is normative" and wants the same
-                // one-line check: `git merge-base --is-ancestor e96a7f04 origin/main`.
-                //
-                // Find that sentence by its WORDING, which has been byte-stable across every sha
-                // it has lived at, rather than by a line number. (It is at core.lumen:1767 on main
-                // and was also 1767 pre-merge, so the number happens to have survived here — the
-                // point is that nothing guarantees it, not that it moved.)
-                //
-                // That line also records the bool's one accepted cost — a prefix-minting scope and
-                // an exact-only scope advertise identically — where a future revisit of the flag
-                // would read it. This comment used to say the gap was an open question of mine; it
-                // was ruled, and the ruling went to the subset rule rather than to splitting the
-                // flag. Either way this refusal is the discovery channel that text names, so the
-                // behaviour needs no revisit when #472 lands — only this status note does.
-                "prefix" => {
-                    return bad_param(
-                        "requestedId",
-                        "this scope proposes ids by `kind: \"exact\"` only; it does not mint a leaf \
-                         under a prefix. `clientProposedId` advertises the capability without \
-                         distinguishing the two arms, so this refusal is the only way to learn it",
-                    )
-                }
+                "exact" => Some(p::RequestedId::Exact(p::Id(std::sync::Arc::from(
+                    r.value.as_str(),
+                )))),
+                "prefix" => Some(p::RequestedId::Prefix(std::sync::Arc::from(r.value.as_str()))),
                 other => {
                     return bad_param(
                         "requestedId",
@@ -935,8 +922,18 @@ impl<S: BdpScope> Server<S> {
                 }
             },
         };
-        if let Some(id) = &proposed {
-            if let Some(resp) = reject_fence_id(&id.0) {
+        // THE FENCE CHECK READS BOTH ARMS. It used to take `proposed` as an `Option<Id>` and so
+        // saw every proposal; with the arm typed it has to ask for the spelling, and an arm it
+        // does not ask about is an arm that is not checked. A `prefix` of `-` would mint
+        // `-/{uuid}`, whose first segment is the action fence and which therefore could never be
+        // addressed — the same defect the exact arm is refused for, reached by the other arm.
+        if let Some(r) = &proposed {
+            let spelling = match (r.exact(), r.base()) {
+                (Some(exact), _) => exact.0.to_string(),
+                (None, Some(base)) => base.to_string(),
+                (None, None) => unreachable!("RequestedId has exactly two arms"),
+            };
+            if let Some(resp) = reject_fence_id(&spelling) {
                 return resp;
             }
         }

@@ -421,12 +421,25 @@ impl PgScope {
 
     async fn apply_one(&self, w: &Write, txn: &str) -> Result<ResourceId, BdpError> {
         match w {
-            Write::Create { id, body } => {
+            Write::Create { requested, body } => {
                 let scope = self.scope_name.clone();
-                let id_s = id.clone().map(|i| i.0.to_string()).unwrap_or_else(|| Uuid::new_v4().to_string());
+                // THE ARM DECIDES THE SPELLING; the `head` check below covers all three cases.
+                // A minted leaf is a uuid under the prefix, so it cannot collide — but it is
+                // checked anyway, because "cannot" is reasoning and the check is one query this
+                // path already makes.
+                let id_s = match requested {
+                    None => Uuid::new_v4().to_string(),
+                    Some(r) => match (r.exact(), r.base()) {
+                        (Some(exact), _) => exact.0.to_string(),
+                        (None, Some(base)) => {
+                            RequestedId::under(base, &Uuid::new_v4().to_string()).0.to_string()
+                        }
+                        (None, None) => unreachable!("RequestedId has exactly two arms"),
+                    },
+                };
                 // `head` returns a TOMBSTONE row too, so this also covers an id that was used and
                 // retired — 0.2.3 deletion is terminal and a retired id is never reused.
-                if id.is_some() && self.head(&scope, &id_s).await?.is_some() {
+                if self.head(&scope, &id_s).await?.is_some() {
                     return Err(BdpError::IdentityTaken(ResourceId::head(
                         Scope::Named(ScopeName(scope.clone().into())),
                         Id(id_s.clone().into()),
@@ -1214,8 +1227,8 @@ impl BdpScope for PgScope {
         Ok(BdpResult::ok(out))
     }
 
-    async fn create(&self, id: Option<Id>, body: CreateBody) -> Result<BdpResult<ResourceId>, BdpError> {
-        let r = self.commit(&[Write::Create { id, body }]).await?.pop().unwrap();
+    async fn create(&self, requested: Option<RequestedId>, body: CreateBody) -> Result<BdpResult<ResourceId>, BdpError> {
+        let r = self.commit(&[Write::Create { requested, body }]).await?.pop().unwrap();
         Ok(one(r))
     }
 
@@ -1889,10 +1902,10 @@ mod tests {
     async fn create_existing_id_is_identity_taken() {
         let s = scope().await;
         let id = Id("dup".into());
-        s.create(Some(id.clone()), body("Task", "{}")).await.unwrap();
+        s.create(Some(RequestedId::Exact(id.clone())), body("Task", "{}")).await.unwrap();
         // re-creating a client-proposed id that already exists is an EXISTENCE conflict (409),
         // not a payload error and not a declared-constraint violation.
-        let again = s.create(Some(id.clone()), body("Task", "{}")).await;
+        let again = s.create(Some(RequestedId::Exact(id.clone())), body("Task", "{}")).await;
         assert!(matches!(again, Err(BdpError::IdentityTaken(_))), "re-create same id -> IdentityTaken; got {again:?}");
     }
 
@@ -1922,7 +1935,7 @@ mod tests {
         let missing = s.get(&ResourceId::head(Scope::This, Id("never-used".into())), None).await;
         assert!(matches!(missing, Err(BdpError::NotFound(_))), "unused id is 404; got {missing:?}");
         // create over the retired id is the same fault — one id-taken handler.
-        let c = s.create(Some(id.clone()), body("Task", "{}")).await;
+        let c = s.create(Some(RequestedId::Exact(id.clone())), body("Task", "{}")).await;
         assert!(matches!(c, Err(BdpError::IdentityTaken(_))), "got {c:?}");
     }
 
@@ -2118,7 +2131,7 @@ mod tests {
         // a write-set whose SECOND write fails (create of an existing id) must leave the first unwritten
         let writes = vec![
             Write::Put { target: ResourceId::head(Scope::This, good.clone()), body: body("Task", "{}"), guards: Guards::default() },
-            Write::Create { id: Some(dup.clone()), body: body("Task", "{}") },
+            Write::Create { requested: Some(RequestedId::Exact(dup.clone())), body: body("Task", "{}") },
         ];
         let r = s.apply(&writes).await;
         assert!(r.is_err(), "apply should fail on the duplicate create");

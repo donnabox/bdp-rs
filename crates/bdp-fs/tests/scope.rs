@@ -207,7 +207,7 @@ fn create_allocates_id_and_resolve_batch() {
     assert_eq!(allocated.scope, Scope::This);
 
     // client-proposed id too
-    block_on(s.create(Some(Id("note-x".into())), body("note", json!({"text": "x"}), json!({})))).unwrap();
+    block_on(s.create(Some(RequestedId::Exact(Id("note-x".into()))), body("note", json!({"text": "x"}), json!({})))).unwrap();
 
     let resolved = block_on(s.resolve(&[allocated.clone(), rid("note-x"), rid("does-not-exist")], None))
         .unwrap()
@@ -220,7 +220,7 @@ fn create_allocates_id_and_resolve_batch() {
 
     // creating the same client id again is an existence conflict → AlreadyExists (Lydia §72:
     // 409 already-exists, distinct from a payload error), carrying the conflicting id.
-    let dup = block_on(s.create(Some(Id("note-x".into())), body("note", json!({}), json!({}))));
+    let dup = block_on(s.create(Some(RequestedId::Exact(Id("note-x".into()))), body("note", json!({}), json!({}))));
     match dup {
         Err(BdpError::IdentityTaken(r)) => assert_eq!(r.id.0.to_string(), "note-x"),
         other => panic!("re-create same id -> IdentityTaken; got {other:?}"),
@@ -304,7 +304,7 @@ fn apply_commits_all_writes() {
     let writes = vec![
         Write::Put { target: rid("a"), body: body("issue", json!({"n": 1}), json!({})), guards: Guards::default() },
         Write::Put { target: rid("b"), body: body("issue", json!({"n": 2}), json!({})), guards: Guards::default() },
-        Write::Create { id: Some(Id("c".into())), body: body("issue", json!({"n": 3}), json!({})) },
+        Write::Create { requested: Some(RequestedId::Exact(Id("c".into()))), body: body("issue", json!({"n": 3}), json!({})) },
     ];
     let res = block_on(s.apply(&writes)).unwrap().value.unwrap();
     assert_eq!(res, vec![rid("a"), rid("b"), rid("c")], "apply returns the written refs, in order");
@@ -420,7 +420,7 @@ fn created_bead_is_written_as_markdown_by_default() {
     let dir = tmp();
     let res = dir.0.join("_this").join("resources");
     let s = scope(&dir); // markdown on by default
-    block_on(s.create(Some(Id("c1".into())), body("issue", json!({"status": "open"}), json!({})))).unwrap();
+    block_on(s.create(Some(RequestedId::Exact(Id("c1".into()))), body("issue", json!({"status": "open"}), json!({})))).unwrap();
     assert!(res.join("c1.md").exists(), "new bead should be written as .md");
     assert!(!res.join("c1.json").exists());
 }
@@ -748,7 +748,7 @@ fn reusable_id_model_is_declared_and_frees_the_id() {
         other => panic!("under `reusable` a deleted id reads as NotFound, not Erased; got {other:?}"),
     }
     // The id is free again — the cost of the relaxation, and why it is advertised.
-    block_on(s.create(Some(Id("gone".into())), body("issue", json!({"v": 2}), json!({})))).unwrap();
+    block_on(s.create(Some(RequestedId::Exact(Id("gone".into()))), body("issue", json!({"v": 2}), json!({})))).unwrap();
     let rep = block_on(s.get(&rid("gone"), None)).unwrap().value.unwrap();
     assert_eq!(props(&rep), json!({"v": 2}));
 }
@@ -861,8 +861,8 @@ fn an_unscoped_ref_in_a_named_scope_takes_that_scope() {
 fn export_round_trips_current_state_into_a_second_store() {
     let a = tmp();
     let sa = scope(&a);
-    block_on(sa.create(Some(Id("e1".into())), body("issue/task", json!({"n": 1}), json!({})))).unwrap();
-    block_on(sa.create(Some(Id("e2".into())), body("issue/task", json!({"n": 2}), json!({})))).unwrap();
+    block_on(sa.create(Some(RequestedId::Exact(Id("e1".into()))), body("issue/task", json!({"n": 1}), json!({})))).unwrap();
+    block_on(sa.create(Some(RequestedId::Exact(Id("e2".into()))), body("issue/task", json!({"n": 2}), json!({})))).unwrap();
 
     let stream = block_on(sa.export(&Filter::default(), None, false, Page::default()))
         .unwrap()
@@ -895,7 +895,7 @@ fn export_round_trips_current_state_into_a_second_store() {
 fn a_history_export_is_refused_rather_than_downgraded() {
     let d = tmp();
     let s = scope(&d);
-    block_on(s.create(Some(Id("h".into())), body("issue/task", json!({"n": 1}), json!({})))).unwrap();
+    block_on(s.create(Some(RequestedId::Exact(Id("h".into()))), body("issue/task", json!({"n": 1}), json!({})))).unwrap();
 
     // THE FAILURE THIS GUARDS is silent success: an unversioned store cannot export history, and
     // serving current state instead would return a well-formed stream that is not the backup the
@@ -926,7 +926,7 @@ fn import_refuses_a_truncated_stream_before_writing_anything() {
     let rep = {
         let src = tmp();
         let ss = scope(&src);
-        block_on(ss.create(Some(Id("t1".into())), body("issue/task", json!({"n": 1}), json!({})))).unwrap();
+        block_on(ss.create(Some(RequestedId::Exact(Id("t1".into()))), body("issue/task", json!({"n": 1}), json!({})))).unwrap();
         let stream = block_on(ss.export(&Filter::default(), None, false, Page::default())).unwrap().value.unwrap();
         match &stream[1] {
             ExportRecord::Record(r) => r.clone(),

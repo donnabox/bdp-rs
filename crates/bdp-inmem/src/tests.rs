@@ -53,8 +53,8 @@ async fn create_allocates_id_then_resolves() {
 async fn create_existing_id_is_already_exists() {
     let s = scope();
     let id = Id("dup".into());
-    s.create(Some(id.clone()), body("Task", "{}")).await.unwrap();
-    let again = s.create(Some(id.clone()), body("Task", "{}")).await;
+    s.create(Some(RequestedId::Exact(id.clone())), body("Task", "{}")).await.unwrap();
+    let again = s.create(Some(RequestedId::Exact(id.clone())), body("Task", "{}")).await;
     assert!(matches!(again, Err(BdpError::IdentityTaken(_))), "re-create same id -> AlreadyExists; got {again:?}");
 }
 
@@ -102,7 +102,7 @@ async fn create_over_retired_id_is_identity_taken() {
     let id = Id("gone".into());
     s.put(ResourceId::head(Scope::This, id.clone()), body("Task", "{}"), Guards::default()).await.unwrap();
     s.delete(ResourceId::head(Scope::This, id.clone()), Guards::default()).await.unwrap();
-    let got = s.create(Some(id.clone()), body("Task", "{}")).await;
+    let got = s.create(Some(RequestedId::Exact(id.clone())), body("Task", "{}")).await;
     assert!(matches!(got, Err(BdpError::IdentityTaken(_))), "got {got:?}");
 }
 
@@ -283,7 +283,7 @@ async fn apply_is_atomic_and_rolls_back() {
     // a write-set whose SECOND write fails (create of an existing id) must leave the first unwritten
     let writes = vec![
         Write::Put { target: ResourceId::head(Scope::This, good.clone()), body: body("Task", "{}"), guards: Guards::default() },
-        Write::Create { id: Some(dup.clone()), body: body("Task", "{}") },
+        Write::Create { requested: Some(RequestedId::Exact(dup.clone())), body: body("Task", "{}") },
     ];
     let r = s.apply(&writes).await;
     assert!(r.is_err(), "apply should fail on the duplicate create");
@@ -298,8 +298,8 @@ async fn apply_is_atomic_and_rolls_back() {
 async fn apply_multi_write_commits_together() {
     let s = scope();
     let writes = vec![
-        Write::Create { id: Some(Id("m1".into())), body: body("Task", r#"{"n":1}"#) },
-        Write::Create { id: Some(Id("m2".into())), body: body("Note", r#"{"n":2}"#) },
+        Write::Create { requested: Some(RequestedId::Exact(Id("m1".into()))), body: body("Task", r#"{"n":1}"#) },
+        Write::Create { requested: Some(RequestedId::Exact(Id("m2".into()))), body: body("Note", r#"{"n":2}"#) },
     ];
     let refs = s.apply(&writes).await.unwrap().value.unwrap();
     assert_eq!(refs.len(), 2);
@@ -729,7 +729,7 @@ async fn apply_rollback_restores_edges_and_allocated_ids() {
     s.put(ResourceId::head(Scope::This, Id("A".into())), dep("B"), Guards::default()).await.unwrap();
     // a write-set: a server-allocated create (fresh uuid), then a self-loop that must fail.
     let writes = vec![
-        Write::Create { id: None, body: body("Task", "{}") },
+        Write::Create { requested: None, body: body("Task", "{}") },
         Write::Put { target: ResourceId::head(Scope::This, Id("A".into())), body: dep("A"), guards: Guards::default() }, // self-loop -> Cycle
     ];
     let r = s.apply(&writes).await;
