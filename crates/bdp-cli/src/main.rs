@@ -422,9 +422,17 @@ async fn run_bd<S: BdpScope>(scope: &S, cmd: Bd, store: &str) -> Result<()> {
         // BOTH levels. The scope-wide traits are the half worth reading first: they say whether to
         // expect pinned refs, and whether a retired id answers 410 or 404 — facts every other answer
         // has to be read against. Printing only the primitive list would hide them.
+        //
+        // THE ADVERTISEMENT BODY, NOT THE REP ENVELOPE, and that is a display choice rather than a
+        // wire one. On the wire `/sys/capabilities` is a representation (`get` returns a
+        // `Resource`); here there may be no wire at all — a local `fs:`/`pg:` store is asked
+        // directly — so an `id`/`type` wrapper would be this command inventing an envelope for a
+        // document it did not fetch. `docs/cli-design/bdp-cli.md` asks for the raw resource here.
         Bd::Caps => print_json(&wire::WireCapabilitiesDoc {
             core: wire::caps_to_wire(&scope.capabilities()),
             scope: wire::WireScopeCapabilities::from_trait(&scope.scope_capabilities()),
+            // This CLI reads no pack capabilities; absent is the truth.
+            packs: None,
         }),
         Bd::Walk { reference } => {
             let body = p::RawJson(Bytes::from(

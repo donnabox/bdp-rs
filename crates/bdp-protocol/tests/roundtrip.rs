@@ -483,9 +483,10 @@ async fn the_discovery_floor_is_at_its_fixed_paths() {
         assert_eq!(caps.status, 200);
         // Two levels: the per-primitive set under `core`, the scope-wide traits under `scope`.
         let j = caps.json();
-        assert!(j.get("core").and_then(Value::as_object).is_some(), "core is a record: {j}");
-        assert!(j["core"].get("get").is_some(), "`get` is the mandatory floor and always present");
-        let sc = j.get("scope").expect("scope level");
+        let a = advertisement(&j);
+        assert!(a.get("core").and_then(Value::as_object).is_some(), "core is a record: {j}");
+        assert!(a["core"].get("get").is_some(), "`get` is the mandatory floor and always present");
+        let sc = a.get("scope").expect("scope level");
         // Stated outright, never implied by presence — a client reads every answer against these.
         assert!(sc.get("revisionModel").and_then(Value::as_str).is_some(), "revisionModel stated");
         assert!(sc.get("idModel").and_then(Value::as_str).is_some(), "idModel stated");
@@ -655,7 +656,7 @@ async fn an_unadvertised_body_form_spill_is_refused_not_half_served() {
         // willingness to accept a spilled body, so it moved to the scope level with the model traits.
         let caps = raw(&host, "GET", "/sys/capabilities", None, "").await.json();
         assert_eq!(
-            caps.get("scope").and_then(|s| s.get("bodyFormSpill")).and_then(Value::as_bool),
+            advertisement(&caps).get("scope").and_then(|s| s.get("bodyFormSpill")).and_then(Value::as_bool),
             Some(false),
             "the refusal matches the advertisement"
         );
@@ -844,6 +845,26 @@ async fn the_export_route_serves_jsonl_and_guards_its_query_string() {
     .await;
 }
 
+/// `/sys/capabilities`, unwrapped to the ADVERTISEMENT BODY — and the envelope asserted on the way.
+///
+/// The route is a `get`, so its 200 is a `Resource` and the two advertisement levels (`core`,
+/// `scope`) sit under `body`, not at the root. Every caps assertion in this file used to index the
+/// ROOT, which is how six tests came to pin a bare `{core, scope}` the spec never described: the
+/// server emitted it, this crate's client parsed it, and these tests asserted it — three places
+/// agreeing because one person wrote all three. A foreign server was the first disagreement.
+///
+/// One helper, so the envelope is unwrapped in exactly one place, and so every existing caps test
+/// now also checks the `id`/`type` wrapper for free rather than ignoring it.
+fn advertisement(caps: &Value) -> &Value {
+    assert_eq!(
+        caps["type"], "core/capabilities",
+        "the discovery resource names its type: {caps}"
+    );
+    assert_eq!(caps["id"]["id"], "sys/capabilities", "and its id: {caps}");
+    caps.get("body")
+        .expect("the advertisement rides in `body` — this route is a `get`, which returns a rep")
+}
+
 #[tokio::test]
 async fn the_capabilities_document_advertises_only_what_the_binding_routes() {
     with_raw(|host| async move {
@@ -853,7 +874,7 @@ async fn the_capabilities_document_advertises_only_what_the_binding_routes() {
         // `core` IS A RECORD keyed by primitive (rc2 `CoreCapabilities`), not an array of
         // singletons. The keys are read directly now instead of scanning one-key objects — which
         // is the whole gain: `core.put.ifRevision` is addressable.
-        let keys: Vec<String> = doc["core"]
+        let keys: Vec<String> = advertisement(&doc)["core"]
             .as_object()
             .expect("core is a record keyed by primitive")
             .keys()
@@ -973,9 +994,10 @@ async fn the_list_route_refuses_a_selector_on_the_wire() {
         // the scope advertises `false`; if this flag ever reads `true` the refusal becomes the
         // defect, which is why the guard reads the advertisement rather than restating it.
         let doc: Value = serde_json::from_slice(&raw(&host, "GET", "/sys/capabilities", None, "").await.body).unwrap();
+        let a = advertisement(&doc);
         assert_eq!(
-            doc["core"]["list"]["selector"], Value::Bool(false),
-            "this test asserts a refusal, which is right only while the flag is false: {:#}", doc["core"]["list"]
+            a["core"]["list"]["selector"], Value::Bool(false),
+            "this test asserts a refusal, which is right only while the flag is false: {:#}", a["core"]["list"]
         );
     })
     .await;
@@ -1008,9 +1030,10 @@ async fn the_revisions_route_refuses_a_selector_and_advertises_itself() {
         // Addressable by key now that `core` is a record: presence of the field IS the
         // advertisement, which is rc2's own wording ("a primitive is supported iff its field is
         // present").
+        let a = advertisement(&doc);
         assert!(
-            doc["core"].get("revisions").is_some(),
-            "a versioned scope advertises revisions: {:#}", doc["core"]
+            a["core"].get("revisions").is_some(),
+            "a versioned scope advertises revisions: {:#}", a["core"]
         );
     })
     .await;
@@ -1665,7 +1688,9 @@ async fn the_acyclicity_advertisement_is_trait_only_and_never_reaches_a_client()
         // `get` sits under `core`, not at the root. My first draft asserted the root and the
         // discriminating arm caught it, which is the arm earning its place.
         let v = caps.json();
-        let core = v.get("core").expect("the record must carry a `core` member: {text}");
+        let core = advertisement(&v)
+            .get("core")
+            .expect("the record must carry a `core` member: {text}");
         assert!(core.get("get").is_some(), "a core field must be present for this test to mean anything: {text}");
         // delete's `precondition` DOES cross, which is the core.lumen:1677 MUST made observable.
         assert_eq!(core.pointer("/delete/precondition").and_then(Value::as_bool), Some(true));

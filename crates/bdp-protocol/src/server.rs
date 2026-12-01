@@ -211,8 +211,23 @@ impl<S: BdpScope> Server<S> {
         let doc = crate::wire::WireCapabilitiesDoc {
             core: crate::wire::caps_to_wire(&advertised),
             scope: crate::wire::WireScopeCapabilities::from_trait(&self.scope.scope_capabilities()),
+            // This binding serves `core` only. An empty `packs` is a claim; ABSENT is the truth.
+            packs: None,
         };
-        HttpResponse::json(200, serde_json::to_vec(&doc).unwrap())
+        // WRAPPED IN A REPRESENTATION, because this route is a `get` and `get` returns a
+        // `Resource`. It used to serve `doc` bare — no `id`, no `type`, no `body` — which failed
+        // the spec's own `Resource` schema on five counts while a real peer's document failed on
+        // one. See [`crate::wire::WireCapabilitiesRep`] for why nothing in this repo could see it.
+        //
+        // `scope` is OMITTED from the id rather than guessed: `ResourceId` requires only `id`, and
+        // this binding does not know its own public base URL (the deployment does — it may sit
+        // behind a proxy under any prefix). A fabricated scope would be a worse answer than none.
+        let rep = crate::wire::WireCapabilitiesRep {
+            id: crate::wire::WireResourceId::well_known(crate::wire::CAPABILITIES_ID),
+            r#type: crate::wire::CAPABILITIES_TYPE.to_string(),
+            body: doc,
+        };
+        HttpResponse::json(200, serde_json::to_vec(&rep).unwrap())
     }
 
     /// `GET /bdp/openapi` — the static contract. This binding does not ship the generated document

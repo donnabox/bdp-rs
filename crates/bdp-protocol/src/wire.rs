@@ -74,6 +74,13 @@ pub struct WireResourceId {
 }
 
 impl WireResourceId {
+    /// A `/sys` resource of the operating scope — `scope` absent, no revision.
+    ///
+    /// Absence is the spec's `null` arm of the Scope decoder ring, i.e. "the operating scope", and
+    /// it is the honest answer here: a binding behind a proxy does not know its own public base URL.
+    pub fn well_known(id: &str) -> Self {
+        Self { scope: None, id: id.to_string(), rev: None }
+    }
     pub fn from_trait(r: &p::ResourceId) -> Self {
         Self {
             // `Scope::This` has no wire token: absence means the operating scope, which is exactly
@@ -167,13 +174,64 @@ pub struct WireRep {
     pub provenance: Option<WireProvenance>,
     #[serde(rename = "createdAt", skip_serializing_if = "Option::is_none", default)]
     pub created_at: Option<String>,
-    #[serde(rename = "storageClass", skip_serializing_if = "Option::is_none", default)]
+    #[serde(
+        rename = "storageClass",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "de_storage_class"
+    )]
     pub storage_class: Option<String>,
     /// `true` on a tombstone (rc2 `rep.retired?`). Omitted when absent, so a live revision carries
     /// no `retired` key at all rather than `false` — which is what `retired?: bool` means and what
     /// lets a reader tell "not a tombstone" from "this service does not report retirement".
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub retired: Option<bool>,
+}
+
+/// Read a `StorageClass` as a bare string OR as a `{"kind": …}` object — LIBERAL IN, STRICT OUT.
+///
+/// `core.lumen:312` declares `type StorageClass = union { Durable, Ephemeral, Intrinsic }` — three
+/// arms with NO payloads — and the type itself does not state how that lowers to JSON. The
+/// generated `core.schema.json` lowers it to a bare string enum
+/// (`["durable","ephemeral","intrinsic"]`); a real deployment
+/// (chris-bot.sellsbrothers.com, 2026-12-01) emits `{"kind":"intrinsic"}`, on both its
+/// representations and its capabilities document. Two defensible lowerings of the same
+/// payload-less union, and nothing in the type picks one.
+///
+/// This crate EMITS the bare string (the generated schema's form, and the form this project
+/// already settled when it dropped the externally-tagged `{"Bead": …}` wrapper as never
+/// conformant), and ACCEPTS either, because refusing the object form means the reference client
+/// cannot read a live BDP service at all — over one service-set envelope member that no decision
+/// here depends on.
+///
+/// THE TOLERANCE IS NOT THE ANSWER. The lowering is a spec question (routed to Lydia alongside the
+/// `cursor`-at-head one); this keeps the client working until it is ruled, and it is deliberately
+/// NARROW — a string or a `kind`-tagged object, nothing else, and anything else still faults with a
+/// message that names both accepted forms. When the ruling lands, delete the arm it rejects rather
+/// than leaving a permanent "accept everything".
+fn de_storage_class<'de, D>(d: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let v: Option<serde_json::Value> = serde::Deserialize::deserialize(d)?;
+    Ok(match v {
+        None | Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::String(s)) => Some(s),
+        Some(serde_json::Value::Object(mut m)) => match m.remove("kind") {
+            Some(serde_json::Value::String(s)) => Some(s),
+            _ => {
+                return Err(serde::de::Error::custom(
+                    "`storageClass` was an object with no string `kind`; expected either a bare \
+                     string (\"durable\"/\"ephemeral\"/\"intrinsic\") or {\"kind\": \"…\"}",
+                ))
+            }
+        },
+        Some(other) => {
+            return Err(serde::de::Error::custom(format!(
+                "`storageClass` must be a bare string or {{\"kind\": \"…\"}}, got {other}"
+            )))
+        }
+    })
 }
 
 fn storage_class_str(sc: p::StorageClass) -> &'static str {
@@ -287,7 +345,12 @@ pub struct WireCreateBody {
     /// Service-determined ("how the resource is kept"), and the member `rep<T>` declares that
     /// core.lumen:1133's immutable-envelope list does NOT name — so a reader implementing that list
     /// as a blacklist leaves `/storageClass` writable. Refused on `create`, ignored on `put`.
-    #[serde(rename = "storageClass", skip_serializing_if = "Option::is_none", default)]
+    #[serde(
+        rename = "storageClass",
+        skip_serializing_if = "Option::is_none",
+        default,
+        deserialize_with = "de_storage_class"
+    )]
     pub storage_class: Option<String>,
     /// DECLARED FOR THE SAME REASON AS `retired`, and it was the instance I missed: these two were
     /// refused only because `deny_unknown_fields` did not recognise them — **incidentally**, at the
@@ -1118,6 +1181,37 @@ pub struct WireAliasCaps {
     pub indexed: bool,
 }
 
+/// `/sys/capabilities` AS A REPRESENTATION — which is what the spec has always said it is.
+///
+/// This was emitted as a BARE `{core, scope}` record, and that is not a resource. core.lumen says
+/// four times over that this path is read by `get` on a `/sys` bead (:985 "a `get` on a /sys bead",
+/// :1633, :1668 "read it by `get` on the well-known `/sys/capabilities` resource", :2028), and
+/// bdp#487 pins `get`'s 200 to `Resource`. So the advertisement rides in `body`, under an `id` and
+/// a `type`, like every other resource.
+///
+/// HOW THIS SURVIVED: the server emitted the bare shape and this crate's client PARSED the bare
+/// shape, so the pair agreed and every round-trip test and all nine grid subjects were green —
+/// including the six that run real capability discovery over a real socket. It took a FOREIGN
+/// server (chris-bot.sellsbrothers.com, which serves the rep correctly) to produce a disagreement.
+/// Validated after the fix against the spec's own `core.schema.json`.
+///
+/// Unknown members are IGNORED rather than refused, deliberately: a peer carrying a `storageClass`
+/// spelling this crate does not model, or packs it has never heard of, is not a reason to refuse
+/// its advertisement — nothing here needs those fields to decide what the peer offers.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WireCapabilitiesRep {
+    pub id: WireResourceId,
+    #[serde(rename = "type")]
+    pub r#type: String,
+    pub body: WireCapabilitiesDoc,
+}
+
+/// The `type` every capabilities representation carries, matching what deployed services emit.
+pub const CAPABILITIES_TYPE: &str = "core/capabilities";
+
+/// The well-known id of the discovery resource, relative to the scope.
+pub const CAPABILITIES_ID: &str = "sys/capabilities";
+
 /// The whole advertisement, as `GET /sys/capabilities` returns it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WireCapabilitiesDoc {
@@ -1135,6 +1229,15 @@ pub struct WireCapabilitiesDoc {
     /// struct would be the wrong shape for the pack capabilities that join it later.
     pub core: serde_json::Map<String, serde_json::Value>,
     pub scope: WireScopeCapabilities,
+    /// Other packages' capabilities, carried verbatim.
+    ///
+    /// core.lumen#Capabilities: the advertisement is "partitioned by package (`core` is the base;
+    /// other packages advertise their own)". This client understands none of them, and DROPPING
+    /// them on a round-trip would be worse than ignoring them — a proxy that re-serves a document
+    /// it parsed would silently strip a peer's whole stdlib advertisement. Opaque `Value`, so it
+    /// survives without this crate claiming to interpret it.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub packs: Option<serde_json::Value>,
 }
 
 impl WireScopeCapabilities {
@@ -2650,6 +2753,67 @@ mod tests {
         );
     }
 
+    /// `/sys/capabilities` IS A REPRESENTATION, and the bare record must not parse as one.
+    ///
+    /// The defect this pins was invisible for weeks because the server emitted a bare
+    /// `{core, scope}` and this crate's client parsed a bare `{core, scope}`. They agreed, so every
+    /// round-trip test and all nine grid subjects passed — six of them running real capability
+    /// discovery over a real socket. A FOREIGN server serving the spec's shape
+    /// (chris-bot.sellsbrothers.com) was the first thing that could disagree.
+    ///
+    /// Both directions, because only the pair is load-bearing: the rep must round-trip AND the old
+    /// bare shape must be REFUSED. Without the second half this passes on a client that accepts
+    /// either, which is exactly the leniency that would re-hide the defect.
+    #[test]
+    fn capabilities_are_a_representation_and_the_bare_record_is_refused() {
+        use p::*;
+        let core = vec![PrimitiveCapabilities::Get(GetCaps { selector: false })];
+        let scope = ScopeCapabilities {
+            storage_classes: vec![],
+            revision_model: RevisionModel::Unversioned,
+            id_model: IdModel::Reusable,
+            aliases: None,
+            body_form_spill: false,
+        };
+        let rep = WireCapabilitiesRep {
+            id: WireResourceId::well_known(CAPABILITIES_ID),
+            r#type: CAPABILITIES_TYPE.to_string(),
+            body: WireCapabilitiesDoc {
+                core: caps_to_wire(&core),
+                scope: WireScopeCapabilities::from_trait(&scope),
+                packs: None,
+            },
+        };
+        let json = serde_json::to_string(&rep).unwrap();
+        assert!(json.contains(r#""id":{"id":"sys/capabilities"}"#), "{json}");
+        assert!(json.contains(r#""type":"core/capabilities""#), "{json}");
+        assert!(json.contains(r#""body":{"#), "the advertisement rides in `body`: {json}");
+        assert!(!json.contains("packs"), "absent packs is absent, not empty: {json}");
+
+        let back: WireCapabilitiesRep = serde_json::from_str(&json).unwrap();
+        assert!(back.body.core.contains_key("get"), "core survives the envelope");
+
+        // The old bare shape is NOT a representation.
+        let bare = r#"{"core":{"get":{"selector":false}},"scope":{"revisionModel":"unversioned","idModel":"reusable","storageClasses":[]}}"#;
+        assert!(
+            serde_json::from_str::<WireCapabilitiesRep>(bare).is_err(),
+            "the pre-fix bare record must be refused, not accepted alongside the rep"
+        );
+
+        // A peer's unmodelled members are IGNORED, not fatal: chris-bot carries `packs` and a
+        // `storageClass` object this crate does not model, and nothing here reads either to decide
+        // what the peer offers.
+        let foreign = r#"{"id":{"scope":"https://example.test/","id":"sys/capabilities"},
+            "type":"core/capabilities","storageClass":{"kind":"intrinsic"},
+            "body":{"core":{"get":{"selector":true}},
+                    "scope":{"revisionModel":"unversioned","idModel":"reusable","storageClasses":[]},
+                    "packs":{"stdlib":{"query":{}}}}}"#;
+        let peer: WireCapabilitiesRep =
+            serde_json::from_str(foreign).expect("a peer's richer document still parses");
+        assert!(peer.body.packs.is_some(), "packs is carried through, not dropped");
+        assert!(peer.body.core.contains_key("get"));
+    }
+
     #[test]
     fn the_capabilities_document_carries_both_levels_and_refuses_to_guess() {
         use p::*;
@@ -2668,6 +2832,7 @@ mod tests {
         let doc = WireCapabilitiesDoc {
             core: caps_to_wire(&core),
             scope: WireScopeCapabilities::from_trait(&scope),
+            packs: None,
         };
         let json = serde_json::to_string(&doc).unwrap();
         // Both levels present, and the scope-wide traits are STATED, not implied by presence.

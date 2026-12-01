@@ -4,18 +4,30 @@ version.workspace = true
 edition.workspace = true
 publish = false
 
-# The BDP HTTP binding (core.lumen Appendix D) over the shared `BdpScope` trait. Deliberately uses
-# ONLY crates already in the workspace tree (tokio/serde/serde_json/bytes) — the HTTP/1.1 transport
-# is hand-rolled (`src/http.rs`) to keep every status code, header and route the protocol code's own
-# choice rather than a framework's, which is what makes the binding checkable.
+# The BDP HTTP binding (core.lumen Appendix D) over the shared `BdpScope` trait.
+#
+# THE NO-DEPENDENCY RULE IS RETIRED, by Donna, 2026-12-01: "I see little value in a hand-rolled
+# implementation of these, especially in a reference implementation. A conformance suite, maybe. But
+# that's not what bdp-rs is." It used to read that this crate deliberately used only crates already
+# in the tree, with the HTTP/1.1 transport hand-rolled to keep every status code, header and route
+# the protocol code's own choice rather than a framework's.
+#
+# What that rule actually cost: the client dialed a raw `TcpStream`, so it could not reach a single
+# https endpoint — no deployed BDP service at all. The property it was protecting is kept anyway,
+# because TLS and connection handling are a BYTE-STREAM concern and the protocol semantics are not:
+# `reqwest` carries the transport, and this crate still composes every request line, decides every
+# status code, and owns every route (`src/route.rs`, `src/server.rs`). The SERVER side remains
+# hand-rolled over `tokio::net` for now; migrating it is a separate step.
 # No spec pin here: a hand-written sha went four days stale and predated the rulings this crate
 # implements. Provenance is per-site (sha + PR + normative line). See src/lib.rs.
 [dependencies]
 bdp-primitives = { path = "../bdp-primitives" }
 bytes = "1"
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "http2", "charset"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync"] }
+url = "2.5.9"
 
 [dev-dependencies]
 # The 0.2.3 reference backend, so the wire tests run against a REAL scope rather than a stub.

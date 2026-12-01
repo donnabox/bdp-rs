@@ -18,7 +18,7 @@ use std::sync::Arc;
 use bdp_primitives as p;
 use bdp_primitives::BdpScope;
 
-use crate::http::{pct_encode, send, Outgoing};
+use crate::http::pct_encode;
 use crate::route::id_target;
 use crate::wire::{
     WireChangeEvent, WireCreateBody, WireProblem, WireRep, WireRequestedId, WireResourceId, WireRev,
@@ -26,7 +26,15 @@ use crate::wire::{
 };
 
 pub struct RemoteScope {
-    host: String, // "127.0.0.1:PORT"
+    /// The scope's base, scheme and all — `https://host[:port][/prefix]`, no trailing slash.
+    ///
+    /// It was a bare `"host:port"` dialed as a raw `TcpStream`, so this client could not reach ANY
+    /// https endpoint. Donna, 2026-12-01: use well-adopted HTTP/TLS crates rather than hand-roll
+    /// them in a reference implementation.
+    base: String,
+    /// Built once per scope and cloned per request — `reqwest::Client` is a connection pool, and
+    /// constructing one per call throws away keep-alive and re-does the TLS handshake every time.
+    http: reqwest::Client,
     /// The backing scope's advertised capabilities, fetched once at `connect`. `capabilities()`
     /// returns these filtered to what this client forwards.
     caps: Vec<p::PrimitiveCapabilities>,
@@ -117,11 +125,16 @@ impl RemoteScope {
         }
     }
 
-    /// Connect to a `Server` at `host` ("ip:port") and PROXY its scope's advertised capabilities.
-    pub async fn connect(host: impl Into<String>) -> Result<Self, p::BdpError> {
-        let host = host.into();
-        let (caps, scope) = fetch_capabilities(&host).await?;
-        Ok(Self { host, caps, scope })
+    /// Connect to a scope at `target` and PROXY its advertised capabilities.
+    ///
+    /// `target` may be a full URL (`https://chris-bot.sellsbrothers.com`) or a bare `host:port`,
+    /// which is assumed `http://` — the grid and the older tests pass a socket address, and a
+    /// reference client should still reach a plain local server without ceremony.
+    pub async fn connect(target: impl Into<String>) -> Result<Self, p::BdpError> {
+        let base = normalize_base(&target.into())?;
+        let http = build_http_client()?;
+        let (caps, scope) = fetch_capabilities(&http, &base).await?;
+        Ok(Self { base, http, caps, scope })
     }
 
     /// Construct with a known advertisement and no discovery round-trip (tests / embedding).
@@ -130,7 +143,12 @@ impl RemoteScope {
         caps: Vec<p::PrimitiveCapabilities>,
         scope: p::ScopeCapabilities,
     ) -> Self {
-        Self { host: host.into(), caps, scope }
+        // Infallible by signature, so a malformed base degrades to the string as given rather than
+        // panicking in a test helper; the first request then fails with a URL error that names it.
+        let raw = host.into();
+        let base = normalize_base(&raw).unwrap_or(raw);
+        let http = build_http_client().unwrap_or_default();
+        Self { base, http, caps, scope }
     }
 
     async fn request(
@@ -140,32 +158,111 @@ impl RemoteScope {
         headers: Vec<(String, String)>,
         body: Vec<u8>,
     ) -> Result<crate::http::HttpResponse, p::BdpError> {
-        send(Outgoing { method, host: &self.host, target, headers, body })
-            .await
-            .map_err(|e| p::BdpError::Backend(format!("transport: {e}")))
+        request_via(&self.http, &self.base, method, target, headers, body).await
     }
 }
 
 /// Fetch the server scope's advertised capabilities from the FIXED discovery path. `GET
 /// /sys/capabilities` is one of the three paths a client may hardcode, which is what makes this
 /// handshake possible without first parsing a descriptor.
+/// Normalize a connect target to `scheme://host[:port][/prefix]` with no trailing slash.
+///
+/// A bare `host:port` means `http://` — that is what the grid passes. The trailing slash is
+/// stripped because every request target in this file already begins with one.
+fn normalize_base(target: &str) -> Result<String, p::BdpError> {
+    let with_scheme = if target.contains("://") {
+        target.to_string()
+    } else {
+        format!("http://{target}")
+    };
+    let url = url::Url::parse(&with_scheme)
+        .map_err(|e| p::BdpError::Backend(format!("not a usable scope URL ({target:?}): {e}")))?;
+    match url.scheme() {
+        "http" | "https" => {}
+        other => {
+            return Err(p::BdpError::Backend(format!(
+                "scope URL scheme {other:?} is not supported; BDP is an HTTP binding"
+            )))
+        }
+    }
+    Ok(url.as_str().trim_end_matches('/').to_string())
+}
+
+/// One client for every request to a scope.
+///
+/// REDIRECTS ARE NOT FOLLOWED, on purpose. A redirect is not part of this protocol: the routes are
+/// fixed well-known paths, and a 3xx means the deployment is not where the caller was told it is.
+/// Following one silently would turn a misconfiguration into a successful read of some other
+/// resource, and would re-issue a write to an address the caller never named.
+fn build_http_client() -> Result<reqwest::Client, p::BdpError> {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|e| p::BdpError::Backend(format!("could not build an HTTP client: {e}")))
+}
+
+/// Send one request and adapt the response back to this crate's own [`crate::http::HttpResponse`].
+///
+/// Adapting rather than replacing is deliberate: `protocol_from_headers`, `error_from` and
+/// `is_unoffered` all read that struct, and every status code and header rule in this binding stays
+/// this crate's own choice. The dependency buys the TRANSPORT (TLS, connection reuse, chunked
+/// bodies); it does not get to decide protocol semantics.
+async fn request_via(
+    http: &reqwest::Client,
+    base: &str,
+    method: &str,
+    target: &str,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+) -> Result<crate::http::HttpResponse, p::BdpError> {
+    // Parsed, not handed over as a string: `target` is ALREADY percent-encoded by `pct_encode`, and
+    // `Url::parse` preserves existing `%XX` rather than escaping the `%` again. Concatenating onto
+    // the base (instead of `Url::join`) keeps a scope mounted under a path prefix — `join` with an
+    // absolute path would discard that prefix.
+    let url = url::Url::parse(&format!("{base}{target}"))
+        .map_err(|e| p::BdpError::Backend(format!("bad request URL {base}{target}: {e}")))?;
+    let m = reqwest::Method::from_bytes(method.as_bytes())
+        .map_err(|e| p::BdpError::Backend(format!("bad method {method:?}: {e}")))?;
+    let mut req = http.request(m, url);
+    for (k, v) in &headers {
+        req = req.header(k.as_str(), v.as_str());
+    }
+    if !body.is_empty() {
+        req = req.body(body);
+    }
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| p::BdpError::Backend(format!("transport: {e}")))?;
+    let status = resp.status().as_u16();
+    // Collected BEFORE the body, which consumes the response.
+    let hdrs: Vec<(String, String)> = resp
+        .headers()
+        .iter()
+        .map(|(k, v)| (k.as_str().to_string(), v.to_str().unwrap_or_default().to_string()))
+        .collect();
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| p::BdpError::Backend(format!("reading response body: {e}")))?;
+    Ok(crate::http::HttpResponse { status, headers: hdrs, body: bytes.to_vec() })
+}
+
 async fn fetch_capabilities(
-    host: &str,
+    http: &reqwest::Client,
+    base: &str,
 ) -> Result<(Vec<p::PrimitiveCapabilities>, p::ScopeCapabilities), p::BdpError> {
-    let resp = send(Outgoing {
-        method: "GET",
-        host,
-        target: "/sys/capabilities",
-        headers: vec![],
-        body: vec![],
-    })
-    .await
-    .map_err(|e| p::BdpError::Backend(format!("transport: {e}")))?;
+    let resp = request_via(http, base, "GET", "/sys/capabilities", vec![], vec![]).await?;
     if resp.status != 200 {
         return Err(p::BdpError::Backend(format!("capabilities discovery failed: http {}", resp.status)));
     }
-    let doc: crate::wire::WireCapabilitiesDoc = serde_json::from_slice(&resp.body)
+    // A REPRESENTATION, not a bare record: this path is a `get` and `get` returns a `Resource`
+    // (core.lumen:985/:1633/:1668/:2028, schema pinned by bdp#487). This used to parse the bare
+    // `{core, scope}` its own server emitted, so the pair agreed and no test here could disagree;
+    // a real peer serving the spec's shape failed with `missing field \`core\``.
+    let rep: crate::wire::WireCapabilitiesRep = serde_json::from_slice(&resp.body)
         .map_err(|e| p::BdpError::Backend(format!("bad capabilities response: {e}")))?;
+    let doc = rep.body;
     // A scope-wide trait this client cannot read is a HARD failure, not a default. Guessing would
     // hand the caller a guarantee the server never made — the whole reason these are required fields
     // with no implicit default rather than presence markers.
@@ -656,7 +753,7 @@ impl BdpScope for RemoteScope {
         // `ExportBegin` has nowhere to keep it, so re-encoding here supplies this client's own base.
         // It is a member the receiving scope does not read — it names where the export came FROM —
         // so a round-trip through a client is lossy in that one field and nothing else.
-        let body = crate::wire::export_to_jsonl(records, &self.host);
+        let body = crate::wire::export_to_jsonl(records, &self.base);
         let mut q = Vec::new();
         if strategy.dedup {
             q.push("dedup=true".to_string());
