@@ -19,6 +19,7 @@
 //! The anointed client is to be `bdp`, but the CLI surface is an in-flight design owned by another
 //! lane, so renaming it here would be this lane deciding someone else's question.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -305,11 +306,11 @@ enum Cmd {
         authority: Option<String>,
         #[arg(long)]
         id: Option<String>,
-        /// The typed body, as JSON.
-        #[arg(long, default_value = "{}")]
-        body: String,
-        #[arg(long)]
-        metadata: Option<String>,
+        /// §6's initializers — `--properties` (aka `--body`) / `--set-property`, and the
+        /// `/metadata` mirror. The MUTATORS (`--replace-*`, `--unset-*`, `--patch-*`, `--patch`)
+        /// presume existing state and are refused here.
+        #[command(flatten)]
+        mods: WriteMods,
     },
     /// put — full-state upsert at `<id>`.
     Put {
@@ -331,8 +332,13 @@ enum Cmd {
     /// `patch`. It was named after the primitive.
     Update {
         id: String,
-        #[arg(long)]
-        patch: String,
+        /// §6's full modifier set — the 5 over `/body`, the 5 over `/metadata`, and the raw
+        /// `--patch` escape hatch.
+        #[command(flatten)]
+        mods: WriteMods,
+        /// §6's value-level CAS guards, prepended as JSON-Patch `test` ops.
+        #[command(flatten)]
+        expect: ExpectArgs,
         #[command(flatten)]
         guards: GuardArgs,
     },
@@ -593,7 +599,11 @@ async fn run_cmd<S: BdpScope>(scope: &S, cmd: Cmd, store: &str) -> Result<()> {
                 Err(e) => Err(be(e)),
             }
         }
-        Cmd::Create { type_, authority, id, body, metadata } => {
+        Cmd::Create { type_, authority, id, mods } => {
+            mods.check(Verb::Create)?;
+            let (body, metadata) = mods.initial()?;
+            let body = serde_json::to_string(&body)?;
+            let metadata = metadata.map(|m| serde_json::to_string(&m)).transpose()?;
             let cb = create_body(&type_, authority.as_deref(), &body, metadata.as_deref())?;
             // `--id` IS THE `exact` ARM, and the `prefix` arm HAS NO CLI SPELLING YET.
             //
@@ -615,11 +625,23 @@ async fn run_cmd<S: BdpScope>(scope: &S, cmd: Cmd, store: &str) -> Result<()> {
             let cb = create_body(&type_, authority.as_deref(), &body, metadata.as_deref())?;
             write_out(scope.put(rid_of(&id, None), cb, guards.to_guards()?).await, "put")
         }
-        Cmd::Update { id, patch, guards } => {
-            serde_json::from_str::<serde_json::Value>(&patch)
-                .context("`--patch` must be JSON (a JSON Patch array)")?;
-            let jp = p::JsonPatch(p::RawJson(Bytes::from(patch.into_bytes())));
-            write_out(scope.patch(rid_of(&id, None), jp, guards.to_guards()?).await, "patch")
+        Cmd::Update { id, mods, expect, guards } => {
+            mods.check(Verb::Update)?;
+            if mods.is_empty() {
+                return Err(anyhow!(
+                    "`update` needs at least one modifier (§6): --properties / --set-property / \
+                     --unset-property / --replace-properties / --patch-properties, the \
+                     `/metadata` mirror of those five, or the raw --patch"
+                ));
+            }
+            // PREPENDED, so a mismatch refuses the whole write before any modifier applies — and
+            // so they compose with `--replace-*`, which is otherwise exclusive with everything.
+            let mut ops = expect.tests()?;
+            ops.extend(mods.lower()?);
+            let jp = p::JsonPatch(p::RawJson(Bytes::from(
+                serde_json::to_vec(&serde_json::Value::Array(ops))?,
+            )));
+            write_out(scope.patch(rid_of(&id, None), jp, guards.to_guards()?).await, "update")
         }
         Cmd::Delete { id, force, guards } => {
             // THE GATE IS HERE, not in the store. A delete mints a tombstone, and on a `reusable`
@@ -1418,5 +1440,437 @@ fn project_page(v: &mut serde_json::Value, pr: &Projection) {
         for item in items {
             project_rep(item, pr);
         }
+    }
+}
+
+// ---- §6 write modifiers: the canonical 5 + 5 ------------------------------------
+
+/// `bdp-cli.md` §6's modifier set — five operations over each of the two OPEN sub-trees, `/body`
+/// (the properties) and `/metadata`, all lowering to the root-addressed `patch` primitive.
+///
+/// One struct for `create` and `update` because §6 says they "share ONE modifier set"; which
+/// subset each ACCEPTS is enforced by [`WriteMods::check`], not by having two half-structs that
+/// could drift apart.
+#[derive(clap::Args, Clone, Debug, Default)]
+struct WriteMods {
+    /// Shallow-MERGE this object into `/body`. (`--body` is accepted as the same flag.)
+    #[arg(long, alias = "body")]
+    properties: Option<String>,
+    /// REPLACE the whole `/body` sub-tree. `update` only.
+    #[arg(long = "replace-properties")]
+    replace_properties: Option<String>,
+    /// Set one body key: `--set-property status=open` (repeatable).
+    #[arg(long = "set-property", value_name = "K=V")]
+    set_property: Vec<String>,
+    /// Remove one body key (repeatable). `update` only.
+    #[arg(long = "unset-property", value_name = "K")]
+    unset_property: Vec<String>,
+    /// An RFC-6902 patch applied under `/body` — its paths are REBASED. `update` only.
+    #[arg(long = "patch-properties")]
+    patch_properties: Option<String>,
+
+    /// Shallow-MERGE this object into `/metadata`.
+    #[arg(long)]
+    metadata: Option<String>,
+    /// REPLACE the whole `/metadata` sub-tree. `update` only.
+    #[arg(long = "replace-metadata")]
+    replace_metadata: Option<String>,
+    /// Set one metadata key (repeatable).
+    #[arg(long = "set-metadata", value_name = "K=V")]
+    set_metadata: Vec<String>,
+    /// Remove one metadata key (repeatable). `update` only.
+    #[arg(long = "unset-metadata", value_name = "K")]
+    unset_metadata: Vec<String>,
+    /// An RFC-6902 patch applied under `/metadata` — paths REBASED. `update` only.
+    #[arg(long = "patch-metadata")]
+    patch_metadata: Option<String>,
+
+    /// The escape hatch: a ROOT-addressed RFC-6902 patch (`/body/…`, `/metadata/…`, `/type`,
+    /// `/authority`). Exclusive with every modifier above. `update` only.
+    #[arg(long)]
+    patch: Option<String>,
+}
+
+/// Which of the two open sub-trees a modifier addresses. They are independent — §6: "mix freely
+/// across them".
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Subtree {
+    Body,
+    Metadata,
+}
+
+impl Subtree {
+    fn root(self) -> &'static str {
+        match self {
+            Subtree::Body => "/body",
+            Subtree::Metadata => "/metadata",
+        }
+    }
+    /// The flag names, for error messages that name what the user actually typed.
+    fn names(self) -> (&'static str, &'static str, &'static str, &'static str, &'static str) {
+        match self {
+            Subtree::Body => (
+                "--properties",
+                "--replace-properties",
+                "--set-property",
+                "--unset-property",
+                "--patch-properties",
+            ),
+            Subtree::Metadata => (
+                "--metadata",
+                "--replace-metadata",
+                "--set-metadata",
+                "--unset-metadata",
+                "--patch-metadata",
+            ),
+        }
+    }
+}
+
+/// `k=v`, with the value read as JSON when it parses and as a string when it does not.
+///
+/// So `--set-property priority=2` sets the NUMBER 2 and `--set-property title=hello` the string
+/// "hello", which is what a person means by both. A value that has to stay a string even though it
+/// looks like JSON is written `--set-property n='"2"'`.
+fn split_kv(arg: &str, flag: &str) -> Result<(String, serde_json::Value)> {
+    let (k, v) = arg
+        .split_once('=')
+        .with_context(|| format!("`{flag}` takes K=V; got {arg:?}"))?;
+    if k.is_empty() {
+        return Err(anyhow!("`{flag}` needs a key before the `=`; got {arg:?}"));
+    }
+    let val = serde_json::from_str(v).unwrap_or_else(|_| serde_json::Value::String(v.to_string()));
+    Ok((k.to_string(), val))
+}
+
+/// Escape a key for use as one JSON Pointer segment (RFC 6901).
+fn ptr_seg(k: &str) -> String {
+    k.replace('~', "~0").replace('/', "~1")
+}
+
+impl WriteMods {
+    fn is_empty(&self) -> bool {
+        self.properties.is_none()
+            && self.replace_properties.is_none()
+            && self.set_property.is_empty()
+            && self.unset_property.is_empty()
+            && self.patch_properties.is_none()
+            && self.metadata.is_none()
+            && self.replace_metadata.is_none()
+            && self.set_metadata.is_empty()
+            && self.unset_metadata.is_empty()
+            && self.patch_metadata.is_none()
+            && self.patch.is_none()
+    }
+
+    fn merge_of(&self, t: Subtree) -> &Option<String> {
+        match t {
+            Subtree::Body => &self.properties,
+            Subtree::Metadata => &self.metadata,
+        }
+    }
+    fn replace_of(&self, t: Subtree) -> &Option<String> {
+        match t {
+            Subtree::Body => &self.replace_properties,
+            Subtree::Metadata => &self.replace_metadata,
+        }
+    }
+    fn sets_of(&self, t: Subtree) -> &[String] {
+        match t {
+            Subtree::Body => &self.set_property,
+            Subtree::Metadata => &self.set_metadata,
+        }
+    }
+    fn unsets_of(&self, t: Subtree) -> &[String] {
+        match t {
+            Subtree::Body => &self.unset_property,
+            Subtree::Metadata => &self.unset_metadata,
+        }
+    }
+    fn patch_of(&self, t: Subtree) -> &Option<String> {
+        match t {
+            Subtree::Body => &self.patch_properties,
+            Subtree::Metadata => &self.patch_metadata,
+        }
+    }
+
+    /// §6's exclusivity rules, and the create/update split.
+    ///
+    /// Three separate rules, checked separately because they fail for different reasons and a
+    /// caller deserves to be told which:
+    ///
+    ///   * the WHOLE-TREE ops (`--replace-*`, `--patch-*`) are each exclusive with every other
+    ///     modifier on that sub-tree — two instructions about the same whole sub-tree have no
+    ///     defined composition order;
+    ///   * the KEY ops compose, but a KEY touched by more than one is refused — again, no defined
+    ///     order between "merge this object" and "unset that key" when both name it;
+    ///   * a raw `--patch` is exclusive with ALL of the above.
+    ///
+    /// The sub-trees are independent: a whole-tree op on `/body` says nothing about `/metadata`.
+    fn check(&self, verb: Verb) -> Result<()> {
+        if self.patch.is_some() {
+            let mut others = Vec::new();
+            for t in [Subtree::Body, Subtree::Metadata] {
+                let (m, r, s, u, p) = t.names();
+                if self.merge_of(t).is_some() { others.push(m) }
+                if self.replace_of(t).is_some() { others.push(r) }
+                if !self.sets_of(t).is_empty() { others.push(s) }
+                if !self.unsets_of(t).is_empty() { others.push(u) }
+                if self.patch_of(t).is_some() { others.push(p) }
+            }
+            if !others.is_empty() {
+                return Err(anyhow!(
+                    "`--patch` is the root-addressed escape hatch and is exclusive with every \
+                     structured modifier (§6); drop it or drop {}",
+                    others.join(", ")
+                ));
+            }
+        }
+
+        for t in [Subtree::Body, Subtree::Metadata] {
+            let (m, r, s, u, p) = t.names();
+            let whole: Vec<&str> = [(self.replace_of(t).is_some(), r), (self.patch_of(t).is_some(), p)]
+                .into_iter()
+                .filter_map(|(on, name)| on.then_some(name))
+                .collect();
+            let keyed: Vec<&str> = [
+                (self.merge_of(t).is_some(), m),
+                (!self.sets_of(t).is_empty(), s),
+                (!self.unsets_of(t).is_empty(), u),
+            ]
+            .into_iter()
+            .filter_map(|(on, name)| on.then_some(name))
+            .collect();
+
+            if whole.len() > 1 {
+                return Err(anyhow!(
+                    "{} and {} both replace the whole {} sub-tree; §6 makes each exclusive with \
+                     every other modifier on it, because two whole-sub-tree instructions have no \
+                     defined order",
+                    whole[0],
+                    whole[1],
+                    t.root()
+                ));
+            }
+            if let (Some(w), false) = (whole.first(), keyed.is_empty()) {
+                return Err(anyhow!(
+                    "{w} replaces the whole {} sub-tree, so it is exclusive with {} (§6)",
+                    t.root(),
+                    keyed.join(", ")
+                ));
+            }
+
+            // A key touched by more than one of the composing ops.
+            let mut seen: BTreeMap<String, &str> = BTreeMap::new();
+            let mut collide = |key: String, flag: &'static str| -> Result<()> {
+                if let Some(prev) = seen.insert(key.clone(), flag) {
+                    return Err(anyhow!(
+                        "`{key}` is touched by both {prev} and {flag} on {}; §6 lets the key ops \
+                         compose but refuses a key named twice — there is no defined order \
+                         between them",
+                        t.root()
+                    ));
+                }
+                Ok(())
+            };
+            if let Some(j) = self.merge_of(t) {
+                let v: serde_json::Value = serde_json::from_str(j)
+                    .with_context(|| format!("`{m}` must be a JSON object"))?;
+                let obj = v
+                    .as_object()
+                    .with_context(|| format!("`{m}` must be a JSON OBJECT, not {v}"))?;
+                for k in obj.keys() {
+                    collide(k.clone(), m)?;
+                }
+            }
+            for kv in self.sets_of(t) {
+                let (k, _) = split_kv(kv, s)?;
+                collide(k, s)?;
+            }
+            for k in self.unsets_of(t) {
+                collide(k.clone(), u)?;
+            }
+        }
+
+        if verb == Verb::Create {
+            // §6: on create "only the INITIALIZERS apply"; the mutators presume existing state.
+            let mut mutators = Vec::new();
+            for t in [Subtree::Body, Subtree::Metadata] {
+                let (_, r, _, u, p) = t.names();
+                if self.replace_of(t).is_some() { mutators.push(r) }
+                if !self.unsets_of(t).is_empty() { mutators.push(u) }
+                if self.patch_of(t).is_some() { mutators.push(p) }
+            }
+            if self.patch.is_some() {
+                mutators.push("--patch");
+            }
+            if !mutators.is_empty() {
+                return Err(anyhow!(
+                    "{} {} existing state, so §6 makes {} `update`-only — `create` takes the \
+                     initializers (--properties / --set-property / --metadata / --set-metadata) \
+                     and --type",
+                    mutators.join(", "),
+                    if mutators.len() == 1 { "presumes" } else { "presume" },
+                    if mutators.len() == 1 { "it" } else { "them" }
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Verb {
+    Create,
+    Update,
+}
+
+impl WriteMods {
+    /// §6's LOWERING: every modifier becomes operations on the root-addressed `patch` primitive.
+    ///
+    /// Spelled out in §6 and implemented literally, because the differences matter:
+    ///
+    /// | modifier | lowers to |
+    /// |---|---|
+    /// | `--set-property k=v` | `add /body/k` |
+    /// | `--unset-property k` | `remove /body/k` |
+    /// | `--properties J` | one `add /body/<key>` PER KEY — a shallow merge-set, NOT a replace |
+    /// | `--replace-properties J` | `replace /body` |
+    /// | `--patch-properties A` | `A` with every path REBASED under `/body` |
+    ///
+    /// and the `/metadata` five mirror it. The merge-vs-replace distinction is the one worth
+    /// getting right: `--properties '{"a":1}'` on a resource that also has `b` keeps `b`;
+    /// `--replace-properties '{"a":1}'` drops it.
+    fn lower(&self) -> Result<Vec<serde_json::Value>> {
+        // The escape hatch replaces the whole lowering — it is already root-addressed.
+        if let Some(raw) = &self.patch {
+            let v: serde_json::Value =
+                serde_json::from_str(raw).context("`--patch` must be a JSON Patch array")?;
+            let arr = v.as_array().context("`--patch` must be a JSON Patch ARRAY")?;
+            return Ok(arr.clone());
+        }
+
+        let mut ops = Vec::new();
+        for t in [Subtree::Body, Subtree::Metadata] {
+            let root = t.root();
+            let (m, r, s, _u, pp) = t.names();
+
+            if let Some(j) = self.replace_of(t) {
+                let val: serde_json::Value = serde_json::from_str(j)
+                    .with_context(|| format!("`{r}` must be JSON"))?;
+                ops.push(serde_json::json!({"op": "replace", "path": root, "value": val}));
+                continue; // exclusive with everything else on this sub-tree (checked already)
+            }
+            if let Some(a) = self.patch_of(t) {
+                let v: serde_json::Value = serde_json::from_str(a)
+                    .with_context(|| format!("`{pp}` must be a JSON Patch array"))?;
+                let arr = v.as_array().with_context(|| format!("`{pp}` must be an ARRAY"))?;
+                for op in arr {
+                    let mut op = op.clone();
+                    // REBASED: §6 is explicit — `/status` becomes `/body/status`. Both `path` and
+                    // `from` (move/copy) are rebased; a patch whose `from` escaped the sub-tree
+                    // would reach outside what the flag names.
+                    for field in ["path", "from"] {
+                        if let Some(p0) = op.get(field).and_then(|x| x.as_str()) {
+                            let rebased = format!("{root}{}", ptr(p0));
+                            op[field] = serde_json::Value::String(rebased);
+                        }
+                    }
+                    ops.push(op);
+                }
+                continue;
+            }
+
+            // The composing key ops. Order within the sub-tree is merge, then explicit sets, then
+            // unsets — and it cannot matter, because `check` already refused any key named twice.
+            if let Some(j) = self.merge_of(t) {
+                let val: serde_json::Value = serde_json::from_str(j)
+                    .with_context(|| format!("`{m}` must be JSON"))?;
+                let obj = val
+                    .as_object()
+                    .with_context(|| format!("`{m}` must be a JSON OBJECT, not {val}"))?;
+                for (k, v) in obj {
+                    // One `add` PER KEY, which is what makes it a merge: `replace /body` with the
+                    // whole object would drop every key the object does not mention.
+                    ops.push(serde_json::json!({
+                        "op": "add", "path": format!("{root}/{}", ptr_seg(k)), "value": v
+                    }));
+                }
+            }
+            for kv in self.sets_of(t) {
+                let (k, v) = split_kv(kv, s)?;
+                ops.push(serde_json::json!({
+                    "op": "add", "path": format!("{root}/{}", ptr_seg(&k)), "value": v
+                }));
+            }
+            for k in self.unsets_of(t) {
+                ops.push(serde_json::json!({
+                    "op": "remove", "path": format!("{root}/{}", ptr_seg(k))
+                }));
+            }
+        }
+        Ok(ops)
+    }
+
+    /// The `create` initializers as a `(body, metadata)` pair.
+    ///
+    /// `create` takes a closed CreateBody, not a patch, so the initializers are assembled rather
+    /// than lowered — and on a resource with no prior state a merge-set IS the whole value, which
+    /// is why §6 lets exactly `--properties`/`--set-property` (+ the metadata mirror) through here.
+    fn initial(&self) -> Result<(serde_json::Value, Option<serde_json::Value>)> {
+        let build = |t: Subtree| -> Result<Option<serde_json::Value>> {
+            let (m, _, s, _, _) = t.names();
+            let mut obj = serde_json::Map::new();
+            if let Some(j) = self.merge_of(t) {
+                let v: serde_json::Value =
+                    serde_json::from_str(j).with_context(|| format!("`{m}` must be JSON"))?;
+                let o = v
+                    .as_object()
+                    .with_context(|| format!("`{m}` must be a JSON OBJECT, not {v}"))?;
+                obj.extend(o.clone());
+            }
+            for kv in self.sets_of(t) {
+                let (k, val) = split_kv(kv, s)?;
+                obj.insert(k, val);
+            }
+            Ok((!obj.is_empty()).then(|| serde_json::Value::Object(obj)))
+        };
+        let body = build(Subtree::Body)?.unwrap_or(serde_json::Value::Object(Default::default()));
+        Ok((body, build(Subtree::Metadata)?))
+    }
+}
+
+/// §6's value-level CAS guards — `update` ONLY, and PREPENDED.
+///
+/// Each lowers to a JSON-Patch `test` op put in FRONT of the patch, so a mismatch refuses the whole
+/// write (`expectation-mismatch`, 422). §6: "The guards are **prepended**, so they compose with
+/// every modifier and are not subject to the whole-tree exclusivity" — which is why they are built
+/// here rather than inside [`WriteMods::lower`], and why a `--replace-properties` can carry one
+/// even though that flag is exclusive with every other modifier.
+#[derive(clap::Args, Clone, Debug, Default)]
+struct ExpectArgs {
+    /// Refuse unless `/body/<field>` currently equals this value (repeatable).
+    #[arg(long = "expect-property", value_name = "FIELD=VALUE")]
+    expect_property: Vec<String>,
+    /// Refuse unless `/metadata/<key>` currently equals this value (repeatable).
+    #[arg(long = "expect-metadata", value_name = "KEY=VALUE")]
+    expect_metadata: Vec<String>,
+}
+
+impl ExpectArgs {
+    fn tests(&self) -> Result<Vec<serde_json::Value>> {
+        let mut out = Vec::new();
+        for (args, root, flag) in [
+            (&self.expect_property, "/body", "--expect-property"),
+            (&self.expect_metadata, "/metadata", "--expect-metadata"),
+        ] {
+            for kv in args {
+                let (k, v) = split_kv(kv, flag)?;
+                out.push(serde_json::json!({
+                    "op": "test", "path": format!("{root}/{}", ptr_seg(&k)), "value": v
+                }));
+            }
+        }
+        Ok(out)
     }
 }

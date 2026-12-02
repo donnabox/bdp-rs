@@ -88,10 +88,47 @@ property view for one resource).
 
 ## Known gaps, so you don't report them as bugs
 
-- `--properties`/`--set-property` and the rest of §6's modifier set are NOT in yet; `create`/`put`
-  still take `--body`. That was the next piece of work.
+- §6's modifier set IS in now (see the section below); `put` still takes `--body`, because `put`
+  is a whole-rep upsert and is not part of §6's 5+5.
 - `delete` needs `--force`.
 - `revisions` works on `pg`/`inmem` and exits 3 on `fs`, which advertises no such primitive.
 - `--expand` is refused everywhere, because no scope here advertises a selector.
 - §5's "hide default-valued computed fields" is not implemented — it needs `computed` markers from
   discovery, and guessing is what the spec forbids.
+
+## §6 write modifiers (landed after the first draft of this file)
+
+Five operations over each of the two open sub-trees, `/body` and `/metadata`:
+
+```bash
+./target/debug/bdp --store fs:/tmp/playtest create --type issue/task --id t1 --properties '{"title":"Fix login","status":"open"}' --set-property priority=2
+```
+
+```bash
+./target/debug/bdp --store fs:/tmp/playtest update t1 --properties '{"status":"closed"}'
+```
+
+`--properties` MERGES, so keys it does not mention survive; `--replace-properties` replaces the
+whole sub-tree. `--set-property K=V` and `--unset-property K` do one key. `--patch-properties`
+takes an RFC-6902 patch whose paths are rebased under `/body`. The `--*-metadata` five mirror all
+of it, and `--patch` is the root-addressed escape hatch.
+
+A value is read as JSON when it parses, so `priority=2` sets the number 2 and `title=hello` the
+string. Force a string with `--set-property n='"2"'`.
+
+Conflicting combinations are refused with the reason rather than silently resolved: a whole-tree op
+beside a key op on the same sub-tree, two whole-tree ops, one key named twice, or the raw `--patch`
+beside anything. `/body` and `/metadata` are independent.
+
+```bash
+./target/debug/bdp --store fs:/tmp/playtest update t1 --set-property status=done --expect-property status=closed
+```
+
+The `--expect-*` guards are prepended as JSON-Patch `test` ops, so a mismatch refuses the WHOLE
+write and the sibling `--set-property` does not sneak through.
+
+**One divergence worth knowing:** §6 says a failed expectation answers `expectation-mismatch`
+(422). Neither exists in core.lumen — `patch` declares 200/400/404/410/412/415, and the
+problem-code register has `precondition-failed` but no `expectation-mismatch`. Mine currently
+answers `400 malformed-request`. Raised with Lydia rather than picked by me, since which status is
+right is a wire question.

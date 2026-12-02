@@ -793,3 +793,150 @@ fn raw_output_mode_is_one_line_and_parses_the_same() {
     let b: serde_json::Value = serde_json::from_str(&pretty).expect("pretty parses");
     assert_eq!(a, b, "the two modes differ only in whitespace");
 }
+
+// ---- §6 write modifiers ----------------------------------------------------------
+
+/// §6's lowering, where the distinction that matters is merge vs replace.
+#[test]
+fn merge_keeps_unmentioned_keys_and_replace_drops_them() {
+    let store = store_dir("mods");
+    let c = bdp(
+        &store,
+        &["create", "--type", "issue/task", "--id", "t1", "--properties",
+          r#"{"title":"Fix login","status":"open"}"#, "--set-property", "priority=2",
+          "--set-metadata", "origin=cli"],
+    );
+    assert!(c.status.success(), "create with initializers failed: {}", err_of(&c));
+
+    let made = ok_json(&bdp(&store, &["show", "t1"]));
+    assert_eq!(made["body"]["title"], "Fix login", "--properties seeded the body: {made:#}");
+    // `--set-property priority=2` is the NUMBER 2 — the value is read as JSON when it parses.
+    assert_eq!(made["body"]["priority"], 2, "K=V parses JSON: {made:#}");
+    assert_eq!(made["metadata"]["origin"], "cli", "the /metadata mirror works: {made:#}");
+
+    // MERGE: one `add` per key, so a key the object does not mention survives.
+    assert!(bdp(&store, &["update", "t1", "--properties", r#"{"status":"closed"}"#]).status.success());
+    let merged = ok_json(&bdp(&store, &["show", "t1"]));
+    assert_eq!(merged["body"]["status"], "closed", "the named key changed");
+    assert_eq!(merged["body"]["title"], "Fix login", "and an unnamed key SURVIVED: {merged:#}");
+
+    // REPLACE: `replace /body`, so everything unmentioned goes.
+    assert!(bdp(&store, &["update", "t1", "--replace-properties", r#"{"only":"this"}"#])
+        .status
+        .success());
+    let replaced = ok_json(&bdp(&store, &["show", "t1"]));
+    assert_eq!(replaced["body"]["only"], "this");
+    assert!(replaced["body"].get("title").is_none(), "replace drops the rest: {replaced:#}");
+
+    // UNSET removes exactly one key.
+    assert!(bdp(&store, &["update", "t1", "--set-property", "a=1"]).status.success());
+    assert!(bdp(&store, &["update", "t1", "--unset-property", "a"]).status.success());
+    let unset = ok_json(&bdp(&store, &["show", "t1"]));
+    assert!(unset["body"].get("a").is_none(), "unset removed it: {unset:#}");
+    assert_eq!(unset["body"]["only"], "this", "and left the rest: {unset:#}");
+}
+
+/// §6's exclusivity, all four rules — each refused for its OWN reason.
+#[test]
+fn exclusivity_refuses_each_conflicting_combination() {
+    let store = store_dir("exclusive");
+    put(&store, "t1", r#"{"status":"open"}"#);
+
+    let cases: Vec<(&str, Vec<&str>, &str)> = vec![
+        (
+            "whole-tree with a key op on the same sub-tree",
+            vec!["update", "t1", "--replace-properties", r#"{"a":1}"#, "--set-property", "b=2"],
+            "exclusive",
+        ),
+        (
+            "two whole-tree ops on one sub-tree",
+            vec!["update", "t1", "--replace-properties", r#"{"a":1}"#, "--patch-properties", "[]"],
+            "whole",
+        ),
+        (
+            "one key named by two composing ops",
+            vec!["update", "t1", "--properties", r#"{"x":1}"#, "--unset-property", "x"],
+            "twice",
+        ),
+        (
+            "the raw escape hatch beside a structured modifier",
+            vec!["update", "t1", "--patch", "[]", "--set-property", "a=1"],
+            "escape hatch",
+        ),
+    ];
+    for (name, args, needle) in cases {
+        let o = bdp(&store, &args);
+        assert!(!o.status.success(), "{name} must be refused: {}", out_of(&o));
+        assert!(
+            err_of(&o).contains(needle),
+            "{name}: the refusal must say WHY (expected {needle:?}): {}",
+            err_of(&o)
+        );
+    }
+
+    // And the two sub-trees are INDEPENDENT — §6: "mix freely across them". A whole-tree op on
+    // /body says nothing about /metadata, and refusing this would be over-enforcement.
+    let ok = bdp(
+        &store,
+        &["update", "t1", "--replace-properties", r#"{"a":1}"#, "--set-metadata", "m=1"],
+    );
+    assert!(ok.status.success(), "/body and /metadata are independent: {}", err_of(&ok));
+}
+
+/// §6: on `create` only the INITIALIZERS apply; the mutators presume existing state.
+#[test]
+fn create_refuses_the_update_only_mutators() {
+    let store = store_dir("initializers");
+    for args in [
+        vec!["create", "--type", "issue/task", "--id", "x", "--unset-property", "a"],
+        vec!["create", "--type", "issue/task", "--id", "x", "--replace-properties", "{}"],
+        vec!["create", "--type", "issue/task", "--id", "x", "--patch-properties", "[]"],
+        vec!["create", "--type", "issue/task", "--id", "x", "--patch", "[]"],
+    ] {
+        let o = bdp(&store, &args);
+        assert!(!o.status.success(), "{args:?} must be refused on create: {}", out_of(&o));
+        assert!(
+            err_of(&o).contains("update"),
+            "the refusal must say it is update-only: {}",
+            err_of(&o)
+        );
+    }
+}
+
+/// §6's CAS guards: PREPENDED, so a mismatch refuses the WHOLE write.
+///
+/// The second half is the one worth asserting — that the other modifier in the same invocation did
+/// not take effect. A guard that refused the write but let a sibling `--set-property` through would
+/// be worse than no guard, and it is exactly what a non-prepended `test` op would do.
+#[test]
+fn expect_guards_gate_the_whole_write() {
+    let store = store_dir("cas");
+    put(&store, "t1", r#"{"status":"open","n":1}"#);
+
+    // Matching: the write proceeds.
+    let ok = bdp(&store, &["update", "t1", "--set-property", "status=closed",
+                           "--expect-property", "status=open"]);
+    assert!(ok.status.success(), "a matching expectation permits the write: {}", err_of(&ok));
+    assert_eq!(ok_json(&bdp(&store, &["show", "t1"]))["body"]["status"], "closed");
+
+    // Mismatching: refused, AND the sibling modifier did not apply.
+    let refused = bdp(&store, &["update", "t1", "--set-property", "n=99",
+                                "--expect-property", "status=open"]);
+    assert!(!refused.status.success(), "status is `closed` now, so this must refuse");
+    let after = ok_json(&bdp(&store, &["show", "t1"]));
+    assert_eq!(after["body"]["n"], 1, "the whole write was refused, not just the test: {after:#}");
+}
+
+/// §6: `--patch-properties` has every path REBASED under `/body`.
+#[test]
+fn patch_properties_rebases_its_paths() {
+    let store = store_dir("rebase");
+    put(&store, "t1", r#"{"status":"open"}"#);
+
+    // `/status`, not `/body/status` — the flag names the sub-tree, so the patch is written against it.
+    let o = bdp(&store, &["update", "t1", "--patch-properties",
+                          r#"[{"op":"replace","path":"/status","value":"reopened"}]"#]);
+    assert!(o.status.success(), "rebased patch failed: {}", err_of(&o));
+    let after = ok_json(&bdp(&store, &["show", "t1"]));
+    assert_eq!(after["body"]["status"], "reopened", "rebased to /body/status: {after:#}");
+}
