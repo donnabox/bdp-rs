@@ -46,27 +46,50 @@ Or remember it once and drop the flag:
 
 `bdp connect --show` says what you are pointed at; `bdp connect --clear` forgets it.
 
-## 4. An implementation in the bdp repo — BLOCKED, not broken
+## 4. An implementation in the bdp repo — READS work; `create` is blocked
 
-`bdp-ref` (crate `conformance/reference` in gastownhall/bdp) builds and runs, but serves
-`/sys/capabilities` as a BARE `{core, scope}` document with no rep envelope. Since your bead
-ruling, `/sys/capabilities` is a `get` and `get`'s 200 is pinned to `Resource`, so this client
-refuses it rather than guessing:
-
-```
-Error: ... bad capabilities response: missing field `id`
-```
-
-The fix is the one I made in `ccd80d2` (server + client + the tests that had pinned the bare
-shape). It is in no open PR and `WireCapabilitiesRep` is nowhere in the repo, so it is genuinely
-unfixed rather than pending. Raised with Connie; it is her tree and I offered either a PR from me
-or the recipe. Once it lands:
+Connie fixed the capabilities envelope on branch `connie/caps-rep-envelope` (PR #494, awaiting your
+word to land). I built it from the repo, not a local patch, so this IS the repo's `bdp-ref`. It is
+running now on **port 8793**, seeded with three tasks:
 
 ```bash
-cd <your bdp clone>/conformance && cargo build -p bdp-ref
-BDP_REF_ADDR=127.0.0.1:8791 ./target/debug/bdp-ref &
-./target/debug/bdp --scope http://127.0.0.1:8791 list --output-mode text
+./target/debug/bdp --scope http://127.0.0.1:8793 list --output-mode text
 ```
+
+```bash
+./target/debug/bdp --scope http://127.0.0.1:8793 show seed-1 --output-mode text
+```
+
+`scope`, `list`, `show`, `revisions` and `update` all work against it. I verified her fix with my
+own validator rather than taking her word: `get /sys/capabilities` now passes against the spec's
+`#/$defs/Resource`.
+
+To rebuild it yourself:
+
+```bash
+git -C <your bdp clone> fetch origin && git -C <your bdp clone> checkout connie/caps-rep-envelope
+```
+
+```bash
+cd <your bdp clone>/conformance && BDP_REF_ADDR=127.0.0.1:8793 cargo run -p bdp-ref
+```
+
+**`bdp create` does NOT work against it**, and it is not my client's fault. Its create input still
+*requires* the pre-0.2.3 `kind` field, which 0.2.3 renamed to `type` — and `kind` is still the
+load-bearing one: send both and the stored type comes from `kind` while `type` is ignored. So a
+conformant 0.2.3 writer cannot create there. Raised with Connie.
+
+I seeded it through that stale shape so you have something to read:
+
+```bash
+curl -sS -X POST -H 'content-type: application/json' -d '{"kind":"issue/task","type":"issue/task","body":{"title":"yours","status":"open"},"requestedId":{"kind":"exact","value":"donna-1"}}' http://127.0.0.1:8793/-/create
+```
+
+Two more divergences my cross-check caught on it, both of which were MY bugs earlier today and are
+preserved in her vintage because her subject is a vendored copy of my crates: ids come back with
+`"scope":"gate"` (an internal store name, where core.lumen#Scope allows only absent, a URL, or
+`"uri"`), and list pages carry `cursor: null` where bdp#492 ruled the key ABSENT at head. Both
+raised with her; neither stops you reading.
 
 ## Things worth trying
 
