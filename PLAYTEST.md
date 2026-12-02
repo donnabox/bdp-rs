@@ -46,72 +46,59 @@ Or remember it once and drop the flag:
 
 `bdp connect --show` says what you are pointed at; `bdp connect --clear` forgets it.
 
-## 4. An implementation in the bdp repo — READS work; `create` is blocked
+## 4. An implementation in the bdp repo — read AND write, on port 8793
 
-Connie fixed the capabilities envelope on branch `connie/caps-rep-envelope` (PR #494, awaiting your
-word to land). I built it from the repo, not a local patch, so this IS the repo's `bdp-ref`. It is
-running now on **port 8793**, seeded with three tasks:
+Connie cut a combined branch for this: **`connie/caps-create-playtest`** at `fa99a792`, carrying
+both her capabilities-envelope fix (PR #494) and her create fix (PR #495). I built `bdp-ref` from
+it, so the fourth target is the repo's own implementation on a repo branch — no local patch and no
+merge of mine. It is running on **8793**, seeded with three tasks through ordinary conformant
+creates.
 
 ```bash
 ./target/debug/bdp --scope http://127.0.0.1:8793 list --output-mode text
 ```
 
 ```bash
-./target/debug/bdp --scope http://127.0.0.1:8793 show seed-1 --output-mode text
+./target/debug/bdp --scope http://127.0.0.1:8793 create --type issue/task --id mine --properties '{"title":"Mine","status":"open","priority":1}'
 ```
 
-`scope`, `list`, `show`, `revisions` and `update` all work against it. I verified her fix with my
-own validator rather than taking her word: `get /sys/capabilities` now passes against the spec's
-`#/$defs/Resource`.
+```bash
+./target/debug/bdp --scope http://127.0.0.1:8793 update mine --set-property status=closed
+```
+
+`scope`, `create`, `list`, `show`, `update` and `revisions` all work. I verified her fix with my own
+validator rather than taking her word: `get /sys/capabilities` and `get` both pass against the
+spec's `#/$defs/Resource`, and a read-back echoes the `type` a conformant writer sent.
 
 To rebuild it yourself:
 
 ```bash
-git -C <your bdp clone> fetch origin && git -C <your bdp clone> checkout connie/caps-rep-envelope
+git -C <your bdp clone> fetch origin && git -C <your bdp clone> checkout connie/caps-create-playtest
 ```
 
 ```bash
 cd <your bdp clone>/conformance && BDP_REF_ADDR=127.0.0.1:8793 cargo run -p bdp-ref
 ```
 
-**`bdp create` does not work on THAT branch** — its create input still required the pre-0.2.3
-`kind` field. Connie has since fixed that too, on a SEPARATE branch (`connie/create-type-path`,
-PR #495), which does not carry the caps fix, and vice versa. So neither branch alone gives a
-conformant writer both reads and writes.
+**It is a playtest artifact, not a land candidate** — Connie's own flag, and worth repeating. The
+branch carries two shapes that are still with Lydia: the caps envelope (the `type` value, the
+`sys/capabilities` id/scope) and the create `WriteBody` (whether optional `authority` is admitted,
+the `kind == type` model). #494 and #495 land separately once she rules and you give the word, and
+if she moves a shape Connie updates both PRs and this branch. So treat what you see here as "what
+it looks like under the current reading", not as settled.
 
-I verified the two MERGE cleanly and work together — caps as a rep, `create --type` with no `kind`
-anywhere, and a read-back that echoes the type sent. That combination is running on **port 8795**:
-
-```bash
-./target/debug/bdp --scope http://127.0.0.1:8795 create --type issue/task --id mine --properties '{"title":"Mine","status":"open","priority":1}'
-```
-
-```bash
-./target/debug/bdp --scope http://127.0.0.1:8795 list --output-mode text
-```
-
-Use 8795 if you want to WRITE; use **8793** if you want the target to be a real repo branch rather
-than a merge in my scratchpad. I've asked Connie to cut a combined branch so that distinction goes
-away — that is the only reason 8795 is labelled as it is.
-
-I seeded 8793 through the old shape so it has something to read:
-
-```bash
-curl -sS -X POST -H 'content-type: application/json' -d '{"kind":"issue/task","type":"issue/task","body":{"title":"yours","status":"open"},"requestedId":{"kind":"exact","value":"donna-1"}}' http://127.0.0.1:8793/-/create
-```
-
-Two more divergences my cross-check caught on it, both of which were MY bugs earlier today and are
-preserved in her vintage because her subject is a vendored copy of my crates: ids come back with
-`"scope":"gate"` (an internal store name, where core.lumen#Scope allows only absent, a URL, or
-`"uri"`), and list pages carry `cursor: null` where bdp#492 ruled the key ABSENT at head. Both
-raised with her; neither stops you reading.
+Two divergences remain on it, both of which were MY bugs earlier today and survive in her vintage
+because the subject is a vendored copy of my crates: ids come back with `"scope":"gate"` (an
+internal store name, where core.lumen#Scope admits only absent, a URL, or `"uri"`), and list and
+revisions pages carry `cursor: null` where bdp#492 ruled the key ABSENT at head. Both are tracked
+with her as the remaining drift set; neither stops you doing anything.
 
 **A caveat about my own CLI, so you don't read it as a clean bill of health.** `bdp` prints NO scope
 for those ids, because my fix this morning renders an internal scope name as absent at the wire
 boundary — so my client silently normalizes that peer defect away on the way to the screen. The raw
 wire still carries `"scope":"gate"`; only my cross-check sees it, because that tool reads raw JSON
-and shares no types with the client. If you are looking for wire-shape problems, `curl` or the
-cross-check, not `bdp`.
+and shares no types with the client. For wire-shape questions use `curl` or the cross-check, not
+`bdp`.
 
 ## Things worth trying
 
