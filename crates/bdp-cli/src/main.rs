@@ -283,7 +283,8 @@ enum Cmd {
         /// A Filter as JSON, e.g. `[{"kind":"isType","type":"issue","exact":false}]`.
         #[arg(long)]
         r#where: Option<String>,
-        #[arg(long)]
+        /// Cap the window. Spelled `-n` as well, matching `bd`'s `-n, --limit`.
+        #[arg(long, short = 'n')]
         limit: Option<u32>,
         /// Resume AFTER this cursor (exclusive) — the `cursor` a previous page printed.
         ///
@@ -374,7 +375,8 @@ enum Cmd {
         r#where: Option<String>,
         #[arg(long)]
         revisions: bool,
-        #[arg(long)]
+        /// Cap the window. Spelled `-n` as well, matching `bd`'s `-n, --limit`.
+        #[arg(long, short = 'n')]
         limit: Option<u32>,
         /// The absolute HTTP URL to stamp on the begin line. `ExportBegin.scope` is REQUIRED and
         /// typed `AbsoluteHttpUrl`, which a local store simply does not have — it is not serving
@@ -385,7 +387,7 @@ enum Cmd {
         scope_url: Option<String>,
     },
     /// changes — the scope changefeed.
-    Changes { #[arg(long)] limit: Option<u32> },
+    Changes { #[arg(long, short = 'n')] limit: Option<u32> },
     /// scope — the discovery document: the per-primitive set under `core` and the scope-wide
     /// traits (`revisionModel`, `idModel`) under `scope`. Worth reading first: it says whether a
     /// guard, a pinned read, or a 410-on-retired will be honored.
@@ -398,7 +400,8 @@ enum Cmd {
     /// `postgres` and `inmem` advertise the primitive, `fs` does not.
     Revisions {
         reference: String,
-        #[arg(long)]
+        /// Cap the window. Spelled `-n` as well, matching `bd`'s `-n, --limit`.
+        #[arg(long, short = 'n')]
         limit: Option<u32>,
         /// Resume AFTER this cursor, as `list` does.
         #[arg(long)]
