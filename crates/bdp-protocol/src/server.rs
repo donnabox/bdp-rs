@@ -48,7 +48,7 @@
 use bdp_primitives as p;
 use bdp_primitives::BdpScope;
 
-use crate::http::{read_request, write_response, HttpRequest, HttpResponse};
+use crate::http::{HttpRequest, HttpResponse};
 use crate::route::Route;
 use crate::wire::{
     WireChangeEvent, WireCreateBody, WireProblem, WireRep, WireResourceId, WireRev,
@@ -76,19 +76,85 @@ impl<S: BdpScope> Server<S> {
         self
     }
 
-    /// Accept-and-handle loop. Sequential by design; each connection is one request/response then
-    /// close. Runs until the listener errors or the future is dropped.
+    /// Accept-and-handle loop. `hyper` frames the HTTP/1.1; the ROUTER IS STILL OURS.
+    ///
+    /// THE SPLIT IS THE POINT. `handle(HttpRequest) -> HttpResponse` is the whole protocol — every
+    /// route, every status code, every Problem body — and the transport's only job is turning bytes
+    /// into an `HttpRequest` and back. So this swap replaced a hand-rolled HTTP/1.1 parser (chunked
+    /// bodies, header folding, keep-alive) with a maintained one, and changed nothing above it.
+    ///
+    /// `axum` was the obvious alternative and is NOT used, deliberately: its router would own
+    /// dispatch and percent-DECODE path parameters, and [`HttpRequest::raw_path`] exists precisely
+    /// because the action fence `/-/` is matched PRE-decode (core.lumen D.1). Routing on a decoded
+    /// path lets a `%2D` segment forge the fence. `hyper` hands over `uri().path()` verbatim, so
+    /// the fence keeps being matched on the bytes that arrived. `tests/transport_contract.rs` pins
+    /// that, along with the path shapes a router normalizes — and it was written and frozen against
+    /// the hand-rolled transport BEFORE this change, so it can actually disagree with the new one.
+    ///
+    /// STILL SEQUENTIAL, on purpose. `serve_connection` is awaited inline rather than spawned, so
+    /// one connection is served at a time exactly as before. Concurrency would be a second change
+    /// riding along inside a transport swap, and it is the one that could surface a backend race;
+    /// it belongs in its own commit with its own evidence.
     pub async fn serve(&self, listener: tokio::net::TcpListener) -> std::io::Result<()> {
         loop {
-            let (mut stream, _peer) = listener.accept().await?;
-            match read_request(&mut stream).await {
-                Ok(req) => {
-                    let resp = self.handle(req).await;
-                    let _ = write_response(&mut stream, &resp).await;
-                }
-                Err(_) => { /* malformed request: drop the connection */ }
-            }
+            let (stream, _peer) = listener.accept().await?;
+            let io = hyper_util::rt::TokioIo::new(stream);
+            let svc = hyper::service::service_fn(|req: hyper::Request<hyper::body::Incoming>| async {
+                Ok::<_, std::convert::Infallible>(self.serve_one(req).await)
+            });
+            // Errors here are transport-level (a client that hung up, a malformed request line).
+            // The old loop dropped those connections silently; so does this.
+            let _ = hyper::server::conn::http1::Builder::new().serve_connection(io, svc).await;
         }
+    }
+
+    /// Adapt one hyper request to [`HttpRequest`], route it, and adapt the answer back.
+    ///
+    /// Everything protocol-shaped happens in [`Self::handle`]. This function only moves bytes, and
+    /// the one judgement in it is `raw_path`: `uri().path()` is taken AS RECEIVED, and the decoded
+    /// form is derived from it for the fields that want literal text — the same two-field split
+    /// `read_request` built, for the same reason.
+    async fn serve_one(
+        &self,
+        req: hyper::Request<hyper::body::Incoming>,
+    ) -> hyper::Response<http_body_util::Full<bytes::Bytes>> {
+        use http_body_util::BodyExt as _;
+
+        let method = req.method().as_str().to_string();
+        let raw_path = req.uri().path().to_string();
+        let query = req.uri().query().map(crate::http::parse_query).unwrap_or_default();
+        let headers: Vec<(String, String)> = req
+            .headers()
+            .iter()
+            .map(|(k, v)| (k.as_str().to_string(), v.to_str().unwrap_or_default().to_string()))
+            .collect();
+        let body = req.into_body().collect().await.map(|b| b.to_bytes().to_vec()).unwrap_or_default();
+
+        let resp = self
+            .handle(HttpRequest {
+                method,
+                path: crate::http::pct_decode(&raw_path),
+                raw_path,
+                query,
+                headers,
+                body,
+            })
+            .await;
+
+        let mut out = hyper::Response::builder().status(resp.status);
+        for (k, v) in &resp.headers {
+            // A header this crate composed that hyper will not accept is a bug in the composer, but
+            // dropping the one header beats dropping the whole response: the status and body still
+            // carry the protocol answer.
+            out = out.header(k.as_str(), v.as_str());
+        }
+        out.body(http_body_util::Full::new(bytes::Bytes::from(resp.body)))
+            .unwrap_or_else(|_| {
+                hyper::Response::builder()
+                    .status(500)
+                    .body(http_body_util::Full::new(bytes::Bytes::new()))
+                    .expect("a bare 500 always builds")
+            })
     }
 
     /// Route one request and encode the outcome. Routing goes through `route::parse` on the RAW

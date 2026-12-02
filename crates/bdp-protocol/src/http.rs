@@ -149,7 +149,7 @@ pub fn pct_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-fn parse_query(q: &str) -> HashMap<String, String> {
+pub fn parse_query(q: &str) -> HashMap<String, String> {
     let mut m = HashMap::new();
     for pair in q.split('&').filter(|p| !p.is_empty()) {
         let (k, v) = match pair.split_once('=') {
@@ -213,6 +213,14 @@ async fn read_body(stream: &mut TcpStream, buf: &mut Vec<u8>, head_end: usize, l
 
 // ---- server side ----------------------------------------------------------------
 
+/// Parse one HTTP/1.1 request off a socket.
+///
+/// NO LONGER THE SERVER'S TRANSPORT — `hyper` does the framing as of 2026-12-01. This and
+/// [`write_response`] / [`send`] are kept as the raw TEST client and server: they write and read
+/// request bytes VERBATIM, which is what `tests/transport_contract.rs` needs in order to probe
+/// path shapes (`//-/list`, `/%2D/list`, a trailing slash) that any real client or framework would
+/// normalize away before the server saw them. A test instrument should be dumber than the thing it
+/// measures; that is this code's whole remaining job.
 pub async fn read_request(stream: &mut TcpStream) -> Result<HttpRequest, HttpError> {
     let mut buf = Vec::new();
     let head_end = read_head(stream, &mut buf).await?;
