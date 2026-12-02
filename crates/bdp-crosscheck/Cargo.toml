@@ -1,0 +1,25 @@
+[package]
+name = "bdp-crosscheck"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+# An INDEPENDENT instrument, and its dependency list is the point: it does NOT depend on
+# bdp-primitives, bdp-protocol or any wire type in this workspace. It speaks raw JSON to a served
+# scope and validates it with a third-party JSON Schema validator against the spec's own generated
+# schema.
+#
+# That independence is the whole reason this crate exists. On 2026-12-01 this repo served
+# `/sys/capabilities` as a bare `{core, scope}` record, which is not a resource at all; the server
+# emitted it, the client parsed it, and SIX tests asserted it — three places agreeing because one
+# author wrote all three. The conformance grid was green, including the six subjects that run real
+# capability discovery over a real socket. Nothing built from these DTOs could see it. A foreign
+# server could, and did.
+#
+# So: anything that would let this crate reuse this workspace's idea of the wire is a defect in the
+# instrument, not a convenience. If a check here needs a DTO, hand-write the JSON pointer instead.
+[dependencies]
+jsonschema = "0.64"
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "charset"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
