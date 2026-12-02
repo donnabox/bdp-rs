@@ -35,47 +35,28 @@ use bdp_protocol::wire;
 #[derive(Parser)]
 #[command(name = "bdp", about = "Drive a BdpScope backend by hand (CLI facade over the BDP trait)")]
 struct Cli {
-    /// Backend to drive: `inmem:` | `fs:<path>` | `pg[:<conn>]` | `remote:<url-or-host:port>`.
+    /// The target scope, by URI — `bdp-cli.md` §1. BDP addresses SCOPES, not transports, so this
+    /// is the only spec-blessed name for it; there is deliberately no `--server`/`--service` alias.
+    #[arg(long, global = true)]
+    scope: Option<String>,
+    /// A LOCAL backend to drive directly: `inmem:` | `fs:<path>` | `pg[:<conn>]` | `remote:<uri>`.
     ///
-    /// OPTIONAL, and that is the point of `bdp connect`: with no `--store`, a cached connection is
-    /// used, and with no cached connection it falls back to `fs:./bdp-store`. Passing it explicitly
-    /// always wins, so a script (and every test in this crate) is unaffected by whatever the
-    /// machine happens to be connected to.
+    /// AN EXTENSION, not part of the CLI spec, and named differently on purpose. §1 resolves a
+    /// scope by URI, which presupposes something serving it; this drives a store with no service in
+    /// front of it, which is how the backends get exercised by hand and what `bdp serve` serves.
+    /// `remote:<uri>` is the overlap — that IS a scope URI, and `--scope` is the better spelling
+    /// for it.
+    ///
+    /// It wins over `--scope` when both are given, because it is the more specific instruction:
+    /// "drive exactly this store". Scripts and every test in this crate pass it explicitly, so
+    /// nothing they do depends on what the machine happens to be connected to.
     #[arg(long, global = true)]
     store: Option<String>,
     #[command(subcommand)]
-    group: Group,
+    cmd: Cmd,
 }
 
-#[derive(Subcommand)]
-enum Group {
-    /// The bead CLI, mapped onto the BdpScope primitives.
-    Bd {
-        #[command(subcommand)]
-        cmd: Bd,
-    },
-    /// Serve `--store` as a BDP service over HTTP, so another `bdp --store remote:<addr>` (or any
-    /// BDP client) can drive it. The two front ends are the same trait, so what this serves and what
-    /// `bd` prints locally are the same answers.
-    Serve {
-        #[arg(long, default_value = "127.0.0.1:8080")]
-        bind: String,
-    },
-    /// connect — remember a scope so later commands need no `--store`.
-    ///
-    /// `bdp connect https://host` probes the service's discovery floor, and only records it if that
-    /// succeeds — so a typo or a non-BDP URL fails HERE, once, rather than on every later command.
-    Connect {
-        /// The scope URL (`https://host[/prefix]`), or any `--store` spelling (`fs:/path`, `pg:…`).
-        url: Option<String>,
-        /// Print the remembered connection instead of setting one.
-        #[arg(long)]
-        show: bool,
-        /// Forget the remembered connection and go back to `fs:./bdp-store`.
-        #[arg(long)]
-        forget: bool,
-    },
-}
+
 
 // ---- the remembered connection --------------------------------------------------
 //
@@ -117,16 +98,37 @@ fn read_connection() -> Option<Connection> {
     serde_json::from_str(&text).ok()
 }
 
-/// `--store` if given, else the remembered connection, else a local store in the working directory.
-fn resolve_store(flag: &Option<String>) -> String {
-    if let Some(s) = flag {
+/// Resolve the target, `bdp-cli.md` §1:
+///
+/// ```text
+/// --scope <uri>  ›  $BDP_SCOPE  ›  the saved default (bdp connect <uri>)  ›  http://127.0.0.1:8787
+/// ```
+///
+/// `--store` sits AHEAD of all of it, as the more specific instruction ("drive exactly this
+/// store"), and is this CLI's own extension — §1 knows only scope URIs. The §1 fallback is a
+/// SERVICE URL, not a local directory: the old default was `fs:./bdp-store`, which silently made
+/// every unconfigured invocation create a store in the working directory instead of talking to the
+/// scope the spec says to assume.
+fn resolve_target(scope_flag: &Option<String>, store_flag: &Option<String>) -> String {
+    if let Some(s) = store_flag {
         return s.clone();
+    }
+    if let Some(s) = scope_flag {
+        return store_spelling(s);
+    }
+    if let Ok(s) = std::env::var("BDP_SCOPE") {
+        if !s.trim().is_empty() {
+            return store_spelling(s.trim());
+        }
     }
     if let Some(c) = read_connection() {
         return c.store;
     }
-    "fs:./bdp-store".to_string()
+    store_spelling(DEFAULT_SCOPE)
 }
+
+/// §1's final fallback. A service URL, not a path.
+const DEFAULT_SCOPE: &str = "http://127.0.0.1:8787";
 
 /// Normalize what a person types into a `--store` spelling.
 ///
@@ -145,12 +147,12 @@ fn store_spelling(target: &str) -> String {
     }
 }
 
-async fn run_connect(url: Option<String>, show: bool, forget: bool) -> Result<()> {
+async fn run_connect(url: Option<String>, show: bool, clear: bool) -> Result<()> {
     let path = connection_path()?;
-    if forget {
+    if clear {
         match std::fs::remove_file(&path) {
-            Ok(()) => println!("forgot the remembered connection; `--store` now defaults to fs:./bdp-store"),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => println!("no connection was remembered"),
+            Ok(()) => println!("cleared; the scope now resolves to {DEFAULT_SCOPE}"),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => println!("no scope was remembered"),
             Err(e) => return Err(e).with_context(|| format!("removing {}", path.display())),
         }
         return Ok(());
@@ -235,8 +237,38 @@ impl GuardArgs {
     }
 }
 
+/// The universal verbs of `bdp-cli.md` §3, TOP-LEVEL.
+///
+/// These sat under a `bd` subcommand group (`bdp bd show …`), inherited from the pre-v0.2 beads
+/// CLI. The spec has no such group: the primitives are the CLI's own top level. Nothing had
+/// shipped, so no alias is carried — §1 says the same about `--service`.
 #[derive(Subcommand)]
-enum Bd {
+enum Cmd {
+    /// connect — remember a scope so later commands need neither `--scope` nor `--store`.
+    ///
+    /// Probes the scope's discovery floor and records it only if that succeeds, so a typo or a
+    /// non-BDP URL fails HERE, once, rather than on every later command.
+    Connect {
+        /// The scope URI (`https://host[/prefix]`), or a local `--store` spelling.
+        uri: Option<String>,
+        /// Print the remembered scope instead of setting one. (`bdp connect` with no argument
+        /// does the same — §1.)
+        #[arg(long)]
+        show: bool,
+        /// Forget the remembered scope. §1 spells this `--clear`.
+        #[arg(long)]
+        clear: bool,
+    },
+    /// Serve the `--store` as a BDP service over HTTP.
+    ///
+    /// NOT in the CLI spec: §9 sketches a separate service binary (`bdpd serve`) so the client
+    /// stays purely a client. Kept here because it is what the fleet serves with today and because
+    /// the two front ends being one trait is the claim this binary demonstrates. Flagged as a
+    /// surface question rather than silently settled.
+    Serve {
+        #[arg(long, default_value = "127.0.0.1:8080")]
+        bind: String,
+    },
     /// get — read a resource (optionally a pinned `--revision`).
     Show { reference: String, #[arg(long)] revision: Option<String> },
     /// list — current resources in the scope, optionally filtered.
@@ -285,17 +317,28 @@ enum Bd {
         #[command(flatten)]
         guards: GuardArgs,
     },
-    /// patch — a ROOT-ADDRESSED JSON Patch over `/body`, `/metadata`, `/type`, `/authority`.
-    Patch {
+    /// update — a ROOT-ADDRESSED JSON Patch over `/body`, `/metadata`, `/type`, `/authority`.
+    ///
+    /// Spelled `update` because §3 does: the CLI verb is `update`, the primitive it lowers to is
+    /// `patch`. It was named after the primitive.
+    Update {
         id: String,
         #[arg(long)]
         patch: String,
         #[command(flatten)]
         guards: GuardArgs,
     },
-    /// delete — retire `<id>`.
+    /// delete — retire `<id>`. Needs `--force`.
     Delete {
         id: String,
+        /// Required. §3: "needs `--force`; tombstones".
+        ///
+        /// MY CALL, as the surface's owner: the doc asked for it and the flag did not exist. A
+        /// delete mints a tombstone and on a `reusable` scope frees the id for someone else, so a
+        /// confirm-gate earns its keep — and a flag is the only form of confirmation a
+        /// non-interactive client can offer.
+        #[arg(long)]
+        force: bool,
         #[command(flatten)]
         guards: GuardArgs,
     },
@@ -322,10 +365,24 @@ enum Bd {
     },
     /// changes — the scope changefeed.
     Changes { #[arg(long)] limit: Option<u32> },
-    /// caps — what this store advertises, both levels: the per-primitive set under `core` and the
-    /// scope-wide traits (`revisionModel`, `idModel`) under `scope`. Worth reading first: it says
-    /// whether a guard, a pinned read, or a 410-on-retired will be honored.
-    Caps,
+    /// scope — the discovery document: the per-primitive set under `core` and the scope-wide
+    /// traits (`revisionModel`, `idModel`) under `scope`. Worth reading first: it says whether a
+    /// guard, a pinned read, or a 410-on-retired will be honored.
+    ///
+    /// Named `scope` because §7 does (it was `caps`, and before that `scope-inspect`).
+    Scope,
+    /// revisions — the history of one resource, as a `ResourcePage`.
+    ///
+    /// §3 lists it and it did not exist, which is the gap most likely to bite on a versioned store:
+    /// `postgres` and `inmem` advertise the primitive, `fs` does not.
+    Revisions {
+        reference: String,
+        #[arg(long)]
+        limit: Option<u32>,
+        /// Resume AFTER this cursor, as `list` does.
+        #[arg(long)]
+        cursor: Option<String>,
+    },
     /// walk — traversal (a graph capability, routed through `evaluate`).
     Walk { reference: String },
 }
@@ -373,38 +430,75 @@ async fn open_store(spec: &str) -> Result<Backend> {
 }
 
 #[tokio::main]
-async fn main() -> Result<()> {
-    let cli = Cli::parse();
-    // `connect` is the one command that must NOT open a store first: it decides what the store IS,
-    // and `--show`/`--forget` must work even when the remembered target is unreachable.
-    if let Group::Connect { url, show, forget } = cli.group {
-        return run_connect(url, show, forget).await;
+async fn main() -> std::process::ExitCode {
+    match run().await {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("Error: {e:#}");
+            std::process::ExitCode::from(exit_status_for(&e))
+        }
     }
-    let store = resolve_store(&cli.store);
-    let backend = open_store(&store).await?;
-    match cli.group {
-        // Dispatch is generic over the trait — one command implementation, any backend, local or
-        // remote. That a `remote:` store needs no special case here is the whole "drop-in over the
-        // same trait" claim, demonstrated rather than asserted.
-        Group::Bd { cmd } => match backend {
-            Backend::InMem(s) => run_bd(&s, cmd, &store).await,
-            Backend::Fs(s) => run_bd(&s, cmd, &store).await,
-            Backend::Pg(s) => run_bd(&s, cmd, &store).await,
-            Backend::Remote(s) => run_bd(&s, cmd, &store).await,
-        },
-        // UNREACHABLE BY CONSTRUCTION, not by assumption: the `if let` above returns on this
-        // variant before a store is opened. Spelled out rather than wildcarded so that ADDING a
-        // variant here still fails to compile instead of falling into a silent catch-all.
-        Group::Connect { .. } => unreachable!("connect returns before the store is opened"),
-        Group::Serve { bind } => match backend {
+}
+
+/// `bdp-cli.md` §10: `0` ok · `3` capability-not-supported (501) · `4` a 4xx · `5` other.
+///
+/// Every failure used to exit `1`, so a script could not tell "this scope does not offer that"
+/// from "the resource is gone" from "the JSON you passed was malformed" without parsing stderr.
+/// `3` already had a path of its own (an unadvertised primitive, via [`unimpl`]); the 4xx/other
+/// split is what was missing, and it needs the status to survive the error, which is why [`be`]
+/// now carries it instead of formatting it into a string.
+fn exit_status_for(e: &anyhow::Error) -> u8 {
+    match e.downcast_ref::<Faulted>().map(|f| f.status) {
+        Some(501) => 3,
+        Some(s) if (400..500).contains(&s) => 4,
+        Some(_) => 5,
+        // Not a protocol fault at all — a bad flag value, an unreadable file. §10's "other".
+        None => 5,
+    }
+}
+
+/// A protocol fault, with its status kept so [`exit_status_for`] can map it.
+#[derive(Debug)]
+struct Faulted {
+    status: u16,
+    message: String,
+}
+
+impl std::fmt::Display for Faulted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for Faulted {}
+
+async fn run() -> Result<()> {
+    let cli = Cli::parse();
+    // `connect` must NOT open a store first: it decides what the target IS, and `--show`/`--clear`
+    // have to work even when the remembered scope is unreachable.
+    if let Cmd::Connect { uri, show, clear } = cli.cmd {
+        return run_connect(uri, show, clear).await;
+    }
+    let target = resolve_target(&cli.scope, &cli.store);
+    let backend = open_store(&target).await?;
+    if let Cmd::Serve { bind } = cli.cmd {
+        return match backend {
             Backend::InMem(s) => serve(s, &bind).await,
             Backend::Fs(s) => serve(s, &bind).await,
             Backend::Pg(s) => serve(s, &bind).await,
-            // Serving a remote store would make this a proxy. It works — `RemoteScope` is a
-            // `BdpScope` like any other — and the conformance grid's Mixed column is exactly that
-            // shape, so there is no reason to forbid it here.
+            // Serving a remote store makes this a proxy. It works — `RemoteScope` is a `BdpScope`
+            // like any other — and the grid's Mixed column is exactly that shape.
             Backend::Remote(s) => serve(s, &bind).await,
-        },
+        };
+    }
+    // Dispatch is generic over the trait — one command implementation, any backend, local or
+    // remote. That a `remote:` target needs no special case here is the whole "drop-in over the
+    // same trait" claim, demonstrated rather than asserted.
+    match backend {
+        Backend::InMem(s) => run_cmd(&s, cli.cmd, &target).await,
+        Backend::Fs(s) => run_cmd(&s, cli.cmd, &target).await,
+        Backend::Pg(s) => run_cmd(&s, cli.cmd, &target).await,
+        Backend::Remote(s) => run_cmd(&s, cli.cmd, &target).await,
     }
 }
 
@@ -428,9 +522,14 @@ async fn serve<S: BdpScope>(scope: S, bind: &str) -> Result<()> {
 
 /// `store` is the `--store` string, needed only by `export`: `ExportBegin.scope` is an absolute
 /// HTTP URL, and for a `remote:` store that URL is the address being driven.
-async fn run_bd<S: BdpScope>(scope: &S, cmd: Bd, store: &str) -> Result<()> {
+async fn run_cmd<S: BdpScope>(scope: &S, cmd: Cmd, store: &str) -> Result<()> {
     match cmd {
-        Bd::Show { reference, revision } => {
+        // Both are handled in `main` before a store is opened; named rather than wildcarded so
+        // that adding a variant fails to compile instead of falling into a catch-all.
+        Cmd::Connect { .. } | Cmd::Serve { .. } => {
+            unreachable!("handled before the store is opened")
+        }
+        Cmd::Show { reference, revision } => {
             let rid = rid_of(&reference, revision);
             match scope.get(&rid, None).await {
                 Ok(res) if res.not_implemented => unimpl("show/get"),
@@ -441,7 +540,7 @@ async fn run_bd<S: BdpScope>(scope: &S, cmd: Bd, store: &str) -> Result<()> {
                 Err(e) => Err(be(e)),
             }
         }
-        Bd::List { r#where, limit, cursor } => {
+        Cmd::List { r#where, limit, cursor } => {
             let filter = match &r#where {
                 Some(s) => parse_filter(s).context("`--where`")?,
                 None => p::Filter::default(),
@@ -468,7 +567,7 @@ async fn run_bd<S: BdpScope>(scope: &S, cmd: Bd, store: &str) -> Result<()> {
                 Err(e) => Err(be(e)),
             }
         }
-        Bd::Create { type_, authority, id, body, metadata } => {
+        Cmd::Create { type_, authority, id, body, metadata } => {
             let cb = create_body(&type_, authority.as_deref(), &body, metadata.as_deref())?;
             // `--id` IS THE `exact` ARM, and the `prefix` arm HAS NO CLI SPELLING YET.
             //
@@ -486,20 +585,30 @@ async fn run_bd<S: BdpScope>(scope: &S, cmd: Bd, store: &str) -> Result<()> {
                 "create",
             )
         }
-        Bd::Put { id, type_, authority, body, metadata, guards } => {
+        Cmd::Put { id, type_, authority, body, metadata, guards } => {
             let cb = create_body(&type_, authority.as_deref(), &body, metadata.as_deref())?;
             write_out(scope.put(rid_of(&id, None), cb, guards.to_guards()?).await, "put")
         }
-        Bd::Patch { id, patch, guards } => {
+        Cmd::Update { id, patch, guards } => {
             serde_json::from_str::<serde_json::Value>(&patch)
                 .context("`--patch` must be JSON (a JSON Patch array)")?;
             let jp = p::JsonPatch(p::RawJson(Bytes::from(patch.into_bytes())));
             write_out(scope.patch(rid_of(&id, None), jp, guards.to_guards()?).await, "patch")
         }
-        Bd::Delete { id, guards } => {
+        Cmd::Delete { id, force, guards } => {
+            // THE GATE IS HERE, not in the store. A delete mints a tombstone, and on a `reusable`
+            // scope it frees the id for someone else to take — so the one irreversible verb asks
+            // to be meant. §3: "needs `--force`".
+            if !force {
+                return Err(anyhow!(
+                    "refusing to delete {id} without `--force`: a delete mints a tombstone, and on \
+                     a scope with reusable ids it frees the id for another resource. Re-run with \
+                     `--force` if that is what you want."
+                ));
+            }
             write_out(scope.delete(rid_of(&id, None), guards.to_guards()?).await, "delete")
         }
-        Bd::Apply { file } => {
+        Cmd::Apply { file } => {
             let text = std::fs::read_to_string(&file).with_context(|| format!("reading {file}"))?;
             let writes = parse_write_set(&text)?;
             match scope.apply(&writes).await {
@@ -508,7 +617,7 @@ async fn run_bd<S: BdpScope>(scope: &S, cmd: Bd, store: &str) -> Result<()> {
                 Err(e) => Err(be(e)),
             }
         }
-        Bd::Export { r#where, revisions, limit, scope_url } => {
+        Cmd::Export { r#where, revisions, limit, scope_url } => {
             let filter = match &r#where {
                 Some(s) => parse_filter(s).context("`--where`")?,
                 None => p::Filter::default(),
@@ -544,7 +653,7 @@ async fn run_bd<S: BdpScope>(scope: &S, cmd: Bd, store: &str) -> Result<()> {
                 Err(e) => Err(be(e)),
             }
         }
-        Bd::Changes { limit } => {
+        Cmd::Changes { limit } => {
             let page = p::Page { after: None, from: None, limit };
             match scope.changes(page.clone(), None, None).await {
                 // THE CHANGEFEED MOVED CAPABILITY NAMES, SO THE CLIENT NEGOTIATES INSTEAD OF
@@ -591,13 +700,32 @@ async fn run_bd<S: BdpScope>(scope: &S, cmd: Bd, store: &str) -> Result<()> {
         // `Resource`); here there may be no wire at all — a local `fs:`/`pg:` store is asked
         // directly — so an `id`/`type` wrapper would be this command inventing an envelope for a
         // document it did not fetch. `docs/cli-design/bdp-cli.md` asks for the raw resource here.
-        Bd::Caps => print_json(&wire::WireCapabilitiesDoc {
+        Cmd::Scope => print_json(&wire::WireCapabilitiesDoc {
             core: wire::caps_to_wire(&scope.capabilities()),
             scope: wire::WireScopeCapabilities::from_trait(&scope.scope_capabilities()),
             // This CLI reads no pack capabilities; absent is the truth.
             packs: None,
         }),
-        Bd::Walk { reference } => {
+        Cmd::Revisions { reference, limit, cursor } => {
+            let after = match cursor.as_deref() {
+                Some(c) => Some(p::Cursor(Bytes::from(
+                    bdp_protocol::http::b64url_decode(c).ok_or_else(|| {
+                        anyhow!("`--cursor` is not a valid cursor: pass back the `cursor` a previous page printed, unchanged")
+                    })?,
+                ))),
+                None => None,
+            };
+            let page = p::Page { after, from: None, limit };
+            // `None` for the selector: §3 says `select` on `revisions` chooses ids-only vs full
+            // representations, and no backend here advertises a revisions selector — so one would
+            // be refused rather than silently ignored. The flag arrives with §5's projection work.
+            match scope.revisions(&rid_of(&reference, None), None, page).await {
+                Ok(res) if res.not_implemented => unimpl("revisions"),
+                Ok(res) => print_page(res.value.unwrap_or_default(), &res.protocol),
+                Err(e) => Err(be(e)),
+            }
+        }
+        Cmd::Walk { reference } => {
             let body = p::RawJson(Bytes::from(
                 format!(r#"{{"from":"{reference}","direction":"forward"}}"#).into_bytes(),
             ));
@@ -798,14 +926,17 @@ fn ok_null() -> Result<()> {
 /// machine-readable `code` a client would branch on rather than a Rust debug dump.
 fn be(e: p::BdpError) -> anyhow::Error {
     let (status, prob) = wire::WireProblem::from_error(&e);
-    match prob.detail {
-        Some(d) => anyhow!("{} ({status} {}): {d}", prob.title, prob.code),
-        None => anyhow!("{} ({status} {})", prob.title, prob.code),
-    }
+    let message = match prob.detail {
+        Some(d) => format!("{} ({status} {}): {d}", prob.title, prob.code),
+        None => format!("{} ({status} {})", prob.title, prob.code),
+    };
+    // Typed, not formatted into a string: §10 maps the STATUS to an exit code, so it has to
+    // survive the conversion. It used to be interpolated into the message and lost.
+    anyhow::Error::new(Faulted { status, message })
 }
 
 /// A store that doesn't support this op: report cleanly and exit 3, distinct from a real error.
 fn unimpl(op: &str) -> Result<()> {
-    eprintln!("{op}: not implemented by this store (see `caps` for what it advertises)");
+    eprintln!("{op}: not implemented by this store (see `bdp scope` for what it advertises)");
     std::process::exit(3);
 }

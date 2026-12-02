@@ -2,7 +2,7 @@
 
 The Rust reference client for BDP, over the shared `BdpScope` trait: one command set, any backend,
 local or remote. Sibling to the HTTP binding in `bdp-protocol` — same trait, different front end —
-so what `bdp serve` serves and what `bdp bd` prints locally are the same answers.
+so what `bdp serve` serves and what `bdp <verb>` prints locally are the same answers.
 
 Output is JSON, and it is the wire shape (it reuses `bdp-protocol`'s wire DTOs), so a local read and
 a remote read of the same resource diff clean.
@@ -14,7 +14,18 @@ export PATH="$HOME/.rustup/toolchains/stable-aarch64-apple-darwin/bin:$PATH"
 cargo build -p bdp-cli          # produces target/debug/bdp
 ```
 
-## Picking a backend — `--store`
+## Picking a scope — `--scope`, and the `--store` extension
+
+`--scope <uri>` is the spec's name for the target (`bdp-cli.md` §1); resolution order is
+
+```
+--scope <uri>  ›  $BDP_SCOPE  ›  the saved default (bdp connect <uri>)  ›  http://127.0.0.1:8787
+```
+
+`--store` is this CLI's own EXTENSION for driving a local backend with no service in front of it,
+and it wins over `--scope` as the more specific instruction. §1 knows only scope URIs.
+
+## Local backends — `--store`
 
 | spelling                      | backend       | revisions / ids           |
 |-------------------------------|---------------|---------------------------|
@@ -26,7 +37,7 @@ cargo build -p bdp-cli          # produces target/debug/bdp
 `pg`'s default conn is `host=localhost port=5433 dbname=bdp user=postgres password=bdp`.
 `remote:` speaks **https** as well as http — a bare `host:port` is assumed http.
 
-Always read `bdp bd caps` first. It prints both levels: the per-primitive set under `core` and the
+Always read `bdp scope` first. It prints both levels: the per-primitive set under `core` and the
 scope-wide traits under `scope`. Those traits decide how every other answer must be read — whether
 refs come back pinned, and whether a retired id answers `410` or `404`.
 
@@ -34,9 +45,9 @@ refs come back pinned, and whether a retired id answers `410` or `404`.
 
 ```
 bdp connect https://chris-bot.sellsbrothers.com   # probe, then remember
-bdp bd list --limit 2                             # no --store needed
+bdp list --limit 2                             # no --store needed
 bdp connect --show                                # what am I pointed at?
-bdp connect --forget                              # back to fs:./bdp-store
+bdp connect --clear                              # back to http://127.0.0.1:8787
 ```
 
 `connect` **probes before remembering**, so a typo or a non-BDP URL fails once, here, instead of
@@ -47,20 +58,21 @@ per-deployment (core.lumen:1655), so capabilities are re-read on each command; c
 mean enforcing yesterday's guarantees. The record lives at `$BDP_HOME/connection.json`, else
 `$XDG_CONFIG_HOME/bdp/`, else `~/.config/bdp/`. An explicit `--store` always wins.
 
-## Commands — `bdp bd <verb>`, each 1:1 with a BdpScope primitive
+## Commands — `bdp <verb>`, each 1:1 with a BdpScope primitive (`bdp-cli.md` §3)
 
 ```
-bdp bd caps
-bdp bd create --type issue/task [--id x] [--authority a] [--body '{}'] [--metadata '{}']
-bdp bd show <ref> [--revision <rev>]
-bdp bd list [--where <filter-json>] [--limit N] [--cursor <c>]
-bdp bd put <id> --type issue/task [--body '{}'] [--metadata '{}'] [guards]
-bdp bd patch <id> --patch '[{"op":"replace","path":"/body/status","value":"done"}]' [guards]
-bdp bd delete <id> [guards]
-bdp bd export [--where <filter-json>] [--revisions] [--limit N] [--scope-url <url>]
-bdp bd changes [--limit N]
-bdp bd apply --file writes.json
-bdp bd walk <ref>
+bdp scope
+bdp create --type issue/task [--id x] [--authority a] [--body '{}'] [--metadata '{}']
+bdp show <ref> [--revision <rev>]
+bdp revisions <ref> [--limit N] [--cursor <c>]
+bdp list [--where <filter-json>] [--limit N] [--cursor <c>]
+bdp put <id> --type issue/task [--body '{}'] [--metadata '{}'] [guards]
+bdp update <id> --patch '[{"op":"replace","path":"/body/status","value":"done"}]' [guards]
+bdp delete <id> --force [guards]
+bdp export [--where <filter-json>] [--revisions] [--limit N] [--scope-url <url>]
+bdp changes [--limit N]
+bdp apply --file writes.json
+bdp walk <ref>
 bdp serve [--bind 127.0.0.1:8080]
 ```
 
@@ -70,7 +82,7 @@ Guards are request-line preconditions, never body members: `--if-revision <rev>`
 `--where` and `--precondition` take the protocol's own filter JSON, root-addressed:
 
 ```
-bdp bd list --where '[{"kind":"compare","field":["body","status"],"op":"eq","value":"open"}]'
+bdp list --where '[{"kind":"compare","field":["body","status"],"op":"eq","value":"open"}]'
 ```
 
 The first path segment names a root envelope member, so `["status"]` and `["body","status"]` are

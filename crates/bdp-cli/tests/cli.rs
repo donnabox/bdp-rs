@@ -102,7 +102,7 @@ fn fails_with(o: &Output, status: u16, code: &str) {
 }
 
 fn put(store: &str, id: &str, body: &str) -> Output {
-    bdp(store, &["bd", "put", id, "--type", "issue", "--body", body])
+    bdp(store, &["put", id, "--type", "issue", "--body", body])
 }
 
 // ---- the cross-process property, which is the whole reason this file exists -------
@@ -118,7 +118,7 @@ fn put_then_show_round_trips_in_a_separate_process() {
     let put = ok_json(&put(&store, "a1", r#"{"status":"open","n":1}"#));
     assert_eq!(put["id"], "a1", "put prints the ref it wrote: {put}");
 
-    let shown = ok_json(&bdp(&store, &["bd", "show", "a1"]));
+    let shown = ok_json(&bdp(&store, &["show", "a1"]));
     assert_eq!(shown["id"]["id"], "a1");
     assert_eq!(shown["type"], "issue");
     assert_eq!(shown["body"]["status"], "open");
@@ -134,7 +134,7 @@ fn put_then_show_round_trips_in_a_separate_process() {
 fn show_prints_the_root_addressed_representation() {
     let store = store_dir("shape");
     put(&store, "a1", r#"{"status":"open"}"#);
-    let shown = ok_json(&bdp(&store, &["bd", "show", "a1"]));
+    let shown = ok_json(&bdp(&store, &["show", "a1"]));
 
     let obj = shown.as_object().expect("a representation is an object");
     assert!(obj.contains_key("body"), "the payload rides in `body`: {shown}");
@@ -158,7 +158,7 @@ fn show_prints_the_root_addressed_representation() {
 fn created_at_is_strict_rfc_3339() {
     let store = store_dir("timestamps");
     put(&store, "a1", r#"{"n":1}"#);
-    let shown = ok_json(&bdp(&store, &["bd", "show", "a1"]));
+    let shown = ok_json(&bdp(&store, &["show", "a1"]));
     let ts = shown["createdAt"].as_str().expect("a representation carries createdAt");
     assert_rfc3339(ts, "fs");
 
@@ -174,7 +174,7 @@ fn created_at_is_strict_rfc_3339() {
         // accident: the check survives the collision by not being able to see it.
         let id = format!("cli-ts-{}", uuid::Uuid::new_v4());
         put(&pg, &id, r#"{"n":1}"#);
-        let shown = ok_json(&bdp(&pg, &["bd", "show", &id]));
+        let shown = ok_json(&bdp(&pg, &["show", &id]));
         let ts = shown["createdAt"].as_str().expect("postgres carries createdAt");
         assert_rfc3339(ts, "postgres");
     }
@@ -221,7 +221,7 @@ fn the_timestamp_check_rejects_the_form_that_shipped() {
 #[test]
 fn a_fault_carries_the_wire_status_and_code() {
     let store = store_dir("missing");
-    fails_with(&bdp(&store, &["bd", "show", "nope"]), 404, "resource-not-found");
+    fails_with(&bdp(&store, &["show", "nope"]), 404, "resource-not-found");
 }
 
 /// Patching the immutable envelope is refused, and refused as 400 `malformed-request`.
@@ -236,22 +236,22 @@ fn patching_the_immutable_envelope_reports_400_malformed_request() {
     put(&store, "a1", r#"{"n":1}"#);
     let o = bdp(
         &store,
-        &["bd", "patch", "a1", "--patch", r#"[{"op":"replace","path":"/id","value":"stolen"}]"#],
+        &["update", "a1", "--patch", r#"[{"op":"replace","path":"/id","value":"stolen"}]"#],
     );
     fails_with(&o, 400, "malformed-request");
 
     // REFUSED MEANS UNCHANGED, read back through the CLI rather than asserted in-process.
-    let shown = ok_json(&bdp(&store, &["bd", "show", "a1"]));
+    let shown = ok_json(&bdp(&store, &["show", "a1"]));
     assert_eq!(shown["id"]["id"], "a1", "the refused patch moved the id: {shown}");
 
     // The positive control: a legal patch through the same path must succeed, or this test would
     // pass just as well against a CLI whose `patch` is broken outright.
     let o = bdp(
         &store,
-        &["bd", "patch", "a1", "--patch", r#"[{"op":"replace","path":"/body/n","value":2}]"#],
+        &["update", "a1", "--patch", r#"[{"op":"replace","path":"/body/n","value":2}]"#],
     );
     assert!(o.status.success(), "a legal patch failed: {}", err_of(&o));
-    let shown = ok_json(&bdp(&store, &["bd", "show", "a1"]));
+    let shown = ok_json(&bdp(&store, &["show", "a1"]));
     assert_eq!(shown["body"]["n"], 2);
 }
 
@@ -266,12 +266,12 @@ fn if_absent_on_an_occupied_id_reports_409_identity_taken() {
     put(&store, "a1", r#"{"n":1}"#);
     let o = bdp(
         &store,
-        &["bd", "put", "a1", "--type", "issue", "--body", r#"{"n":2}"#, "--if-absent"],
+        &["put", "a1", "--type", "issue", "--body", r#"{"n":2}"#, "--if-absent"],
     );
     fails_with(&o, 409, "identity-taken");
 
     // And the write did not land, so the flag refused rather than merely complained.
-    let shown = ok_json(&bdp(&store, &["bd", "show", "a1"]));
+    let shown = ok_json(&bdp(&store, &["show", "a1"]));
     assert_eq!(shown["body"]["n"], 1, "the refused put still wrote: {shown}");
 }
 
@@ -287,7 +287,7 @@ fn a_guard_the_store_does_not_advertise_is_refused_and_advertised_as_absent() {
     put(&store, "a1", r#"{"n":1}"#);
     let o = bdp(
         &store,
-        &["bd", "put", "a1", "--type", "issue", "--body", r#"{"n":2}"#, "--if-revision", "r1"],
+        &["put", "a1", "--type", "issue", "--body", r#"{"n":2}"#, "--if-revision", "r1"],
     );
     // 400 `invalid-parameter`, not 422: an advertised-false write guard is not a bound a smaller
     // request clears (ea2495c6 + ae703386).
@@ -301,7 +301,7 @@ fn a_guard_the_store_does_not_advertise_is_refused_and_advertised_as_absent() {
     //
     // Also reads the RECORD rather than scanning a string: `core.put.ifRevision` is addressable
     // now that `core` is keyed by primitive, which is the point of the reshape.
-    let caps = ok_json(&bdp(&store, &["bd", "caps"]));
+    let caps = ok_json(&bdp(&store, &["scope"]));
     assert_eq!(
         caps["core"]["put"]["ifRevision"],
         serde_json::Value::Bool(false),
@@ -317,8 +317,8 @@ fn a_guard_the_store_does_not_advertise_is_refused_and_advertised_as_absent() {
 /// deliberate; nothing held it to that.
 #[test]
 fn caps_reports_both_the_primitive_list_and_the_scope_traits() {
-    let store = store_dir("caps");
-    let caps = ok_json(&bdp(&store, &["bd", "caps"]));
+    let store = store_dir("scope");
+    let caps = ok_json(&bdp(&store, &["scope"]));
     assert!(caps.get("core").is_some(), "caps must carry the primitive list: {caps:#}");
     let scope = caps.get("scope").expect("caps must carry the scope traits");
     assert_eq!(scope["revisionModel"], "unversioned", "fs is unversioned: {scope:#}");
@@ -342,7 +342,7 @@ fn list_where_takes_a_root_addressed_field_path() {
     // Both halves changed with bdp#487: `list`'s 200 is `ResourcePage`, whose items are
     // `Resource`. This command printed a bare array of refs, so `id` was a plain string here and
     // there was no envelope at all. Reading `items` and `id.id` is what that costs a caller.
-    let all = ok_json(&bdp(&store, &["bd", "list"]));
+    let all = ok_json(&bdp(&store, &["list"]));
     assert_eq!(
         all["items"].as_array().map(Vec::len),
         Some(2),
@@ -364,7 +364,7 @@ fn list_where_takes_a_root_addressed_field_path() {
 
     let filtered = ok_json(&bdp(
         &store,
-        &["bd", "list", "--where", r#"[{"kind":"compare","field":["body","status"],"op":"eq","value":"open"}]"#],
+        &["list", "--where", r#"[{"kind":"compare","field":["body","status"],"op":"eq","value":"open"}]"#],
     ));
     let ids: Vec<&str> = filtered["items"]
         .as_array()
@@ -393,7 +393,7 @@ fn list_pages_with_limit_and_cursor() {
     let mut cursor: Option<String> = None;
     for step in 0..3 {
         let mut args: Vec<String> =
-            ["bd", "list", "--limit", "1"].iter().map(|s| s.to_string()).collect();
+            ["list", "--limit", "1"].iter().map(|s| s.to_string()).collect();
         if let Some(c) = &cursor {
             args.push("--cursor".into());
             args.push(c.clone());
@@ -427,9 +427,9 @@ fn list_pages_with_limit_and_cursor() {
 fn delete_then_show_is_not_found() {
     let store = store_dir("delete");
     put(&store, "a1", r#"{"n":1}"#);
-    let o = bdp(&store, &["bd", "delete", "a1"]);
+    let o = bdp(&store, &["delete", "a1", "--force"]);
     assert!(o.status.success(), "delete failed: {}", err_of(&o));
-    fails_with(&bdp(&store, &["bd", "show", "a1"]), 404, "resource-not-found");
+    fails_with(&bdp(&store, &["show", "a1"]), 404, "resource-not-found");
 }
 
 // ---- argument handling, which fails before the store is touched ------------------
@@ -438,17 +438,17 @@ fn delete_then_show_is_not_found() {
 #[test]
 fn malformed_body_json_is_rejected_before_the_store() {
     let store = store_dir("badbody");
-    let o = bdp(&store, &["bd", "put", "a1", "--type", "issue", "--body", "not json"]);
+    let o = bdp(&store, &["put", "a1", "--type", "issue", "--body", "not json"]);
     assert!(!o.status.success(), "a non-JSON body should fail");
     assert!(err_of(&o).contains("--body"), "the error should name the flag: {}", err_of(&o));
     // And nothing was written, so the check really is ahead of the store.
-    fails_with(&bdp(&store, &["bd", "show", "a1"]), 404, "resource-not-found");
+    fails_with(&bdp(&store, &["show", "a1"]), 404, "resource-not-found");
 }
 
 /// An unknown `--store` names the forms it accepts, rather than failing with a parse error.
 #[test]
 fn an_unknown_store_names_the_forms_it_accepts() {
-    let o = bdp("bogus:whatever", &["bd", "caps"]);
+    let o = bdp("bogus:whatever", &["scope"]);
     assert!(!o.status.success());
     let text = err_of(&o);
     for form in ["inmem:", "fs:", "pg", "remote:"] {
@@ -467,7 +467,7 @@ fn an_unknown_store_names_the_forms_it_accepts() {
 fn walk_exits_3_because_no_backend_implements_evaluate() {
     let store = store_dir("walk");
     put(&store, "a1", r#"{"n":1}"#);
-    let o = bdp(&store, &["bd", "walk", "a1"]);
+    let o = bdp(&store, &["walk", "a1"]);
     assert_eq!(
         o.status.code(),
         Some(EXIT_UNIMPLEMENTED),
@@ -478,12 +478,12 @@ fn walk_exits_3_because_no_backend_implements_evaluate() {
     assert!(err_of(&o).contains("not implemented"), "{}", err_of(&o));
 }
 
-/// `bdp connect` remembers a scope, later commands need no `--store`, and `--forget` undoes it.
+/// `bdp connect` remembers a scope, later commands need no `--store`, and `--clear` undoes it.
 ///
 /// The whole point of the command (Donna, 2026-12-01: passing `--store` every call is untenable),
 /// so the walk is end to end rather than a unit check of the file format.
 #[test]
-fn connect_remembers_a_scope_and_forget_undoes_it() {
+fn connect_remembers_a_scope_and_clear_undoes_it() {
     let mut home = std::env::temp_dir();
     home.push(format!("bdp-connect-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);
@@ -503,7 +503,7 @@ fn connect_remembers_a_scope_and_forget_undoes_it() {
     assert!(c.status.success(), "connect failed: {}", err_of(&c));
 
     // The payoff: no `--store`, and it reads the connected scope.
-    let listed = bdp_bare(&home, &["bd", "list"]);
+    let listed = bdp_bare(&home, &["list"]);
     assert!(listed.status.success(), "bare list failed: {}", err_of(&listed));
     let page: serde_json::Value = serde_json::from_str(&out_of(&listed)).expect("a page");
     let ids: Vec<&str> =
@@ -515,14 +515,14 @@ fn connect_remembers_a_scope_and_forget_undoes_it() {
     put(&other, "z9", r#"{"n":2}"#);
     let over = Command::new(env!("CARGO_BIN_EXE_bdp"))
         .env("BDP_HOME", &home)
-        .args(["--store", &other, "bd", "list"])
+        .args(["--store", &other, "list"])
         .output()
         .expect("running bdp");
     let page: serde_json::Value = serde_json::from_str(&out_of(&over)).expect("a page");
     assert_eq!(page["items"][0]["id"]["id"], "z9", "--store overrides the remembered scope");
 
-    // `--forget` returns to the default, and the default is NOT the remembered scope.
-    let f = bdp_bare(&home, &["connect", "--forget"]);
+    // `--clear` (§1's spelling) returns to the default, which is NOT the remembered scope.
+    let f = bdp_bare(&home, &["connect", "--clear"]);
     assert!(f.status.success(), "{}", err_of(&f));
     let shown = bdp_bare(&home, &["connect", "--show"]);
     assert_eq!(out_of(&shown).trim(), "null", "forgotten means forgotten");
@@ -547,5 +547,116 @@ fn connect_refuses_to_remember_a_target_that_is_not_a_scope() {
         out_of(&shown).trim(),
         "null",
         "a failed probe must leave NOTHING remembered, or the next command fails with the wrong error"
+    );
+}
+
+// ---- the §3 surface that did not exist before ------------------------------------
+
+/// `delete` refuses without `--force`, and the resource survives the refusal.
+///
+/// §3: "needs `--force`; tombstones". The flag did not exist, so the one irreversible verb was the
+/// easiest to run by accident. Both halves matter: a refusal that still deleted would be worse than
+/// no gate at all.
+#[test]
+fn delete_refuses_without_force_and_changes_nothing() {
+    let store = store_dir("force");
+    put(&store, "a1", r#"{"n":1}"#);
+
+    let refused = bdp(&store, &["delete", "a1"]);
+    assert!(!refused.status.success(), "a bare delete must refuse: {}", out_of(&refused));
+    assert!(
+        err_of(&refused).contains("--force"),
+        "the refusal must name the flag that unblocks it: {}",
+        err_of(&refused)
+    );
+
+    // Still there — the refusal was a refusal, not a warning.
+    let shown = ok_json(&bdp(&store, &["show", "a1"]));
+    assert_eq!(shown["id"]["id"], "a1", "the resource survived the refused delete: {shown:#}");
+
+    // And with the flag it goes.
+    let forced = bdp(&store, &["delete", "a1", "--force"]);
+    assert!(forced.status.success(), "delete --force failed: {}", err_of(&forced));
+    fails_with(&bdp(&store, &["show", "a1"]), 404, "resource-not-found");
+}
+
+/// `revisions` reads a history as a page — a §3 verb this CLI did not have.
+///
+/// Driven against `pg`, because `fs` does not advertise the primitive: a versioned store is the
+/// only place a history exists to read. The capability split is asserted too, since "it worked on
+/// one store" is not the claim.
+#[test]
+fn revisions_reads_a_page_on_a_versioned_store_and_is_unoffered_on_fs() {
+    // fs is `unversioned` and advertises no `revisions` — §3's capability gating, exit 3.
+    let fs = store_dir("revisions-fs");
+    put(&fs, "a1", r#"{"n":1}"#);
+    let unoffered = bdp(&fs, &["revisions", "a1"]);
+    assert_eq!(
+        unoffered.status.code(),
+        Some(3),
+        "an unadvertised primitive exits 3 (§10): {}",
+        err_of(&unoffered)
+    );
+
+    // Skipped rather than faked when there is no database to ask — the same guard the timestamp
+    // test uses, for the same reason: a test that silently passes without its subject is worse
+    // than one that is visibly not running.
+    let Ok(conn) = std::env::var("BDP_PG") else { return };
+    let pg = format!("pg:{conn}");
+    // A uuid, not the PID: `put` over an existing id is an UPDATE, so a reused PID would leave an
+    // older run's revisions in the page and the count assertion would pass on them.
+    let id = format!("rev-probe-{}", uuid::Uuid::new_v4());
+    put(&pg, &id, r#"{"n":1}"#);
+    put(&pg, &id, r#"{"n":2}"#);
+
+    let page = ok_json(&bdp(&pg, &["revisions", &id]));
+    let items = page["items"].as_array().expect("revisions returns a page with items");
+    assert!(items.len() >= 2, "two writes leave at least two revisions: {page:#}");
+    assert!(
+        items.iter().all(|r| r["id"]["id"] == id.as_str()),
+        "every item is a revision OF THAT resource: {page:#}"
+    );
+    assert!(
+        items.iter().all(|r| r["id"]["rev"].is_string()),
+        "a versioned store pins every revision it lists: {page:#}"
+    );
+}
+
+/// §1's resolution order: `--scope` is honoured, and `$BDP_SCOPE` is the next rung.
+///
+/// Asserted by pointing both at an address nothing serves and reading the failure: the point is
+/// WHICH target was chosen, and a connection refused to the named host proves the choice without
+/// needing a live service.
+#[test]
+fn scope_resolution_prefers_the_flag_then_the_environment() {
+    let mut home = std::env::temp_dir();
+    home.push(format!("bdp-resolve-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+
+    // `--scope` wins over the (absent) remembered scope. Port 1 refuses fast.
+    let flagged = Command::new(env!("CARGO_BIN_EXE_bdp"))
+        .env("BDP_HOME", &home)
+        .args(["--scope", "http://127.0.0.1:1", "list"])
+        .output()
+        .expect("running bdp");
+    assert!(!flagged.status.success());
+    assert!(
+        err_of(&flagged).contains("127.0.0.1:1"),
+        "the error must name the scope that was chosen: {}",
+        err_of(&flagged)
+    );
+
+    // With no flag, `$BDP_SCOPE` is next. A DIFFERENT port, so the message distinguishes them.
+    let envd = Command::new(env!("CARGO_BIN_EXE_bdp"))
+        .env("BDP_HOME", &home)
+        .env("BDP_SCOPE", "http://127.0.0.1:2")
+        .args(["list"])
+        .output()
+        .expect("running bdp");
+    assert!(!envd.status.success());
+    assert!(
+        err_of(&envd).contains("127.0.0.1:2"),
+        "with no --scope, $BDP_SCOPE is the target: {}",
+        err_of(&envd)
     );
 }
