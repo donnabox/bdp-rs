@@ -871,6 +871,13 @@ impl<S: BdpScope> Server<S> {
     // ---- writes -----------------------------------------------------------------
 
     /// `POST /-/create` — 201 with `Location` naming the new resource.
+    /// Whether this scope advertises the `aliases` capability — the one input to the intrinsic
+    /// carve-out in [`reserved_root_write_refusal`]. Read from the scope rather than assumed, so
+    /// the guard follows the advertisement instead of a build-time constant.
+    fn aliases_offered(&self) -> bool {
+        self.scope.scope_capabilities().aliases.is_some()
+    }
+
     async fn do_create(&self, req: &HttpRequest) -> HttpResponse {
         // CLOSEDNESS FIRST, and the order is the whole point. The strict parse below refuses an
         // undefined member too — `deny_unknown_fields` — but as a deserialization error, which
@@ -997,6 +1004,14 @@ impl<S: BdpScope> Server<S> {
         // not a settled design. The subset rule makes per-arm support DISCOVERABLE, which is what
         // lets a scope ship one arm — it does not make shipping one arm the end state. A decline
         // that is conformant today still tells every client that this scope cannot do the thing.
+        // A PROPOSED id under a reserved root is refused here, where the proposal is still visible.
+        // Both arms carry one: `exact` proposes the id verbatim and `prefix` mints a leaf beneath
+        // it, so a `prefix` of `sys/` would mint under the reserved root just as surely.
+        if let Some(r) = &body.requested_id {
+            if let Some(resp) = reserved_root_write_refusal(&r.value, self.aliases_offered()) {
+                return resp;
+            }
+        }
         let proposed = match &body.requested_id {
             None => None,
             Some(r) => match r.kind.as_str() {
@@ -1051,6 +1066,9 @@ impl<S: BdpScope> Server<S> {
     /// `PUT /{id}` — the body is EXACTLY the representation; every guard rides the request line.
     async fn do_put(&self, req: &HttpRequest, id: &str) -> HttpResponse {
         if let Some(resp) = reject_fence_id(id) {
+            return resp;
+        }
+        if let Some(resp) = reserved_root_write_refusal(id, self.aliases_offered()) {
             return resp;
         }
         // `put`'s INPUT IS CLOSED TOO as of #468 — the half of the write model that changed. Same
@@ -1109,6 +1127,9 @@ impl<S: BdpScope> Server<S> {
     /// `application/json-patch+json`: another type faults 415, so an RFC 7396 merge-patch is never
     /// silently applied as though it were RFC 6902.
     async fn do_patch(&self, req: &HttpRequest, id: &str) -> HttpResponse {
+        if let Some(resp) = reserved_root_write_refusal(id, self.aliases_offered()) {
+            return resp;
+        }
         match req.content_type().as_deref() {
             Some(JSON_PATCH_MEDIA_TYPE) => {}
             other => {
@@ -1378,6 +1399,52 @@ fn reject_fence_id(id: &str) -> Option<HttpResponse> {
         ));
     }
     None
+}
+
+/// A write under a RESERVED first segment (`sys`, `bdp`) is refused unless an intrinsic defines it.
+///
+/// Donna ruled this on 2026-12-01, closing the open direction in gastownhall/bdp#504: "creating
+/// new beads/resources directly under sys should fail", and "an intrinsic MAY define behaviors
+/// that use create/put/patch on its own bead ID or subordinate bead IDs (but are unlikely to) so
+/// the default behavior should be to reject attempts to create under /sys".
+///
+/// WHAT IT FIXES. On a scope advertising no `aliases`, `PUT /sys/aliases/x` answered **200** and
+/// stored a resource with `type: "alias"` and a `target`, while `GET /x` answered 404 — and
+/// core.lumen#Alias designates `get sys/aliases/{name}` as the is-an-alias test ("present ⇒ it is
+/// an alias"), so core's own check returned a false positive for an inert binding any caller could
+/// mint.
+///
+/// THE CARVE-OUT IS A TABLE, NOT A SPECIAL CASE, because the ruling says an intrinsic MAY define
+/// such writes. It is EMPTY today. `sys/aliases/{name}` is the expected first entry and is
+/// admitted only while the scope advertises `aliases`, which is what makes the alias mechanism
+/// work the day the overlay lands without reopening this guard.
+///
+/// SCOPE OF MY READING, flagged because it goes one step past the words. The ruling is about
+/// CREATION, and a `put` to an absent id IS creation — which is the reported defect, so covering
+/// it is the fix. I also refuse a `put`/`patch` that would REPLACE an existing reserved-root bead,
+/// on the same default-reject principle; no intrinsic here defines one, and the dedicated
+/// `/sys/capabilities` and `/sys/changes` routes never reach these handlers, so nothing regresses.
+/// If core states the rule more narrowly, narrow this with it.
+/// THE `bdp` ARM IS CURRENTLY UNREACHABLE, measured: `PUT /bdp/x` answers `404`
+/// `resource-not-found` from fixed routing before any write handler is entered, so this function
+/// never sees it. It is kept as defence in depth against a routing change and is NOT evidence that
+/// writes under `bdp/` are guarded here — the `sys` arm is the one the tests exercise.
+fn reserved_root_write_refusal(id: &str, aliases_offered: bool) -> Option<HttpResponse> {
+    let first = id.split('/').next().unwrap_or("");
+    if first != "sys" && first != "bdp" {
+        return None;
+    }
+    // --- the intrinsic carve-out table ---
+    const ALIAS_ROOT: &str = "sys/aliases/";
+    if aliases_offered && id.starts_with(ALIAS_ROOT) && id.len() > ALIAS_ROOT.len() {
+        return None;
+    }
+    Some(bad_param(
+        "id",
+        &format!(
+            "`{first}` is a reserved first path segment and this scope defines no intrinsic write              under it: a caller may not mint a resource there. A resource stored under a reserved              root that the scope does not implement is unreachable by the behaviour its path              implies"
+        ),
+    ))
 }
 
 /// THE HTTP STATUS LINE IS NORMATIVE AND THE BODY'S `status` MEMBER IS A COPY OF IT, so this

@@ -123,6 +123,59 @@ fn matrix() -> Vec<Probe> {
           "a malformed cursor faults — it used to decode silently and answer 200 from a DIFFERENT \
            position, which `base64`'s strict decoder closed"),
         p("GET", "/-/list?limit=1", 200, None, "a well-formed limit still works"),
+
+        // ---- RESERVED-ROOT WRITES: these rows are NEW BEHAVIOUR, not frozen observation ----
+        //
+        // Every row above was observed from the hand-rolled transport and frozen. These are the
+        // opposite and the distinction matters: the first row below ANSWERED 200 until the guard
+        // landed, and is asserted at 400 because Donna ruled it should be (2026-12-01, closing
+        // gastownhall/bdp#504's open direction): "creating new beads/resources directly under sys
+        // should fail… the default behavior should be to reject attempts to create under /sys",
+        // with the carve-out that an intrinsic MAY define writes on its own or subordinate ids.
+        //
+        // Why it mattered: core.lumen#Alias makes `get sys/aliases/{name}` the is-an-alias test
+        // ("present ⇒ it is an alias"). On a scope advertising no `aliases`, the old 200 stored a
+        // resource with `type: "alias"` and a `target` that NOTHING resolved — `GET /x` was 404 —
+        // so core's own check returned a false positive for an inert binding any caller could mint.
+        pb("PUT", "/sys/aliases/x", Some("application/json"),
+           r#"{"type":"alias","body":{"target":{"id":"contract-1"}}}"#,
+           400, Some("invalid-parameter"),
+           "THE REPORTED DEFECT: this answered 200 and stored a perfect-looking alias binding on a \
+            scope with no overlay behind it"),
+        pb("PUT", "/sys/anything", Some("application/json"), r#"{"type":"issue","body":{}}"#,
+           400, Some("invalid-parameter"),
+           "not alias-specific — the reserved root is what is guarded"),
+        // 404, NOT my guard's 400 — observed, and I had it wrong. `/bdp/*` is FIXED ROUTING
+        // (static artifacts only), so it answers before any write handler is entered and the
+        // guard's `bdp` arm never runs. Frozen as observed. The arm stays as defence in depth
+        // against a routing change, and is labelled at its definition as currently unreachable so
+        // nobody reads it as covered.
+        pb("PUT", "/bdp/x", Some("application/json"), r#"{"type":"issue","body":{}}"#,
+           404, Some("resource-not-found"),
+           "`bdp` is reached by fixed routing, which 404s before the reserved-root guard runs"),
+        pb("POST", "/-/create", Some("application/json"),
+           r#"{"type":"issue","body":{},"requestedId":{"kind":"exact","value":"sys/foo"}}"#,
+           400, Some("invalid-parameter"),
+           "an EXACT proposal under the reserved root, refused where the proposal is still visible"),
+        pb("POST", "/-/create", Some("application/json"),
+           r#"{"type":"issue","body":{},"requestedId":{"kind":"prefix","value":"sys/bar"}}"#,
+           400, Some("invalid-parameter"),
+           "the PREFIX arm MINTS A LEAF beneath the value, so it lands under the reserved root \
+            just as surely as an exact proposal — guarding only `exact` would leave the hole open"),
+        pb("PATCH", "/sys/changes", Some("application/json-patch+json"),
+           r#"[{"op":"add","path":"/body/t","value":1}]"#,
+           400, Some("invalid-parameter"),
+           "refused by the guard, not by the media type — the json-patch content type is the \
+            correct one here, so a 415 would mean the guard never ran"),
+
+        // The rows that must stay GREEN are as much the point as the refusals: a guard that broke
+        // discovery or ordinary writes would trade one defect for a worse one.
+        p("GET", "/sys/changes", 200, None, "a READ under the reserved root is untouched"),
+        pb("PUT", "/system/x", Some("application/json"), r#"{"type":"issue","body":{}}"#,
+           200, None,
+           "SEGMENT-BOUNDED, not a naive string prefix: `system/x` merely starts with the letters \
+            of a reserved segment and is an ordinary id. A prefix test that false-matched it would \
+            refuse perfectly legal ids"),
     ]
 }
 
