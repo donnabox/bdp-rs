@@ -881,28 +881,28 @@ async fn run_cmd<S: BdpScope>(scope: &S, cmd: Cmd, store: &str) -> Result<()> {
                     },
                     Err(e) => return Err(be(e)),
                 };
-                let through = ack.accepted_through.0 as usize;
-                let complete = ack.complete;
-                let credit = ack.credit;
+                let step = next_import_step(
+                    offset,
+                    ack.accepted_through.0 as usize,
+                    ack.complete,
+                    ack.credit,
+                );
                 acks.push(ack);
-                if complete {
-                    break;
-                }
-                // NO FORWARD PROGRESS AND NO CREDIT is a hold, not a loop to spin on. Reporting it
-                // beats retrying forever: the operator re-runs when the scope has room, and the
-                // ack already printed says how far it got.
-                if through <= offset {
-                    if credit == 0 {
+                match step {
+                    ImportStep::Done => break,
+                    ImportStep::Held { through } => {
                         eprintln!(
                             "import held at ordinal {through} with no credit; re-run to offer the rest"
                         );
                         break;
                     }
-                    return Err(anyhow!(
-                        "import made no progress at ordinal {through} yet offered credit {credit}"
-                    ));
+                    ImportStep::Stuck { through, credit } => {
+                        return Err(anyhow!(
+                            "import made no progress at ordinal {through} yet offered credit {credit}"
+                        ))
+                    }
+                    ImportStep::Offer { from } => offset = from,
                 }
-                offset = through;
             }
             let rendered: Vec<serde_json::Value> = acks.iter().map(render_import_ack).collect();
             // One ack is printed as itself; a resumed import printed as one ack would hide that it
@@ -1251,6 +1251,38 @@ fn be(e: p::BdpError) -> anyhow::Error {
 }
 
 /// A store that doesn't support this op: report cleanly and exit 3, distinct from a real error.
+/// What the import loop does after one ack. A PURE decision, extracted from the loop so it can be
+/// tested — the loop's own second iteration is unreachable against every store in this workspace
+/// (`bdp-inmem`, `bdp-postgres` and `bdp-fs` all hard-code `complete: true`), so the branch that
+/// handles a deferral had no way to be exercised where it sat. Extracting the part that can be
+/// wrong is cheaper than a store that defers on command.
+#[derive(Debug, PartialEq, Eq)]
+enum ImportStep {
+    /// The ack said `complete`: the stream is in.
+    Done,
+    /// Offer the tail starting at this record index.
+    Offer { from: usize },
+    /// No progress and no credit — the scope is holding. Report how far it got; do not spin.
+    Held { through: usize },
+    /// No progress yet credit offered: the scope contradicted itself, and retrying would loop
+    /// forever on the same prefix.
+    Stuck { through: usize, credit: u64 },
+}
+
+fn next_import_step(offset: usize, through: usize, complete: bool, credit: u64) -> ImportStep {
+    if complete {
+        return ImportStep::Done;
+    }
+    if through <= offset {
+        return if credit == 0 {
+            ImportStep::Held { through }
+        } else {
+            ImportStep::Stuck { through, credit }
+        };
+    }
+    ImportStep::Offer { from: through }
+}
+
 /// Read a `--file` argument, with `-` meaning stdin. One spelling for every command that takes a
 /// stream, so `export | import -` composes.
 fn read_input(file: &str) -> Result<Vec<u8>> {
@@ -2286,5 +2318,53 @@ impl ExpectArgs {
             }
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod import_resume {
+    use super::{next_import_step, ImportStep};
+
+    /// The happy one-shot: every store in this workspace answers like this, which is exactly why
+    /// the other cases below needed a test of their own.
+    #[test]
+    fn a_complete_ack_ends_the_walk() {
+        assert_eq!(next_import_step(0, 3, true, 0), ImportStep::Done);
+        // `complete` wins over everything else, including a stalled ordinal.
+        assert_eq!(next_import_step(5, 5, true, 0), ImportStep::Done);
+    }
+
+    /// THE CASE NO STORE HERE PRODUCES: a partial accept. The tail must be re-offered from the
+    /// ordinal the scope accepted through, not from zero (which would re-send what landed) and not
+    /// from `through + 1` (which would skip a record — the ordinal is 1-based and `offset` counts
+    /// records already taken, so they coincide).
+    #[test]
+    fn a_partial_ack_re_offers_the_tail_from_accepted_through() {
+        assert_eq!(next_import_step(0, 2, false, 10), ImportStep::Offer { from: 2 });
+        assert_eq!(next_import_step(2, 5, false, 1), ImportStep::Offer { from: 5 });
+    }
+
+    /// Backpressure with nothing accepted is a HOLD, reported once. A loop that re-offered here
+    /// would spin against a scope that is telling it to stop.
+    #[test]
+    fn no_progress_and_no_credit_is_a_hold_not_a_retry() {
+        assert_eq!(next_import_step(0, 0, false, 0), ImportStep::Held { through: 0 });
+        assert_eq!(next_import_step(3, 3, false, 0), ImportStep::Held { through: 3 });
+    }
+
+    /// No progress WITH credit is the scope contradicting itself: it says it will take more while
+    /// having taken none. Retrying is an infinite loop on the same prefix, so this is an error
+    /// rather than a hold — and it is distinguished from the hold precisely so a scope bug does
+    /// not read as backpressure.
+    #[test]
+    fn no_progress_with_credit_is_an_error_not_a_hold() {
+        assert_eq!(next_import_step(0, 0, false, 5), ImportStep::Stuck { through: 0, credit: 5 });
+    }
+
+    /// An ordinal that goes BACKWARDS is caught by the same guard, not treated as progress.
+    #[test]
+    fn a_receding_ordinal_never_rewinds_the_offer() {
+        assert_eq!(next_import_step(4, 2, false, 0), ImportStep::Held { through: 2 });
+        assert_eq!(next_import_step(4, 2, false, 9), ImportStep::Stuck { through: 2, credit: 9 });
     }
 }

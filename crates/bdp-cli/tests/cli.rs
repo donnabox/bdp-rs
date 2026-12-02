@@ -970,3 +970,158 @@ fn authority_takes_a_ref_and_refuses_json() {
     // Nothing was written by the refused call.
     fails_with(&bdp(&store, &["show", "a2"]), 404, "resource-not-found");
 }
+
+// ---- §3's last five route-table rows ---------------------------------------------
+
+/// `export | import` round-trips into a DIFFERENT store, and the destination is checked by
+/// reading it — not by believing the ack.
+///
+/// An `ImportAck` saying `imported: 3` is the importer's own claim about its own work. The thing
+/// that matters is whether three resources are in the destination afterwards with the right
+/// bodies, which only a read can say.
+#[test]
+fn export_then_import_lands_the_rows_in_a_second_store() {
+    let src = store_dir("import-src");
+    let dst = store_dir("import-dst");
+    for (id, title) in [("r1", "one"), ("r2", "two"), ("r3", "three")] {
+        ok_json(&put(&src, id, &format!(r#"{{"title":"{title}"}}"#)));
+    }
+
+    let stream = {
+        let o = bdp(&src, &["export", "--scope-url", "http://127.0.0.1:8787"]);
+        assert!(o.status.success(), "export failed: {}", err_of(&o));
+        out_of(&o)
+    };
+    let path = {
+        let mut p = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+        p.push("bdp-import-stream.jsonl");
+        std::fs::write(&p, &stream).expect("writing the stream");
+        p.display().to_string()
+    };
+
+    let ack = ok_json(&bdp(&dst, &["import", "--file", &path]));
+    assert_eq!(ack["complete"], true, "the ack must be complete: {ack}");
+    assert_eq!(ack["tallies"]["imported"], 3, "{ack}");
+
+    // The part the ack cannot vouch for.
+    let page = ok_json(&bdp(&dst, &["list"]));
+    let items = page["items"].as_array().expect("items");
+    let mut got: Vec<(String, String)> = items
+        .iter()
+        .map(|i| {
+            (
+                i["id"]["id"].as_str().unwrap_or_default().to_string(),
+                i["body"]["title"].as_str().unwrap_or_default().to_string(),
+            )
+        })
+        .collect();
+    got.sort();
+    assert_eq!(
+        got,
+        vec![
+            ("r1".to_string(), "one".to_string()),
+            ("r2".to_string(), "two".to_string()),
+            ("r3".to_string(), "three".to_string()),
+        ],
+        "the destination must hold what the stream carried, bodies included: {page}"
+    );
+
+    // Re-offering the same stream is a no-op under `--dedup`, not three more resources.
+    let again = ok_json(&bdp(&dst, &["import", "--file", &path, "--dedup"]));
+    assert_eq!(again["tallies"]["imported"], 0, "{again}");
+    assert_eq!(again["tallies"]["skipped"], 3, "{again}");
+    let after = ok_json(&bdp(&dst, &["list"]));
+    assert_eq!(after["items"].as_array().map(Vec::len), Some(3), "{after}");
+}
+
+/// A stream missing its `ExportEnd` is refused, and nothing is written.
+///
+/// This is the reader's obligation stated in core.lumen: a reader MUST refuse a stream that does
+/// not end with the terminator and MUST NOT treat it as whole. Without the check an operator
+/// restores a truncated backup and finds out at the far end.
+///
+/// WHAT THIS DOES NOT ISOLATE, measured by deleting the client-side guard and re-running: the fs
+/// store refuses the same stream on its own with a 400 `malformed-request`, so this test still
+/// goes red — but on the WORDING, because the two layers phrase it differently. The behaviour
+/// asserted below therefore holds against these stores with no client guard at all. Both layers
+/// are kept deliberately: the client's is a fast fail that needs no round trip and is the only one
+/// present when the peer is a scope that does not check. Two independent checks of one obligation
+/// is the property worth having, not duplication to merge away — but a reader should not take this
+/// test as evidence about the client half specifically.
+#[test]
+fn an_unterminated_import_stream_is_refused_and_writes_nothing() {
+    let src = store_dir("trunc-src");
+    let dst = store_dir("trunc-dst");
+    ok_json(&put(&src, "t1", r#"{"title":"one"}"#));
+
+    let whole = out_of(&bdp(&src, &["export", "--scope-url", "http://127.0.0.1:8787"]));
+    // Drop the terminator line, keeping a stream that is otherwise perfectly well-formed.
+    let truncated: String = whole
+        .lines()
+        .filter(|l| !l.contains("export-end"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    assert!(!truncated.is_empty() && !truncated.contains("export-end"), "{truncated}");
+
+    let path = {
+        let mut p = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+        p.push("bdp-truncated.jsonl");
+        std::fs::write(&p, &truncated).expect("writing the stream");
+        p.display().to_string()
+    };
+
+    let o = bdp(&dst, &["import", "--file", &path]);
+    assert!(!o.status.success(), "a truncated stream must not import: {}", out_of(&o));
+    // Either layer's wording is accepted: the point is that the operator is TOLD the file is the
+    // problem, not which of the two noticed.
+    let why = err_of(&o);
+    assert!(
+        why.contains("not whole") || why.contains("does not end with ExportEnd"),
+        "the refusal should say WHY, so an operator knows the file is the problem: {why}"
+    );
+
+    let page = ok_json(&bdp(&dst, &["list"]));
+    assert_eq!(
+        page["items"].as_array().map(Vec::len),
+        Some(0),
+        "a refused import must leave the destination untouched: {page}"
+    );
+}
+
+/// The rows an fs store does not offer refuse with §10.3's `3`, not a crash and not a silent 0.
+///
+/// `capability-not-supported` is how an operator discovers the shape of a scope, so the exit
+/// status is part of the contract. A command that printed an error and exited 0 would be invisible
+/// to a script.
+#[test]
+fn unoffered_primitives_exit_three_rather_than_pretending() {
+    let store = store_dir("unoffered");
+    for args in [
+        vec!["pull"],
+        vec!["call", "op/x", "--arg", "a=1"],
+        vec!["cancel", "ar/1"],
+    ] {
+        let o = bdp(&store, &args);
+        assert_eq!(
+            o.status.code(),
+            Some(EXIT_UNIMPLEMENTED),
+            "`{}` should exit {EXIT_UNIMPLEMENTED}: stdout={} stderr={}",
+            args.join(" "),
+            out_of(&o),
+            err_of(&o)
+        );
+    }
+}
+
+/// `--mode` takes only the two the wire names, and says so rather than silently going synchronous.
+#[test]
+fn call_mode_refuses_a_value_that_is_not_sync_or_async() {
+    let store = store_dir("callmode");
+    let o = bdp(&store, &["call", "op/x", "--mode", "eventually"]);
+    assert!(!o.status.success(), "a bad --mode must fail: {}", out_of(&o));
+    assert!(
+        err_of(&o).contains("sync") && err_of(&o).contains("async"),
+        "the error should name the two legal values: {}",
+        err_of(&o)
+    );
+}
