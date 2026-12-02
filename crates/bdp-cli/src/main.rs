@@ -301,7 +301,14 @@ enum Cmd {
         /// The type PATH, e.g. `issue/task` or `text/plain`.
         #[arg(long = "type")]
         type_: String,
-        /// Who names the type; omitted ⇒ ad-hoc, or resolved by the store.
+        /// Who names the type — the package namespace, as a bare REF (`pkg/issue`), not JSON.
+        /// Omitted ⇒ ad-hoc, or resolved by the store.
+        ///
+        /// KNOWN LIMIT: a bare ref cannot express an authority in a non-default scope or at a
+        /// pinned revision, both of which the wire's `PackageRef` admits (`{id, scope?, rev?}`).
+        /// Bare id is the right default — every other ref on this command line is bare — and a
+        /// `scope/id` or pinned spelling extends it later without reopening the choice. Recorded
+        /// because the gap is invisible from the flag itself.
         #[arg(long)]
         authority: Option<String>,
         #[arg(long)]
