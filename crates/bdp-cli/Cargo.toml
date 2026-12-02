@@ -4,12 +4,12 @@ version.workspace = true
 edition.workspace = true
 publish = false
 
-# `lumen` — a hand-driving CLI facade over the shared BdpScope trait, sibling to the HTTP
+# `bdp` — a hand-driving CLI facade over the shared BdpScope trait, sibling to the HTTP
 # facade (bdp-protocol). Consumes bdp-primitives + the three backends; a --store flag picks
 # which backend to drive. Output is the JSON wire rep (reusing bdp-protocol's wire DTOs), so
 # results are testable and identical to the HTTP facade's.
 [[bin]]
-name = "lumen"
+name = "bdp"
 path = "src/main.rs"
 
 [dependencies]

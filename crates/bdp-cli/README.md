@@ -1,57 +1,113 @@
-# bdp-cli — the `lumen` CLI facade
+# bdp-cli — the `bdp` CLI
 
-A hand-driving CLI over the shared `BdpScope` trait, so the team can exercise any backend by
-hand to test. Sibling to the HTTP facade (`bdp-protocol`): same trait, different front end.
-Output is the JSON wire rep (reusing `bdp-protocol`'s wire DTOs), so it matches the HTTP facade
-and is easy to diff.
+The Rust reference client for BDP, over the shared `BdpScope` trait: one command set, any backend,
+local or remote. Sibling to the HTTP binding in `bdp-protocol` — same trait, different front end —
+so what `bdp serve` serves and what `bdp bd` prints locally are the same answers.
 
-## Build & run
+Output is JSON, and it is the wire shape (it reuses `bdp-protocol`'s wire DTOs), so a local read and
+a remote read of the same resource diff clean.
+
+## Build
 
 ```
 export PATH="$HOME/.rustup/toolchains/stable-aarch64-apple-darwin/bin:$PATH"
-cargo build -p bdp-cli          # produces target/debug/lumen
+cargo build -p bdp-cli          # produces target/debug/bdp
 ```
 
 ## Picking a backend — `--store`
 
-| spec                  | backend     | notes                                                        |
-|-----------------------|-------------|--------------------------------------------------------------|
-| `fs:<path>` (default) | bdp-fs      | embedded, no external deps; non-versioned (write refs rev=None) |
-| `pg[:<conn>]`         | bdp-postgres| default conn `host=localhost port=5433 dbname=bdp user=postgres password=bdp` |
-| `terminus:<path>`     | bdp-terminus| get/put only                                                 |
+| spelling                      | backend       | revisions / ids           |
+|-------------------------------|---------------|---------------------------|
+| `fs:<path>`                   | bdp-fs        | unversioned · reusable ids |
+| `pg[:<conn>]`                 | bdp-postgres  | versioned · permanent ids  |
+| `inmem:`                      | bdp-inmem     | versioned · permanent ids  |
+| `remote:<url>` / `remote:<host:port>` | bdp-protocol client | whatever the peer advertises |
 
-## Commands — `lumen bd <verb>` (each maps 1:1 to a BdpScope primitive)
+`pg`'s default conn is `host=localhost port=5433 dbname=bdp user=postgres password=bdp`.
+`remote:` speaks **https** as well as http — a bare `host:port` is assumed http.
+
+Always read `bdp bd caps` first. It prints both levels: the per-primitive set under `core` and the
+scope-wide traits under `scope`. Those traits decide how every other answer must be read — whether
+refs come back pinned, and whether a retired id answers `410` or `404`.
+
+## `bdp connect` — stop retyping `--store`
 
 ```
-lumen --store fs:/tmp/store bd put note-1 --kind task --type BeadType/task \
-      --properties '{"title":"hello","done":false}'   # → the pinned ref
-lumen --store fs:/tmp/store bd show note-1 [--revision <rev>]  # get → the Bead wire rep
-lumen --store fs:/tmp/store bd list                            # list → [refs]
-lumen --store fs:/tmp/store bd create --kind task --type BeadType/task [--id x] --properties '{}'
-lumen --store fs:/tmp/store bd patch note-1 --patch '[{"op":"replace","path":"/properties/done","value":true}]' [--if-revision <rev>]
-lumen --store fs:/tmp/store bd delete note-1 [--if-revision <rev>]
-lumen --store fs:/tmp/store bd apply --file writes.json        # atomic write-set (array of wire Writes)
-lumen --store fs:/tmp/store bd changes [--limit N]             # the changefeed
-lumen --store fs:/tmp/store bd walk note-1                     # traversal (graph capability, via evaluate)
+bdp connect https://chris-bot.sellsbrothers.com   # probe, then remember
+bdp bd list --limit 2                             # no --store needed
+bdp connect --show                                # what am I pointed at?
+bdp connect --forget                              # back to fs:./bdp-store
 ```
 
-`apply`'s `--file` is a JSON array of wire Writes, e.g.:
+`connect` **probes before remembering**, so a typo or a non-BDP URL fails once, here, instead of
+failing on every later command with an error that names the store rather than the mistake.
+
+It remembers the **address only, never the advertisement**. `/sys/capabilities` is live
+per-deployment (core.lumen:1655), so capabilities are re-read on each command; caching them would
+mean enforcing yesterday's guarantees. The record lives at `$BDP_HOME/connection.json`, else
+`$XDG_CONFIG_HOME/bdp/`, else `~/.config/bdp/`. An explicit `--store` always wins.
+
+## Commands — `bdp bd <verb>`, each 1:1 with a BdpScope primitive
+
+```
+bdp bd caps
+bdp bd create --type issue/task [--id x] [--authority a] [--body '{}'] [--metadata '{}']
+bdp bd show <ref> [--revision <rev>]
+bdp bd list [--where <filter-json>] [--limit N] [--cursor <c>]
+bdp bd put <id> --type issue/task [--body '{}'] [--metadata '{}'] [guards]
+bdp bd patch <id> --patch '[{"op":"replace","path":"/body/status","value":"done"}]' [guards]
+bdp bd delete <id> [guards]
+bdp bd export [--where <filter-json>] [--revisions] [--limit N] [--scope-url <url>]
+bdp bd changes [--limit N]
+bdp bd apply --file writes.json
+bdp bd walk <ref>
+bdp serve [--bind 127.0.0.1:8080]
+```
+
+Guards are request-line preconditions, never body members: `--if-revision <rev>` (`If-Match`),
+`--if-absent` (`If-None-Match: *`, `put` only), `--precondition <filter-json>` (`?precondition=`).
+
+`--where` and `--precondition` take the protocol's own filter JSON, root-addressed:
+
+```
+bdp bd list --where '[{"kind":"compare","field":["body","status"],"op":"eq","value":"open"}]'
+```
+
+The first path segment names a root envelope member, so `["status"]` and `["body","status"]` are
+different paths and only one of them addresses the body.
+
+### `list` returns a page, not an array
+
 ```json
-[
-  {"bCreate": {"draft": {"kind":"task","type":{"id":"BeadType/task"},"properties":{"title":"a"}}}},
-  {"bPut": {"resource": {"id":"note-9"}, "body": {"kind":"task","type":{"id":"BeadType/task"},"properties":{"title":"b"}}}}
-]
+{ "items": [ { "id": {"id": "t1"}, "type": "issue/task", "body": {…} } ],
+  "cursor": "dDE", "head": false }
 ```
+
+`items` are full representations (`ResourcePage`, bdp#487). `head` is true only on the final page;
+`cursor` is what `--cursor` resumes after. To walk a scope: `--limit N`, then re-issue with
+`--cursor` until `head` is true.
+
+`apply`'s `--file` is a JSON array of wire Writes. It is **not** a protocol operation — `batch` is
+deferred, so this file shape is CLI-local and will change when the spec settles.
 
 ## Capability gating
 
-Each backend declares its supported primitives via `capabilities()`. An op a store lacks exits
-`3` with a clean `<op>: not implemented by this store` on stderr (e.g. `bd changes` on fs, or any
-write on terminus) — distinct from a real `BdpError` (exit `1`). This is the CLI counterpart of
-the HTTP facade answering `501`.
+A primitive a store does not advertise exits `3` with `<op>: not implemented by this store` on
+stderr — distinct from a real fault (exit `1`). That is the CLI counterpart of the HTTP binding
+answering `501`. Today `apply` and `walk`/`evaluate` are unadvertised by every backend here, and
+`revisions` is advertised by `pg`/`inmem` but not `fs`.
 
-## Notes
-- `bd show` prints a Bead's `storageClass` as a synthesized `{"durable":{"versioned":true}}` — the
-  shared wire DTO fabricates it because the trait `Representation::Bead` carries none (see
-  `bdp-protocol/NOTES.md` §D). Cosmetic; unrelated to the store's actual versioning.
-- This is a hand-driving test facade, not a conformant CLI.
+## Known gaps, so you don't go looking for them
+
+- **No `bd revisions` verb**, though `pg` advertises the primitive and `docs/cli-design/bdp-cli.md`
+  lists the command. Pinned reads work (`show --revision <rev>`); listing a history does not.
+- **No `--select`**, and no backend here advertises a `list`/`get` selector, so a projection is
+  refused `400` rather than silently ignored. A real peer may advertise one.
+- **`storageClass` is read liberally.** core.lumen:312 declares it as a union of three
+  payload-less arms without saying how that lowers to JSON; the generated schema says a bare string,
+  a live deployment emits `{"kind":"intrinsic"}`. This client emits the string and accepts either,
+  pending a ruling.
+- **A final page's `cursor` is `null`**, which no reading of the generated schema admits (`cursor`
+  is required and `Cursor` is a string). Open with the spec; the wire here is unchanged until ruled.
+- The **server** side is still a hand-rolled HTTP/1.1 transport over `tokio::net`; the client uses
+  `reqwest`/rustls. Migrating the server is a separate step.

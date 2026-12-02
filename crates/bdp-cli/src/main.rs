@@ -1,4 +1,4 @@
-//! `lumen` — a hand-driving CLI facade over the shared `BdpScope` trait, at v0.2.3.
+//! `bdp` — a hand-driving CLI facade over the shared `BdpScope` trait, at v0.2.3.
 //!
 //! Sibling to the HTTP facade (`bdp-protocol`): same trait, different front end. A `--store` flag
 //! picks what to drive, and every verb maps to a trait primitive. Output is the JSON wire
@@ -15,7 +15,7 @@
 //! error (exit 1), because "this store doesn't do that" is a different thing for a script to handle
 //! than "that went wrong". Each backend declares its set via `capabilities()`, which `caps` prints.
 //!
-//! NAMING, left alone deliberately: the binary is still `lumen` with the bead CLI under `lumen bd`.
+//! NAMING, left alone deliberately: the binary is still `bdp` with the bead CLI under `bdp bd`.
 //! The anointed client is to be `bdp`, but the CLI surface is an in-flight design owned by another
 //! lane, so renaming it here would be this lane deciding someone else's question.
 
@@ -33,11 +33,16 @@ use bdp_protocol::wire;
 // ---- CLI ------------------------------------------------------------------------
 
 #[derive(Parser)]
-#[command(name = "lumen", about = "Drive a BdpScope backend by hand (CLI facade over the BDP trait)")]
+#[command(name = "bdp", about = "Drive a BdpScope backend by hand (CLI facade over the BDP trait)")]
 struct Cli {
-    /// Backend to drive: `inmem:` | `fs:<path>` (default) | `pg[:<conn>]` | `remote:<host:port>`.
-    #[arg(long, global = true, default_value = "fs:./lumen-store")]
-    store: String,
+    /// Backend to drive: `inmem:` | `fs:<path>` | `pg[:<conn>]` | `remote:<url-or-host:port>`.
+    ///
+    /// OPTIONAL, and that is the point of `bdp connect`: with no `--store`, a cached connection is
+    /// used, and with no cached connection it falls back to `fs:./bdp-store`. Passing it explicitly
+    /// always wins, so a script (and every test in this crate) is unaffected by whatever the
+    /// machine happens to be connected to.
+    #[arg(long, global = true)]
+    store: Option<String>,
     #[command(subcommand)]
     group: Group,
 }
@@ -49,13 +54,170 @@ enum Group {
         #[command(subcommand)]
         cmd: Bd,
     },
-    /// Serve `--store` as a BDP service over HTTP, so another `lumen --store remote:<addr>` (or any
+    /// Serve `--store` as a BDP service over HTTP, so another `bdp --store remote:<addr>` (or any
     /// BDP client) can drive it. The two front ends are the same trait, so what this serves and what
     /// `bd` prints locally are the same answers.
     Serve {
         #[arg(long, default_value = "127.0.0.1:8080")]
         bind: String,
     },
+    /// connect — remember a scope so later commands need no `--store`.
+    ///
+    /// `bdp connect https://host` probes the service's discovery floor, and only records it if that
+    /// succeeds — so a typo or a non-BDP URL fails HERE, once, rather than on every later command.
+    Connect {
+        /// The scope URL (`https://host[/prefix]`), or any `--store` spelling (`fs:/path`, `pg:…`).
+        url: Option<String>,
+        /// Print the remembered connection instead of setting one.
+        #[arg(long)]
+        show: bool,
+        /// Forget the remembered connection and go back to `fs:./bdp-store`.
+        #[arg(long)]
+        forget: bool,
+    },
+}
+
+// ---- the remembered connection --------------------------------------------------
+//
+// WHAT IS CACHED IS THE ADDRESS, NOT THE ADVERTISEMENT, and that is deliberate.
+// `/sys/capabilities` is "LIVE, per-deployment" (core.lumen:1655) and a client "reads it once and
+// relies on it" (:1669) — once per SESSION, against the deployment as it is now. Caching the
+// capability document across invocations would mean acting on an advertisement the service may have
+// changed, which is the one piece of state a BDP client must never stale-read: it decides whether a
+// guard is honoured, whether refs come back pinned, and whether a retired id answers 410 or 404.
+// So `connect` stores a target and every later command re-discovers. One extra round trip per
+// command, and no chance of enforcing yesterday's capabilities.
+
+/// Where the remembered connection lives. `BDP_HOME` overrides it (tests set it; so can a user who
+/// wants a per-project connection), then `XDG_CONFIG_HOME`, then `~/.config/bdp`.
+fn connection_path() -> Result<PathBuf> {
+    let dir = if let Ok(h) = std::env::var("BDP_HOME") {
+        PathBuf::from(h)
+    } else if let Ok(x) = std::env::var("XDG_CONFIG_HOME") {
+        PathBuf::from(x).join("bdp")
+    } else {
+        PathBuf::from(std::env::var("HOME").context("neither BDP_HOME, XDG_CONFIG_HOME nor HOME is set, so there is nowhere to remember a connection")?)
+            .join(".config")
+            .join("bdp")
+    };
+    Ok(dir.join("connection.json"))
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Connection {
+    /// A `--store` spelling, so one resolver serves both this and the flag.
+    store: String,
+    #[serde(rename = "connectedAt")]
+    connected_at: String,
+}
+
+fn read_connection() -> Option<Connection> {
+    let p = connection_path().ok()?;
+    let text = std::fs::read_to_string(p).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+/// `--store` if given, else the remembered connection, else a local store in the working directory.
+fn resolve_store(flag: &Option<String>) -> String {
+    if let Some(s) = flag {
+        return s.clone();
+    }
+    if let Some(c) = read_connection() {
+        return c.store;
+    }
+    "fs:./bdp-store".to_string()
+}
+
+/// Normalize what a person types into a `--store` spelling.
+///
+/// A bare `https://…` or `host:port` means a remote scope — `bdp connect https://x` should not
+/// require the user to know the `remote:` prefix, which is an internal spelling of this CLI.
+fn store_spelling(target: &str) -> String {
+    let looks_remote = target.starts_with("http://") || target.starts_with("https://");
+    let already_prefixed = ["inmem:", "fs:", "pg:", "remote:"].iter().any(|p| target.starts_with(p));
+    if already_prefixed {
+        target.to_string()
+    } else if looks_remote {
+        format!("remote:{target}")
+    } else {
+        // A bare host:port is the other thing a person reasonably types.
+        format!("remote:{target}")
+    }
+}
+
+async fn run_connect(url: Option<String>, show: bool, forget: bool) -> Result<()> {
+    let path = connection_path()?;
+    if forget {
+        match std::fs::remove_file(&path) {
+            Ok(()) => println!("forgot the remembered connection; `--store` now defaults to fs:./bdp-store"),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => println!("no connection was remembered"),
+            Err(e) => return Err(e).with_context(|| format!("removing {}", path.display())),
+        }
+        return Ok(());
+    }
+    if show || url.is_none() {
+        match read_connection() {
+            Some(c) => print_json(&serde_json::json!({
+                "store": c.store, "connectedAt": c.connected_at, "path": path.display().to_string()
+            }))?,
+            None => println!("null"),
+        }
+        return Ok(());
+    }
+    let target = url.expect("checked above");
+    let store = store_spelling(&target);
+    // PROBE BEFORE REMEMBERING. `open_store` on a `remote:` runs discovery, so a typo, a dead host
+    // or a URL that is not a BDP service fails right here with that error — rather than being
+    // written down and failing identically on every command afterwards.
+    let backend = open_store(&store)
+        .await
+        .with_context(|| format!("{target} does not answer as a BDP scope, so it was not remembered"))?;
+    let (ops, scope) = match &backend {
+        Backend::InMem(s) => (s.capabilities().len(), s.scope_capabilities()),
+        Backend::Fs(s) => (s.capabilities().len(), s.scope_capabilities()),
+        Backend::Pg(s) => (s.capabilities().len(), s.scope_capabilities()),
+        Backend::Remote(s) => (s.capabilities().len(), s.scope_capabilities()),
+    };
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
+    }
+    let conn = Connection { store: store.clone(), connected_at: now_utc() };
+    std::fs::write(&path, serde_json::to_vec_pretty(&conn)?)
+        .with_context(|| format!("writing {}", path.display()))?;
+    // To stderr: stdout stays machine-readable for the JSON below.
+    eprintln!("connected to {store} ({ops} primitives advertised); remembered in {}", path.display());
+    print_json(&serde_json::json!({
+        "store": store,
+        "revisionModel": format!("{:?}", scope.revision_model).to_lowercase(),
+        "idModel": format!("{:?}", scope.id_model).to_lowercase(),
+        "primitives": ops,
+    }))
+}
+
+/// An RFC 3339 stamp for the connection record. Seconds precision is plenty for "when did I point
+/// this at that", and it avoids pulling a date library in for one field.
+fn now_utc() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    // Days since epoch → civil date (Howard Hinnant's algorithm), then the clock from the remainder.
+    let (days, rem) = ((secs / 86_400) as i64, secs % 86_400);
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = (yoe as i64) + era * 400 + if m <= 2 { 1 } else { 0 };
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        rem / 3600,
+        (rem % 3600) / 60,
+        rem % 60
+    )
 }
 
 /// The 0.2.3 write guards, shared by `put`, `patch` and `delete`. They are request-line
@@ -203,7 +365,7 @@ async fn open_store(spec: &str) -> Result<Backend> {
     match kind {
         "inmem" => Ok(Backend::InMem(bdp_inmem::InMemScope::new(rest.unwrap_or("bdp")))),
         "fs" => {
-            let path = rest.unwrap_or("./lumen-store");
+            let path = rest.unwrap_or("./bdp-store");
             Ok(Backend::Fs(bdp_fs::FsScope::open(PathBuf::from(path), p::Scope::This).map_err(be)?))
         }
         "pg" => {
@@ -227,17 +389,27 @@ async fn open_store(spec: &str) -> Result<Backend> {
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
-    let backend = open_store(&cli.store).await?;
+    // `connect` is the one command that must NOT open a store first: it decides what the store IS,
+    // and `--show`/`--forget` must work even when the remembered target is unreachable.
+    if let Group::Connect { url, show, forget } = cli.group {
+        return run_connect(url, show, forget).await;
+    }
+    let store = resolve_store(&cli.store);
+    let backend = open_store(&store).await?;
     match cli.group {
         // Dispatch is generic over the trait — one command implementation, any backend, local or
         // remote. That a `remote:` store needs no special case here is the whole "drop-in over the
         // same trait" claim, demonstrated rather than asserted.
         Group::Bd { cmd } => match backend {
-            Backend::InMem(s) => run_bd(&s, cmd, &cli.store).await,
-            Backend::Fs(s) => run_bd(&s, cmd, &cli.store).await,
-            Backend::Pg(s) => run_bd(&s, cmd, &cli.store).await,
-            Backend::Remote(s) => run_bd(&s, cmd, &cli.store).await,
+            Backend::InMem(s) => run_bd(&s, cmd, &store).await,
+            Backend::Fs(s) => run_bd(&s, cmd, &store).await,
+            Backend::Pg(s) => run_bd(&s, cmd, &store).await,
+            Backend::Remote(s) => run_bd(&s, cmd, &store).await,
         },
+        // UNREACHABLE BY CONSTRUCTION, not by assumption: the `if let` above returns on this
+        // variant before a store is opened. Spelled out rather than wildcarded so that ADDING a
+        // variant here still fails to compile instead of falling into a silent catch-all.
+        Group::Connect { .. } => unreachable!("connect returns before the store is opened"),
         Group::Serve { bind } => match backend {
             Backend::InMem(s) => serve(s, &bind).await,
             Backend::Fs(s) => serve(s, &bind).await,
