@@ -660,3 +660,136 @@ fn scope_resolution_prefers_the_flag_then_the_environment() {
         err_of(&envd)
     );
 }
+
+// ---- §5 read-shaping -------------------------------------------------------------
+
+/// §5's field order, on BOTH shapes — and the order is asserted on the TEXT, not the parse.
+///
+/// A `Value` comparison cannot see ordering at all (serde_json sorts), which is exactly why this
+/// reads the raw stdout: the requirement is about what a person sees.
+#[test]
+fn reads_are_ordered_id_type_body_then_envelope() {
+    let store = store_dir("order");
+    put(&store, "a1", r#"{"status":"open","title":"t"}"#);
+
+    let rep = out_of(&bdp(&store, &["show", "a1", "--output-mode", "raw"]));
+    let want_prefix = r#"{"id":{"id":"a1"},"type":"issue","body":{"#;
+    assert!(
+        rep.starts_with(want_prefix),
+        "a rep leads with id, type, body (§5): {rep}"
+    );
+
+    // A page is ordered as a page, and its items as reps — the ordering has to reach one level in.
+    let page = out_of(&bdp(&store, &["list", "--output-mode", "raw"]));
+    assert!(page.starts_with(r#"{"items":[{"id":"#), "a page leads with items (§5): {page}");
+    assert!(
+        page.contains(r#"{"id":{"id":"a1"},"type":"issue","body":{"#),
+        "and each item is ordered as a rep: {page}"
+    );
+}
+
+/// §5 client-side projection: `--include`/`--omit`, and `id`/`type` are never dropped.
+#[test]
+fn include_and_omit_project_client_side_and_id_type_survive() {
+    let store = store_dir("project");
+    put(&store, "a1", r#"{"status":"open","title":"t","secret":"hide"}"#);
+
+    let omitted = ok_json(&bdp(&store, &["show", "a1", "--omit", "/body/secret"]));
+    assert!(omitted["body"].get("secret").is_none(), "omit drops it: {omitted:#}");
+    assert_eq!(omitted["body"]["status"], "open", "and leaves the rest: {omitted:#}");
+
+    // include keeps ONLY what was asked — plus id and type, which §5 says are never dropped.
+    let included = ok_json(&bdp(&store, &["show", "a1", "--include", "/body/status"]));
+    assert_eq!(included["body"]["status"], "open");
+    assert!(included["body"].get("title").is_none(), "include is exclusive: {included:#}");
+    assert_eq!(included["id"]["id"], "a1", "id survives an include-list that omits it");
+    assert_eq!(included["type"], "issue", "so does type");
+    assert!(included.get("provenance").is_none(), "the envelope is not in the include list");
+
+    // §5: "`id` and `type` are never dropped" — so an explicit omit of them does NOT win. A rep
+    // with no identity is not a smaller view of a resource, it is an unusable one.
+    let tried = ok_json(&bdp(&store, &["show", "a1", "--omit", "/id", "--omit", "/type"]));
+    assert_eq!(tried["id"]["id"], "a1", "omitting id is refused by the rule: {tried:#}");
+    assert_eq!(tried["type"], "issue", "and so is omitting type: {tried:#}");
+
+    // A page projects per ITEM, and the page's own envelope is untouched — `--omit` must not be
+    // able to strip the cursor a caller needs to resume.
+    let page = ok_json(&bdp(&store, &["list", "--omit", "/body/secret"]));
+    assert!(page["items"][0]["body"].get("secret").is_none(), "per-item: {page:#}");
+    assert!(page.get("head").is_some(), "the page envelope survives: {page:#}");
+}
+
+/// §5: `--select` is "shorthand that lowers to the above", so it must agree with the long flags.
+#[test]
+fn select_lowers_to_include_and_omit() {
+    let store = store_dir("select");
+    put(&store, "a1", r#"{"status":"open","title":"t"}"#);
+
+    let long = out_of(&bdp(&store, &["show", "a1", "--include", "/body/title", "--output-mode", "raw"]));
+    let short = out_of(&bdp(
+        &store,
+        &["show", "a1", "--select", r#"{"include":["/body/title"]}"#, "--output-mode", "raw"],
+    ));
+    assert_eq!(long, short, "`--select` must lower to exactly the long form");
+
+    // A leading `/` is optional on a pointer — the selector's normative line says so.
+    let bare = out_of(&bdp(&store, &["show", "a1", "--include", "body/title", "--output-mode", "raw"]));
+    assert_eq!(long, bare, "a leading `/` on a pointer is optional");
+}
+
+/// §5: `--expand` needs the service, so it is REFUSED where no selector is advertised — not
+/// silently dropped, which is the defect class this repo has fixed twice.
+#[test]
+fn expand_is_refused_rather_than_silently_ignored() {
+    let store = store_dir("expand");
+    put(&store, "a1", r#"{"n":1}"#);
+
+    let refused = bdp(&store, &["show", "a1", "--expand", "author"]);
+    assert!(!refused.status.success(), "must refuse: {}", out_of(&refused));
+    let err = err_of(&refused);
+    assert!(err.contains("--expand"), "the refusal names the flag: {err}");
+    assert!(
+        err.contains("scope") || err.contains("selector"),
+        "and says why — the scope advertises none: {err}"
+    );
+}
+
+/// §5.1 renders by the SHAPE of the response: a page is a table, a single resource a property view.
+#[test]
+fn text_mode_renders_a_table_for_pages_and_a_property_view_for_one() {
+    let store = store_dir("text");
+    put(&store, "a1", r#"{"title":"Fix the login","status":"open","priority":2}"#);
+    put(&store, "a2", r#"{"title":"Ship it","status":"done","priority":1}"#);
+
+    let table = out_of(&bdp(&store, &["list", "--output-mode", "text"]));
+    let mut lines = table.lines();
+    let header = lines.next().unwrap_or_default();
+    for col in ["ID", "TITLE", "STATUS", "PRIORITY"] {
+        assert!(header.contains(col), "§5.1's default columns: {header:?}");
+    }
+    let body: Vec<&str> = lines.filter(|l| !l.trim().is_empty()).collect();
+    assert_eq!(body.len(), 2, "one row per item: {table:?}");
+    assert!(body.iter().any(|l| l.contains("Fix the login")), "{table:?}");
+
+    let view = out_of(&bdp(&store, &["show", "a1", "--output-mode", "text"]));
+    assert!(view.starts_with("id:"), "§5.1: id and type first: {view:?}");
+    assert!(view.contains("type:  issue"), "{view:?}");
+    assert!(view.contains("title:"), "then the body properties: {view:?}");
+    assert!(!view.contains('{'), "a property view is not JSON: {view:?}");
+}
+
+/// `raw` is the compact form of the same bytes `json` pretty-prints.
+#[test]
+fn raw_output_mode_is_one_line_and_parses_the_same() {
+    let store = store_dir("raw");
+    put(&store, "a1", r#"{"n":1}"#);
+
+    let raw = out_of(&bdp(&store, &["show", "a1", "--output-mode", "raw"]));
+    assert_eq!(raw.trim().lines().count(), 1, "raw is one line: {raw:?}");
+
+    let pretty = out_of(&bdp(&store, &["show", "a1"]));
+    assert!(pretty.lines().count() > 1, "json is pretty by default");
+    let a: serde_json::Value = serde_json::from_str(&raw).expect("raw parses");
+    let b: serde_json::Value = serde_json::from_str(&pretty).expect("pretty parses");
+    assert_eq!(a, b, "the two modes differ only in whitespace");
+}

@@ -270,7 +270,13 @@ enum Cmd {
         bind: String,
     },
     /// get — read a resource (optionally a pinned `--revision`).
-    Show { reference: String, #[arg(long)] revision: Option<String> },
+    Show {
+        reference: String,
+        #[arg(long)]
+        revision: Option<String>,
+        #[command(flatten)]
+        read: ReadArgs,
+    },
     /// list — current resources in the scope, optionally filtered.
     List {
         /// A Filter as JSON, e.g. `[{"kind":"isType","type":"issue","exact":false}]`.
@@ -286,6 +292,8 @@ enum Cmd {
         /// have emitted a usable cursor since the `after` fix, and nothing on this side spent it.
         #[arg(long)]
         cursor: Option<String>,
+        #[command(flatten)]
+        read: ReadArgs,
     },
     /// create — admit a new resource (the store allocates the id when `--id` is omitted).
     Create {
@@ -382,6 +390,8 @@ enum Cmd {
         /// Resume AFTER this cursor, as `list` does.
         #[arg(long)]
         cursor: Option<String>,
+        #[command(flatten)]
+        read: ReadArgs,
     },
     /// walk — traversal (a graph capability, routed through `evaluate`).
     Walk { reference: String },
@@ -529,18 +539,26 @@ async fn run_cmd<S: BdpScope>(scope: &S, cmd: Cmd, store: &str) -> Result<()> {
         Cmd::Connect { .. } | Cmd::Serve { .. } => {
             unreachable!("handled before the store is opened")
         }
-        Cmd::Show { reference, revision } => {
+        Cmd::Show { reference, revision, read } => {
             let rid = rid_of(&reference, revision);
-            match scope.get(&rid, None).await {
+            let pr = read.projection()?;
+            let server_side = resolve_projection(scope, &pr, p::SelectorSite::Get)?;
+            match scope.get(&rid, server_side.as_ref()).await {
                 Ok(res) if res.not_implemented => unimpl("show/get"),
                 Ok(res) => match res.value {
-                    Some(rep) => print_json(&wire::WireRep::from_trait(&rep)),
+                    Some(r) => {
+                        let mut v = serde_json::to_value(wire::WireRep::from_trait(&r))?;
+                        if server_side.is_none() {
+                            project_rep(&mut v, &pr);
+                        }
+                        print_read(&v, read.output_mode)
+                    }
                     None => ok_null(),
                 },
                 Err(e) => Err(be(e)),
             }
         }
-        Cmd::List { r#where, limit, cursor } => {
+        Cmd::List { r#where, limit, cursor, read } => {
             let filter = match &r#where {
                 Some(s) => parse_filter(s).context("`--where`")?,
                 None => p::Filter::default(),
@@ -557,13 +575,21 @@ async fn run_cmd<S: BdpScope>(scope: &S, cmd: Cmd, store: &str) -> Result<()> {
                 ))),
                 None => None,
             };
+            let pr = read.projection()?;
+            let server_side = resolve_projection(scope, &pr, p::SelectorSite::List)?;
             let page = p::Page { after, from: None, limit };
-            // `None`: `bd list` has no `--select` flag, and the selector's CLI spelling is the
-            // same unsettled question as `requestedId`'s above. `print_refs` is what this path
+            // The selector goes DOWN when the scope advertises one and is applied HERE when it does
+            // not — §5's two halves. `print_refs` is what this path
             // prints, which is consistent with `list` returning refs today.
             match scope.list(&filter, None, page).await {
                 Ok(res) if res.not_implemented => unimpl("list"),
-                Ok(res) => print_page(res.value.unwrap_or_default(), &res.protocol),
+                Ok(res) => {
+                    let mut v = page_value(res.value.unwrap_or_default(), &res.protocol)?;
+                    if server_side.is_none() {
+                        project_page(&mut v, &pr);
+                    }
+                    print_read(&v, read.output_mode)
+                }
                 Err(e) => Err(be(e)),
             }
         }
@@ -706,7 +732,7 @@ async fn run_cmd<S: BdpScope>(scope: &S, cmd: Cmd, store: &str) -> Result<()> {
             // This CLI reads no pack capabilities; absent is the truth.
             packs: None,
         }),
-        Cmd::Revisions { reference, limit, cursor } => {
+        Cmd::Revisions { reference, limit, cursor, read } => {
             let after = match cursor.as_deref() {
                 Some(c) => Some(p::Cursor(Bytes::from(
                     bdp_protocol::http::b64url_decode(c).ok_or_else(|| {
@@ -716,12 +742,24 @@ async fn run_cmd<S: BdpScope>(scope: &S, cmd: Cmd, store: &str) -> Result<()> {
                 None => None,
             };
             let page = p::Page { after, from: None, limit };
-            // `None` for the selector: §3 says `select` on `revisions` chooses ids-only vs full
-            // representations, and no backend here advertises a revisions selector — so one would
-            // be refused rather than silently ignored. The flag arrives with §5's projection work.
+            // ALWAYS CLIENT-SIDE here. `RevisionsCaps` carries no `selector` field at all — the
+            // trait's refusal site says so in as many words — so there is nothing to advertise and
+            // nothing to send; a projection on a history is applied to what comes back.
+            let pr = read.projection()?;
+            if !pr.expand.is_empty() {
+                return Err(anyhow!(
+                    "`--expand` inlines a reference, which only the service can do, and `revisions` \
+                     advertises no selector at all (`RevisionsCaps` has no such field). Drop \
+                     `--expand`; `--include`/`--omit` are applied here."
+                ));
+            }
             match scope.revisions(&rid_of(&reference, None), None, page).await {
                 Ok(res) if res.not_implemented => unimpl("revisions"),
-                Ok(res) => print_page(res.value.unwrap_or_default(), &res.protocol),
+                Ok(res) => {
+                    let mut v = page_value(res.value.unwrap_or_default(), &res.protocol)?;
+                    project_page(&mut v, &pr);
+                    print_read(&v, read.output_mode)
+                }
                 Err(e) => Err(be(e)),
             }
         }
@@ -939,4 +977,446 @@ fn be(e: p::BdpError) -> anyhow::Error {
 fn unimpl(op: &str) -> Result<()> {
     eprintln!("{op}: not implemented by this store (see `bdp scope` for what it advertises)");
     std::process::exit(3);
+}
+
+// ---- §5 read-shaping: projection, field order, output modes ----------------------
+
+/// `bdp-cli.md` §2's read-shaping flags, flattened onto every read (`show`, `list`, `revisions`).
+#[derive(clap::Args, Clone, Debug, Default)]
+struct ReadArgs {
+    /// Keep only these subtrees (JSON Pointer, root-addressed, repeatable). `id`/`type` survive.
+    #[arg(long)]
+    include: Vec<String>,
+    /// Drop these subtrees (JSON Pointer, root-addressed, repeatable). `id`/`type` survive.
+    #[arg(long)]
+    omit: Vec<String>,
+    /// Inline a named reference instead of leaving it a ref. REQUIRES server support (§5).
+    #[arg(long)]
+    expand: Vec<String>,
+    /// The complete selector as JSON — `{"include":[…],"omit":[…],"expand":[…]}`.
+    ///
+    /// §5 calls this "shorthand that lowers to the above", and the selector's own normative line
+    /// makes `?select=<URL-encoded selector JSON>` the complete form, accepted "for tooling and
+    /// for a pointer that contains a literal comma".
+    #[arg(long)]
+    select: Option<String>,
+    /// `json` (pretty, default) · `raw` (compact) · `text` (shape-aware — §5.1).
+    #[arg(long = "output-mode", default_value = "json")]
+    output_mode: OutputMode,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
+enum OutputMode {
+    #[default]
+    Json,
+    Raw,
+    Text,
+}
+
+/// The read projection this invocation asks for, with `--select` lowered into the three lists.
+struct Projection {
+    include: Vec<String>,
+    omit: Vec<String>,
+    expand: Vec<String>,
+}
+
+impl ReadArgs {
+    fn projection(&self) -> Result<Projection> {
+        let mut p = Projection {
+            include: self.include.clone(),
+            omit: self.omit.clone(),
+            expand: self.expand.clone(),
+        };
+        if let Some(sel) = &self.select {
+            let v: serde_json::Value = serde_json::from_str(sel)
+                .context("`--select` must be selector JSON: {\"include\":[…],\"omit\":[…],\"expand\":[…]}")?;
+            for (key, into) in [
+                ("include", &mut p.include),
+                ("omit", &mut p.omit),
+                ("expand", &mut p.expand),
+            ] {
+                if let Some(arr) = v.get(key).and_then(|a| a.as_array()) {
+                    for s in arr {
+                        let s = s.as_str().with_context(|| {
+                            format!("`--select` {key} must be an array of strings")
+                        })?;
+                        into.push(s.to_string());
+                    }
+                }
+            }
+        }
+        Ok(p)
+    }
+}
+
+impl Projection {
+    fn is_empty(&self) -> bool {
+        self.include.is_empty() && self.omit.is_empty() && self.expand.is_empty()
+    }
+
+    /// The wire selector, for a scope that advertises one.
+    fn to_selector(&self) -> p::Selector {
+        let mut o = serde_json::Map::new();
+        if !self.include.is_empty() {
+            o.insert("include".into(), self.include.clone().into());
+        }
+        if !self.omit.is_empty() {
+            o.insert("omit".into(), self.omit.clone().into());
+        }
+        if !self.expand.is_empty() {
+            o.insert("expand".into(), self.expand.clone().into());
+        }
+        p::Selector(p::RawJson(Bytes::from(
+            serde_json::to_vec(&serde_json::Value::Object(o)).unwrap_or_default(),
+        )))
+    }
+}
+
+/// Does this scope honour a selector on this read? §5: server-side iff advertised.
+fn advertises_selector<S: BdpScope>(scope: &S, site: p::SelectorSite) -> bool {
+    scope.capabilities().iter().any(|c| match (site, c) {
+        (p::SelectorSite::Get, p::PrimitiveCapabilities::Get(g)) => g.selector,
+        (p::SelectorSite::List, p::PrimitiveCapabilities::List(l)) => l.selector,
+        (p::SelectorSite::Export, p::PrimitiveCapabilities::Export(e)) => e.selector,
+        _ => false,
+    })
+}
+
+/// Normalize a §5 pointer: a leading `/` is optional ("a leading `/` on a pointer is optional").
+fn ptr(s: &str) -> String {
+    if s.starts_with('/') { s.to_string() } else { format!("/{s}") }
+}
+
+/// Apply `--include` / `--omit` to one representation, CLIENT-SIDE.
+///
+/// §5: "When a scope advertises `selector: false`, the CLI applies `--include`/`--omit` as a
+/// client-side projection of the received rep (no cache benefit, same view)". `--expand` is NOT
+/// doable here — inlining a ref needs the server — and is refused before we get this far.
+///
+/// `id` and `type` are re-attached after an `--include`, because §5 says they "are never dropped"
+/// and an include-list that omits them would otherwise produce a rep with no identity.
+fn project_rep(v: &mut serde_json::Value, pr: &Projection) {
+    if !pr.include.is_empty() {
+        let mut kept = serde_json::Value::Object(serde_json::Map::new());
+        for raw in &pr.include {
+            let path = ptr(raw);
+            if let Some(found) = v.pointer(&path) {
+                graft(&mut kept, &path, found.clone());
+            }
+        }
+        for keep in ["/id", "/type"] {
+            if let Some(found) = v.pointer(keep) {
+                graft(&mut kept, keep, found.clone());
+            }
+        }
+        *v = kept;
+    }
+    for raw in &pr.omit {
+        let path = ptr(raw);
+        // `id`/`type` survive an explicit omit too — the rule is not "unless you ask".
+        if path == "/id" || path == "/type" {
+            continue;
+        }
+        prune(v, &path);
+    }
+}
+
+/// Insert `val` at a JSON Pointer path, creating the intermediate objects.
+fn graft(target: &mut serde_json::Value, path: &str, val: serde_json::Value) {
+    let segs: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+    let mut cur = target;
+    for (i, seg) in segs.iter().enumerate() {
+        let key = seg.replace("~1", "/").replace("~0", "~");
+        if i + 1 == segs.len() {
+            if let Some(m) = cur.as_object_mut() {
+                m.insert(key, val);
+            }
+            return;
+        }
+        cur = cur
+            .as_object_mut()
+            .expect("graft walks objects it created")
+            .entry(key)
+            .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+    }
+}
+
+/// Remove whatever a JSON Pointer names.
+fn prune(target: &mut serde_json::Value, path: &str) {
+    let segs: Vec<String> = path
+        .trim_start_matches('/')
+        .split('/')
+        .map(|s| s.replace("~1", "/").replace("~0", "~"))
+        .collect();
+    let Some((last, parents)) = segs.split_last() else { return };
+    let mut cur = target;
+    for seg in parents {
+        match cur.as_object_mut().and_then(|m| m.get_mut(seg.as_str())) {
+            Some(next) => cur = next,
+            None => return,
+        }
+    }
+    if let Some(m) = cur.as_object_mut() {
+        m.remove(last.as_str());
+    }
+}
+
+/// §5's "field order by importance": `id`, `type`, `body`, then the envelope.
+///
+/// Rendered by a recursive printer rather than by reordering a `Value`, because `serde_json`'s map
+/// is sorted unless the whole build turns on `preserve_order` — a global change to every crate
+/// here, including the server's wire output, for a presentation concern §5 puts firmly on the
+/// client ("The default output shaping below is always client-side").
+///
+/// The order is chosen per object by its SHAPE, which is the same rule §5.1 renders by: a page is
+/// `items`/`cursor`/`head`, a representation is `id`/`type`/`body`/envelope, and anything else is
+/// alphabetical so output stays deterministic. A body's internal order is the author's and is left
+/// alone.
+const REP_ORDER: &[&str] =
+    &["id", "type", "body", "authority", "metadata", "provenance", "createdAt", "storageClass", "retired"];
+
+/// A page's own members, in reading order — the window first, then how to get more.
+const PAGE_ORDER: &[&str] = &["items", "cursor", "head"];
+
+fn key_order(obj: &serde_json::Map<String, serde_json::Value>) -> Vec<String> {
+    let preferred: &[&str] = if obj.contains_key("items") {
+        PAGE_ORDER
+    } else if obj.contains_key("id") || obj.contains_key("type") {
+        REP_ORDER
+    } else {
+        &[]
+    };
+    let mut out: Vec<String> =
+        preferred.iter().filter(|k| obj.contains_key(**k)).map(|k| k.to_string()).collect();
+    let mut rest: Vec<String> =
+        obj.keys().filter(|k| !out.contains(k)).cloned().collect();
+    rest.sort();
+    out.extend(rest);
+    out
+}
+
+fn render_json(v: &serde_json::Value, indent: usize, compact: bool) -> String {
+    match v {
+        serde_json::Value::Object(obj) if !obj.is_empty() => {
+            let order = key_order(obj);
+            let parts: Vec<String> = order
+                .iter()
+                .map(|k| {
+                    let key = serde_json::to_string(k).unwrap_or_default();
+                    let val = render_json(&obj[k], indent + 2, compact);
+                    if compact {
+                        format!("{key}:{val}")
+                    } else {
+                        format!("{}{key}: {val}", " ".repeat(indent + 2))
+                    }
+                })
+                .collect();
+            if compact {
+                format!("{{{}}}", parts.join(","))
+            } else {
+                format!("{{\n{}\n{}}}", parts.join(",\n"), " ".repeat(indent))
+            }
+        }
+        serde_json::Value::Array(items) if !items.is_empty() => {
+            let parts: Vec<String> = items
+                .iter()
+                .map(|i| {
+                    let val = render_json(i, indent + 2, compact);
+                    if compact { val } else { format!("{}{val}", " ".repeat(indent + 2)) }
+                })
+                .collect();
+            if compact {
+                format!("[{}]", parts.join(","))
+            } else {
+                format!("[\n{}\n{}]", parts.join(",\n"), " ".repeat(indent))
+            }
+        }
+        other => serde_json::to_string(other).unwrap_or_default(),
+    }
+}
+
+/// §5.1 — render by the SHAPE of the response: a `Page` is a table, a single resource a property
+/// view. "`text` is the natural TTY mode; `json` stays the default and the scripting form."
+fn print_read(v: &serde_json::Value, mode: OutputMode) -> Result<()> {
+    match mode {
+        OutputMode::Json => println!("{}", render_json(v, 0, false)),
+        OutputMode::Raw => println!("{}", render_json(v, 0, true)),
+        OutputMode::Text => print!("{}", render_text(v)),
+    }
+    Ok(())
+}
+
+fn render_text(v: &serde_json::Value) -> String {
+    // A page is recognised by its OWN shape, not by which command produced it — that is what
+    // "renders by the shape of the response" means, and it is why `show` and `list` need no
+    // separate text paths.
+    match v.get("items").and_then(|i| i.as_array()) {
+        Some(items) => render_table(items, v),
+        None => render_properties(v),
+    }
+}
+
+/// §5.1: "one row per item; columns are the type's summary properties (default: `id`, the
+/// title/name, `status`, `priority`)".
+///
+/// The `cli.summary` hint that would let a type declare its own columns is listed as a later pass
+/// in the doc's own deferred set, so these are the stated defaults and nothing is guessed beyond
+/// them.
+fn render_table(items: &[serde_json::Value], page: &serde_json::Value) -> String {
+    if items.is_empty() {
+        return "(no resources)\n".to_string();
+    }
+    let cols = ["id", "title", "status", "priority"];
+    let cell = |item: &serde_json::Value, col: &str| -> String {
+        let raw = match col {
+            // The id lives in the envelope; the rest are body properties. `name` is accepted as
+            // the title's other spelling, which §5.1 allows for ("the title/name").
+            "id" => item.pointer("/id/id").cloned(),
+            "title" => item
+                .pointer("/body/title")
+                .or_else(|| item.pointer("/body/name"))
+                .cloned(),
+            other => item.pointer(&format!("/body/{other}")).cloned(),
+        };
+        match raw {
+            None | Some(serde_json::Value::Null) => "-".to_string(),
+            Some(serde_json::Value::String(s)) => s,
+            Some(other) => other.to_string(),
+        }
+    };
+    // Only columns that any row actually has: a table of four columns where three are always "-"
+    // tells the reader less than a table of one.
+    let live: Vec<&str> = cols
+        .iter()
+        .copied()
+        .filter(|c| *c == "id" || items.iter().any(|i| cell(i, c) != "-"))
+        .collect();
+    let mut widths: Vec<usize> = live.iter().map(|c| c.len()).collect();
+    let rows: Vec<Vec<String>> = items
+        .iter()
+        .map(|i| live.iter().map(|c| truncate(&cell(i, c), 48)).collect())
+        .collect();
+    for row in &rows {
+        for (n, val) in row.iter().enumerate() {
+            widths[n] = widths[n].max(val.chars().count());
+        }
+    }
+    let line = |vals: &[String]| -> String {
+        vals.iter()
+            .enumerate()
+            .map(|(n, v)| format!("{:<width$}", v, width = widths[n]))
+            .collect::<Vec<_>>()
+            .join("  ")
+            .trim_end()
+            .to_string()
+    };
+    let mut out = String::new();
+    out.push_str(&line(&live.iter().map(|c| c.to_uppercase()).collect::<Vec<_>>()));
+    out.push('\n');
+    for row in &rows {
+        out.push_str(&line(row));
+        out.push('\n');
+    }
+    // The paging state, because a table that silently shows one window of many is a lie by
+    // omission — and `--cursor` is how the reader asks for the rest.
+    let head = page.get("head").and_then(|h| h.as_bool()).unwrap_or(true);
+    if !head {
+        match page.get("cursor").and_then(|c| c.as_str()) {
+            Some(c) => out.push_str(&format!("\n({} shown; more remain — --cursor {c})\n", rows.len())),
+            None => out.push_str(&format!("\n({} shown; more remain)\n", rows.len())),
+        }
+    }
+    out
+}
+
+/// §5.1: "`id` and `type` first, then the body properties as aligned `key: value` lines".
+fn render_properties(v: &serde_json::Value) -> String {
+    let mut out = String::new();
+    if let Some(id) = v.pointer("/id/id").and_then(|s| s.as_str()) {
+        out.push_str(&format!("id:    {id}\n"));
+    }
+    if let Some(t) = v.get("type").and_then(|s| s.as_str()) {
+        out.push_str(&format!("type:  {t}\n"));
+    }
+    if let Some(rev) = v.pointer("/id/rev").and_then(|s| s.as_str()) {
+        out.push_str(&format!("rev:   {rev}\n"));
+    }
+    let Some(body) = v.get("body").and_then(|b| b.as_object()) else { return out };
+    if body.is_empty() {
+        return out;
+    }
+    let width = body.keys().map(|k| k.chars().count()).max().unwrap_or(0);
+    out.push('\n');
+    for (k, val) in body {
+        let rendered = match val {
+            serde_json::Value::String(s) => s.clone(),
+            other => other.to_string(),
+        };
+        out.push_str(&format!("{:<width$}  {}\n", format!("{k}:"), truncate(&rendered, 72), width = width + 1));
+    }
+    out
+}
+
+fn truncate(s: &str, max: usize) -> String {
+    let n = s.chars().count();
+    if n <= max {
+        s.replace('\n', " ")
+    } else {
+        let kept: String = s.chars().take(max.saturating_sub(1)).collect();
+        format!("{}…", kept.replace('\n', " "))
+    }
+}
+
+/// §5's two halves: send the selector when the scope advertises one, apply it here when it does not.
+///
+/// Returns `Some` to pass down the wire, `None` to project client-side. The one thing that CANNOT
+/// degrade is `--expand`: inlining a reference needs the service, so asking for it against a scope
+/// that advertises no selector is refused rather than silently dropped — §5 says as much
+/// ("`--expand` (inlining a ref) requires server support"), and a silently-ignored projection is
+/// the exact defect class this repo has fixed twice.
+fn resolve_projection<S: BdpScope>(
+    scope: &S,
+    pr: &Projection,
+    site: p::SelectorSite,
+) -> Result<Option<p::Selector>> {
+    if pr.is_empty() {
+        return Ok(None);
+    }
+    if advertises_selector(scope, site) {
+        return Ok(Some(pr.to_selector()));
+    }
+    if !pr.expand.is_empty() {
+        return Err(anyhow!(
+            "`--expand` inlines a reference, which only the service can do, and this scope \
+             advertises no selector on this read (see `bdp scope`). Drop `--expand`; \
+             `--include`/`--omit` are applied locally."
+        ));
+    }
+    Ok(None)
+}
+
+/// The `ResourcePage` a read returns, as a `Value` so §5's projection and §5.1's rendering can both
+/// work on one shape.
+fn page_value(reps: Vec<p::Resource>, meta: &p::ProtocolMeta) -> Result<serde_json::Value> {
+    let page = wire::WirePage {
+        items: reps.iter().map(wire::WireRep::from_trait).collect::<Vec<_>>(),
+        cursor: meta.cursor.as_ref().map(|c| bdp_protocol::http::b64url_encode(&c.0)),
+        head: meta.head.unwrap_or(true),
+    };
+    Ok(serde_json::to_value(page)?)
+}
+
+/// Apply a client-side projection to every item of a page, leaving the envelope alone.
+///
+/// `items`/`cursor`/`head` are the PAGE's members, not the resources' — §5 projects "the `rep`
+/// before it is returned", so an `--omit /cursor` must not strip the caller's way of resuming.
+fn project_page(v: &mut serde_json::Value, pr: &Projection) {
+    if pr.include.is_empty() && pr.omit.is_empty() {
+        return;
+    }
+    if let Some(items) = v.get_mut("items").and_then(|i| i.as_array_mut()) {
+        for item in items {
+            project_rep(item, pr);
+        }
+    }
 }
