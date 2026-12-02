@@ -1491,11 +1491,23 @@ pub struct WireRev {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WirePage<T> {
     pub items: Vec<T>,
-    /// Where to resume; opaque, base64url as every `Cursor` is. **Serialized as `null` rather than
-    /// omitted when there is nothing to resume from**, because rc2's `Page` declares `cursor:
-    /// Cursor` (required) while the return-unified prose says it is "null/absent once `head`" —
-    /// a present-but-null field is the reading that satisfies both, where omitting it satisfies
-    /// only the prose.
+    /// Where to resume; opaque, base64url as every `Cursor` is. **OMITTED when there is nothing
+    /// to resume from** — absence is the head marker, not a null sentinel.
+    ///
+    /// THIS USED TO SERIALIZE `null`, and the reasoning was recorded here: rc2's `Page` declared
+    /// `cursor: Cursor` as REQUIRED while the prose said "null/absent once `head`", so a
+    /// present-but-null field was the one reading that satisfied both, where omitting it satisfied
+    /// only the prose. That was a defensible reading of a contradiction, and I raised the
+    /// contradiction rather than guessing further: under the pinned schema NO final page could
+    /// conform, because `null` failed `Cursor`'s `type: "string"` and omission failed requiredness.
+    ///
+    /// bdp#492 settled it (spec `main` `a3540816`): `cursor?: Cursor`, `required = ["items"]`, and
+    /// the description now reads "Present while the stream continues; ABSENT once `head` is
+    /// reached". So the ruling went to ABSENCE, and `Cursor` is still `type: "string"` with no null
+    /// member — which means the fix landed on THIS side, not in the schema. Dropping the
+    /// cross-check's exemption without changing this field would have hidden a real
+    /// non-conformance behind a green run.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
     pub cursor: Option<String>,
     /// Caught up to the live edge? `cursor` resumes AFTER the last item, exclusive.
     pub head: bool,

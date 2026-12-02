@@ -349,7 +349,15 @@ fn list_where_takes_a_root_addressed_field_path() {
         "both resources should list: {all:#}"
     );
     assert!(all["head"].as_bool().unwrap_or(false), "an unlimited list is at the head: {all:#}");
-    assert!(all["cursor"].is_null(), "nothing was held back, so there is nothing to resume: {all:#}");
+    // ABSENT, not null. bdp#492 made `cursor?` optional with `required = ["items"]` and the
+    // description "ABSENT once `head` is reached"; `Cursor` is still `type: "string"` with no null
+    // member, so a present-but-null cursor does not validate. This asserted `is_null()` while the
+    // wire emitted one, and both changed together — the assertion is the reason to check that a
+    // ruling landed on OUR side rather than the schema's.
+    assert!(
+        all.get("cursor").is_none(),
+        "nothing was held back, so the cursor key is omitted entirely: {all:#}"
+    );
     // The item is a representation: a ref carries neither of these.
     assert_eq!(all["items"][0]["type"], "issue", "items are representations: {all:#}");
     assert!(all["items"][0]["body"].is_object(), "items carry their body: {all:#}");

@@ -16,14 +16,42 @@ use std::process::ExitCode;
 
 use serde_json::Value;
 
-/// The read surface the spec pins a success schema for.
+/// Which operations pin a success schema, DERIVED from the OpenAPI rather than hand-listed.
 ///
-/// Only 4 of the 13 operations pin one — `call`, `get`, `list`, `revisions` — and `call` needs an
-/// op path, so three are reachable by probing a scope cold. The other nine still answer
-/// `{"description": "success"}` with no schema, so there is nothing here to validate them against:
-/// this instrument is blind to them BY CONSTRUCTION, and saying so is part of its report.
-const UNPINNED_OPS: &[&str] =
-    &["create", "put", "patch", "delete", "pull", "push", "cancel", "export", "import"];
+/// This was a `const` naming the nine unpinned ops, and it went stale within a day: bdp#492's
+/// landing added success pins for `put`, `cancel`, `delete`, `push` and `import`, so a hardcoded
+/// census silently under-reported what this instrument could reach — while still printing a
+/// confident "9 of the 13". A count of a population that moves has to be computed from the
+/// artefact, not transcribed from it once.
+///
+/// Returns (pinned, unpinned) operationIds. An op counts as pinned when any 2xx response carries a
+/// `content.*.schema`.
+fn pinned_split(openapi: &Value) -> (Vec<String>, Vec<String>) {
+    let mut pinned = Vec::new();
+    let mut unpinned = Vec::new();
+    let paths = openapi.get("paths").and_then(Value::as_object);
+    for (_path, ops) in paths.into_iter().flatten() {
+        for (_m, o) in ops.as_object().into_iter().flatten() {
+            let Some(oid) = o.get("operationId").and_then(Value::as_str) else { continue };
+            let has = o
+                .get("responses")
+                .and_then(Value::as_object)
+                .map(|rs| {
+                    rs.iter().filter(|(c, _)| c.starts_with('2')).any(|(_, r)| {
+                        r.get("content")
+                            .and_then(Value::as_object)
+                            .map(|c| c.values().any(|cv| cv.get("schema").is_some()))
+                            .unwrap_or(false)
+                    })
+                })
+                .unwrap_or(false);
+            if has { pinned.push(oid.to_string()) } else { unpinned.push(oid.to_string()) }
+        }
+    }
+    pinned.sort();
+    unpinned.sort();
+    (pinned, unpinned)
+}
 
 /// A known, OPEN divergence that must not redden the run — each with the reason it is exempt and
 /// the question it is waiting on.
@@ -39,15 +67,20 @@ struct Exemption {
     why: &'static str,
 }
 
-const EXEMPTIONS: &[Exemption] = &[Exemption {
-    needle: "cursor",
-    why: "OPEN WITH THE SPEC: no final page can conform. `ResourcePage.required` includes `cursor` \
-          and `$defs.Cursor.type` is `string` with no null member, while the return-unified prose \
-          says the cursor is \"null/absent once `head`\" — so `null` fails the type and omitting \
-          the field fails requiredness. Three readings are with Lydia (`cursor?` optional / \
-          nullable `Cursor` / a final page must still carry one). DELETE THIS ENTRY when she \
-          rules; do not widen it.",
-}];
+/// EMPTY, and that is the point of having had one.
+///
+/// The single entry here forgave `ResourcePage.cursor`, because under the pinned schema NO final
+/// page could conform: `cursor` was required and `Cursor` is `type: "string"` with no null member,
+/// so `null` failed the type and omission failed requiredness. The entry said "DELETE THIS ENTRY
+/// when she rules; do not widen it."
+///
+/// bdp#492 ruled (spec `main` `a3540816`): `cursor?` is optional, `required = ["items"]`, ABSENT
+/// once `head`. So the entry is deleted — but NOT by itself. The ruling went to absence while this
+/// repo was emitting present-but-`null`, so the exemption's removal had to be paired with a wire
+/// fix in `WirePage` (`skip_serializing_if`). Deleting the exemption alone would have turned a
+/// loud, documented divergence into a silent red, or — worse, had I relaxed the check instead —
+/// into a green over a real non-conformance.
+const EXEMPTIONS: &[Exemption] = &[];
 
 struct Check {
     op: &'static str,
@@ -111,6 +144,10 @@ async fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+
+    let openapi: Option<Value> = arg("--openapi")
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|t| serde_json::from_str(&t).ok());
 
     println!("=== bdp-crosscheck ===");
     println!("subject   : {label}");
@@ -223,7 +260,7 @@ async fn main() -> ExitCode {
         }
     }
 
-    print_report(&report, &advertised);
+    print_report(&report, &advertised, openapi.as_ref());
     if report.failed.is_empty() {
         ExitCode::SUCCESS
     } else {
@@ -335,7 +372,7 @@ fn validate(schema: &Value, definition: &str, instance: &Value, op: &str, report
     }
 }
 
-fn print_report(r: &Report, advertised: &[String]) {
+fn print_report(r: &Report, advertised: &[String], openapi: Option<&Value>) {
     for p in &r.passed {
         println!("  PASS   {p}");
     }
@@ -375,22 +412,57 @@ fn print_report(r: &Report, advertised: &[String]) {
         println!("      {}", x.why);
     }
     println!();
-    println!(
-        "--- blind spots, by construction ---\n  \
-         {} of the 13 operations pin NO success schema, so this instrument cannot check their \
-         success shapes at all: {}",
-        UNPINNED_OPS.len(),
-        UNPINNED_OPS.join(" ")
-    );
-    let unprobed: Vec<&String> = advertised
-        .iter()
-        .filter(|a| UNPINNED_OPS.contains(&a.as_str()))
-        .collect();
-    if !unprobed.is_empty() {
-        println!(
-            "  this subject advertises {} of those, and they went unchecked here",
-            unprobed.len()
-        );
+    println!("--- blind spots, by construction ---");
+    match openapi {
+        Some(oa) => {
+            let (pinned, unpinned) = pinned_split(oa);
+            println!(
+                "  {} of {} operations pin a success schema: {}",
+                pinned.len(),
+                pinned.len() + unpinned.len(),
+                pinned.join(" ")
+            );
+            println!(
+                "  {} pin NONE, so this instrument cannot check their success shapes at all: {}",
+                unpinned.len(),
+                unpinned.join(" ")
+            );
+            let unprobed: Vec<&String> =
+                advertised.iter().filter(|a| unpinned.contains(a)).collect();
+            if !unprobed.is_empty() {
+                println!(
+                    "  this subject advertises {} of those, and they went unchecked here",
+                    unprobed.len()
+                );
+            }
+            // THE INSTRUMENT'S OWN GAP, separate from the spec's. An operation can be pinned and
+            // still unchecked, because this probe only drives the READ surface — a write needs a
+            // body, a cleanup, and a decision about mutating someone else's scope. When the
+            // pinned set jumped from 4 to 10 (bdp#492 et al.), "10 of 13 pin a schema" started
+            // reading like "10 checked", which it is not. So the two numbers are reported apart.
+            let probed = ["get", "list", "revisions"];
+            let pinned_unprobed: Vec<&String> = pinned
+                .iter()
+                .filter(|o| !probed.contains(&o.as_str()))
+                .filter(|o| advertised.contains(o))
+                .collect();
+            if !pinned_unprobed.is_empty() {
+                println!(
+                    "  AND {} operation(s) this subject advertises DO pin a schema but are not \
+                     probed here — a gap in this instrument, not in the spec: {}",
+                    pinned_unprobed.len(),
+                    pinned_unprobed
+                        .iter()
+                        .map(|s| s.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                );
+            }
+        }
+        None => println!(
+            "  NOT COMPUTED — pass `--openapi <core.openapi.json>` and this run will report which \
+             operations pin a success schema instead of leaving its own reach unstated"
+        ),
     }
     println!();
     println!(

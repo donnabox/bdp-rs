@@ -90,6 +90,9 @@ echo
 SCHEMA="$OUT/core.schema.$PIN.json"
 git -C "$MIRROR" show "$PIN:specs/generated/schema/core.schema.json" > "$SCHEMA" \
   || { echo "FATAL: no schema at the pin"; exit 2; }
+OPENAPI="$OUT/core.openapi.$PIN.json"
+git -C "$MIRROR" show "$PIN:specs/generated/openapi/core.openapi.json" > "$OPENAPI" \
+  || { echo "FATAL: no openapi at the pin"; exit 2; }
 echo "schema    : $SCHEMA ($(wc -c < "$SCHEMA" | tr -d ' ') bytes)"
 echo
 
@@ -139,7 +142,7 @@ run_local() {           # name  store  port
   fi
 
   "$CHECK" --base "http://127.0.0.1:$port" --schema "$SCHEMA" \
-           --label "$name" --spec-rev "$PIN" --my-rev "$MY_REV"
+           --label "$name" --spec-rev "$PIN" --my-rev "$MY_REV" --openapi "$OPENAPI"
   rc=$?
   kill "$pid" 2>/dev/null
   wait "$pid" 2>/dev/null
@@ -157,7 +160,7 @@ run_local "postgres"  "pg:$BDP_PG"             18093
 echo "======== FOREIGN — findings, scored apart (rule 3) ========"
 echo
 for peer in ${BDP_CROSSCHECK_PEERS:-https://chris-bot.sellsbrothers.com}; do
-  "$CHECK" --base "$peer" --schema "$SCHEMA" --label "$peer (foreign)" --spec-rev "$PIN" --my-rev "n/a"
+  "$CHECK" --base "$peer" --schema "$SCHEMA" --label "$peer (foreign)" --spec-rev "$PIN" --my-rev "n/a" --openapi "$OPENAPI"
   [ $? -ne 0 ] && FOREIGN_FAILED=$((FOREIGN_FAILED+1))
   echo
 done
