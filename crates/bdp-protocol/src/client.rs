@@ -546,7 +546,13 @@ impl BdpScope for RemoteScope {
             res.protocol.head = Some(page.head);
             if let Some(c) = &page.cursor {
                 res.protocol.cursor =
-                    Some(p::Cursor(bytes::Bytes::from(crate::http::b64url_decode(c))));
+                    Some(p::Cursor(bytes::Bytes::from(
+                        crate::http::b64url_decode(c).ok_or_else(|| {
+                            p::BdpError::Backend(format!(
+                                "peer sent a cursor that is not valid unpadded base64url: {c:?}"
+                            ))
+                        })?,
+                    )));
             }
             Ok(res)
         } else if is_unoffered(&resp) {
@@ -683,7 +689,13 @@ impl BdpScope for RemoteScope {
             res.protocol.head = Some(page.head);
             if let Some(c) = &page.cursor {
                 res.protocol.cursor =
-                    Some(p::Cursor(bytes::Bytes::from(crate::http::b64url_decode(c))));
+                    Some(p::Cursor(bytes::Bytes::from(
+                        crate::http::b64url_decode(c).ok_or_else(|| {
+                            p::BdpError::Backend(format!(
+                                "peer sent a cursor that is not valid unpadded base64url: {c:?}"
+                            ))
+                        })?,
+                    )));
             }
             Ok(res)
         } else if is_unoffered(&resp) {

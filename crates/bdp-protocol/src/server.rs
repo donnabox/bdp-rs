@@ -1246,7 +1246,20 @@ fn page_from_query(req: &HttpRequest) -> Result<p::Page, HttpResponse> {
     let mut pg = p::Page::default();
     // `after` (Cursor) XOR `from` (Ordinal) — there is no revision-keyed read cursor.
     if let Some(v) = req.query.get("after") {
-        pg.after = Some(p::Cursor(bytes::Bytes::from(crate::http::b64url_decode(v))));
+        // FAULTS NOW, where it used to decode silently. The old base64url decoder dropped invalid
+        // bytes, so a corrupted `after` resumed from a DIFFERENT position and answered 200.
+        // core.lumen:643 puts the floor controls under "MUST fault `400` on a malformed value", and
+        // `from` and `limit` below already did — `after` was the one that did not.
+        match crate::http::b64url_decode(v) {
+            Some(raw) => pg.after = Some(p::Cursor(bytes::Bytes::from(raw))),
+            None => {
+                return Err(bad_param(
+                    "after",
+                    "not a valid cursor: a cursor is opaque base64url (RFC 4648 §5, unpadded) and \
+                     is only ever echoed back from a previous page",
+                ))
+            }
+        }
     }
     if let Some(v) = req.query.get("from") {
         match v.parse::<u64>() {

@@ -12,6 +12,7 @@ bdp-jsonpatch = { path = "../bdp-jsonpatch" }
 bytes = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
+time = { version = "0.3.55", features = ["formatting"] }
 
 # No async runtime dependency: the trait's `async fn`s do only synchronous fs work
 # (no await points), so the crate needs no executor. Tests drive the futures with a

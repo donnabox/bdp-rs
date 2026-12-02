@@ -60,8 +60,13 @@ pub fn decode_id(stem: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// An RFC 3339 UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`) for "now". Hand-rolled so the crate needs
-/// no date dependency; opaque to the protocol (`Timestamp` is just a string).
+/// An RFC 3339 UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`) for "now".
+///
+/// THE `time` CRATE DOES THE CALENDAR NOW. This used to carry a hand transcription of Howard
+/// Hinnant's `civil_from_days`, and so did `bdp-inmem`, `bdp-terminus`, `bdp-dolt` and (as of this
+/// morning) `bdp-cli` — five independent copies of the same leap-year arithmetic, each separately
+/// maintainable and separately breakable, for a value the spec requires to be exactly RFC 3339 with
+/// an uppercase `T` and `Z` (core.lumen:321). Donna authorised the dependency on 2026-12-01.
 pub fn now_rfc3339() -> String {
     rfc3339_from_system(SystemTime::now())
 }
@@ -73,26 +78,14 @@ pub fn rfc3339_from_system(t: SystemTime) -> String {
 }
 
 fn rfc3339_from_unix(secs: i64) -> String {
-    let days = secs.div_euclid(86_400);
-    let rem = secs.rem_euclid(86_400);
-    let (h, mi, s) = (rem / 3600, (rem % 3600) / 60, rem % 60);
-    let (y, m, d) = civil_from_days(days);
-    format!("{y:04}-{m:02}-{d:02}T{h:02}:{mi:02}:{s:02}Z")
-}
-
-/// Howard Hinnant's days-from-civil inverse: a day number (days since 1970-01-01) -> (year, month,
-/// day) in the proleptic Gregorian calendar.
-fn civil_from_days(z: i64) -> (i64, u32, u32) {
-    let z = z + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = z - era * 146_097; // [0, 146096]
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365; // [0, 399]
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100); // [0, 365]
-    let mp = (5 * doy + 2) / 153; // [0, 11]
-    let d = (doy - (153 * mp + 2) / 5 + 1) as u32; // [1, 31]
-    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32; // [1, 12]
-    (if m <= 2 { y + 1 } else { y }, m, d)
+    // Whole seconds in, so `Rfc3339` emits no fractional part — the same
+    // `YYYY-MM-DDTHH:MM:SSZ` the hand-rolled version produced, which the test below pins.
+    time::OffsetDateTime::from_unix_timestamp(secs)
+        .ok()
+        .and_then(|t| t.format(&time::format_description::well_known::Rfc3339).ok())
+        // A timestamp outside the representable range is not worth a panic in a storage path; the
+        // epoch is the same fallback the old code reached for on a clock error.
+        .unwrap_or_else(|| "1970-01-01T00:00:00Z".to_string())
 }
 
 #[cfg(test)]

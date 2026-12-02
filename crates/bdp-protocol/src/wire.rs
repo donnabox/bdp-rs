@@ -678,7 +678,11 @@ pub fn protocol_from_headers(resp: &crate::http::HttpResponse) -> p::ProtocolMet
         m.transaction = Some(p::Transaction(Arc::from(v)));
     }
     if let Some(v) = resp.header_value("bdp-cursor") {
-        m.cursor = Some(p::Cursor(Bytes::from(crate::http::b64url_decode(v))));
+        // NO ERROR CHANNEL HERE, so a malformed cursor header degrades to `None` — "there is no
+        // resumable position" — rather than to a WRONG position, which is what the old lenient
+        // decoder produced. `head` directly above already degrades the same way (`.parse().ok()`).
+        // A caller that cannot resume stops; a caller handed a corrupted cursor walks off somewhere.
+        m.cursor = crate::http::b64url_decode(v).map(|raw| p::Cursor(Bytes::from(raw)));
     }
     m.warnings = resp
         .header_values("bdp-warning")
@@ -1940,7 +1944,12 @@ impl WireExportRecord {
     pub fn into_trait(self) -> p::ExportRecord {
         match self {
             Self::Begin(b) => p::ExportRecord::Begin(p::ExportBegin {
-                cursor: p::Cursor(Bytes::from(crate::http::b64url_decode(&b.cursor))),
+                // Empty on a malformed cursor — `ExportBegin.cursor` is not optional, and empty
+                // is its "nothing to resume from" value. Same choice as `protocol_from_headers`:
+                // no resumable position beats a wrong one.
+                cursor: p::Cursor(Bytes::from(
+                    crate::http::b64url_decode(&b.cursor).unwrap_or_default(),
+                )),
                 partial: b.partial,
             }),
             Self::Record(rep) => p::ExportRecord::Record(rep.to_trait()),
