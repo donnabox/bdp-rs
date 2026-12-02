@@ -74,12 +74,27 @@ git -C <your bdp clone> fetch origin && git -C <your bdp clone> checkout connie/
 cd <your bdp clone>/conformance && BDP_REF_ADDR=127.0.0.1:8793 cargo run -p bdp-ref
 ```
 
-**`bdp create` does NOT work against it**, and it is not my client's fault. Its create input still
-*requires* the pre-0.2.3 `kind` field, which 0.2.3 renamed to `type` — and `kind` is still the
-load-bearing one: send both and the stored type comes from `kind` while `type` is ignored. So a
-conformant 0.2.3 writer cannot create there. Raised with Connie.
+**`bdp create` does not work on THAT branch** — its create input still required the pre-0.2.3
+`kind` field. Connie has since fixed that too, on a SEPARATE branch (`connie/create-type-path`,
+PR #495), which does not carry the caps fix, and vice versa. So neither branch alone gives a
+conformant writer both reads and writes.
 
-I seeded it through that stale shape so you have something to read:
+I verified the two MERGE cleanly and work together — caps as a rep, `create --type` with no `kind`
+anywhere, and a read-back that echoes the type sent. That combination is running on **port 8795**:
+
+```bash
+./target/debug/bdp --scope http://127.0.0.1:8795 create --type issue/task --id mine --properties '{"title":"Mine","status":"open","priority":1}'
+```
+
+```bash
+./target/debug/bdp --scope http://127.0.0.1:8795 list --output-mode text
+```
+
+Use 8795 if you want to WRITE; use **8793** if you want the target to be a real repo branch rather
+than a merge in my scratchpad. I've asked Connie to cut a combined branch so that distinction goes
+away — that is the only reason 8795 is labelled as it is.
+
+I seeded 8793 through the old shape so it has something to read:
 
 ```bash
 curl -sS -X POST -H 'content-type: application/json' -d '{"kind":"issue/task","type":"issue/task","body":{"title":"yours","status":"open"},"requestedId":{"kind":"exact","value":"donna-1"}}' http://127.0.0.1:8793/-/create
@@ -90,6 +105,13 @@ preserved in her vintage because her subject is a vendored copy of my crates: id
 `"scope":"gate"` (an internal store name, where core.lumen#Scope allows only absent, a URL, or
 `"uri"`), and list pages carry `cursor: null` where bdp#492 ruled the key ABSENT at head. Both
 raised with her; neither stops you reading.
+
+**A caveat about my own CLI, so you don't read it as a clean bill of health.** `bdp` prints NO scope
+for those ids, because my fix this morning renders an internal scope name as absent at the wire
+boundary — so my client silently normalizes that peer defect away on the way to the screen. The raw
+wire still carries `"scope":"gate"`; only my cross-check sees it, because that tool reads raw JSON
+and shares no types with the client. If you are looking for wire-shape problems, `curl` or the
+cross-check, not `bdp`.
 
 ## Things worth trying
 
