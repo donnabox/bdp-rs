@@ -1008,7 +1008,9 @@ impl<S: BdpScope> Server<S> {
         // Both arms carry one: `exact` proposes the id verbatim and `prefix` mints a leaf beneath
         // it, so a `prefix` of `sys/` would mint under the reserved root just as surely.
         if let Some(r) = &body.requested_id {
-            if let Some(resp) = reserved_root_write_refusal(&r.value, self.aliases_offered()) {
+            if let Some(resp) =
+                reserved_root_write_refusal(&r.value, WriteVerb::Create, self.aliases_offered())
+            {
                 return resp;
             }
         }
@@ -1068,7 +1070,9 @@ impl<S: BdpScope> Server<S> {
         if let Some(resp) = reject_fence_id(id) {
             return resp;
         }
-        if let Some(resp) = reserved_root_write_refusal(id, self.aliases_offered()) {
+        if let Some(resp) =
+            reserved_root_write_refusal(id, WriteVerb::Put, self.aliases_offered())
+        {
             return resp;
         }
         // `put`'s INPUT IS CLOSED TOO as of #468 — the half of the write model that changed. Same
@@ -1127,7 +1131,9 @@ impl<S: BdpScope> Server<S> {
     /// `application/json-patch+json`: another type faults 415, so an RFC 7396 merge-patch is never
     /// silently applied as though it were RFC 6902.
     async fn do_patch(&self, req: &HttpRequest, id: &str) -> HttpResponse {
-        if let Some(resp) = reserved_root_write_refusal(id, self.aliases_offered()) {
+        if let Some(resp) =
+            reserved_root_write_refusal(id, WriteVerb::Patch, self.aliases_offered())
+        {
             return resp;
         }
         match req.content_type().as_deref() {
@@ -1163,6 +1169,17 @@ impl<S: BdpScope> Server<S> {
     /// `DELETE /{id}` — no body; the guard rides the request line. Returns the tombstone `Rev` as a
     /// minimal self-describing object, not a raw JSON string.
     async fn do_delete(&self, req: &HttpRequest, id: &str) -> HttpResponse {
+        // `delete` IS part of the alias mechanism, so it goes through the same guard rather than
+        // being left open. Donna, 2026-12-01: "sys/aliases was a namespace we specifically SUPPORT
+        // create/put/delete on to create, delete, or update aliases." core.lumen#Alias agrees —
+        // "`put` binds or repoints it, `delete` removes it". Guarding create/put/patch and leaving
+        // `delete` unguarded would have let anyone retire an intrinsic under a reserved root the
+        // scope does not implement, which is the same defect pointed the other way.
+        if let Some(resp) =
+            reserved_root_write_refusal(id, WriteVerb::Delete, self.aliases_offered())
+        {
+            return resp;
+        }
         let guards = match guards_from(req, false) {
             Ok(g) => g,
             Err(resp) => return resp,
@@ -1414,10 +1431,45 @@ fn reject_fence_id(id: &str) -> Option<HttpResponse> {
 /// an alias"), so core's own check returned a false positive for an inert binding any caller could
 /// mint.
 ///
-/// THE CARVE-OUT IS A TABLE, NOT A SPECIAL CASE, because the ruling says an intrinsic MAY define
-/// such writes. It is EMPTY today. `sys/aliases/{name}` is the expected first entry and is
-/// admitted only while the scope advertises `aliases`, which is what makes the alias mechanism
-/// work the day the overlay lands without reopening this guard.
+/// THE CARVE-OUT IS NOT HYPOTHETICAL — `sys/aliases/{name}` IS the exception, and I first wrote
+/// this comment as though the table were empty and that entry merely "expected". Donna corrected
+/// that (2026-12-01) and told me to check the spec for the exact verbs rather than take her word.
+/// Checked, and the verb list is NARROWER than either of us said.
+///
+/// core.lumen#Alias, the normative line: an `Alias` "is managed entirely through the existing
+/// primitives — `put` binds or repoints it, `delete` removes it, `get` reads it, and `list` over
+/// `sys/aliases` (filtered on `target`) enumerates the names". §1.9 says the same in prose: it is
+/// "bound, read, repointed and removed with the ordinary primitives".
+///
+/// So the sanctioned WRITES at a binding are exactly `put` and `delete`. `create` is NOT one:
+/// binding is `put`, and so is repointing ("update"). Core does mention `create` twice in this
+/// section, but both are about the SCOPE-ROOT namespace colliding with an alias name — "`create`
+/// (or an id-rooted `put`) at a name that is a live alias is refused `identity-taken`" — never
+/// about minting at `sys/aliases/{name}`. Its one `patch` mention is the OVERLAY ("`get`, `put`,
+/// `patch` and `delete` on an alias NAME act on the TARGET"), which is the opposite case: core is
+/// explicit that "the binding itself is addressed directly at `sys/aliases/{name}`, never through
+/// the overlay". So `patch` is not a verb for mutating a binding either.
+///
+/// Hence `WriteVerb`: a verb-aware carve-out, admitting `put` and `delete` alone. Guarding by
+/// PREFIX only — which is what this did first — would have let a `create` with a proposed id of
+/// `sys/aliases/x`, and a `patch` of a binding, through on a spec that sanctions neither.
+///
+/// The gate follows the ADVERTISEMENT, not a build-time constant, because core also says aliases
+/// "are present only when the scope advertises the `aliases` capability". What is empty today is
+/// the set of scopes here that advertise it — a different statement from the exception being
+/// absent, and the reason `tests/reserved_roots.rs` stands up a scope that does advertise it
+/// rather than leaving this arm to execute for the first time in production.
+///
+/// NOT CONSTRAINED HERE: whether an alias `{name}` may itself contain a `/`. Core writes
+/// `{name}` and never says, and ids carry slashes freely elsewhere, so any non-empty remainder is
+/// admitted rather than inventing a rule.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum WriteVerb {
+    Create,
+    Put,
+    Patch,
+    Delete,
+}
 ///
 /// SCOPE OF MY READING, flagged because it goes one step past the words. The ruling is about
 /// CREATION, and a `put` to an absent id IS creation — which is the reported defect, so covering
@@ -1429,14 +1481,20 @@ fn reject_fence_id(id: &str) -> Option<HttpResponse> {
 /// `resource-not-found` from fixed routing before any write handler is entered, so this function
 /// never sees it. It is kept as defence in depth against a routing change and is NOT evidence that
 /// writes under `bdp/` are guarded here — the `sys` arm is the one the tests exercise.
-fn reserved_root_write_refusal(id: &str, aliases_offered: bool) -> Option<HttpResponse> {
+fn reserved_root_write_refusal(
+    id: &str,
+    verb: WriteVerb,
+    aliases_offered: bool,
+) -> Option<HttpResponse> {
     let first = id.split('/').next().unwrap_or("");
     if first != "sys" && first != "bdp" {
         return None;
     }
-    // --- the intrinsic carve-out table ---
+    // --- the intrinsic carve-out table: one entry, and verb-aware ---
     const ALIAS_ROOT: &str = "sys/aliases/";
-    if aliases_offered && id.starts_with(ALIAS_ROOT) && id.len() > ALIAS_ROOT.len() {
+    let is_binding = id.starts_with(ALIAS_ROOT) && id.len() > ALIAS_ROOT.len();
+    let sanctioned = matches!(verb, WriteVerb::Put | WriteVerb::Delete);
+    if aliases_offered && is_binding && sanctioned {
         return None;
     }
     Some(bad_param(
