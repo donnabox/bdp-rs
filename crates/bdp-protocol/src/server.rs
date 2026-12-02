@@ -1471,12 +1471,20 @@ pub(crate) enum WriteVerb {
     Delete,
 }
 ///
-/// SCOPE OF MY READING, flagged because it goes one step past the words. The ruling is about
-/// CREATION, and a `put` to an absent id IS creation — which is the reported defect, so covering
-/// it is the fix. I also refuse a `put`/`patch` that would REPLACE an existing reserved-root bead,
-/// on the same default-reject principle; no intrinsic here defines one, and the dedicated
-/// `/sys/capabilities` and `/sys/changes` routes never reach these handlers, so nothing regresses.
-/// If core states the rule more narrowly, narrow this with it.
+/// THE MODEL, SETTLED: reserved-root writes are DEFAULT-DENY, governed by PER-INTRINSIC VERB
+/// SANCTION. A write under a reserved first segment is refused unless the intrinsic owning that
+/// path sanctions that verb, and the default is that no verb is sanctioned. `Alias` sanctions
+/// `put` + `delete` at `sys/aliases/{name}` bindings on a scope advertising `aliases`; no other
+/// intrinsic sanctions anything today.
+///
+/// This replaces an earlier caveat here which flagged that refusing a `put`/`patch` REPLACING an
+/// existing reserved-root bead went one step past Donna's words, since her ruling spoke of
+/// CREATION. It does not: there is no create-vs-replace axis, only which verbs are sanctioned, so
+/// replacement is the same default-deny rule reached by a different verb. Donna ruled creation
+/// (2026-12-01); Lydia, who owns the spec text, confirmed the general form and that this function
+/// is conformant to it. The core.lumen MATERIALIZATION of the general rule — and where each
+/// intrinsic's verb set lives — extends the ruling past its words and so awaits Donna's own word;
+/// the behaviour here is the same under either statement, which is why nothing is held on it.
 /// THE `bdp` ARM IS CURRENTLY UNREACHABLE, measured: `PUT /bdp/x` answers `404`
 /// `resource-not-found` from fixed routing before any write handler is entered, so this function
 /// never sees it. It is kept as defence in depth against a routing change and is NOT evidence that
