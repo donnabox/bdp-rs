@@ -1500,7 +1500,9 @@ fn reserved_root_write_refusal(
     Some(bad_param(
         "id",
         &format!(
-            "`{first}` is a reserved first path segment and this scope defines no intrinsic write              under it: a caller may not mint a resource there. A resource stored under a reserved              root that the scope does not implement is unreachable by the behaviour its path              implies"
+            "`{first}` is a reserved first path segment and this scope defines no intrinsic \
+write under it: a caller may not mint a resource there. A resource stored under a reserved \
+root that the scope does not implement is unreachable by the behaviour its path implies"
         ),
     ))
 }
