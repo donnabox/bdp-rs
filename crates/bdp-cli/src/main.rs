@@ -456,6 +456,18 @@ enum Cmd {
         /// `sync` (default) or `async` — the wire's `?mode=`.
         #[arg(long, default_value = "sync")]
         mode: String,
+        /// The acting principal's identity URI, carried in `Request.provenance.principals`.
+        ///
+        /// `call`-ONLY, and that is not an omission. core.lumen#Request declares `provenance` as
+        /// "the caller's part of provenance only (principals/message/metadata)", so a call is the
+        /// one place a caller may state who is acting. On a WRITE there is no such channel:
+        /// core.lumen lists `provenance` among the SERVICE-SET envelope members, ignored on `put`
+        /// and refused `400 invalid-parameter` on `create` because "a writer MUST NOT forge such a
+        /// value at birth" — admitted in `WriteBody` only so a `get` -> `put` round-trip
+        /// validates. On a write, who is acting reaches the service by authentication, never by a
+        /// flag, and a service "MUST NOT invent a principal to fill an absent role".
+        #[arg(long)]
+        principal: Option<String>,
         /// Collapses a retried call onto the first effect. Generated per invocation when omitted,
         /// which is right for a FRESH call and wrong for a retry: to retry, pass the SAME key the
         /// first attempt used, or the scope has no way to tell a retry from a second call.
@@ -465,8 +477,37 @@ enum Cmd {
     /// cancel — settle a running `AsyncResult` as canceled. Runs NO compensation: effects the
     /// operation already produced are not undone.
     Cancel { reference: String },
+    /// alias — a human-friendly second name for a resource.
+    ///
+    /// NOT a new primitive. core.lumen is explicit that "no alias-specific operation exists": an
+    /// `Alias` is an ordinary bead at `sys/aliases/{name}` that `put` binds, `delete` removes,
+    /// `get` reads and `list` enumerates. This subcommand is a convenience over those four.
+    ///
+    /// GATED on the advertised `aliases` capability, and that gate is the point. Without it the
+    /// nearest thing an operator reaches for is a bare `put sys/aliases/<name>`, which on a scope
+    /// with no overlay SUCCEEDS and stores something indistinguishable from a real binding while
+    /// resolving nothing — measured: `PUT /sys/aliases/x` answered 200 and `GET /x` answered 404.
+    Alias {
+        #[command(subcommand)]
+        what: AliasCmd,
+    },
     /// walk — traversal (a graph capability, routed through `evaluate`).
     Walk { reference: String },
+}
+
+#[derive(Subcommand)]
+enum AliasCmd {
+    /// Bind or repoint a name (`put sys/aliases/<name>`).
+    Set { name: String, target: String },
+    /// Remove a binding (`delete sys/aliases/<name>`). The TARGET is untouched.
+    Unset { name: String },
+    /// Read the binding itself (`get sys/aliases/<name>`), which doubles as the is-an-alias check.
+    ///
+    /// To follow the name to its resource use an ordinary `show`: the overlay resolves it, and a
+    /// dereferenced read deliberately leaves no trace that a name was an alias.
+    Show { name: String },
+    /// Every alias in the scope, or with a target, the names pointing at it.
+    List { target: Option<String> },
 }
 
 // ---- backend selection ----------------------------------------------------------
@@ -964,7 +1005,7 @@ async fn run_cmd<S: BdpScope>(scope: &S, cmd: Cmd, store: &str) -> Result<()> {
                 Err(e) => Err(be(e)),
             }
         }
-        Cmd::Call { operation, args, mode, idempotency_key } => {
+        Cmd::Call { operation, args, mode, principal, idempotency_key } => {
             let is_async = match mode.as_str() {
                 "sync" => false,
                 "async" => true,
@@ -986,11 +1027,18 @@ async fn run_cmd<S: BdpScope>(scope: &S, cmd: Cmd, store: &str) -> Result<()> {
             // workspace implements `call`, so nothing has ever parsed this body. It is written from
             // the declaration rather than from a producer's output, which is the weaker evidence of
             // the two, and it is why this is the one request shape here with no round-trip test.
-            let req = serde_json::json!({
+            let mut req = serde_json::json!({
                 "arguments": arguments,
                 "async": is_async,
                 "idempotencyKey": key,
             });
+            if let Some(who) = &principal {
+                // The caller's part ONLY. `basis`, `committedAt` and `inception` are the service's
+                // and are not sent: core is explicit that a caller cannot supply `basis`.
+                req["provenance"] = serde_json::json!({
+                    "principals": [ { "id": who } ],
+                });
+            }
             let request = p::Request(p::RawJson(Bytes::from(serde_json::to_vec(&req)?)));
             match scope.call(&rid_of(&operation, None), request).await {
                 Ok(res) if res.not_implemented => unimpl("call"),
@@ -1014,6 +1062,79 @@ async fn run_cmd<S: BdpScope>(scope: &S, cmd: Cmd, store: &str) -> Result<()> {
                     None => ok_null(),
                 },
                 Err(e) => Err(be(e)),
+            }
+        }
+        Cmd::Alias { what } => {
+            // The capability gate, checked ONCE and before anything is sent. core.lumen: aliases
+            // "are present only when the scope advertises the `aliases` capability".
+            if scope.scope_capabilities().aliases.is_none() {
+                return unimpl("alias (the scope advertises no `aliases` capability)");
+            }
+            // core.lumen#Alias: the binding lives at `sys/aliases/{name}`, addressed DIRECTLY and
+            // never through the overlay — which is what makes `alias unset` remove the name while
+            // an ordinary `delete <name>` would delete the target.
+            let id_for = |name: &str| format!("sys/aliases/{name}");
+            match what {
+                AliasCmd::Set { name, target } => {
+                    // `target` is a `ref<any>`, so it goes out through the wire encoder rather than
+                    // hand-spelled, for the same reason every other id does.
+                    let body = serde_json::json!({
+                        "target": render_rid(&rid_of(&target, None)),
+                    });
+                    let create = p::CreateBody {
+                        authority: None,
+                        r#type: p::Kind(Arc::from("alias")),
+                        body: p::RawJson(Bytes::from(serde_json::to_vec(&body)?)),
+                        metadata: None,
+                    };
+                    let out = scope
+                        .put(rid_of(&id_for(&name), None), create, p::Guards::default())
+                        .await;
+                    write_out(out, "alias set")
+                }
+                AliasCmd::Unset { name } => {
+                    // No `--force` here, unlike `delete`. Unbinding a name destroys no data: core
+                    // says the target is untouched, so the guard `delete` carries would be
+                    // ceremony over a reversible act.
+                    let out = scope
+                        .delete(rid_of(&id_for(&name), None), p::Guards::default())
+                        .await;
+                    write_out(out, "alias unset")
+                }
+                AliasCmd::Show { name } => {
+                    match scope.get(&rid_of(&id_for(&name), None), None).await {
+                        Ok(res) if res.not_implemented => unimpl("alias show"),
+                        Ok(res) => match res.value {
+                            Some(rep) => {
+                                let v = serde_json::to_value(wire::WireRep::from_trait(&rep))?;
+                                print_read(&v, OutputMode::Json)
+                            }
+                            None => ok_null(),
+                        },
+                        Err(e) => Err(be(e)),
+                    }
+                }
+                AliasCmd::List { target } => {
+                    // THE REVERSE LOOKUP IS UNEXERCISED. core.lumen says it "matches `target`
+                    // against the canonical id string", while the stored member is a `ref` object
+                    // — so whether the filter compares against the string or the object is a
+                    // question no scope here can answer, none advertising `aliases`. The gate
+                    // above refuses before this runs; it is written from the declaration, not from
+                    // a producer, and is the one path in this subcommand with no evidence behind it.
+                    let filter = match &target {
+                        Some(t) => parse_filter(&format!(
+                            r#"{{"all":[{{"kind":"compare","path":"/body/target","op":"eq","value":"{t}"}}]}}"#
+                        ))
+                        .context("the alias reverse-lookup filter")?,
+                        None => p::Filter::default(),
+                    };
+                    let page = p::Page { after: None, from: None, limit: None };
+                    match scope.list(&filter, None, page).await {
+                        Ok(res) if res.not_implemented => unimpl("alias list"),
+                        Ok(res) => print_page(res.value.unwrap_or_default(), &res.protocol),
+                        Err(e) => Err(be(e)),
+                    }
+                }
             }
         }
         Cmd::Walk { reference } => {

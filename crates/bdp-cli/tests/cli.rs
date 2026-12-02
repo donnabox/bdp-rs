@@ -1125,3 +1125,68 @@ fn call_mode_refuses_a_value_that_is_not_sync_or_async() {
         err_of(&o)
     );
 }
+
+/// Every `alias` subcommand refuses on a scope that advertises no `aliases` capability.
+///
+/// The gate is the whole value of the subcommand. Without it the nearest thing an operator reaches
+/// for is a bare `put sys/aliases/<name>`, and that SUCCEEDS against these stores — measured
+/// against `bdp serve` on an fs store: `PUT /sys/aliases/x` answered 200 and stored a resource
+/// with `type: "alias"` and a `target`, while `GET /x` answered 404. A binding that looks perfect
+/// and resolves nothing is worse than a refusal, so the refusal is what this asserts.
+#[test]
+fn alias_refuses_on_a_scope_that_does_not_advertise_aliases() {
+    let store = store_dir("alias-gate");
+    for args in [
+        vec!["alias", "set", "n", "t"],
+        vec!["alias", "unset", "n"],
+        vec!["alias", "show", "n"],
+        vec!["alias", "list"],
+    ] {
+        let o = bdp(&store, &args);
+        assert_eq!(
+            o.status.code(),
+            Some(EXIT_UNIMPLEMENTED),
+            "`{}` must refuse {EXIT_UNIMPLEMENTED}: stdout={} stderr={}",
+            args.join(" "),
+            out_of(&o),
+            err_of(&o)
+        );
+        assert!(
+            err_of(&o).contains("aliases"),
+            "the refusal should name the missing capability: {}",
+            err_of(&o)
+        );
+    }
+}
+
+/// `--principal` is accepted on `call` and nowhere else.
+///
+/// Not an oversight: core.lumen lists `provenance` among the SERVICE-SET envelope members, ignored
+/// on `put` and refused `400 invalid-parameter` on `create` because "a writer MUST NOT forge such
+/// a value at birth". Measured against `bdp serve`: a create carrying
+/// `provenance.principals` answers 400 `invalid-parameter` while the identical create without it
+/// answers 201. So `call` — whose `Request.provenance` is declared "the caller's part of
+/// provenance only" — is the one carrier, and a `--principal` on `create` would be a flag the
+/// wire refuses.
+#[test]
+fn principal_is_a_call_flag_because_writes_have_no_carrier_for_it() {
+    let store = store_dir("principal");
+    let on_call = bdp(&store, &["call", "op/x", "--principal", "https://example.com/u/s"]);
+    assert_eq!(
+        on_call.status.code(),
+        Some(EXIT_UNIMPLEMENTED),
+        "`call --principal` must parse and reach the capability check: {}",
+        err_of(&on_call)
+    );
+
+    for verb in ["create", "put"] {
+        let o = bdp(&store, &[verb, "x", "--type", "issue", "--principal", "p"]);
+        assert_eq!(
+            o.status.code(),
+            Some(2),
+            "`{verb} --principal` must be a usage error, not silently dropped: {} {}",
+            out_of(&o),
+            err_of(&o)
+        );
+    }
+}
