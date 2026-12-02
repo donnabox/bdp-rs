@@ -27,6 +27,11 @@
 set -uo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# CD INTO THE REPO. launchd starts a job with cwd `/`, so `cargo build` ran there and died with
+# "could not find `Cargo.toml` in `/` or any parent directory" — while the same script run by hand
+# worked, because the shell was already in the repo. The first run through the agent is what found
+# it; a script verified only from your own shell carries your shell's cwd as an unstated premise.
+cd "$REPO" || { echo "FATAL: cannot enter $REPO"; exit 2; }
 OUT="${BDP_CROSSCHECK_OUT:-$HOME/.local/state/bdp-crosscheck}"
 MIRROR="${BDP_SPEC_MIRROR:-$OUT/spec.git}"
 SPEC_REMOTE="${BDP_SPEC_REMOTE:-https://github.com/gastownhall/bdp.git}"
