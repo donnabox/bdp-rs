@@ -409,6 +409,62 @@ enum Cmd {
         #[command(flatten)]
         read: ReadArgs,
     },
+    /// import — the mirror of `export`: load a JSONL stream back into the scope.
+    ///
+    /// RESUMABLE, and this client resumes. `ImportAck` carries `acceptedThrough` + `credit`, and a
+    /// scope under backpressure accepts a PREFIX and defers the tail. A one-shot import would
+    /// silently drop everything past the first deferral and still print a successful-looking ack,
+    /// so the loop re-offers from `acceptedThrough + 1` until the ack comes back `complete`.
+    Import {
+        /// The JSONL file to read (`-` reads stdin).
+        #[arg(long)]
+        file: String,
+        /// Skip a record already present instead of faulting (idempotent re-import).
+        #[arg(long)]
+        dedup: bool,
+        /// Admit a record whose revision is behind the store's current one.
+        #[arg(long)]
+        allow_stale: bool,
+        /// Validate and report, writing nothing. Inherently one-shot.
+        #[arg(long)]
+        dry_run: bool,
+        /// Remap incoming ids under this id-root prefix.
+        #[arg(long)]
+        id_root: Option<String>,
+    },
+    /// pull — read one channel. With no argument this is the changefeed.
+    Pull {
+        /// The channel's resource id; defaults to the well-known changefeed.
+        channel: Option<String>,
+        #[arg(long, short = 'n')]
+        limit: Option<u32>,
+    },
+    /// push — append events to a sink channel.
+    Push {
+        channel: String,
+        /// The JSONL file of events to append (`-` reads stdin).
+        #[arg(long)]
+        file: String,
+    },
+    /// call — invoke an Operation bead.
+    Call {
+        /// The operation's path.
+        operation: String,
+        /// One argument, `name=value`; `value` is parsed as JSON when it parses, else a string.
+        #[arg(long = "arg")]
+        args: Vec<String>,
+        /// `sync` (default) or `async` — the wire's `?mode=`.
+        #[arg(long, default_value = "sync")]
+        mode: String,
+        /// Collapses a retried call onto the first effect. Generated per invocation when omitted,
+        /// which is right for a FRESH call and wrong for a retry: to retry, pass the SAME key the
+        /// first attempt used, or the scope has no way to tell a retry from a second call.
+        #[arg(long)]
+        idempotency_key: Option<String>,
+    },
+    /// cancel — settle a running `AsyncResult` as canceled. Runs NO compensation: effects the
+    /// operation already produced are not undone.
+    Cancel { reference: String },
     /// walk — traversal (a graph capability, routed through `evaluate`).
     Walk { reference: String },
 }
@@ -795,6 +851,171 @@ async fn run_cmd<S: BdpScope>(scope: &S, cmd: Cmd, store: &str) -> Result<()> {
                 Err(e) => Err(be(e)),
             }
         }
+        Cmd::Import { file, dedup, allow_stale, dry_run, id_root } => {
+            let bytes = read_input(&file)?;
+            let records = wire::export_from_jsonl(&bytes)
+                .map_err(|e| anyhow!("`--file` is not an export stream: {e}"))?;
+            // A reader's obligation, the same one `export` discharges on the way out: a stream that
+            // does not end with `ExportEnd` is not whole and must not be treated as a backup.
+            // Refusing here costs one line; discovering it at restore time costs the restore.
+            if let Err(detail) = p::ExportRecord::check_terminated(&records) {
+                return Err(anyhow!("refusing to import a stream that is not whole: {detail}"));
+            }
+            let strategy = p::ImportStrategy { dedup, allow_stale, dry_run, id_root };
+            // THE RESUME LOOP. `offset` is how many records the scope has already taken, so the
+            // next offer starts at `acceptedThrough`. `ExportBegin` belongs only to the FIRST
+            // batch and `ExportEnd` only to the batch that earns `complete`, which is exactly what
+            // slicing the parsed stream preserves.
+            let mut offset: usize = 0;
+            let mut acks: Vec<p::ImportAck> = Vec::new();
+            loop {
+                let tail = &records[offset..];
+                if tail.is_empty() {
+                    break;
+                }
+                let ack = match scope.import(tail, strategy.clone()).await {
+                    Ok(res) if res.not_implemented => return unimpl("import"),
+                    Ok(res) => match res.value {
+                        Some(a) => a,
+                        None => return Err(anyhow!("import returned no ack")),
+                    },
+                    Err(e) => return Err(be(e)),
+                };
+                let through = ack.accepted_through.0 as usize;
+                let complete = ack.complete;
+                let credit = ack.credit;
+                acks.push(ack);
+                if complete {
+                    break;
+                }
+                // NO FORWARD PROGRESS AND NO CREDIT is a hold, not a loop to spin on. Reporting it
+                // beats retrying forever: the operator re-runs when the scope has room, and the
+                // ack already printed says how far it got.
+                if through <= offset {
+                    if credit == 0 {
+                        eprintln!(
+                            "import held at ordinal {through} with no credit; re-run to offer the rest"
+                        );
+                        break;
+                    }
+                    return Err(anyhow!(
+                        "import made no progress at ordinal {through} yet offered credit {credit}"
+                    ));
+                }
+                offset = through;
+            }
+            let rendered: Vec<serde_json::Value> = acks.iter().map(render_import_ack).collect();
+            // One ack is printed as itself; a resumed import printed as one ack would hide that it
+            // took several rounds, which is the fact an operator most wants after a deferral.
+            let out = if rendered.len() == 1 {
+                rendered.into_iter().next().unwrap()
+            } else {
+                serde_json::json!({ "acks": rendered })
+            };
+            println!("{}", serde_json::to_string_pretty(&out)?);
+            Ok(())
+        }
+        Cmd::Pull { channel, limit } => {
+            let channel = match channel {
+                Some(c) => rid_of(&c, None),
+                None => p::ResourceId::head(p::Scope::This, p::Id(p::CHANGEFEED_ID.into())),
+            };
+            let page = p::Page { after: None, from: None, limit };
+            match scope.pull(&channel, page, None, None).await {
+                Ok(res) if res.not_implemented => unimpl("pull"),
+                Ok(res) => {
+                    // The channel's element type is opaque here: the producer serialized these and
+                    // re-deriving their shape would be a second hand-written copy of it.
+                    for item in res.value.unwrap_or_default() {
+                        println!("{}", String::from_utf8_lossy(&item.0));
+                    }
+                    Ok(())
+                }
+                Err(e) => Err(be(e)),
+            }
+        }
+        Cmd::Push { channel, file } => {
+            let bytes = read_input(&file)?;
+            let mut events: Vec<p::PushEvent> = Vec::new();
+            for (i, line) in String::from_utf8_lossy(&bytes).lines().enumerate() {
+                let line = line.trim();
+                if line.is_empty() {
+                    continue;
+                }
+                serde_json::from_str::<serde_json::Value>(line)
+                    .map_err(|e| anyhow!("line {}: not JSON: {e}", i + 1))?;
+                events.push(p::PushEvent {
+                    body: p::RawJson(Bytes::from(line.as_bytes().to_vec())),
+                    ordinal: None,
+                });
+            }
+            if events.is_empty() {
+                return Err(anyhow!("`--file` held no events"));
+            }
+            match scope.push(&rid_of(&channel, None), &events).await {
+                Ok(res) if res.not_implemented => unimpl("push"),
+                Ok(res) => match res.value {
+                    Some(ack) => {
+                        println!("{}", serde_json::to_string_pretty(&render_push_ack(&ack))?);
+                        Ok(())
+                    }
+                    None => ok_null(),
+                },
+                Err(e) => Err(be(e)),
+            }
+        }
+        Cmd::Call { operation, args, mode, idempotency_key } => {
+            let is_async = match mode.as_str() {
+                "sync" => false,
+                "async" => true,
+                other => return Err(anyhow!("`--mode` is `sync` or `async`, not `{other}`")),
+            };
+            let mut arguments = Vec::new();
+            for a in &args {
+                let (name, raw) = a
+                    .split_once('=')
+                    .ok_or_else(|| anyhow!("`--arg` takes `name=value`, got `{a}`"))?;
+                // JSON when it parses, else the literal string — so `--arg n=1` is a number and
+                // `--arg n=hello` is a string, without a second quoting dialect to learn.
+                let value: serde_json::Value = serde_json::from_str(raw)
+                    .unwrap_or_else(|_| serde_json::Value::String(raw.to_string()));
+                arguments.push(serde_json::json!({ "name": name, "value": value }));
+            }
+            let key = idempotency_key.unwrap_or_else(new_idempotency_key);
+            // Shaped from core.lumen#Request's declared members. UNEXERCISED: no backend in this
+            // workspace implements `call`, so nothing has ever parsed this body. It is written from
+            // the declaration rather than from a producer's output, which is the weaker evidence of
+            // the two, and it is why this is the one request shape here with no round-trip test.
+            let req = serde_json::json!({
+                "arguments": arguments,
+                "async": is_async,
+                "idempotencyKey": key,
+            });
+            let request = p::Request(p::RawJson(Bytes::from(serde_json::to_vec(&req)?)));
+            match scope.call(&rid_of(&operation, None), request).await {
+                Ok(res) if res.not_implemented => unimpl("call"),
+                Ok(res) => match res.value {
+                    Some(outcome) => render_outcome(outcome),
+                    None => ok_null(),
+                },
+                Err(e) => Err(be(e)),
+            }
+        }
+        Cmd::Cancel { reference } => {
+            match scope.cancel(&rid_of(&reference, None)).await {
+                Ok(res) if res.not_implemented => unimpl("cancel"),
+                Ok(res) => match res.value {
+                    Some(id) => {
+                        // Pinned at the revision the cancellation minted, which is the point of
+                        // returning an id here rather than a bare acknowledgement.
+                        println!("{}", serde_json::to_string_pretty(&render_rid(&id))?);
+                        Ok(())
+                    }
+                    None => ok_null(),
+                },
+                Err(e) => Err(be(e)),
+            }
+        }
         Cmd::Walk { reference } => {
             let body = p::RawJson(Bytes::from(
                 format!(r#"{{"from":"{reference}","direction":"forward"}}"#).into_bytes(),
@@ -1030,6 +1251,165 @@ fn be(e: p::BdpError) -> anyhow::Error {
 }
 
 /// A store that doesn't support this op: report cleanly and exit 3, distinct from a real error.
+/// Read a `--file` argument, with `-` meaning stdin. One spelling for every command that takes a
+/// stream, so `export | import -` composes.
+fn read_input(file: &str) -> Result<Vec<u8>> {
+    use std::io::Read;
+    if file == "-" {
+        let mut buf = Vec::new();
+        std::io::stdin().read_to_end(&mut buf).context("reading stdin")?;
+        Ok(buf)
+    } else {
+        std::fs::read(file).with_context(|| format!("reading `{file}`"))
+    }
+}
+
+/// A fresh idempotency key. Matches `core.lumen#IdempotencyKey`'s `^[A-Za-z0-9_-]{1,256}$`.
+///
+/// Unique per INVOCATION, which is the correct scope for a fresh call and the wrong one for a
+/// retry — a retry must reuse the first attempt's key, so `--idempotency-key` exists and this is
+/// only the default.
+fn new_idempotency_key() -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    format!("bdp-{nanos:x}-{:x}", std::process::id())
+}
+
+/// A `ResourceId` as JSON, routed through the WIRE encoder rather than spelled out here.
+///
+/// `WireResourceId::from_trait` is the producer of this shape — it is what every other id on the
+/// way out goes through, and it carries the `Scope::This | Scope::Named(_) => None` rule. Writing
+/// `{"id": …}` by hand here would be a second, drifting copy of a shape that already has an owner.
+fn render_rid(r: &p::ResourceId) -> serde_json::Value {
+    serde_json::to_value(wire::WireResourceId::from_trait(r))
+        .unwrap_or(serde_json::Value::Null)
+}
+
+fn render_ordinal(o: &p::Ordinal) -> serde_json::Value {
+    serde_json::json!(o.0)
+}
+
+fn render_push_result(r: &p::PushResult) -> serde_json::Value {
+    match r {
+        p::PushResult::Accepted { ordinal } => {
+            serde_json::json!({ "kind": "accepted", "ordinal": render_ordinal(ordinal) })
+        }
+        p::PushResult::Deduped { ordinal } => {
+            serde_json::json!({ "kind": "deduped", "ordinal": render_ordinal(ordinal) })
+        }
+        p::PushResult::Deferred => serde_json::json!({ "kind": "deferred" }),
+    }
+}
+
+fn render_push_ack(a: &p::PushAck) -> serde_json::Value {
+    let mut o = serde_json::Map::new();
+    o.insert("acceptedThrough".into(), render_ordinal(&a.accepted_through));
+    o.insert("credit".into(), serde_json::json!(a.credit));
+    if let Some(ra) = a.retry_after {
+        o.insert("retryAfter".into(), serde_json::json!(ra));
+    }
+    o.insert(
+        "results".into(),
+        serde_json::Value::Array(a.results.iter().map(render_push_result).collect()),
+    );
+    serde_json::Value::Object(o)
+}
+
+fn render_import_result(r: &p::ImportResult) -> serde_json::Value {
+    match r {
+        p::ImportResult::Accepted { ordinal } => {
+            serde_json::json!({ "kind": "accepted", "ordinal": render_ordinal(ordinal) })
+        }
+        p::ImportResult::Deduped { ordinal } => {
+            serde_json::json!({ "kind": "deduped", "ordinal": render_ordinal(ordinal) })
+        }
+        p::ImportResult::Deferred => serde_json::json!({ "kind": "deferred" }),
+        p::ImportResult::Conflicted { ordinal, id, revision, reason } => {
+            let mut o = serde_json::Map::new();
+            o.insert("kind".into(), serde_json::json!("conflicted"));
+            o.insert("ordinal".into(), render_ordinal(ordinal));
+            if let Some(i) = id {
+                o.insert("id".into(), render_rid(i));
+            }
+            if let Some(r) = revision {
+                o.insert("revision".into(), serde_json::json!(&*r.0));
+            }
+            o.insert("reason".into(), serde_json::json!(reason));
+            serde_json::Value::Object(o)
+        }
+    }
+}
+
+fn render_import_ack(a: &p::ImportAck) -> serde_json::Value {
+    let mut o = serde_json::Map::new();
+    o.insert("acceptedThrough".into(), render_ordinal(&a.accepted_through));
+    o.insert("credit".into(), serde_json::json!(a.credit));
+    if let Some(ra) = a.retry_after {
+        o.insert("retryAfter".into(), serde_json::json!(ra));
+    }
+    o.insert("complete".into(), serde_json::json!(a.complete));
+    o.insert(
+        "results".into(),
+        serde_json::Value::Array(a.results.iter().map(render_import_result).collect()),
+    );
+    o.insert(
+        "tallies".into(),
+        serde_json::json!({
+            "imported": a.tallies.imported,
+            "skipped": a.tallies.skipped,
+            "conflicts": a.tallies.conflicts.len(),
+        }),
+    );
+    serde_json::Value::Object(o)
+}
+
+/// §10.2 — an `Outcome` rendered with its `kind` tag, and §10.3's exit status.
+///
+/// The mapping §10.3 left implicit, now stated in the spec too: `refused` is the "domain failure"
+/// that section already routes to `4`, and `canceled` is a SETTLED fate rather than a fault, so it
+/// exits `0`. A canceled call that exited non-zero would make cancellation look like breakage, and
+/// cancellation is a thing the caller asked for.
+fn render_outcome(outcome: p::Outcome<p::CallValue, p::Refusal>) -> Result<()> {
+    fn body_of(raw: &p::RawJson) -> serde_json::Value {
+        serde_json::from_slice(&raw.0)
+            .unwrap_or_else(|_| serde_json::Value::String(String::from_utf8_lossy(&raw.0).into()))
+    }
+    match outcome {
+        p::Outcome::Ok(v) => {
+            let rendered = match v {
+                p::CallValue::Reply(r) => {
+                    serde_json::json!({ "kind": "success", "reply": body_of(&r.0) })
+                }
+                // The async acceptance: the caller asked for `?mode=async` and the scope took it,
+                // handing back the `AsyncResult` bead's ref. That ref is what `cancel` takes.
+                p::CallValue::Async(id) => {
+                    serde_json::json!({ "kind": "success", "asyncResult": render_rid(&id) })
+                }
+            };
+            println!("{}", serde_json::to_string_pretty(&rendered)?);
+            Ok(())
+        }
+        p::Outcome::Refused(r) => {
+            let rendered =
+                serde_json::json!({ "kind": "failure", "refusal": body_of(&r.0) });
+            println!("{}", serde_json::to_string_pretty(&rendered)?);
+            std::process::exit(4);
+        }
+        p::Outcome::Fault(e) => {
+            // A POST-dispatch fault. It routes through the same fault mapping a bare Problem does,
+            // so one Problem gets one exit status no matter which side of dispatch raised it.
+            eprintln!("{{\"kind\":\"fault\"}}");
+            Err(be(e))
+        }
+        p::Outcome::Canceled => {
+            println!("{}", serde_json::to_string_pretty(&serde_json::json!({ "kind": "canceled" }))?);
+            Ok(())
+        }
+    }
+}
+
 fn unimpl(op: &str) -> Result<()> {
     eprintln!("{op}: not implemented by this store (see `bdp scope` for what it advertises)");
     std::process::exit(3);
