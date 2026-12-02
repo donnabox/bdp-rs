@@ -332,7 +332,15 @@ fn validate(schema: &Value, definition: &str, instance: &Value, op: &str, report
             obj.remove(k);
         }
     }
-    let validator = match jsonschema::validator_for(&wrapper) {
+    // FORMAT ASSERTION ON. In JSON Schema 2020-12 `format` is annotation-only unless a validator
+    // opts in, and `jsonschema` follows the spec — so with it off, `AbsoluteUri`
+    // (`{type: string, format: "uri"}`) accepts ANY string. That is not academic: it is why this
+    // instrument passed a `list` whose items carried `"scope": "bdp"`, an internal store name,
+    // where `core.lumen#Scope` admits only absent/null, a BdpScope URL, or the literal `"uri"`.
+    // The schema expressed the rule correctly (`oneOf[null, AbsoluteUri, "uri"]`); the default
+    // validator configuration simply declined to check the half that carried it. Found by reading
+    // the spec, not by this tool — which is the gap this line closes.
+    let validator = match jsonschema::options().should_validate_formats(true).build(&wrapper) {
         Ok(v) => v,
         Err(e) => {
             report.failed.push((op.to_string(), vec![format!("schema will not compile: {e}")]));

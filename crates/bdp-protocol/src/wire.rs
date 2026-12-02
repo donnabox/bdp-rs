@@ -83,12 +83,33 @@ impl WireResourceId {
     }
     pub fn from_trait(r: &p::ResourceId) -> Self {
         Self {
-            // `Scope::This` has no wire token: absence means the operating scope, which is exactly
-            // the spec's `null` arm of the Scope decoder ring.
+            // `core.lumen#Scope` admits EXACTLY THREE readings, and an internal store name is not
+            // one of them: absent/`null` (the operating scope), a `BdpScope` URL (another store),
+            // or the literal `"uri"` (the id is itself an absolute URI).
+            //
+            // `Scope::Named` IS AN INTERNAL NAME WITH NO LEGAL WIRE SPELLING, and it used to
+            // serialize as itself — so a served `list` emitted `"scope": "bdp"`, which is none of
+            // the three. A client reading it would try to resolve `"bdp"` as a scope URL and fail.
+            // `get` and `revisions` were unaffected because they ECHO the caller's `ResourceId`
+            // (`Scope::This`); only the paths where a backend MINTS the scope for its own resources
+            // — `list` and `export` — leaked the name.
+            //
+            // Fixed HERE rather than at the ~20 construction sites across the backends, because
+            // every wire id passes through this function, so the fix is provably complete, and
+            // because the name is meaningful INSIDE a store even though it cannot be said on the
+            // wire. `Named` means "the operating scope, by its internal name", so absent is its
+            // only available and its correct rendering: these resources are in the scope the caller
+            // addressed. A genuine cross-scope reference cannot be a name in the first place — it
+            // has to carry the other store's URL, which this binding does not know about itself
+            // (it may sit behind a proxy under any prefix).
+            //
+            // Schema-invisible by default, which is why it survived: `AbsoluteUri` is
+            // `{type: string, format: "uri"}` and 2020-12 makes `format` annotation-only unless a
+            // validator opts in, so `"bdp"` satisfied the `BdpScope` arm as a plain string. The
+            // cross-check now asserts formats and reds on exactly this.
             scope: match &r.scope {
-                p::Scope::This => None,
+                p::Scope::This | p::Scope::Named(_) => None,
                 p::Scope::Web => Some("uri".to_string()),
-                p::Scope::Named(n) => Some(n.0.to_string()),
             },
             id: r.id.0.to_string(),
             rev: r.rev.as_ref().map(|rv| rv.0.to_string()),
@@ -190,25 +211,28 @@ pub struct WireRep {
 
 /// Read a `StorageClass` as a bare string OR as a `{"kind": …}` object — LIBERAL IN, STRICT OUT.
 ///
-/// `core.lumen:312` declares `type StorageClass = union { Durable, Ephemeral, Intrinsic }` — three
-/// arms with NO payloads — and the type itself does not state how that lowers to JSON. The
-/// generated `core.schema.json` lowers it to a bare string enum
-/// (`["durable","ephemeral","intrinsic"]`); a real deployment
-/// (chris-bot.sellsbrothers.com, 2026-12-01) emits `{"kind":"intrinsic"}`, on both its
-/// representations and its capabilities document. Two defensible lowerings of the same
-/// payload-less union, and nothing in the type picks one.
+/// RULED, AND THE TOLERANCE IS RE-GROUNDED RATHER THAN SILENTLY KEPT.
 ///
-/// This crate EMITS the bare string (the generated schema's form, and the form this project
-/// already settled when it dropped the externally-tagged `{"Bead": …}` wrapper as never
-/// conformant), and ACCEPTS either, because refusing the object form means the reference client
-/// cannot read a live BDP service at all — over one service-set envelope member that no decision
-/// here depends on.
+/// `StorageClass` is a union of three PAYLOAD-LESS arms (`Durable | Ephemeral | Intrinsic`). This
+/// comment used to say the type "does not state how that lowers to JSON" and that two readings were
+/// therefore live — which is why a `{"kind": …}` object was accepted at all.
 ///
-/// THE TOLERANCE IS NOT THE ANSWER. The lowering is a spec question (routed to Lydia alongside the
-/// `cursor`-at-head one); this keeps the client working until it is ruled, and it is deliberately
-/// NARROW — a string or a `kind`-tagged object, nothing else, and anything else still faults with a
-/// message that names both accepted forms. When the ruling lands, delete the arm it rejects rather
-/// than leaving a permanent "accept everything".
+/// Lydia ruled it on 2026-12-01: the generator lowers a nullary-tag union to a bare string ENUM
+/// deliberately (`lumen-to-jsonschema.py`), the generated schema's
+/// `["durable","ephemeral","intrinsic"]` is the authoritative wire form, and `{"kind": …}` is the
+/// lowering for a union WITH payloads. So there is no ambiguity any more, and the ground this
+/// tolerance stood on is gone.
+///
+/// IT IS KEPT ON A DIFFERENT AND NARROWER GROUND: one known live deployment
+/// (chris-bot.sellsbrothers.com) over-tags this member, and refusing it costs the reference client
+/// every read from the only genuinely foreign BDP service anyone has pointed at — over a
+/// service-set envelope member that no decision in this crate depends on. That is a statement about
+/// ONE PEER'S DEFECT, not about the spec, and it expires when that peer is fixed rather than when
+/// someone rules.
+///
+/// This crate EMITS only the bare string, which is conformant. The nightly cross-check deliberately
+/// carries NO exemption for this and reds on that peer every run — the leniency lives here, on the
+/// read path, and is not allowed to launder itself into the instrument that measures conformance.
 fn de_storage_class<'de, D>(d: D) -> Result<Option<String>, D::Error>
 where
     D: serde::Deserializer<'de>,
