@@ -1,17 +1,24 @@
 # Playtest crib — the `bdp` CLI, four targets
 
-Binary: `./target/debug/bdp` (build with `cargo build -p bdp-cli`).
-Three of the four work now. The fourth is blocked on a fix in Connie's tree — see the bottom.
-
-## First: a warning that will cost you an evening otherwise
-
-A stale **`bdp-issue` process is listening on 127.0.0.1:8787** (PID 33419 as of this writing),
-which is the spec's §1 DEFAULT scope. It serves a pre-0.2 shape, so a bare `bdp list` with no
-`--scope` reaches *that* and fails confusingly. Either kill it, or always pass `--scope`/`--store`.
+**Every path below is relative to `/Users/dbox/repos/bdp-cleanroom-v023`** — the bdp-rs worktree.
+Start there, or nothing resolves:
 
 ```bash
-lsof -nP -iTCP:8787 -sTCP:LISTEN     # see it
+cd /Users/dbox/repos/bdp-cleanroom-v023
 ```
+
+The binary is `./target/debug/bdp`, built with `cargo build -p bdp-cli`. It is already built.
+All four targets work; the fourth reads and writes.
+
+## The 8787 squatter is gone
+
+A stale `bdp-issue-serve` (PID 33419, started 20 Nov, orphaned to PID 1) had been listening on
+127.0.0.1:8787 — the spec's §1 DEFAULT scope — serving a pre-0.2 shape. It bound 8787 while its own
+flag said `--port 7777`, which is why its document advertised `base:7777`.
+
+Killed 2026-12-02. So a bare `bdp list` with no `--scope` now gets a clean connection-refused
+against `http://127.0.0.1:8787` instead of a confusing answer from a twelve-day-old service. Pass
+`--scope` or `--store` and it is moot either way.
 
 ## 1. Filesystem backend
 
@@ -92,6 +99,11 @@ git -C <your bdp clone> fetch origin && git -C <your bdp clone> checkout connie/
 ```
 
 (That branch is force-updated as rulings land, so `fetch` before you build.)
+
+**Not in `/Users/dbox/repos/bdp-spec-mat`** — that is Lydia's working clone, sitting on
+`spec/core-v0.2` with uncommitted changes, and switching branches there would disturb her. It is
+also the canonical clone others add worktrees to. Use a clone of your own, or just use the server
+already running on 8793 — it is built from that branch and needs nothing from you.
 
 ```bash
 cd <your bdp clone>/conformance && BDP_REF_ADDR=127.0.0.1:8793 cargo run -p bdp-ref
