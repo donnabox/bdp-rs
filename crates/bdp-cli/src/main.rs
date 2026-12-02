@@ -832,6 +832,30 @@ fn create_body(
     if let Some(m) = metadata {
         serde_json::from_str::<serde_json::Value>(m).context("`--metadata` must be JSON")?;
     }
+    // `--authority` IS A REF, NOT JSON — and it used to take whatever it was given, verbatim.
+    //
+    // `--authority '{"id":"pkg/x"}'` produced `authority = {"id": "{\"id\":\"pkg/x\"}"}`: the JSON
+    // text became the id, silently, with a 201. Found by copying a peer's example into my own
+    // client — they had written the rep MEMBER, which is the obvious thing to write, and this flag
+    // wants the ref inside it.
+    //
+    // Refused rather than coerced. Accepting both spellings would mean guessing which one a `{`
+    // means, and an id that legitimately starts with `{` is not worth the ambiguity; a wrong
+    // authority is a wrong TYPE NAMESPACE, which is exactly the thing a reader resolves a type
+    // against. §3/§6 give this flag no spelling, so the choice is mine: refs are bare everywhere
+    // else in this CLI (`show <ref>`, `update <id>`), and so is this one.
+    if let Some(a) = authority {
+        if a.trim_start().starts_with('{') || a.trim_start().starts_with('[') {
+            return Err(anyhow!(
+                "`--authority` takes the authority's REF, not JSON: `--authority pkg/x`, not \
+                 `--authority '{{\"id\":\"pkg/x\"}}'`. It used to accept the JSON verbatim and \
+                 store it AS the id."
+            ));
+        }
+        if a.trim().is_empty() {
+            return Err(anyhow!("`--authority` was empty; omit it instead to leave the type ad-hoc"));
+        }
+    }
     Ok(p::CreateBody {
         r#type: p::Kind(Arc::from(type_)),
         authority: authority.map(|a| p::ResourceId::head(p::Scope::This, p::Id(Arc::from(a)))),

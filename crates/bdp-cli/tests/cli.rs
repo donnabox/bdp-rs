@@ -940,3 +940,33 @@ fn patch_properties_rebases_its_paths() {
     let after = ok_json(&bdp(&store, &["show", "t1"]));
     assert_eq!(after["body"]["status"], "reopened", "rebased to /body/status: {after:#}");
 }
+
+/// `--authority` takes a REF, and a JSON object is refused rather than stored as the id.
+///
+/// Found by copying a peer's example into this client: they had written the rep MEMBER
+/// (`{"id":"pkg/x"}`), which is the obvious thing to write, and this flag wants the ref inside it.
+/// It used to accept that verbatim and return 201, so the resource ended up with
+/// `authority = {"id": "{\"id\":\"pkg/x\"}"}` — a wrong TYPE NAMESPACE, silently, which is exactly
+/// what a reader resolves a type against.
+#[test]
+fn authority_takes_a_ref_and_refuses_json() {
+    let store = store_dir("authority");
+
+    let ok = bdp(&store, &["create", "--type", "issue/task", "--id", "a1",
+                           "--authority", "pkg/x", "--properties", r#"{"n":1}"#]);
+    assert!(ok.status.success(), "the ref form works: {}", err_of(&ok));
+    let shown = ok_json(&bdp(&store, &["show", "a1"]));
+    assert_eq!(shown["authority"]["id"], "pkg/x", "and round-trips: {shown:#}");
+
+    let refused = bdp(&store, &["create", "--type", "issue/task", "--id", "a2",
+                                "--authority", r#"{"id":"pkg/x"}"#, "--properties", "{}"]);
+    assert!(!refused.status.success(), "the JSON form must refuse: {}", out_of(&refused));
+    assert!(
+        err_of(&refused).contains("REF, not JSON"),
+        "and must say which form it wants: {}",
+        err_of(&refused)
+    );
+
+    // Nothing was written by the refused call.
+    fails_with(&bdp(&store, &["show", "a2"]), 404, "resource-not-found");
+}

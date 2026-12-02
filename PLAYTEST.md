@@ -48,11 +48,26 @@ Or remember it once and drop the flag:
 
 ## 4. An implementation in the bdp repo — read AND write, on port 8793
 
-Connie cut a combined branch for this: **`connie/caps-create-playtest`** at `fa99a792`, carrying
-both her capabilities-envelope fix (PR #494) and her create fix (PR #495). I built `bdp-ref` from
-it, so the fourth target is the repo's own implementation on a repo branch — no local patch and no
-merge of mine. It is running on **8793**, seeded with three tasks through ordinary conformant
-creates.
+Connie's combined branch **`connie/caps-create-playtest`**, now at `2cd5dc25`, carrying her
+capabilities-envelope fix (PR #494), her create fix (PR #495), AND Lydia's two rulings materialized.
+I built `bdp-ref` from it, so the fourth target is the repo's own implementation on a repo branch —
+no local patch and no merge of mine. It is running on **8793**, seeded with three tasks through
+ordinary conformant creates, each with an `authority` set.
+
+Lydia's two rulings, both verified here rather than relayed:
+
+- `/sys/capabilities` carries `storageClass: "intrinsic"` — and as a BARE STRING, which is the
+  form she ruled correct. (chris-bot emits `{"kind":"intrinsic"}`, the tagged form for a union WITH
+  payloads, which is why my cross-check still reds on chris-bot for it.)
+- `authority` is admit + store + echo on `create`, so a writer's authority round-trips:
+
+```bash
+./target/debug/bdp --scope http://127.0.0.1:8793 show seed-1 --include /authority --output-mode raw
+```
+
+**`--authority` takes a REF, not JSON** — `--authority pkg/x`, not `--authority '{"id":"pkg/x"}'`.
+Worth stating because it bit me: the JSON form used to be accepted verbatim and stored AS the id,
+silently, with a 201. It is refused now with a message naming the right form.
 
 ```bash
 ./target/debug/bdp --scope http://127.0.0.1:8793 list --output-mode text
@@ -76,16 +91,16 @@ To rebuild it yourself:
 git -C <your bdp clone> fetch origin && git -C <your bdp clone> checkout connie/caps-create-playtest
 ```
 
+(That branch is force-updated as rulings land, so `fetch` before you build.)
+
 ```bash
 cd <your bdp clone>/conformance && BDP_REF_ADDR=127.0.0.1:8793 cargo run -p bdp-ref
 ```
 
 **It is a playtest artifact, not a land candidate** — Connie's own flag, and worth repeating. The
-branch carries two shapes that are still with Lydia: the caps envelope (the `type` value, the
-`sys/capabilities` id/scope) and the create `WriteBody` (whether optional `authority` is admitted,
-the `kind == type` model). #494 and #495 land separately once she rules and you give the word, and
-if she moves a shape Connie updates both PRs and this branch. So treat what you see here as "what
-it looks like under the current reading", not as settled.
+branch materializes shapes that Lydia has now ruled but which have NOT landed to main: the caps
+envelope and the create `WriteBody` with `authority`. #494 and #495 land separately on your word.
+So what you see is the ruled shape running ahead of the merge, not something frozen.
 
 Two divergences remain on it, both of which were MY bugs earlier today and survive in her vintage
 because the subject is a vendored copy of my crates: ids come back with `"scope":"gate"` (an
