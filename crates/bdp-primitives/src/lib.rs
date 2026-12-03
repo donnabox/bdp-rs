@@ -1,17 +1,16 @@
 //! BDP primitives — the runtime-native Rust surface for a BDP **scope**.
 //!
 //! Distinct from the BDP JSON wire rep: real `ResourceId`/`Rev`/`Kind`, borrowed `&str` on the
-//! call side, `Bytes`-backed raw JSON, enums for the sums. Keyed off
-//! `agent-memory/bdp/nolinks/resource-model.md` §7 (2026-11-13).
+//! call side, `Bytes`-backed raw JSON, enums for the sums. Derived from the resource model (§7).
 //!
 //! This is the scope's READ + STATE-MUTATION interface. Namespace / well-known-name routing (the
 //! `/sys/` scheme, resolving a channel by name) lives ABOVE this layer.
 //!
-//! Shape (Donna): à la carte, NOT profiles. ONE trait (`BdpScope`); `get` is the only required
+//! Shape: à la carte, NOT profiles. ONE trait (`BdpScope`); `get` is the only required
 //! method, every other primitive defaults to `BdpResult::not_implemented()`, and a scope
 //! overrides what it supports. Trait methods return `BdpResult<T>` directly (no per-op aliases).
-//! `capabilities()` advertises the supported set; its per-op limit records are Shelly's draft,
-//! Lydia BDP-ifies them into the spec.
+//! `capabilities()` advertises the supported set; its per-op limit records are drafted here and
+//! folded into the spec once settled.
 //!
 //! v0.2.3 model (core.lumen §1.4): a resource splits into a uniform protocol
 //! ENVELOPE and a typed BODY — `rep<T>` is the envelope around `body: T`, and `Resource = rep<any>`.
@@ -299,7 +298,7 @@ pub enum Inception {
 }
 
 // =============================================================================
-// §3  BdpResult<T> — the common result envelope (Donna's design)
+// §3  BdpResult<T> — the common result envelope
 // =============================================================================
 
 /// Keep the payload `T` clean; park the noise beside it. `value` is `None` when the scope does
@@ -363,8 +362,8 @@ pub struct Filter(pub Vec<ListCondition>);
 
 /// The NINE addressable roots of a representation: EXACTLY the closed `rep<T>` envelope.
 ///
-/// Donna-ruled 2026-11-28 (gastownhall/bdp#468, `listCondition`), which replaced the four-name
-/// parenthetical this lane used to cite: *"the first segment names a root member: one of the
+/// Resolved 2026-11-28 (gastownhall/bdp#468, `listCondition`), which replaced the four-name
+/// parenthetical previously cited: *"the first segment names a root member: one of the
 /// resource's CLOSED envelope fields (`id`, `authority`, `type`, `body`, `metadata`, `provenance`,
 /// `createdAt`, `storageClass`, `retired`)"*, and *"The filterable roots are EXACTLY that closed
 /// envelope."*
@@ -390,12 +389,12 @@ pub const ADDRESSABLE_ROOTS: [&str; 9] = [
 impl Page {
     /// Reject `from` on a SNAPSHOT read. `from` is pull-only.
     ///
-    /// Donna-ruled 2026-11-28 (gastownhall/bdp#470, core.lumen:642): *"`from` (an Ordinal) applies
+    /// Resolved 2026-11-28 (gastownhall/bdp#470, core.lumen:642): *"`from` (an Ordinal) applies
     /// ONLY to a changefeed (`pull`) — a position in a monotonic stream. A SNAPSHOT read (`list` /
     /// `revisions` / `export` / stdlib `query`) has no stable ordinals, so it REJECTS `from` with
     /// `400` (`invalid-parameter`) and resumes only by `after` (a Cursor)."*
     ///
-    /// ONE HELPER FOR EVERY SNAPSHOT READ, because this lane had THREE different answers to the
+    /// ONE HELPER FOR EVERY SNAPSHOT READ, because the backends had THREE different answers to the
     /// same parameter and none of them was a refusal:
     ///   * `bdp-fs`'s `list` HONOURED it, as an index offset into the id list;
     ///   * `bdp-inmem` and `bdp-postgres` IGNORED it on `list`, returning the whole set;
@@ -428,12 +427,12 @@ impl Page {
 impl Filter {
     /// Reject a `FieldPath` whose FIRST SEGMENT is not one of [`ADDRESSABLE_ROOTS`].
     ///
-    /// RATIFIED 2026-11-28 (Donna, gastownhall/bdp#468) on both halves at once — the FAULT and the
+    /// RATIFIED 2026-11-28 (gastownhall/bdp#468) on both halves at once — the FAULT and the
     /// SET. A non-member first segment faults `invalid-parameter` (400), *"a malformed filter, not
     /// an unsatisfied one"*, and *"a scope MUST NOT resolve it against the body (so a filter on
     /// `["id"]` names the resource's identity, never a body member called `id`)"*.
     ///
-    /// The ruling went the way this lane did NOT predict, and the record is worth keeping straight:
+    /// The ruling went a way not predicted here, and the record is worth keeping straight:
     /// both silent options were live here and both were measured. `bdp-inmem` fell through to
     /// body-relative, so `["id"]` read a body member named `id` and a caller filtering on identity
     /// was **shadowed by payload content** — that one the ruling kills outright. `bdp-fs` navigated
@@ -531,7 +530,7 @@ pub struct Page {
     pub limit: Option<u32>,
 }
 
-/// Read projection (JSON Pointer paths). Shape shared with Lydia's `selector`; held opaque.
+/// Read projection (JSON Pointer paths). Shape shared with the spec's `selector`; held opaque.
 #[derive(Clone, Debug)]
 pub struct Selector(pub RawJson);
 
@@ -671,7 +670,7 @@ pub enum ChangeContent {
 // =============================================================================
 
 /// The expression `evaluate` is handed. Impl path targets `LumenAst` first (hybrid lower-to-SQL +
-/// in-memory); `BdpAst` is deferred/empirical (Lydia, 2026-11-13).
+/// in-memory); `BdpAst` is deferred/empirical (2026-11-13).
 #[derive(Clone, Debug)]
 pub enum Expr<'a> {
     BdpAst(BdpAst),
@@ -682,13 +681,13 @@ pub enum Expr<'a> {
     Other { kind: &'a str, body: RawJson },
 }
 
-/// Placeholder for Lydia's bounded query IR. Walk-op (for the eventual SQL lowering):
+/// Placeholder for the bounded query IR. Walk-op (for the eventual SQL lowering):
 /// `{ relationship: { prop?, family? }, direction: forward|reverse, depth: uint }` →
 /// `WHERE fromprop=prop AND/OR family=family`, pivot from/to by direction, recurse to depth.
 #[derive(Clone, Debug)]
 pub struct BdpAst(pub RawJson);
 
-/// Placeholder for Rachel's typed Lumen AST (the Rachel->Shelly seam).
+/// Placeholder for the typed Lumen AST.
 #[derive(Clone, Debug)]
 pub struct LumenAst(pub RawJson);
 
@@ -742,7 +741,7 @@ pub enum ExportRecord {
     End(ExportEnd),
 }
 
-/// The other half of Donna's projection ruling: **import refuses a labelled stream as a restore
+/// The other half of the projection ruling: **import refuses a labelled stream as a restore
 /// source** (2026-11-26).
 ///
 /// A `partial` export is a projection, and what it omits is invisible from inside it — a reader
@@ -758,8 +757,7 @@ pub enum ExportRecord {
 /// 400, which `import` declares. D.8's 400 row already covers a body that cannot serve the
 /// operation ("a truncated export"), and a labelled projection is that case rather than a limit
 /// (422) or an identity clash (409). NOT 409: whether `import` has a 409 of its own is still
-/// Donna's to rule, and answering under a status she has not settled is the thing this lane spent
-/// a day declining.
+/// unresolved, and answering under a status that is not yet settled is deliberately avoided here.
 pub fn reject_partial_restore(records: &[ExportRecord]) -> Result<(), BdpError> {
     if records.iter().any(|r| matches!(r, ExportRecord::Begin(b) if b.partial)) {
         return Err(BdpError::Unprocessable(
@@ -774,14 +772,14 @@ pub fn reject_partial_restore(records: &[ExportRecord]) -> Result<(), BdpError> 
 
 /// `select` on `export` is honored iff the scope ADVERTISES a selector, else refused.
 ///
-/// #461 (Lydia, 2026-11-27) gave `ExportCaps` a `selector` field and set the refusal at **400
+/// #461 (2026-11-27) gave `ExportCaps` a `selector` field and set the refusal at **400
 /// `invalid-parameter`**, not the `limit-exceeded` (422) this previously raised and not the CATR's
 /// looser 405. The reason is the capability-scope test that settled `/bdp/openapi`:
 /// `capability-not-supported` and its 405 are OPERATION-level — an un-offered primitive — while a
 /// **selector is a read parameter**, so an unsupported one is a parameter fault. Rides export's
 /// existing `[400]`, so no new fault row.
 ///
-/// (Donna has a keep-400-vs-405 confirm pending. Moving off 422 is right either way: both live
+/// (A keep-400-vs-405 confirm is pending. Moving off 422 is right either way: both live
 /// candidates differ from 422 in the same direction, so this is progress under both, and a flip
 /// is one constant here.)
 ///
@@ -880,7 +878,7 @@ pub fn reject_unsupported_selector(
     })
 }
 
-/// Donna's export-projection ruling (2026-11-26, option B) in ONE place.
+/// The export-projection ruling (2026-11-26, option B) in ONE place.
 ///
 /// Returns the `partial` label for the stream's [`ExportBegin`], or the refusal when the request
 /// combines a history export with a projection.
@@ -916,7 +914,7 @@ pub fn export_projection(
 #[derive(Clone, Debug)]
 pub struct ExportBegin {
     pub cursor: Cursor,
-    /// SELF-LABEL: this stream is a PROJECTION, not a faithful snapshot (Donna, 2026-11-26,
+    /// SELF-LABEL: this stream is a PROJECTION, not a faithful snapshot (2026-11-26,
     /// projection option B).
     ///
     /// `true` when a current-state export was narrowed by the op's own `where`/`select`. Such a
@@ -952,7 +950,7 @@ impl ExportRecord {
     /// after — "MUST NOT treat it as whole" is not satisfied by a refusal that has already
     /// written half the stream.
     ///
-    /// NOT PER DELIVERY. Lydia, on #432 (transport + import-resume), 2026-11-23: the obligation
+    /// NOT PER DELIVERY. Per #432 (transport + import-resume), 2026-11-23: the obligation
     /// attaches to the COMPLETED import. Resume's prefix-accept hands a reader a prefix on
     /// purpose, so a resuming reader acks intermediate chunks WITHOUT a terminator and calls this
     /// once, against the delivery that consumed `ExportEnd`. Calling it per chunk would refuse
@@ -965,11 +963,11 @@ impl ExportRecord {
     ///     at all.
     ///   * The terminator's `count` disagrees with the records it closes over. The spec says the
     ///     count is there to make a truncated file detectable, but says so in DESCRIPTION, so this
-    ///     is a reader being careful. Lydia is promoting it to normative in #432, where it defends
+    ///     is a reader being careful. It is being promoted to normative in #432, where it defends
     ///     the implicit record ordinal: two concatenated exports each end with a terminator and
     ///     give ambiguous stream positions, which is the blind spot the count covers.
     ///   * The stream carries a record AFTER the terminator. Refused here, demanded of nobody:
-    ///     Lydia reads the normative sentence as being about truncation, which this is not.
+    ///     the normative sentence is read as being about truncation, which this is not.
     pub fn check_terminated(records: &[Self]) -> Result<u64, String> {
         let declared = match records.last() {
             Some(Self::End(e)) => e.count,
@@ -1090,13 +1088,9 @@ pub enum PushResult {
 // Modelled field-for-field from rc1 (`33dc2f2e`): core.lumen#ImportAck / #ImportResult /
 // #ImportReport. Landed additively in `92c22db` and WIRED IN here.
 //
-// The flip was deliberately separate because `import`'s return and strategy types appear in three
-// files of `bdp-conformance`, another lane's crate under a single-writer line. Connie proposed the
-// sequencing that made it safe and Lydia approved it: this change lands on a SIDE BRANCH
-// (`shelly/import-ack`), never on `cleanroom-v023`, and she merges it into her branch while fixing
-// her three files in the same commit. So no shared branch is ever red and the single-writer line
-// holds. This branch IS red in `bdp-conformance` by construction — that is the handoff, not a
-// defect, and it is why the verification below excludes that crate.
+// The change was sequenced deliberately, because `import`'s return and strategy types also appear
+// in three files of the `bdp-conformance` crate. Updating them is therefore a cross-crate change
+// that has to land together with those three files rather than leaving a shared build red.
 //
 // Four things moved together, because none of them is coherent without the others:
 //   1. `BdpScope::import` returns `ImportAck` instead of a terminal report.
@@ -1156,7 +1150,7 @@ pub struct ImportReport {
 
 /// One rejected record in [`ImportReport`], KEYED ON ITS STREAM POSITION.
 ///
-/// Donna ruled the key (2026-11-26): the `ordinal`, with `id`/`revision` carried as CONTEXT. The
+/// The key was ruled (2026-11-26): the `ordinal`, with `id`/`revision` carried as CONTEXT. The
 /// grounds are visible in the surrounding types rather than being a preference — `accepted_through`
 /// is an ordinal, resume re-offers from `accepted_through + 1`, and [`ImportResult::Conflicted`]
 /// already keys on `ordinal`. So the ordinal is the coordinate the whole import protocol already
@@ -1231,8 +1225,8 @@ pub struct ImportStrategy {
 }
 
 // =============================================================================
-// §8  Capabilities — supported ops + limits. Shelly drafts & iterates these records; Lydia
-//     BDP-ifies them into the spec once settled. First cut, pending spec.
+// §8  Capabilities — supported ops + limits. These records are drafted and iterated here, then
+//     folded into the spec once settled. First cut, pending spec.
 // =============================================================================
 
 // ---- scope-wide traits: the `ScopeCapabilities` record (core.lumen#ScopeCapabilities) ----------
@@ -1406,7 +1400,7 @@ pub struct ExportCaps {
     pub revisions: bool,
     /// Whether this scope honors `select` on `export`.
     ///
-    /// Added by #461 (Lydia, ruling (a), 2026-11-27). Until it existed, `ExportCaps` was
+    /// Added by #461 (ruling (a), 2026-11-27). Until it existed, `ExportCaps` was
     /// `{ revisions }` alone, so a scope could not SAY whether it projected — and a scope that
     /// did not had to refuse while claiming an advertised absence it had no field to advertise.
     /// The three sibling records (`GetCaps`, `ResolveCaps`, `ListCaps`) each carry their own
@@ -1426,8 +1420,8 @@ pub struct CreateCaps {
     /// Whether `create` honors an `Idempotency-Key` header — a replay within a scope-defined
     /// window returns the ORIGINAL created ref, never a second resource and never `identity-taken`.
     ///
-    /// gastownhall/bdp#470 C3 (Donna-ruled 2026-11-28, core.lumen:1085). ADVERTISED FALSE by every
-    /// scope in this lane, which the ruling permits outright: *"A scope that does not advertise it
+    /// gastownhall/bdp#470 C3 (ruled 2026-11-28, core.lumen:1085). ADVERTISED FALSE by every
+    /// scope here, which the ruling permits outright: *"A scope that does not advertise it
     /// MAY ignore the header (best-effort)."* So the field exists to make the advertisement
     /// truthful rather than absent, and ignoring the header is a conformant answer today.
     ///
@@ -1435,15 +1429,15 @@ pub struct CreateCaps {
     /// `BdpScope::create` has no parameter to carry the key, so a scope here could not see it even
     /// if it wanted to honor it.
     ///
-    /// THE CARRIER IS SPECIFIED, and I first wrote this comment saying it was an open design
-    /// question for the trait surface — Lydia corrected it and she is right. `command create`
+    /// THE CARRIER IS SPECIFIED, correcting an earlier note here that called it an open design
+    /// question for the trait surface. `command create`
     /// gained `idempotencyKey?: IdempotencyKey` as its last parameter (`IdempotencyKey is string`),
     /// lowered from the `Idempotency-Key` header by its own openapi annotation, and the replay
     /// WINDOW is explicitly scope-defined, so it needs no spec surface at all. The trait change is
     /// therefore MECHANICAL — thread `Option<IdempotencyKey>` onto `create` and key per-scope
     /// replay state on it — not a question about what shape the carrier should take.
     ///
-    /// So what is open is only WHETHER TO BUILD the honoring for rc3, which is Donna's call. The
+    /// So what is open is only WHETHER TO BUILD the honoring for rc3. The
     /// spec side is complete either way; this `false` is the truthful advertisement until it is
     /// built, not a placeholder for an undecided design. (#470 is OPEN as this is written, so the
     /// carrier is specified in a PR rather than on main.)
@@ -1529,7 +1523,7 @@ pub struct CallCaps { pub async_supported: bool }
 /// it, `get` reads it", and the overlay is "resolution, not an operation … The primitives are
 /// unchanged; only id resolution carries the extra hop." So presence ⇒ a bare scope-root id naming
 /// an Alias resolves THROUGH it inside `get`/`put`/`patch`/`delete`. There is no method to
-/// implement, which is why `resolve_alias` is gone (Donna, 2026-11-24: resolve "was no longer
+/// implement, which is why `resolve_alias` is gone (2026-11-24: resolve "was no longer
 /// needed once we added the sys/aliases prefix to work with an alias explicitly rather than just
 /// having it autoresolve").
 ///
@@ -1559,7 +1553,7 @@ pub enum BdpError {
     /// THIS USED TO CITE A `PrimitiveCapabilities::Tombstones` VARIANT THAT DOES NOT EXIST — a
     /// rustdoc link resolving to nothing, on the sentence that decides 410-versus-404. bdp#416
     /// replaced that per-primitive capability with id permanence alone (applied here in `1bc1ab2`)
-    /// and the prose was left pointing at the retired name. Connie found it by trying to gate
+    /// and the prose was left pointing at the retired name. It was found by trying to gate
     /// conformance cases on it and finding nothing there.
     ///
     /// Worth recording how it survived: `cargo build` does not check intra-doc links, so this was
@@ -1571,7 +1565,7 @@ pub enum BdpError {
     /// id-taken handler: a `create` fail-if-exists collision; a `create`/`put` over an id that was
     /// used and RETIRED (deletion is terminal — no resurrection); and, when `aliases` is advertised,
     /// a name held by a live alias. An EXISTENCE conflict, NOT a declared Types constraint, so it
-    /// carries its own code, never `constraint-violation` (Lydia §71). Distinct from
+    /// carries its own code, never `constraint-violation` (spec §71). Distinct from
     /// `RevisionMismatch` (optimistic concurrency) and a declared uniqueness constraint.
     /// Wire: 409 `identity-taken`.
     IdentityTaken(ResourceId),
@@ -1591,7 +1585,7 @@ pub enum BdpError {
     /// Added so a BACKEND can raise it. It was previously reachable only from the HTTP layer's
     /// `bad_param`, which meant a trait-level caller — the conformance grid, an embedder — could
     /// not be told that a parameter value was invalid, only that something was unprocessable.
-    /// Lydia's `FieldPath` adjudication needs exactly this distinction (2026-11-27).
+    /// The `FieldPath` adjudication needs exactly this distinction (2026-11-27).
     InvalidParameter { param: String, detail: String },
     Unprocessable(String),
     /// The op IS advertised, and this request is past a NUMERIC bound it advertises — a rejection
@@ -1609,21 +1603,12 @@ pub enum BdpError {
     /// 422 iff SHRINKING the request fixes it — which is what evicts this family; **ae703386**
     /// (2026-11-27 10:08 -0800) then chose between the two remaining codes, 405 for an un-offered
     /// PRIMITIVE and 400 `invalid-parameter` for an advertised-false OPTION on an offered one.
-    /// `ae703386` mentions 422 zero times. Connie measured that and corrected me.
+    /// `ae703386` mentions 422 zero times.
     ///
-    /// NEITHER IS ATTRIBUTED TO A PERSON HERE, AND I HAD BOTH AS "Donna" UNTIL NOW. The fleet
-    /// commits under ONE shared account, so both carry `author: Donna Box <dbox@boxenllc.com>` and
-    /// that field is evidence of nothing — it reads the same for anyone's work. The checkable
-    /// provenance is the BRANCH and the PR: both arrived through **PR #460** from
-    /// `gastownhall/lydia/rc3-vocab-405-422`, which points at Lydia, not Donna. I reported these to
-    /// the owner several times as "your own commit, authored this morning"; that was the author
-    /// field talking.
+    /// BOTH CHANGES ARRIVED THROUGH **PR #460**. Cite the sha, the PR and the normative line — all
+    /// three checkable by anyone — rather than a commit's author field, which is not reliable
+    /// provenance for who decided what.
     ///
-    /// So cite the sha, the PR and the normative line — all three checkable by anyone — and never
-    /// the author name. Under a shared account "check who wrote it" returns the owner's name for
-    /// someone else's inference, which is worse than returning nothing because it reads as
-    /// corroboration. Connie withdrew an attribution of exactly this shape that was about to
-    /// reverse a live ruling, and told me to check mine.
     /// Together they settle the register on the FIXABILITY axis: an advertised-false or
     /// out-of-vocabulary
     /// OPTION on an offered primitive is `400 invalid-parameter`, because no smaller request
@@ -1655,9 +1640,9 @@ pub enum BdpError {
     /// `git grep -E`, and it returns silently empty at the step after you believe you validated
     /// it. In `git grep` use `-P`, `[[:space:]]`, or a fixed string.
     ///
-    /// Both failures were caught by Connie pushing back, not by me — and my first write-up of the
-    /// second one said "POSIX ERE has no `\s`", which is false and would have pointed a reader at
-    /// the wrong tool. Enumerate declarations and read them.
+    /// A note worth keeping: an early write-up of the second failure claimed "POSIX ERE has no
+    /// `\s`", which is false and would have pointed a reader at the wrong tool. Enumerate
+    /// declarations and read them.
     ///
     /// The variant, its wire mapping and the client's inverse map are kept because the obligation
     /// is real as soon as a scope advertises a numeric cap — but it is advertise-side only today.
@@ -1704,7 +1689,7 @@ pub trait BdpScope: Send + Sync {
     /// TRANSPORT-DEPENDENT: every `protocol` and `mixed` subject refused correctly while `direct`
     /// accepted and ignored. `Subject` is a blanket impl over this trait precisely so in-process
     /// driving is supported, so a guarantee like this has to live at the trait. This is the same
-    /// defect `revisions` had and the same fix — bdp-rs#5, found by Connie on one store behind two
+    /// defect `revisions` had and the same fix — bdp-rs#5, found on one store behind two
     /// transports, which a direct-only suite would have found and a protocol-only suite would have
     /// called conformant.
     ///
@@ -1712,7 +1697,7 @@ pub trait BdpScope: Send + Sync {
     /// `ListCaps.selector` from this scope's own advertisement rather than restating today's value
     /// of it: a scope that later advertises one stops refusing by changing its capabilities.
     ///
-    /// THE RETURN SHAPE IS NOW THE SPEC'S, not this lane's reading of it. This returned
+    /// THE RETURN SHAPE IS NOW THE SPEC'S, not an earlier reading of it. This returned
     /// `Vec<ResourceId>` — pinned refs — and the doc here recorded the element type as an open
     /// question, on the grounds that `revisions` is declared "list-shaped like `list`" and its
     /// `select` "controls payload (ids-only vs full representations)", which reads as though refs
@@ -1744,8 +1729,8 @@ pub trait BdpScope: Send + Sync {
         Ok(BdpResult::not_implemented())
     }
 
-    // `resolve_alias` WAS HERE, and it is gone rather than deprecated. Donna, 2026-11-24: resolve
-    // "was no longer needed once we added the sys/aliases prefix to work with an alias explicitly
+    // `resolve_alias` WAS HERE, and it is gone rather than deprecated. Per the 2026-11-24 ruling:
+    // resolve "was no longer needed once we added the sys/aliases prefix to work with an alias explicitly
     // rather than just having it autoresolve." An alias is an ordinary bead at
     // `sys/aliases/{name}`, so reading one is `get` on that id and enumerating them is `list` over
     // that prefix — both already here. See [`AliasCaps`] for what the capability now means.
@@ -1764,7 +1749,7 @@ pub trait BdpScope: Send + Sync {
 
     /// pull — a general channel (already-resolved ref); its events are the channel's own type.
     ///
-    /// Donna ruled the breadth (2026-11-26): `pull` advertises the OPERATION, not a channel
+    /// The breadth was ruled (2026-11-26): `pull` advertises the OPERATION, not a channel
     /// inventory — a changefeed-only scope offering `pull` is COMPLETE, and which channels exist
     /// is discovered per-channel. So a scope that advertises `pull` must not answer
     /// `not_implemented` for a channel it does not hold: that would contradict its own capability
@@ -2090,7 +2075,7 @@ mod tests {
         assert!(!ack.complete, "ExportEnd was not consumed on this call");
     }
 
-    /// `export_projection` CARRIES A DONNA RULING AND HAD NO DIRECT TEST — three callers, pinned
+    /// `export_projection` CARRIES A RULING AND HAD NO DIRECT TEST — three callers, pinned
     /// through ONE of them.
     ///
     /// THE FIRST VERSION OF THIS COMMENT SAID "zero coverage", AND THAT WAS WRONG. The ruling's
@@ -2117,7 +2102,7 @@ mod tests {
     /// not the records' shape. "A complete payload labelled partial" is therefore not a defect
     /// here; it is the flag working.
     ///
-    /// Donna's ruling, 2026-11-26 (option B), is what the first arm enforces: history + any
+    /// The ruling, 2026-11-26 (option B), is what the first arm enforces: history + any
     /// narrowing is REFUSED rather than labelled, because a narrowed history cannot say which
     /// revisions it omitted. Both narrowings must refuse, which is the pairing a test over one of
     /// them would miss.
