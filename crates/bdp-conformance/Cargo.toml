@@ -17,8 +17,7 @@ publish = false
 # In-tree deps only.
 #
 # NO SPEC PIN HERE. Provenance is recorded per-site instead: a sha, a PR and a normative line, at
-# the place that relies on it rather than pinned once for the whole workspace. See
-# ../bdp-protocol/PIN.md.
+# the place that relies on it rather than pinned once for the whole workspace.
 [dependencies]
 bdp-primitives = { path = "../bdp-primitives" }
 # The wire transport and fs are OPTIONAL, gated by `full-grid`, so the DEFAULT build stays a

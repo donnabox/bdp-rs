@@ -622,7 +622,7 @@ pub enum Write {
 ///
 /// (The former `WriteResult { reference, created, op }` was removed: the wire returns only the
 /// pinned ref, so `created`/`op` had no body home and a `RemoteScope` could not reproduce them —
-/// breaking the "RemoteScope IS a BdpScope" invariant. See `bdp-protocol/RECONCILE.md` §1.)
+/// breaking the "RemoteScope IS a BdpScope" invariant.)
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChangeOp { Create, Update, Delete }
 
@@ -1612,7 +1612,7 @@ pub enum BdpError {
     /// Together they settle the register on the FIXABILITY axis: an advertised-false or
     /// out-of-vocabulary
     /// OPTION on an offered primitive is `400 invalid-parameter`, because no smaller request
-    /// succeeds — the caller omits the option. `bdp-protocol/LIMIT-EXCEEDED.md` (approved
+    /// succeeds — the caller omits the option. An earlier analysis (approved
     /// 2026-11-14) argued the opposite on the word "adjust" and is superseded for that family;
     /// its membership test was the one word this turned on.
     ///
