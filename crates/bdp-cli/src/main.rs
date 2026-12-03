@@ -298,6 +298,12 @@ enum Cmd {
         /// have emitted a usable cursor since the `after` fix, and nothing on this side spent it.
         #[arg(long)]
         cursor: Option<String>,
+        /// Follow the cursor to EXHAUSTION — fetch every page and print them as one list, instead
+        /// of a single window. `--limit` becomes the pump's page size. The page-pump of
+        /// `bdp-cli.md` §5 / feedback #8: `--cursor` exposes resume, `--all` drives it. Starts at
+        /// `--cursor` when given. Stops at `head` (a snapshot carries no cursor there).
+        #[arg(long)]
+        all: bool,
         #[command(flatten)]
         read: ReadArgs,
     },
@@ -367,6 +373,13 @@ enum Cmd {
         force: bool,
         #[command(flatten)]
         guards: GuardArgs,
+        // HELD, not surfaced yet (feedback #6 coverage gaps, deliberately excluded):
+        //   --dry-run → DeleteResult.dryRun: the wire carries it, but `BdpScope::delete` takes
+        //     only (target, Guards) here — surfacing it needs a trait+backend param across every
+        //     impl (conformance-grid risk), not a CLI-only change. Scoped to Shelly/Donna.
+        //   --cascade → delete's cascade disposition: GATED on the held delete-referential-
+        //     integrity wire PR gastownhall/bdp#515 (cascade|dangle). A `--cascade` flag would
+        //     presuppose that unresolved wire decision; do NOT add until #515 lands.
     },
     /// apply — one atomic write-set from a JSON file. NOT a protocol operation: `batch` is deferred,
     /// so this file shape is CLI-LOCAL and will change when the spec settles.
@@ -389,9 +402,22 @@ enum Cmd {
         /// when the file has to be read by something that checks.
         #[arg(long = "scope-url")]
         scope_url: Option<String>,
+        /// Resume AFTER this cursor — the `cursor` a previous `--limit`ed export printed.
+        /// `ReadRequest.after`. A snapshot read resumes only by cursor, never by `--from`.
+        #[arg(long)]
+        cursor: Option<String>,
     },
     /// changes — the scope changefeed.
-    Changes { #[arg(long, short = 'n')] limit: Option<u32> },
+    Changes {
+        #[arg(long, short = 'n')]
+        limit: Option<u32>,
+        /// Resume AFTER this cursor — the `cursor` a previous page printed. `ReadRequest.after`.
+        #[arg(long, conflicts_with = "from")]
+        cursor: Option<String>,
+        /// Start at a known changefeed ordinal — `ReadRequest.from`.
+        #[arg(long)]
+        from: Option<u64>,
+    },
     /// scope — the discovery document: the per-primitive set under `core` and the scope-wide
     /// traits (`revisionModel`, `idModel`) under `scope`. Worth reading first: it says whether a
     /// guard, a pinned read, or a 410-on-retired will be honored.
@@ -442,6 +468,15 @@ enum Cmd {
         channel: Option<String>,
         #[arg(long, short = 'n')]
         limit: Option<u32>,
+        /// Resume AFTER this cursor — the `cursor` a previous pull printed. `ReadRequest.after`.
+        /// Mutually exclusive with `--from` (the spec faults `400` if both are given).
+        #[arg(long, conflicts_with = "from")]
+        cursor: Option<String>,
+        /// Start at a known ordinal in the changefeed — `ReadRequest.from`. Changefeed-only: a
+        /// snapshot read has no stable ordinals, so this is valid on `pull`/`changes`, not on
+        /// `list`/`revisions`/`export`.
+        #[arg(long)]
+        from: Option<u64>,
     },
     /// push — append events to a sink channel.
     Push {
@@ -477,6 +512,19 @@ enum Cmd {
         /// first attempt used, or the scope has no way to tell a retry from a second call.
         #[arg(long)]
         idempotency_key: Option<String>,
+        /// Correlate this call to an initiating cause — `Request.causedBy` (a `Cause` token,
+        /// core.lumen#Request). Propagated unchanged down a causal chain; set it to attribute this
+        /// call to work a prior initiation set off.
+        #[arg(long = "caused-by")]
+        caused_by: Option<String>,
+        /// Name the parent call — `Request.calledBy` (a `CallId` token). The diagnostic-tier edge
+        /// up the call tree, distinct from `causedBy` (initiation) and the transaction.
+        #[arg(long = "called-by")]
+        called_by: Option<String>,
+        /// Caller metadata as a JSON object — `Request.metadata`. The caller's own annotations on
+        /// the request, carried through to provenance; must be a JSON object.
+        #[arg(long)]
+        metadata: Option<String>,
     },
     /// cancel — settle a running `AsyncResult` as canceled. Runs NO compensation: effects the
     /// operation already produced are not undone.
@@ -658,6 +706,20 @@ async fn serve<S: BdpScope>(scope: S, bind: &str, store_hint: Option<&str>) -> R
 
 /// `store` is the `--store` string, needed only by `export`: `ExportBegin.scope` is an absolute
 /// HTTP URL, and for a `remote:` store that URL is the address being driven.
+/// Decode a `--cursor` value into a `Cursor`. Base64url is the encoding every paged read PRINTS
+/// (`list`/`revisions`/`export`/`pull`), so the value a caller pastes back is the value it was
+/// handed — one spelling across local and remote stores. Shared by every resumable read.
+fn decode_cursor(c: Option<&str>) -> Result<Option<p::Cursor>> {
+    c.map(|c| {
+        bdp_protocol::http::b64url_decode(c)
+            .map(|b| p::Cursor(Bytes::from(b)))
+            .ok_or_else(|| {
+                anyhow!("`--cursor` is not a valid cursor: pass back the `cursor` a previous page printed, unchanged")
+            })
+    })
+    .transpose()
+}
+
 async fn run_cmd<S: BdpScope>(scope: &S, cmd: Cmd, store: &str) -> Result<()> {
     match cmd {
         // Both are handled in `main` before a store is opened; named rather than wildcarded so
@@ -684,40 +746,61 @@ async fn run_cmd<S: BdpScope>(scope: &S, cmd: Cmd, store: &str) -> Result<()> {
                 Err(e) => Err(be(e)),
             }
         }
-        Cmd::List { r#where, limit, cursor, read } => {
+        Cmd::List { r#where, limit, cursor, all, read } => {
             let filter = match &r#where {
                 Some(s) => parse_filter(s).context("`--where`")?,
                 None => p::Filter::default(),
             };
-            // Base64url, THE ENCODING THIS COMMAND PRINTS, so the value a caller pastes back is
-            // the value it was handed. `Cursor` is "opaque" in the spec and the HTTP binding
-            // already encodes it this way, so a cursor from a remote scope and one from a local
-            // store are the same string to a script either way.
-            let after = match cursor.as_deref() {
-                Some(c) => Some(p::Cursor(Bytes::from(
-                    bdp_protocol::http::b64url_decode(c).ok_or_else(|| {
-                        anyhow!("`--cursor` is not a valid cursor: pass back the `cursor` a previous page printed, unchanged")
-                    })?,
-                ))),
-                None => None,
-            };
             let pr = read.projection()?;
             let server_side = resolve_projection(scope, &pr, p::SelectorSite::List)?;
-            let page = p::Page { after, from: None, limit };
-            // The selector goes DOWN when the scope advertises one and is applied HERE when it does
-            // not — §5's two halves. `print_refs` is what this path
-            // prints, which is consistent with `list` returning refs today.
-            match scope.list(&filter, None, page).await {
-                Ok(res) if res.not_implemented => unimpl("list"),
-                Ok(res) => {
-                    let mut v = page_value(res.value.unwrap_or_default(), &res.protocol)?;
-                    if server_side.is_none() {
-                        project_page(&mut v, &pr);
+            if !all {
+                // One window — the cursor (base64url, the encoding this command prints) resumes
+                // where a previous page left off. The selector goes DOWN when the scope advertises
+                // one and is applied HERE when it does not — §5's two halves.
+                let page = p::Page { after: decode_cursor(cursor.as_deref())?, from: None, limit };
+                return match scope.list(&filter, None, page).await {
+                    Ok(res) if res.not_implemented => unimpl("list"),
+                    Ok(res) => {
+                        let mut v = page_value(res.value.unwrap_or_default(), &res.protocol)?;
+                        if server_side.is_none() {
+                            project_page(&mut v, &pr);
+                        }
+                        print_read(&v, read.output_mode)
                     }
-                    print_read(&v, read.output_mode)
-                }
-                Err(e) => Err(be(e)),
+                    Err(e) => Err(be(e)),
+                };
             }
+            // `--all`: pump the cursor to exhaustion and print ONE combined list. `--limit` is the
+            // per-page window; each page's own `cursor` drives the next fetch. A snapshot at head
+            // carries no cursor, which ends the loop; the same-cursor guard defends against a
+            // non-conformant store that would otherwise never advance.
+            let mut after_str = cursor.clone();
+            let mut items: Vec<serde_json::Value> = Vec::new();
+            loop {
+                let page = p::Page { after: decode_cursor(after_str.as_deref())?, from: None, limit };
+                match scope.list(&filter, None, page).await {
+                    Ok(res) if res.not_implemented => return unimpl("list"),
+                    Ok(res) => {
+                        let mut v = page_value(res.value.unwrap_or_default(), &res.protocol)?;
+                        if server_side.is_none() {
+                            project_page(&mut v, &pr);
+                        }
+                        if let Some(arr) = v.get("items").and_then(|i| i.as_array()) {
+                            items.extend(arr.iter().cloned());
+                        }
+                        let head = v.get("head").and_then(|h| h.as_bool()).unwrap_or(true);
+                        let next = v.get("cursor").and_then(|c| c.as_str()).map(str::to_string);
+                        match next {
+                            Some(c) if !head && Some(&c) != after_str.as_ref() => after_str = Some(c),
+                            _ => break,
+                        }
+                    }
+                    Err(e) => return Err(be(e)),
+                }
+            }
+            // One page at head: all items, no resume cursor.
+            let combined = serde_json::json!({ "items": items, "head": true });
+            print_read(&combined, read.output_mode)
         }
         Cmd::Create { type_, authority, id, mods } => {
             mods.check(Verb::Create)?;
@@ -785,12 +868,12 @@ async fn run_cmd<S: BdpScope>(scope: &S, cmd: Cmd, store: &str) -> Result<()> {
                 Err(e) => Err(be(e)),
             }
         }
-        Cmd::Export { r#where, revisions, limit, scope_url } => {
+        Cmd::Export { r#where, revisions, limit, scope_url, cursor } => {
             let filter = match &r#where {
                 Some(s) => parse_filter(s).context("`--where`")?,
                 None => p::Filter::default(),
             };
-            let page = p::Page { after: None, from: None, limit };
+            let page = p::Page { after: decode_cursor(cursor.as_deref())?, from: None, limit };
             match scope.export(&filter, None, revisions, page).await {
                 Ok(res) if res.not_implemented => unimpl("export"),
                 Ok(res) => {
@@ -821,8 +904,8 @@ async fn run_cmd<S: BdpScope>(scope: &S, cmd: Cmd, store: &str) -> Result<()> {
                 Err(e) => Err(be(e)),
             }
         }
-        Cmd::Changes { limit } => {
-            let page = p::Page { after: None, from: None, limit };
+        Cmd::Changes { limit, cursor, from } => {
+            let page = p::Page { after: decode_cursor(cursor.as_deref())?, from: from.map(p::Ordinal), limit };
             match scope.changes(page.clone(), None, None).await {
                 // THE CHANGEFEED MOVED CAPABILITY NAMES, SO THE CLIENT NEGOTIATES INSTEAD OF
                 // ASSUMING. A scope that advertises `pull` rather than `changes` — every remote
@@ -969,12 +1052,12 @@ async fn run_cmd<S: BdpScope>(scope: &S, cmd: Cmd, store: &str) -> Result<()> {
             println!("{}", serde_json::to_string_pretty(&out)?);
             Ok(())
         }
-        Cmd::Pull { channel, limit } => {
+        Cmd::Pull { channel, limit, cursor, from } => {
             let channel = match channel {
                 Some(c) => rid_of(&c, None),
                 None => p::ResourceId::head(p::Scope::This, p::Id(p::CHANGEFEED_ID.into())),
             };
-            let page = p::Page { after: None, from: None, limit };
+            let page = p::Page { after: decode_cursor(cursor.as_deref())?, from: from.map(p::Ordinal), limit };
             match scope.pull(&channel, page, None, None).await {
                 Ok(res) if res.not_implemented => unimpl("pull"),
                 Ok(res) => {
@@ -1018,7 +1101,7 @@ async fn run_cmd<S: BdpScope>(scope: &S, cmd: Cmd, store: &str) -> Result<()> {
                 Err(e) => Err(be(e)),
             }
         }
-        Cmd::Call { operation, args, mode, principal, idempotency_key } => {
+        Cmd::Call { operation, args, mode, principal, idempotency_key, caused_by, called_by, metadata } => {
             let is_async = match mode.as_str() {
                 "sync" => false,
                 "async" => true,
@@ -1051,6 +1134,23 @@ async fn run_cmd<S: BdpScope>(scope: &S, cmd: Cmd, store: &str) -> Result<()> {
                 req["provenance"] = serde_json::json!({
                     "principals": [ { "id": who } ],
                 });
+            }
+            // The caller-settable correlation + annotation members of core.lumen#Request. Set only
+            // when given, so an unset flag leaves the field absent (the wire treats absent as
+            // "unknown", not a value).
+            if let Some(c) = &caused_by {
+                req["causedBy"] = serde_json::Value::String(c.clone());
+            }
+            if let Some(c) = &called_by {
+                req["calledBy"] = serde_json::Value::String(c.clone());
+            }
+            if let Some(m) = &metadata {
+                let v: serde_json::Value =
+                    serde_json::from_str(m).context("`--metadata` must be a JSON object")?;
+                if !v.is_object() {
+                    return Err(anyhow!("`--metadata` must be a JSON object"));
+                }
+                req["metadata"] = v;
             }
             let request = p::Request(p::RawJson(Bytes::from(serde_json::to_vec(&req)?)));
             match scope.call(&rid_of(&operation, None), request).await {
