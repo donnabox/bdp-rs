@@ -267,7 +267,11 @@ enum Cmd {
     /// the two front ends being one trait is the claim this binary demonstrates. Flagged as a
     /// surface question rather than silently settled.
     Serve {
-        #[arg(long, default_value = "127.0.0.1:8080")]
+        /// Where to bind. Defaults to the client's own `DEFAULT_SCOPE` (`127.0.0.1:8787`) so
+        /// `bdp serve` then a bare `bdp` meet with no `--scope` or `connect`, and so it matches
+        /// `bdp-ref`'s default. A local `--store` backend is a BACKEND, not a scope: the scope
+        /// URI the client reaches exists only once this command serves it over HTTP.
+        #[arg(long, default_value = "127.0.0.1:8787")]
         bind: String,
     },
     /// get — read a resource (optionally a pinned `--revision`).
@@ -606,12 +610,17 @@ async fn run() -> Result<()> {
     let backend = open_store(&target).await?;
     if let Cmd::Serve { bind } = cli.cmd {
         return match backend {
-            Backend::InMem(s) => serve(s, &bind).await,
-            Backend::Fs(s) => serve(s, &bind).await,
-            Backend::Pg(s) => serve(s, &bind).await,
+            Backend::InMem(s) => serve(s, &bind, None).await,
+            Backend::Fs(s) => serve(s, &bind, None).await,
+            // `serve` does not migrate the backing store; a fresh pg db needs its schema first.
+            // Surfaced, not silently failed at the first write.
+            Backend::Pg(s) => serve(s, &bind, Some(
+                "note: this does not migrate the store; a fresh postgres db needs \
+                 crates/bdp-postgres/migrations/0001_init.sql applied first",
+            )).await,
             // Serving a remote store makes this a proxy. It works — `RemoteScope` is a `BdpScope`
             // like any other — and the grid's Mixed column is exactly that shape.
-            Backend::Remote(s) => serve(s, &bind).await,
+            Backend::Remote(s) => serve(s, &bind, None).await,
         };
     }
     // Dispatch is generic over the trait — one command implementation, any backend, local or
@@ -625,7 +634,7 @@ async fn run() -> Result<()> {
     }
 }
 
-async fn serve<S: BdpScope>(scope: S, bind: &str) -> Result<()> {
+async fn serve<S: BdpScope>(scope: S, bind: &str, store_hint: Option<&str>) -> Result<()> {
     let listener = tokio::net::TcpListener::bind(bind)
         .await
         .with_context(|| format!("binding {bind}"))?;
@@ -633,6 +642,10 @@ async fn serve<S: BdpScope>(scope: S, bind: &str) -> Result<()> {
     // stderr, so stdout stays machine-readable for anything piping this process.
     eprintln!("serving BDP {} on http://{addr}", bdp_protocol::server::BDP_VERSION);
     eprintln!("  discovery: GET http://{addr}/  ·  capabilities: GET http://{addr}/sys/capabilities");
+    eprintln!("  connect with: bdp connect http://{addr}");
+    if let Some(hint) = store_hint {
+        eprintln!("  {hint}");
+    }
     bdp_protocol::Server::new(scope)
         .with_public_base(format!("http://{addr}"))
         .serve(listener)
