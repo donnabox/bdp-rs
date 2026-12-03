@@ -53,6 +53,19 @@ impl PgScope {
         Ok(Self { client, scope_name: scope_name.into() })
     }
 
+    /// Apply the schema migrations. Every statement is `create ... if not exists`, so this is
+    /// idempotent: a fresh database self-initializes, an already-migrated one is untouched. Lets
+    /// the scope be stood up (e.g. by the server binary) without an out-of-band migration step.
+    pub async fn migrate(&self) -> Result<(), BdpError> {
+        for sql in [
+            include_str!("../migrations/0001_init.sql"),
+            include_str!("../migrations/0002_runs.sql"),
+        ] {
+            self.client.batch_execute(sql).await.map_err(be)?;
+        }
+        Ok(())
+    }
+
     fn scope_str(&self, s: &Scope) -> String {
         match s {
             Scope::This => self.scope_name.clone(),

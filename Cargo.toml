@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/bdp-primitives",
     "crates/bdp-postgres",
+    "crates/bdp-serve",
     "crates/bdp-fs",
     "crates/bdp-protocol",
     "crates/bdp-terminus",

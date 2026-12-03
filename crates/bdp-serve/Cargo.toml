@@ -1,0 +1,23 @@
+[package]
+name = "bdp-serve"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+# Composition root for the postgres playtest lane: stands the `bdp-protocol` HTTP `Server`
+# over a `bdp-postgres` `PgScope`, self-migrating the database on start. This is the runnable
+# server the CLI (or any `RemoteScope` client) drives end-to-end. Layering: a backend crate
+# never depends on the protocol; the wiring lives here.
+
+[[bin]]
+name = "bdp-serve"
+path = "src/main.rs"
+
+[dependencies]
+bdp-primitives = { path = "../bdp-primitives" }
+bdp-protocol = { path = "../bdp-protocol" }
+bdp-postgres = { path = "../bdp-postgres" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net"] }
+
+[dev-dependencies]
+bytes = "1"
