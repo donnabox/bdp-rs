@@ -3,7 +3,7 @@
 //! server loop(s), exactly as `bdp-protocol`'s round-trip test does — so the trait's non-`Send`
 //! futures are never required to be `Send`.
 //!
-//! Since Portia's capability-proxying fix, `RemoteScope::connect` fetches the server's real
+//! Since the capability-proxying fix, `RemoteScope::connect` fetches the server's real
 //! `capabilities()` over the wire (the discovery endpoint) — so the connect must run CONCURRENTLY
 //! with the server loop (its discovery GET needs the server already serving). We do the connect
 //! inside the suite arm of the `select!`, so both make progress on the one task.
@@ -14,9 +14,9 @@ use crate::runner::run_subject;
 use crate::subject::Subject;
 
 // The wire transports (Protocol / Mixed) are gated behind `full-grid` because they pull in
-// `bdp-protocol` and the fleet backends. v0.2.2 model scrub (Shelly's lane): inmem + postgres are
+// `bdp-protocol` and the wire backends. v0.2.2 model scrub: inmem + postgres are
 // exercised via Direct here; the wire columns light up once bdp-protocol is scrubbed to the unified
-// Resource too (cross-lane). Direct transport needs no wire and compiles against bdp-primitives alone.
+// Resource too. Direct transport needs no wire and compiles against bdp-primitives alone.
 #[cfg(feature = "full-grid")]
 use bdp_primitives::BdpScope;
 #[cfg(feature = "full-grid")]

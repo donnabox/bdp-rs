@@ -169,13 +169,13 @@ fn revisions_never_existed_404<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'
 /// A DELETED resource still answers its history, and the history SHOWS THE TOMBSTONE as a terminal
 /// revision with a null body.
 ///
-/// RULED (Donna, 2026-11-24): `revisions` shows the tombstone via `body: null`. It needs no shape
+/// RULED (2026-11-24): `revisions` shows the tombstone via `body: null`. It needs no shape
 /// change and so is safe under the freeze -- `Resource = Rep<RawJson>` already permits the JSON
 /// literal `null`, so this is a normative clarification rather than a type change.
 ///
 /// WHAT THIS DELIBERATELY DOES NOT ASSERT: how to DISTINGUISH a tombstone from a live revision whose
-/// body is legitimately null. That is unsettled -- the chapter owner is deciding between leaning on
-/// a provenance signal and adding an explicit retired marker, and said she would confirm before a
+/// body is legitimately null. That is unsettled -- the decision is between leaning on
+/// a provenance signal and adding an explicit retired marker, and is to be confirmed before a
 /// case asserts it. The provenance route is also not currently expressible: `Inception` is
 /// `Create | Import | Unknown`, with no delete basis, and `previous_revision` is present on any
 /// non-first revision. So this case asserts ONLY the ruled fact -- the history survives the delete
@@ -215,7 +215,7 @@ fn revisions_survive_delete_with_tombstone<'a>(s: &'a dyn Subject, ctx: &'a Ctx)
         // so the ruled terminal entry could not be asserted. The waiver was a CLAIM that the gap
         // existed, asserted in both directions, so the day the gap closed the claim became false
         // and this case failed saying exactly that. That is what happened: rc2 (`a61a499e`, #448)
-        // settled `retired?: bool`, Shelly implemented it at `f740431`, and on the next run all six
+        // settled `retired?: bool`, it was implemented at `f740431`, and on the next run all six
         // versioned subjects reported WAIVER STALE with no probe looking for it. Nobody had to
         // remember to come back. That is the whole argument for a waiver over a hold, and it has now
         // paid off twice.
@@ -393,7 +393,7 @@ fn tombstone_is_pinnable_though_unpinned_reads_410<'a>(
 /// carries no ordinal, so I had asserted against a coordinate I invented because there was none to
 /// read. I reported that as a gap -- the paging contract not being client-verifiable.
 ///
-/// It was not a gap. Donna ruled `revisions` is SNAPSHOT-style, and a snapshot resumes at the PAGE
+/// It was not a gap. `revisions` was ruled SNAPSHOT-style, and a snapshot resumes at the PAGE
 /// BOUNDARY via `BdpResult.protocol.cursor`, not mid-stream via a per-element ordinal. `changes` is
 /// a source and does carry one; `revisions` is not and correctly does not. So the element having no
 /// ordinal is the design, the "mirrors `changes`" constraint I was handed was the stale part, and I
@@ -441,7 +441,7 @@ fn revisions_resumes_from_envelope_cursor<'a>(s: &'a dyn Subject, ctx: &'a Ctx) 
                 return Outcome::Fail(
                     "`protocol.cursor` is absent on a limit-1 page. donnabox/bdp-rs#4 closed this \
                      at 8a1f278, so this is a REGRESSION rather than the known gap: a snapshot \
-                     pages at the envelope (Donna, 2026-11-24) and a client cannot derive a cursor \
+                     pages at the envelope (ruled 2026-11-24) and a client cannot derive a cursor \
                      from the elements, which carry no ordinal by design."
                         .into(),
                 )
@@ -521,20 +521,20 @@ fn revisions_advertisement_agrees_with_revision_model<'a>(
 /// `select` on `revisions` is REFUSED, not honoured and not ignored.
 ///
 /// `RevisionsCaps` is empty — presence is the whole advertisement — so no scope advertises a
-/// selector for it. TWO commits settle this cell and they are easy to conflate: ea2495c6 (Donna,
-/// 2026-11-26) wrote D.8's 422 MEMBERSHIP TEST — 422 iff SHRINKING the request fixes it — which is
+/// selector for it. TWO commits settle this cell and they are easy to conflate: ea2495c6
+/// (2026-11-26) wrote D.8's 422 MEMBERSHIP TEST — 422 iff SHRINKING the request fixes it — which is
 /// what evicts this case from 422; ae703386 (2026-11-27) then chose 400 `invalid-parameter` over
 /// 405 on the fixability axis, because the caller omits the option and no smaller request
 /// succeeds. This case asserted `LimitExceeded` (422) on the reading that an unadvertised selector
 /// "exceeds a static bound" — exactly the reading ea2495c6 overturned (`ae703386` mentions 422
-/// zero times; Connie measured that after I had cited it for both halves). `revisions` declares `[400,404]` and never 422, so the old
+/// zero times; this was measured after it had been cited for both halves). `revisions` declares `[400,404]` and never 422, so the old
 /// expectation also asked for a status this operation does not declare.
 ///
 /// ASSERTS THE VARIANT AND THAT THE REFUSAL NAMES `select`, ACROSS BOTH SHAPES. A direct subject
 /// carries `param: "select"`; a protocol subject arrives with `param` EMPTY, because the Problem
 /// has no `param` member — `wire.rs` folds the name into `detail` and `client.rs` rebuilds the
 /// error from `detail` alone. Pinning `param` would fail every protocol subject for a reason that
-/// is not about this obligation. That lossiness is carried to Lydia as a question.
+/// is not about this obligation. That lossiness is carried as an open question.
 fn revisions_select_is_refused<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome> {
     Box::pin(async move {
         let rid = ctx.rid("revsel");

@@ -175,7 +175,7 @@ fn list_conjunction_filter<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, O
 
 /// EVERY ROOT MEMBER IS ADDRESSABLE BY A FILTER — and now there are nine of them.
 ///
-/// Donna ruled the set 2026-11-28 (gastownhall/bdp#468): the filterable roots are EXACTLY the
+/// The set was ruled 2026-11-28 (gastownhall/bdp#468): the filterable roots are EXACTLY the
 /// closed `rep<T>` envelope — `id`, `authority`, `type`, `body`, `metadata`, `provenance`,
 /// `createdAt`, `storageClass`, `retired`. Before the ruling this case pinned four and explicitly
 /// declined to pin the other half, because neither four nor nine was derivable from a tagged
@@ -189,7 +189,7 @@ fn list_conjunction_filter<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, O
 /// `retired`).
 ///
 /// A literal would pin the author's idea of each shape, and the author's idea of the shape is
-/// precisely what was wrong in this lane: `bdp-fs` resolved `["id"]` to a bare id STRING where the
+/// precisely what was wrong here: `bdp-fs` resolved `["id"]` to a bare id STRING where the
 /// wire's `id` is `{scope?, id, rev?}` — the right NAME to the wrong SHAPE, which a four-root case
 /// could never see and a literal-valued nine-root case would have hard-coded around.
 ///
@@ -355,7 +355,7 @@ fn filter_addresses_named_roots<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<
 /// scope MUST NOT resolve it against the body (so a filter on `["id"]` names the resource's
 /// identity, never a body member called `id`)."*
 ///
-/// This lane had BOTH silent alternatives live and measured them, which is what the ruling was made
+/// This workspace had BOTH silent alternatives live and measured them, which is what the ruling was made
 /// on: two backends fell through to body-relative, so a caller filtering on identity was silently
 /// shadowed by payload content; one no-matched. `["nonsense"]` agreed across all three only because
 /// no body carried that member — agreement by accident, which is why this case puts an `id` member
@@ -434,7 +434,7 @@ fn filter_root_set_is_closed<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a,
         //    This arm exists because the obvious one is VACUOUS. "`missing [\"retired\"]` selects
         //    the live resources" passes on a subject that never reads the envelope at all, since no
         //    ordinary body carries a `retired` key and the condition is then trivially satisfied for
-        //    everything — Connie measured exactly that in her lane. The natural fix, a tombstone
+        //    everything — this was measured exactly. The natural fix, a tombstone
         //    that must NOT be selected, is vacuous HERE for a different reason: every list and
         //    precondition path in this workspace selects `op <> 'delete'` before any condition runs,
         //    so a tombstone never reaches root resolution and the arm would pass upstream of the
@@ -523,8 +523,8 @@ fn filter_root_fault_on_export_where<'a>(s: &'a dyn Subject, _ctx: &'a Ctx) -> B
 /// `bdp-postgres` validated `list` and `export` and NOT the write guard, so a precondition naming a
 /// non-member root went straight to SQL lowering instead of the ruled 400. That is why this is its
 /// own case rather than an arm of another: a subject that simply LACKS the guard must report the
-/// site ABSENT, not satisfy the obligation by not having one. Connie's point, and she is right —
-/// had this ridden along inside the closed-set case, a lane with no state guard would pass at
+/// site ABSENT, not satisfy the obligation by not having one. The point holds —
+/// had this ridden along inside the closed-set case, a subject with no state guard would pass at
 /// 2-of-3 sites while exactly the third was the broken one, and the failure would be invisible
 /// anywhere it was not already wired.
 ///
@@ -573,12 +573,12 @@ fn filter_root_fault_on_write_precondition<'a>(s: &'a dyn Subject, ctx: &'a Ctx)
 
 /// `from` IS PULL-ONLY — one case per snapshot read, plus the positive arm on the changefeed.
 ///
-/// Donna-ruled 2026-11-28 (gastownhall/bdp#470, core.lumen:642): *"`from` (an Ordinal) applies ONLY
+/// Ruled 2026-11-28 (gastownhall/bdp#470, core.lumen:642): *"`from` (an Ordinal) applies ONLY
 /// to a changefeed (`pull`) ... A SNAPSHOT read (`list` / `revisions` / `export` / stdlib `query`)
 /// has no stable ordinals, so it REJECTS `from` with `400` (`invalid-parameter`) and resumes only by
 /// `after` (a Cursor)."*
 ///
-/// WHY THIS IS PORTABLE AND NOT A UNIT TEST: before the ruling this lane had THREE answers to the
+/// WHY THIS IS PORTABLE AND NOT A UNIT TEST: before the ruling there were THREE answers to the
 /// same parameter, and none was a refusal. `bdp-fs`'s `list` HONOURED `from` as an index offset;
 /// inmem and postgres IGNORED it and returned the whole set; `revisions` accepted it as a resume
 /// coordinate on inmem and postgres. A client passing `from` got a resumed page on one backend and
@@ -809,7 +809,7 @@ fn list_walks_to_exhaustion<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, 
 /// `protocol` and `mixed` subject refused correctly because the binding was in the path, while
 /// every `direct` subject accepted-and-ignored — and the grid drives the TRAIT, so it could not
 /// express the input at all. The binding's own comment named the weakness and named the fix as a
-/// trait-surface change held with Lydia. Donna lifted the hold; this is the case that was waiting
+/// trait-surface change held pending review. The hold was lifted; this is the case that was waiting
 /// for it.
 ///
 /// BOTH DIRECTIONS, read from the advertisement rather than from today's value of it: false must
@@ -880,8 +880,8 @@ fn list_refuses_an_unadvertised_selector<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -
 /// `Pull` for the same feed (caps.rs:365), so only the grid checks both transports, which is the
 /// same reason bdp-rs#5 needed it.
 ///
-/// Added after Connie found the identical pair in her own subject and measured that a new case
-/// cannot move her surface (it is derived from the generated OpenAPI at run time, not from case
+/// Added after the identical pair turned up in another subject, where a new case
+/// cannot move the surface (it is derived from the generated OpenAPI at run time, not from case
 /// counts).
 fn changes_refuses_unadvertised_options<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome> {
     Box::pin(async move {

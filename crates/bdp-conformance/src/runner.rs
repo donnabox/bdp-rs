@@ -43,7 +43,7 @@ fn implemented<T>(r: &Result<BdpResult<T>, BdpError>) -> Outcome {
     }
 }
 
-/// Q2 (Donna): an UNSUPPORTED primitive must answer `not_implemented` specifically — a value or a
+/// Q2 (by ruling): an UNSUPPORTED primitive must answer `not_implemented` specifically — a value or a
 /// different rejection is itself non-conformant. (The probe uses an in-limits request, so the only
 /// legal `not_implemented` here is the "absent" signal, never "limits exceeded" — that distinction
 /// gets its own code, see `cases/errors.rs`.)
@@ -91,19 +91,19 @@ async fn capability_checks(s: &dyn Subject, caps: &CapSet, ctx: &Ctx) -> Vec<(St
         let outcome = match k {
             // OFF THE CORE BOARD, and for a reason that is NOT yet stated. `resolve` is not among
             // core.lumen §3.3's thirteen primitives, so core conformance does not own it — but
-            // Donna's rationale for dropping it was about ALIAS resolution ("the sys/aliases prefix
+            // the rationale for dropping it was about ALIAS resolution ("the sys/aliases prefix
             // to work with an alias explicitly rather than having it autoresolve"), and this
             // `resolve` is a BATCH GET: all three backends implement it as a loop over `get`
             // returning present/absent/erased, with nothing alias-related in it. What her reason
             // killed was `resolve_alias`, a separate method, since retired in `d743c0c`.
             //
-            // RULED (Donna, confirmed by Lydia, 2026-11-24): it becomes an OPERATION IN STDLIB.
+            // RULED (confirmed 2026-11-24): it becomes an OPERATION IN STDLIB.
             // So `resolve` lands in the same status as `apply` (= `batch`) and `evaluate`
             // (= `eval = query`) after all -- not a primitive at all, absent from the §3.3 index,
             // off the core board for one shared reason rather than held for a missing one. Three
             // families, one rationale.
             //
-            // This comment said "held pending Donna's word" for about an hour, which is how long
+            // This comment said "held pending a ruling" for about an hour, which is how long
             // the question stayed open. It is left visible rather than silently rewritten because
             // the reason the hold existed -- her rationale was about ALIAS resolution and this is a
             // batch get -- is what produced the answer.
@@ -134,7 +134,7 @@ async fn capability_checks(s: &dyn Subject, caps: &CapSet, ctx: &Ctx) -> Vec<(St
                 pick(adv, &s.delete(rid, Guards::default()).await)
             }
             // OFF THE CORE BOARD. `apply` is the deferred `batch` pack: core.lumen §3.3 indexes
-            // thirteen primitives and `apply` is not among them — Donna's ruling is that it
+            // thirteen primitives and `apply` is not among them — the ruling is that it
             // resurfaces in stdlib, so its cases are DEFERRED rather than wrong, and they measure a
             // feature core does not define.
             //
@@ -165,7 +165,7 @@ async fn capability_checks(s: &dyn Subject, caps: &CapSet, ctx: &Ctx) -> Vec<(St
                 ];
                 pick(adv, &s.import(&framed, ImportStrategy::default()).await)
             }
-            // THE CHANGEFEED, because it is the only channel any scope in this lane has.
+            // THE CHANGEFEED, because it is the only channel any scope here has.
             //
             // THIS PROBE USED TO TARGET `ctx.rid("p")` AND COULD NEVER PASS. Its own comment called
             // that "benign" -- "`pull` on an id that is not a channel cannot stream anything" -- and
@@ -173,7 +173,7 @@ async fn capability_checks(s: &dyn Subject, caps: &CapSet, ctx: &Ctx) -> Vec<(St
             // non-channel, so the advertised ⟹ implemented direction was unsatisfiable by
             // construction. The row would have failed against any correct implementation. The
             // comment is why nobody looked: it documented the choice confidently enough to close
-            // the question. Found by Shelly, 2026-11-25.
+            // the question. Found 2026-11-25.
             //
             // Still read-only, so still benign in the sense that mattered; `CHANGEFEED_ID` is a
             // well-known id (core.lumen#pull names it) rather than a resource this probe mints.
@@ -217,7 +217,7 @@ async fn capability_checks(s: &dyn Subject, caps: &CapSet, ctx: &Ctx) -> Vec<(St
             // and `gate` will honour a case that requires any of them, but `evaluate` is the
             // deferred `eval = query` stdlib pack — core.lumen §3.3 indexes thirteen primitives and
             // `evaluate` is not among them. So mirroring it into `Subject` would author CORE
-            // conformance coverage for a feature core does not define (Lydia, 2026-11-24). It comes
+            // conformance coverage for a feature core does not define (ruled 2026-11-24). It comes
             // off the core board with `apply` and `resolve`, not into it.
             //
             // Reported as a Skip carrying the reason, not swallowed by a `_ => continue`. A Skip

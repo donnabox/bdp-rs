@@ -1,7 +1,7 @@
 //! THE VACUITY PROBE — does the harness catch a subject that advertises everything and implements
 //! nothing?
 //!
-//! Connie found (on her own gate, 2026-11-23) that an unimplemented op answers
+//! It was found (on a separate gate, 2026-11-23) that an unimplemented op answers
 //! `Ok(not_implemented)`, so a naively written case can PASS against a subject implementing nothing.
 //! That is a claim about the harness, not about any backend, and it bears directly on what this
 //! suite's headline number means: "297 pass" is worthless if a pass can be vacuous.
@@ -150,7 +150,7 @@ async fn the_harness_fails_a_subject_that_advertises_everything_and_implements_n
 #[cfg(feature = "full-grid")]
 #[tokio::test]
 async fn over_the_wire_a_null_scope_exposes_which_rows_the_server_answers() {
-    // Connie's finding, applied to my probe rather than taken on trust: a `NullScope` nulls the
+    // That finding, applied to this probe rather than taken on trust: a `NullScope` nulls the
     // SCOPE, not the whole subject. Over the Protocol transport there is a `Server` in front of it,
     // and the Server IS implemented — so any case whose assertion is satisfied by Server-level
     // behaviour (route parsing, media-type checks, parameter validation) passes without the scope

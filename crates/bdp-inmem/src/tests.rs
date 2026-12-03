@@ -393,7 +393,7 @@ async fn volatility_fresh_scope_is_empty_and_scopes_isolate() {
 #[tokio::test]
 async fn storage_class_is_ephemeral() {
     let s = scope();
-    assert_eq!(s.storage_class(), StorageClass::Ephemeral, "the in-memory scope advertises EPHEMERAL to discovery (Lydia §78)");
+    assert_eq!(s.storage_class(), StorageClass::Ephemeral, "the in-memory scope advertises EPHEMERAL to discovery (§78)");
 }
 
 // --- list: flat-filter discovery over current state ---
@@ -517,9 +517,9 @@ async fn list_unadvertised_condition_is_limit_exceeded() {
 /// projection that never happened" — the guard prevents that only while this value stays false.
 ///
 /// So this asserts a CONFIGURATION, deliberately, and it is meant to fail the day someone
-/// implements projection: read this note, then flip the flag. Connie asked whether my `export`
-/// projects when the flag is true after finding that hers forwarded a selector into a `get` that
-/// discarded it. Mine never takes that branch; this is what keeps it that way.
+/// implements projection: read this note, then flip the flag. The question came up of whether this
+/// `export` projects when the flag is true, after another backend was found forwarding a selector
+/// into a `get` that discarded it. This one never takes that branch; this is what keeps it that way.
 #[tokio::test]
 async fn export_selector_stays_unadvertised_while_nothing_projects() {
     let caps = scope().capabilities();
@@ -831,7 +831,7 @@ async fn honest_unadvertised_ops_are_not_implemented() {
         vec![r(1), r(2), ExportRecord::End(ExportEnd { count: 2 })]
     };
     // 400 `invalid-parameter`, NOT 405/501. `import` is an offered primitive; what is unoffered
-    // is a MODE of it. This asserted `not_implemented` until Connie caught that it conflated an
+    // is a MODE of it. This asserted `not_implemented` until it was caught that it conflated an
     // absent OP with an unadvertised MODE of a present one, then asserted 422 on the
     // advertise/enforce dual. ae703386 (PR #460, 2026-11-27) kept the first correction and
     // overturned the second: 422 is for a NUMERIC bound that shrinking fixes, and no smaller
@@ -853,10 +853,10 @@ async fn honest_unadvertised_ops_are_not_implemented() {
     // answer `NotFound` for a never-existing id, so this test broke on the very commit that made
     // it obsolete.
     //
-    // That is exactly the breakage Connie predicted for her conformance probe if a `CapKind`
+    // That is exactly the breakage predicted for a conformance probe if a `CapKind`
     // existed with no capability family behind it: an assertion that is CORRECT today and goes
-    // false the moment the op lands. Hers would have surfaced as a conformance failure, with no way
-    // to tell it from a real one. Mine surfaced as this, two lines from the change — which is the
+    // false the moment the op lands. That would have surfaced as a conformance failure, with no way
+    // to tell it from a real one. This surfaced as the test below, two lines from the change — which is the
     // argument for landing the advertisement in the same commit as the implementation, and for
     // keeping honesty assertions beside the backend rather than in the suite.
     assert!(
@@ -980,7 +980,7 @@ async fn a_patch_that_closes_a_cycle_faults_409_and_a_well_formed_one_does_not()
     assert_eq!(s.edges_from("Z"), vec![("dependsOn".to_string(), "A".to_string(), "dependsOn".to_string())]);
 }
 
-/// DONNA'S EXPORT-PROJECTION RULING (2026-11-26, option B), all three behaviours with the arms
+/// THE EXPORT-PROJECTION RULING (option B), all three behaviours with the arms
 /// that stop the test passing for the wrong reason.
 ///
 /// A history export refuses `where`/`select`; a projected current-state export self-labels
@@ -1025,11 +1025,11 @@ async fn export_projection_option_b_refuses_history_labels_current_and_blocks_re
     assert!(begin_of(&proj).partial, "a projected current-state export must self-label partial");
     // `select` ALONE: on THIS scope the ruling's label rule is unreachable, because the scope
     // advertises `ExportCaps.selector: false` and therefore refuses a selector rather than
-    // ignoring it — at **400 `invalid-parameter`** since #461 (Lydia, 2026-11-27), not the
+    // ignoring it — at **400 `invalid-parameter`** since #461, not the
     // `limit-exceeded`/422 this first raised. A selector is a read PARAMETER, so an unsupported
     // one is a parameter fault; `capability-not-supported` and its 405 are operation-level, which
-    // is the same capability-scope test that settled `/bdp/openapi`. Donna has a 400-vs-405
-    // confirm pending, and both candidates differ from 422 in the same direction.
+    // is the same capability-scope test that settled `/bdp/openapi`. A 400-vs-405
+    // confirm is pending, and both candidates differ from 422 in the same direction.
     //
     // This assertion used to require `partial` here, and it was WRONG — found by measurement after
     // a measurement that was itself wrong. The backend silently dropped the selector, so the
@@ -1065,7 +1065,7 @@ async fn export_projection_option_b_refuses_history_labels_current_and_blocks_re
 
 /// A FIELD PATH'S FIRST SEGMENT MUST NAME AN ADDRESSABLE ROOT, and the pair of arms is the point.
 ///
-/// RATIFIED 2026-11-28 (Donna, gastownhall/bdp#468) on both halves: the roots are EXACTLY the nine
+/// RATIFIED (gastownhall/bdp#468) on both halves: the roots are EXACTLY the nine
 /// closed `rep<T>` envelope fields, and a first segment outside them faults `invalid-parameter`
 /// (400) — *"a malformed filter, not an unsatisfied one"* — rather than resolving against the body.
 ///
@@ -1074,7 +1074,7 @@ async fn export_projection_option_b_refuses_history_labels_current_and_blocks_re
 /// implementation that faults on "path doesn't resolve" would break the second, and one that
 /// no-matches on "root unknown" would break the first.
 ///
-/// THE ANTI-SHADOWING ARM IS THE ONE THIS LANE EXISTS TO HOLD. The fixture's body carries its own
+/// THE ANTI-SHADOWING ARM IS THE ONE THIS TEST EXISTS TO HOLD. The fixture's body carries its own
 /// `id` member, `"SHADOW"`. Before the widening this backend fell through to body-relative, so a
 /// filter on `["id"]` read that body member and a caller filtering on identity got payload content
 /// instead — a wrong answer with no symptom. #468 states the rule directly: *"a filter on `["id"]`
@@ -1232,9 +1232,9 @@ async fn a_filter_matches_the_value_the_read_returned() {
 
 /// `isType` IS ROOT-EXEMPT, and the third arm is the one that matters.
 ///
-/// Lydia asked me to confirm this after the root ruling (2026-11-27): the spec's `listCondition`
+/// Confirmed after the root ruling: the spec's `listCondition`
 /// has eight arms, seven carrying a `field` and `isType` carrying a `type: RelativeId` instead, so
-/// it names a type path rather than a `FieldPath` and has no root to validate. Her enum/grammar
+/// it names a type path rather than a `FieldPath` and has no root to validate. The enum/grammar
 /// drift check came back clean on all eight.
 ///
 /// Reading confirms it — `validate_roots` skips `isType` with a `continue`, and the evaluator's

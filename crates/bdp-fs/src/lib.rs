@@ -1,18 +1,10 @@
-//! Filesystem-backed BDP scope — built in a PARALLEL session (postgres leads; this runs
-//! alongside). Same `BdpScope` trait; a DIFFERENT, deliberately simple storage model from the
-//! event-sourced postgres store: **one file per resource, 1:1 with its id, current state only**.
-//! No invented revision log and no minted revision tokens — history belongs to git (a later cut
-//! commits each `apply` as one git commit, and `changes()` reads `git log`). See `store.rs`.
+//! Filesystem-backed BDP scope. Same `BdpScope` trait as the event-sourced postgres store, but a
+//! DIFFERENT, deliberately simple storage model: **one file per resource, 1:1 with its id, current
+//! state only**. No invented revision log and no minted revision tokens — history belongs to git (a
+//! later cut commits each `apply` as one git commit, and `changes()` reads `git log`). See
+//! `store.rs`.
 //!
-//! OWNERSHIP NOTE, now stale and left in place with its correction rather than deleted: the line
-//! below was addressed to the parallel fs session, telling it to stay in this crate and raise
-//! trait questions with Shelly. That session has not pushed since 2026-11-14 — `origin/cleanroom-fs`
-//! still points at the trunk and carries nothing in `crates/bdp-fs` that this branch lacks — so
-//! this crate is maintained from the v023 lane, which has been the case since the port (`3c8ce60`).
-//! Checked before editing rather than assumed, because the note says otherwise.
-//!
-//! Own this crate only (`crates/bdp-fs/*`); the shared trait lives in `bdp-primitives` — raise
-//! surface questions with Shelly rather than editing it.
+//! The shared `BdpScope` trait lives in `bdp-primitives`; this crate owns only `crates/bdp-fs/*`.
 //!
 //! Supported primitives (reflected in [`FsScope::capabilities`]): `get`, `resolve`, `list`,
 //! `create`, `put`, `patch`, `delete`, `apply`, `changes` (the changefeed = `git log` over the
@@ -121,7 +113,7 @@ impl BdpScope for FsScope {
             // Export CURRENT STATE only: `revisions: false` is the honest advertisement for a store
             // that mints none, and a `revisions: true` request is refused `LimitExceeded` rather
             // than served a downgraded stream.
-            // `selector: false` — no backend in this lane implements a selector on ANY read, so
+            // `selector: false` — no backend in this workspace implements a selector on ANY read, so
             // this advertisement follows the fact rather than aspiring to it.
             PrimitiveCapabilities::Export(ExportCaps { revisions: false, selector: false }),
             // Import is SetCurrent-only and ONE-SHOT. `window: None` SAYS one-shot rather than
@@ -340,7 +332,7 @@ impl BdpScope for FsScope {
         // The begin line is emitted with whatever cut the store HAS — an absent one is an empty
         // cursor rather than a fabricated hash, because a non-git store has no transaction
         // identity to resume a changefeed from.
-        // Donna's projection ruling (2026-11-26, option B) — the shared rule, not a copy of it.
+        // A projection ruling (option B) — the shared rule, not a copy of it.
         // ORDER MATTERS, and the RULING goes first. Both refusals can be true at once for a
         // history export carrying `select`: the spec's (a history export refuses `where`/`select`)
         // and this scope's (it advertises `selector: false`). The spec's is UNIVERSAL — every
@@ -348,7 +340,7 @@ impl BdpScope for FsScope {
         // so a conformance case probing "a history export refuses select" must get the ruling's
         // answer or it reads a conformant subject as broken. Checking capability first made this
         // subject answer `limit-exceeded` where the portable answer is the ruling's 400.
-        // One grammar, one validation (Lydia, 2026-11-27): a field path's first segment must
+        // One grammar, one validation: a field path's first segment must
         // name an addressable root. Faults `invalid-parameter` rather than silently
         // no-matching or falling through to the body.
         filter.validate_roots()?;
@@ -388,7 +380,7 @@ impl BdpScope for FsScope {
         records: &[ExportRecord],
         strategy: ImportStrategy,
     ) -> Result<BdpResult<ImportAck>, BdpError> {
-        // Donna, 2026-11-26: a labelled (`partial`) export is not a restore source. The shared
+        // By ruling: a labelled (`partial`) export is not a restore source. The shared
         // rule, so the three backends cannot drift.
         reject_partial_restore(records)?;
         if strategy.id_root.is_some() {
@@ -418,9 +410,9 @@ impl BdpScope for FsScope {
             // 422 MEMBERSHIP TEST — a fault belongs at 422 iff shrinking the request fixes it.
             // This read the advertise/enforce dual as putting the enforce side at `limit-exceeded`;
             // no smaller history stream is accepted here, so 422 was the wrong register. ae703386
-            // mentions 422 zero times; it settles 405-vs-400, not 422-vs-400. Caught by Connie.
+            // mentions 422 zero times; it settles 405-vs-400, not 422-vs-400.
             //
-            // CAVEAT CARRIED TO LYDIA: rc1 removed the caller's history mode field, so
+            // CAVEAT: rc1 removed the caller's history mode field, so
             // `historyRestore` is a capability field and NOT a wire parameter. `param` names it
             // for lack of anything the caller actually sends; if `param` is meant strictly as a
             // wire parameter, this cell needs its own answer.
@@ -546,16 +538,16 @@ impl BdpScope for FsScope {
         // parses `?where=` and passes it (server.rs:392). A caller's filter vanished and the
         // answer was 200 with the whole feed — rc2's named silent-failure class, one line below a
         // comment citing that class about the other field. Invisible is worse than wrong: a bad
-        // status can be observed and reported, silence cannot. Found by Connie auditing her own
-        // subject for the same pair after I sent her a retraction she had accepted uncritically.
+        // status can be observed and reported, silence cannot. Found while auditing the subject
+        // for the same pair after an earlier retraction of this had been accepted uncritically.
         //
         // NOW DIRECTLY RULED, where this rested on a consistency argument. #466's 400 block gains
         // "a declared option the scope does not support, advertised at no finer granularity" ->
         // `invalid-parameter`, written generally so it reaches `revisions`/`select`, `idRoot`,
         // matcher sub-options AND this filter (PR #466, merged at `bf3b6b67`).
         // The sibling-field argument that stood here was sound and is no longer load-bearing: the
-        // class has its own line, which a per-op `filter` flag needed precisely because -- as I
-        // measured and Lydia confirmed -- core.lumen carries no per-op filter sentence.
+        // class has its own line, which a per-op `filter` flag needed precisely because -- as
+        // measured and confirmed -- core.lumen carries no per-op filter sentence.
         if filter.is_some() {
             return Err(BdpError::InvalidParameter {
                 param: "where".into(),

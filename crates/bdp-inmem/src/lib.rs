@@ -1,6 +1,6 @@
 //! In-memory BDP scope — the **EPHEMERAL** substrate (volatile, local, never durable).
 //!
-//! The fifth backend. It mirrors postgres's event-sourced SEMANTICS entirely in RAM: an
+//! A backend that mirrors postgres's event-sourced SEMANTICS entirely in RAM: an
 //! append-only revision `log` is the source of truth, `by_id` indexes the head/revisions per
 //! resource, a transaction (`apply`) is an atomic log-append, and the changefeed IS the log tailed
 //! by a cursor. The win: no docker/external deps — tests are instant.
@@ -9,7 +9,7 @@
 //! first Ephemeral one. v1 ships as a fully *versioned* scope (full history kept in RAM, so
 //! pinned-rev `get`, a revision-bearing changefeed and history export mirror pg) — ephemerality is
 //! a non-surfaced *instance* property (a restart loses everything). Whether a scope should DECLARE
-//! its storage class through the trait is an open question routed to Lydia (see inmem-DESIGN-NOTE).
+//! its storage class through the trait is an open question (see inmem-DESIGN-NOTE).
 //!
 //! **Concurrency.** `BdpScope` methods take `&self`, so state lives behind a `RwLock<Store>`. There
 //! are no real async await points (pure RAM): every method does its work inside a synchronous lock
@@ -23,7 +23,7 @@
 //! **Wired:** get/resolve, create/put/patch/delete/apply, list/changes, export/import, and the
 //! GRAPH layer — edges derived from ref-properties, family-scoped acyclicity enforced on write
 //! (`Apply{acyclicity:true}`), and `walk`. Refs are **bare `ResourceId` `{scope?, id, rev?}`**
-//! (Donna §80), detected in the single isolated `as_ref` function — the one-spot change when §76's
+//! (§80), detected in the single isolated `as_ref` function — the one-spot change when §76's
 //! declared TypeDescriptor replaces structural sniffing (the Type, not the value shape, is the
 //! authority on ref-ness).
 
@@ -133,11 +133,11 @@ impl Default for InMemScope {
     }
 }
 
-/// Per-SCOPE storage class (Lydia §78) — DISCOVERY METADATA, not a capability. Durability is a fact
+/// Per-SCOPE storage class (§78) — DISCOVERY METADATA, not a capability. Durability is a fact
 /// about the scope (what a hybrid-query/cache planner consumes to tell an ephemeral cache from a
 /// durable source), so it rides in discovery, distinct from the per-BEAD `storageClass` on `Bead`.
 /// Defined locally here: the shared `StorageClass` type + its trait/discovery surfacing in
-/// `bdp-primitives` is a Lydia/Portia change not owned by this backend; this is the value that
+/// `bdp-primitives` is a change not owned by this backend; this is the value that
 /// surface will read for an in-memory scope.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StorageClass {
@@ -151,7 +151,7 @@ impl InMemScope {
     }
 
     /// This scope's storage class — `Ephemeral` (volatile, local, not a durable source). The
-    /// inherent accessor that feeds discovery (Lydia §78); nothing about the versioned core changes.
+    /// inherent accessor that feeds discovery (§78); nothing about the versioned core changes.
     pub fn storage_class(&self) -> StorageClass {
         StorageClass::Ephemeral
     }
@@ -436,17 +436,17 @@ fn apply_one(store: &mut Store, scope_name: &str, w: &Write, txn: &str, journal:
             //   (b) the resource is ALREADY retired. A second tombstone is a second revision and a
             //       second Deleted event for one logical change, which is the same E.9 breach.
             //
-            // Found by Connie against the conformance suite's older copy, verified live here: this
+            // Found against the conformance suite's older copy, verified live here: this
             // also falsely satisfied her `op/delete` and `op/get/fault/410` rows, since a case could
             // delete a never-created id and still see a 410. Same family as the resurrection vestige.
             //
             // (a) WAS open — faulting `404` against a quiet no-op — and was routed rather than
-            // guessed. Donna ruled for the fault, and the merged text settles it: "Deleting an id
+            // guessed. A ruling settled for the fault, and the merged text settles it: "Deleting an id
             // that NEVER existed is a different case and faults `404`, because an absent target is
             // not a resource to retire". The arm below is the ruling, not the no-op this comment
             // used to describe.
             match &head {
-                // NOW FAULTS 404 (Donna's ruling): `delete` of an id that never existed is `NotFound`, and
+                // NOW FAULTS 404 (by ruling): `delete` of an id that never existed is `NotFound`, and
                 // still mints nothing. The quiet no-op was my own reading of "idempotent" and she ruled
                 // against it — an absent target is not a resource to retire, so there is nothing for
                 // `delete` to act on, and the declared 404 has no other natural producer. Reachable here
@@ -699,7 +699,7 @@ fn resource_from_row(scope: &Scope, id: &Id, row: &Row) -> Resource {
         provenance: Some(provenance_of(row)),
         created_at: Some(Timestamp(row.created_at.clone().into())),
         // Per-resource StorageClass, distinct from the scope-discovery enum above — and the one
-        // the export rule governs. Durable, Donna-ruled 2026-11-23: this scope offers `export`,
+        // the export rule governs. Durable, ruled 2026-11-23: this scope offers `export`,
         // and core.lumen is flat that "an `Ephemeral` resource is local state that is NEVER
         // included in an export stream", so stamping Ephemeral here made every record this scope
         // exported one the spec says cannot be exported.
@@ -785,7 +785,7 @@ fn field_value(
     field: &FieldPath,
 ) -> Option<serde_json::Value> {
     let segs = &field.0;
-    // THE NINE ROOTS, in envelope order (gastownhall/bdp#468, Donna 2026-11-28): the filterable
+    // THE NINE ROOTS, in envelope order (gastownhall/bdp#468): the filterable
     // roots are EXACTLY the closed `rep<T>` envelope, and a non-member first segment is refused
     // upstream by `Filter::validate_roots` rather than resolved against the body.
     //
@@ -968,7 +968,7 @@ fn matches_condition(
         // reads like a defect: this predicate serves `list`, `export` AND the write-guard
         // `precondition`, so an `export` caller gets a fault naming `list`. The Filter vocabulary
         // is advertised ONCE, scope-wide, via `ListCaps.conditions`, and the spec says so three
-        // times (Lydia verified, 2026-11-27):
+        // times (verified, 2026-11-27):
         //   · core.lumen:1106 — the write state guard is "the same flat-AND Filter grammar
         //     `list` uses"
         //   · :1282 — the URL-encoded JSON Filter array is "the baseline floor every scope
@@ -981,7 +981,7 @@ fn matches_condition(
         // to repeat that.
         //
         // (If the vocabulary is scope-wide, `ListCaps.conditions` is arguably in the wrong
-        // RECORD — `ScopeCapabilities` would be its home. That is with Donna as its own item and
+        // RECORD — `ScopeCapabilities` would be its home. That is open as its own item and
         // is not this predicate's business.)
         other => {
             // IN VOCABULARY AND UNSUPPORTED, which is the ruled class and NOT what this comment
@@ -1161,12 +1161,12 @@ fn reaches_self(store: &Store, scope: &str, id: &str, family: &str) -> bool {
 }
 
 /// Derive a bead's ref-property edges from its `properties`. A ref is a **bare `ResourceId`**
-/// (Donna §80): a natural-JSON object with a string `id` (optional `scope`), NOT a `{"$ref":…}`
+/// (§80): a natural-JSON object with a string `id` (optional `scope`), NOT a `{"$ref":…}`
 /// wrapper — pg/dolt's convention, which fs/terminus converged onto. A top-level property that is a
 /// ref → one edge; an array of refs → one edge per element (carrying `idx`). `family` defaults to
 /// the property name. Deduped on (fromprop, to_id).
 ///
-/// §80 principle (Lydia): the Type is the authority on ref-ness, not the value shape — a bare
+/// §80 principle: the Type is the authority on ref-ness, not the value shape — a bare
 /// `{id}` is indistinguishable from a record-with-an-id without the Type, and that's by design.
 /// This structural detection is the KNOWN-AMBIGUOUS interim stopgap the pin authorizes; when §76's
 /// TypeDescriptor lands, `as_ref` swaps from shape-sniffing to reading the declared schema — the
@@ -1297,7 +1297,7 @@ impl BdpScope for InMemScope {
             }),
             // acyclicity ON: edges derived + family-scoped cycle check on write (§80 bare refs).
             PrimitiveCapabilities::Apply(ApplyCaps { max_writes: None, acyclicity: true }),
-            // `selector: false` — no backend in this lane implements a selector on ANY read, so
+            // `selector: false` — no backend in this workspace implements a selector on ANY read, so
             // this advertisement follows the fact rather than aspiring to it.
             PrimitiveCapabilities::Export(ExportCaps { revisions: true, selector: false }),
             PrimitiveCapabilities::Import(ImportCaps { history_restore: false, window: None }),
@@ -1454,7 +1454,7 @@ impl BdpScope for InMemScope {
         reject_unsupported_selector(SelectorSite::List, selector, &self.capabilities())?;
         // `from` is pull-only (#470): a snapshot read refuses it rather than resuming by it.
         page.reject_from("list")?;
-        // One grammar, one validation (Lydia, 2026-11-27): a field path's first segment must
+        // One grammar, one validation: a field path's first segment must
         // name an addressable root. Faults `invalid-parameter` rather than silently no-matching or
         // falling through to the body.
         filter.validate_roots()?;
@@ -1499,8 +1499,8 @@ impl BdpScope for InMemScope {
         // NON-CONFORMANT (the silent-failure class, like a dropped `where`)." Only `limit` was
         // read, so a caller resuming a walk got page one again, forever, with a 200 each time.
         //
-        // Connie typed the obligation as PARTIAL on exactly this evidence (export honors it, list
-        // did not), which is what sent me looking. The cursor for `list` is the LAST ID EMITTED and
+        // The obligation was typed as PARTIAL on exactly this evidence (export honors it, list
+        // did not), which is what prompted a closer look. The cursor for `list` is the LAST ID EMITTED and
         // `after` means strictly greater: the result is ordered by id, so the id is the position,
         // and rc2 leaves the encoding to the scope ("opaque") while fixing the semantics
         // ("resumes AFTER its last item, exclusive").
@@ -1572,16 +1572,16 @@ impl BdpScope for InMemScope {
         // parses `?where=` and passes it (server.rs:392). A caller's filter vanished and the
         // answer was 200 with the whole feed — rc2's named silent-failure class, one line below a
         // comment citing that class about the other field. Invisible is worse than wrong: a bad
-        // status can be observed and reported, silence cannot. Found by Connie auditing her own
-        // subject for the same pair after I sent her a retraction she had accepted uncritically.
+        // status can be observed and reported, silence cannot. Found while auditing the subject
+        // for the same pair after an earlier retraction of this had been accepted uncritically.
         //
         // NOW DIRECTLY RULED, where this rested on a consistency argument. #466's 400 block gains
         // "a declared option the scope does not support, advertised at no finer granularity" ->
         // `invalid-parameter`, written generally so it reaches `revisions`/`select`, `idRoot`,
         // matcher sub-options AND this filter (PR #466, merged at `bf3b6b67`).
         // The sibling-field argument that stood here was sound and is no longer load-bearing: the
-        // class has its own line, which a per-op `filter` flag needed precisely because -- as I
-        // measured and Lydia confirmed -- core.lumen carries no per-op filter sentence.
+        // class has its own line, which a per-op `filter` flag needed precisely because -- as
+        // measured and confirmed -- core.lumen carries no per-op filter sentence.
         if filter.is_some() {
             return Err(BdpError::InvalidParameter {
                 param: "where".into(),
@@ -1667,14 +1667,14 @@ impl BdpScope for InMemScope {
     /// the input half only and the read was UNRESUMABLE. That is not a paging nicety —
     /// `revisions` is snapshot-style, so the envelope cursor is the only resumption mechanism
     /// there is, and a client cannot derive one because `Resource` carries no ordinal by design.
-    /// Found by Connie's cases (bdp-rs#4) across all nine subjects, which is the shape of defect a
+    /// Found by the cases in bdp-rs#4 across all nine subjects, which is the shape of defect a
     /// unit test written by the implementor reliably misses: I tested that a limit returns one row,
     /// not that a caller could ask for the next.
     async fn revisions(&self, resource: &ResourceId, selector: Option<&Selector>, page: Page)
         -> Result<BdpResult<Vec<Resource>>, BdpError> {
         // `from` is pull-only (#470): a snapshot read refuses it rather than resuming by it.
         page.reject_from("revisions")?;
-        // A SELECTOR IS REFUSED, NOT IGNORED (bdp-rs#5, Connie). `RevisionsCaps` is empty, so no
+        // A SELECTOR IS REFUSED, NOT IGNORED (bdp-rs#5). `RevisionsCaps` is empty, so no
         // scope can advertise one, and of the three available answers accepting-and-ignoring is
         // the worst: refusing tells the caller to shrink the request, honouring does what was
         // asked, and accepting leaves them unable to tell a projection they asked for from one
@@ -1741,7 +1741,7 @@ impl BdpScope for InMemScope {
     }
 
     /// `revisions=false` emits each current representation; `revisions=true` emits every non-tombstone
-    /// revision oldest-first. Mirrors pg. (EPHEMERAL "never exported" reading routed to Lydia; here
+    /// revision oldest-first. Mirrors pg. (EPHEMERAL "never exported" reading deferred to a ruling; here
     /// export = a RAM snapshot, useful to seed a cache / hybrid substrate.)
     async fn export(&self, filter: &Filter, selector: Option<&Selector>, revisions: bool, page: Page)
         -> Result<BdpResult<Vec<ExportRecord>>, BdpError> {
@@ -1763,7 +1763,7 @@ impl BdpScope for InMemScope {
             let store = self.store.read().unwrap();
             store.log.iter().filter(|r| r.scope == self.scope_name).map(|r| r.ordinal).max().unwrap_or(0)
         };
-        // Donna's projection ruling (2026-11-26, option B), from the one shared rule so the
+        // A projection ruling (option B), from the one shared rule so the
         // three backends cannot drift: a history export refuses `where`/`select`, a projected
         // current-state export self-labels.
         // ORDER MATTERS, and the RULING goes first. Both refusals can be true at once for a
@@ -1773,7 +1773,7 @@ impl BdpScope for InMemScope {
         // so a conformance case probing "a history export refuses select" must get the ruling's
         // answer or it reads a conformant subject as broken. Checking capability first made this
         // subject answer `limit-exceeded` where the portable answer is the ruling's 400.
-        // One grammar, one validation (Lydia, 2026-11-27): a field path's first segment must
+        // One grammar, one validation: a field path's first segment must
         // name an addressable root. Faults `invalid-parameter` rather than silently
         // no-matching or falling through to the body.
         filter.validate_roots()?;
@@ -1892,7 +1892,7 @@ impl BdpScope for InMemScope {
     ///     invention, so this declines until the semantics are specified.
     async fn import(&self, records: &[ExportRecord], strategy: ImportStrategy)
         -> Result<BdpResult<ImportAck>, BdpError> {
-        // Donna, 2026-11-26: a labelled (`partial`) export is not a restore source. The shared
+        // By ruling: a labelled (`partial`) export is not a restore source. The shared
         // rule, so the three backends cannot drift.
         reject_partial_restore(records)?;
         if strategy.id_root.is_some() {
@@ -1923,9 +1923,9 @@ impl BdpScope for InMemScope {
             // 422 MEMBERSHIP TEST — a fault belongs at 422 iff shrinking the request fixes it.
             // This read the advertise/enforce dual as putting the enforce side at `limit-exceeded`;
             // no smaller history stream is accepted here, so 422 was the wrong register. ae703386
-            // mentions 422 zero times; it settles 405-vs-400, not 422-vs-400. Caught by Connie.
+            // mentions 422 zero times; it settles 405-vs-400, not 422-vs-400.
             //
-            // CAVEAT CARRIED TO LYDIA: rc1 removed the caller's history mode field, so
+            // CAVEAT: rc1 removed the caller's history mode field, so
             // `historyRestore` is a capability field and NOT a wire parameter. `param` names it
             // for lack of anything the caller actually sends; if `param` is meant strictly as a
             // wire parameter, this cell needs its own answer.

@@ -1,7 +1,7 @@
 //! v0.2.2 conformance runner for the two scrubbed backends: in-memory + postgres, DIRECT transport.
 //!
-//! This is the DEFAULT conformance run while the fleet (bdp-protocol wire, fs/terminus/dolt) is
-//! still on the pre-scrub model — those are gated behind the `full-grid` feature (see
+//! This is the DEFAULT conformance run while the other backends (bdp-protocol wire, fs/terminus/dolt)
+//! are still on the pre-scrub model — those are gated behind the `full-grid` feature (see
 //! `tests/conformance.rs`). It drives the canonical shared case suite (`cases::all()`) against
 //! `InMemScope` and `PgScope` as `&dyn Subject` over the Direct transport, and asserts every
 //! column is clean (zero waivers; capability-gated Skips are expected, only Fail/Errored fail).

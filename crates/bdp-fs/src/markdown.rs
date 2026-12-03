@@ -1,6 +1,6 @@
 //! Project a markdown file with front matter as a bead: the front matter maps to `properties`, and
-//! the body maps to `properties.body` (Donna, 2026-11-13 — "for now" no reserved keys, every front
-//! matter key is a property).
+//! the body maps to `properties.body` (for now, no reserved keys — every front matter key is a
+//! property).
 //!
 //! Front matter is YAML by convention. No YAML crate is in the cache, so this is a hand-rolled
 //! parser for the common front-matter SUBSET: `key: value` mappings, indentation-nested maps,

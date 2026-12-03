@@ -52,7 +52,7 @@ pub enum CapKind {
     // `cancel` gets the same treatment WITH its coverage and not before. An unexercised stand-in,
     // sitting there ahead of the thing it stands in for, is indistinguishable from a real
     // capability record — which is the failure this label exists to prevent.
-    // (Ratified by Lydia, 2026-11-24.)
+    // (Ratified 2026-11-24.)
 }
 
 impl CapKind {
@@ -101,7 +101,7 @@ impl CapKind {
     /// read. That is three statuses, not two: core-with-a-core-record (the eleven),
     /// core-with-a-packaged-record (`call`, `cancel`), and not-a-primitive-at-all (`apply`,
     /// `resolve`, `evaluate`, absent from the index). A ruling that excludes the third does not
-    /// reach the second, which is a conflation that cost two sessions an hour: "not in
+    /// reach the second, which is a conflation that cost an hour: "not in
     /// `CoreCapabilities`" is not "not core", and the two come apart for exactly `call` and
     /// `cancel`.
     pub const ALL: [CapKind; 16] = [
@@ -368,7 +368,7 @@ pub struct Requirements {
     /// WITHOUT THIS, THE REMAP SILENTLY HALVED COVERAGE. Three behavioural changefeed cases gated
     /// on `[Changes, …]` went from 9 PASS to 3 pass + 6 skip, and the suite still read `0 fail` —
     /// eighteen rows left the exercised register for a reason that was not true of the subjects.
-    /// Found by Shelly measuring the combined change before landing it; a green total could not
+    /// Found by measuring the combined change before landing it; a green total could not
     /// have shown it, because a case that stops ASKING cannot fail.
     pub any_of: Vec<CapKind>,
     /// Case needs a versioned scope (pinned revs honoured). Skipped on an `Unversioned` subject.

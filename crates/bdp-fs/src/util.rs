@@ -66,7 +66,7 @@ pub fn decode_id(stem: &str) -> String {
 /// Hinnant's `civil_from_days`, and so did `bdp-inmem`, `bdp-terminus`, `bdp-dolt` and (as of this
 /// morning) `bdp-cli` — five independent copies of the same leap-year arithmetic, each separately
 /// maintainable and separately breakable, for a value the spec requires to be exactly RFC 3339 with
-/// an uppercase `T` and `Z` (core.lumen:321). Donna authorised the dependency on 2026-12-01.
+/// an uppercase `T` and `Z` (core.lumen:321). The dependency was authorised by decision.
 pub fn now_rfc3339() -> String {
     rfc3339_from_system(SystemTime::now())
 }
