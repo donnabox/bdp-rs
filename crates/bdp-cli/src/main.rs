@@ -197,10 +197,7 @@ async fn run_connect(url: Option<String>, show: bool, clear: bool) -> Result<()>
     }))
 }
 
-/// An RFC 3339 stamp for the connection record.
-///
-/// I hand-wrote Hinnant's civil-date algorithm here this morning to avoid a dependency, for ONE
-/// field. Donna authorised `time` the same day; this is what it should always have been.
+/// An RFC 3339 stamp for the connection record, from the `time` crate.
 fn now_utc() -> String {
     time::OffsetDateTime::now_utc()
         .replace_nanosecond(0)
@@ -263,7 +260,7 @@ enum Cmd {
     /// Serve the `--store` as a BDP service over HTTP.
     ///
     /// NOT in the CLI spec: §9 sketches a separate service binary (`bdpd serve`) so the client
-    /// stays purely a client. Kept here because it is what the fleet serves with today and because
+    /// stays purely a client. Kept here because it is what is served in practice today and because
     /// the two front ends being one trait is the claim this binary demonstrates. Flagged as a
     /// surface question rather than silently settled.
     Serve {

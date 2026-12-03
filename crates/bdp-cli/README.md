@@ -44,7 +44,7 @@ refs come back pinned, and whether a retired id answers `410` or `404`.
 ## `bdp connect` — stop retyping `--store`
 
 ```
-bdp connect https://chris-bot.sellsbrothers.com   # probe, then remember
+bdp connect https://bdp.example.com               # probe, then remember
 bdp list --limit 2                             # no --store needed
 bdp connect --show                                # what am I pointed at?
 bdp connect --clear                              # back to http://127.0.0.1:8787
