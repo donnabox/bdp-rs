@@ -1,4 +1,4 @@
-//! Postgres-backed BDP scope — the event-sourced store (Shelly, charter priority #1).
+//! Postgres-backed BDP scope — the event-sourced store.
 //!
 //! The `resources` append-only revision log is the source of truth; `edges` is a materialized
 //! projection of every ref-property; a transaction = an atomic log-append + projection update;
@@ -232,8 +232,8 @@ impl PgScope {
     /// NOTE (0.2.3, flagged not fixed): core.lumen narrows `acyclic` to a HOMOGENEOUS relationship
     /// graph — only the Issue->Issue subset can carry it. This check is still family-scoped over
     /// every edge in the family, which is broader than the spec licenses. Correct once the Types
-    /// layer can tell us an edge type's endpoints; routed to Lydia/Britt with the endpoint-narrowing
-    /// question rather than guessed at here.
+    /// layer can tell us an edge type's endpoints; raised as an open spec question on endpoint
+    /// narrowing rather than guessed at here.
     async fn reaches_self(&self, scope: &str, id: &str, family: &str) -> Result<bool, BdpError> {
         let seen = self.bfs_reach(scope, id, "", family, Direction::Forward, None).await?;
         Ok(seen.contains(id))
@@ -511,18 +511,18 @@ impl PgScope {
                 //   (b) the resource is ALREADY retired. A second tombstone is a second revision and
                 //       a second Deleted event for one logical change — the same E.9 breach.
                 //
-                // Found by Connie against the suite's older copy and verified live on this branch in
+                // Found against the suite's older copy and verified live on this branch in
                 // BOTH this backend and inmem; bdp-fs was already correct. Same family as the
                 // resurrection vestige.
                 //
                 // (a) WAS open — faulting `404` against a quiet no-op — and was routed rather than
-                // guessed. Donna ruled for the fault, and the merged text settles it: "Deleting an
-                // id that NEVER existed is a different case and faults `404`". The arm below is the
+                // guessed. The ruling landed on the fault, and the merged text settles it: "Deleting
+                // an id that NEVER existed is a different case and faults `404`". The arm below is the
                 // ruling, not the no-op this comment used to describe.
                 match &head {
-                    // NOW FAULTS 404 (Donna's ruling): `delete` of an id that never existed is `NotFound`, and
-                    // still mints nothing. The quiet no-op was my own reading of "idempotent" and she ruled
-                    // against it — an absent target is not a resource to retire, so there is nothing for
+                    // NOW FAULTS 404 (by ruling): `delete` of an id that never existed is `NotFound`, and
+                    // still mints nothing. The quiet no-op was one reading of "idempotent" and the ruling
+                    // went against it — an absent target is not a resource to retire, so there is nothing for
                     // `delete` to act on, and the declared 404 has no other natural producer. Reachable here
                     // because this scope retains a retirement record and so CAN tell never-existed from
                     // already-retired; a scope that retains neither (unversioned + reusable) cannot, and
@@ -825,7 +825,7 @@ fn pg_path(field: &FieldPath) -> (String, String) {
     const AUTHORITY: &str = "(case when type_id is null or type_id = '' then null::jsonb \
          when type_scope is null then jsonb_build_object('id', type_id) \
          else jsonb_build_object('scope', type_scope, 'id', type_id) end)";
-    // THE NINE ROOTS, in envelope order (gastownhall/bdp#468, Donna 2026-11-28): the filterable
+    // THE NINE ROOTS, in envelope order (gastownhall/bdp#468, 2026-11-28): the filterable
     // roots are EXACTLY the closed `rep<T>` envelope. Only `body` and `metadata` are jsonb columns;
     // the other seven are scalar columns, a derived pair, or computed from `op`, so each is lifted
     // into jsonb here — ONE mechanism for every root, which keeps `#>`/`#>>` working for the
@@ -1130,7 +1130,7 @@ impl BdpScope for PgScope {
                 precondition: true,
             }),
             PrimitiveCapabilities::Apply(ApplyCaps { max_writes: None, acyclicity: true }),
-            // `selector: false` — no backend in this lane implements a selector on ANY read, so
+            // `selector: false` — no backend here implements a selector on ANY read, so
             // this advertisement follows the fact rather than aspiring to it.
             PrimitiveCapabilities::Export(ExportCaps { revisions: true, selector: false }),
             PrimitiveCapabilities::Import(ImportCaps { history_restore: false, window: None }),
@@ -1280,7 +1280,7 @@ impl BdpScope for PgScope {
     /// long history does not cross the wire to be discarded.
     ///
     /// The first cut accepted the paging inputs and returned NO cursor, making the read
-    /// UNRESUMABLE (bdp-rs#4, Connie, across all nine subjects). `revisions` is snapshot-style, so
+    /// UNRESUMABLE (bdp-rs#4, across all nine subjects). `revisions` is snapshot-style, so
     /// the envelope cursor is the ONLY resumption mechanism — `Resource` carries no ordinal by
     /// design, so a client cannot derive one. `limit + 1` is fetched to learn whether more remains
     /// without a second round trip.
@@ -1288,7 +1288,7 @@ impl BdpScope for PgScope {
         -> Result<BdpResult<Vec<Resource>>, BdpError> {
         // `from` is pull-only (#470): a snapshot read refuses it rather than resuming by it.
         page.reject_from("revisions")?;
-        // A SELECTOR IS REFUSED, NOT IGNORED (bdp-rs#5, Connie). `RevisionsCaps` is empty, so no
+        // A SELECTOR IS REFUSED, NOT IGNORED (bdp-rs#5). `RevisionsCaps` is empty, so no
         // scope can advertise one, and of the three available answers accepting-and-ignoring is
         // the worst: refusing tells the caller to shrink the request, honouring does what was
         // asked, and accepting leaves them unable to tell a projection they asked for from one
@@ -1393,7 +1393,7 @@ impl BdpScope for PgScope {
         let cur_ord: i64 = self.client
             .query_one("select coalesce(max(ordinal),0) from resources where scope=$1", &[&scope])
             .await.map_err(be)?.get(0);
-        // Donna's projection ruling (2026-11-26, option B) — the shared rule, not a copy of it.
+        // The projection ruling (2026-11-26, option B) — the shared rule, not a copy of it.
         // ORDER MATTERS, and the RULING goes first. Both refusals can be true at once for a
         // history export carrying `select`: the spec's (a history export refuses `where`/`select`)
         // and this scope's (it advertises `selector: false`). The spec's is UNIVERSAL — every
@@ -1401,7 +1401,7 @@ impl BdpScope for PgScope {
         // so a conformance case probing "a history export refuses select" must get the ruling's
         // answer or it reads a conformant subject as broken. Checking capability first made this
         // subject answer `limit-exceeded` where the portable answer is the ruling's 400.
-        // One grammar, one validation (Lydia, 2026-11-27): a field path's first segment must
+        // One grammar, one validation (2026-11-27): a field path's first segment must
         // name an addressable root. Faults `invalid-parameter` rather than silently
         // no-matching or falling through to the body.
         filter.validate_roots()?;
@@ -1489,7 +1489,7 @@ impl BdpScope for PgScope {
     /// when resume lands.
     async fn import(&self, records: &[ExportRecord], strategy: ImportStrategy)
         -> Result<BdpResult<ImportAck>, BdpError> {
-        // Donna, 2026-11-26: a labelled (`partial`) export is not a restore source. The shared
+        // By ruling (2026-11-26): a labelled (`partial`) export is not a restore source. The shared
         // rule, so the three backends cannot drift.
         reject_partial_restore(records)?;
         if strategy.id_root.is_some() {
@@ -1515,9 +1515,9 @@ impl BdpScope for PgScope {
             // 422 MEMBERSHIP TEST — a fault belongs at 422 iff shrinking the request fixes it.
             // This read the advertise/enforce dual as putting the enforce side at `limit-exceeded`;
             // no smaller history stream is accepted here, so 422 was the wrong register. ae703386
-            // mentions 422 zero times; it settles 405-vs-400, not 422-vs-400. Caught by Connie.
+            // mentions 422 zero times; it settles 405-vs-400, not 422-vs-400.
             //
-            // CAVEAT CARRIED TO LYDIA: rc1 removed the caller's history mode field, so
+            // CAVEAT, RAISED AS AN OPEN SPEC QUESTION: rc1 removed the caller's history mode field, so
             // `historyRestore` is a capability field and NOT a wire parameter. `param` names it
             // for lack of anything the caller actually sends; if `param` is meant strictly as a
             // wire parameter, this cell needs its own answer.
@@ -1619,7 +1619,7 @@ impl BdpScope for PgScope {
         reject_unsupported_selector(SelectorSite::List, selector, &self.capabilities())?;
         // `from` is pull-only (#470): a snapshot read refuses it rather than resuming by it.
         page.reject_from("list")?;
-        // One grammar, one validation (Lydia, 2026-11-27): a field path's first segment must
+        // One grammar, one validation (2026-11-27): a field path's first segment must
         // name an addressable root. Faults `invalid-parameter` rather than silently no-matching or
         // falling through to the body.
         filter.validate_roots()?;
@@ -1757,16 +1757,16 @@ impl BdpScope for PgScope {
         // parses `?where=` and passes it (server.rs:392). A caller's filter vanished and the
         // answer was 200 with the whole feed — rc2's named silent-failure class, one line below a
         // comment citing that class about the other field. Invisible is worse than wrong: a bad
-        // status can be observed and reported, silence cannot. Found by Connie auditing her own
-        // subject for the same pair after I sent her a retraction she had accepted uncritically.
+        // status can be observed and reported, silence cannot. Found by auditing another subject for
+        // the same pair, after a retraction sent earlier had been accepted uncritically.
         //
         // NOW DIRECTLY RULED, where this rested on a consistency argument. #466's 400 block gains
         // "a declared option the scope does not support, advertised at no finer granularity" ->
         // `invalid-parameter`, written generally so it reaches `revisions`/`select`, `idRoot`,
         // matcher sub-options AND this filter (PR #466, merged at `bf3b6b67`).
         // The sibling-field argument that stood here was sound and is no longer load-bearing: the
-        // class has its own line, which a per-op `filter` flag needed precisely because -- as I
-        // measured and Lydia confirmed -- core.lumen carries no per-op filter sentence.
+        // class has its own line, which a per-op `filter` flag needed precisely because -- as
+        // measured and confirmed -- core.lumen carries no per-op filter sentence.
         if filter.is_some() {
             return Err(BdpError::InvalidParameter {
                 param: "where".into(),

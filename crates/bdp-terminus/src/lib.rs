@@ -1,9 +1,9 @@
-//! bdp-terminus — a THIRD `BdpScope` backend, spiked on TerminusDB's embedded
+//! bdp-terminus — a `BdpScope` backend, spiked on TerminusDB's embedded
 //! `terminus-store` crate (a tokio-enabled immutable *layered* triple store).
 //!
 //! This is a **feasibility spike**, not a complete backend. It implements the one
 //! mandatory primitive (`get`) plus `put`, with a verified round-trip, to ground the
-//! fit assessment in `NOTES.md`. Everything else is left at the trait's
+//! fit assessment (see the crate README). Everything else is left at the trait's
 //! `not_implemented` default.
 //!
 //! ## The mapping (bead ⇒ triples)
@@ -19,14 +19,14 @@
 //!
 //! The JSON blobs make the round-trip lossless; the `bdp:type` / `prop:*` **node**
 //! edges are the real demonstration — refs become native graph edges a WOQL/Datalog
-//! walk could traverse (see `NOTES.md` Q1/Q3).
+//! walk could traverse.
 //!
 //! ## Revisions, for free
 //! Each `put` commits a new immutable **layer** (child of the current head) and moves
 //! the graph's head to it. terminus-store layers are content-addressed by a `[u32;5]`
 //! name; we hex-encode that as the BDP `Rev`. A pinned-rev `get` resolves that exact
 //! layer and reads the bead's state *as of* that layer — native time-travel. This is
-//! the key hypothesis under test (`NOTES.md` Q2).
+//! the key hypothesis under test.
 
 #![allow(async_fn_in_trait)]
 
@@ -228,7 +228,7 @@ impl BdpScope for TerminusScope {
     /// layer's per-commit delta (`triple_additions` / `triple_removals`) into `ChangeEvent`s.
     /// Create/update carry the post-image `Representation`; a delete carries top-level
     /// provenance and no body. The cursor is the layer name — the same value `put` returns
-    /// as the minted `Rev`. (See `NOTES.md` Q2: this is the "changefeed for free" test.)
+    /// as the minted `Rev`. (This is the "changefeed for free" test.)
     async fn changes(
         &self,
         page: Page,
@@ -304,7 +304,7 @@ impl BdpScope for TerminusScope {
                 events.push(ChangeEvent {
                     ordinal: Ordinal(ordinal),
                     // Embedded terminus-store layers carry no commit timestamp; the server
-                    // adds one. Left empty here (NOTES.md Q2: revisions free, provenance not).
+                    // adds one. Left empty here (revisions come free; provenance does not).
                     at: Timestamp(Arc::from("")),
                     subject,
                     subject_kind,
@@ -478,7 +478,7 @@ fn read_created_at(layer: &StoreLayer, id: &Id) -> Result<Option<String>, BdpErr
 
 fn synth_provenance() -> Provenance {
     // Spike: real provenance (principals, message) is not yet stored; the layer's
-    // native commit metadata is the natural home for it (NOTES.md Q2).
+    // native commit metadata is the natural home for it.
     Provenance {
         principals: Vec::new(),
         inception: Inception::Create,

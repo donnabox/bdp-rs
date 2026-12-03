@@ -2,7 +2,7 @@
 //!
 //! Seeds a realistic issue dependency DAG through the REAL write path (`PgScope::put`, so the
 //! `edges` projection is derived exactly as in production), then captures `EXPLAIN (ANALYZE,
-//! BUFFERS)` for the four dep-graph query families Lydia asked about:
+//! BUFFERS)` for the four dep-graph query families:
 //!
 //!   1. root -> Blocks+        — forward transitive closure (the `walk` recursive CTE)
 //!   2. blocked-by             — reverse transitive closure (reverse `walk`)

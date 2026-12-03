@@ -55,7 +55,7 @@ async fn create_dup_id_rejected() {
     let s = scope().await;
     s.create(Some(Id("c1".into())), body("Task", "{}")).await.unwrap();
     let r = s.create(Some(Id("c1".into())), body("Task", "{}")).await;
-    // Existence conflict (Lydia §72): a distinct 409 `already-exists`, not Unprocessable.
+    // Existence conflict (§72): a distinct 409 `already-exists`, not Unprocessable.
     assert!(matches!(r, Err(BdpError::AlreadyExists(_))), "got {r:?}");
 }
 
