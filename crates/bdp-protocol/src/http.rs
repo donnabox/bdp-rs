@@ -85,8 +85,8 @@ impl HttpResponse {
 
 // ---- base64url (no padding) — the ratified opaque-cursor encoding (RFC 4648 §5) ----
 //
-// THE `base64` CRATE DOES THIS NOW, and both halves were hand-rolled here before. Donna,
-// 2026-12-01, authorised the dependency. The encoding is unchanged — `URL_SAFE_NO_PAD` is exactly
+// THE `base64` CRATE DOES THIS NOW, and both halves were hand-rolled here before. The dependency
+// was authorised 2026-12-01. The encoding is unchanged — `URL_SAFE_NO_PAD` is exactly
 // the alphabet and the no-padding rule the old code implemented — and that is checked by a test
 // below against fixed vectors, because a cursor is a WIRE value: if this encoding moved, a cursor
 // issued before the swap would resume somewhere else.

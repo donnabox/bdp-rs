@@ -217,14 +217,14 @@ pub struct WireRep {
 /// comment used to say the type "does not state how that lowers to JSON" and that two readings were
 /// therefore live — which is why a `{"kind": …}` object was accepted at all.
 ///
-/// Lydia ruled it on 2026-12-01: the generator lowers a nullary-tag union to a bare string ENUM
+/// Ruled 2026-12-01: the generator lowers a nullary-tag union to a bare string ENUM
 /// deliberately (`lumen-to-jsonschema.py`), the generated schema's
 /// `["durable","ephemeral","intrinsic"]` is the authoritative wire form, and `{"kind": …}` is the
 /// lowering for a union WITH payloads. So there is no ambiguity any more, and the ground this
 /// tolerance stood on is gone.
 ///
 /// IT IS KEPT ON A DIFFERENT AND NARROWER GROUND: one known live deployment
-/// (chris-bot.sellsbrothers.com) over-tags this member, and refusing it costs the reference client
+/// (https://bdp.example.com) over-tags this member, and refusing it costs the reference client
 /// every read from the only genuinely foreign BDP service anyone has pointed at — over a
 /// service-set envelope member that no decision in this crate depends on. That is a statement about
 /// ONE PEER'S DEFECT, not about the spec, and it expires when that peer is fixed rather than when
@@ -316,7 +316,7 @@ impl WireRep {
 /// EVERY SERVICE-SET ENVELOPE MEMBER IS DECLARED HERE, for one reason: with `deny_unknown_fields`
 /// and no field, a member is refused on BOTH ops, which is right for `create` and wrong for `put`.
 /// Declaring it moves the decision out of serde and into the two handlers, where the asymmetry is
-/// stated rather than inherited. core.lumen:198 generalized (Lydia, 2026-11-26): `retired` is
+/// stated rather than inherited. core.lumen:198 generalized (ruled 2026-11-26): `retired` is
 /// "refused on `create` and ignored on `put`", and the ignore side reaches the envelope — so `put`
 /// ignores `id`, `provenance`, `createdAt`, `storageClass` and `retired`, and `create` refuses all
 /// five.
@@ -327,13 +327,13 @@ impl WireRep {
 /// A caller-proposed identity at `create` — TAGGED, so a reader branches on `kind` rather than
 /// inferring the arm from which field is present.
 ///
-/// Donna-ruled 2026-11-28, gastownhall/bdp#472, MERGED at e96a7f04: `RequestedId = { kind:
+/// Ruled 2026-11-28, gastownhall/bdp#472, MERGED at e96a7f04: `RequestedId = { kind:
 /// "exact" | "prefix", value: string }`, carried in the create BODY and not on the query string,
 /// and it is "the one proposal channel" — #472 refuses a bare `id` on `create` precisely BECAUSE
 /// the proposal rides here, so refusing one does not break `clientProposedId`.
 ///
 /// Cite that wording rather than a line number: it has been byte-stable across all four shas the
-/// sentence has lived at, where the line number is guaranteed by nothing. WHO decided (Donna) and
+/// sentence has lived at, where the line number is guaranteed by nothing. WHO decided and
 /// WHETHER it binds (the merge) are separate facts, and a commit sha establishes only that the
 /// words exist somewhere — `merge-base --is-ancestor` is what establishes force.
 ///
@@ -844,9 +844,9 @@ impl WireProblem {
                 // constraint is a structured discriminator, so a new constraint type rides the same
                 // code instead of proliferating codes.
                 //
-                // 400, NOT 409, SINCE 2026-11-28. Donna's Decision 2, and the prose is now MERGED:
+                // 400, NOT 409, SINCE 2026-11-28. Decision 2, and the prose is now MERGED:
                 // gastownhall/bdp PR #466 at `bf3b6b67`, on main. It was implemented a few hours
-                // earlier against Lydia's written relay of the staged text, recorded then as a
+                // earlier against a written relay of the staged text, recorded then as a
                 // relay rather than as the owner's own word — under one shared account an author
                 // field proves nothing. The authority now rests on the merged clause, so the relay
                 // is history rather than grounds. D.8:2103-2106's membership test excludes 422 (a schema violation is not
@@ -859,7 +859,7 @@ impl WireProblem {
                 // carry 400, so no fault row moves and the rc1 wire freeze is untouched.
                 //
                 // THREE TREES DISAGREED AND THE RULING LANDED WHERE NONE OF THEM SAT: this tree and
-                // Connie's subject both answered 409, the TS suite 422. Our two 409s were ONE fleet
+                // another subject both answered 409, the TS suite 422. Our two 409s were ONE shared
                 // reading implemented twice, which is why "two trees agree" was refused as evidence.
                 out = Self::of(400, "validation-failed", "Constraint violation", None);
                 let msg = match c {
@@ -890,7 +890,7 @@ impl WireProblem {
                 // reads the response and not the envelope.
                 return (400, out);
             }
-            // 400, NOT 422. Donna-ruled 2026-11-23, on Lydia's reading from #432: a malformed or
+            // 400, NOT 422. Ruled 2026-11-23, on a reading from #432: a malformed or
             // incomplete request body is a MALFORMED request, while 422 is the status core.lumen
             // D.8 describes in its own words as "a request exceeding an advertised capability
             // bound (`limit-exceeded`)". Both codes answering 422 put malformed-request on a
@@ -905,7 +905,7 @@ impl WireProblem {
             //
             // THE `param` MEMBER DOES NOT REACH THE WIRE: it is concatenated into `detail` below
             // and `client.rs` rebuilds the error with `param` EMPTY. A round trip therefore loses
-            // the structured field and keeps only the prose. Carried to Lydia as a question —
+            // the structured field and keeps only the prose. Carried as a question —
             // giving the Problem a `param` member would be a wire change, and the core wire is
             // frozen at bdp-core-0.2.3-rc1.
             p::BdpError::InvalidParameter { param, detail } => (
@@ -921,7 +921,7 @@ impl WireProblem {
             // by adjusting the request. Distinct from `capability-not-supported` (not advertised)
             // and from `malformed-request` (not over-bound).
             //
-            // 400, NOT 422 — gastownhall/bdp#469 (Donna ACK'd, 2026-11-28) drops 422 from the
+            // 400, NOT 422 — gastownhall/bdp#469 (ACK'd 2026-11-28) drops 422 from the
             // fault surface entirely: *"exceeding the bound declines `400` (`invalid-parameter`),
             // the same status as requesting a BOOLEAN capability advertised `false` — the fault
             // surface does not split them by status"*. The CODE is unchanged: `push`/`import` still
@@ -1088,7 +1088,7 @@ impl WireCapability {
                 sort: l.sort,
                 max_limit: l.max_limit,
             },
-            // THE REMAP. Lydia's ruling, verified against four passages: reading `/sys/changes` IS
+            // THE REMAP. A ruling, verified against four passages: reading `/sys/changes` IS
             // `pull` (L668 names the changefeed as one of `pull`'s two targets; L975 routes
             // `pull GET /{channel}, e.g. /sys/changes`; L1574 makes `/sys/changes` a Channel
             // resource with `pullSchema = ChangeEvent`; L1628 presents `pull?` for "the changefeed
@@ -1099,7 +1099,7 @@ impl WireCapability {
             // Unifying the trait would mean a store implementing `pull`, and `pull` returns
             // `Vec<RawJson>`, so its implementer owns the wire encoding of the channel's element
             // type; the stores depend on `bdp-primitives` and `bdp-jsonpatch` only, by design.
-            // Connie accepted this framing, so `CapKind::Changes` stays meaningful for the Direct
+            // This framing was accepted, so `CapKind::Changes` stays meaningful for the Direct
             // subjects and nothing retires on the suite's side.
             C::Changes(x) => WireCapability::Pull { sse: x.sse, jsonl: x.jsonl, filter: x.filter, selector: x.selector },
             C::Pull(x) => WireCapability::Pull { sse: x.sse, jsonl: x.jsonl, filter: x.filter, selector: x.selector },
@@ -1220,7 +1220,7 @@ pub struct WireAliasCaps {
 /// HOW THIS SURVIVED: the server emitted the bare shape and this crate's client PARSED the bare
 /// shape, so the pair agreed and every round-trip test and all nine grid subjects were green —
 /// including the six that run real capability discovery over a real socket. It took a FOREIGN
-/// server (chris-bot.sellsbrothers.com, which serves the rep correctly) to produce a disagreement.
+/// server (https://bdp.example.com, which serves the rep correctly) to produce a disagreement.
 /// Validated after the fix against the spec's own `core.schema.json`.
 ///
 /// Unknown members are IGNORED rather than refused, deliberately: a peer carrying a `storageClass`
@@ -1318,16 +1318,16 @@ impl WireScopeCapabilities {
 /// `changes` → `pull` would be the obvious move and it is NOT taken here: it changes which
 /// capability a `RemoteScope` re-advertises (`remote_forwards` matches `Changes`), so it would
 /// redden the conformance probe for a reason that has nothing to do with the container shape
-/// Lydia ruled on. Same family as `resolve`/`apply`/`evaluate`/`call` occupying core's vocabulary
+/// that was ruled on. Same family as `resolve`/`apply`/`evaluate`/`call` occupying core's vocabulary
 /// — one question, owed one ruling, not four local guesses.
 /// rc2's `CoreCapabilities` (core.lumen L1623–1641) is a CLOSED record of exactly these eleven
-/// fields. Ruled by Lydia 2026-11-25: a key outside this set is non-conformant in the `core`
+/// fields. Ruled 2026-11-25: a key outside this set is non-conformant in the `core`
 /// record, whatever the scope implements.
 ///
 /// Note what the set is NOT. It is not the thirteen core primitives: `call` and `cancel` are
 /// primitives whose capability records are PACKAGED rather than core, so they are absent here and
-/// correctly so. And `resolve` / `apply` / `evaluate` are not primitives at all — Donna ruled
-/// resolve retired by the explicit `sys/aliases` prefix and apply deferred to stdlib `batch`, and
+/// correctly so. And `resolve` / `apply` / `evaluate` are not primitives at all — by ruling,
+/// resolve is retired by the explicit `sys/aliases` prefix and apply deferred to stdlib `batch`, and
 /// `evaluate` is stdlib `eval`/`query`. A scope may still carry those capabilities in the trait;
 /// they simply have no home in `core`, and a package-level home does not exist in this binding yet.
 pub const CORE_CAPABILITY_FIELDS: [&str; 11] = [
@@ -1503,7 +1503,7 @@ pub struct WireRev {
 /// rc2's `Page<T>` — the windowed floor every read offers: "one request, one page, nothing held
 /// open."
 ///
-/// THE `<T>` IS NOTATIONAL AND DOES NOT REACH THE WIRE (Donna, 2026-11-25): the type parameters
+/// THE `<T>` IS NOTATIONAL AND DOES NOT REACH THE WIRE (ruled 2026-11-25): the type parameters
 /// throughout core.lumen are a notational convention, and the exact schema of the inner payload is
 /// GENERIC AT THE PROTOCOL LAYER. Which is why `format` is simply `page` or `jsonl` — the transport
 /// selector says how the window is framed and says nothing about what is in it.
@@ -1564,7 +1564,7 @@ pub struct WireImportReport {
     pub conflicts: Vec<WireImportConflict>,
 }
 
-/// Keyed on `ordinal`, with `id`/`revision` as context (Donna, 2026-11-26). Both context members
+/// Keyed on `ordinal`, with `id`/`revision` as context (ruled 2026-11-26). Both context members
 /// are omitted when absent rather than sent null: a record malformed before its id could be read
 /// has no id to report, and only a history restore carries a revision.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1653,7 +1653,7 @@ mod import_conflict_tests {
     }
 
     /// THE TWO SHAPES THE OLD KEY COULD NOT REPRESENT, which is why `ordinal` is the key
-    /// (Donna, 2026-11-26) and `id`/`revision` are context.
+    /// (ruled 2026-11-26) and `id`/`revision` are context.
     ///
     /// `ImportConflict` was `{ id, reason }`. That cannot express a record malformed before its id
     /// could be read, and it cannot express two failures at one id — it has no coordinate to tell
@@ -1671,18 +1671,18 @@ mod import_conflict_tests {
     /// can fail the moment the spec's prose tie stops holding, which is the next best thing.
     ///
     /// THE TRIGGER I WROTE HERE HAS BEEN ANSWERED, so this paragraph is rewritten rather than
-    /// left predicting. Rachel (via Lydia, 2026-11-27): **Lumen has no blessed type-reference arm
+    /// left predicting. By ruling (2026-11-27): **Lumen has no blessed type-reference arm
     /// today**, so the inline arm plus the normative tie IS the blessed form and `#459` stands as
     /// authored. The two-struct-plus-equality design is therefore not an interim measure — it is
     /// the right shape indefinitely.
     ///
-    /// Lydia's distinction is the one that settles why, and it is better than the rule I argued:
+    /// The distinction that settles why is better than the rule I argued:
     /// collapsing the two DOWNSTREAM hides a coupling that has already drifted, while making them
     /// one definition UPSTREAM would eliminate it. Prevention where you own the definition;
     /// detection where you only mirror it. The grammar denies prevention, so detection is the job.
     ///
     /// A future flattening arm (`Conflicted is ImportConflict`, keeping the `kind` discriminant) is
-    /// sketched but not normative and needs Donna's §6.5 ACK. It is **wire-preserving**, so even
+    /// sketched but not normative and needs a §6.5 ACK. It is **wire-preserving**, so even
     /// when it lands this assertion stays true and this test stays valid; only its REASON would
     /// weaken, from "the spec ties them in prose" to "my own two structs must agree". Rewrite that
     /// sentence then; do not delete the test.
@@ -1878,7 +1878,7 @@ pub struct WireExportBegin {
     pub scope: String,
     /// The cut, base64url as every `Cursor` is on this wire.
     pub cursor: String,
-    /// `true` iff this stream is a projection and therefore not a restore source (Donna,
+    /// `true` iff this stream is a projection and therefore not a restore source (ruled
     /// 2026-11-26). Omitted when false so an unlabelled stream stays byte-identical to rc2's.
     #[serde(skip_serializing_if = "std::ops::Not::not", default)]
     pub partial: bool,
@@ -2155,8 +2155,8 @@ mod tests {
     /// of them: `Conflict`, `InvalidParameter`, `LimitExceeded` and `CursorExpired`.
     ///
     /// The two omissions that matter are the two that moved in the RC3 pass. `InvalidParameter` is
-    /// the variant the whole fault-vocabulary pass ADDS — Connie found the identical hole in her
-    /// own sweep, which is what sent me looking. `LimitExceeded`'s status I changed MYSELF earlier
+    /// the variant the whole fault-vocabulary pass ADDS — a peer found the identical hole in
+    /// another sweep, which is what sent me looking. `LimitExceeded`'s status I changed MYSELF earlier
     /// today, 422 → 400 for #469, and nothing in this census checked it either way.
     ///
     /// WHY THE HOLE SURVIVED: `WireProblem::from_error` is already an exhaustive match, so adding a
@@ -2191,8 +2191,8 @@ mod tests {
     /// EVERY `BdpError` VARIANT'S NAME, as a second exhaustive match with no `_` arm.
     ///
     /// The census compares the SET of variants sampled against the set expected, and this is what
-    /// turns a sample back into its variant so the set can be built. Connie's finding, measuring my
-    /// construction against her own tree: a count pin plus code-distinctness is correct only where
+    /// turns a sample back into its variant so the set can be built. A peer's finding, measuring this
+    /// construction against another tree: a count pin plus code-distinctness is correct only where
     /// samples map 1:1 to variants, and mine do NOT — `Conflict` is sampled three times, once per
     /// `ConstraintViolation` arm, because the `from_error` arm matches all three and sets a
     /// different structured discriminator for each. Against that shape:
@@ -2237,7 +2237,7 @@ mod tests {
     /// `CreateCaps.idempotencyKey` SURVIVES THE WIRE IN BOTH DIRECTIONS, asserted with the flag
     /// TRUE.
     ///
-    /// #470 C3 added the field, and every scope in this lane advertises it FALSE — which the ruling
+    /// #470 C3 added the field, and every scope here advertises it FALSE — which the ruling
     /// permits ("a scope that does not advertise it MAY ignore the header"). That is exactly why
     /// this test sets it TRUE: the capability round-trip beside it builds its fixtures from
     /// `Default`, so every boolean in it is `false`, and a field dropped in either serde direction
@@ -2340,7 +2340,7 @@ mod tests {
         // wrong channel direction. Two missing and one spurious nets to one short, so "22 vs 23"
         // understated it — a net count conceals offsetting errors, and this array had one of each.
         //
-        // Lydia's live gate parse (23 pre-#473, 18 after) is what prompted the check; she inferred
+        // A live gate parse (23 pre-#473, 18 after) is what prompted the check; it inferred
         // "one code missing" from the net, which is what a net supports. The composition needed the
         // diff.
         //
@@ -2415,22 +2415,22 @@ mod tests {
         // code. Where a scope offers packs, a pack-owned code appears in this member but is
         // declared and validated by that pack's own `ProblemCode`, not Core's." Foreclosure first,
         // then the wire fact of where a pack code appears — which an earlier draft would have
-        // dropped, and Connie restored.
+        // dropped, and a review restored.
         //
         // The four retractions behind these two paragraphs — a wrong interval, a half-read clause,
         // a remediation banked as confirmation, and a retraction read back as a clarification —
         // are in `git log` for this file and not retold here. The durable half of all of them is
         // the sentence above about relocated trust; the rest was my measurement, not the spec.
-        // AND THE VALIDATION THAT WOULD CONFIRM A WRONG ARRAY — Connie's catch, 2026-11-29, worth
+        // AND THE VALIDATION THAT WOULD CONFIRM A WRONG ARRAY — a reviewer's catch, 2026-11-29, worth
         // more than the fix. The obvious way to check this list is to grep the D.9 block for each
         // code. That returns 23 of 23 PRESENT, because the block's closing parenthetical NAMES the
         // five pack codes and `temporarily-unavailable` in the course of saying they have moved
-        // out. Presence in the prose is not membership in the register. Her first check reported
+        // out. Presence in the prose is not membership in the register. The first check reported
         // all 23 and would have vouched for the old flat array; parsing only the enumeration gives
         // 17. I reproduced both numbers off merged main before trusting either.
         //
         // WHAT THIS CENSUS DOES NOT COVER, and it is a PRODUCER BOUNDARY rather than an oversight —
-        // Connie's finding on her own tree, which I then measured on mine. This test drives
+        // a peer's finding on another tree, which I then measured on mine. This test drives
         // `WireProblem::from_error` and nothing else, so the three registers below guard the TRAIT
         // producer only. `server.rs` emits at the HTTP layer through its own helpers
         // (`refused_member`, `bad_param`, `not_offered`) and six direct `problem(...)` sites, none
@@ -2443,11 +2443,11 @@ mod tests {
         //   resource-not-found        404      invalid-parameter  415
         //
         // All five codes are CORE_D9 members, so the direct path is conformant — and it is
-        // conformant UNGUARDED. That is correct-by-luck in Connie's exact sense: nothing here would
-        // catch it if a new HTTP-layer refusal reached for a pack code or an unregistered one, and
-        // the call pack's codes are precisely what a `call` route would naturally emit. Her tree
-        // has the mirror image: `mode-refused` is emitted at her HTTP layer and is invisible to her
-        // trait-level array, which is why her stale 23 was latent rather than live.
+        // conformant UNGUARDED. That is correct-by-luck in the exact sense noted above: nothing here
+        // would catch it if a new HTTP-layer refusal reached for a pack code or an unregistered one,
+        // and the call pack's codes are precisely what a `call` route would naturally emit. A peer's
+        // tree has the mirror image: `mode-refused` is emitted at that HTTP layer and is invisible to
+        // that trait-level array, which is why that stale 23 was latent rather than live.
         //
         // EXTENDING IT MEANS A BEHAVIOURAL CENSUS OVER THE ROUTES, not a literal scan of server.rs
         // — the codes sit inside shared helpers, so a scanner counts one site either way
@@ -2474,13 +2474,13 @@ mod tests {
         //
         // And the gap hides behind the notice that creates it: because the sentence NAMES all five,
         // a membership grep over the D.9 block reports every code present, which is exactly the
-        // 23-of-23 that Connie got over a register of 17. The prose that de-registers them is
+        // 23-of-23 that a reviewer got over a register of 17. The prose that de-registers them is
         // indistinguishable from prose that registers them.
         //
         // So this array cannot be a mirror even in principle today, and pointing it at the pack
         // appendices is further off than "being drafted" suggests: writing the call pack's
-        // appendix means creating the call pack. Flagged to Lydia (spec shape) and Connie (her
-        // used-but-unregistered check is blinded by the same flat array). Nothing here waits on it.
+        // appendix means creating the call pack. Flagged for the spec shape and for the peer whose
+        // used-but-unregistered check is blinded by the same flat array. Nothing here waits on it.
         // THE REGISTERS LIVE AT MODULE LEVEL (see `CORE_D9` above this test module), because
         // `server.rs`'s own census reads the same three. One transcription, two producers: a
         // second copy over there would be a register that can drift from this one, and a register
@@ -2627,7 +2627,7 @@ mod tests {
         // COMPANION FIELDS as well: `uniqueness` sets `property` and `conflicts_with`, `cardinality`
         // sets `property` alone, and `cycle` sets neither (its `family`/`from`/`to` ride the detail
         // prose). An arm that keeps its discriminator and drops a companion field is a changed WIRE
-        // SHAPE, and checking `constraint` alone passed it — Connie's point about an unexercised arm
+        // SHAPE, and checking `constraint` alone passed it — the point about an unexercised arm
         // being an unexercised shape rather than a duplicate of its siblings, which applies to the
         // companion fields exactly as it does to the arm.
         //
@@ -2759,7 +2759,7 @@ mod tests {
     ///
     /// A peer's gate caught a RETIRED primitive still advertising itself: `changes` was remapped
     /// onto `pull` earlier today and its wire advertisement outlived it. We had retired that whole
-    /// class between us as hypothetical. It was live in her wire, and only a measurement found it.
+    /// class as hypothetical. It was live in a peer's wire, and only a measurement found it.
     ///
     /// So: does it hold here? The fixture above claims it advertises "everything this crate can
     /// encode" and OMITS `Changes` — the one capability that is renamed on the way out, which is
@@ -2804,7 +2804,7 @@ mod tests {
     /// `{core, scope}` and this crate's client parsed a bare `{core, scope}`. They agreed, so every
     /// round-trip test and all nine grid subjects passed — six of them running real capability
     /// discovery over a real socket. A FOREIGN server serving the spec's shape
-    /// (chris-bot.sellsbrothers.com) was the first thing that could disagree.
+    /// (https://bdp.example.com) was the first thing that could disagree.
     ///
     /// Both directions, because only the pair is load-bearing: the rep must round-trip AND the old
     /// bare shape must be REFUSED. Without the second half this passes on a client that accepts
@@ -2845,7 +2845,7 @@ mod tests {
             "the pre-fix bare record must be refused, not accepted alongside the rep"
         );
 
-        // A peer's unmodelled members are IGNORED, not fatal: chris-bot carries `packs` and a
+        // A peer's unmodelled members are IGNORED, not fatal: a peer carries `packs` and a
         // `storageClass` object this crate does not model, and nothing here reads either to decide
         // what the peer offers.
         let foreign = r#"{"id":{"scope":"https://example.test/","id":"sys/capabilities"},

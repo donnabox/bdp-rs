@@ -29,7 +29,7 @@ pub struct RemoteScope {
     /// The scope's base, scheme and all — `https://host[:port][/prefix]`, no trailing slash.
     ///
     /// It was a bare `"host:port"` dialed as a raw `TcpStream`, so this client could not reach ANY
-    /// https endpoint. Donna, 2026-12-01: use well-adopted HTTP/TLS crates rather than hand-roll
+    /// https endpoint. By decision, 2026-12-01: use well-adopted HTTP/TLS crates rather than hand-roll
     /// them in a reference implementation.
     base: String,
     /// Built once per scope and cloned per request — `reqwest::Client` is a connection pool, and
@@ -71,7 +71,7 @@ impl RemoteScope {
     /// Kept as a private helper rather than inlined into `pull` so the route, its query-string
     /// projection and its decode stay in ONE place; `changes` on the trait is the thing that
     /// retired, not the request.
-    /// Read ONE channel. Donna ruled (2026-11-26) that `pull` advertises the OPERATION and not a
+    /// Read ONE channel. Ruled (2026-11-26) that `pull` advertises the OPERATION and not a
     /// channel inventory, so this takes the channel rather than assuming the changefeed: which
     /// channels exist is discovered per-channel, and an absent one is the origin's 404 / a retired
     /// one its 410, not a local refusal. Hard-coding `/sys/changes` here was what forced `pull` to
@@ -93,8 +93,8 @@ impl RemoteScope {
         let target = with_query(&target_for(&channel.id, None), &q);
         let resp = self.request("GET", &target, vec![], vec![]).await?;
         if resp.status == 200 {
-            // A 200 THAT IS NOT A FEED MEANS THERE IS NO CHANNEL HERE — 404, per Lydia's
-            // adjudication (2026-11-27, with Donna hearing it): `pull` of an id that exists and is
+            // A 200 THAT IS NOT A FEED MEANS THERE IS NO CHANNEL HERE — 404, per an
+            // adjudication (2026-11-27): `pull` of an id that exists and is
             // NOT a channel answers `404 resource-not-found`, extending the absent-channel rule on
             // the low-bar ground that from `pull`'s view the target is the channel space — whether
             // there is nothing at the id or a non-channel at it, there is no pullable channel, and
@@ -127,7 +127,7 @@ impl RemoteScope {
 
     /// Connect to a scope at `target` and PROXY its advertised capabilities.
     ///
-    /// `target` may be a full URL (`https://chris-bot.sellsbrothers.com`) or a bare `host:port`,
+    /// `target` may be a full URL (`https://bdp.example.com`) or a bare `host:port`,
     /// which is assumed `http://` — the grid and the older tests pass a socket address, and a
     /// reference client should still reach a plain local server without ceremony.
     pub async fn connect(target: impl Into<String>) -> Result<Self, p::BdpError> {
@@ -324,7 +324,7 @@ fn guards_onto_request(guards: &p::Guards) -> (Vec<(String, String)>, String) {
 /// older version of ourselves. 501 occurs nowhere in core.lumen, so against a conformant peer this
 /// branch is dead — it is here for the peers that have not moved, not for the protocol.
 ///
-/// Lydia confirmed it stays (2026-11-27): lenient inbound, strict outbound, which is the right way
+/// Confirmed to stay (2026-11-27): lenient inbound, strict outbound, which is the right way
 /// round. Nothing emits 501 here any more — the last site, `/bdp/openapi`, now answers 404
 /// `resource-not-found`.
 fn is_unoffered(resp: &crate::http::HttpResponse) -> bool {
@@ -406,7 +406,7 @@ fn error_from(status: u16, body: &[u8], rid: &p::ResourceId) -> p::BdpError {
             capability: prob.as_ref().and_then(|pb| pb.capability.clone()).unwrap_or_default(),
             detail,
         },
-        // 400 FIRST, 422 KEPT AS THE TOLERANT ARM. #469 (Donna ACK'd, 2026-11-28) moves an
+        // 400 FIRST, 422 KEPT AS THE TOLERANT ARM. #469 (ACK'd 2026-11-28) moves an
         // over-bound request from 422 to 400 and leaves the `limit-exceeded` CODE alone, so this
         // decodes on the code and accepts either status: a peer still on the old status is READ,
         // not rejected, which is the same tolerant-reader shape the `(422, _)` catch-all below
@@ -505,7 +505,7 @@ impl BdpScope for RemoteScope {
         // REFUSED LOCALLY, for the same reason as the `revisions`, `export` and `changes` sites in
         // this file: no client here has ever serialized a selector, so sending `select=` would mean
         // INVENTING A WIRE ENCODING, and `do_list` only tests `contains_key("select")` without
-        // parsing a value. That is a protocol question for Lydia, not a gap to fill in a client.
+        // parsing a value. That is a protocol question for the spec, not a gap to fill in a client.
         //
         // The alternative is the defect this parameter exists to remove. `list` took no selector
         // until today, so a caller driving a `RemoteScope` in process could pass one nowhere —
@@ -514,7 +514,7 @@ impl BdpScope for RemoteScope {
         //
         // Still HARDCODED rather than read from `ListCaps.selector`, exactly like its siblings: a
         // peer advertising `selector: true` would be refused by this client. That derivation is
-        // the #461 move and it is the same cell going to Lydia.
+        // the #461 move and it is the same cell left to the spec.
         if selector.is_some() {
             return Err(p::BdpError::InvalidParameter {
                 param: "select".into(),
@@ -565,7 +565,7 @@ impl BdpScope for RemoteScope {
     /// RETIRED on the client, and that is conformance rather than a regression.
     ///
     /// The peer advertises `pull` (the wire has no `changes` key any more), so this client
-    /// advertises `pull`, and an op it does not advertise MUST NOT be implemented — Connie's Q2.
+    /// advertises `pull`, and an op it does not advertise MUST NOT be implemented — the suite's Q2.
     /// The changefeed is still fully reachable here, through `pull` with the well-known channel.
     ///
     /// Note which direction this runs: the request did not go away, the CAPABILITY NAME did. A
@@ -587,16 +587,16 @@ impl BdpScope for RemoteScope {
     /// identification independently — `GET /sys/changes` parses to `Route::Pull` — so routing
     /// `pull` here reuses that route rather than adding a second way to read the same stream.
     ///
-    /// A declared stream is the other target and is `not_implemented` here, because no store in
-    /// this lane has one. That is the honest answer, not a gap: a scope implementing one of two
+    /// A declared stream is the other target and is `not_implemented` here, because no store
+    /// here has one. That is the honest answer, not a gap: a scope implementing one of two
     /// targets advertises `pull` truthfully.
     ///
     /// Landed one commit BEFORE the advertisement, on the argument that
-    /// `advertised ⇒ implemented` is an ordering rule. **That argument was wrong**, and Connie
-    /// and I each measured it: the suite's invariant is a BICONDITIONAL — Q1 and Q2 together say
+    /// `advertised ⇒ implemented` is an ordering rule. **That argument was wrong**, and it was
+    /// measured two ways: the suite's invariant is a BICONDITIONAL — Q1 and Q2 together say
     /// advertisement and implementation must AGREE — so a tree with `pull` implemented and
     /// unadvertised is non-conformant in the Q2 direction, which is what `268bd2a` was for the
-    /// hour it stood alone (6 rows, reproduced independently on both our trees). There is no safe
+    /// hour it stood alone (6 rows, reproduced independently on two trees). There is no safe
     /// intermediate; the implementation and the re-advertisement are one change.
     ///
     /// The channel ref's `rev` is NOT honored, and the reason is normative rather than a shortcut:
@@ -615,7 +615,7 @@ impl BdpScope for RemoteScope {
         // channel it does not hold would contradict its own capability record (core.lumen:1611 —
         // a primitive is supported iff its capability is present). The channel is a resource, so
         // its absence is the origin's to report: 404 for one that never existed, 410 for a
-        // retired one, which `error_from` already maps. Donna's ruling, 2026-11-26.
+        // retired one, which `error_from` already maps. Ruled 2026-11-26.
         // A SELECTOR WAS DISCARDED HERE AND THE DROP WAS SILENT. `let _ = selector;` meant the
         // client never sent it, the server never saw it, and the caller got 200 with the whole
         // feed — rc2's named silent-failure class, on the one path the trait-level guards cannot
@@ -626,13 +626,13 @@ impl BdpScope for RemoteScope {
         // alternative — send `select=` and let the server answer — would mean INVENTING A WIRE
         // ENCODING: no client here has ever serialized a selector, and `do_changes` only tests
         // `contains_key("select")` without parsing a value. That is a protocol question for
-        // Lydia, not a gap to fill in a client.
+        // the spec, not a gap to fill in a client.
         //
         // NOT A NEW CHOICE OF FAULT: the same request answers `invalid-parameter` at the trait and
         // at the binding, so this makes the three agree. Still HARDCODED rather than read from
         // `PullCaps.selector`, exactly like its two siblings — a scope advertising `selector:
         // true` would be refused by this client. That derivation is the #461 move and it is the
-        // same cell going to Lydia.
+        // same cell left to the spec.
         if selector.is_some() {
             return Err(p::BdpError::InvalidParameter {
                 param: "select".into(),
@@ -800,7 +800,7 @@ impl BdpScope for RemoteScope {
         requested: Option<p::RequestedId>,
         body: p::CreateBody,
     ) -> Result<p::BdpResult<p::ResourceId>, p::BdpError> {
-        // THE PROPOSAL RIDES THE BODY (#472, Donna; MERGED at e96a7f04), as the tagged
+        // THE PROPOSAL RIDES THE BODY (#472; MERGED at e96a7f04), as the tagged
         // `requestedId`.
         //
         // It rode `?id=` here, under a comment saying "the body is only ever the representation, so
@@ -962,9 +962,9 @@ mod tests {
 
     /// THE TWO FAULTS THAT SHARED 422 ARE NOW BOTH ON 400, AND MUST STILL STAY APART.
     ///
-    /// History, because the seam moved twice and the reason differs each time: Donna ruled
-    /// `malformed-request` to 400 on 2026-11-23, leaving 422 to `limit-exceeded` alone as D.8
-    /// described it; #469 (Donna ACK'd, 2026-11-28) then dropped 422 from the fault surface
+    /// History, because the seam moved twice and the reason differs each time:
+    /// `malformed-request` was ruled to 400 on 2026-11-23, leaving 422 to `limit-exceeded` alone as D.8
+    /// described it; #469 (ACK'd 2026-11-28) then dropped 422 from the fault surface
     /// entirely, so `limit-exceeded` moves to 400 too and keeps its CODE. The status no longer
     /// separates them at all — only `code` does, which is what makes the code-discriminated arm in
     /// `error_from` load-bearing rather than a convenience. Flattening either into the other is
@@ -1007,7 +1007,7 @@ mod tests {
     /// A PEER STILL ANSWERING 422 IS READ, NOT REJECTED — for `limit-exceeded` as well as for a
     /// malformed body.
     ///
-    /// The tolerant arms are what make the status migration safe in a mixed fleet: this binding
+    /// The tolerant arms are what make the status migration safe in a mixed deployment: this binding
     /// stopped emitting 422 at #469, but a peer that has not moved still answers it, and dropping
     /// the old status from the DECODER would turn every such reply into an `Unprocessable` with the
     /// capability and limit thrown away. Reading an old status is not the same as emitting it.

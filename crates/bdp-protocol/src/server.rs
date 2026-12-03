@@ -7,7 +7,7 @@
 //! primitive set — get, list, create, put, patch, delete, revisions, pull/push, export, import,
 //! call, cancel. Two methods the `BdpScope` trait carries are NOT routed:
 //!   * `resolve` (batch get) and `apply` (atomic write-set) are trait conveniences, not 0.2.3
-//!     primitives — `batch` is on Donna's deferred list, and inventing a wire route for a deferred
+//!     primitives — `batch` is on the deferred list, and inventing a wire route for a deferred
 //!     feature would be inventing protocol. They stay Direct-transport only.
 //! `RemoteScope` correspondingly does not advertise them, so a caller is told rather than surprised:
 //! an un-offered primitive is refused, not half-served.
@@ -32,7 +32,7 @@
 //! INCONSISTENTLY so for the same reason". That is no longer true: `Route::Import` dispatches to
 //! `do_import`, and an un-offered primitive answers 405 `capability-not-supported` through
 //! `not_offered`. **No route in this binding emits 501 any more** — the last one was
-//! `/bdp/openapi`, which now answers 404 `resource-not-found` (Lydia's adjudication, 2026-11-27:
+//! `/bdp/openapi`, which now answers 404 `resource-not-found` (adjudicated 2026-11-27:
 //! `capability-not-supported` is capability-scoped and a reserved static-artifact path is not a
 //! capability). 501 occurs nowhere in core.lumen.
 //!
@@ -217,7 +217,7 @@ impl<S: BdpScope> Server<S> {
     fn do_descriptor(&self) -> HttpResponse {
         // `version` and a NAMED-FIELD `links` object (rc2 `ServiceDescriptor`/`ServiceLinks`). The
         // `{rel, href}` array this used to emit is the `Link` HEADER's shape, mirrored below --
-        // the body carries typed fields. Ruled by Lydia from Sheila's divergence report and
+        // the body carries typed fields. Ruled from a divergence report and
         // verified against the text here.
         let desc = WireServiceDescriptor {
             version: BDP_VERSION.to_string(),
@@ -300,7 +300,7 @@ impl<S: BdpScope> Server<S> {
     /// (it is projected from core.lumen by the spec toolchain, not written here).
     ///
     /// **404 `resource-not-found`**, and the previous answer — 501 `capability-not-supported` —
-    /// was mis-scoped on BOTH axes (Lydia's adjudication, 2026-11-27, verified at source).
+    /// was mis-scoped on BOTH axes (adjudicated 2026-11-27, verified at source).
     ///
     /// The CODE is capability-scoped: core.lumen:1611 makes `capability-not-supported` the enforce
     /// side of the `/sys/capabilities` advertisement — "a request that needs an un-offered
@@ -390,7 +390,7 @@ impl<S: BdpScope> Server<S> {
         // It used to say the refusal "is not portable across transports — a non-HTTP caller
         // reaching the trait directly still gets no refusal, and the grid cannot exercise this one
         // because the grid goes through the trait", and that the durable fix was a selector
-        // parameter on the trait's `list`. Donna lifted the hold on that signature change on
+        // parameter on the trait's `list`. The hold on that signature change was lifted on
         // 2026-11-30; `BdpScope::list` now takes one and refuses through
         // `reject_unsupported_selector(SelectorSite::List, ..)`, so the `direct` subjects are
         // covered and the grid can reach it.
@@ -432,7 +432,7 @@ impl<S: BdpScope> Server<S> {
         // `None`, NOT the request's `select`: nothing in this binding parses a selector off the
         // wire (every `"select"` site here refuses on PRESENCE alone, and so does the client), so
         // there is no value to forward. The day a scope advertises `ListCaps.selector` the wire
-        // encoding has to be settled first — the same question the `changes` site sends to Lydia.
+        // encoding has to be settled first — the same question the `changes` site leaves to the spec.
         match self.scope.list(&filter, None, page).await {
             Ok(res) if res.not_implemented => not_offered("list is not implemented by this scope"),
             Ok(res) => {
@@ -461,7 +461,7 @@ impl<S: BdpScope> Server<S> {
             // is that this is HARDCODED rather than read from that field — see the trait sites.
             // `changes` is also not one of core.lumen's 13 operationIds, and `ChangesCaps` mirrors
             // `PullCaps` field-for-field while no backend advertises `Pull`; that naming question
-            // is Lydia's and does not change the status.
+            // is for the spec and does not change the status.
             return bad_param(
                 "select",
                 "this changefeed does not support `select`; re-send without it",
@@ -488,7 +488,7 @@ impl<S: BdpScope> Server<S> {
         //
         // WITHOUT THE `pull` ARM A `Server` OVER A `RemoteScope` SERVES NOTHING: the client's
         // `changes` retired to `not_implemented` when the capability name moved, so the outer
-        // server asked a method that no longer answers. Connie found it on the Mixed subjects,
+        // server asked a method that no longer answers. Found on the Mixed subjects,
         // which are the only ones that nest a server over a client — the test SHAPE was the
         // deciding property again, not the assertions.
         //
@@ -587,12 +587,12 @@ impl<S: BdpScope> Server<S> {
                 //
                 // THE 422 THIS USED TO CONTRAST WITH IS GONE. The sentence here promised that a
                 // genuine `window` bound — a resume point outside a window a scope DOES advertise —
-                // "would stay at 422", and #469 (Donna, 2026-11-28) removed 422 from the fault
+                // "would stay at 422", and #469 (2026-11-28) removed 422 from the fault
                 // surface entirely: an over-bound request now answers 400 and keeps the
                 // `limit-exceeded` CODE. So the two cases no longer differ by STATUS at all, only
                 // by code — which is the point #469 settles, and it makes this contrast a
                 // distinction a client must read `code` to see. No store here advertises a window,
-                // so neither case is reachable in this lane today.
+                // so neither case is reachable here today.
                 return bad_param("importId", &window_missing);
             }
         }
@@ -648,9 +648,9 @@ impl<S: BdpScope> Server<S> {
     ///
     /// AND the `openapi =` annotation one line above `fn revisions` lists only `after`/`limit`/
     /// `format` — it omits the `select` the signature declares. Two renderings of one operation,
-    /// disagreeing. Carried to Lydia. I had measured the annotation and called `select` absent;
-    /// Connie measured the signature and called it declared. Both readings were right about their
-    /// own artefact, which is why neither of us caught it alone.
+    /// disagreeing. Carried to the spec owner. I had measured the annotation and called `select`
+    /// absent; a peer measured the signature and called it declared. Both readings were right about
+    /// their own artefact, which is why neither of us caught it alone.
     async fn do_revisions(&self, req: &HttpRequest, id: &str) -> HttpResponse {
         if req.query.contains_key("select") {
             // `RevisionsCaps` carries no selector field, so none is advertised: 400
@@ -815,7 +815,7 @@ impl<S: BdpScope> Server<S> {
     ///
     /// `jsonl` IS REFUSED AS AN INVALID PARAMETER VALUE, and that is now ruled rather than held.
     ///
-    /// Donna, 2026-11-26: **`list`/`revisions` are page-only — jsonl is dropped.** That dissolves
+    /// Ruled 2026-11-26: **`list`/`revisions` are page-only — jsonl is dropped.** That dissolves
     /// the three-way contradiction this comment used to record, rather than patching it. The old
     /// problem was that refusing a *declared* floor param had no honest grounding: jsonl's
     /// resume-cursor framing is unspecified for these two reads (`page` carries the cursor in-body,
@@ -842,7 +842,7 @@ impl<S: BdpScope> Server<S> {
             Some("jsonl") => Err(bad_param(
                 "format",
                 "`jsonl` is not a format for this read — `list`/`revisions` are page-only \
-                 (Donna, 2026-11-26). `page` carries the resume cursor in the body and `sse` \
+                 (ruled 2026-11-26). `page` carries the resume cursor in the body and `sse` \
                  carries it as the event id; jsonl has no cursor channel here. Use `format: page`.",
             )),
             Some("sse") => Err(bad_param(
@@ -925,7 +925,7 @@ impl<S: BdpScope> Server<S> {
         // a few lines down, so anyone who followed it earned a second 400. The arm was always
         // right; only its explanation named a channel that had moved.
         //
-        // It also said the refusal was "this lane's choice, flagged to Lydia rather than presented
+        // It also said the refusal was "this binding's choice, flagged rather than presented
         // as conformance, and if the ruling later says the body may carry a proposed id this arm
         // goes away". The ruling said exactly that (#472, merged e96a7f04) and the arm did NOT go
         // away, because what the body carries is `requestedId` and not `id`.
@@ -968,8 +968,8 @@ impl<S: BdpScope> Server<S> {
                 "is service-managed and stamped at admission; a writer MUST NOT forge a birth time",
             );
         }
-        // THE PROPOSAL CHANNEL MOVED TO THE BODY (#472, Donna; MERGED at e96a7f04). It was `?id=`
-        // here — this lane's own undeclared invention, which is why #472 could say "the one
+        // THE PROPOSAL CHANNEL MOVED TO THE BODY (#472; MERGED at e96a7f04). It was `?id=`
+        // here — this binding's own undeclared invention, which is why #472 could say "the one
         // proposal channel" and mean `requestedId`.
         //
         // The refusal below never rested on #472: `?id=` was declared nowhere, so dropping it
@@ -997,7 +997,7 @@ impl<S: BdpScope> Server<S> {
         // is why the decline survived as long as it did, and it is worth being precise about what
         // changed. **Not the spec, and not a defect — the capability.** `BdpScope::create` took an
         // exact `Id`, so no backend here COULD mint under a prefix; the refusal reported a real
-        // limit truthfully. Donna lifted the hold on the trait-signature change on 2026-11-30 and
+        // limit truthfully. The hold on the trait-signature change was lifted on 2026-11-30 and
         // the three live backends now mint, so the honest answer moved from a decline to a mint.
         //
         // What this means for anyone reading the old comment in `git log`: a conformant refusal is
@@ -1095,8 +1095,8 @@ impl<S: BdpScope> Server<S> {
         // which refuses all five. core.lumen:198 states it for `retired` -- "refused on `create`
         // and ignored on `put`" -- and the ignore side reaches the envelope rather than stopping at
         // a type's body properties, which is what makes 472's rationale ("a `get` -> `put`
-        // round-trip of a whole representation is safe") reachable at all. Ruled by Lydia on
-        // 2026-11-26 from 198; Donna's ratification pending, and the letter-side answer would flip
+        // round-trip of a whole representation is safe") reachable at all. Ruled on
+        // 2026-11-26 from 198; ratification pending, and the letter-side answer would flip
         // the test in roundtrip.rs plus this block.
         //
         // `id` IS NOT MERELY IGNORED, because unlike the others it can CONTRADICT the request. The
@@ -1170,7 +1170,7 @@ impl<S: BdpScope> Server<S> {
     /// minimal self-describing object, not a raw JSON string.
     async fn do_delete(&self, req: &HttpRequest, id: &str) -> HttpResponse {
         // `delete` IS part of the alias mechanism, so it goes through the same guard rather than
-        // being left open. Donna, 2026-12-01: "sys/aliases was a namespace we specifically SUPPORT
+        // being left open. Ruled 2026-12-01: "sys/aliases was a namespace we specifically SUPPORT
         // create/put/delete on to create, delete, or update aliases." core.lumen#Alias agrees —
         // "`put` binds or repoints it, `delete` removes it". Guarding create/put/patch and leaving
         // `delete` unguarded would have let anyone retire an intrinsic under a reserved root the
@@ -1420,7 +1420,7 @@ fn reject_fence_id(id: &str) -> Option<HttpResponse> {
 
 /// A write under a RESERVED first segment (`sys`, `bdp`) is refused unless an intrinsic defines it.
 ///
-/// Donna ruled this on 2026-12-01, closing the open direction in gastownhall/bdp#504: "creating
+/// Ruled on 2026-12-01, closing the open direction in gastownhall/bdp#504: "creating
 /// new beads/resources directly under sys should fail", and "an intrinsic MAY define behaviors
 /// that use create/put/patch on its own bead ID or subordinate bead IDs (but are unlikely to) so
 /// the default behavior should be to reject attempts to create under /sys".
@@ -1432,9 +1432,9 @@ fn reject_fence_id(id: &str) -> Option<HttpResponse> {
 /// mint.
 ///
 /// THE CARVE-OUT IS NOT HYPOTHETICAL — `sys/aliases/{name}` IS the exception, and I first wrote
-/// this comment as though the table were empty and that entry merely "expected". Donna corrected
-/// that (2026-12-01) and told me to check the spec for the exact verbs rather than take her word.
-/// Checked, and the verb list is NARROWER than either of us said.
+/// this comment as though the table were empty and that entry merely "expected". That was corrected
+/// (2026-12-01) with an instruction to check the spec for the exact verbs rather than take the
+/// recollection. Checked, and the verb list is NARROWER than either reading said.
 ///
 /// core.lumen#Alias, the normative line: an `Alias` "is managed entirely through the existing
 /// primitives — `put` binds or repoints it, `delete` removes it, `get` reads it, and `list` over
@@ -1478,12 +1478,12 @@ pub(crate) enum WriteVerb {
 /// intrinsic sanctions anything today.
 ///
 /// This replaces an earlier caveat here which flagged that refusing a `put`/`patch` REPLACING an
-/// existing reserved-root bead went one step past Donna's words, since her ruling spoke of
+/// existing reserved-root bead went one step past the ruling's words, since it spoke of
 /// CREATION. It does not: there is no create-vs-replace axis, only which verbs are sanctioned, so
-/// replacement is the same default-deny rule reached by a different verb. Donna ruled creation
-/// (2026-12-01); Lydia, who owns the spec text, confirmed the general form and that this function
+/// replacement is the same default-deny rule reached by a different verb. Creation was ruled
+/// (2026-12-01); the spec owner confirmed the general form and that this function
 /// is conformant to it. The core.lumen MATERIALIZATION of the general rule — and where each
-/// intrinsic's verb set lives — extends the ruling past its words and so awaits Donna's own word;
+/// intrinsic's verb set lives — extends the ruling past its words and so awaits an explicit ruling;
 /// the behaviour here is the same under either statement, which is why nothing is held on it.
 /// THE `bdp` ARM IS CURRENTLY UNREACHABLE, measured: `PUT /bdp/x` answers `404`
 /// `resource-not-found` from fixed routing before any write handler is entered, so this function
@@ -1516,7 +1516,7 @@ root that the scope does not implement is unreachable by the behaviour its path 
 }
 
 /// THE HTTP STATUS LINE IS NORMATIVE AND THE BODY'S `status` MEMBER IS A COPY OF IT, so this
-/// overwrites the copy rather than trusting it. Lydia, 2026-11-28: the status line is the
+/// overwrites the copy rather than trusting it. Ruled 2026-11-28: the status line is the
 /// authoritative wire status and the Problem body's `status` is advisory and MUST equal it (RFC 9457
 /// makes it SHOULD-match), so a reply carrying HTTP 409 with `"status":400` is a defect.
 ///
@@ -1566,7 +1566,7 @@ const DEFINED_WRITE_BODY_MEMBERS: [&str; 10] = [
 /// NOT `malformed-request`, and the distinction is the whole point of this helper. #468 pins ONE
 /// code for both halves of the write model — *"an envelope member Core does not define is refused
 /// `400` (`invalid-parameter`)"* and a read-only member on `create` *"is refused `400`
-/// (`invalid-parameter`)"*. This lane answered every one of them `malformed-request`: the right
+/// (`invalid-parameter`)"*. This binding answered every one of them `malformed-request`: the right
 /// STATUS for the wrong CODE, which a client branching on `code` reads as a syntax error in its own
 /// serializer rather than as "you sent a member you do not control". `malformed-request` stays for
 /// a body that genuinely does not parse.
@@ -1630,7 +1630,7 @@ fn not_offered(detail: &str) -> HttpResponse {
     // channel direction; **patch where a Scope offers no patch**". An un-offered primitive is a
     // 405, and `capability-not-supported` is its code.
     //
-    // Lydia flagged that 501 is absent from D.8 and D.9; checking the lists gave the sharper
+    // A review flagged that 501 is absent from D.8 and D.9; checking the lists gave the sharper
     // version — the CODE is in the closed D.9 vocabulary and the STATUS is not. D.8 enumerates
     // 200/201/202/400/404/405/409/410/412/413/414/415/422, and 501 is nowhere in it. So this was
     // emitting an in-vocabulary code at an out-of-vocabulary status on five routes, and I had
@@ -1707,23 +1707,23 @@ mod tests {
     /// would have caught a new refusal reaching for a pack code or an unregistered one. The call
     /// pack's four codes are exactly what a `call` route would naturally reach for.
     ///
-    /// CONNIE'S DESIGN, taken rather than rebuilt (`conformance/gate/src/http_problem_codes.rs`
-    /// is the same guard on her tree, where the mirror holds: her HTTP layer is guarded and her
+    /// A PEER'S DESIGN, taken rather than rebuilt (`conformance/gate/src/http_problem_codes.rs`
+    /// is the same guard on that tree, where the mirror holds: its HTTP layer is guarded and its
     /// trait-level array is stale-but-latent, because none of its stale entries is reachable from
-    /// her `from_error`). Two of her four checks transfer and two do not, and the ones that do not
+    /// its `from_error`). Two of those four checks transfer and two do not, and the ones that do not
     /// are worth saying out loud:
     ///
-    ///   * her register of KNOWN-UNREGISTERED sites, pinned at 16, has no counterpart here: all
+    ///   * that register of KNOWN-UNREGISTERED sites, pinned at 16, has no counterpart here: all
     ///     five of my codes are in `CORE_D9`, so the register would be empty, and an empty
     ///     known-gap list asserted non-vacuous is a branch that cannot execute. Instead the
     ///     membership assertion below covers EVERY site, with no exemption list to go stale.
-    ///   * her staleness direction — "the register names only LIVE gaps" — is what stops a
+    ///   * that staleness direction — "the register names only LIVE gaps" — is what stops a
     ///     repaired site leaving a false entry behind. With no exemption register there is no
     ///     entry to go stale, which is why that check is absent rather than forgotten. The moment
-    ///     anything here needs an exemption, it needs her check too.
+    ///     anything here needs an exemption, it needs that check too.
     ///
-    /// TWO COUNTS, NOT ONE, and this is the lesson she paid a run for. She funnelled refusals
-    /// through a shared helper with the code in a VARIABLE instead of a literal per arm, and her
+    /// TWO COUNTS, NOT ONE, and this is the lesson that peer paid a run for. Refusals funnelled
+    /// through a shared helper with the code in a VARIABLE instead of a literal per arm, and the
     /// scanner's site count fell 26→24 while the unregistered count fell 16→14 — which reads
     /// exactly like two repairs. Indistinguishable from progress, in the direction that closes an
     /// audit. So the SITE count and the DISTINCT-PAIR count are different quantities and both are
@@ -1748,9 +1748,9 @@ mod tests {
     #[test]
     fn every_code_this_file_emits_directly_is_in_core_d9() {
         // COMMENT LINES ARE STRIPPED BEFORE THE SCAN, and this is the SECOND defence against
-        // prose, not a duplicate of the runtime-built marker. Connie framed these as alternatives
+        // prose, not a duplicate of the runtime-built marker. A peer framed these as alternatives
         // chosen by geometry — scanner inside the scanned file takes a runtime marker, scanner
-        // outside it strips comments — and for her tree that is right. For mine it is incomplete,
+        // outside it strips comments — and for that tree that is right. For mine it is incomplete,
         // measured: the runtime marker only stops THE SCANNER'S OWN literal from self-counting.
         // Every OTHER doc comment in this file is an independent source, there is already one at
         // line ~1285 naming the constructor, and a syntactically COMPLETE example in a comment
@@ -1778,8 +1778,8 @@ mod tests {
         for (at, _) in src.match_indices(mark.as_str()) {
             mentions += 1;
             let rest = &src[at + mark.len()..];
-            // POSITIONALLY ANCHORED AT EVERY STEP, AND NO FORWARD SEARCH ANYWHERE. Connie's
-            // design, taken after her description of it exposed a live hole in mine: my first
+            // POSITIONALLY ANCHORED AT EVERY STEP, AND NO FORWARD SEARCH ANYWHERE. A peer's
+            // design, taken after a description of it exposed a live hole in mine: my first
             // version anchored the STATUS and then hunted forward for the next `"` to get the
             // code. Measured on this file, that read the TITLE as the code — and when the title
             // happened to be a string already in the pair set, dedup absorbed it, both counts

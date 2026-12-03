@@ -91,8 +91,8 @@ impl Raw {
 
 /// `create` PROPOSING AN EXACT ID, with the proposal in the BODY.
 ///
-/// #472 (Donna, 2026-11-28; MERGED at e96a7f04) moved the
-/// caller-proposed identity out of `?id=` — this lane's own undeclared query parameter — into
+/// #472 (2026-11-28; MERGED at e96a7f04) moved the
+/// caller-proposed identity out of `?id=` — this binding's own undeclared query parameter — into
 /// `WriteBody.requestedId`, the tagged `{kind, value}` shape, and
 /// made it "the one proposal channel". Fifteen call sites here posted to `/-/create?id=X`; this is
 /// the one place the new spelling is built, so a later change to the channel edits one function
@@ -360,11 +360,11 @@ async fn list_and_the_changefeed_cross_the_wire() {
 
 /// `pull` over the changefeed, landed BEFORE anything advertises `pull`.
 ///
-/// Lydia ruled `changes` remaps to `pull` in the caps vocabulary (reading `/sys/changes` IS
+/// A ruling remaps `changes` to `pull` in the caps vocabulary (reading `/sys/changes` IS
 /// `pull`), and the primitive's own description agrees: core.lumen L668 names exactly two targets,
 /// "the changefeed (well-known `/sys/changes`) or a declared stream". This asserts both of them.
 ///
-/// The second assertion is the one that earns its place, and Donna's 2026-11-26 ruling changed
+/// The second assertion is the one that earns its place, and the 2026-11-26 ruling changed
 /// what it must require. The plausible wrong implementation is still the same: drop the local
 /// guard and every channel reads the changefeed, so a stream nobody declared answers with the
 /// global feed's events and looks like it worked. But `not_implemented` is no longer the right
@@ -374,7 +374,7 @@ async fn list_and_the_changefeed_cross_the_wire() {
 ///
 /// The guard this comment used to describe is GONE: `fetch_channel` takes the channel, so the
 /// hazard is handled by asking the origin rather than by refusing locally. Recorded because the
-/// old wording outlived the code by one commit, which is the failure this lane keeps finding.
+/// old wording outlived the code by one commit, which is the failure this binding keeps finding.
 #[tokio::test]
 async fn pull_reads_the_changefeed_and_refuses_a_stream_nobody_declared() {
     with_raw(|host| async move {
@@ -418,7 +418,7 @@ async fn pull_reads_the_changefeed_and_refuses_a_stream_nobody_declared() {
         assert!(retired.not_implemented, "changes retired as a capability name");
         assert!(retired.value.is_none(), "and answers with nothing");
 
-        // THE OTHER TARGET, under Donna's 2026-11-26 ruling: `pull` advertises the OPERATION,
+        // THE OTHER TARGET, under the 2026-11-26 ruling: `pull` advertises the OPERATION,
         // not a channel inventory, so a channel this scope does not hold is an ABSENT RESOURCE —
         // the origin's 404 — and NOT a local `not_implemented`. Declining locally would have
         // contradicted this scope's own capability record, which advertises `pull`.
@@ -616,7 +616,7 @@ async fn a_closed_create_body_refuses_an_unknown_envelope_member() {
         )
         .await;
         assert_eq!(bad.status, 400, "{:?}", bad.json());
-        // `invalid-parameter` since gastownhall/bdp#468 (Donna, 2026-11-28), which pins the code
+        // `invalid-parameter` since gastownhall/bdp#468 (2026-11-28), which pins the code
         // for input closedness on BOTH ops: "an envelope member Core does not define is refused
         // `400` (`invalid-parameter`), not ignored". The status was already right; the code was
         // `malformed-request` because closedness was enforced incidentally, by
@@ -1013,7 +1013,7 @@ async fn the_revisions_route_refuses_a_selector_and_advertises_itself() {
         assert_eq!(r.status, 200, "{:?}", r.json());
         let arr: Value = serde_json::from_slice(&r.body).unwrap();
         // A `Page`, NOT a bare array — rc2's return-unified rule (which predates rc2 and which
-        // this asserted the opposite of until Lydia pointed at the line). A bare array was
+        // this asserted the opposite of until the line was pointed out). A bare array was
         // conformant with neither `page` nor `jsonl`, so it was never right.
         assert!(arr["items"].is_array(), "revisions returns a Page window: {arr}");
         assert_eq!(arr["head"], Value::Bool(true), "the whole history in one page");
@@ -1209,7 +1209,7 @@ async fn a_selector_is_refused_on_every_read_that_advertises_none() {
             assert_eq!(r.code(), "invalid-parameter", "{target}");
 
             // THE BODY'S `status` MEMBER MUST EQUAL THE HTTP STATUS LINE, which is normative
-            // (Lydia, 2026-11-28; RFC 9457 makes the body's copy advisory and SHOULD-match). The
+            // (ruled 2026-11-28; RFC 9457 makes the body's copy advisory and SHOULD-match). The
             // two were set in separate statements until `problem()` took ownership of the copy, and
             // moving `validation-failed` to 400 updated only one of them -- the binding served
             // HTTP 409 with a body reading `"status":400`. Nothing asserted the pair, so the
@@ -1283,7 +1283,7 @@ async fn retired_is_service_managed_on_the_wire() {
         // so rc2 adding a member to its denylist needed no change on this side. A write can
         // neither forge nor clear a tombstone.
         // EXACT, AND OVER THE WHOLE SET. This asserted `r.status >= 400` on `/retired` alone —
-        // a dead floor of the kind Connie swept for: true at 400, at 409, and at a 500 from a
+        // a dead floor of the kind a peer swept for: true at 400, at 409, and at a 500 from a
         // backend crash, so it could not tell "correctly refused" from "blew up", which is the one
         // distinction the test exists to make. Measured: all four refused paths answer
         // 400 `malformed-request`.
@@ -1339,7 +1339,7 @@ async fn export_rejects_an_ordinal_resume_at_every_transport() {
         // asks — the bdp-rs#5 defect was a guard that lived only in the binding, and this is the
         // first chance to not repeat it rather than the second chance to fix it.
         let r = raw(&host, "GET", "/-/export?from=1", None, "").await;
-        // `invalid-parameter` since #470 (Donna, 2026-11-28), which made `from` pull-only across
+        // `invalid-parameter` since #470 (2026-11-28), which made `from` pull-only across
         // every snapshot read: "`from` ... applies ONLY to a changefeed (`pull`) ... a SNAPSHOT read
         // (`list` / `revisions` / `export` / stdlib `query`) ... REJECTS `from` with `400`
         // (`invalid-parameter`)". The refusal itself is older than the ruling — export alone already
@@ -1447,7 +1447,7 @@ async fn a_history_stream_is_refused_422_not_501() {
         //
         // ASSERTS THE DETAIL, NOT `param`: the Problem has no `param` member, so `wire.rs` folds
         // the name into `detail` and `client.rs` rebuilds the error with `param` EMPTY. That is
-        // pre-existing and carried to Lydia as a question; pinning `param` here would assert a
+        // pre-existing and carried as a question; pinning `param` here would assert a
         // field the wire does not carry.
         match remote.import(&hist, p::ImportStrategy::default()).await {
             Err(p::BdpError::InvalidParameter { param, detail }) => {
@@ -1553,15 +1553,15 @@ async fn a_list_page_can_actually_be_resumed() {
 
         // `after` WAS SILENTLY IGNORED on list in both versioned stores — only `limit` was read,
         // so a caller resuming a walk got page one again, forever, with a 200 each time. rc2 names
-        // that outright: "returning the whole set from the start … is NON-CONFORMANT". Connie's
+        // that outright: "returning the whole set from the start … is NON-CONFORMANT". A peer's
         // ledger typed the obligation PARTIAL on exactly this evidence, which is what found it.
         //
         // The test is the LOOP, not a single page: walking to exhaustion is the only thing that
         // distinguishes a honored cursor from an ignored one, since page one looks identical
         // either way.
         // THE EXPECTATION AND THE BOUND ARE DERIVED FROM AN UNPAGED READ, not hand-picked.
-        // Connie bounded the same loop at a constant and it broke when the scope held more than
-        // she had seeded — `list` returns the whole scope, so a literal passes on a small suite
+        // A peer bounded the same loop at a constant and it broke when the scope held more than
+        // had been seeded — `list` returns the whole scope, so a literal passes on a small suite
         // and fails as the suite grows, and the failure then reads as a binding bug. A derived
         // bound cannot drift from the thing it bounds.
         let whole: Vec<String> = remote
@@ -1701,7 +1701,7 @@ async fn the_acyclicity_advertisement_is_trait_only_and_never_reaches_a_client()
     .await;
 }
 
-/// THE RETIRED HALF of Donna's 2026-11-26 channel ruling (absent → 404, retired → 410 under its
+/// THE RETIRED HALF of the 2026-11-26 channel ruling (absent → 404, retired → 410 under its
 /// own code), plus the third case, which has since been RULED: an id that exists and is not a
 /// channel is also 404.
 ///
@@ -1729,7 +1729,7 @@ async fn pull_of_a_retired_channel_is_410_and_of_a_non_channel_id_is_404() {
         // If this ever changes, the third case was ruled and this assertion is the thing to
         // update." It changed; this is the update.
         //
-        // Lydia's adjudication (Donna hearing it): `pull` of an id that EXISTS and is not a
+        // An adjudication: `pull` of an id that EXISTS and is not a
         // channel answers **404 `resource-not-found`**, extending the absent-channel rule. From
         // `pull`'s view the target is the channel space — nothing at the id and a non-channel at
         // the id are both "no pullable channel here", and the client needs no finer distinction.
@@ -1745,7 +1745,7 @@ async fn pull_of_a_retired_channel_is_410_and_of_a_non_channel_id_is_404() {
             other => panic!("pull of an existing NON-channel must fault NotFound (404); got {other:?}"),
         }
 
-        // ...AND THE SAME ANSWER WHEN PULL-INTENT PARAMS ARE PRESENT. Lydia noted (2026-11-27)
+        // ...AND THE SAME ANSWER WHEN PULL-INTENT PARAMS ARE PRESENT. Noted (2026-11-27)
         // that `pull` declares 404 since #456, so a server CAN emit it directly when the client
         // signals pull-intent — the `format` header or pull's own `after`/`from`/`limit` let a
         // server route to the pull handler instead of defaulting to `get`. Both realizations are
@@ -1775,12 +1775,12 @@ async fn pull_of_a_retired_channel_is_410_and_of_a_non_channel_id_is_404() {
     .await;
 }
 
-/// `list`/`revisions` ARE PAGE-ONLY (Donna, 2026-11-26) — and this had NO coverage at all.
+/// `list`/`revisions` ARE PAGE-ONLY (ruled 2026-11-26) — and this had NO coverage at all.
 ///
 /// The refusal moved 405 `capability-not-supported` → 400 `invalid-parameter` when the ruling
 /// dropped jsonl from these reads' format set, and the whole suite stayed green: the only jsonl
 /// assertions in this file are for `export`. A behaviour change with nothing watching it, which is
-/// precisely the class this lane has spent the day cataloguing, so it gets a test on the way in
+/// precisely the class this binding has spent the day cataloguing, so it gets a test on the way in
 /// rather than after someone relies on the old status.
 ///
 /// Four arms, so the test cannot pass by refusing everything or by accepting everything: `page`
@@ -1816,7 +1816,7 @@ async fn list_and_revisions_are_page_only_and_jsonl_is_an_invalid_parameter() {
 /// route had no status coverage at all, so the previous answer (501 `capability-not-supported`)
 /// could be changed with the whole suite green.
 ///
-/// Lydia's adjudication (2026-11-27): the old pairing was mis-scoped on both axes.
+/// An adjudication (2026-11-27): the old pairing was mis-scoped on both axes.
 /// `capability-not-supported` is the enforce side of the `/sys/capabilities` advertisement
 /// (core.lumen:1611), so it belongs to un-offered primitives and advertised optional features;
 /// `/bdp/*` is reserved and "holds static artifacts only", outside the mandatory floor, so a fixed
@@ -1906,8 +1906,8 @@ async fn create_refuses_service_managed_members_explicitly_but_accepts_a_propose
             ("createdAt",  r#"{"type":"issue","body":{},"createdAt":"2026-01-01T00:00:00Z"}"#),
         ] {
             let r = raw(&host, "POST", "/-/create", Some("application/json"), body).await;
-            // `invalid-parameter`, NOT `malformed-request`, since gastownhall/bdp#468 (Donna,
-            // 2026-11-28): a read-only member supplied on `create` "is refused `400`
+            // `invalid-parameter`, NOT `malformed-request`, since gastownhall/bdp#468
+            // (2026-11-28): a read-only member supplied on `create` "is refused `400`
             // (`invalid-parameter`)". The status never moved; the CODE did, and the code is what a
             // client branches on — `malformed-request` told it to go look for a bug in its own
             // serializer.
@@ -1947,7 +1947,7 @@ async fn create_refuses_service_managed_members_explicitly_but_accepts_a_propose
 /// scoped to a type's BODY properties, and 1133 lists the envelope separately -- so I recorded the
 /// conflict as a tripwire rather than guessing, and asked.
 ///
-/// RULED (Lydia, 2026-11-26, from core.lumen:198; Donna's ratification pending): the RATIONALE
+/// RULED (2026-11-26, from core.lumen:198; ratification pending): the RATIONALE
 /// governs. 198 already says `retired` -- an envelope member -- is "refused on `create` and ignored
 /// on `put`", so the ignore-on-put rule ALREADY reaches the envelope and was never confined to body
 /// properties. Once one service-set envelope member is ignored on `put`, refusing the others is the
@@ -2042,9 +2042,9 @@ async fn a_body_id_is_ignored_when_it_matches_the_url_and_faults_when_it_does_no
 
 /// EVERY WRITE REFUSAL CARRIES ONE CODE — `invalid-parameter` — AND THE COUNT IS PINNED.
 ///
-/// #468 (Donna, 2026-11-28) pins a single code across both halves of the write model: a read-only
+/// #468 (2026-11-28) pins a single code across both halves of the write model: a read-only
 /// member on `create`, and an undefined envelope member on EITHER `create` or `put` (put's input
-/// became closed in the same ruling). This lane answered all of them `malformed-request` — the
+/// became closed in the same ruling). This binding answered all of them `malformed-request` — the
 /// right status for the wrong code.
 ///
 /// THIS TEST IS ALSO THE ANSWER TO A SCANNER PROBLEM, and that is deliberate. The refusals share
@@ -2064,7 +2064,7 @@ async fn create_refuses_every_service_set_envelope_member_explicitly() {
         // `requestedId` (the control below proves that path works), so refusing `id` in the BODY
         // refuses a redundant spelling rather than the proposal itself.
         //
-        // That reading used to be flagged as this lane's own choice rather than conformance, and
+        // That reading used to be flagged as this binding's own choice rather than conformance, and
         // #472 (merged e96a7f04) settled it: `requestedId` is "the one proposal channel", so the
         // two members are distinct and refusing `id` cannot break `clientProposedId`. This comment
         // said `?id=` until 2026-11-29 — the proposal moved and the sentence did not.
@@ -2185,19 +2185,19 @@ async fn create_refuses_every_service_set_envelope_member_explicitly() {
 ///      separately, because layer 1 masks layer 2, and a guard whose second layer is never
 ///      exercised is a guard with one layer.
 ///
-/// Either way the reader must say which side the new member is on. Lydia's
+/// Either way the reader must say which side the new member is on. A proposed
 /// complement-over-this-revision form makes all of this unnecessary by construction — one check
-/// instead of five arms — and lands when Donna rules; until then the maintenance is per-member and
+/// instead of five arms — and lands when it is ruled; until then the maintenance is per-member and
 /// this is what makes per-member safe.
 /// THE PROPOSAL CHANNEL IS THE BODY, THE OLD ONE IS REFUSED, AND BOTH ARMS ARE HONOURED.
 ///
-/// #472 (Donna, 2026-11-28; MERGED at e96a7f04) made
+/// #472 (2026-11-28; MERGED at e96a7f04) made
 /// `WriteBody.requestedId` — tagged `{kind, value}` — "the one proposal channel". Four arms here,
 /// because each is a different way to get this wrong:
 ///
 ///   1. `requestedId` with `kind: "exact"` proposes the id. (The happy path, also exercised by the
 ///      fifteen call sites that used to post `?id=`.)
-///   2. `?id=` is REFUSED, not ignored. This was this lane's own undeclared query parameter, and
+///   2. `?id=` is REFUSED, not ignored. This was this binding's own undeclared query parameter, and
 ///      dropping it silently would mint a DIFFERENT id and answer 201 — a caller who asked for
 ///      `x` getting a uuid and a success. That is the accepted-and-ignored defect this binding
 ///      spent the day removing from `from`, `select` and the write model, so retiring a parameter
@@ -2209,8 +2209,8 @@ async fn create_refuses_every_service_set_envelope_member_explicitly() {
 ///      unsupported arm `400`; per-arm support is discovered by proposing" (#472, MERGED at
 ///      e96a7f04; locate it by that wording rather than a line number). What changed is not the
 ///      spec and not a defect — `BdpScope::create` took an exact `Id`, so no backend COULD mint,
-///      and the refusal reported a real limit truthfully. Donna lifted the hold on the trait
-///      signature and the three live backends now mint. **A conformant refusal was never a settled
+///      and the refusal reported a real limit truthfully. The hold on the trait
+///      signature was lifted and the three live backends now mint. **A conformant refusal was never a settled
 ///      design**: the subset rule makes per-arm support discoverable, which is what lets a scope
 ///      ship one arm — not a reason to stop at one.
 ///   4. An unknown `kind` is a 400 naming both arms — not a deserialization error, which is why

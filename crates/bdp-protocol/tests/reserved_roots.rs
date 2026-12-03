@@ -1,12 +1,12 @@
 //! THE RESERVED-ROOT EXCEPTION, exercised on a scope that actually advertises it.
 //!
 //! `reserved_root_write_refusal` refuses writes under `sys/` unless an intrinsic defines them, per
-//! Donna's ruling closing gastownhall/bdp#504. The ALLOW arm — `sys/aliases/{name}` on a scope
+//! the ruling closing gastownhall/bdp#504. The ALLOW arm — `sys/aliases/{name}` on a scope
 //! advertising `aliases` — could not execute anywhere in this workspace: `bdp-inmem`, `bdp-fs` and
 //! `bdp-postgres` all hard-code `aliases: None`. An arm that cannot execute holds whatever belief
 //! its author had, so this file stands up a scope that DOES advertise it.
 //!
-//! Donna, 2026-12-01: "sys/aliases was a namespace we specifically SUPPORT create/put/delete on to
+//! Ruled 2026-12-01: "sys/aliases was a namespace we specifically SUPPORT create/put/delete on to
 //! create, delete, or update aliases. We found our first exception!" — which is why `delete` is in
 //! the matrix below alongside `put`, and why this file exists at all rather than the arm waiting to
 //! run for the first time against a real deployment.
@@ -135,7 +135,7 @@ async fn a_scope_advertising_aliases_may_write_under_sys_aliases_and_nowhere_els
             );
 
             // DELETE is explicitly part of the mechanism, and was the hole: the guard covered
-            // create/put/patch and left `delete` open until Donna named it.
+            // create/put/patch and left `delete` open until it was named.
             let unbind = hit(&addr, "DELETE", "/sys/aliases/nickname", None, "").await;
             assert!(
                 (200..300).contains(&unbind.status),
@@ -158,7 +158,7 @@ async fn a_scope_advertising_aliases_may_write_under_sys_aliases_and_nowhere_els
                 // overlay". So neither verb reaches a binding, even here.
                 //
                 // These two rows are the ones a prefix-only carve-out would have let through, and
-                // it did until Donna said to check the spec for the exact verbs.
+                // it did until the spec was checked for the exact verbs.
                 ("POST", "/-/create", Some("application/json"),
                  r#"{"type":"alias","body":{"target":{"id":"target-1"}},"requestedId":{"kind":"exact","value":"sys/aliases/byCreate"}}"#),
                 ("PATCH", "/sys/aliases/nickname", Some("application/json-patch+json"),
