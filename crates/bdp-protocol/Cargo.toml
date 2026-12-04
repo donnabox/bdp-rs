@@ -6,7 +6,7 @@ publish = false
 
 # The BDP HTTP binding (core.lumen Appendix D) over the shared `BdpScope` trait.
 #
-# THE NO-DEPENDENCY RULE IS RETIRED, by Donna, 2026-12-01: "I see little value in a hand-rolled
+# THE NO-DEPENDENCY RULE IS RETIRED (by decision, 2026-12-01): "I see little value in a hand-rolled
 # implementation of these, especially in a reference implementation. A conformance suite, maybe. But
 # that's not what bdp-rs is." It used to read that this crate deliberately used only crates already
 # in the tree, with the HTTP/1.1 transport hand-rolled to keep every status code, header and route

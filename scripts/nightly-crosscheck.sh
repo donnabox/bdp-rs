@@ -2,11 +2,11 @@
 # Nightly cross-check: validate this tree's SERVED read responses against the spec's own generated
 # JSON Schema, at a PINNED spec revision, and report how far that pin is behind the wire.
 #
-# Donna asked for this cadence on 2026-12-01 ("Pinned-revision nightly"), after a defect no
-# instrument in this repo could see: `/sys/capabilities` was served as a bare record rather than a
-# resource, and the server, the client and six tests all agreed it was fine because one author wrote
-# all three. The validator is `bdp-crosscheck`, which shares NO wire code with the thing it
-# measures, and a third-party JSON Schema implementation does the deciding.
+# This cadence exists to catch a defect no instrument in this repo could see on its own:
+# `/sys/capabilities` was served as a bare record rather than a resource, and the server, the
+# client and six tests all agreed it was fine because they shared the same wire code. The validator
+# is `bdp-crosscheck`, which shares NO wire code with the thing it measures, and a third-party JSON
+# Schema implementation does the deciding.
 #
 # FOUR DESIGN RULES, each from a way this check could lie:
 #
@@ -29,7 +29,7 @@ set -uo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # CD INTO THE REPO. launchd starts a job with cwd `/`, so `cargo build` ran there and died with
 # "could not find `Cargo.toml` in `/` or any parent directory" — while the same script run by hand
-# worked, because the shell was already in the repo. The first run through the agent is what found
+# worked, because the shell was already in the repo. The first scheduled run is what found
 # it; a script verified only from your own shell carries your shell's cwd as an unstated premise.
 cd "$REPO" || { echo "FATAL: cannot enter $REPO"; exit 2; }
 OUT="${BDP_CROSSCHECK_OUT:-$HOME/.local/state/bdp-crosscheck}"
@@ -159,7 +159,7 @@ run_local "postgres"  "pg:$BDP_PG"             18093
 
 echo "======== FOREIGN — findings, scored apart (rule 3) ========"
 echo
-for peer in ${BDP_CROSSCHECK_PEERS:-https://chris-bot.sellsbrothers.com}; do
+for peer in ${BDP_CROSSCHECK_PEERS:-https://bdp.example.com}; do
   "$CHECK" --base "$peer" --schema "$SCHEMA" --label "$peer (foreign)" --spec-rev "$PIN" --my-rev "n/a" --openapi "$OPENAPI"
   [ $? -ne 0 ] && FOREIGN_FAILED=$((FOREIGN_FAILED+1))
   echo

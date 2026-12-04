@@ -1,4 +1,4 @@
-//! The single shared RFC 6902 (JSON Patch) applier for the cleanroom, over `serde_json::Value`,
+//! The single shared RFC 6902 (JSON Patch) applier, over `serde_json::Value`,
 //! with the RFC 6901 (JSON Pointer) resolution it needs. Supports `add`, `remove`, `replace`,
 //! `move`, `copy`, and `test`.
 //!
@@ -8,8 +8,8 @@
 //! unreachable. Backends on the 0.2.3 shape call [`apply_representation_patch`], never
 //! [`apply_patch`] directly, so the read-only envelope is enforced in ONE place.
 //!
-//! Lifted verbatim from `bdp-fs/src/jsonptr.rs` (Fiona) so that fs/pg/terminus share ONE applier
-//! with identical semantics — divergent per-backend patch behavior is precisely what Connie's
+//! Factored out of the fs backend's pointer module so that fs/pg/terminus share ONE applier
+//! with identical semantics — divergent per-backend patch behavior is precisely what the
 //! conformance suite flags. Keep this the only copy; backends depend on it rather than reimplement.
 //! Change semantics here deliberately, since every backend inherits the change at once.
 
@@ -26,7 +26,7 @@ pub const PATCHABLE_ROOTS: [&str; 4] = ["body", "metadata", "type", "authority"]
 /// NOT guarded here: a property declared `computed` or `serviceManaged` that lives INSIDE one of
 /// the four roots, e.g. `/body/wordCount`.
 ///
-/// Settled 2026-11-24. Donna ruled the access modes narrow to `{computed, serviceManaged}` for
+/// Settled 2026-11-24. The access modes were ruled to narrow to `{computed, serviceManaged}` for
 /// 0.2.3, dropping `initOnly` and `readOnly` and deferring any rename; `core.lumen`'s `patch`
 /// obligation then reads "a patch whose path names an envelope member, the whole-document root,
 /// or a property declared `computed` or `serviceManaged` faults — for ANY JSON Patch operation,
@@ -40,12 +40,10 @@ pub const PATCHABLE_ROOTS: [&str; 4] = ["body", "metadata", "type", "authority"]
 ///
 /// Merged to `gastownhall/bdp` main at `32850ad3` (#439 then #440), verified there: the narrowed
 /// ignore clause, the widened `patch` obligation, and `PropertyDeclaration` carrying `computed` and
-/// `serviceManaged` alone. The scoping of the ignore clause to `create`/`put` was the PR author's
-/// own addition rather than the owner's, so it is ratified separately and explicitly — on the
-/// grounds that reverting it would govern `patch` twice in opposite directions — in
-/// `issuecomment-7138292108` (#439's approval is `-7138291524`). Those comments are the durable
-/// record because the fleet shares one GitHub account, which makes a review-approval impossible;
-/// read them as owner-signed text, not as account-level attestation.
+/// `serviceManaged` alone. The scoping of the ignore clause to `create`/`put` was a separate
+/// addition on top of the ruling, ratified explicitly in `issuecomment-7138292108` (#439's approval
+/// is `-7138291524`) on the grounds that reverting it would govern `patch` twice in opposite
+/// directions.
 ///
 /// This applier implements none of it: it is handed a document and a patch, and nothing here
 /// models a type's access modes, so it cannot tell a declared property from an ordinary one.

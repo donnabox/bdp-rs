@@ -8,16 +8,16 @@
 //! STORES: `inmem:` | `fs:<path>` | `pg[:<conn>]` | `remote:<host:port>`. The last one is new and is
 //! the point of the binding being real: `remote:` drives a BDP SERVICE over HTTP through
 //! `RemoteScope`, which is itself a `BdpScope`, so every command below works against a remote scope
-//! unchanged. `terminus:` is gone from this list — that backend is another lane and still pre-0.2.2;
-//! it will come back when it is ported.
+//! unchanged. `terminus:` is gone from this list — that backend is still pre-0.2.2; it will come
+//! back when it is ported.
 //!
 //! An op a store does not support surfaces as "not implemented" and exits 3 — distinct from a real
 //! error (exit 1), because "this store doesn't do that" is a different thing for a script to handle
 //! than "that went wrong". Each backend declares its set via `capabilities()`, which `caps` prints.
 //!
 //! NAMING, left alone deliberately: the binary is still `bdp` with the bead CLI under `bdp bd`.
-//! The anointed client is to be `bdp`, but the CLI surface is an in-flight design owned by another
-//! lane, so renaming it here would be this lane deciding someone else's question.
+//! The anointed client is to be `bdp`, but the CLI surface is an in-flight design owned elsewhere,
+//! so renaming it here would pre-empt someone else's question.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -197,10 +197,7 @@ async fn run_connect(url: Option<String>, show: bool, clear: bool) -> Result<()>
     }))
 }
 
-/// An RFC 3339 stamp for the connection record.
-///
-/// I hand-wrote Hinnant's civil-date algorithm here this morning to avoid a dependency, for ONE
-/// field. Donna authorised `time` the same day; this is what it should always have been.
+/// An RFC 3339 stamp for the connection record, from the `time` crate.
 fn now_utc() -> String {
     time::OffsetDateTime::now_utc()
         .replace_nanosecond(0)
@@ -263,7 +260,7 @@ enum Cmd {
     /// Serve the `--store` as a BDP service over HTTP.
     ///
     /// NOT in the CLI spec: §9 sketches a separate service binary (`bdpd serve`) so the client
-    /// stays purely a client. Kept here because it is what the fleet serves with today and because
+    /// stays purely a client. Kept here because it is what is served in practice today and because
     /// the two front ends being one trait is the claim this binary demonstrates. Flagged as a
     /// surface question rather than silently settled.
     Serve {
@@ -716,7 +713,7 @@ async fn run_cmd<S: BdpScope>(scope: &S, cmd: Cmd, store: &str) -> Result<()> {
             //
             // Not an omission I can close here: no CLI surface for `requestedId` is specified
             // anywhere in the spec repo — not in `core.lumen`, not in `docs/cli-design` — so a
-            // flag invented here would be this lane's own undeclared invention. That is exactly
+            // flag invented here would be this binding's own undeclared invention. That is exactly
             // what `?id=` was, and it cost a wire-visible refusal pointing clients at a parameter
             // this binding refuses. Asked rather than invented; until it is answered the CLI can
             // reach one of the two arms the trait and the HTTP binding both now carry, which is a

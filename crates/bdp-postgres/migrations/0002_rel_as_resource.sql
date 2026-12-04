@@ -9,7 +9,7 @@
 --
 -- The projection stays transactional: it is rebuilt inside the same transaction as the revision
 -- append, so no reader can observe it lagging behind `resources`. (Whether a store MAY keep such a
--- derived index at all, and whether its staleness is observable, is routed to Lydia as an open
+-- derived index at all, and whether its staleness is observable, is an open
 -- ruling; maintaining it transactionally is correct under either answer.)
 
 -- `edge_id` = the relationship resource's own id; NULL for a §80 holder ref-property edge.

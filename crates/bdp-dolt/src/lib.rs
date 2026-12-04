@@ -1,10 +1,10 @@
-//! bdp-dolt — a FOURTH `BdpScope` backend, on **Dolt** (git-for-data: a MySQL-compatible SQL
+//! bdp-dolt — a `BdpScope` backend, on **Dolt** (git-for-data: a MySQL-compatible SQL
 //! database with native git-like versioning — commits, branches, diffs, merges on the data).
 //!
 //! ## The research answer this crate exists to find
 //! **Dolt backs the BDP revision model AND the changefeed on its NATIVE versioning** (like
 //! terminus/fs), NOT on the hand-rolled append-only log postgres uses — and one better than
-//! terminus: the commit-metadata gap Tara hit on embedded terminus-store (layers carry no
+//! terminus: the commit-metadata gap seen on embedded terminus-store (layers carry no
 //! committer/date/message) is CLOSED, because `dolt_log` carries that natively, so provenance
 //! rides for free.
 //!
@@ -383,7 +383,7 @@ impl DoltScope {
         match w {
             Write::Create { id, body } => {
                 let id_s = id.clone().map(|i| i.0.to_string()).unwrap_or_else(|| Uuid::new_v4().to_string());
-                // Create-of-an-existing-id is an EXISTENCE conflict (Lydia §72): a distinct 409
+                // Create-of-an-existing-id is an EXISTENCE conflict (§72): a distinct 409
                 // `already-exists`, NOT a payload error and NOT a declared-constraint violation.
                 // Only a caller-supplied id can collide — a generated uuid is fresh (mirrors pg).
                 if id.is_some() && self.state_in(&id_s, overlay).await?.is_some() {

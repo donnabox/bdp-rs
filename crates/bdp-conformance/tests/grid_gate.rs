@@ -18,7 +18,7 @@
 //!
 //! This is the suite's own vacuity hazard one level up. `tests/null_subject.rs` exists to stop a
 //! SUBJECT that implements nothing from passing. This file exists to stop a TARGET that measures
-//! nothing from reporting `ok` without saying so. Found by Shelly, 2026-11-24, while stamping her
+//! nothing from reporting `ok` without saying so. Found 2026-11-24, while stamping the
 //! counts with the feature set.
 //!
 //! ## What it does NOT claim

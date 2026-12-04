@@ -69,7 +69,7 @@ pub enum Register {
     Relaxed,
     /// Skipped against a TRACKING ISSUE: the gap is known, named and deliberately uncovered. The
     /// third register — neither a passing row that overstates coverage nor a hard red that stalls
-    /// every lane. A waiver is a CLAIM THAT THE GAP EXISTS, so it is self-expiring: when the gap
+    /// every run. A waiver is a CLAIM THAT THE GAP EXISTS, so it is self-expiring: when the gap
     /// closes the claim is false and the case fails, which is what makes a waiver a trigger where a
     /// held case is only a record.
     Waived,

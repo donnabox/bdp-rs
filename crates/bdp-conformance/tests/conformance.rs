@@ -6,7 +6,7 @@
 //!
 //!     cargo test -p bdp-conformance --features full-grid --test conformance -- --nocapture
 //!
-//! THE GRID IS inmem · fs · postgres × Direct · Protocol · Mixed = 9 columns, at spec v0.2.3. `terminus` and `dolt` are NOT here: those backends are other lanes and still
+//! THE GRID IS inmem · fs · postgres × Direct · Protocol · Mixed = 9 columns, at spec v0.2.3. `terminus` and `dolt` are NOT here: those backends are still
 //! pre-0.2.2, so including them would mean reporting columns for implementations that cannot answer
 //! the 0.2.3 suite at all. They come back when they are ported.
 //!
@@ -38,12 +38,12 @@
 //! and a green grid cannot tell the two apart. A store minting no revisions has no `head` to
 //! consult and needs a separate retired-id set to answer the same fault.
 //!
-//! Connie reached the same dependency from the other side: her `delete_then_erased` takes its 410
-//! from the TOMBSTONE REVISION, again a revision mechanism standing in for permanence. Two lanes,
-//! two obligations, one latent reliance — invisible while every `permanent` subject is also
+//! The same dependency shows up from the other side: a `delete_then_erased` check takes its 410
+//! from the TOMBSTONE REVISION, again a revision mechanism standing in for permanence. Two
+//! obligations, one latent reliance — invisible while every `permanent` subject is also
 //! `versioned`.
 //!
-//! This is NOT an argument for a spec change, and Lydia declined that route deliberately: the
+//! This is NOT an argument for a spec change, and that route was declined deliberately: the
 //! obligation is behavioural, and how it is discharged is an implementation's business. In a
 //! `versioned` + `permanent` scope the revision log genuinely IS the retirement record, so both
 //! mechanisms are correct rather than lucky. What is missing is a SYNTHETIC subject at the empty
@@ -177,7 +177,7 @@ async fn conformance_matrix() {
     // cannot rely on from myself.
     const EXPECTED_WAIVERS: &[&str] = &[
         // donnabox/bdp-rs#3 is CLOSED, and it is the register's third catch. rc2 (#448,
-        // `a61a499e`) settled `retired?: bool` and Shelly implemented it at `f740431`; on the next
+        // `a61a499e`) settled `retired?: bool` and it was implemented at `f740431`; on the next
         // run all six versioned subjects reported WAIVER STALE and THIS assertion failed until the
         // declaration came out. Its case now runs live, and gained a second
         // (`tombstone-is-pinnable-though-unpinned-reads-410`) for the half rc2 added: the 410's

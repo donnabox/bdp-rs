@@ -15,7 +15,7 @@
 //! v0.2.3: the stored record IS the `rep<T>` envelope — `{id, type, authority?,
 //! body, metadata, provenance, createdAt}`.
 //!
-//! THIS SCOPE KEEPS NO TOMBSTONES, and says so by advertising `idModel: Reusable` (Donna's ruling,
+//! THIS SCOPE KEEPS NO TOMBSTONES, and says so by advertising `idModel: Reusable` (by ruling,
 //! 2026-11-23). A `delete` unlinks the file and frees the id: a later read is `NotFound` (404, never
 //! `Erased`/410) and a re-`create` at the same id succeeds. The spec basis is that a tombstone IS a
 //! revision (`delete -> Rev`) and `RevisionModel.unversioned` relaxes every revision-dependent
@@ -243,12 +243,12 @@ impl Inner {
     /// Enumerate resources matching `filter`, ordered by id, paged. Returns head representations
     /// (`rev = None` — this scope is `Unversioned`, so there is no revision identity to pin).
     pub fn list(&self, filter: &Filter, page: &Page) -> Result<Vec<Resource>, BdpError> {
-        // One grammar, one validation (Lydia, 2026-11-27): a field path's first segment must
+        // One grammar, one validation: a field path's first segment must
         // name an addressable root. Faults `invalid-parameter` rather than silently
         // no-matching or falling through to the body.
         filter.validate_roots()?;
         // A condition beyond the advertised limits (e.g. the Regex matcher fs doesn't advertise) is
-        // an OVER-LIMIT request → LimitExceeded, not Unprocessable or not_implemented (Donna's
+        // an OVER-LIMIT request → LimitExceeded, not Unprocessable or not_implemented (by
         // capability ruling). Decided up front so the verdict is independent of the stored data.
         if let Some(detail) = crate::filter::unsupported_condition(filter) {
             // The unsupported dimension is fs's advertised MATCHER set (Substring + Glob, not
@@ -416,7 +416,7 @@ impl Inner {
         if guards.if_revision.is_some() {
             // An advertised-false write guard on an offered primitive: the caller drops the
             // `If-Match` header, and no smaller request succeeds, so 400 `invalid-parameter` and
-            // not 422 (ea2495c6 + ae703386, PR #460). NOTE the naming gap carried to Lydia: the capability
+            // not 422 (ea2495c6 + ae703386, PR #460). NOTE the naming gap: the capability
             // field is `ifMatch` while the spec's parameter is `ifRevision` (header `If-Match`).
             // `param` keeps `ifMatch`, the name the caller read in capabilities.
             return Err(BdpError::InvalidParameter {
@@ -1149,7 +1149,7 @@ fn resource_of(rep: &StoredRep, scope: &Scope) -> Resource {
 
 /// The document `list` filters navigate — ROOT-ADDRESSED, and now the WHOLE closed envelope.
 ///
-/// #468 (Donna, 2026-11-28) made the filterable roots EXACTLY the nine `rep<T>` members, so this
+/// #468 made the filterable roots EXACTLY the nine `rep<T>` members, so this
 /// document is built to be the one a read returns: `resource_of` is the read side and every member
 /// here mirrors it. That correspondence is the invariant worth protecting — a client filters on
 /// what it saw in a `get`, so a member the filter sees differently from the read is a wrong answer
@@ -1255,7 +1255,7 @@ const REL_FROMPROP: &str = "@rel";
 /// `scope` — not a `{"$ref": …}` wrapper (§80). An unscoped ref resolves to the HOLDER's scope
 /// rather than to the empty scope (§82), which is why this takes it.
 ///
-/// Both of those landed in `cleanroom` from the fs lane while this branch was being written, and
+/// Both of those landed in `cleanroom` while this branch was being written, and
 /// this branch's rewrite of `store.rs` had reverted them — the one real regression the v0.2.3 work
 /// would otherwise have carried in. Restored here rather than discovered at merge; `bdp-inmem` and
 /// `bdp-postgres` already parse refs this way, so the three backends now agree.

@@ -399,7 +399,7 @@ fn export_ends_with_exportend<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a
 /// finds it is the only thing that distinguishes a write from a no-op that returns a cheerful
 /// report.
 ///
-/// DELIBERATELY LOOSE ABOUT THE RETURN VALUE. Lydia, 2026-11-24: import is gaining push-like
+/// DELIBERATELY LOOSE ABOUT THE RETURN VALUE. Decided 2026-11-24: import is gaining push-like
 /// resume, so `ImportReport` becomes `ImportAck` with a record ordinal, prefix-accept and a fourth
 /// per-record fate. The obligation is settled and the report's shape is not, so this asserts the
 /// obligation and reads the report not at all.
@@ -469,7 +469,7 @@ fn import_is_a_write<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome
 /// refusal has an observable besides its own status: a stream taken as whole writes that id. That
 /// is the "MUST NOT treat it as whole" half, and it is the half a status check misses.
 ///
-/// WHICH READER. Lydia, reviewing #432 (transport + import-resume), 2026-11-23: the obligation
+/// WHICH READER. From the review of #432 (transport + import-resume), 2026-11-23: the obligation
 /// attaches to the COMPLETED import, not to each delivery. Resume's prefix-accept hands a reader a
 /// prefix ON PURPOSE, so intermediate chunks are acked without a terminator and truncation is
 /// enforced against the ack that consumed `ExportEnd` (`ImportAck.complete`). This case only ever
@@ -481,19 +481,19 @@ fn import_is_a_write<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome
 ///   * WHICH fault a refusal carries. The spec gives `import` 400/409/422 and does not say which
 ///     one truncation is. Any refusal counts; only a refusal that claims the target is absent is
 ///     rejected, because that is the backend answering about the wrong thing. RULED since:
-///     Donna put `malformed-request` on 400 (2026-11-23), so the readers here answer 400 and 422
+///     A ruling put `malformed-request` on 400 (2026-11-23), so the readers here answer 400 and 422
 ///     belongs to `limit-exceeded` alone. The case did not move, because it never named a code —
 ///     which is what let the ruling land as one line in the wire mapping.
 ///   * Whether an `ExportEnd` whose `count` disagrees with the records it closes over must ALSO be
 ///     refused. That the count exists to make truncation detectable is spec DESCRIPTION, not the
 ///     normative sentence, so the readers here refuse it (unit-tested at
-///     `ExportRecord::check_terminated`) while this case requires it of nobody. Lydia is promoting
-///     it to normative in #432 — it defends the implicit record ordinal, since two concatenated
+///     `ExportRecord::check_terminated`) while this case requires it of nobody. It is being promoted
+///     to normative in #432 — it defends the implicit record ordinal, since two concatenated
 ///     exports each end with a terminator and give ambiguous stream positions. The demand belongs
 ///     here once that text is CUT, not before.
 ///
 /// DROPPED ROW. An earlier version refused a stream carrying a record AFTER the terminator, on the
-/// sentence's literal text. Lydia reads the sentence narrower — terminator-then-more is not
+/// sentence's literal text. The sentence is read narrower — terminator-then-more is not
 /// truncation — so the suite no longer demands it. `check_terminated` still refuses such a stream,
 /// which is a reader being careful rather than a reader conforming, in the same bucket as the
 /// count check above.

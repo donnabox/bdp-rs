@@ -37,7 +37,7 @@
 //! primitive this scope does not advertise answers **405 `capability-not-supported`** through
 //! `not_offered`, and the advertisement is read from the wrapped scope rather than written here —
 //! `GET /sys/capabilities` is the answer to "what is offered", by construction. Found by sweeping
-//! for numeric and inventory claims in prose after a peer paid the same cost in her own header.
+//! for numeric and inventory claims in prose after a peer paid the same cost in another header.
 //!
 //! `resolve` and `apply` are not routed at all, and that is a DESIGN FACT rather than an
 //! inventory, so it belongs here: they are `BdpScope` conveniences, not 0.2.3 primitives (`batch`

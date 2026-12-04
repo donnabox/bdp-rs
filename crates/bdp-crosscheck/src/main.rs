@@ -72,7 +72,7 @@ struct Exemption {
 /// The single entry here forgave `ResourcePage.cursor`, because under the pinned schema NO final
 /// page could conform: `cursor` was required and `Cursor` is `type: "string"` with no null member,
 /// so `null` failed the type and omission failed requiredness. The entry said "DELETE THIS ENTRY
-/// when she rules; do not widen it."
+/// when it is ruled; do not widen it."
 ///
 /// bdp#492 ruled (spec `main` `a3540816`): `cursor?` is optional, `required = ["items"]`, ABSENT
 /// once `head`. So the entry is deleted — but NOT by itself. The ruling went to absence while this

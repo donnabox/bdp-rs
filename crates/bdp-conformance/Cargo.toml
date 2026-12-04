@@ -16,17 +16,14 @@ publish = false
 #
 # In-tree deps only.
 #
-# NO SPEC PIN HERE. This said "Pin: gastownhall/bdp spec/nolinks @ b555931c" -- 2026-11-13, fifteen
-# days stale, on a branch, and the fourth incompatible pin value this workspace carried. I swept the
-# other eleven by grepping the VALUE I had found (`aa439827`) instead of the CLASS, so this one
-# survived the sweep that was meant to end them; found by sweeping pin-SHAPED claims instead.
-# Provenance is per-site: a sha, a PR and a normative line. See DESIGN.md and ../bdp-protocol/PIN.md.
+# NO SPEC PIN HERE. Provenance is recorded per-site instead: a sha, a PR and a normative line, at
+# the place that relies on it rather than pinned once for the whole workspace.
 [dependencies]
 bdp-primitives = { path = "../bdp-primitives" }
 # The wire transport and fs are OPTIONAL, gated by `full-grid`, so the DEFAULT build stays a
 # dependency-light Direct-only run. Both are now at v0.2.3, so `full-grid` is live — it was dark
 # while bdp-protocol was pre-0.2.2. terminus and dolt are GONE from the grid: those backends are
-# other lanes and still pre-0.2.2, so they cannot answer the 0.2.3 suite at all.
+# still pre-0.2.2, so they cannot answer the 0.2.3 suite at all.
 bdp-protocol = { path = "../bdp-protocol", optional = true }
 bdp-fs = { path = "../bdp-fs", optional = true }
 bytes = "1"

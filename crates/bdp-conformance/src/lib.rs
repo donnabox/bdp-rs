@@ -2,7 +2,7 @@
 //!
 //! One framework that is both the **suite** (shared cases + harness) and the **tool** (point it at
 //! a scope, it runs the checks and reports). Keys off the sealed nominal model
-//! (`gastownhall/bdp` spec/nolinks @ `b555931c`, resource-model.md §7-8) and the `BdpScope` trait.
+//! (`gastownhall/bdp` spec @ `b555931c`, resource-model.md §7-8) and the `BdpScope` trait.
 //!
 //! ## The one idea
 //!

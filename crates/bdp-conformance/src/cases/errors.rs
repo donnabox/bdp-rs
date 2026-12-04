@@ -1,12 +1,12 @@
-//! Error-shape conformance cases, built on Donna's Q1/Q2 rulings (2026-11-13):
+//! Error-shape conformance cases, built on the Q1/Q2 rulings (2026-11-13):
 //! - an UNSUPPORTED op answers `not_implemented` (= ABSENT) — asserted by the runner's negative check;
 //! - an op given a request it cannot serve must answer its OWN code, NOT `not_implemented`. The
 //!   CODE for that moved, by TWO commits and not one: ea2495c6 (2026-11-26) wrote D.8's 422
 //!   membership test — 422 iff shrinking the request fixes it — and ae703386 (2026-11-27) put an
 //!   advertised-false option on an offered primitive at `invalid-parameter`/400, resolving
-//!   405-vs-400. Donna's Q1/Q2 rulings named the obligation; they did not fix this code.
+//!   405-vs-400. The Q1/Q2 rulings named the obligation; they did not fix this code.
 //!
-//!   THAT MEMBERSHIP TEST NO LONGER EXISTS. #469 (Donna ACK'd, 2026-11-28) drops 422 from the
+//!   THAT MEMBERSHIP TEST NO LONGER EXISTS. #469 (acknowledged 2026-11-28) drops 422 from the
 //!   fault surface entirely: an over-bound request answers 400 and keeps the `limit-exceeded`
 //!   CODE, so there is no longer a status that distinguishes "shrink the request" from any other
 //!   400 — *"the fault surface does not split them by status"*. The paragraph above is kept as the
@@ -15,7 +15,7 @@
 //!   should be read as asserting a 422 row.
 //!
 //! It also pins the 409 taxonomy: an existence conflict (`create` of an already-existing id) must
-//! answer `BdpError::IdentityTaken` (409 `already-exists`, Lydia §71-72), DISTINCT from a declared
+//! answer `BdpError::IdentityTaken` (409 `already-exists`, §71-72), DISTINCT from a declared
 //! `constraint-violation` (`Conflict`) and from `RevisionMismatch`.
 //!
 //! This module covers the revision-guard and tombstone error shapes, plus the out-of-vocabulary
@@ -24,7 +24,7 @@
 //! refusal is never silently folded into "absent". The probe is PER-BACKEND (each subject's
 //! boundary is where ITS advertised list vocabulary ends) and the transitional `Unprocessable`
 //! stand-in is gone. The case's NAME still says "over-limit": its registered id is kept so the
-//! coverage manifest and per-subject waivers do not move under another lane, and the rename is a
+//! coverage manifest and per-subject waivers do not move, and the rename is a
 //! follow-up.
 
 use bdp_primitives::{
@@ -80,7 +80,7 @@ fn body_is(rep: &Resource, want: &serde_json::Value, what: &str) -> Result<(), O
 // ---- existence conflict (409 taxonomy) ---------------------------------------
 
 /// `create` of an ALREADY-EXISTING id is an EXISTENCE conflict carrying its OWN code —
-/// `BdpError::IdentityTaken` (wire 409 `already-exists`, Lydia §71-72) — kept DISTINCT from a declared
+/// `BdpError::IdentityTaken` (wire 409 `already-exists`, §71-72) — kept DISTINCT from a declared
 /// `constraint-violation` (`Conflict`) and from `RevisionMismatch` (optimistic concurrency). This is
 /// the stricter sibling of `core/create-duplicate-rejected` (which accepts any principled rejection):
 /// here the specific 409 code is asserted. Needs `create`; terminus (no create) self-gates out.
@@ -286,7 +286,7 @@ fn put_if_rev_mismatch<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outco
 /// `if_none_match` is create-if-absent, and `put` is the only primitive that takes it.
 ///
 /// The fault on an occupied id is `IdentityTaken` — the SAME code as a `create` collision, so a
-/// client keeps one id-taken handler (Lydia §71-72). Kept distinct from `PreconditionFailed`: this
+/// client keeps one id-taken handler (§71-72). Kept distinct from `PreconditionFailed`: this
 /// guard is about EXISTENCE, the other about STATE, and collapsing them would make a client retry
 /// the wrong thing.
 fn put_if_absent_on_occupied<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a, Outcome> {
@@ -518,7 +518,7 @@ fn retired_identity_is_terminal<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<
 /// resource — never reused") and guarantee 14 ("the tombstone is kept") forbid exactly what this
 /// case asserts. They are not unconditional: `IdModel` ([[core.lumen#IdModel]]) exists to make
 /// guarantee 1 optional, and `delete`'s own text already relaxed the tombstone under `unversioned`.
-/// Lydia's bdp#418 trait-conditions both entries so the list says so outright; this case is gated on
+/// bdp#418 trait-conditions both entries so the list says so outright; this case is gated on
 /// the DECLARED TRAIT rather than on that wording, so it is correct before and after #418 lands.
 ///
 /// Its mirror is `errors/retired-identity-is-terminal`, which upholds guarantee 1 under `permanent`.
@@ -562,7 +562,7 @@ fn notfound_without_tombstones<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'
     })
 }
 
-// ---- limits-exceeded (Donna's capability-boundary code) ----------------------
+// ---- limits-exceeded (the capability-boundary code) ----------------------
 
 /// A `list` request OUTSIDE the subject's advertised list vocabulary must reject with
 /// `BdpError::InvalidParameter { param: "where", .. }` (wire 400 `invalid-parameter`) — NOT
@@ -575,10 +575,10 @@ fn notfound_without_tombstones<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'
 /// request succeeds. `list` declares
 /// `[400]` and never 422, so the old expectation asked for a status this operation does not
 /// declare. The registered case id is kept so the coverage manifest and the per-subject waivers do
-/// not move under another lane; the rename is carried as a follow-up.
+/// not move; the rename is carried as a follow-up.
 ///
 /// The over-limit probe is PER-BACKEND, because each backend's boundary is where ITS advertised caps
-/// end (Shelly / caps co-design):
+/// end:
 ///  - a subject advertising a SUBSET of condition KINDS (pg, dolt) → probe an UNADVERTISED kind
 ///    (`Contains`); its boundary surfaces as `limit: "conditions"`;
 ///  - a subject advertising ALL kinds (fs) has no unadvertised-kind case → probe a mode inside a kind
@@ -655,7 +655,7 @@ fn list_over_limit_condition<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'a,
 /// This case exists because the defect it catches was INVISIBLE to the suite and actively corrupted
 /// it. A delete of a never-created id minted a tombstone, so a later `get` answered 410 — which
 /// meant a case could "verify" tombstone semantics with its seed `put` never having run, and claim
-/// both a delete row and a 410 row while testing neither (Connie's finding, 2026-11-23). It is also
+/// both a delete row and a 410 row while testing neither (found 2026-11-23). It is also
 /// a live hazard under `idModel: permanent`: retiring an id that was never admitted burns it
 /// forever, so any caller could consume any unused id just by deleting it.
 ///
@@ -717,7 +717,7 @@ fn no_change_delete_mints_nothing<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFu
 }
 
 /// Where a scope retains a record of the retirement, a `delete` of an id that NEVER EXISTED faults
-/// `NotFound` (404) — Donna's ruling. An absent target is not a resource to retire, so there is
+/// `NotFound` (404) — by ruling. An absent target is not a resource to retire, so there is
 /// nothing for `delete` to act on, and the declared 404 has no other natural producer.
 ///
 /// Keyed on `permanent` ALONE since bdp#416: the retirement record IS the retired-id accounting.
@@ -765,7 +765,7 @@ fn never_existed_delete_faults_404<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxF
 }
 
 /// A scope declaring `idModel: reusable` and offering `delete` MUST advertise `precondition` ON
-/// `delete`. Donna's ruling, NARROWED by bdp#416 (merged `c511f88c`) from "at least one guard —
+/// `delete`. A ruling, NARROWED by bdp#416 (merged `c511f88c`) from "at least one guard —
 /// `ifRevision` or `precondition`" to `precondition` alone: "It cannot discharge this with
 /// `ifRevision`: `reusable` requires `unversioned`, so no revision exists for `If-Match` to carry,
 /// and `precondition` is the only guard such a scope can offer at all."

@@ -48,7 +48,7 @@ impl Drop for TmpDir {
 /// The `Drop` below looks like the mitigation and is not one: it does not run when the process is
 /// killed, aborts, or is cancelled mid-test, which is exactly the case that leaves a tree behind. A
 /// precondition resting on "the cleanup must have run" rests on the thing the failing case removes.
-/// Connie found this one while checking my pg fix against her own branch.
+/// This one was found while checking the pg fix against another branch.
 ///
 /// So: a uuid makes a collision need a uuid clash rather than a PID clash, and `create_dir` makes
 /// adoption IMPOSSIBLE rather than improbable -- it errors on an existing directory, so the guard
@@ -218,7 +218,7 @@ fn create_allocates_id_and_resolve_batch() {
     assert!(matches!(resolved[1], ResolvedResource::Present(_)));
     assert!(matches!(resolved[2], ResolvedResource::Absent));
 
-    // creating the same client id again is an existence conflict → AlreadyExists (Lydia §72:
+    // creating the same client id again is an existence conflict → AlreadyExists (§72:
     // 409 already-exists, distinct from a payload error), carrying the conflicting id.
     let dup = block_on(s.create(Some(RequestedId::Exact(Id("note-x".into()))), body("note", json!({}), json!({}))));
     match dup {
@@ -722,7 +722,7 @@ fn reusable_id_model_is_declared_and_frees_the_id() {
     // test is precisely a reuse. The guarantee is not unconditional: `IdModel` exists to make it
     // optional, and declaring `reusable` is conformant (the spec says so outright — "Stating
     // `reusable` is conformant; claiming `permanent` and reusing an id is not"). Guarantee 14's
-    // tombstone is relaxed the same way. Lydia's bdp#418 conditions both entries so the list stops
+    // tombstone is relaxed the same way. bdp#418 conditions both entries so the list stops
     // asserting them flatly; this test keys on the DECLARED TRAIT, which it asserts on the first
     // line below, so it is correct independently of that wording.
     //
@@ -758,9 +758,9 @@ fn an_unscoped_ref_resolves_to_the_holders_scope() {
     // §80: a reference is a BARE `ResourceId` — `{id, scope?}` — not a `{"$ref": …}` wrapper.
     // §82: an unscoped ref belongs to the HOLDER's scope, not to the empty scope.
     //
-    // Both landed in `cleanroom` from the fs lane while the v0.2.3 work was being written, and this
+    // Both landed in `cleanroom` while the v0.2.3 work was being written, and this
     // branch's wholesale rewrite of `store.rs` had silently reverted them. This pins them so the
-    // same rewrite cannot drop them again — a regression that reverts another lane's landed work is
+    // same rewrite cannot drop them again — a regression that reverts other landed work is
     // worse than a bug, because nothing fails: the tests were green with the wrapper too.
     let dir = tmp();
     let s = scope(&dir);
@@ -960,7 +960,7 @@ fn import_refuses_a_truncated_stream_before_writing_anything() {
         ExportRecord::End(ExportEnd { count: 2 }),
     ];
     // 400 `invalid-parameter`, NOT 405/501. `import` is an offered primitive; what is unoffered
-    // is a MODE of it. This asserted `not_implemented` until Connie caught that it conflated an
+    // is a MODE of it. This asserted `not_implemented` until it was caught that it conflated an
     // absent OP with an unadvertised MODE of a present one, then asserted 422 on the
     // advertise/enforce dual. ae703386 (PR #460, 2026-11-27) kept the first correction and
     // overturned the second: 422 is for a NUMERIC bound that shrinking fixes, and no smaller

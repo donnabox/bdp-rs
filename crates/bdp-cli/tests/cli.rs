@@ -228,7 +228,7 @@ fn a_fault_carries_the_wire_status_and_code() {
 ///
 /// Two things at once, and only this file can see either. The envelope guard lives in
 /// `bdp-jsonpatch` and is exercised by the conformance grid, but nothing checked it through the
-/// CLI; and `malformed-request` moved from 422 to 400 on Donna's ruling, which no test outside
+/// CLI; and `malformed-request` moved from 422 to 400 by a ruling, which no test outside
 /// `bdp-protocol`'s own unit tests observes end to end.
 #[test]
 fn patching_the_immutable_envelope_reports_400_malformed_request() {
@@ -480,7 +480,7 @@ fn walk_exits_3_because_no_backend_implements_evaluate() {
 
 /// `bdp connect` remembers a scope, later commands need no `--store`, and `--clear` undoes it.
 ///
-/// The whole point of the command (Donna, 2026-12-01: passing `--store` every call is untenable),
+/// The whole point of the command (passing `--store` on every call is untenable),
 /// so the walk is end to end rather than a unit check of the file format.
 #[test]
 fn connect_remembers_a_scope_and_clear_undoes_it() {

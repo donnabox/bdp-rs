@@ -61,7 +61,7 @@ pub trait Subject: Send + Sync {
 
     /// import — the bulk WRITE side.
     ///
-    /// EXPECT THIS SIGNATURE TO CHURN. Lydia, 2026-11-24: import is gaining push-like resume, so
+    /// EXPECT THIS SIGNATURE TO CHURN. Decided 2026-11-24: import is gaining push-like resume, so
     /// `ImportAck` becomes `ImportAck` and records gain an ordinal, prefix-accept with
     /// backpressure, and a fourth per-record fate. The decision is made and not yet specced, so
     /// cases here assert the OBLIGATION (import is a write, not a filter) and deliberately assert

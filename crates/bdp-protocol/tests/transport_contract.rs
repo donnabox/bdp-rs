@@ -102,7 +102,7 @@ fn matrix() -> Vec<Probe> {
         // to smuggle a status fix into — and because 404 may well be right: `405` is declared by
         // only TWO of the thirteen operations (`pull` and `push`, the channel ops) in the generated
         // OpenAPI. An operation answering a status its own declaration does not list is the defect
-        // this lane has already fixed twice. Whether a known path with an unusable method should
+        // this binding has already fixed twice. Whether a known path with an unusable method should
         // answer 405 anyway is a spec question, not a transport one.
         p("DELETE", "/-/list", 404, Some("resource-not-found"), "wrong method on a read action"),
         p("PUT", "/-/create", 404, Some("resource-not-found"), "wrong method on a write action"),
@@ -128,7 +128,7 @@ fn matrix() -> Vec<Probe> {
         //
         // Every row above was observed from the hand-rolled transport and frozen. These are the
         // opposite and the distinction matters: the first row below ANSWERED 200 until the guard
-        // landed, and is asserted at 400 because Donna ruled it should be (2026-12-01, closing
+        // landed, and is asserted at 400 because it was ruled so (2026-12-01, closing
         // gastownhall/bdp#504's open direction): "creating new beads/resources directly under sys
         // should fail… the default behavior should be to reject attempts to create under /sys",
         // with the carve-out that an intrinsic MAY define writes on its own or subordinate ids.
