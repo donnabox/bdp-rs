@@ -959,7 +959,7 @@ fn id_text(id: &p::ResourceId) -> String {
 
 // ---- Capabilities (discovery: GET /sys/capabilities) ----------------------------
 // Externally tagged, lowercase op keys. Mirrors `bdp_primitives::PrimitiveCapabilities` so a server
-// advertises its scope's REAL `capabilities()` and a `RemoteScope` can PROXY them. The wire must
+// advertises its scope's REAL `capabilities()` and a `BdpClient` can PROXY them. The wire must
 // carry the advertised set faithfully — including the scope-wide markers, else an unversioned
 // scope's unpinned refs look pinned to the client.
 // `PrimitiveCapabilities` is `#[non_exhaustive]`: an unknown future variant has no wire arm and is
@@ -1316,7 +1316,7 @@ impl WireScopeCapabilities {
 /// remapped. rc2 defines eleven fields; this binding also advertises `changes` (the `/sys/changes`
 /// changefeed), which has no field there because reading that channel IS `pull`. Remapping
 /// `changes` → `pull` would be the obvious move and it is NOT taken here: it changes which
-/// capability a `RemoteScope` re-advertises (`remote_forwards` matches `Changes`), so it would
+/// capability a `BdpClient` re-advertises (`remote_forwards` matches `Changes`), so it would
 /// redden the conformance probe for a reason that has nothing to do with the container shape
 /// that was ruled on. Same family as `resolve`/`apply`/`evaluate`/`call` occupying core's vocabulary
 /// — one question, owed one ruling, not four local guesses.
@@ -1867,7 +1867,7 @@ pub const JSONL_MEDIA_TYPE: &str = "application/jsonl";
 ///
 /// `scope` is a PROTOCOL-level fact — the scope's own base URL — so it is filled at this boundary
 /// from the server's public base or the request's `Host`, not by the store. The trait's
-/// `ExportBegin` carries only the cursor, so a round-trip back through `RemoteScope` drops `scope`:
+/// `ExportBegin` carries only the cursor, so a round-trip back through `BdpClient` drops `scope`:
 /// the WIRE is conformant in both directions, the Rust type simply has nowhere to keep it. Giving
 /// the trait the member is the fix, and it is deliberately not done here — it would touch every
 /// backend for a field nothing in this workspace reads yet.

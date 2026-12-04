@@ -27,18 +27,18 @@ fn store_dir(name: &str) -> String {
     // A stale directory from an earlier run would make a "fresh store" test read old state.
     let _ = std::fs::remove_dir_all(&p);
     std::fs::create_dir_all(&p).expect("creating the store dir");
-    format!("fs:{}", p.display())
+    format!("rust:fs:{}", p.display())
 }
 
 fn bdp(store: &str, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_bdp"))
-        // ISOLATED FROM THE MACHINE'S REMEMBERED CONNECTION. `--store` is optional now, so a
+        // ISOLATED FROM THE MACHINE'S REMEMBERED CONNECTION. `--scope` is optional, so a
         // developer who has run `bdp connect` has a file that would otherwise be read by every test
-        // here. These tests all pass `--store` explicitly and so are unaffected in behaviour — but
+        // here. These tests all pass `--scope` explicitly and so are unaffected in behaviour — but
         // "unaffected because every caller happens to override it" is a property no test states,
-        // and the next test that omits `--store` would silently talk to whatever that file names.
+        // and the next test that omits `--scope` would silently talk to whatever that file names.
         .env("BDP_HOME", bdp_home())
-        .arg("--store")
+        .arg("--scope")
         .arg(store)
         .args(args)
         .output()
@@ -52,7 +52,7 @@ fn bdp_home() -> PathBuf {
     p
 }
 
-/// `bdp` with NO `--store`, which is what exercises the remembered connection.
+/// `bdp` with NO `--scope`, which is what exercises the remembered connection.
 fn bdp_bare(home: &PathBuf, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_bdp"))
         .env("BDP_HOME", home)
@@ -166,7 +166,7 @@ fn created_at_is_strict_rfc_3339() {
     // database to ask: a test that silently passes without its subject is worse than one that is
     // visibly not running.
     if let Ok(conn) = std::env::var("BDP_PG") {
-        let pg = format!("pg:{conn}");
+        let pg = format!("rust:pg:{conn}");
         // A uuid, not the PID. This writes a real resource into a real database that nothing
         // truncates, and `put` over an id that already exists is an UPDATE, not a fault -- so a
         // reused PID would quietly read back the FIRST run's `createdAt`. The assertion would still
@@ -445,10 +445,10 @@ fn malformed_body_json_is_rejected_before_the_store() {
     fails_with(&bdp(&store, &["show", "a1"]), 404, "resource-not-found");
 }
 
-/// An unknown `--store` names the forms it accepts, rather than failing with a parse error.
+/// An unknown `rust:` backend names the forms it accepts, rather than failing with a parse error.
 #[test]
-fn an_unknown_store_names_the_forms_it_accepts() {
-    let o = bdp("bogus:whatever", &["scope"]);
+fn an_unknown_backend_names_the_forms_it_accepts() {
+    let o = bdp("rust:bogus:whatever", &["scope"]);
     assert!(!o.status.success());
     let text = err_of(&o);
     for form in ["rust:inmem:", "rust:fs:", "rust:pg", "http"] {
@@ -458,14 +458,14 @@ fn an_unknown_store_names_the_forms_it_accepts() {
 
 /// `--scope rust:<backend>` drives a LOCAL store in-process — the one flag, the `rust:` scheme.
 ///
-/// This is the surface the deprecated `--store` is giving way to: the same resolver, the same
-/// store underneath. Driven over `fs:` so the row persists across the two processes (the module
-/// header explains why `fs:` is the backbone for anything that spans commands).
+/// Exercised through `bdp_bare` (no implicit flag) so it pins the `--scope rust:fs:` spelling
+/// directly. Driven over `fs:` so the row persists across the two processes (the module header
+/// explains why `fs:` is the backbone for anything that spans commands).
 #[test]
 fn scope_rust_scheme_drives_a_local_store() {
     let home = bdp_home();
-    // `store_dir` yields `fs:<dir>`; the `rust:` scheme wraps it into the in-process spelling.
-    let scope = format!("rust:{}", store_dir("scope-rust-fs"));
+    // `store_dir` already yields a `rust:fs:<dir>` scope spelling.
+    let scope = store_dir("scope-rust-fs");
     let created = ok_json(&bdp_bare(
         &home,
         &["--scope", &scope, "create", "--type", "issue/task", "--body", r#"{"title":"via rust scheme"}"#],
@@ -506,9 +506,9 @@ fn walk_exits_3_because_no_backend_implements_evaluate() {
     assert!(err_of(&o).contains("not implemented"), "{}", err_of(&o));
 }
 
-/// `bdp connect` remembers a scope, later commands need no `--store`, and `--clear` undoes it.
+/// `bdp connect` remembers a scope, later commands need no `--scope`, and `--clear` undoes it.
 ///
-/// The whole point of the command (passing `--store` on every call is untenable),
+/// The whole point of the command (passing `--scope` on every call is untenable),
 /// so the walk is end to end rather than a unit check of the file format.
 #[test]
 fn connect_remembers_a_scope_and_clear_undoes_it() {
@@ -523,14 +523,14 @@ fn connect_remembers_a_scope_and_clear_undoes_it() {
     assert!(shown.status.success(), "{}", err_of(&shown));
     assert_eq!(out_of(&shown).trim(), "null", "no connection is `null`, not an error");
 
-    // Remember a LOCAL store: `connect` is about not retyping `--store`, and that is as true of a
+    // Remember a LOCAL store: `connect` is about not retyping `--scope`, and that is as true of a
     // path as of a URL. It also keeps this test off the network.
-    // `store_dir` already yields a `--store` spelling (`fs:/path`), which is exactly what
+    // `store_dir` already yields a scope spelling (`rust:fs:/path`), which is exactly what
     // `connect` accepts — no second prefix.
     let c = bdp_bare(&home, &["connect", &store]);
     assert!(c.status.success(), "connect failed: {}", err_of(&c));
 
-    // The payoff: no `--store`, and it reads the connected scope.
+    // The payoff: no `--scope`, and it reads the connected scope.
     let listed = bdp_bare(&home, &["list"]);
     assert!(listed.status.success(), "bare list failed: {}", err_of(&listed));
     let page: serde_json::Value = serde_json::from_str(&out_of(&listed)).expect("a page");
@@ -538,16 +538,16 @@ fn connect_remembers_a_scope_and_clear_undoes_it() {
         page["items"].as_array().expect("items").iter().map(|r| r["id"]["id"].as_str().unwrap_or("?")).collect();
     assert_eq!(ids, ["c1"], "the remembered scope was read: {page:#}");
 
-    // An explicit `--store` still wins over the remembered one.
+    // An explicit `--scope` still wins over the remembered one.
     let other = store_dir("connect-override");
     put(&other, "z9", r#"{"n":2}"#);
     let over = Command::new(env!("CARGO_BIN_EXE_bdp"))
         .env("BDP_HOME", &home)
-        .args(["--store", &other, "list"])
+        .args(["--scope", &other, "list"])
         .output()
         .expect("running bdp");
     let page: serde_json::Value = serde_json::from_str(&out_of(&over)).expect("a page");
-    assert_eq!(page["items"][0]["id"]["id"], "z9", "--store overrides the remembered scope");
+    assert_eq!(page["items"][0]["id"]["id"], "z9", "--scope overrides the remembered scope");
 
     // `--clear` (§1's spelling) returns to the default, which is NOT the remembered scope.
     let f = bdp_bare(&home, &["connect", "--clear"]);
@@ -630,7 +630,7 @@ fn revisions_reads_a_page_on_a_versioned_store_and_is_unoffered_on_fs() {
     // test uses, for the same reason: a test that silently passes without its subject is worse
     // than one that is visibly not running.
     let Ok(conn) = std::env::var("BDP_PG") else { return };
-    let pg = format!("pg:{conn}");
+    let pg = format!("rust:pg:{conn}");
     // A uuid, not the PID: `put` over an existing id is an UPDATE, so a reused PID would leave an
     // older run's revisions in the page and the count assertion would pass on them.
     let id = format!("rev-probe-{}", uuid::Uuid::new_v4());

@@ -6,7 +6,7 @@
 //! from what the spec ought to say — where the two disagree that is a finding, and it is recorded
 //! beside the row rather than quietly fixed.
 //!
-//! WHAT THIS IS GUARDING. `Server::handle(HttpRequest) -> HttpResponse` is the whole protocol; the
+//! WHAT THIS IS GUARDING. `BdpService::handle(HttpRequest) -> HttpResponse` is the whole protocol; the
 //! transport only turns bytes into `HttpRequest` and back. So a framework swap must not change one
 //! row below. The rows that matter most are the PATH ones, because a framework router is exactly
 //! the component that decides to normalize a path, collapse a `//`, strip a trailing `/`, or
@@ -22,7 +22,7 @@
 
 use bdp_inmem::InMemScope;
 use bdp_protocol::http::{send, Outgoing};
-use bdp_protocol::Server;
+use bdp_protocol::BdpService;
 
 struct Probe {
     method: &'static str,
@@ -203,7 +203,7 @@ async fn run(host: &str, pr: &Probe) -> (u16, Option<String>) {
 async fn the_transport_contract_is_unchanged() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap().to_string();
-    let server = Server::new(InMemScope::new("contract"));
+    let server = BdpService::new(InMemScope::new("contract"));
     let mut done = false;
     tokio::select! {
         r = server.serve(listener) => { let _ = r; }

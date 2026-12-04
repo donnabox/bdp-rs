@@ -891,7 +891,7 @@ fn changes_refuses_unadvertised_options<'a>(s: &'a dyn Subject, ctx: &'a Ctx) ->
         // The advertisement, read from the subject under either spelling — AND which spelling,
         // because that decides the method to call. A Direct subject advertises `Changes` and a
         // protocol-wrapped one advertises `Pull` for the same feed (caps.rs:365), and
-        // `RemoteScope::changes` is RETIRED to not_implemented, so calling `changes`
+        // `BdpClient::changes` is RETIRED to not_implemented, so calling `changes`
         // unconditionally probes a method that does not answer on half the grid. The first draft
         // of this case did exactly that and reported "silently dropped" for six subjects whose
         // real answer was "not implemented on this path" — a probe failing for the wrong cause,

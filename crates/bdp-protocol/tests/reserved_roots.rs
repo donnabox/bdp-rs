@@ -14,7 +14,7 @@
 use bdp_inmem::InMemScope;
 use bdp_primitives as p;
 use bdp_protocol::http::{send, Outgoing};
-use bdp_protocol::Server;
+use bdp_protocol::BdpService;
 
 /// An `InMemScope` that advertises `aliases`, and is otherwise identical.
 ///
@@ -93,7 +93,7 @@ const ALIAS_BODY: &str = r#"{"type":"alias","body":{"target":{"id":"target-1"}}}
 async fn a_scope_advertising_aliases_may_write_under_sys_aliases_and_nowhere_else_under_sys() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap().to_string();
-    let server = Server::new(AliasingScope(InMemScope::new("aliasing")));
+    let server = BdpService::new(AliasingScope(InMemScope::new("aliasing")));
 
     let mut done = false;
     tokio::select! {

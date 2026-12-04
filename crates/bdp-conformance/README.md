@@ -6,13 +6,13 @@ The BDP conformance suite and the tool that runs it: point it at a scope, and it
 
 One framework that is both the **suite** (a library of shared cases plus a harness) and the **tool** (drive any scope through the cases and render a report). Every case is keyed off the sealed nominal resource model and the `BdpScope` trait, so the suite tests a protocol surface rather than any one backend.
 
-The library depends only on `bdp-primitives` (the trait under test) and, optionally, `bdp-protocol` (the wire transport). An external BDP service can be tested by using this library together with a `RemoteScope` pointed at its URL.
+The library depends only on `bdp-primitives` (the trait under test) and, optionally, `bdp-protocol` (the wire transport). An external BDP service can be tested by using this library together with a `BdpClient` pointed at its URL.
 
 ## Key design points
 
 - **`BdpScope` is the conformance surface.** A *subject under test* is a `BdpScope`; a *transport* turns a backend into a subject:
   - **Direct** — the backend itself (homogeneous trait).
-  - **Protocol** — `RemoteScope(Server::new(backend))`, i.e. the trait exercised over real HTTP.
+  - **Protocol** — `BdpClient(BdpService::new(backend))`, i.e. the trait exercised over real HTTP.
   - **Mixed** — a composition that crosses the wire more than once (protocol-over-protocol).
 
   A case is authored once against a `Subject` and never names a transport; the harness runs it under every `(backend × transport)` cell. Agreement across a row is evidence that the trait and the protocol behave identically.

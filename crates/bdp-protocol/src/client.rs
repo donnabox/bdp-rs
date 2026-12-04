@@ -1,4 +1,4 @@
-//! The CLIENT: `RemoteScope` IS a `BdpScope`, calling a [`Server`](crate::Server) over the v0.2.3
+//! The CLIENT: `BdpClient` IS a `BdpScope`, calling a [`BdpService`](crate::BdpService) over the v0.2.3
 //! HTTP binding. The symmetry is the point — a remote scope substitutes for a local one at the same
 //! trait, which is what lets the conformance suite run the identical cases over the wire.
 //!
@@ -25,7 +25,7 @@ use crate::wire::{
     JSON_PATCH_MEDIA_TYPE,
 };
 
-pub struct RemoteScope {
+pub struct BdpClient {
     /// The scope's base, scheme and all — `https://host[:port][/prefix]`, no trailing slash.
     ///
     /// It was a bare `"host:port"` dialed as a raw `TcpStream`, so this client could not reach ANY
@@ -45,7 +45,7 @@ pub struct RemoteScope {
     scope: p::ScopeCapabilities,
 }
 
-/// The ops `RemoteScope` forwards over the wire, plus the scope-wide markers it must pass through
+/// The ops `BdpClient` forwards over the wire, plus the scope-wide markers it must pass through
 /// faithfully. Anything else the backend advertises is NOT re-advertised, because this client would
 /// refuse it.
 fn remote_forwards(cap: &p::PrimitiveCapabilities) -> bool {
@@ -65,7 +65,7 @@ fn remote_forwards(cap: &p::PrimitiveCapabilities) -> bool {
     )
 }
 
-impl RemoteScope {
+impl BdpClient {
     /// `GET /sys/changes` — the changefeed read, now reached only through [`BdpScope::pull`].
     ///
     /// Kept as a private helper rather than inlined into `pull` so the route, its query-string
@@ -453,14 +453,14 @@ fn write_result(resp: &crate::http::HttpResponse) -> Result<p::BdpResult<p::Reso
     Ok(res)
 }
 
-/// A 501 from the server means the backing scope does not offer this primitive. `RemoteScope` IS a
+/// A 501 from the server means the backing scope does not offer this primitive. `BdpClient` IS a
 /// `BdpScope`, so it answers with the not-implemented SIGNAL (an `Ok`), mirroring the trait default,
 /// rather than a transport error — which also stops a 501 drifting into a 500 one hop out.
 fn not_implemented<T>() -> Result<p::BdpResult<T>, p::BdpError> {
     Ok(p::BdpResult::not_implemented())
 }
 
-impl BdpScope for RemoteScope {
+impl BdpScope for BdpClient {
     fn capabilities(&self) -> Vec<p::PrimitiveCapabilities> {
         self.caps.iter().filter(|c| remote_forwards(c)).cloned().collect()
     }
@@ -508,7 +508,7 @@ impl BdpScope for RemoteScope {
         // parsing a value. That is a protocol question for the spec, not a gap to fill in a client.
         //
         // The alternative is the defect this parameter exists to remove. `list` took no selector
-        // until today, so a caller driving a `RemoteScope` in process could pass one nowhere —
+        // until today, so a caller driving a `BdpClient` in process could pass one nowhere —
         // and the moment the parameter arrives, the easy thing is `let _ = selector;`, which is
         // precisely the silent drop that cost the `changes` path a 200 over the whole feed.
         //
@@ -670,7 +670,7 @@ impl BdpScope for RemoteScope {
     ) -> Result<p::BdpResult<Vec<p::Resource>>, p::BdpError> {
         if selector.is_some() {
             // Matches the server's answer for the same request (ea2495c6 + ae703386; core.lumen:1457) so a
-            // RemoteScope and a local scope refuse identically — the symmetry this crate exists
+            // BdpClient and a local scope refuse identically — the symmetry this crate exists
             // to hold.
             return Err(p::BdpError::InvalidParameter {
                 param: "select".into(),
@@ -726,7 +726,7 @@ impl BdpScope for RemoteScope {
     ) -> Result<p::BdpResult<Vec<p::ExportRecord>>, p::BdpError> {
         if selector.is_some() {
             // Matches the server's answer and `reject_unsupported_selector` (#461) for the same
-            // request, so a RemoteScope and a local scope refuse identically.
+            // request, so a BdpClient and a local scope refuse identically.
             return Err(p::BdpError::InvalidParameter {
                 param: "select".into(),
                 detail: "export advertises no selector".into(),

@@ -9,7 +9,7 @@
 //!   * `resolve` (batch get) and `apply` (atomic write-set) are trait conveniences, not 0.2.3
 //!     primitives — `batch` is on the deferred list, and inventing a wire route for a deferred
 //!     feature would be inventing protocol. They stay Direct-transport only.
-//! `RemoteScope` correspondingly does not advertise them, so a caller is told rather than surprised:
+//! `BdpClient` correspondingly does not advertise them, so a caller is told rather than surprised:
 //! an un-offered primitive is refused, not half-served.
 //!
 //! VERIFIED AGAINST rc1, 2026-11-24 (`bdp-core-0.2.3-rc1` = `33dc2f2e`, read by sha because the
@@ -24,7 +24,7 @@
 //! `do_capabilities` advertises the wrapped scope's REAL set, which for inmem and postgres includes
 //! `export` — while this route answered 501. A discovery document promising a primitive the binding
 //! refuses is an advertised⟹implemented violation, and the conformance suite could not see it: its
-//! only protocol client is `RemoteScope`, which filtered `export` out on its OWN side, so the
+//! only protocol client is `BdpClient`, which filtered `export` out on its OWN side, so the
 //! server's over-promise and the client's under-advertisement cancelled to a green probe. Two
 //! correct halves, one wrong whole.
 //!
@@ -58,14 +58,14 @@ use crate::wire::{
 /// The protocol version this server speaks, as reported by `GET /`.
 pub const BDP_VERSION: &str = "0.2.3";
 
-pub struct Server<S: BdpScope> {
+pub struct BdpService<S: BdpScope> {
     scope: S,
     /// The scope's public base URL (e.g. "http://127.0.0.1:PORT"). When set, `create` emits an
     /// ABSOLUTE `Location`; absent, a relative one.
     public_base: Option<String>,
 }
 
-impl<S: BdpScope> Server<S> {
+impl<S: BdpScope> BdpService<S> {
     pub fn new(scope: S) -> Self {
         Self { scope, public_base: None }
     }
@@ -254,13 +254,13 @@ impl<S: BdpScope> Server<S> {
 
     /// `GET /sys/capabilities` — the scope's live capabilities, as a `get` on a bead would read
     /// them. Advertising the wrapped scope's REAL set is what makes advertised⟹implemented
-    /// checkable, and what lets a `RemoteScope` proxy instead of guess.
+    /// checkable, and what lets a `BdpClient` proxy instead of guess.
     fn do_capabilities(&self) -> HttpResponse {
         // TWO LEVELS, per core.lumen#Capabilities: the per-primitive set under `core`, and the
         // scope-wide traits under `scope`. The scope half is what tells a client whether to expect
         // pinned refs and whether a retired id is 410 or 404 — facts it must read EVERY answer
         // against, which is why they are required fields here rather than presence markers.
-        // INTERSECTED with what this binding routes, which is the same rule `RemoteScope` already
+        // INTERSECTED with what this binding routes, which is the same rule `BdpClient` already
         // applies to itself: never advertise something you would refuse. Before this, the doc
         // carried the store's whole set — so inmem and postgres advertised `import` (and `export`,
         // until it was routed above) while the route answered 501. A client that reads discovery
@@ -486,7 +486,7 @@ impl<S: BdpScope> Server<S> {
         // and the `changes` arm serializes through the same type — so this is one shape served two
         // ways, not two encodings.
         //
-        // WITHOUT THE `pull` ARM A `Server` OVER A `RemoteScope` SERVES NOTHING: the client's
+        // WITHOUT THE `pull` ARM A `BdpService` OVER A `BdpClient` SERVES NOTHING: the client's
         // `changes` retired to `not_implemented` when the capability name moved, so the outer
         // server asked a method that no longer answers. Found on the Mixed subjects,
         // which are the only ones that nest a server over a client — the test SHAPE was the
@@ -1213,11 +1213,11 @@ impl<S: BdpScope> Server<S> {
 /// single shared list would make the next asymmetry unrepresentable instead of merely absent.
 ///
 /// BOTH `Changes` AND `Pull` are matched, and the pair is the point. A store-backed scope carries
-/// the changefeed as trait `C::Changes`; a `RemoteScope`-backed scope carries it as `C::Pull`,
+/// the changefeed as trait `C::Changes`; a `BdpClient`-backed scope carries it as `C::Pull`,
 /// because it decoded the `pull` key off the wire. Both are the same routed feed, and
 /// `caps_to_wire` maps either to the `pull` key, so dropping `Changes` here would strip a store's
 /// changefeed out of its own advertisement and dropping `Pull` strips a proxied one — which is
-/// exactly what broke the Mixed subjects (a `Server` over a `RemoteScope` over a `Server`).
+/// exactly what broke the Mixed subjects (a `BdpService` over a `BdpClient` over a `BdpService`).
 ///
 /// The old comment claimed "`Pull` is not [here] (a declared channel's pull has no route)". The
 /// first half became false with the `changes`→`pull` remap; the second half is still true and is
@@ -1766,7 +1766,7 @@ mod tests {
         // alone, so no string literal containing `//` can be truncated. It would not matter here
         // either way — a trailing comment cannot precede the marker on its line — but a stripper
         // that can corrupt a code line is a worse instrument than one that keeps a few.
-        let src: String = include_str!("server.rs")
+        let src: String = include_str!("service.rs")
             .lines()
             .filter(|l| !l.trim_start().starts_with("//"))
             .collect::<Vec<_>>()

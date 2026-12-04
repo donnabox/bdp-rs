@@ -151,12 +151,12 @@ async fn the_harness_fails_a_subject_that_advertises_everything_and_implements_n
 #[tokio::test]
 async fn over_the_wire_a_null_scope_exposes_which_rows_the_server_answers() {
     // That finding, applied to this probe rather than taken on trust: a `NullScope` nulls the
-    // SCOPE, not the whole subject. Over the Protocol transport there is a `Server` in front of it,
-    // and the Server IS implemented — so any case whose assertion is satisfied by Server-level
+    // SCOPE, not the whole subject. Over the Protocol transport there is a `BdpService` in front of it,
+    // and the BdpService IS implemented — so any case whose assertion is satisfied by BdpService-level
     // behaviour (route parsing, media-type checks, parameter validation) passes without the scope
     // being called at all. Those passes are NOT vacuous; they are scope-INDEPENDENT.
     //
-    // The Direct probe above cannot see this class, because Direct has no Server. That is a blind
+    // The Direct probe above cannot see this class, because Direct has no BdpService. That is a blind
     // spot in the probe, not a property of the suite, and this test is what makes the distinction
     // observable instead of assumed.
     let suite = cases::all();
@@ -179,14 +179,14 @@ async fn over_the_wire_a_null_scope_exposes_which_rows_the_server_answers() {
     // a failure to suppress.
     //
     // THE SET IS EMPTY TODAY, and the reason is a property worth keeping rather than a coincidence:
-    //   * the Server answers an unimplemented scope with `501`, and `RemoteScope` maps `501` back to
+    //   * the BdpService answers an unimplemented scope with `501`, and `BdpClient` maps `501` back to
     //     the `not_implemented` SIGNAL rather than to a value or a transport error. So null-ness
     //     survives the round trip, and a case that would fail Direct also fails over the wire. The
     //     binding does not mask an unimplemented scope, which is exactly what it should not do.
     //   * this suite's cases are all TRAIT-level behaviours. The wire-level rejections that would be
     //     scope-independent — a wrong patch media type (415), an unknown action past the `/-/` fence
     //     (404), a malformed guard (400) — are asserted in `bdp-protocol/tests/roundtrip.rs`, where
-    //     the Server is the subject under test and answering without a scope is the point.
+    //     the BdpService is the subject under test and answering without a scope is the point.
     // So the class exists in this workspace; it just does not live in this suite. If a wire-level
     // case is ever added HERE, it belongs in the list below with that reasoning attached.
     // Reuses DECLARATION_ONLY: over the wire a declaration-consistency case passes for the
@@ -199,7 +199,7 @@ async fn over_the_wire_a_null_scope_exposes_which_rows_the_server_answers() {
         assert!(
             SCOPE_INDEPENDENT.contains(id),
             "case {id} passed against a null scope over the wire. Either it is answered entirely by \
-             the Server (route parsing, media type, parameter validation) — in which case add it to \
+             the BdpService (route parsing, media type, parameter validation) — in which case add it to \
              SCOPE_INDEPENDENT and say why — or it is a VACUOUS pass and the case needs to assert \
              something the scope must actually do."
         );
