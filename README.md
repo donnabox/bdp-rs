@@ -26,6 +26,8 @@ You point the `bdp` CLI at a scope with one flag, `--scope <uri>`, and the schem
 
 Both are the same `BdpScope` trait with a different scheme in front, so every command treats them alike — that one flag *is* the isomorphism. The per-backend URL detail lives in [`crates/bdp-cli/README.md`](crates/bdp-cli/README.md).
 
+**The `rust:` scheme is not part of BDP.** It is this reference implementation's way of driving a backend *in-process, without a socket* — a convenience for development and testing, not a protocol. A `rust:` backend is reached only through the Rust trait; it is never a BDP service and is never spoken to over the wire. **BDP is the HTTP protocol**; `rust:` is an implementation detail of this repo. To expose a backend as a real BDP service, run `bdp serve` and talk to it over HTTP like any other.
+
 ```bash
 cargo build -p bdp-cli && alias bdp=./target/debug/bdp
 
