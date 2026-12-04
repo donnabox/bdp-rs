@@ -1,13 +1,10 @@
 # bdp-rs
 
-A Rust implementation of the **Beads Protocol (BDP)**: versioned, addressable resources with a
-changefeed — served over one trait, many stores, one wire.
+This repository contains reference implementations of the [**Beads Protocol (BDP)**](https://github.com/gastownhall/bdp). It is **not** a normative part of the BDP specification; it exists to exercise and validate the protocol and to give BDP implementors and users a reference to work from.
 
-`bdp-rs` is the reference implementation of the BDP specification. It is organized around a single
-Rust trait, **`BdpScope`**, which is the conformance boundary: every storage backend implements
-it, and the two front ends — a command-line client and an HTTP service — are thin facades over
-it. A local read and a remote read of the same resource return the same answer, because they run
-the same trait.
+Any discrepancies between the BDP spec and this repo are defects that need to be addressed. For maximum visibility, please file issues in the [BDP spec repo](https://github.com/gastownhall/bdp), even if you are certain the reference implementation is the one that's wrong. Because these are clean-room implementations built purely from the spec, **bdp-rs conformance bugs are inherently issues that the spec needs to address**.
+
+It is organized around a single Rust trait, **`BdpScope`**, which is the conformance boundary: every storage backend implements it, and the two front ends — a command-line client and an HTTP service — are thin facades over it. A local read and a remote read of the same resource return the same answer, because both run the same trait. That isomorphism — the trait and the HTTP wire being two faces of one surface — is the spine of the whole repo.
 
 ## The model
 
@@ -15,11 +12,27 @@ A BDP **scope** holds **resources**: each has an id, a type, a JSON body, and �
 stores — a full revision history. Reads and writes go through a small set of primitives, and a
 **changefeed** streams every change.
 
-The canonical stores are **event-sourced**: an append-only revision log is the source of truth,
-current state and projections are materialized from it, a write is an atomic log-append, and the
-changefeed *is* that log. Simpler stores (the filesystem backend) keep only current state. What a
-deployment actually supports — pinned refs, revision history, retirement semantics — it
-advertises through **capabilities**, which clients read rather than assume (`bdp scope`).
+**Postgres and the in-memory store are event-sourced**: an append-only revision log is the source
+of truth, current state and projections are materialized from it, a write is an atomic log-append,
+and the changefeed *is* that log. The versioned SQL/graph backends (Dolt, TerminusDB) take their
+history from their own native versioning — a commit DAG, a content-addressed layer chain — rather
+than a BDP revision log. The filesystem store keeps only current state. What a deployment actually
+supports — pinned refs, revision history, retirement semantics — it advertises through
+**capabilities**, which clients read rather than assume (`bdp scope`).
+
+## Scopes and stores
+
+A **scope** is a BDP resource store you talk to — concretely, anything that implements the
+`BdpScope` trait. You can reach one two ways, and they are **isomorphic** (same trait, same
+answers):
+
+- **directly, in-process** — `--store <backend>` drives a local backend with no network in
+  between: `fs:<path>`, `pg[:<conn>]`, `inmem:`.
+- **over HTTP** — a scope served by `bdp serve` (or any BDP service) is reached by its URL, which
+  the CLI remembers with `bdp connect <url>`.
+
+`bdp serve` is what turns a local `--store` backend into an HTTP-served scope, so the two paths are
+the same surface seen from either side.
 
 ## Crates
 
@@ -32,13 +45,13 @@ advertises through **capabilities**, which clients read rather than assume (`bdp
 
 **Storage backends** — each implements `BdpScope`
 
-| crate | store | versioning |
-|-------|-------|------------|
-| `bdp-postgres` | PostgreSQL, event-sourced | versioned · permanent ids |
-| `bdp-fs` | filesystem, one file per resource | unversioned · current state only |
-| `bdp-inmem` | in-memory, event-sourced semantics | versioned · ephemeral |
-| `bdp-dolt` | Dolt — git-for-data, a versioned SQL database | versioned |
-| `bdp-terminus` | TerminusDB layered triple store (feasibility spike) | versioned |
+| crate | store | versioning | status |
+|-------|-------|------------|--------|
+| `bdp-postgres` | PostgreSQL, event-sourced | versioned · permanent ids | primary backend |
+| `bdp-fs` | filesystem, one file per resource | unversioned · current state (history left to git) | secondary |
+| `bdp-inmem` | in-memory, event-sourced semantics | versioned · ephemeral | reference / tests |
+| `bdp-dolt` | Dolt — git-for-data, a versioned SQL database | versioned | research |
+| `bdp-terminus` | TerminusDB layered triple store | versioned | feasibility spike (get/put) |
 
 **Front ends** — two facades over the one trait
 
@@ -84,10 +97,13 @@ The full command set — `--store` spellings, filters, guards, paging — is in
 
 ## Conformance
 
-`BdpScope` is the boundary a BDP implementation is judged against. `bdp-conformance` is both the
-shared test suite and the tool that runs it against any scope. `bdp-crosscheck` independently
-validates a running scope's read responses against the JSON Schema the specification generates —
-so this implementation, and anyone else's, can be held to the spec rather than to itself.
+**The wire is what's normative** — a BDP implementation is judged first on the HTTP responses it
+serves. `bdp-crosscheck` is the primary instrument: it validates a running scope's responses (this
+repo's or anyone else's) against the spec's generated JSON Schema, sharing no wire code with the
+thing it measures. `bdp-conformance` is the shared suite and runner; it can drive a subject over
+the protocol (the wire) or directly through the `BdpScope` trait — the excellent *local*
+normalization behind that wire. Because the HTTP binding is just the trait served, the two agree
+by construction. Lead with the wire; use the trait to normalize.
 
 ## Status
 
