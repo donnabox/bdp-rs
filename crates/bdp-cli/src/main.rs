@@ -36,21 +36,17 @@ use bdp_protocol::wire;
 #[derive(Parser)]
 #[command(name = "bdp", about = "Drive a BdpScope backend by hand (CLI facade over the BDP trait)")]
 struct Cli {
-    /// The target scope, by URI — `bdp-cli.md` §1. BDP addresses SCOPES, not transports, so this
-    /// is the only spec-blessed name for it; there is deliberately no `--server`/`--service` alias.
+    /// The target scope, by URI. ONE flag for any scope: an HTTP(S) service by URL
+    /// (`http(s)://host[/prefix]`), or a local backend driven in-process by the `rust:` scheme
+    /// (`rust:inmem:` | `rust:fs:<path>` | `rust:pg[:<conn>]`). The two are isomorphic — the same
+    /// `BdpScope` trait, the same answers — so the scheme is the only thing that differs. BDP
+    /// addresses scopes, not transports; a served scope and a local one are both scopes.
     #[arg(long, global = true)]
     scope: Option<String>,
-    /// A LOCAL backend to drive directly: `inmem:` | `fs:<path>` | `pg[:<conn>]` | `remote:<uri>`.
-    ///
-    /// AN EXTENSION, not part of the CLI spec, and named differently on purpose. §1 resolves a
-    /// scope by URI, which presupposes something serving it; this drives a store with no service in
-    /// front of it, which is how the backends get exercised by hand and what `bdp serve` serves.
-    /// `remote:<uri>` is the overlap — that IS a scope URI, and `--scope` is the better spelling
-    /// for it.
-    ///
-    /// It wins over `--scope` when both are given, because it is the more specific instruction:
-    /// "drive exactly this store". Scripts and every test in this crate pass it explicitly, so
-    /// nothing they do depends on what the machine happens to be connected to.
+    /// DEPRECATED alias for a local backend, kept for compatibility: `inmem:` | `fs:<path>` |
+    /// `pg[:<conn>]` | `remote:<uri>`. Prefer `--scope rust:<backend>` for a local store, and
+    /// `--scope http(s)://…` for a service. Wins over `--scope` when both are given; slated for
+    /// removal once callers and this crate's tests migrate to `--scope`.
     #[arg(long, global = true)]
     store: Option<String>,
     #[command(subcommand)]
@@ -137,7 +133,8 @@ const DEFAULT_SCOPE: &str = "http://127.0.0.1:8787";
 /// require the user to know the `remote:` prefix, which is an internal spelling of this CLI.
 fn store_spelling(target: &str) -> String {
     let looks_remote = target.starts_with("http://") || target.starts_with("https://");
-    let already_prefixed = ["inmem:", "fs:", "pg:", "remote:"].iter().any(|p| target.starts_with(p));
+    let already_prefixed =
+        ["inmem:", "fs:", "pg:", "remote:", "rust:"].iter().any(|p| target.starts_with(p));
     if already_prefixed {
         target.to_string()
     } else if looks_remote {
@@ -242,12 +239,13 @@ impl GuardArgs {
 /// shipped, so no alias is carried — §1 says the same about `--service`.
 #[derive(Subcommand)]
 enum Cmd {
-    /// connect — remember a scope so later commands need neither `--scope` nor `--store`.
+    /// connect — remember a scope so later commands need no `--scope` flag.
     ///
     /// Probes the scope's discovery floor and records it only if that succeeds, so a typo or a
     /// non-BDP URL fails HERE, once, rather than on every later command.
     Connect {
-        /// The scope URI (`https://host[/prefix]`), or a local `--store` spelling.
+        /// The scope URI: a service (`https://host[/prefix]`) or a local backend
+        /// (`rust:inmem:` | `rust:fs:<path>` | `rust:pg[:<conn>]`).
         uri: Option<String>,
         /// Print the remembered scope instead of setting one. (`bdp connect` with no argument
         /// does the same — §1.)
@@ -257,15 +255,21 @@ enum Cmd {
         #[arg(long)]
         clear: bool,
     },
-    /// Serve the `--store` as a BDP service over HTTP.
+    /// Serve the `--scope` as a BDP service over HTTP.
     ///
     /// NOT in the CLI spec: §9 sketches a separate service binary (`bdpd serve`) so the client
     /// stays purely a client. Kept here because it is what is served in practice today and because
     /// the two front ends being one trait is the claim this binary demonstrates. Flagged as a
     /// surface question rather than silently settled.
     Serve {
+        /// The socket to listen on.
         #[arg(long, default_value = "127.0.0.1:8080")]
         bind: String,
+        /// The public base URL to advertise in self-links, `Location`, and the service descriptor.
+        /// Defaults to `http://<bind>`; set it when the service sits behind TLS or a proxy and the
+        /// URL clients use differs from the bind address.
+        #[arg(long)]
+        base_url: Option<String>,
     },
     /// get — read a resource (optionally a pinned `--revision`).
     Show {
@@ -517,6 +521,10 @@ enum Backend {
 }
 
 async fn open_store(spec: &str) -> Result<Backend> {
+    // `--scope rust:<backend>` drives a local backend in-process (no HTTP). `rust:` is the spec's
+    // in-process form; strip it and dispatch on the inner backend spelling. (`--store` passes that
+    // inner spelling directly, without the prefix — one resolver serves both.)
+    let spec = spec.strip_prefix("rust:").unwrap_or(spec);
     // `pg:` and `inmem:` are the natural ways to ask for a store's default, and they split to an
     // EMPTY rest rather than an absent one — so empty is treated as absent, or `pg:` would hand
     // tokio-postgres an empty connection string and fail with "invalid configuration".
@@ -544,7 +552,8 @@ async fn open_store(spec: &str) -> Result<Backend> {
             Ok(Backend::Remote(bdp_protocol::RemoteScope::connect(host).await.map_err(be)?))
         }
         other => Err(anyhow!(
-            "unknown store '{other}' (expected inmem: | fs:<path> | pg[:<conn>] | remote:<host:port>)"
+            "unknown backend '{other}' (expected rust:inmem: | rust:fs:<path> | rust:pg[:<conn>] \
+             for a local store, or http(s)://<host> for a service)"
         )),
     }
 }
@@ -601,14 +610,15 @@ async fn run() -> Result<()> {
     }
     let target = resolve_target(&cli.scope, &cli.store);
     let backend = open_store(&target).await?;
-    if let Cmd::Serve { bind } = cli.cmd {
+    if let Cmd::Serve { bind, base_url } = cli.cmd {
+        let base = base_url.as_deref();
         return match backend {
-            Backend::InMem(s) => serve(s, &bind).await,
-            Backend::Fs(s) => serve(s, &bind).await,
-            Backend::Pg(s) => serve(s, &bind).await,
+            Backend::InMem(s) => serve(s, &bind, base).await,
+            Backend::Fs(s) => serve(s, &bind, base).await,
+            Backend::Pg(s) => serve(s, &bind, base).await,
             // Serving a remote store makes this a proxy. It works — `RemoteScope` is a `BdpScope`
             // like any other — and the grid's Mixed column is exactly that shape.
-            Backend::Remote(s) => serve(s, &bind).await,
+            Backend::Remote(s) => serve(s, &bind, base).await,
         };
     }
     // Dispatch is generic over the trait — one command implementation, any backend, local or
@@ -622,16 +632,19 @@ async fn run() -> Result<()> {
     }
 }
 
-async fn serve<S: BdpScope>(scope: S, bind: &str) -> Result<()> {
+async fn serve<S: BdpScope>(scope: S, bind: &str, base_url: Option<&str>) -> Result<()> {
     let listener = tokio::net::TcpListener::bind(bind)
         .await
         .with_context(|| format!("binding {bind}"))?;
     let addr = listener.local_addr().with_context(|| format!("local addr for {bind}"))?;
+    // The public base clients should use. Defaults to the bind address; an explicit `--base-url`
+    // wins, for when the service sits behind TLS or a proxy and the advertised URL differs.
+    let base = base_url.map(|b| b.to_string()).unwrap_or_else(|| format!("http://{addr}"));
     // stderr, so stdout stays machine-readable for anything piping this process.
-    eprintln!("serving BDP {} on http://{addr}", bdp_protocol::server::BDP_VERSION);
-    eprintln!("  discovery: GET http://{addr}/  ·  capabilities: GET http://{addr}/sys/capabilities");
+    eprintln!("serving BDP {} on http://{addr} (advertising {base})", bdp_protocol::server::BDP_VERSION);
+    eprintln!("  discovery: GET {base}/  ·  capabilities: GET {base}/sys/capabilities");
     bdp_protocol::Server::new(scope)
-        .with_public_base(format!("http://{addr}"))
+        .with_public_base(base)
         .serve(listener)
         .await
         .context("serving")?;

@@ -451,9 +451,37 @@ fn an_unknown_store_names_the_forms_it_accepts() {
     let o = bdp("bogus:whatever", &["scope"]);
     assert!(!o.status.success());
     let text = err_of(&o);
-    for form in ["inmem:", "fs:", "pg", "remote:"] {
+    for form in ["rust:inmem:", "rust:fs:", "rust:pg", "http"] {
         assert!(text.contains(form), "the error should mention `{form}`: {text}");
     }
+}
+
+/// `--scope rust:<backend>` drives a LOCAL store in-process — the one flag, the `rust:` scheme.
+///
+/// This is the surface the deprecated `--store` is giving way to: the same resolver, the same
+/// store underneath. Driven over `fs:` so the row persists across the two processes (the module
+/// header explains why `fs:` is the backbone for anything that spans commands).
+#[test]
+fn scope_rust_scheme_drives_a_local_store() {
+    let home = bdp_home();
+    // `store_dir` yields `fs:<dir>`; the `rust:` scheme wraps it into the in-process spelling.
+    let scope = format!("rust:{}", store_dir("scope-rust-fs"));
+    let created = ok_json(&bdp_bare(
+        &home,
+        &["--scope", &scope, "create", "--type", "issue/task", "--body", r#"{"title":"via rust scheme"}"#],
+    ));
+    let id = created["id"].as_str().expect("create returns an id").to_owned();
+    let listed = ok_json(&bdp_bare(&home, &["--scope", &scope, "list"]));
+    let ids: Vec<&str> = listed["items"]
+        .as_array()
+        .expect("list returns items")
+        .iter()
+        .filter_map(|r| r["id"]["id"].as_str())
+        .collect();
+    assert!(
+        ids.contains(&id.as_str()),
+        "the row created via `--scope rust:fs:` should list via the same scope: {listed}"
+    );
 }
 
 /// `walk` exits 3 — and it does so on EVERY store in this workspace.

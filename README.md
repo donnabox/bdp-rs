@@ -19,12 +19,12 @@ The **`BdpScope`** trait, in the [`bdp-primitives`](crates/bdp-primitives) crate
 
 The translation of that trait to and from the BDP HTTP protocol lives in the [`bdp-protocol`](crates/bdp-protocol) crate — it serves any `impl BdpScope` as an HTTP service, and its client speaks to any service as if it were the trait again. Because both ends run the same trait, a local read and a remote read of the same resource return the same answer.
 
-You point the `bdp` CLI at a scope two ways, and it treats them uniformly:
+You point the `bdp` CLI at a scope with one flag, `--scope <uri>`, and the scheme says which kind:
 
-- **a local backend**, driven in-process — `--store <spelling>`: `fs:<path>` · `pg[:<conn>]` · `inmem:` · `remote:<uri>`
-- **a service over HTTP** — by URL (`https://host[/prefix]`), given with `--scope <uri>` or remembered with `bdp connect`
+- **a service over HTTP** — `--scope http(s)://host[/prefix]`, or remembered with `bdp connect`
+- **a local backend**, driven in-process — `--scope rust:<backend>`: `rust:fs:<path>` · `rust:pg[:<conn>]` · `rust:inmem:`
 
-The per-backend URL detail lives in [`crates/bdp-cli/README.md`](crates/bdp-cli/README.md); the high-level spellings are above.
+Both are the same `BdpScope` trait with a different scheme in front, so every command treats them alike — that one flag *is* the isomorphism. (`--store <spelling>` is a deprecated alias for the local backends, kept for compatibility.) The per-backend URL detail lives in [`crates/bdp-cli/README.md`](crates/bdp-cli/README.md).
 
 ```bash
 cargo build -p bdp-cli && alias bdp=./target/debug/bdp
@@ -32,20 +32,19 @@ cargo build -p bdp-cli && alias bdp=./target/debug/bdp
 # talk to a service, and remember it as the default
 bdp connect http://127.0.0.1:8787
 bdp list
-bdp list --scope https://bdp.example.com        # override for one command
+bdp list --scope https://bdp.example.com          # override for one command
 
-# drive a local store directly — no service needed
-bdp connect fs:/tmp/bdp
-bdp create --type issue/task --body '{"title":"first"}'
-bdp list --store pg:postgresql://localhost/bdp   # override for one command
+# drive a local store directly, in-process — no service needed
+bdp --scope rust:fs:/tmp/bdp create --type issue/task --body '{"title":"first"}'
+bdp --scope rust:inmem: list
 ```
 
-`bdp serve` turns any backend into an HTTP service: it wraps the store in the `bdp-protocol` server and listens.
+`bdp serve` turns any backend into an HTTP service: it wraps the store in the `bdp-protocol` server and listens. `--bind` is the socket; `--base-url` sets the public URL to advertise in self-links (for TLS or behind a proxy), defaulting to the bind address.
 
 ```bash
-bdp serve --store inmem:       --bind 127.0.0.1:8787   # in-memory
-bdp serve --store fs:/tmp/bdp  --bind 127.0.0.1:8787   # filesystem
-bdp serve --store pg           --bind 127.0.0.1:8787   # postgres
+bdp serve --scope rust:inmem:      --bind 127.0.0.1:8787
+bdp serve --scope rust:fs:/tmp/bdp --bind 127.0.0.1:8787
+bdp serve --scope rust:pg          --bind 127.0.0.1:8787 --base-url https://bdp.example.com
 ```
 
 ## Crates
