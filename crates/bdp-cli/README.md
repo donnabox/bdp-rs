@@ -14,40 +14,47 @@ export PATH="$HOME/.rustup/toolchains/stable-aarch64-apple-darwin/bin:$PATH"
 cargo build -p bdp-cli          # produces target/debug/bdp
 ```
 
-## Picking a scope — `--scope`, and the `--store` extension
+## Picking a scope — one flag, `--scope <uri>`
 
-`--scope <uri>` is the spec's name for the target (`bdp-cli.md` §1); resolution order is
+`--scope <uri>` is the spec's name for the target (`bdp-cli.md` §1), and the scheme says which kind
+of scope it is: an HTTP(S) **service** by URL, or a **local backend** driven in-process by the
+`rust:` scheme. Both are the same `BdpScope` trait with a different scheme in front — one flag, and
+the scheme is the only thing that differs. Resolution order is
 
 ```
 --scope <uri>  ›  $BDP_SCOPE  ›  the saved default (bdp connect <uri>)  ›  http://127.0.0.1:8787
 ```
 
-`--store` is this CLI's own EXTENSION for driving a local backend with no service in front of it,
-and it wins over `--scope` as the more specific instruction. §1 knows only scope URIs.
+`--store <spelling>` is a **deprecated** alias for the local backends, kept for compatibility; it
+wins over `--scope` when both are given. Prefer `--scope rust:<backend>`, and expect `--store` to be
+removed once callers migrate.
 
-## Local backends — `--store`
+## Scopes by scheme
 
-| spelling                      | backend       | revisions / ids           |
-|-------------------------------|---------------|---------------------------|
-| `fs:<path>`                   | bdp-fs        | unversioned · reusable ids |
-| `pg[:<conn>]`                 | bdp-postgres  | versioned · permanent ids  |
-| `inmem:`                      | bdp-inmem     | versioned · permanent ids  |
-| `remote:<url>` / `remote:<host:port>` | bdp-protocol client | whatever the peer advertises |
+| `--scope` spelling          | backend              | revisions / ids              |
+|-----------------------------|----------------------|------------------------------|
+| `http(s)://host[/prefix]`   | bdp-protocol client  | whatever the peer advertises |
+| `rust:fs:<path>`            | bdp-fs               | unversioned · reusable ids   |
+| `rust:pg[:<conn>]`          | bdp-postgres         | versioned · permanent ids    |
+| `rust:inmem:`               | bdp-inmem            | versioned · permanent ids    |
 
-`pg`'s default conn is `host=localhost port=5433 dbname=bdp user=postgres password=bdp`.
-`remote:` speaks **https** as well as http — a bare `host:port` is assumed http.
+`rust:pg`'s default conn is `host=localhost port=5433 dbname=bdp user=postgres password=bdp`; a
+service URL speaks **https** as well as http. The deprecated `--store` takes the same local backends
+without the `rust:` prefix (`fs:<path>` · `pg[:<conn>]` · `inmem:`), plus `remote:<uri>` for a
+service.
 
 Always read `bdp scope` first. It prints both levels: the per-primitive set under `core` and the
 scope-wide traits under `scope`. Those traits decide how every other answer must be read — whether
 refs come back pinned, and whether a retired id answers `410` or `404`.
 
-## `bdp connect` — stop retyping `--store`
+## `bdp connect` — stop retyping `--scope`
 
 ```
-bdp connect https://bdp.example.com               # probe, then remember
-bdp list --limit 2                             # no --store needed
+bdp connect https://bdp.example.com               # probe a service, then remember
+bdp connect rust:fs:/tmp/bdp                      # or a local backend
+bdp list --limit 2                                # no --scope needed
 bdp connect --show                                # what am I pointed at?
-bdp connect --clear                              # back to http://127.0.0.1:8787
+bdp connect --clear                               # back to http://127.0.0.1:8787
 ```
 
 `connect` **probes before remembering**, so a typo or a non-BDP URL fails once, here, instead of
@@ -56,7 +63,7 @@ failing on every later command with an error that names the store rather than th
 It remembers the **address only, never the advertisement**. `/sys/capabilities` is live
 per-deployment (core.lumen:1655), so capabilities are re-read on each command; caching them would
 mean enforcing yesterday's guarantees. The record lives at `$BDP_HOME/connection.json`, else
-`$XDG_CONFIG_HOME/bdp/`, else `~/.config/bdp/`. An explicit `--store` always wins.
+`$XDG_CONFIG_HOME/bdp/`, else `~/.config/bdp/`. An explicit `--scope` always wins.
 
 ## Commands — `bdp <verb>`, each 1:1 with a BdpScope primitive (`bdp-cli.md` §3)
 
@@ -73,7 +80,7 @@ bdp export [--where <filter-json>] [--revisions] [--limit N] [--scope-url <url>]
 bdp changes [--limit N]
 bdp apply --file writes.json
 bdp walk <ref>
-bdp serve [--bind 127.0.0.1:8080]
+bdp serve [--bind 127.0.0.1:8080] [--base-url <url>]
 ```
 
 Guards are request-line preconditions, never body members: `--if-revision <rev>` (`If-Match`),
