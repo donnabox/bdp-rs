@@ -5,8 +5,8 @@ edition.workspace = true
 publish = false
 
 # `bdp` — a hand-driving CLI facade over the shared BdpScope trait, sibling to the HTTP
-# facade (bdp-protocol). Consumes bdp-primitives + the three backends; a --store flag picks
-# which backend to drive. Output is the JSON wire rep (reusing bdp-protocol's wire DTOs), so
+# facade (bdp-protocol). Consumes bdp-primitives + the three backends; one --scope flag picks
+# which scope to drive, by scheme. Output is the JSON wire rep (reusing bdp-protocol's wire DTOs), so
 # results are testable and identical to the HTTP facade's.
 [[bin]]
 name = "bdp"

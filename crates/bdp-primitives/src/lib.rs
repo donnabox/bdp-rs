@@ -621,8 +621,8 @@ pub enum Write {
 /// write return — it is read from `ChangeEvent.op` on the changefeed, its canonical home.
 ///
 /// (The former `WriteResult { reference, created, op }` was removed: the wire returns only the
-/// pinned ref, so `created`/`op` had no body home and a `RemoteScope` could not reproduce them —
-/// breaking the "RemoteScope IS a BdpScope" invariant.)
+/// pinned ref, so `created`/`op` had no body home and a `BdpClient` could not reproduce them —
+/// breaking the "BdpClient IS a BdpScope" invariant.)
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChangeOp { Create, Update, Delete }
 

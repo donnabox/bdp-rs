@@ -3,7 +3,7 @@
 //! server loop(s), exactly as `bdp-protocol`'s round-trip test does — so the trait's non-`Send`
 //! futures are never required to be `Send`.
 //!
-//! Since the capability-proxying fix, `RemoteScope::connect` fetches the server's real
+//! Since the capability-proxying fix, `BdpClient::connect` fetches the server's real
 //! `capabilities()` over the wire (the discovery endpoint) — so the connect must run CONCURRENTLY
 //! with the server loop (its discovery GET needs the server already serving). We do the connect
 //! inside the suite arm of the `select!`, so both make progress on the one task.
@@ -20,7 +20,7 @@ use crate::subject::Subject;
 #[cfg(feature = "full-grid")]
 use bdp_primitives::BdpScope;
 #[cfg(feature = "full-grid")]
-use bdp_protocol::{RemoteScope, Server};
+use bdp_protocol::{BdpClient, BdpService};
 #[cfg(feature = "full-grid")]
 use tokio::net::TcpListener;
 
@@ -38,8 +38,8 @@ pub async fn run_direct(name: impl Into<String>, backend: &dyn Subject, cases: &
 }
 
 #[cfg(feature = "full-grid")]
-/// **Homogeneous protocol.** Stand a `Server` over the backend on loopback and drive the suite
-/// through a `RemoteScope` (which proxies the backend's real capabilities on connect) — the same
+/// **Homogeneous protocol.** Stand a `BdpService` over the backend on loopback and drive the suite
+/// through a `BdpClient` (which proxies the backend's real capabilities on connect) — the same
 /// case assertions, now over real HTTP.
 pub async fn run_protocol<B>(name: impl Into<String>, backend: B, cases: &[Case]) -> SubjectReport
 where
@@ -48,15 +48,15 @@ where
     let name = name.into();
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind loopback");
     let addr = listener.local_addr().expect("local addr");
-    let server = Server::new(backend);
+    let server = BdpService::new(backend);
 
     let mut report = None;
     tokio::select! {
         r = server.serve(listener) => { let _ = r; /* server stopped before the suite finished */ }
         rep = async {
-            match RemoteScope::connect(addr.to_string()).await {
+            match BdpClient::connect(addr.to_string()).await {
                 Ok(remote) => run_subject(name.clone(), &remote, cases).await,
-                Err(e) => errored(&name, format!("RemoteScope::connect (caps discovery) failed: {e:?}")),
+                Err(e) => errored(&name, format!("BdpClient::connect (caps discovery) failed: {e:?}")),
             }
         } => { report = Some(rep); }
     }
@@ -64,17 +64,17 @@ where
 }
 
 #[cfg(feature = "full-grid")]
-/// **Mixed — protocol over protocol.** An outer server fronts a `RemoteScope` that fronts an inner
-/// server over the backend; the subject is a `RemoteScope` on the outer. The boundary is crossed
+/// **Mixed — protocol over protocol.** An outer server fronts a `BdpClient` that fronts an inner
+/// server over the backend; the subject is a `BdpClient` on the outer. The boundary is crossed
 /// twice over real sockets — for CAPABILITIES as well as for data.
 ///
 /// IT USED TO CROSS ONCE FOR CAPABILITIES, and that made this transport quietly weaker than its own
-/// name. The inner `RemoteScope` was built with `with_capabilities(backend.capabilities())` to skip
+/// name. The inner `BdpClient` was built with `with_capabilities(backend.capabilities())` to skip
 /// a handshake, so the inner hop was handed the backend's raw TRAIT capabilities and the
 /// trait→wire→trait round trip never happened there. Data crossed twice; discovery crossed once.
 ///
 /// WHAT EXPOSED IT: rc2 made the changefeed advertise as `pull` on the wire while the trait keeps
-/// `Changes`. With the shortcut, the inner `RemoteScope` received `C::Changes`, `remote_forwards`
+/// `Changes`. With the shortcut, the inner `BdpClient` received `C::Changes`, `remote_forwards`
 /// (which now matches `C::Pull`) dropped it, nothing re-added `pull`, and the Mixed subject
 /// advertised NEITHER — so three behavioural changefeed cases skipped on all three Mixed subjects
 /// with `none of [Changes, Pull] advertised`, while the suite read `0 fail`. The capability was not
@@ -92,19 +92,19 @@ where
 
     let inner_listener = TcpListener::bind("127.0.0.1:0").await.expect("bind inner");
     let inner_addr = inner_listener.local_addr().expect("inner addr");
-    let inner = Server::new(backend);
+    let inner = BdpService::new(backend);
 
     let mut report = None;
     tokio::select! {
         r = inner.serve(inner_listener) => { let _ = r; }
         // NESTED, because each connect needs the server beneath it already serving. The inner
-        // `RemoteScope` discovers the inner server's capability document over the socket, exactly as
+        // `BdpClient` discovers the inner server's capability document over the socket, exactly as
         // the Protocol transport does, so what the outer server then re-advertises is a set that has
         // already made one trait→wire→trait crossing.
         rep = async {
-            let inner_remote = match RemoteScope::connect(inner_addr.to_string()).await {
+            let inner_remote = match BdpClient::connect(inner_addr.to_string()).await {
                 Ok(r) => r,
-                Err(e) => return errored(&name, format!("inner RemoteScope::connect failed: {e:?}")),
+                Err(e) => return errored(&name, format!("inner BdpClient::connect failed: {e:?}")),
             };
             let outer_listener = match TcpListener::bind("127.0.0.1:0").await {
                 Ok(l) => l,
@@ -114,13 +114,13 @@ where
                 Ok(a) => a,
                 Err(e) => return errored(&name, format!("outer addr: {e:?}")),
             };
-            let outer = Server::new(inner_remote);
+            let outer = BdpService::new(inner_remote);
             tokio::select! {
                 r = outer.serve(outer_listener) => { let _ = r; errored(&name, "outer server stopped early".to_string()) }
                 rep = async {
-                    match RemoteScope::connect(outer_addr.to_string()).await {
+                    match BdpClient::connect(outer_addr.to_string()).await {
                         Ok(remote) => run_subject(name.clone(), &remote, cases).await,
-                        Err(e) => errored(&name, format!("outer RemoteScope::connect failed: {e:?}")),
+                        Err(e) => errored(&name, format!("outer BdpClient::connect failed: {e:?}")),
                     }
                 } => rep,
             }

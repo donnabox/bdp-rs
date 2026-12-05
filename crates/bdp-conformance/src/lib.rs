@@ -9,7 +9,7 @@
 //! `BdpScope` IS the conformance surface. A **subject under test** is a `BdpScope`; a **transport**
 //! turns a backend into a subject ([`transport`]):
 //! - **Direct** — the backend itself (homogeneous *trait*).
-//! - **Protocol** — `RemoteScope( Server::new(backend) )` (homogeneous *protocol* over the wire).
+//! - **Protocol** — `BdpClient( BdpService::new(backend) )` (homogeneous *protocol* over the wire).
 //! - **Mixed** — a composition that crosses the boundary more than once (e.g. protocol-over-protocol).
 //!
 //! A [`Case`] is authored once against a [`Subject`] and never names a transport; the harness runs

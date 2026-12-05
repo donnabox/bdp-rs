@@ -1,8 +1,8 @@
 //! `bdp-protocol` — a thin BDP HTTP protocol spike over the shared `BdpScope` trait.
 //!
 //! Two symmetric pieces over the one `bdp_primitives::BdpScope` trait:
-//!   1. [`Server`] wraps any `impl BdpScope` and exposes the primitives over HTTP;
-//!   2. [`RemoteScope`] ITSELF `impl BdpScope`, calling the server over HTTP — so a remote scope
+//!   1. [`BdpService`] wraps any `impl BdpScope` and exposes the primitives over HTTP;
+//!   2. [`BdpClient`] ITSELF `impl BdpScope`, calling the server over HTTP — so a remote scope
 //!      is drop-in for a local one. That symmetry is the point.
 //!
 //! v0.2.3. THERE IS NO GLOBAL SPEC PIN HERE, BY DESIGN, AND THERE WAS ONE UNTIL NOW: this line
@@ -54,9 +54,9 @@
 pub mod client;
 pub mod http;
 pub mod route;
-pub mod server;
+pub mod service;
 pub mod wire;
 
 pub use bdp_primitives::BdpScope;
-pub use client::RemoteScope;
-pub use server::Server;
+pub use client::BdpClient;
+pub use service::BdpService;

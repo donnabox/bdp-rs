@@ -10,10 +10,10 @@
 //! pre-0.2.2, so including them would mean reporting columns for implementations that cannot answer
 //! the 0.2.3 suite at all. They come back when they are ported.
 //!
-//! WHAT THE THREE TRANSPORTS BUY. Direct is the trait alone. Protocol stands a `Server` over the
-//! backend and drives it through a `RemoteScope` — so every case runs again over real HTTP, and a
+//! WHAT THE THREE TRANSPORTS BUY. Direct is the trait alone. Protocol stands a `BdpService` over the
+//! backend and drives it through a `BdpClient` — so every case runs again over real HTTP, and a
 //! Direct-vs-Protocol disagreement localizes to the binding. Mixed crosses the boundary TWICE
-//! (server → RemoteScope → server → backend), which catches the faults that decay a hop at a time:
+//! (server → BdpClient → server → backend), which catches the faults that decay a hop at a time:
 //! a 410 that becomes a 500 on the second crossing passes Protocol and fails here.
 //!
 //! ACCEPTANCE, asserted with ZERO WAIVERS: no Fail and no Errored in any column. A capability-gated

@@ -25,23 +25,17 @@ the scheme is the only thing that differs. Resolution order is
 --scope <uri>  ›  $BDP_SCOPE  ›  the saved default (bdp connect <uri>)  ›  http://127.0.0.1:8787
 ```
 
-`--store <spelling>` is a **deprecated** alias for the local backends, kept for compatibility; it
-wins over `--scope` when both are given. Prefer `--scope rust:<backend>`, and expect `--store` to be
-removed once callers migrate.
-
 ## Scopes by scheme
 
-| `--scope` spelling          | backend              | revisions / ids              |
-|-----------------------------|----------------------|------------------------------|
-| `http(s)://host[/prefix]`   | bdp-protocol client  | whatever the peer advertises |
-| `rust:fs:<path>`            | bdp-fs               | unversioned · reusable ids   |
-| `rust:pg[:<conn>]`          | bdp-postgres         | versioned · permanent ids    |
-| `rust:inmem:`               | bdp-inmem            | versioned · permanent ids    |
+| `--scope` spelling          | backend            | revisions / ids              |
+|-----------------------------|--------------------|------------------------------|
+| `http(s)://host[/prefix]`   | `BdpClient`        | whatever the peer advertises |
+| `rust:fs:<path>`            | bdp-fs             | unversioned · reusable ids   |
+| `rust:pg[:<conn>]`          | bdp-postgres       | versioned · permanent ids    |
+| `rust:inmem:`               | bdp-inmem          | versioned · permanent ids    |
 
 `rust:pg`'s default conn is `host=localhost port=5433 dbname=bdp user=postgres password=bdp`; a
-service URL speaks **https** as well as http. The deprecated `--store` takes the same local backends
-without the `rust:` prefix (`fs:<path>` · `pg[:<conn>]` · `inmem:`), plus `remote:<uri>` for a
-service.
+service URL speaks **https** as well as http, and a bare `host:port` is assumed http.
 
 Always read `bdp scope` first. It prints both levels: the per-primitive set under `core` and the
 scope-wide traits under `scope`. Those traits decide how every other answer must be read — whether
@@ -128,5 +122,5 @@ answering `501`. Today `apply` and `walk`/`evaluate` are unadvertised by every b
   pending a ruling.
 - **A final page's `cursor` is `null`**, which no reading of the generated schema admits (`cursor`
   is required and `Cursor` is a string). Open with the spec; the wire here is unchanged until ruled.
-- The **server** side is still a hand-rolled HTTP/1.1 transport over `tokio::net`; the client uses
-  `reqwest`/rustls. Migrating the server is a separate step.
+- **`BdpService`** (the server side) is still a hand-rolled HTTP/1.1 transport over `tokio::net`;
+  **`BdpClient`** uses `reqwest`/rustls. Migrating the service transport is a separate step.

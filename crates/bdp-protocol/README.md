@@ -1,7 +1,7 @@
 # bdp-protocol
 
-An HTTP binding for the Beads Protocol (BDP): a `Server` that exposes any BDP
-scope over HTTP, and a client that is itself a BDP scope.
+An HTTP binding for the Beads Protocol (BDP): a `BdpService` that exposes any BDP
+scope over HTTP, and a `BdpClient` that is itself a BDP scope.
 
 ## What it is
 
@@ -9,15 +9,15 @@ scope over HTTP, and a client that is itself a BDP scope.
 and implemented by every backend) to the BDP HTTP protocol described in
 `core.lumen` Appendix D. It provides two symmetric pieces over that one trait:
 
-- **`Server`** wraps any `impl BdpScope` and exposes its primitives over HTTP —
+- **`BdpService`** wraps any `impl BdpScope` and exposes its primitives over HTTP —
   the URL space, the `/-/` action fence, the discovery floor, the write guards,
   the context headers, the content types, the status codes, and the Problem-code
   vocabulary.
-- **`RemoteScope`** is a client that *itself* implements `BdpScope`, calling a
-  `Server` over HTTP. A remote scope is therefore drop-in for a local one at the
-  same trait.
+- **`BdpClient`** is a client that *itself* implements `BdpScope`, calling a
+  `BdpService` over HTTP. A served scope is therefore drop-in for a local one at
+  the same trait.
 
-Both sides share the same wire DTOs, so a local read and a remote read of the
+Both sides share the same wire DTOs, so a local read and a served read of the
 same resource return the same shape. That symmetry is the point: the same code
 can run directly against an in-process scope or across the network without the
 caller seeing a difference.
@@ -55,9 +55,9 @@ patch, delete, revisions, export, import) and the `/sys/changes` changefeed with
 their guards and problem codes; trait conveniences that are not 0.2.3 primitives
 (`resolve`, `apply`) are deliberately not routed.
 
-The server transport is a deliberately small, hand-rolled HTTP/1.1 layer over
-`tokio` (`Content-Length` framing, one request per connection) — just enough to
-exercise the protocol. The client uses `reqwest` with `rustls` for TLS and
+The `BdpService` transport is a deliberately small, hand-rolled HTTP/1.1 layer
+over `tokio` (`Content-Length` framing, one request per connection) — just enough
+to exercise the protocol. `BdpClient` uses `reqwest` with `rustls` for TLS and
 connection reuse; this crate still composes every request line, decides every
 status code, and owns every route, so the dependency carries the transport but
 not the protocol semantics.

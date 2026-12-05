@@ -217,7 +217,7 @@ async fn changefeed_replays_the_layer_chain_in_commit_order() {
 
 #[tokio::test]
 async fn opens_at_a_nonexistent_path() {
-    // Regression (surfaced via the bdp CLI, `--store terminus:/fresh/path`): opening
+    // Regression (surfaced via the bdp CLI opening a terminus store at a fresh path): opening
     // a store at a path whose parent dirs don't yet exist must work out of the box, not
     // fail on the first write with a "No such file or directory" backend error.
     let dir = tempfile::tempdir().unwrap();

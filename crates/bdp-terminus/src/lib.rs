@@ -78,7 +78,7 @@ pub struct TerminusScope {
 impl TerminusScope {
     /// Open (or create) a store rooted at `path`. `open_directory_store` expects the
     /// directory to already exist and fails on the first write otherwise (surfaced by
-    /// the `bdp` CLI with `--store terminus:/fresh/path`), so ensure it up front.
+    /// the `bdp` CLI opening a terminus store at a fresh path), so ensure it up front.
     /// Best-effort: a genuine failure (e.g. a permission error) still surfaces on the
     /// first store operation as a `Backend` error.
     pub fn open(path: impl Into<PathBuf>) -> Self {

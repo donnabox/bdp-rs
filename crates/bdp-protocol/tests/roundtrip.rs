@@ -1,13 +1,13 @@
 //! End-to-end wire acceptance for the v0.2.3 HTTP binding.
 //!
-//! These tests stand a [`Server`] over a REAL backend — `bdp-inmem`, the 0.2.3 reference
-//! implementation — and drive it through [`RemoteScope`] over actual HTTP on loopback. That matters:
+//! These tests stand a [`BdpService`] over a REAL backend — `bdp-inmem`, the 0.2.3 reference
+//! implementation — and drive it through [`BdpClient`] over actual HTTP on loopback. That matters:
 //! the old spike tested the wire against a hand-rolled stub, which could only ever prove the wire
 //! agreed with the stub. Here the backend is the same one the Direct conformance column runs, so a
 //! disagreement between Direct and Protocol is a real binding bug rather than a stub artefact.
 //!
 //! Two layers are asserted, because each can be right while the other is wrong:
-//!   * THE TRAIT ROUND-TRIP — `RemoteScope` is a `BdpScope`, so a remote call reads exactly like a
+//!   * THE TRAIT ROUND-TRIP — `BdpClient` is a `BdpScope`, so a remote call reads exactly like a
 //!     local one and must produce the same values and the same `BdpError`s.
 //!   * THE WIRE ITSELF — raw HTTP against the server, checking the things the trait hides: the
 //!     method and path (the `/-/` action fence), the status codes, `ETag`, `Location`, the
@@ -23,26 +23,26 @@ use bdp_inmem::InMemScope;
 use bdp_primitives as p;
 use bdp_primitives::BdpScope;
 use bdp_protocol::http::{send, Outgoing};
-use bdp_protocol::{RemoteScope, Server};
+use bdp_protocol::{BdpClient, BdpService};
 use bytes::Bytes;
 use serde_json::Value;
 
 // ---- harness --------------------------------------------------------------------
 
-/// Stand a server over a fresh `InMemScope` and run `f` against a connected `RemoteScope`.
+/// Stand a server over a fresh `InMemScope` and run `f` against a connected `BdpClient`.
 async fn with_remote<F, Fut>(f: F)
 where
-    F: FnOnce(RemoteScope) -> Fut,
+    F: FnOnce(BdpClient) -> Fut,
     Fut: std::future::Future<Output = ()>,
 {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let server = Server::new(InMemScope::new("test"));
+    let server = BdpService::new(InMemScope::new("test"));
     let mut done = false;
     tokio::select! {
         r = server.serve(listener) => { let _ = r; }
         () = async {
-            let remote = RemoteScope::connect(addr.to_string()).await.expect("connect");
+            let remote = BdpClient::connect(addr.to_string()).await.expect("connect");
             f(remote).await;
         } => { done = true; }
     }
@@ -58,7 +58,7 @@ where
 {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let server = Server::new(InMemScope::new("test"));
+    let server = BdpService::new(InMemScope::new("test"));
     let mut done = false;
     tokio::select! {
         r = server.serve(listener) => { let _ = r; }
@@ -294,12 +294,12 @@ async fn the_scope_record_proxies_verbatim_while_the_op_set_is_filtered() {
         assert!(sc.retains_retirement_record(), "so its never-existed 404 is reachable");
 
         // THE OP SET, by contrast, IS filtered to what this client forwards — `apply` is a trait
-        // convenience and not a 0.2.3 primitive, so RemoteScope must not advertise it even though
+        // convenience and not a 0.2.3 primitive, so BdpClient must not advertise it even though
         // inmem does. Two different rules for two different kinds of thing.
         let caps = remote.capabilities();
         assert!(
             !caps.iter().any(|c| matches!(c, p::PrimitiveCapabilities::Apply(_))),
-            "RemoteScope must not advertise an op it does not forward"
+            "BdpClient must not advertise an op it does not forward"
         );
         assert!(matches!(remote.apply(&[]).await, Ok(r) if r.not_implemented));
 
@@ -378,7 +378,7 @@ async fn list_and_the_changefeed_cross_the_wire() {
 #[tokio::test]
 async fn pull_reads_the_changefeed_and_refuses_a_stream_nobody_declared() {
     with_raw(|host| async move {
-        let remote = RemoteScope::connect(host.clone()).await.expect("connect");
+        let remote = BdpClient::connect(host.clone()).await.expect("connect");
         remote.put(rid("a"), body("issue", r#"{"status":"open"}"#), p::Guards::default()).await.unwrap();
         remote.put(rid("b"), body("note", r#"{"status":"open"}"#), p::Guards::default()).await.unwrap();
 
@@ -696,7 +696,7 @@ async fn an_unoffered_primitive_says_capability_not_supported() {
 
 #[tokio::test]
 async fn protocol_over_protocol_is_transparent() {
-    // A `RemoteScope` fronted by another `Server`: the boundary is crossed twice over real sockets.
+    // A `BdpClient` fronted by another `BdpService`: the boundary is crossed twice over real sockets.
     // If the binding is faithful, two hops read exactly like none — this is what the conformance
     // grid's Mixed column rests on.
     let inner_l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -704,18 +704,18 @@ async fn protocol_over_protocol_is_transparent() {
     let backend = InMemScope::new("test");
     let caps = backend.capabilities();
     let scope_caps = backend.scope_capabilities();
-    let inner = Server::new(backend);
+    let inner = BdpService::new(backend);
 
     let outer_l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let outer_addr = outer_l.local_addr().unwrap();
-    let outer = Server::new(RemoteScope::with_capabilities(inner_addr.to_string(), caps, scope_caps));
+    let outer = BdpService::new(BdpClient::with_capabilities(inner_addr.to_string(), caps, scope_caps));
 
     let mut done = false;
     tokio::select! {
         r = inner.serve(inner_l) => { let _ = r; }
         r = outer.serve(outer_l) => { let _ = r; }
         () = async {
-            let remote = RemoteScope::connect(outer_addr.to_string()).await.expect("connect outer");
+            let remote = BdpClient::connect(outer_addr.to_string()).await.expect("connect outer");
             remote
                 .put(rid("m1"), body("issue/task", r#"{"status":"open"}"#), p::Guards::default())
                 .await
@@ -958,9 +958,9 @@ async fn revisions_pages_and_separates_absent_from_empty() {
 ///
 /// THREE GUARDS SIT ON THIS ONE RULE, on three different inputs, and each is reachable alone:
 ///   1. this route guard, which reads `?select=` off the request line — no in-process caller can
-///      produce that, and the grid never sends it, because `RemoteScope::list` does not serialize
+///      produce that, and the grid never sends it, because `BdpClient::list` does not serialize
 ///      a selector. Covered by THIS test and by nothing else.
-///   2. `RemoteScope::list`'s local refusal, which covers the six `protocol`/`mixed` grid
+///   2. `BdpClient::list`'s local refusal, which covers the six `protocol`/`mixed` grid
 ///      subjects. Measured: removing it reddens exactly those six and leaves the three `direct`
 ///      ones green.
 ///   3. `BdpScope::list`'s `reject_unsupported_selector`, which covers the three `direct`

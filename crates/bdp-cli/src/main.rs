@@ -1,18 +1,19 @@
 //! `bdp` — a hand-driving CLI facade over the shared `BdpScope` trait, at v0.2.3.
 //!
-//! Sibling to the HTTP facade (`bdp-protocol`): same trait, different front end. A `--store` flag
-//! picks what to drive, and every verb maps to a trait primitive. Output is the JSON wire
+//! Sibling to the HTTP facade (`bdp-protocol`): same trait, different front end. A single `--scope`
+//! flag picks what to drive, and every verb maps to a trait primitive. Output is the JSON wire
 //! representation (reusing `bdp-protocol`'s DTOs), so what the CLI prints is byte-for-byte what the
 //! HTTP facade would return — one less place for the two front ends to drift.
 //!
-//! STORES: `inmem:` | `fs:<path>` | `pg[:<conn>]` | `remote:<host:port>`. The last one is new and is
-//! the point of the binding being real: `remote:` drives a BDP SERVICE over HTTP through
-//! `RemoteScope`, which is itself a `BdpScope`, so every command below works against a remote scope
-//! unchanged. `terminus:` is gone from this list — that backend is still pre-0.2.2; it will come
-//! back when it is ported.
+//! SCHEMES: `--scope http(s)://<host>[/prefix]` drives a BDP SERVICE over HTTP through `BdpClient`
+//! (itself a `BdpScope`, so every command below works against a served scope unchanged), and
+//! `--scope rust:<backend>` drives a LOCAL backend in-process — `rust:inmem:` | `rust:fs:<path>` |
+//! `rust:pg[:<conn>]`. One flag, and the scheme is the only thing that differs; the two are the
+//! same trait with a different face. (`terminus:` is not wired up — that backend is still
+//! pre-0.2.2; it comes back when it is ported.)
 //!
-//! An op a store does not support surfaces as "not implemented" and exits 3 — distinct from a real
-//! error (exit 1), because "this store doesn't do that" is a different thing for a script to handle
+//! An op a scope does not support surfaces as "not implemented" and exits 3 — distinct from a real
+//! error (exit 1), because "this scope doesn't do that" is a different thing for a script to handle
 //! than "that went wrong". Each backend declares its set via `capabilities()`, which `caps` prints.
 //!
 //! NAMING, left alone deliberately: the binary is still `bdp` with the bead CLI under `bdp bd`.
@@ -36,19 +37,13 @@ use bdp_protocol::wire;
 #[derive(Parser)]
 #[command(name = "bdp", about = "Drive a BdpScope backend by hand (CLI facade over the BDP trait)")]
 struct Cli {
-    /// The target scope, by URI. ONE flag for any scope: an HTTP(S) service by URL
-    /// (`http(s)://host[/prefix]`), or a local backend driven in-process by the `rust:` scheme
-    /// (`rust:inmem:` | `rust:fs:<path>` | `rust:pg[:<conn>]`). The two are isomorphic — the same
-    /// `BdpScope` trait, the same answers — so the scheme is the only thing that differs. BDP
-    /// addresses scopes, not transports; a served scope and a local one are both scopes.
+    /// The target scope, by URI. One flag for any scope, and the scheme says which kind:
+    /// `http(s)://host[/prefix]` is an HTTP service (driven through `BdpClient`), and
+    /// `rust:<backend>` is a local backend driven in-process (`rust:inmem:` | `rust:fs:<path>` |
+    /// `rust:pg[:<conn>]`). The two are isomorphic — the same `BdpScope` trait, the same answers —
+    /// so the scheme is the only thing that differs. BDP addresses scopes, not transports.
     #[arg(long, global = true)]
     scope: Option<String>,
-    /// DEPRECATED alias for a local backend, kept for compatibility: `inmem:` | `fs:<path>` |
-    /// `pg[:<conn>]` | `remote:<uri>`. Prefer `--scope rust:<backend>` for a local store, and
-    /// `--scope http(s)://…` for a service. Wins over `--scope` when both are given; slated for
-    /// removal once callers and this crate's tests migrate to `--scope`.
-    #[arg(long, global = true)]
-    store: Option<String>,
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -83,8 +78,8 @@ fn connection_path() -> Result<PathBuf> {
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Connection {
-    /// A `--store` spelling, so one resolver serves both this and the flag.
-    store: String,
+    /// The remembered scope URI, exactly as `--scope` would take it.
+    scope: String,
     #[serde(rename = "connectedAt")]
     connected_at: String,
 }
@@ -95,55 +90,33 @@ fn read_connection() -> Option<Connection> {
     serde_json::from_str(&text).ok()
 }
 
-/// Resolve the target, `bdp-cli.md` §1:
+/// Resolve the target scope, `bdp-cli.md` §1:
 ///
 /// ```text
 /// --scope <uri>  ›  $BDP_SCOPE  ›  the saved default (bdp connect <uri>)  ›  http://127.0.0.1:8787
 /// ```
 ///
-/// `--store` sits AHEAD of all of it, as the more specific instruction ("drive exactly this
-/// store"), and is this CLI's own extension — §1 knows only scope URIs. The §1 fallback is a
-/// SERVICE URL, not a local directory: the old default was `fs:./bdp-store`, which silently made
-/// every unconfigured invocation create a store in the working directory instead of talking to the
-/// scope the spec says to assume.
-fn resolve_target(scope_flag: &Option<String>, store_flag: &Option<String>) -> String {
-    if let Some(s) = store_flag {
-        return s.clone();
-    }
+/// The §1 fallback is a SERVICE URL, not a local directory: the old default was `fs:./bdp-store`,
+/// which silently made every unconfigured invocation create a store in the working directory
+/// instead of talking to the scope the spec says to assume. The scope is taken verbatim — the
+/// scheme (`http(s)://` vs `rust:`) is what `open_store` dispatches on.
+fn resolve_scope(scope_flag: &Option<String>) -> String {
     if let Some(s) = scope_flag {
-        return store_spelling(s);
+        return s.clone();
     }
     if let Ok(s) = std::env::var("BDP_SCOPE") {
         if !s.trim().is_empty() {
-            return store_spelling(s.trim());
+            return s.trim().to_string();
         }
     }
     if let Some(c) = read_connection() {
-        return c.store;
+        return c.scope;
     }
-    store_spelling(DEFAULT_SCOPE)
+    DEFAULT_SCOPE.to_string()
 }
 
 /// §1's final fallback. A service URL, not a path.
 const DEFAULT_SCOPE: &str = "http://127.0.0.1:8787";
-
-/// Normalize what a person types into a `--store` spelling.
-///
-/// A bare `https://…` or `host:port` means a remote scope — `bdp connect https://x` should not
-/// require the user to know the `remote:` prefix, which is an internal spelling of this CLI.
-fn store_spelling(target: &str) -> String {
-    let looks_remote = target.starts_with("http://") || target.starts_with("https://");
-    let already_prefixed =
-        ["inmem:", "fs:", "pg:", "remote:", "rust:"].iter().any(|p| target.starts_with(p));
-    if already_prefixed {
-        target.to_string()
-    } else if looks_remote {
-        format!("remote:{target}")
-    } else {
-        // A bare host:port is the other thing a person reasonably types.
-        format!("remote:{target}")
-    }
-}
 
 async fn run_connect(url: Option<String>, show: bool, clear: bool) -> Result<()> {
     let path = connection_path()?;
@@ -158,20 +131,19 @@ async fn run_connect(url: Option<String>, show: bool, clear: bool) -> Result<()>
     if show || url.is_none() {
         match read_connection() {
             Some(c) => print_json(&serde_json::json!({
-                "store": c.store, "connectedAt": c.connected_at, "path": path.display().to_string()
+                "scope": c.scope, "connectedAt": c.connected_at, "path": path.display().to_string()
             }))?,
             None => println!("null"),
         }
         return Ok(());
     }
-    let target = url.expect("checked above");
-    let store = store_spelling(&target);
-    // PROBE BEFORE REMEMBERING. `open_store` on a `remote:` runs discovery, so a typo, a dead host
+    let scope_uri = url.expect("checked above");
+    // PROBE BEFORE REMEMBERING. `open_store` runs discovery on a service, so a typo, a dead host
     // or a URL that is not a BDP service fails right here with that error — rather than being
     // written down and failing identically on every command afterwards.
-    let backend = open_store(&store)
+    let backend = open_store(&scope_uri)
         .await
-        .with_context(|| format!("{target} does not answer as a BDP scope, so it was not remembered"))?;
+        .with_context(|| format!("{scope_uri} does not answer as a BDP scope, so it was not remembered"))?;
     let (ops, scope) = match &backend {
         Backend::InMem(s) => (s.capabilities().len(), s.scope_capabilities()),
         Backend::Fs(s) => (s.capabilities().len(), s.scope_capabilities()),
@@ -181,13 +153,13 @@ async fn run_connect(url: Option<String>, show: bool, clear: bool) -> Result<()>
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
     }
-    let conn = Connection { store: store.clone(), connected_at: now_utc() };
+    let conn = Connection { scope: scope_uri.clone(), connected_at: now_utc() };
     std::fs::write(&path, serde_json::to_vec_pretty(&conn)?)
         .with_context(|| format!("writing {}", path.display()))?;
     // To stderr: stdout stays machine-readable for the JSON below.
-    eprintln!("connected to {store} ({ops} primitives advertised); remembered in {}", path.display());
+    eprintln!("connected to {scope_uri} ({ops} primitives advertised); remembered in {}", path.display());
     print_json(&serde_json::json!({
-        "store": store,
+        "scope": scope_uri,
         "revisionModel": format!("{:?}", scope.revision_model).to_lowercase(),
         "idModel": format!("{:?}", scope.id_model).to_lowercase(),
         "primitives": ops,
@@ -380,9 +352,9 @@ enum Cmd {
         #[arg(long, short = 'n')]
         limit: Option<u32>,
         /// The absolute HTTP URL to stamp on the begin line. `ExportBegin.scope` is REQUIRED and
-        /// typed `AbsoluteHttpUrl`, which a local store simply does not have — it is not serving
-        /// anything. With `--store remote:<addr>` this defaults to that address; for a local store
-        /// the store URI is emitted instead, which is NOT a conformant value, so pass this flag
+        /// typed `AbsoluteHttpUrl`, which a local `rust:` backend simply does not have — it is not
+        /// serving anything. For a service scope this defaults to that service's URL; for a local
+        /// scope the scheme is emitted instead, which is NOT a conformant value, so pass this flag
         /// when the file has to be read by something that checks.
         #[arg(long = "scope-url")]
         scope_url: Option<String>,
@@ -517,21 +489,24 @@ enum Backend {
     InMem(bdp_inmem::InMemScope),
     Fs(bdp_fs::FsScope),
     Pg(bdp_postgres::PgScope),
-    Remote(bdp_protocol::RemoteScope),
+    Remote(bdp_protocol::BdpClient),
 }
 
 async fn open_store(spec: &str) -> Result<Backend> {
-    // `--scope rust:<backend>` drives a local backend in-process (no HTTP). `rust:` is the spec's
-    // in-process form; strip it and dispatch on the inner backend spelling. (`--store` passes that
-    // inner spelling directly, without the prefix — one resolver serves both.)
-    let spec = spec.strip_prefix("rust:").unwrap_or(spec);
-    // `pg:` and `inmem:` are the natural ways to ask for a store's default, and they split to an
-    // EMPTY rest rather than an absent one — so empty is treated as absent, or `pg:` would hand
+    // Scheme dispatch. Anything that is not `rust:<backend>` is a service URL — `http(s)://…`, or
+    // a bare `host:port` that `BdpClient::connect` assumes is http — driven over the wire through
+    // `BdpClient`, which reads the service's advertised capabilities from the discovery path (so
+    // `caps` over a served scope reports the REAL backing scope, not a guess).
+    let Some(local) = spec.strip_prefix("rust:") else {
+        return Ok(Backend::Remote(bdp_protocol::BdpClient::connect(spec).await.map_err(be)?));
+    };
+    // `rust:pg:` and `rust:inmem:` are the natural ways to ask for a backend's default, and they
+    // split to an EMPTY rest rather than an absent one — treat empty as absent, or `pg` would hand
     // tokio-postgres an empty connection string and fail with "invalid configuration".
-    let (kind, rest) = match spec.split_once(':') {
+    let (kind, rest) = match local.split_once(':') {
         Some((k, "")) => (k, None),
         Some((k, r)) => (k, Some(r)),
-        None => (spec, None),
+        None => (local, None),
     };
     match kind {
         "inmem" => Ok(Backend::InMem(bdp_inmem::InMemScope::new(rest.unwrap_or("bdp")))),
@@ -545,15 +520,9 @@ async fn open_store(spec: &str) -> Result<Backend> {
                 .unwrap_or_else(|| "host=localhost port=5433 dbname=bdp user=postgres password=bdp".to_string());
             Ok(Backend::Pg(bdp_postgres::PgScope::connect(&conn, "bdp").await.map_err(be)?))
         }
-        "remote" => {
-            let host = rest.ok_or_else(|| anyhow!("remote: needs a host, e.g. remote:127.0.0.1:8080"))?;
-            // `connect` reads the service's advertised capabilities from the fixed discovery path,
-            // so `caps` over a remote store reports the REAL backing scope, not a guess.
-            Ok(Backend::Remote(bdp_protocol::RemoteScope::connect(host).await.map_err(be)?))
-        }
         other => Err(anyhow!(
-            "unknown backend '{other}' (expected rust:inmem: | rust:fs:<path> | rust:pg[:<conn>] \
-             for a local store, or http(s)://<host> for a service)"
+            "unknown local backend 'rust:{other}' (expected rust:inmem: | rust:fs:<path> | \
+             rust:pg[:<conn>]); for a service, use http(s)://<host>"
         )),
     }
 }
@@ -608,7 +577,7 @@ async fn run() -> Result<()> {
     if let Cmd::Connect { uri, show, clear } = cli.cmd {
         return run_connect(uri, show, clear).await;
     }
-    let target = resolve_target(&cli.scope, &cli.store);
+    let target = resolve_scope(&cli.scope);
     let backend = open_store(&target).await?;
     if let Cmd::Serve { bind, base_url } = cli.cmd {
         let base = base_url.as_deref();
@@ -616,13 +585,13 @@ async fn run() -> Result<()> {
             Backend::InMem(s) => serve(s, &bind, base).await,
             Backend::Fs(s) => serve(s, &bind, base).await,
             Backend::Pg(s) => serve(s, &bind, base).await,
-            // Serving a remote store makes this a proxy. It works — `RemoteScope` is a `BdpScope`
+            // Serving a remote store makes this a proxy. It works — `BdpClient` is a `BdpScope`
             // like any other — and the grid's Mixed column is exactly that shape.
             Backend::Remote(s) => serve(s, &bind, base).await,
         };
     }
     // Dispatch is generic over the trait — one command implementation, any backend, local or
-    // remote. That a `remote:` target needs no special case here is the whole "drop-in over the
+    // served. That a served scope needs no special case here is the whole "drop-in over the
     // same trait" claim, demonstrated rather than asserted.
     match backend {
         Backend::InMem(s) => run_cmd(&s, cli.cmd, &target).await,
@@ -641,9 +610,9 @@ async fn serve<S: BdpScope>(scope: S, bind: &str, base_url: Option<&str>) -> Res
     // wins, for when the service sits behind TLS or a proxy and the advertised URL differs.
     let base = base_url.map(|b| b.to_string()).unwrap_or_else(|| format!("http://{addr}"));
     // stderr, so stdout stays machine-readable for anything piping this process.
-    eprintln!("serving BDP {} on http://{addr} (advertising {base})", bdp_protocol::server::BDP_VERSION);
+    eprintln!("serving BDP {} on http://{addr} (advertising {base})", bdp_protocol::service::BDP_VERSION);
     eprintln!("  discovery: GET {base}/  ·  capabilities: GET {base}/sys/capabilities");
-    bdp_protocol::Server::new(scope)
+    bdp_protocol::BdpService::new(scope)
         .with_public_base(base)
         .serve(listener)
         .await
@@ -653,9 +622,9 @@ async fn serve<S: BdpScope>(scope: S, bind: &str, base_url: Option<&str>) -> Res
 
 // ---- command dispatch (generic over any BdpScope) -------------------------------
 
-/// `store` is the `--store` string, needed only by `export`: `ExportBegin.scope` is an absolute
-/// HTTP URL, and for a `remote:` store that URL is the address being driven.
-async fn run_cmd<S: BdpScope>(scope: &S, cmd: Cmd, store: &str) -> Result<()> {
+/// `scope_uri` is the resolved `--scope` string, needed only by `export`: `ExportBegin.scope` is
+/// an absolute HTTP URL, and for a service scope that URL is the address being driven.
+async fn run_cmd<S: BdpScope>(scope: &S, cmd: Cmd, scope_uri: &str) -> Result<()> {
     match cmd {
         // Both are handled in `main` before a store is opened; named rather than wildcarded so
         // that adding a variant fails to compile instead of falling into a catch-all.
@@ -809,7 +778,7 @@ async fn run_cmd<S: BdpScope>(scope: &S, cmd: Cmd, store: &str) -> Result<()> {
                             ));
                         }
                     }
-                    let base = scope_url.unwrap_or_else(|| default_scope_base(store));
+                    let base = scope_url.unwrap_or_else(|| default_scope_base(scope_uri));
                     // JSONL, not pretty-printed JSON: one record per line IS the format, and the
                     // record's line position is its implicit ordinal, which a reformat destroys.
                     print!("{}", String::from_utf8_lossy(&wire::export_to_jsonl(&records, &base)));
@@ -825,7 +794,7 @@ async fn run_cmd<S: BdpScope>(scope: &S, cmd: Cmd, store: &str) -> Result<()> {
                 // ASSUMING. A scope that advertises `pull` rather than `changes` — every remote
                 // scope now does, since the wire has no `changes` key — answers `not_implemented`
                 // here, and the feed is reached through `pull` on the well-known channel. Without
-                // this arm `bd changes --store remote:` would have regressed into "unimplemented"
+                // this arm `bd changes` against a service would have regressed into "unimplemented"
                 // against a peer whose changefeed works perfectly.
                 Ok(res) if res.not_implemented => {
                     let channel = p::ResourceId::head(p::Scope::This, p::Id(p::CHANGEFEED_ID.into()));
@@ -1307,24 +1276,28 @@ fn write_out(r: Result<p::BdpResult<p::ResourceId>, p::BdpError>, op: &str) -> R
 
 /// The default value for `ExportBegin.scope` when `--scope-url` was not given.
 ///
-/// NEVER THE WHOLE `--store` STRING, and this was caught by running the thing rather than reading
-/// it. The first version stamped the store URI on the begin line, which for
-/// `pg:host=… password=… dbname=…` wrote the DATABASE PASSWORD into the export file — a credential
-/// in a backup artifact that then gets copied, shipped and restored elsewhere. The leak is in the
-/// most innocuous-looking line of the format: an identifier field, filled from a value the operator
-/// typed themselves.
+/// NEVER THE WHOLE SCOPE STRING, and this was caught by running the thing rather than reading it:
+/// stamping a `rust:pg:host=… password=… dbname=…` scope would write the DATABASE PASSWORD into the
+/// export file — a credential in a backup artifact that then gets copied, shipped and restored
+/// elsewhere. The leak is in the most innocuous-looking line of the format: an identifier field,
+/// filled from a value the operator typed themselves.
 ///
-/// So: a `remote:` store has a genuine absolute HTTP base and uses it; any other store contributes
-/// its SCHEME only (`pg:`, `fs:`, `inmem:`). That is not an `AbsoluteHttpUrl` and is not conformant
-/// — a local store has no HTTP identity to report, which is why `--scope-url` exists — but it is
+/// So: a SERVICE scope (`http(s)://…`, or a bare `host:port`) has a genuine absolute HTTP base and
+/// uses it; a local `rust:<backend>` scope contributes its SCHEME only (`rust:pg:`, `rust:fs:`,
+/// `rust:inmem:`), dropping the locator. That is not an `AbsoluteHttpUrl` and is not conformant — a
+/// local scope has no HTTP identity to report, which is why `--scope-url` exists — but it is
 /// non-conformant in a way a reader will reject outright, rather than a secret that travels quietly.
-fn default_scope_base(store: &str) -> String {
-    match store.strip_prefix("remote:") {
-        Some(addr) => format!("http://{addr}"),
-        None => match store.split_once(':') {
-            Some((scheme, _)) => format!("{scheme}:"),
-            None => store.to_string(),
+fn default_scope_base(scope: &str) -> String {
+    if scope.starts_with("http://") || scope.starts_with("https://") {
+        return scope.to_string();
+    }
+    match scope.strip_prefix("rust:") {
+        Some(local) => match local.split_once(':') {
+            Some((backend, _)) => format!("rust:{backend}:"),
+            None => format!("rust:{local}"),
         },
+        // A bare `host:port` service: that is its http base.
+        None => format!("http://{scope}"),
     }
 }
 

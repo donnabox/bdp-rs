@@ -1,6 +1,6 @@
 //! [`Subject`] — an object-safe mirror of `BdpScope` so the harness can hold a runtime matrix of
 //! heterogeneous subjects (`&dyn Subject`). A blanket impl covers every `BdpScope` — backends and
-//! `RemoteScope` plug in unchanged. Futures are non-`Send` by design (crate docs).
+//! `BdpClient` plug in unchanged. Futures are non-`Send` by design (crate docs).
 
 use bdp_primitives::{
     BdpError, BdpResult, BdpScope, CallValue, ChangeEvent, CreateBody, ExportRecord, Filter, Guards,
