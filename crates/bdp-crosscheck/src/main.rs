@@ -82,6 +82,90 @@ struct Exemption {
 /// into a green over a real non-conformance.
 const EXEMPTIONS: &[Exemption] = &[];
 
+/// ROUTE WITNESS — the gap gastownhall/bdp#637 tracks. The body-shape checks above never assert
+/// that an operation is SERVED AT THE PATH THE OPENAPI DECLARES. A client and a server that share
+/// wire code agree on a bare `/{channel}` while the spec moved the channel primitives onto the
+/// action fence — `pull` to `GET /{channel}/-/pull`, `push` to `POST /{channel}/-/push`
+/// (gastownhall/bdp#649) — and no body check can see the difference. This witnesses the DECLARED
+/// path against the live server for those two fenced primitives.
+///
+/// It reads the path FROM THE PINNED OPENAPI, so it tells the truth about the pin and nothing more:
+/// at a pin that still declares the bare path it finds the bare path SERVED (no divergence); at a
+/// pin advanced past #649 it finds the server answering 404 at the fenced path — a real divergence
+/// — until the bdp-rs `/-/` fence implementation lands. Green today, honest-red exactly when the
+/// pin advances, green again once the server serves the fence.
+struct RouteGap {
+    op: &'static str,
+    why: &'static str,
+}
+
+/// KNOWN, OPEN route divergences — same discipline as [`EXEMPTIONS`]: printed loudly every run,
+/// reported even when they do NOT fire, and a gap that has stopped firing is the signal to DELETE
+/// it and promote the witness to `--strict-routes`.
+const ROUTE_GAPS: &[RouteGap] = &[
+    RouteGap {
+        op: "pull",
+        why: "gastownhall/bdp#637: pull moved to `GET /{channel}/-/pull` (#649). A divergence here \
+              means the subject still serves the pre-fence bare path; it greens when the bdp-rs \
+              `/-/` fence implementation lands (bdp-rs impl lane). When it stops firing, delete \
+              this entry and pass `--strict-routes` to make route divergence fatal.",
+    },
+    RouteGap {
+        op: "push",
+        why: "gastownhall/bdp#637: push moved to `POST /{channel}/-/push` (#649). Same disposition \
+              as pull — probed with an EMPTY (no-op) body, so it witnesses the ROUTE, never a write.",
+    },
+];
+
+/// The well-known changefeed channel. It is guaranteed to exist, so a 404 at its declared pull/push
+/// path is a ROUTE divergence, not an absent channel.
+const WITNESS_CHANNEL: &str = "sys/changes";
+
+#[derive(Debug, PartialEq, Eq)]
+enum RouteObserved {
+    /// The declared path answered with a non-404 status — the route exists. The operation may still
+    /// reject the request for its own reasons (`405`, `400`, …); that is not a route gap.
+    Served(u16),
+    /// The declared path answered `404` — the subject does not serve the operation there.
+    Diverged(u16),
+    Unreachable(String),
+    NoPathInOpenApi,
+    NotAdvertised,
+}
+
+struct RouteFinding {
+    op: &'static str,
+    declared: String,
+    observed: RouteObserved,
+}
+
+/// The `(method, path-template)` the OpenAPI declares for `operation_id`, if any.
+fn op_path(openapi: &Value, operation_id: &str) -> Option<(String, String)> {
+    let paths = openapi.get("paths")?.as_object()?;
+    for (path, ops) in paths {
+        for (method, o) in ops.as_object().into_iter().flatten() {
+            if o.get("operationId").and_then(Value::as_str) == Some(operation_id) {
+                return Some((method.to_uppercase(), path.clone()));
+            }
+        }
+    }
+    None
+}
+
+/// Instantiate a channel path template: `/{channel}/-/pull` → `/sys/changes/-/pull`.
+fn instantiate_channel(template: &str, channel: &str) -> String {
+    template.replace("{channel}", channel)
+}
+
+/// A `404` at the declared path is the route diverging; any other status means the route is SERVED.
+fn classify_status(status: u16) -> RouteObserved {
+    if status == 404 {
+        RouteObserved::Diverged(status)
+    } else {
+        RouteObserved::Served(status)
+    }
+}
+
 struct Check {
     op: &'static str,
     target: String,
@@ -98,6 +182,9 @@ struct Report {
     exempted: Vec<(String, String)>,
     skipped: Vec<(String, String)>,
     fired: BTreeMap<&'static str, usize>,
+    /// Route-witness results (gastownhall/bdp#637), reported apart from body validation and, unless
+    /// `--strict-routes`, non-fatal.
+    route_findings: Vec<RouteFinding>,
 }
 
 fn arg(name: &str) -> Option<String> {
@@ -121,6 +208,10 @@ async fn main() -> ExitCode {
     let label = arg("--label").unwrap_or_else(|| base.clone());
     let spec_rev = arg("--spec-rev").unwrap_or_else(|| "UNSTAMPED".into());
     let my_rev = arg("--my-rev").unwrap_or_else(|| "UNSTAMPED".into());
+    // Route divergence is an OPEN, tracked gap (gastownhall/bdp#637), non-fatal by default so it
+    // does not blanket-block unrelated work; `--strict-routes` promotes it to fatal once the bdp-rs
+    // `/-/` fence impl lands and the ROUTE_GAPS entries are deleted.
+    let strict_routes = std::env::args().any(|a| a == "--strict-routes");
 
     let schema_text = match std::fs::read_to_string(&schema_path) {
         Ok(t) => t,
@@ -260,8 +351,42 @@ async fn main() -> ExitCode {
         }
     }
 
+    // 4. ROUTE WITNESS (gastownhall/bdp#637) — witness that pull/push are SERVED at the path the
+    //    PINNED OpenAPI declares. Needs `--openapi`; gated on advertisement so a subject that does
+    //    not offer a primitive is skipped, not scored as a divergence.
+    if let Some(oa) = openapi.as_ref() {
+        for op in ["pull", "push"] {
+            let path_in_oa = op_path(oa, op);
+            let declared = path_in_oa
+                .as_ref()
+                .map(|(_, t)| instantiate_channel(t, WITNESS_CHANNEL))
+                .unwrap_or_else(|| "(no path in openapi)".into());
+            let observed = if !advertised.iter().any(|a| a == op) {
+                RouteObserved::NotAdvertised
+            } else {
+                match &path_in_oa {
+                    None => RouteObserved::NoPathInOpenApi,
+                    Some((method, _)) => {
+                        match probe_status(&http, method, &format!("{base}{declared}")).await {
+                            Ok(status) => classify_status(status),
+                            Err(e) => RouteObserved::Unreachable(e),
+                        }
+                    }
+                }
+            };
+            report.route_findings.push(RouteFinding { op, declared, observed });
+        }
+    }
+
     print_report(&report, &advertised, openapi.as_ref());
-    if report.failed.is_empty() {
+
+    // A route divergence is fatal ONLY under `--strict-routes`; otherwise it is reported loudly and
+    // left non-fatal, so a body regression and an open route gap never share an exit code.
+    let route_diverged = report
+        .route_findings
+        .iter()
+        .any(|f| matches!(f.observed, RouteObserved::Diverged(_)));
+    if report.failed.is_empty() && !(strict_routes && route_diverged) {
         ExitCode::SUCCESS
     } else {
         ExitCode::from(1)
@@ -310,6 +435,19 @@ async fn fetch(http: &reqwest::Client, url: &str) -> Result<(u16, Value), String
     let v: Value = serde_json::from_slice(&bytes)
         .map_err(|e| format!("200 but the body is not JSON: {e}"))?;
     Ok((status, v))
+}
+
+/// Status-only probe for the route witness — it needs the status code, not the body. For `push` the
+/// body is deliberately EMPTY: an empty jsonl batch is a no-op append, so this witnesses the ROUTE
+/// without mutating the subject's scope.
+async fn probe_status(http: &reqwest::Client, method: &str, url: &str) -> Result<u16, String> {
+    let req = match method {
+        "GET" => http.get(url),
+        "POST" => http.post(url).body(""),
+        other => return Err(format!("route witness does not probe method {other}")),
+    };
+    let resp = req.send().await.map_err(|e| e.to_string())?;
+    Ok(resp.status().as_u16())
 }
 
 /// Validate one instance against one `$defs` entry of the schema document.
@@ -473,6 +611,65 @@ fn print_report(r: &Report, advertised: &[String], openapi: Option<&Value>) {
         ),
     }
     println!();
+    println!("--- route witness (gastownhall/bdp#637) ---");
+    if r.route_findings.is_empty() {
+        println!("  not run — pass `--openapi` and the subject must advertise pull/push");
+    }
+    for f in &r.route_findings {
+        match &f.observed {
+            RouteObserved::Served(s) => println!(
+                "  SERVED      {} at {} (status {s}) — the declared path is served; no divergence",
+                f.op, f.declared
+            ),
+            RouteObserved::Diverged(s) => {
+                // Stable, greppable marker: CI turns this into a non-blocking ::warning:: tied to
+                // the tracking issue. Keep the `op=` / `declared=` / `ref=` shape stable.
+                println!(
+                    "  ROUTE-DIVERGENCE op={} declared={} observed={s} ref=gastownhall/bdp#637",
+                    f.op, f.declared
+                );
+                println!(
+                    "              the subject answers {s} at the declared path for `{}` — it does \
+                     NOT serve the fenced route (the pre-fence bare path is still what it serves)",
+                    f.op
+                );
+            }
+            RouteObserved::Unreachable(e) => {
+                println!("  UNREACHABLE {} at {} — {e}", f.op, f.declared)
+            }
+            RouteObserved::NoPathInOpenApi => {
+                println!("  NO-PATH     {} — the pinned OpenAPI declares no path for it", f.op)
+            }
+            RouteObserved::NotAdvertised => {
+                println!("  SKIP        {} — not advertised by this subject", f.op)
+            }
+        }
+    }
+    // The gaps, printed every run so they cannot go quiet — mirrors the EXEMPTIONS discipline.
+    for g in ROUTE_GAPS {
+        let fired =
+            r.route_findings.iter().any(|f| f.op == g.op && matches!(f.observed, RouteObserved::Diverged(_)));
+        let served =
+            r.route_findings.iter().any(|f| f.op == g.op && matches!(f.observed, RouteObserved::Served(_)));
+        if fired {
+            println!("  [route:{}] fired — an OPEN divergence (see above)", g.op);
+        } else if served {
+            println!(
+                "  [route:{}] did NOT fire — the declared path is SERVED. If the pin now declares \
+                 the `/-/` fence and this still says SERVED, the fence impl has LANDED: delete this \
+                 entry and promote the witness with `--strict-routes`",
+                g.op
+            );
+        } else {
+            println!(
+                "  [route:{}] did not run for this subject (not advertised / no path / unreachable)",
+                g.op
+            );
+        }
+        println!("      {}", g.why);
+    }
+
+    println!();
     println!(
         "TOTAL: {} pass · {} pass-with-exemption · {} fail · {} exempt · {} skip",
         r.passed.len(),
@@ -481,4 +678,54 @@ fn print_report(r: &Report, advertised: &[String], openapi: Option<&Value>) {
         r.exempted.len(),
         r.skipped.len()
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn oa(path: &str, op: &str, method: &str) -> Value {
+        json!({ "paths": { path: { method: { "operationId": op } } } })
+    }
+
+    #[test]
+    fn op_path_reads_the_declared_path_and_method_from_the_openapi() {
+        let fenced = oa("/{channel}/-/pull", "pull", "get");
+        assert_eq!(op_path(&fenced, "pull"), Some(("GET".into(), "/{channel}/-/pull".into())));
+        let bare = oa("/{channel}", "pull", "get");
+        assert_eq!(op_path(&bare, "pull"), Some(("GET".into(), "/{channel}".into())));
+        // An op the OpenAPI does not declare has no path.
+        assert_eq!(op_path(&bare, "push"), None);
+    }
+
+    #[test]
+    fn instantiate_channel_fills_the_template_at_either_fence_position() {
+        assert_eq!(instantiate_channel("/{channel}/-/pull", "sys/changes"), "/sys/changes/-/pull");
+        assert_eq!(instantiate_channel("/{channel}/-/push", "sys/changes"), "/sys/changes/-/push");
+        assert_eq!(instantiate_channel("/{channel}", "sys/changes"), "/sys/changes");
+    }
+
+    #[test]
+    fn a_404_at_the_declared_path_is_a_divergence_and_every_other_status_is_served() {
+        // The crux: a subject that 404s the declared (fenced) path has DIVERGED; a 405/400/200
+        // means the route EXISTS — the operation may reject the request for its own reasons, which
+        // is not a route gap. This is what makes the witness green at the bare-path pin (200) and
+        // honest-red once the pin declares the fence the subject does not serve (404).
+        assert_eq!(classify_status(404), RouteObserved::Diverged(404));
+        assert_eq!(classify_status(200), RouteObserved::Served(200));
+        assert_eq!(classify_status(405), RouteObserved::Served(405));
+        assert_eq!(classify_status(400), RouteObserved::Served(400));
+    }
+
+    #[test]
+    fn every_route_gap_names_its_tracking_issue_so_it_cannot_go_quiet() {
+        for g in ROUTE_GAPS {
+            assert!(
+                g.why.contains("gastownhall/bdp#637"),
+                "route gap `{}` lost its #637 anchor",
+                g.op
+            );
+        }
+    }
 }
