@@ -1,0 +1,8 @@
+# Decision D (2026-12-04): pin the toolchain so CI and local builds are reproducible and bumps are
+# deliberate — matching the pin discipline the rest of this repo already lives by (Cargo.lock is
+# committed; the BDP spec dependency is pinned in scripts/spec-pin). Bump this on purpose, never by
+# surprise. clippy is here for the advisory lint job; rustfmt is intentionally absent (Decision B).
+[toolchain]
+channel = "1.97.1"
+components = ["clippy"]
+profile = "minimal"

@@ -1,0 +1,179 @@
+name: ci
+
+# Continuous integration for bdp-rs (the public Rust reference impl; trunk = main).
+#
+# This repo's checks exist mostly to stop a GREEN THAT SAYS NOTHING, so this workflow is built to
+# preserve those epistemics rather than paper over them:
+#   - the wire (bdp-protocol) leads, because a lossy encode/decode is where same-wire-code peers all
+#     agree on a wrong shape (the /sys/capabilities bare-record defect);
+#   - postgres is PROVISIONED and "unavailable" is a FAILURE here (unavailable != green);
+#   - the cross-check runs AT THE PIN, never "against main", and reports staleness as an output;
+#   - foreign-peer probes stay OUT of public CI (they may be confidential) — that half is the local
+#     nightly's job.
+#
+# DECISIONS (ruled 2026-12-04): A Cargo.lock committed -> every cargo command is --locked ·
+# B no `cargo fmt` gate (spec repo is hand-formatted; revisit post-0.2.3, bdp-rs#24) · C clippy
+# advisory, no -D warnings (promote post-0.2.3, bdp-rs#25) · D toolchain PINNED (rust-toolchain.toml
+# = 1.97.1) · E Tier-2 split: the own-subject nightly lives in nightly.yml, the foreign-peer probe
+# stays local · F the live crates are `default-members` in the root Cargo.toml, so no bare cargo
+# command builds the two dead spikes (bdp-dolt/bdp-terminus; parity tracked in bdp-rs#26).
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+env:
+  CARGO_TERM_COLOR: always
+  # Decision F: the live crates are `default-members` in the root Cargo.toml, so a bare `cargo
+  # build`/`test`/`clippy` (no --workspace) targets exactly the live set and never the two dead
+  # spikes (bdp-dolt/bdp-terminus, pre-0.2.2, do not compile against 0.2.3). Nothing to --exclude.
+  # Postgres column of the conformance suite + the cross-check seed.
+  BDP_PG: host=localhost port=5433 user=postgres password=bdp dbname=bdp
+
+jobs:
+  # ── THE WIRE (headline) ───────────────────────────────────────────────────────────────────────
+  # bdp-protocol is the crate a round-trip bug hides in. Its own tests drive BdpClient <-> BdpService
+  # over real loopback sockets against the inmem backend (roundtrip / transport_contract /
+  # reserved_roots). No services, so this is the fast signal that gates everything cheaply.
+  #
+  # The STACKED pipeline you asked for — BdpClient -> BdpService -> BdpClient -> BdpService -> inmem —
+  # is the conformance suite's "Mixed" transport (protocol-over-protocol): it crosses the socket
+  # TWICE, for data AND for the capability document, so a trait->wire->trait loss compounds until it
+  # shows. It caught exactly that: a capability-proxy shortcut skipped the inner round trip and the
+  # rc2 pull-vs-Changes rename vanished, three cases silently skipping on every Mixed subject while
+  # the suite read 0 fail. That pipeline runs in the `conformance-grid` job below, over every backend.
+  protocol:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.97.1"
+      - uses: Swatinem/rust-cache@v2
+      - name: bdp-protocol wire tests (BdpClient <-> BdpService over sockets)
+        run: cargo test -p bdp-protocol -- --nocapture
+
+  # ── BUILD + BROAD TESTS ───────────────────────────────────────────────────────────────────────
+  build-test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: bdp
+          POSTGRES_DB: bdp
+        ports: ["5433:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.97.1"
+      - uses: Swatinem/rust-cache@v2
+      - name: build (live crates = default-members)
+        run: cargo build --locked
+      # Every live crate's own tests, incl. the default (Direct, inmem+postgres) conformance runner.
+      # full-grid is a feature, so it is NOT enabled here — that is the conformance-grid job's job.
+      - name: test (live crates = default-members)
+        run: cargo test --locked -- --nocapture
+
+  # ── CONFORMANCE (owns the epistemics) ─────────────────────────────────────────────────────────
+  # Runs the default pg runner, the full grid (Direct/Protocol/Mixed x inmem/fs/postgres), and the
+  # vacuity guard — then asserts no backend went unavailable. This is where "unavailable != green"
+  # and the pass·fail·skip triple live.
+  conformance-grid:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: bdp
+          POSTGRES_DB: bdp
+        ports: ["5433:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.97.1"
+      - uses: Swatinem/rust-cache@v2
+      - name: conformance (default + full grid + vacuity guard)
+        shell: bash
+        run: |
+          set -o pipefail
+          : > conf.log
+          echo "== default runner (inmem + postgres, Direct) =="
+          cargo test -p bdp-conformance --locked --test inmem_pg -- --nocapture 2>&1 | tee -a conf.log
+          echo "== full grid (adds fs + Protocol/Mixed; Mixed = the stacked client/server pipeline) =="
+          cargo test -p bdp-conformance --locked --features full-grid --test conformance -- --nocapture 2>&1 | tee -a conf.log
+          echo "== vacuity guard (a feature-less target that reports ok measuring nothing) =="
+          cargo test -p bdp-conformance --locked --test grid_gate -- --nocapture 2>&1 | tee -a conf.log
+      # unavailable != green: on a laptop postgres is best-effort, but CI provisions it, so a backend
+      # reporting "not reachable" means the run tested fewer backends than it claims. (tests/common
+      # /mod.rs documents the 495·18·99 vs 513·0·99 trap: same skip count, passes silently flipped.)
+      - name: assert every backend was exercised
+        shell: bash
+        run: |
+          if grep -qiE "not reachable|not available|unavailable" conf.log; then
+            echo "::error::a backend reported unavailable — CI must exercise inmem + fs + postgres"
+            grep -niE "not reachable|not available|unavailable" conf.log
+            exit 1
+          fi
+          echo "all backends exercised"
+
+  # ── WIRE CROSS-CHECK @ PIN ────────────────────────────────────────────────────────────────────
+  # Validates this tree's SERVED responses against the spec's generated JSON Schema at the PINNED
+  # revision (scripts/spec-pin), via a crate that shares no wire code with what it measures. Own
+  # subjects only; NO foreign peer in public CI. Reports the pin->main staleness delta as output.
+  crosscheck:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: bdp
+          POSTGRES_DB: bdp
+        ports: ["5433:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.97.1"
+      - uses: Swatinem/rust-cache@v2
+      - name: cross-check served responses against the pinned spec schema
+        shell: bash
+        env:
+          BDP_SPEC_REMOTE: https://github.com/gastownhall/bdp.git
+          BDP_CROSSCHECK_OUT: ${{ runner.temp }}/xc
+          # A single space skips the FOREIGN loop: the script's `:-default` fires only when UNSET or
+          # empty, and `for peer in ${VAR}` word-splits a space to nothing. Foreign/private peers
+          # stay in the local nightly, never on a public runner.
+          BDP_CROSSCHECK_PEERS: " "
+        run: |
+          export CARGO_BIN="$(dirname "$(command -v cargo)")"   # script defaults to an aarch64 path
+          bash scripts/nightly-crosscheck.sh
+
+  # ── LINT (advisory — Decision C) ──────────────────────────────────────────────────────────────
+  # No -D warnings, so clippy reports but does not block a correctness fix. Promote to deny later.
+  clippy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.97.1"
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: clippy (advisory)
+        run: cargo clippy --locked --all-targets
