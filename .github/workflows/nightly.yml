@@ -1,0 +1,44 @@
+name: nightly
+
+# Decision E (2026-12-04), the Tier-2 split: the OWN-SUBJECT half of the former local nightly moves
+# here. A fresh checkout of main + a fresh spec clone at the pin cannot drift onto a retired branch
+# or wedge a frozen mirror (the two failure modes the local job hit). The FOREIGN-PEER probe stays
+# local and private — peers may be confidential — and is scored apart; it is deliberately NOT in
+# this public workflow.
+
+on:
+  schedule:
+    - cron: "23 11 * * *"   # ~03:23 America/Los_Angeles, the former local nightly's hour
+  workflow_dispatch:
+
+jobs:
+  own-subject-crosscheck:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: bdp
+          POSTGRES_DB: bdp
+        ports: ["5433:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4          # a FRESH main, never a long-lived worktree
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.97.1"
+      - uses: Swatinem/rust-cache@v2
+      - name: own-subject cross-check @ pin (full staleness report; NO foreign peer)
+        shell: bash
+        env:
+          BDP_SPEC_REMOTE: https://github.com/gastownhall/bdp.git
+          BDP_CROSSCHECK_OUT: ${{ runner.temp }}/xc
+          # own subjects only; the `:-default` fires only when UNSET/empty and `for peer in ${VAR}`
+          # word-splits a single space to nothing, so no foreign/private peer runs on the public runner.
+          BDP_CROSSCHECK_PEERS: " "
+        run: |
+          export CARGO_BIN="$(dirname "$(command -v cargo)")"
+          bash scripts/nightly-crosscheck.sh

@@ -14,6 +14,22 @@ members = [
     "crates/bdp-crosscheck",
 ]
 
+# Decision F (2026-12-04): the LIVE crates. bdp-terminus and bdp-dolt are pre-0.2.2 spikes that do
+# NOT compile against 0.2.3; they stay `members` (still in-tree, revived in 0.2.4 — see bdp-rs#26)
+# but are left out of the default set, so a bare `cargo build`/`test`/`clippy` never touches them and
+# no CI command has to remember a --exclude.
+default-members = [
+    "crates/bdp-primitives",
+    "crates/bdp-postgres",
+    "crates/bdp-fs",
+    "crates/bdp-protocol",
+    "crates/bdp-inmem",
+    "crates/bdp-cli",
+    "crates/bdp-jsonpatch",
+    "crates/bdp-conformance",
+    "crates/bdp-crosscheck",
+]
+
 [workspace.package]
 version = "0.0.0"
 edition = "2021"
