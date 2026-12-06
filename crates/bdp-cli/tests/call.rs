@@ -86,7 +86,13 @@ fn bdp_call_round_trips_through_serve_and_connect() {
     let o = bdp(&h, &["call", "fault/x"]);
     let err = String::from_utf8_lossy(&o.stderr);
     assert_eq!(o.status.code(), Some(4), "stderr: {err}");
-    assert!(err.contains(r#"{"kind":"fault"}"#), "stderr: {err}");
+    // The first stderr line is the outcome, Problem and all; `v0` has crossed serve → RemoteScope →
+    // the CLI's own output, which is where a script (or the bd client's tests) reads it.
+    let line: Value = serde_json::from_str(err.lines().next().unwrap_or_default())
+        .unwrap_or_else(|e| panic!("first stderr line is the fault JSON ({e}): {err}"));
+    assert_eq!(line["kind"], "fault", "stderr: {err}");
+    assert_eq!(line["problem"]["code"], "resource-not-found", "stderr: {err}");
+    assert_eq!(line["problem"]["v0"], json!({ "code": "not_found", "status": 404 }), "stderr: {err}");
     assert!(err.contains("404 resource-not-found"), "stderr: {err}");
 
     // pre-dispatch bare Problem (no such operation) → exit 4, and NO outcome printed.
