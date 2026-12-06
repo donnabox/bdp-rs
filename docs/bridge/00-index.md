@@ -15,7 +15,7 @@ breaks. Every BDP primitive except `call` is ignored. Translation tables come fr
 - gascity/beads is not involved.
 - Feature branches come off each repo's `bridge/integration` and merge back into it.
 - Work plans (dependency graphs) live in `docs/plans/`:
-  [client side](../plans/2026-12-06-v0-bridge-client.md).
+  [client side](../plans/2026-12-06-v0-bridge-client.md), [service side](../plans/2026-12-06-v0-bridge-service.md).
 
 ## Issues
 

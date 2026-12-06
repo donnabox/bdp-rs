@@ -5,7 +5,7 @@ smallest possible payload · **Overall plan:** [`docs/bridge/00-index.md`](../br
 
 The bd side of the v0 bridge: `bd connect --protocol bdp` sends every v0 operation as a BDP
 `call`. This page is the dependency graph for that work. The service side (`rust:v0`,
-`bdp serve` call) has its own page.
+`bdp serve` call) is in [2026-12-06-v0-bridge-service.md](2026-12-06-v0-bridge-service.md).
 
 ## Grounding
 
