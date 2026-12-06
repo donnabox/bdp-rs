@@ -241,10 +241,10 @@ impl<S: BdpScope> Server<S> {
             p::PrimitiveCapabilities::Call(cc) => Some(cc),
             _ => None,
         });
-        // `sys/stdlib/reflect` is the BINDING's operation, answered for every scope it serves —
+        // `stdlib/reflect` (gastownhall/bdp#653) is the BINDING's operation, answered for every scope it serves —
         // so `call` is advertised even over a scope that offers none of its own (see
         // `do_capabilities`), and reflect is the one op path such a scope answers
-        // (gastownhall/bdp#687, `crate::reflect`).
+        // (liberties on gastownhall/bdp#687, `crate::reflect`).
         let is_reflect = op.trim_matches('/') == crate::reflect::REFLECT_OP;
         let call_caps = match advertised {
             Some(cc) => cc,
@@ -426,7 +426,7 @@ impl<S: BdpScope> Server<S> {
         // settled.
         let mut advertised: Vec<p::PrimitiveCapabilities> =
             self.scope.capabilities().into_iter().filter(binding_routes).collect();
-        // `call` is ALWAYS offered: the binding itself answers `sys/stdlib/reflect` for every
+        // `call` is ALWAYS offered: the binding itself answers `stdlib/reflect` for every
         // scope (gastownhall/bdp#687). Over a scope with no `call` of its own, reflect is the only
         // op path that does not answer 405 — and it lists only itself, so the advertisement and
         // the catalogue agree.

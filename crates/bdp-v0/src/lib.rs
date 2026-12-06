@@ -343,21 +343,39 @@ fn upstream(v0_status: u16, title: &str, payload: &serde_json::Value) -> BdpErro
 const ANY_SCHEMA: &str = r#"{"kind":"json-schema","text":"{}"}"#;
 const ANY_ARRAY_SCHEMA: &str = r#"{"kind":"array","element":{"kind":"json-schema","text":"{}"}}"#;
 
-/// Every operation `call` answers, as an `Operation` descriptor (gastownhall/bdp#687).
+/// The `packageAuthority` of every v0 operation: bd's v0 API, named by its defining document — the
+/// OpenAPI file in gastownhall/beads — pinned at the vendored commit (`spec/PIN`). The URL is the
+/// stable identity; `rev` moves when the spec is re-vendored. Recorded on gastownhall/bdp#687.
+pub const V0_AUTHORITY_URL: &str =
+    "https://github.com/gastownhall/beads/blob/main/internal/httpapi/spec/openapi.v0.yaml";
+/// The vendored commit, as in `spec/PIN`.
+pub const V0_AUTHORITY_REV: &str = "c9d5848a9";
+
+/// Every operation `call` answers, as an `Operation` member bead (gastownhall/bdp#653 shape).
 ///
-/// * id `v0/<operationId>`; the streaming `watchEvents` is LEFT OUT, because `call` refuses it
-///   (pre-dispatch 404, [`lookup`]) and listing an operation that cannot be called would be false.
+/// * identity: `packageAuthority` [`V0_AUTHORITY_URL`]@[`V0_AUTHORITY_REV`], `memberName` the bare
+///   `operationId` (`getIssue`) — NO `v0/` prefix; that prefix is this scope's CALL address, which
+///   is unchanged (`call v0/getIssue`).
+/// * the streaming `watchEvents` is LEFT OUT, because `call` refuses it (pre-dispatch 404,
+///   [`lookup`]) and listing an operation that cannot be called would be false.
 /// * parameters by their spec name, in table order. `required: true` only for a PATH parameter
 ///   (OpenAPI makes every path parameter required); every other is unstated — the table does not
 ///   carry `required`, and absent is the spec's "unknown".
 /// * `safe: true` for a GET (HTTP's safe method, which is what bd's spec declares by choosing it);
 ///   nothing else is claimed. `async: "no"` — this scope is sync-only.
+///
+/// Built from the static table alone: no request ever reaches bd.
 pub fn operation_decls() -> Vec<OperationDecl> {
     OPERATIONS
         .iter()
         .filter(|o| !o.streaming)
         .map(|o| OperationDecl {
-            id: format!("{OP_PREFIX}{}", o.operation_id),
+            package_authority: Some(ResourceId {
+                scope: bdp_primitives::Scope::Web,
+                id: bdp_primitives::Id(V0_AUTHORITY_URL.into()),
+                rev: Some(bdp_primitives::Rev(V0_AUTHORITY_REV.into())),
+            }),
+            member_name: o.operation_id.to_string(),
             parameters: o
                 .params
                 .iter()
@@ -373,6 +391,7 @@ pub fn operation_decls() -> Vec<OperationDecl> {
             pure: None,
             safe: (o.method == "GET").then_some(true),
             idempotent: None,
+            atomic: None,
             async_mode: Some("no"),
         })
         .collect()

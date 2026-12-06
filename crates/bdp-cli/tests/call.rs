@@ -109,31 +109,37 @@ fn bdp_call_against_a_scope_without_call_still_exits_3() {
     assert_eq!(o.status.code(), Some(3), "stderr: {}", String::from_utf8_lossy(&o.stderr));
 }
 
-/// `bdp call sys/stdlib/reflect --arg member-type=operation` — the binding's provisional catalogue
-/// (gastownhall/bdp#687), through the real binary: just reflect over inmem, and reflect plus every
-/// callable `v0/*` operation over a v0 scope (whose bd is never contacted).
+/// `bdp call stdlib/reflect --arg memberType=operation` — the binding's reflect (gastownhall/bdp#653
+/// shape; liberties on #687), through the real binary: just reflect over inmem, and reflect plus
+/// every callable v0 operation over a v0 scope (whose bd is never contacted).
 #[test]
 fn bdp_call_reflect_lists_operations_for_any_scope() {
-    let ids = |o: &Output| -> Vec<String> {
+    let names = |o: &Output| -> Vec<String> {
         assert_eq!(o.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&o.stderr));
         let v = stdout_json(o);
         assert_eq!(v["kind"], "success", "{v}");
-        v["reply"].as_array().unwrap().iter().map(|i| i["id"]["id"].as_str().unwrap().to_string()).collect()
+        v["reply"].as_array().unwrap().iter().map(|i| i["memberName"].as_str().unwrap().to_string()).collect()
     };
-    let args = ["call", "sys/stdlib/reflect", "--arg", "member-type=operation"];
+    let args = ["call", "stdlib/reflect", "--arg", "memberType=operation"];
 
     let h = connected("reflect-inmem", &serve(InMemScope::new("t")));
-    assert_eq!(ids(&bdp(&h, &args)), ["sys/stdlib/reflect"]);
+    assert_eq!(names(&bdp(&h, &args)), ["reflect"]);
 
     let h = connected("reflect-v0", &serve(bdp_v0::V0Scope::new("http://127.0.0.1:9").unwrap()));
-    let got = ids(&bdp(&h, &args));
-    assert_eq!(got[0], "sys/stdlib/reflect");
+    let got = names(&bdp(&h, &args));
+    assert_eq!(got[0], "reflect");
     assert_eq!(got.len(), 46, "reflect + 45 callable v0 operations: {got:?}");
-    assert!(got[1..].iter().all(|i| i.starts_with("v0/")), "{got:?}");
-    assert!(got.iter().any(|i| i == "v0/getIssue"));
+    assert!(got.iter().any(|i| i == "getIssue"), "memberName is the bare operationId: {got:?}");
+    assert!(!got.iter().any(|i| i.starts_with("v0/")), "no call-address prefix in memberName: {got:?}");
 
-    // Another member type is a pre-dispatch 400: no outcome printed.
-    let o = bdp(&h, &["call", "sys/stdlib/reflect", "--arg", "member-type=type"]);
+    // `--arg authority=<url>` arrives as a string and filters to bd's v0 members.
+    let auth = format!("authority={}", bdp_v0::V0_AUTHORITY_URL);
+    assert_eq!(names(&bdp(&h, &["call", "stdlib/reflect", "--arg", &auth])).len(), 45);
+    // `type` has no members here: an empty list, not an error.
+    assert!(names(&bdp(&h, &["call", "stdlib/reflect", "--arg", "memberType=type"])).is_empty());
+
+    // A bad memberType is a pre-dispatch 400: no outcome printed.
+    let o = bdp(&h, &["call", "stdlib/reflect", "--arg", "memberType=bogus"]);
     assert_ne!(o.status.code(), Some(0));
     assert!(o.stdout.is_empty(), "a bare Problem prints no outcome");
     assert!(String::from_utf8_lossy(&o.stderr).contains("invalid-parameter"), "{}", String::from_utf8_lossy(&o.stderr));

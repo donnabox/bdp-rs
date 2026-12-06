@@ -1515,21 +1515,29 @@ pub struct EvaluateCaps {
 #[derive(Clone, Debug, Default)]
 pub struct CallCaps { pub async_supported: bool }
 
-/// One operation a scope offers to `call`, as a core.lumen#Operation descriptor would state it.
+/// One operation a scope offers to `call`, as a core.lumen#Operation member bead states it.
 ///
-/// Added for the v0 bridge's reflection (2026-12-06, gastownhall/bdp#687): RC3.1 removed Core's
-/// `/sys/operations` roots and typed discovery waits on an RC4 stdlib profile, so the binding's
-/// provisional `sys/stdlib/reflect` reads THESE. Only what a scope can state truthfully is here:
-/// `success`/`failure` are not (no scope in this workspace knows them yet), and every effect marker
-/// is three-valued like the spec's — `None` is "unknown", never "false".
+/// Added for the v0 bridge's reflection (2026-12-06, gastownhall/bdp#687), shaped after the
+/// reflection design in gastownhall/bdp#653: an Operation `is PackageMember`, so its identity is
+/// `packageAuthority` (the defining body, an `Authority` — a `ResourceRef`, here always the
+/// `"uri"` arm, i.e. [`Scope::Web`]) plus `memberName` (its hierarchical name within that body).
+/// Only what a scope can state truthfully is here: `success`/`failure` are not (no scope in this
+/// workspace knows them yet), and every effect marker is three-valued like the spec's — `None` is
+/// "unknown", never "false".
+///
+/// Identity is NOT the call address: `call` addressing (e.g. `v0/getIssue` for `memberName`
+/// `getIssue`) is the scope's own and is left where it was; #687 records the open question.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OperationDecl {
-    /// The operation path a caller passes to `call` (e.g. `v0/getIssue`).
-    pub id: String,
+    /// core.lumen#PackageMember `packageAuthority`; `None` = relative / in-document.
+    pub package_authority: Option<ResourceId>,
+    /// core.lumen#PackageMember `memberName` (a PathString).
+    pub member_name: String,
     pub parameters: Vec<ParameterDecl>,
     pub pure: Option<bool>,
     pub safe: Option<bool>,
     pub idempotent: Option<bool>,
+    pub atomic: Option<bool>,
     /// core.lumen#Signature `async`: `"no"` · `"optional"` · `"required"`; `None` = unstated.
     pub async_mode: Option<&'static str>,
 }
@@ -1914,9 +1922,10 @@ pub trait BdpScope: Send + Sync {
         Ok(BdpResult::not_implemented())
     }
 
-    /// The operations this scope offers to `call`, for the binding's provisional
-    /// `sys/stdlib/reflect` (gastownhall/bdp#687). Default: none. A scope that implements `call`
-    /// should list what it answers; the binding adds `sys/stdlib/reflect` itself.
+    /// The operations this scope offers to `call`, as Operation member beads, for the binding's
+    /// `stdlib/reflect` (gastownhall/bdp#653 shape; liberties on #687). Default: none. A scope that
+    /// implements `call` should list what it answers; the binding adds `reflect` itself. MUST be
+    /// answered from what the scope already holds — reflect never contacts an upstream service.
     fn operations(&self) -> Vec<OperationDecl> {
         Vec::new()
     }

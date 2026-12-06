@@ -1,59 +1,103 @@
-//! `call sys/stdlib/reflect` — a PROVISIONAL operation catalogue, answered by the binding for every
+//! `call stdlib/reflect` — the stdlib member-introspection op, answered by the binding for every
 //! scope it serves.
 //!
-//! Added for the v0 bridge (2026-12-06). RC3.1 removed Core's `/sys/operations` reflection roots
-//! and typed discovery waits on an RC4 stdlib profile that is not written yet, so a client had no
-//! way to learn which operations `call` would answer. This fills that gap with the smallest shape
-//! Core already defines, and is recorded as a liberty on gastownhall/bdp#687 (label `bdpbridge`).
+//! Shaped after the reflection design in gastownhall/bdp#653 (draft, `rachel/reflection-beadtype`):
+//! `docs/design/reflection-beadtype.md` §0/§6 and the `reflect` op in
+//! `specs/src/packs/stdlib/stdlib.lumen` §3.6:
 //!
-//! THE SHAPE (on the wire, through the ordinary `call` route `POST /sys/stdlib/reflect/-/call`):
+//! ```text
+//! fn reflect(authority?: Authority, memberType?: "type" | "operation" | "channel") -> [ PackageMember ]
+//! ```
 //!
-//! * Request: core.lumen#Request with ONE argument, `member-type`, whose only accepted value is
-//!   `"operation"`. A missing argument, another argument name, or another value (`"type"`,
-//!   `"channel"`, anything) is a PRE-dispatch `400 invalid-parameter` — the operation's own
-//!   signature declares `member-type` as the literal `"operation"`, so another value is outside the
-//!   declared input rather than a refusal the operation chose.
-//! * Reply: `outcome.kind = "success"`, `outcome.value` = a JSON ARRAY of `rep<Operation>`-shaped
-//!   items `{ "id": {"id": <op path>}, "type": "core/operation", "body": <core.lumen#Operation> }`,
-//!   reflect's own descriptor FIRST, then the scope's operations in the scope's order. The `id`
-//!   object is core.lumen#ResourceId with `scope` absent (the operating scope) — the same form
-//!   `GET /sys/capabilities` uses. Not a `Page`: the catalogue is small and finite, and a cursor
-//!   would promise a resumption no scope here can keep.
-//! * The Operation body: `signature.parameters` (core.lumen#ParameterDeclaration, `type` in the
-//!   BeadSchema wire form), `signature.async`, and the effect markers a scope states; an absent
-//!   marker is the spec's "unknown". `success`/`failure` are omitted until typed schemas exist.
+//! Served here before that spec lands — a liberty recorded on gastownhall/bdp#687, with every
+//! reading of an ambiguity below.
+//!
+//! THE SHAPE (through the ordinary `call` route `POST /stdlib/reflect/-/call`):
+//!
+//! * Request: core.lumen#Request with two OPTIONAL arguments, by their spec names.
+//!   - `memberType`: `"type"` | `"operation"` | `"channel"`; absent ⇒ all three. This binding hosts
+//!     Operation members only, so `"type"` and `"channel"` answer an EMPTY list, not an error.
+//!   - `authority`: an `Authority` (= `ResourceRef`), matched against each member's
+//!     `packageAuthority`. Accepted as the ResourceRef object (`{"scope":"uri","id":<url>,"rev"?}`)
+//!     or — leniently, since the design calls it "a URL" and a CLI `--arg` sends a string — as the
+//!     bare URL string. Matches on `id`; a `rev` in the argument must match too.
+//!   - Anything else (another argument name, a repeat, another `memberType` value, an `authority`
+//!     of another JSON kind) is a PRE-dispatch `400 invalid-parameter`.
+//! * Reply: `outcome.kind = "success"`, `outcome.value` = a JSON ARRAY of BARE `PackageMember`
+//!   bodies — the literal reading of `-> [ PackageMember ]` (a body type, not `rep<…>`). Each
+//!   Operation item is `{ packageAuthority, memberName, signature, pure?, safe?, idempotent?,
+//!   atomic? }` in core's field layout; an absent marker is the spec's "unknown".
+//!   `reflect` itself is a member (`memberName` `reflect` under [`STDLIB_AUTHORITY_URL`]) and comes
+//!   first, then the scope's operations in the scope's order.
+//!
+//! WHAT THIS DOES NOT DO: members are not ADDRESSED at `/sys/packages/<binding>/<name…>` (#653 §5).
+//! `call` keeps each scope's own op paths (`stdlib/reflect`, `v0/getIssue`); moving them is an open
+//! question on #687, for Donna to rule.
+//!
+//! Reflect never contacts an upstream service: it reads [`p::BdpScope::operations`], which a scope
+//! answers from what it already holds.
 
 use bdp_primitives as p;
 use bytes::Bytes;
 
-/// The operation path. `sys` is a reserved first segment; nothing in the router refuses it on the
-/// `call` action, and `call` mints nothing, so no reserved-root guard applies.
-pub const REFLECT_OP: &str = "sys/stdlib/reflect";
+use crate::wire::WireResourceId;
 
-/// The one argument.
-pub const MEMBER_TYPE: &str = "member-type";
+/// The call address. Unchanged by #653's `/sys/packages/…` addressing (see the module docs).
+pub const REFLECT_OP: &str = "stdlib/reflect";
 
-/// The `type` every item carries — the lower-case `core/<name>` form of `core/capabilities`.
-pub const OPERATION_TYPE: &str = "core/operation";
+/// Reflect's own `memberName`.
+pub const REFLECT_MEMBER: &str = "reflect";
 
-/// Reflect's own descriptor, listed first in every answer.
+/// Reflect's `packageAuthority`: the stdlib pack, named by its defining document in the bdp repo
+/// (the design's "for now, the defining spec document's own URL"). stdlib.lumen declares no URL of
+/// its own; recorded on gastownhall/bdp#687.
+pub const STDLIB_AUTHORITY_URL: &str =
+    "https://github.com/gastownhall/bdp/blob/main/specs/src/packs/stdlib/stdlib.lumen";
+
+/// The argument names, as the spec spells them.
+pub const ARG_MEMBER_TYPE: &str = "memberType";
+pub const ARG_AUTHORITY: &str = "authority";
+
+fn raw(s: &'static str) -> p::RawJson {
+    p::RawJson(Bytes::from_static(s.as_bytes()))
+}
+
+/// Reflect's own member, listed first in every unfiltered answer.
 pub fn reflect_decl() -> p::OperationDecl {
     p::OperationDecl {
-        id: REFLECT_OP.to_string(),
-        parameters: vec![p::ParameterDecl {
-            name: MEMBER_TYPE.to_string(),
-            ty: p::RawJson(Bytes::from_static(br#"{"kind":"literal","value":"operation"}"#)),
-            required: Some(true),
-        }],
-        pure: None,
-        // It reads the scope's catalogue and writes nothing; asking twice gives the same answer.
+        package_authority: Some(p::ResourceId {
+            scope: p::Scope::Web,
+            id: p::Id(STDLIB_AUTHORITY_URL.into()),
+            rev: None,
+        }),
+        member_name: REFLECT_MEMBER.to_string(),
+        parameters: vec![
+            p::ParameterDecl {
+                name: ARG_AUTHORITY.to_string(),
+                // `Authority` is a structural alias (= ResourceRef) with no nominal TypeRef to
+                // cite, and a BeadSchema for it would be invented here; the empty schema claims
+                // nothing false.
+                ty: raw(r#"{"kind":"json-schema","text":"{}"}"#),
+                required: Some(false),
+            },
+            p::ParameterDecl {
+                name: ARG_MEMBER_TYPE.to_string(),
+                ty: raw(
+                    r#"{"kind":"union","options":[{"kind":"literal","value":"type"},{"kind":"literal","value":"operation"},{"kind":"literal","value":"channel"}]}"#,
+                ),
+                required: Some(false),
+            },
+        ],
+        // stdlib.lumen declares it `fn` (⇒ pure) and calls it "Pure/safe".
+        pure: Some(true),
         safe: Some(true),
-        idempotent: Some(true),
+        idempotent: None,
+        atomic: None,
         async_mode: Some("no"),
     }
 }
 
-/// One catalogue item: `{id, type, body: Operation}`.
+/// One member, as a bare core.lumen#Operation body.
 pub fn decl_to_wire(d: &p::OperationDecl) -> serde_json::Value {
     let params: Vec<serde_json::Value> = d
         .parameters
@@ -71,17 +115,54 @@ pub fn decl_to_wire(d: &p::OperationDecl) -> serde_json::Value {
     if let Some(a) = d.async_mode {
         signature["async"] = a.into();
     }
-    let mut body = serde_json::json!({ "signature": signature });
-    for (name, v) in [("pure", d.pure), ("safe", d.safe), ("idempotent", d.idempotent)] {
+    let mut body = serde_json::Map::new();
+    if let Some(a) = &d.package_authority {
+        body.insert(
+            "packageAuthority".into(),
+            serde_json::to_value(WireResourceId::from_trait(a)).expect("json"),
+        );
+    }
+    body.insert("memberName".into(), d.member_name.clone().into());
+    body.insert("signature".into(), signature);
+    for (name, v) in [("pure", d.pure), ("safe", d.safe), ("idempotent", d.idempotent), ("atomic", d.atomic)] {
         if let Some(b) = v {
-            body[name] = b.into();
+            body.insert(name.into(), b.into());
         }
     }
-    serde_json::json!({ "id": { "id": d.id }, "type": OPERATION_TYPE, "body": body })
+    serde_json::Value::Object(body)
 }
 
-fn bad(detail: impl Into<String>) -> p::BdpError {
-    p::BdpError::InvalidParameter { param: MEMBER_TYPE.to_string(), detail: detail.into() }
+fn bad(param: &str, detail: impl Into<String>) -> p::BdpError {
+    p::BdpError::InvalidParameter { param: param.to_string(), detail: detail.into() }
+}
+
+/// The `authority` argument, read as `(id, rev?)`.
+fn authority_arg(v: &serde_json::Value) -> Result<(String, Option<String>), p::BdpError> {
+    match v {
+        serde_json::Value::String(s) => Ok((s.clone(), None)),
+        serde_json::Value::Object(o) => {
+            let id = o
+                .get("id")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| bad(ARG_AUTHORITY, "an Authority object needs a string `id`"))?;
+            let rev = match o.get("rev") {
+                None | Some(serde_json::Value::Null) => None,
+                Some(serde_json::Value::String(r)) => Some(r.clone()),
+                Some(_) => return Err(bad(ARG_AUTHORITY, "`rev` must be a string")),
+            };
+            Ok((id.to_string(), rev))
+        }
+        _ => Err(bad(ARG_AUTHORITY, "an Authority is a URL string or a ResourceRef object")),
+    }
+}
+
+fn authority_matches(member: &Option<p::ResourceId>, want: &(String, Option<String>)) -> bool {
+    let Some(a) = member else { return false };
+    &*a.id.0 == want.0
+        && match &want.1 {
+            None => true,
+            Some(r) => a.rev.as_ref().is_some_and(|ar| *ar.0 == **r),
+        }
 }
 
 /// Answer one reflect call over `scope_ops` (the scope's [`p::BdpScope::operations`]). `request`
@@ -92,37 +173,57 @@ pub fn answer(
     request: &[u8],
 ) -> Result<p::Outcome<p::CallValue, p::Refusal>, p::BdpError> {
     let body: serde_json::Value =
-        serde_json::from_slice(request).map_err(|e| bad(format!("call body is not JSON: {e}")))?;
+        serde_json::from_slice(request).map_err(|e| bad("arguments", format!("call body is not JSON: {e}")))?;
     let args = body.get("arguments").and_then(serde_json::Value::as_array).cloned().unwrap_or_default();
-    let mut member_type: Option<serde_json::Value> = None;
+    let mut member_type: Option<String> = None;
+    let mut authority: Option<(String, Option<String>)> = None;
+    let mut seen: Vec<String> = Vec::new();
     for a in &args {
         let name = a.get("name").and_then(serde_json::Value::as_str).unwrap_or_default();
-        if name != MEMBER_TYPE {
-            return Err(p::BdpError::InvalidParameter {
-                param: name.to_string(),
-                detail: format!("`{REFLECT_OP}` declares one argument, `{MEMBER_TYPE}`"),
-            });
+        let value = a.get("value").cloned().unwrap_or(serde_json::Value::Null);
+        if seen.iter().any(|s| s == name) {
+            return Err(bad(name, "given more than once"));
         }
-        if member_type.is_some() {
-            return Err(bad("given more than once"));
+        seen.push(name.to_string());
+        match name {
+            ARG_MEMBER_TYPE => match value.as_str() {
+                Some(t @ ("type" | "operation" | "channel")) => member_type = Some(t.to_string()),
+                _ => {
+                    return Err(bad(
+                        ARG_MEMBER_TYPE,
+                        format!("`memberType` is \"type\", \"operation\" or \"channel\", not {value}"),
+                    ))
+                }
+            },
+            ARG_AUTHORITY => authority = Some(authority_arg(&value)?),
+            other => {
+                return Err(bad(
+                    other,
+                    format!("`{REFLECT_OP}` declares `{ARG_AUTHORITY}?` and `{ARG_MEMBER_TYPE}?` only"),
+                ))
+            }
         }
-        member_type = Some(a.get("value").cloned().unwrap_or(serde_json::Value::Null));
     }
-    match member_type {
-        None => Err(bad(format!("`{MEMBER_TYPE}` is required; the one supported value is \"operation\""))),
-        Some(serde_json::Value::String(s)) if s == "operation" => {
-            let mut items = vec![decl_to_wire(&reflect_decl())];
-            items.extend(scope_ops.iter().filter(|d| d.id != REFLECT_OP).map(decl_to_wire));
-            let value = serde_json::Value::Array(items);
-            Ok(p::Outcome::Ok(p::CallValue::Reply(p::Reply(p::RawJson(Bytes::from(
-                serde_json::to_vec(&value).expect("json"),
-            ))))))
+
+    // This binding hosts Operation members only: no BeadType, no Channel.
+    let items: Vec<serde_json::Value> = match member_type.as_deref() {
+        Some("type") | Some("channel") => Vec::new(),
+        _ => {
+            let reflect = reflect_decl();
+            std::iter::once(&reflect)
+                .chain(scope_ops.iter().filter(|d| {
+                    // A scope cannot shadow the binding's own reflect member.
+                    !(d.member_name == reflect.member_name && d.package_authority == reflect.package_authority)
+                }))
+                .filter(|d| authority.as_ref().map_or(true, |w| authority_matches(&d.package_authority, w)))
+                .map(decl_to_wire)
+                .collect()
         }
-        Some(other) => Err(bad(format!(
-            "this binding reflects only `\"operation\"` members, not {other}: type and channel \
-             reflection wait on the RC4 stdlib profile (gastownhall/bdp#687)"
-        ))),
-    }
+    };
+    let value = serde_json::Value::Array(items);
+    Ok(p::Outcome::Ok(p::CallValue::Reply(p::Reply(p::RawJson(Bytes::from(
+        serde_json::to_vec(&value).expect("json"),
+    ))))))
 }
 
 #[cfg(test)]
@@ -140,92 +241,151 @@ mod tests {
         }
     }
 
-    #[test]
-    fn empty_scope_lists_reflect_alone_with_its_own_signature() {
-        let got = items(answer(&[], &req(serde_json::json!([{"name": "member-type", "value": "operation"}]))).unwrap());
-        assert_eq!(
-            got,
-            vec![serde_json::json!({
-                "id": {"id": "sys/stdlib/reflect"},
-                "type": "core/operation",
-                "body": {
-                    "signature": {
-                        "parameters": [{
-                            "name": "member-type",
-                            "type": {"kind": "literal", "value": "operation"},
-                            "required": true
-                        }],
-                        "async": "no"
-                    },
-                    "safe": true,
-                    "idempotent": true
-                }
-            })]
-        );
+    fn uri(url: &str, rev: Option<&str>) -> Option<p::ResourceId> {
+        Some(p::ResourceId { scope: p::Scope::Web, id: p::Id(url.into()), rev: rev.map(|r| p::Rev(r.into())) })
     }
 
-    #[test]
-    fn stub_scope_operations_follow_reflect_in_order_and_unknown_markers_are_absent() {
-        let stub = vec![
+    fn stub() -> Vec<p::OperationDecl> {
+        vec![
             p::OperationDecl {
-                id: "echo/a".into(),
+                package_authority: uri("https://example.test/a", None),
+                member_name: "x/one".into(),
                 parameters: vec![],
                 pure: None,
                 safe: None,
                 idempotent: None,
+                atomic: None,
                 async_mode: None,
             },
             p::OperationDecl {
-                id: "echo/b".into(),
+                package_authority: uri("https://example.test/b", Some("r2")),
+                member_name: "two".into(),
                 parameters: vec![p::ParameterDecl {
                     name: "x".into(),
-                    ty: p::RawJson(Bytes::from_static(br#"{"kind":"scalar","of":"string"}"#)),
+                    ty: raw(r#"{"kind":"scalar","of":"string"}"#),
                     required: None,
                 }],
                 pure: None,
                 safe: Some(false),
                 idempotent: None,
+                atomic: Some(true),
                 async_mode: Some("optional"),
             },
-        ];
-        let got = items(answer(&stub, &req(serde_json::json!([{"name": "member-type", "value": "operation"}]))).unwrap());
-        let ids: Vec<&str> = got.iter().map(|i| i["id"]["id"].as_str().unwrap()).collect();
-        assert_eq!(ids, ["sys/stdlib/reflect", "echo/a", "echo/b"]);
-        // Unknown is ABSENT, never false — the spec's three-valued markers.
-        assert_eq!(got[1]["body"], serde_json::json!({ "signature": { "parameters": [] } }));
+        ]
+    }
+
+    fn names(v: &[serde_json::Value]) -> Vec<&str> {
+        v.iter().map(|i| i["memberName"].as_str().unwrap()).collect()
+    }
+
+    #[test]
+    fn reflect_is_a_bare_operation_member_under_stdlib() {
+        let got = items(answer(&[], &req(serde_json::json!([]))).unwrap());
         assert_eq!(
-            got[2]["body"],
-            serde_json::json!({
+            got,
+            vec![serde_json::json!({
+                "packageAuthority": { "scope": "uri", "id": STDLIB_AUTHORITY_URL },
+                "memberName": "reflect",
                 "signature": {
-                    "parameters": [{"name": "x", "type": {"kind": "scalar", "of": "string"}}],
-                    "async": "optional"
+                    "parameters": [
+                        { "name": "authority", "type": {"kind": "json-schema", "text": "{}"}, "required": false },
+                        { "name": "memberType", "type": {"kind": "union", "options": [
+                            {"kind": "literal", "value": "type"},
+                            {"kind": "literal", "value": "operation"},
+                            {"kind": "literal", "value": "channel"}
+                        ]}, "required": false }
+                    ],
+                    "async": "no"
                 },
-                "safe": false
-            })
+                "pure": true,
+                "safe": true
+            })]
         );
     }
 
     #[test]
+    fn stub_members_follow_reflect_in_order_and_unknown_markers_are_absent() {
+        let got = items(answer(&stub(), &req(serde_json::json!([{"name": "memberType", "value": "operation"}]))).unwrap());
+        assert_eq!(names(&got), ["reflect", "x/one", "two"]);
+        assert_eq!(
+            got[1],
+            serde_json::json!({
+                "packageAuthority": {"scope": "uri", "id": "https://example.test/a"},
+                "memberName": "x/one",
+                "signature": { "parameters": [] }
+            })
+        );
+        assert_eq!(
+            got[2],
+            serde_json::json!({
+                "packageAuthority": {"scope": "uri", "id": "https://example.test/b", "rev": "r2"},
+                "memberName": "two",
+                "signature": {
+                    "parameters": [{"name": "x", "type": {"kind": "scalar", "of": "string"}}],
+                    "async": "optional"
+                },
+                "safe": false,
+                "atomic": true
+            })
+        );
+        // Absent memberType = all three kinds = the same operations here.
+        assert_eq!(items(answer(&stub(), &req(serde_json::json!([]))).unwrap()), got);
+    }
+
+    #[test]
+    fn type_and_channel_are_empty_not_errors() {
+        for t in ["type", "channel"] {
+            let got = items(answer(&stub(), &req(serde_json::json!([{"name": "memberType", "value": t}]))).unwrap());
+            assert!(got.is_empty(), "{t}: {got:?}");
+        }
+    }
+
+    #[test]
+    fn authority_filters_on_package_authority_as_url_or_resource_ref() {
+        for a in [
+            serde_json::json!("https://example.test/b"),
+            serde_json::json!({"scope": "uri", "id": "https://example.test/b"}),
+            serde_json::json!({"scope": "uri", "id": "https://example.test/b", "rev": "r2"}),
+        ] {
+            let got = items(answer(&stub(), &req(serde_json::json!([{"name": "authority", "value": a}]))).unwrap());
+            assert_eq!(names(&got), ["two"], "{a}");
+        }
+        // A pinned rev that does not match, and an authority no member has: nothing.
+        for a in [
+            serde_json::json!({"scope": "uri", "id": "https://example.test/b", "rev": "r1"}),
+            serde_json::json!("https://example.test/none"),
+        ] {
+            let got = items(answer(&stub(), &req(serde_json::json!([{"name": "authority", "value": a}]))).unwrap());
+            assert!(got.is_empty(), "{a}: {got:?}");
+        }
+        let got = items(
+            answer(&stub(), &req(serde_json::json!([{"name": "authority", "value": STDLIB_AUTHORITY_URL}]))).unwrap(),
+        );
+        assert_eq!(names(&got), ["reflect"]);
+    }
+
+    #[test]
     fn a_scope_cannot_list_reflect_twice() {
-        let got = items(answer(&[reflect_decl()], &req(serde_json::json!([{"name": "member-type", "value": "operation"}]))).unwrap());
+        let got = items(answer(&[reflect_decl()], &req(serde_json::json!([]))).unwrap());
         assert_eq!(got.len(), 1);
     }
 
     #[test]
     fn every_other_input_is_a_pre_dispatch_invalid_parameter() {
         for (args, param) in [
-            (serde_json::json!([]), "member-type"),
-            (serde_json::json!([{"name": "member-type", "value": "type"}]), "member-type"),
-            (serde_json::json!([{"name": "member-type", "value": "channel"}]), "member-type"),
-            (serde_json::json!([{"name": "member-type", "value": 1}]), "member-type"),
+            (serde_json::json!([{"name": "memberType", "value": "bogus"}]), "memberType"),
+            (serde_json::json!([{"name": "memberType", "value": 1}]), "memberType"),
             (
                 serde_json::json!([
-                    {"name": "member-type", "value": "operation"},
-                    {"name": "member-type", "value": "operation"}
+                    {"name": "memberType", "value": "operation"},
+                    {"name": "memberType", "value": "operation"}
                 ]),
-                "member-type",
+                "memberType",
             ),
-            (serde_json::json!([{"name": "kind", "value": "operation"}]), "kind"),
+            (serde_json::json!([{"name": "authority", "value": 7}]), "authority"),
+            (serde_json::json!([{"name": "authority", "value": {"scope": "uri"}}]), "authority"),
+            // The earlier provisional spelling is not an alias.
+            (serde_json::json!([{"name": "member-type", "value": "operation"}]), "member-type"),
         ] {
             match answer(&[], &req(args.clone())) {
                 Err(p::BdpError::InvalidParameter { param: got, .. }) => assert_eq!(got, param, "{args}"),
