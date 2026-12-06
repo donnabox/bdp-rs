@@ -1,0 +1,5 @@
+# Vendored, never edited. Re-vendor by replacing openapi.v0.yaml and updating both lines below,
+# then regenerate src/table.rs (BDP_V0_REGEN=1 cargo test -p bdp-v0 --test table).
+source gastownhall/beads internal/httpapi/spec/openapi.v0.yaml
+commit c9d5848a9
+sha256 f0619771a3157cccf9fd032f58bff5b594f7428535ae4763b47eaf2878e445b2

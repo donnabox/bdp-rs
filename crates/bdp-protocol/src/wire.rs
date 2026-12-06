@@ -766,6 +766,14 @@ pub struct WireProblem {
     /// silent Direct-vs-Protocol divergence, which is exactly what this binding exists to rule out.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub revision: Option<String>,
+    /// Every OTHER extension member (RFC 9457 §3.2; core.lumen#Problem is open, `...: any`).
+    ///
+    /// Added for the v0 bridge: a tunnelled `bd serve` fault rides as the member `v0`
+    /// ([`p::BdpError::Upstream`]), and a reader has to keep it to recover the exact v0 code. On
+    /// the way IN this also keeps any member a peer sent that the fields above do not name, where
+    /// it used to be dropped.
+    #[serde(flatten, default, skip_serializing_if = "serde_json::Map::is_empty")]
+    pub extensions: serde_json::Map<String, serde_json::Value>,
 }
 
 impl WireProblem {
@@ -787,6 +795,7 @@ impl WireProblem {
             expected: None,
             found: None,
             revision: None,
+            extensions: serde_json::Map::new(),
         }
     }
 
@@ -944,6 +953,14 @@ impl WireProblem {
             }
             p::BdpError::Backend(m) => {
                 (503, "temporarily-unavailable", "Service temporarily unavailable", Some(m.clone()))
+            }
+            // A fronted service's fault (the v0 bridge). The code was chosen by the producer's
+            // table; the census below checks every code that table can emit. The upstream problem
+            // is carried verbatim, never re-shaped.
+            p::BdpError::Upstream { status, code, title, detail, member, payload } => {
+                out = Self::of(*status, code, title, detail.clone());
+                out.extensions.insert((*member).to_string(), raw_to_json(payload));
+                return (*status, out);
             }
         };
         (status, Self::of(status, code, title, detail))
@@ -2182,6 +2199,11 @@ mod tests {
             p::BdpError::LimitExceeded { .. } => (400, "limit-exceeded"),
             p::BdpError::CursorExpired(_) => (410, "cursor-expired"),
             p::BdpError::Backend(_) => (503, "temporarily-unavailable"),
+            // The ONE variant whose code is not fixed by the variant: the producer's table chose
+            // it. Read back off the sample here, so what the census checks is that every sample's
+            // (status, code) — and the samples are EVERY answer `bdp_v0::fault_code` can give,
+            // below — survives the three-way classification.
+            p::BdpError::Upstream { status, code, .. } => (*status, code),
             // NO `_` ARM, deliberately. Adding a variant to `BdpError` must fail to compile HERE,
             // in the test module, so whoever adds it states its status and code rather than
             // inheriting silence.
@@ -2218,6 +2240,7 @@ mod tests {
             p::BdpError::LimitExceeded { .. } => "LimitExceeded",
             p::BdpError::CursorExpired(_) => "CursorExpired",
             p::BdpError::Backend(_) => "Backend",
+            p::BdpError::Upstream { .. } => "Upstream",
             // NO `_` ARM. A new variant fails to compile here and at `expected_fault`, so it must
             // be named twice and added to EXPECTED_VARIANTS below — which the set assertion then
             // demands a sample for.
@@ -2228,10 +2251,10 @@ mod tests {
     /// compiler cannot derive — Rust has no way to enumerate an enum's variants without a macro,
     /// so this is the residue. A new variant reddens both matches above first and names itself,
     /// which is what makes forgetting this list hard rather than silent.
-    const EXPECTED_VARIANTS: [&str; 12] = [
+    const EXPECTED_VARIANTS: [&str; 13] = [
         "NotFound", "Erased", "IdentityTaken", "RevisionMismatch", "PreconditionFailed",
         "RequestTooLarge", "Conflict", "InvalidParameter", "Unprocessable", "LimitExceeded",
-        "CursorExpired", "Backend",
+        "CursorExpired", "Backend", "Upstream",
     ];
 
     /// `CreateCaps.idempotencyKey` SURVIVES THE WIRE IN BOTH DIRECTIONS, asserted with the flag
@@ -2293,7 +2316,7 @@ mod tests {
     fn problem_codes_are_the_closed_d9_vocabulary_with_tag_uris() {
         // One sample per variant, all twelve. The compiler cannot force a vec to be complete, so
         // the length is pinned below against the arms of `expected_fault` — which it CAN force.
-        let cases: Vec<p::BdpError> = vec![
+        let mut cases: Vec<p::BdpError> = vec![
             p::BdpError::NotFound(rid("x")),
             p::BdpError::Erased { id: rid("x"), at: p::Rev(Arc::from("r1")) },
             p::BdpError::IdentityTaken(rid("x")),
@@ -2330,6 +2353,23 @@ mod tests {
             p::BdpError::CursorExpired(p::Cursor(Bytes::from_static(b"c"))),
             p::BdpError::Backend("down".into()),
         ];
+        // `Upstream` (the v0 bridge): ONE SAMPLE PER DISTINCT ANSWER of the producer's own table,
+        // over every status it could be handed. So the guard is denominated by the table, not by a
+        // hand-picked list: a new row in `bdp_v0::fault_code` that reaches for a pack code or an
+        // unregistered one is sampled here automatically and fails the classification below.
+        let mut upstream: Vec<(u16, &'static str)> = (100..=599).map(bdp_v0::fault_code).collect();
+        upstream.sort_unstable();
+        upstream.dedup();
+        for (status, code) in upstream {
+            cases.push(p::BdpError::Upstream {
+                status,
+                code,
+                title: "v0 fault".into(),
+                detail: None,
+                member: bdp_v0::V0_MEMBER,
+                payload: p::RawJson(Bytes::from_static(br#"{"code":"x"}"#)),
+            });
+        }
         // D.9's register, TWENTY-THREE codes, in the spec's own order so this diffs against
         // core.lumen:2138-2144 line by line. Reconciled against MERGED main (23d34444) 2026-11-28.
         //
@@ -2571,6 +2611,13 @@ mod tests {
             // A stable `tag:` URI per code — never a dereferenceable https URL.
             assert_eq!(prob.r#type, format!("tag:bdp.dev,2026:problem/{want_code}"));
             assert!(!prob.r#type.starts_with("http"));
+            if let p::BdpError::Upstream { member, .. } = err {
+                assert_eq!(
+                    prob.extensions.get(*member),
+                    Some(&serde_json::json!({ "code": "x" })),
+                    "the upstream problem must ride verbatim under its member"
+                );
+            }
             seen_variants.push(variant_name(err));
             // EVERY `Conflict` SAMPLE'S EMITTED SHAPE, read off the problem `from_error` PRODUCED
             // rather than off the sample that produced it.

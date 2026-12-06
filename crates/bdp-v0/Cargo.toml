@@ -1,0 +1,22 @@
+[package]
+name = "bdp-v0"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+# `rust:v0:<url>` — a scope that answers BDP `call` by tunnelling each operation to a vanilla
+# `bd serve` (the beads v0 HTTP surface). Every other primitive keeps its not-implemented default.
+#
+# The operation table is GENERATED from the vendored `spec/openapi.v0.yaml` and checked in
+# (`src/table.rs`). Nothing parses YAML at build time: `tests/table.rs` regenerates the table from
+# the spec and fails on any difference, so the YAML parser is a dev-dependency only.
+[dependencies]
+bdp-primitives = { path = "../bdp-primitives" }
+bytes = "1"
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "http2", "charset"] }
+serde_json = "1"
+
+[dev-dependencies]
+serde_yaml = "0.9"
+sha2 = "0.11"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util"] }
