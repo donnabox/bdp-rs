@@ -497,10 +497,11 @@ enum Cmd {
     Walk { reference: String },
     /// asbuilt — a command tree built from the scope's OWN reflection, nothing hand-coded.
     ///
-    /// Lazily calls `stdlib/reflect` against the target scope, builds a throwaway command tree from
-    /// the `PackageMember`s it returns, and dispatches `<path>` against it. The mapping is
-    /// mechanical: every member mounts directly under this node by its name (`asbuilt getIssue`,
-    /// `asbuilt reflect` — the tree is FLAT, the binding is not a segment), each signature parameter
+    /// Lazily calls `stdlib/reflect` against the target scope and builds a throwaway command tree
+    /// from the `PackageMember`s it returns. `asbuilt` IS the `asbuilt` binding node: it mounts that
+    /// binding's members (the 45 v0 operations) directly by name (`asbuilt getIssue`); members of
+    /// another binding (the `stdlib` binding's `reflect`) belong to their own node, not here (per
+    /// Donna's ruling; gastownhall/bdp#699). The mapping is mechanical: each signature parameter
     /// becomes `--<name> <value>` sent as a string (the same as `call --arg`), a parameter typed
     /// `array` becomes a repeatable flag, and `required` parameters are positional too, in
     /// declaration order (`asbuilt getIssue xx-foo`). Command names match in any case.
@@ -1204,10 +1205,11 @@ async fn run_cmd<S: BdpScope>(scope: &S, cmd: Cmd, store: &str) -> Result<()> {
 // Mirrors `bd asbuilt` (donnabox/beads#380). Nothing in this section is hand-coded per operation:
 // the tree, the flags and the positionals all fall out of what `stdlib/reflect` returns. The one
 // piece of out-of-band knowledge is the BINDING TABLE below, which `bd` carries too — reflect gives
-// a member's name and the package authority it belongs to, but not the call prefix its wire address
-// carries. That prefix is a static client-side convention, identical in both CLIs so a command
-// reads and calls the same over either. The tree itself is flat: members mount by name directly
-// under the node; the binding is never a tree segment.
+// a member's name and the package authority it belongs to, but not its binding name or the call
+// prefix its wire address carries. That table is a static client-side convention, identical in both
+// CLIs so a command reads and calls the same over either. The tree is rooted by binding: `asbuilt`
+// is the `asbuilt` binding node and holds exactly that binding's members (the 45 v0 operations);
+// within the node members mount directly by name.
 
 /// A `PackageMember` as `stdlib/reflect` returns it — only the fields the tree needs. Unknown
 /// members are ignored by serde, so a richer reflect answer does not break this reader.
@@ -1299,27 +1301,38 @@ fn type_label(t: &serde_json::Value) -> String {
 }
 
 /// The client-side binding table: a static two-row table keyed on the package authority's `id` URL
-/// (its revision ignored), giving the call prefix a member's wire address carries. `bd` carries the
-/// same two entries (donnabox/beads#380). Matched by a stable substring of the authority URL so a
-/// pinned revision or a host move does not miss it.
+/// (its revision ignored), giving each package's BINDING NAME and the call prefix its members'
+/// wire addresses carry. `bd` carries the same two rows (donnabox/beads#380). Matched by a stable
+/// substring of the authority URL so a pinned revision or a host move does not miss it.
 ///
-/// The tree is FLAT: every member mounts DIRECTLY under the `asbuilt` node by its `memberName`, so
-/// `asbuilt getIssue` and `asbuilt reflect` — the binding is NOT a tree segment. Only the wire CALL
-/// is binding-rooted: address = call prefix + memberName (`v0/getIssue`, `stdlib/reflect`), the
-/// form pending Donna's addressing ruling (gastownhall/bdp#653 vs these out-of-band roots).
+/// | authority id            | binding   | call prefix |
+/// |-------------------------|-----------|-------------|
+/// | …/packs/stdlib/*.lumen  | `stdlib`  | `stdlib/`   |
+/// | …/openapi.v0…           | `asbuilt` | `v0/`       |
 ///
-/// UNKNOWN authority: an empty call prefix (address = `memberName` alone), so a member from a
-/// package this table has never heard of is still reachable rather than silently dropped. `bd`
-/// knows only the two rows; this fallback is a bdp extension, flagged rather than silently settled.
-fn call_prefix_for(authority: &str) -> String {
+/// The tree is ROOTED BY BINDING: `bdp asbuilt` is the `asbuilt` binding node and holds exactly its
+/// members (the 45 v0 operations). A member mounts here only when its binding IS `asbuilt`; members
+/// of other bindings (the `stdlib` binding's `reflect`) belong to THEIR own binding node — per
+/// Donna's ruling, "unless it has cli metadata telling you to mount it at root, under stdlib is
+/// exactly where it goes" (reflect carries no such metadata today; gastownhall/bdp#699). A native
+/// `stdlib` binding node (to match `bd stdlib reflect`) is the open structural item in #699; until
+/// then `reflect` stays reachable as `bdp call stdlib/reflect`.
+///
+/// Only the wire CALL is binding-rooted: address = call prefix + memberName (`v0/getIssue`), the
+/// form pending Donna's addressing ruling (gastownhall/bdp#697: move to `/sys/packages/...`).
+fn binding_of(authority: &str) -> (&'static str, &'static str) {
     if authority.contains("/packs/stdlib/stdlib.lumen") {
-        "stdlib/".into()
+        ("stdlib", "stdlib/")
     } else if authority.contains("openapi.v0") {
-        "v0/".into()
+        ("asbuilt", "v0/")
     } else {
-        String::new()
+        // Unknown package: no binding name and no call prefix. Not mounted under `asbuilt`.
+        ("", "")
     }
 }
+
+/// The binding whose members `bdp asbuilt` exposes. (`bd` names bd's v0 binding `asbuilt` too.)
+const ASBUILT_BINDING: &str = "asbuilt";
 
 /// One reflected operation, resolved to where it lives and what it calls.
 struct AsbuiltOp {
@@ -1367,9 +1380,15 @@ fn build_tree(members: &[serde_json::Value]) -> Result<AsbuiltNode> {
         if m.member_name.is_empty() {
             continue;
         }
-        let prefix = call_prefix_for(&m.package_authority.id);
+        let (binding, prefix) = binding_of(&m.package_authority.id);
+        // `bdp asbuilt` is the `asbuilt` binding node: it mounts ONLY that binding's members. A
+        // member of another binding (the `stdlib` binding's `reflect`) belongs to its own node, not
+        // here — so the asbuilt tree is exactly the 45 v0 operations, matching `bd asbuilt`.
+        if binding != ASBUILT_BINDING {
+            continue;
+        }
         let address = format!("{prefix}{}", m.member_name);
-        // Flat mount: the member is a direct child of the `asbuilt` node, keyed by its own name.
+        // Within its binding node the member mounts directly, keyed by its own name.
         let segments = [m.member_name.clone()];
         let mut markers = Vec::new();
         if m.safe {
