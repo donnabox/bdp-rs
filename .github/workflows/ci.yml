@@ -162,7 +162,20 @@ jobs:
           BDP_CROSSCHECK_PEERS: " "
         run: |
           export CARGO_BIN="$(dirname "$(command -v cargo)")"   # script defaults to an aarch64 path
-          bash scripts/nightly-crosscheck.sh
+          # Tee so we can surface route-witness findings (gastownhall/bdp#637) as annotations;
+          # PIPESTATUS preserves the script's real exit (a body regression still reds this job).
+          bash scripts/nightly-crosscheck.sh 2>&1 | tee "$RUNNER_TEMP/xc.out"
+          rc=${PIPESTATUS[0]}
+          # ROUTE WITNESS (gastownhall/bdp#637): a route divergence is an OPEN, tracked gap, not a
+          # regression — surface it VISIBLY as a warning but do NOT block (the bdp-rs `/-/` fence
+          # impl greens it). Promote to a hard failure by passing the binary `--strict-routes` once
+          # the fence lands and the ROUTE_GAPS entries are deleted.
+          if grep -q 'ROUTE-DIVERGENCE' "$RUNNER_TEMP/xc.out"; then
+            grep -h 'ROUTE-DIVERGENCE' "$RUNNER_TEMP/xc.out" | sort -u | while IFS= read -r line; do
+              echo "::warning title=route divergence (gastownhall/bdp#637)::$line"
+            done
+          fi
+          exit "$rc"
 
   # ── LINT (advisory — Decision C) ──────────────────────────────────────────────────────────────
   # No -D warnings, so clippy reports but does not block a correctness fix. Promote to deny later.
