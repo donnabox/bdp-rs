@@ -495,6 +495,28 @@ enum Cmd {
     },
     /// walk — traversal (a graph capability, routed through `evaluate`).
     Walk { reference: String },
+    /// asbuilt — a command tree built from the scope's OWN reflection, nothing hand-coded.
+    ///
+    /// Lazily calls `stdlib/reflect` against the target scope, builds a throwaway command tree from
+    /// the `PackageMember`s it returns, and dispatches `<path>` against it. The mapping is
+    /// mechanical: an operation's binding segments become nested commands (`v0 getIssue`, `sys
+    /// stdlib reflect`), each signature parameter becomes `--<name> <value>` sent as a string (the
+    /// same as `call --arg`), a parameter typed `array` becomes a repeatable flag, and `required`
+    /// parameters are positional too, in declaration order (`asbuilt v0 getIssue xx-foo`). Command
+    /// names match in any case.
+    ///
+    /// Mirrors `bd`'s `bd asbuilt` (donnabox/beads#380) deliberately, so the two CLIs present the
+    /// SAME reflected surface over one service. Calls stay binding-rooted (`v0/<op>`,
+    /// `stdlib/reflect`) pending the call-addressing ruling (gastownhall/bdp#653 vs. the current
+    /// out-of-band roots). Lazy and uncached: every other command pays nothing, and a refresh is a
+    /// fresh invocation (gastownhall/bdp#690). Against a scope with no reflect / no `call`, it says
+    /// so and exits 3 rather than showing an empty tree.
+    #[command(disable_help_flag = true)]
+    Asbuilt {
+        /// The command path and its arguments — walked against the reflected tree, not by clap.
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        path: Vec<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1168,6 +1190,487 @@ async fn run_cmd<S: BdpScope>(scope: &S, cmd: Cmd, store: &str) -> Result<()> {
                         println!("{}", String::from_utf8_lossy(&v.0 .0));
                         Ok(())
                     }
+                    None => ok_null(),
+                },
+                Err(e) => Err(be(e)),
+            }
+        }
+        Cmd::Asbuilt { path } => run_asbuilt(scope, path).await,
+    }
+}
+
+// ---- asbuilt: the reflection-built command tree ---------------------------------
+//
+// Mirrors `bd asbuilt` (donnabox/beads#380). Nothing in this section is hand-coded per operation:
+// the tree, the flags and the positionals all fall out of what `stdlib/reflect` returns. The one
+// piece of out-of-band knowledge is the BINDING TABLE below, which `bd` carries too — reflect gives
+// a member's name and the package authority it belongs to, but not where that package is mounted
+// for addressing or how its commands nest. That is a client-side convention, identical in both CLIs
+// so a command reads and calls the same over either.
+
+/// A `PackageMember` as `stdlib/reflect` returns it — only the fields the tree needs. Unknown
+/// members are ignored by serde, so a richer reflect answer does not break this reader.
+#[derive(serde::Deserialize)]
+struct ReflectMember {
+    #[serde(rename = "memberName")]
+    member_name: String,
+    #[serde(rename = "packageAuthority")]
+    package_authority: ReflectAuthority,
+    #[serde(default)]
+    pure: bool,
+    #[serde(default)]
+    safe: bool,
+    #[serde(default)]
+    idempotent: bool,
+    #[serde(default)]
+    signature: ReflectSignature,
+}
+
+#[derive(serde::Deserialize)]
+struct ReflectAuthority {
+    id: String,
+}
+
+#[derive(serde::Deserialize, Default)]
+struct ReflectSignature {
+    #[serde(default)]
+    parameters: Vec<ReflectParam>,
+}
+
+#[derive(serde::Deserialize)]
+struct ReflectParam {
+    name: String,
+    /// Absent in the wire JSON means not required — reflect omits the key for optional params.
+    #[serde(default)]
+    required: bool,
+    /// Kept raw so the help renderer can label any type shape without a typed mirror of the
+    /// (still-open) type grammar.
+    r#type: serde_json::Value,
+}
+
+impl ReflectParam {
+    /// A parameter typed `{"kind":"array",…}` becomes a repeatable flag carrying a string array.
+    fn is_array(&self) -> bool {
+        self.r#type.get("kind").and_then(|k| k.as_str()) == Some("array")
+    }
+    /// The flag spelling: its own name, unless that clashes with a built-in (`--help`/`--json`),
+    /// in which case `--arg-<name>` — exactly `bd`'s rule.
+    fn flag(&self) -> String {
+        match self.name.as_str() {
+            "help" | "json" => format!("arg-{}", self.name),
+            _ => self.name.clone(),
+        }
+    }
+    fn type_label(&self) -> String {
+        type_label(&self.r#type)
+    }
+}
+
+fn type_label(t: &serde_json::Value) -> String {
+    match t.get("kind").and_then(|k| k.as_str()) {
+        Some("json-schema") => {
+            let text = t.get("text").and_then(|x| x.as_str()).unwrap_or("{}");
+            format!("json-schema {text}")
+        }
+        Some("literal") => {
+            let v = t.get("value").map(|v| v.to_string()).unwrap_or_default();
+            format!("literal {v}")
+        }
+        Some("union") => {
+            let opts: Vec<String> = t
+                .get("options")
+                .and_then(|o| o.as_array())
+                .map(|a| a.iter().map(type_label).collect())
+                .unwrap_or_default();
+            format!("one of [{}]", opts.join(", "))
+        }
+        Some("array") => {
+            let elem = t
+                .get("items")
+                .or_else(|| t.get("element"))
+                .map(type_label)
+                .unwrap_or_else(|| "?".to_string());
+            format!("array of {elem}")
+        }
+        Some(other) => other.to_string(),
+        None => "?".to_string(),
+    }
+}
+
+/// The client-side binding table: a package authority id (its revision ignored) → the command
+/// segments its members nest under, and the call prefix their addresses carry. `bd` carries the
+/// same two entries (donnabox/beads#380). Matched by a stable substring of the authority URL so a
+/// pinned revision or a host move does not miss it.
+///
+/// UNKNOWN authority: mounted under a single `ext` segment with no call prefix (address =
+/// `memberName` alone), so a member from a package this table has never heard of is still reachable
+/// and visible rather than silently dropped. `bd` only knows the two; this is a bdp extension,
+/// flagged rather than silently settled.
+fn binding_for(authority: &str) -> (Vec<String>, String) {
+    if authority.contains("/packs/stdlib/stdlib.lumen") {
+        (vec!["sys".into(), "stdlib".into()], "stdlib/".into())
+    } else if authority.contains("openapi.v0") {
+        (vec!["v0".into()], "v0/".into())
+    } else {
+        (vec!["ext".into()], String::new())
+    }
+}
+
+/// One reflected operation, resolved to where it lives and what it calls.
+struct AsbuiltOp {
+    /// The binding-rooted call address, e.g. `v0/getIssue` or `stdlib/reflect`.
+    address: String,
+    params: Vec<ReflectParam>,
+    /// The effect markers true on the member body, in a stable order.
+    markers: Vec<&'static str>,
+}
+
+/// A node in the reflected tree: children keyed by the LOWERCASED segment (names match in any
+/// case), each remembering the service's display spelling, plus an optional operation when the path
+/// to this node is itself callable (a path that is also a prefix of others is both group and leaf).
+#[derive(Default)]
+struct AsbuiltNode {
+    children: std::collections::BTreeMap<String, (String, AsbuiltNode)>,
+    op: Option<AsbuiltOp>,
+}
+
+impl AsbuiltNode {
+    fn insert(&mut self, segments: &[String], op: AsbuiltOp) {
+        match segments.split_first() {
+            None => self.op = Some(op),
+            Some((head, rest)) => {
+                let key = head.to_lowercase();
+                let child = self
+                    .children
+                    .entry(key)
+                    .or_insert_with(|| (head.clone(), AsbuiltNode::default()));
+                child.1.insert(rest, op);
+            }
+        }
+    }
+}
+
+fn build_tree(members: &[serde_json::Value]) -> Result<AsbuiltNode> {
+    let mut root = AsbuiltNode::default();
+    for raw in members {
+        // A member that does not parse (or has an empty name) is skipped, not fatal — one odd entry
+        // should not sink the whole tree. `bd` skips the same.
+        let m: ReflectMember = match serde_json::from_value(raw.clone()) {
+            Ok(m) => m,
+            Err(_) => continue,
+        };
+        if m.member_name.is_empty() {
+            continue;
+        }
+        let (mut segments, prefix) = binding_for(&m.package_authority.id);
+        let address = format!("{prefix}{}", m.member_name);
+        segments.push(m.member_name.clone());
+        let mut markers = Vec::new();
+        if m.safe {
+            markers.push("safe");
+        }
+        if m.idempotent {
+            markers.push("idempotent");
+        }
+        if m.pure {
+            markers.push("pure");
+        }
+        root.insert(
+            &segments,
+            AsbuiltOp { address, params: m.signature.parameters, markers },
+        );
+    }
+    if root.children.is_empty() {
+        return Err(anyhow!("reflect returned no usable operations"));
+    }
+    Ok(root)
+}
+
+/// The outcome of walking `path` against the tree: either help text to print, or a resolved call.
+/// Resolving is fully synchronous and borrows the tree; the call happens after, holding nothing, so
+/// no `&AsbuiltNode` is ever held across an await.
+enum Resolved {
+    Help(String),
+    Call { address: String, arguments: Vec<serde_json::Value> },
+}
+
+fn group_help(node: &AsbuiltNode, trail: &[String]) -> String {
+    let mut s = String::new();
+    let where_ = if trail.is_empty() { "asbuilt".to_string() } else { format!("asbuilt {}", trail.join(" ")) };
+    s.push_str(&format!("{where_} — a reflection-built command group.\n\nAvailable commands:\n"));
+    for (_key, (display, child)) in &node.children {
+        let kind = if child.op.is_some() && !child.children.is_empty() {
+            "(command, group)"
+        } else if child.op.is_some() {
+            "(command)"
+        } else {
+            "(group)"
+        };
+        s.push_str(&format!("  {display}  {kind}\n"));
+    }
+    s
+}
+
+fn leaf_help(op: &AsbuiltOp, trail: &[String]) -> String {
+    let mut s = String::new();
+    s.push_str(&format!("asbuilt {} — calls {}\n", trail.join(" "), op.address));
+    if !op.markers.is_empty() {
+        s.push_str(&format!("Effects: {}\n", op.markers.join(", ")));
+    }
+    if op.params.is_empty() {
+        s.push_str("\n(no parameters)\n");
+        return s;
+    }
+    s.push_str("\nParameters:\n");
+    for p in &op.params {
+        let req = if p.required { ", required" } else { "" };
+        let arr = if p.is_array() { " (repeatable)" } else { "" };
+        s.push_str(&format!("  --{}  {}{}{}\n", p.flag(), p.type_label(), req, arr));
+    }
+    let positionals: Vec<&str> =
+        op.params.iter().filter(|p| p.required).map(|p| p.name.as_str()).collect();
+    if !positionals.is_empty() {
+        s.push_str(&format!(
+            "\nUsage: asbuilt {} {}\n",
+            trail.join(" "),
+            positionals.iter().map(|n| format!("<{n}>")).collect::<Vec<_>>().join(" ")
+        ));
+    }
+    s
+}
+
+fn resolve(root: &AsbuiltNode, path: &[String]) -> Result<Resolved> {
+    // Walk command segments until a token is a flag or stops matching a child.
+    let mut node = root;
+    let mut trail: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < path.len() {
+        let tok = &path[i];
+        if tok.starts_with('-') {
+            break;
+        }
+        match node.children.get(&tok.to_lowercase()) {
+            Some((display, child)) => {
+                trail.push(display.clone());
+                node = child;
+                i += 1;
+            }
+            None => break,
+        }
+    }
+    let rest = &path[i..];
+    let wants_help = rest.iter().any(|t| t == "--help" || t == "-h");
+
+    match &node.op {
+        // A group (or the root): help, or an unknown-command error. No call is ever made.
+        None => {
+            if wants_help || rest.is_empty() {
+                Ok(Resolved::Help(group_help(node, &trail)))
+            } else {
+                let where_ =
+                    if trail.is_empty() { "asbuilt".to_string() } else { format!("asbuilt {}", trail.join(" ")) };
+                Err(anyhow!(
+                    "unknown command `{}` under `{where_}` — run `{where_} --help` for what it offers",
+                    rest[0]
+                ))
+            }
+        }
+        Some(op) => {
+            if wants_help {
+                return Ok(Resolved::Help(leaf_help(op, &trail)));
+            }
+            let arguments = parse_leaf_args(op, rest)?;
+            Ok(Resolved::Call { address: op.address.clone(), arguments })
+        }
+    }
+}
+
+/// Parse a leaf's remaining tokens into `Request.arguments`, refusing — before any call — a value
+/// given both ways, a doubled scalar, a missing required parameter, too many positionals, or an
+/// unknown flag. Every value goes out as a string (arrays as a string array), matching `bd`'s
+/// asbuilt and `call --arg`'s string side; typed flags wait on real parameter types
+/// (gastownhall/bdp#684).
+fn parse_leaf_args(op: &AsbuiltOp, rest: &[String]) -> Result<Vec<serde_json::Value>> {
+    use std::collections::BTreeMap;
+    // flag spelling (lowercased) -> param index
+    let mut by_flag: BTreeMap<String, usize> = BTreeMap::new();
+    for (idx, p) in op.params.iter().enumerate() {
+        by_flag.insert(p.flag().to_lowercase(), idx);
+    }
+    let required: Vec<usize> =
+        op.params.iter().enumerate().filter(|(_, p)| p.required).map(|(i, _)| i).collect();
+
+    let mut scalars: Vec<Option<String>> = vec![None; op.params.len()];
+    let mut arrays: Vec<Vec<String>> = vec![Vec::new(); op.params.len()];
+    let mut set_by_flag = vec![false; op.params.len()];
+    let mut set_by_pos = vec![false; op.params.len()];
+    let mut next_pos = 0usize; // index into `required`
+
+    let mut k = 0;
+    while k < rest.len() {
+        let tok = &rest[k];
+        if tok == "--json" {
+            // Output is JSON regardless; accept and ignore, as `bd` does.
+            k += 1;
+            continue;
+        }
+        if let Some(flagname) = tok.strip_prefix("--") {
+            let idx = *by_flag.get(&flagname.to_lowercase()).ok_or_else(|| {
+                anyhow!("unknown flag `--{flagname}` for `{}`", op.address)
+            })?;
+            let value = rest.get(k + 1).ok_or_else(|| {
+                anyhow!("flag `--{flagname}` needs a value")
+            })?;
+            if op.params[idx].is_array() {
+                arrays[idx].push(value.clone());
+            } else {
+                if scalars[idx].is_some() {
+                    return Err(anyhow!("`--{flagname}` given more than once"));
+                }
+                scalars[idx] = Some(value.clone());
+            }
+            set_by_flag[idx] = true;
+            k += 2;
+            continue;
+        }
+        if tok.starts_with('-') && tok.len() > 1 {
+            return Err(anyhow!("unknown flag `{tok}` for `{}`", op.address));
+        }
+        // A positional fills the next required parameter, in declaration order.
+        let idx = *required.get(next_pos).ok_or_else(|| {
+            anyhow!(
+                "too many arguments for `{}` (it takes {} positional{})",
+                op.address,
+                required.len(),
+                if required.len() == 1 { "" } else { "s" }
+            )
+        })?;
+        if op.params[idx].is_array() {
+            arrays[idx].push(tok.clone());
+        } else {
+            scalars[idx] = Some(tok.clone());
+        }
+        set_by_pos[idx] = true;
+        next_pos += 1;
+        k += 1;
+    }
+
+    // A value given both as a positional and as its flag is a conflict, not a silent last-wins.
+    for idx in 0..op.params.len() {
+        if set_by_flag[idx] && set_by_pos[idx] {
+            return Err(anyhow!(
+                "`{}` was given both as a positional and as `--{}`",
+                op.params[idx].name,
+                op.params[idx].flag()
+            ));
+        }
+    }
+    // Every required parameter must have arrived one way or the other.
+    for &idx in &required {
+        let have = scalars[idx].is_some() || !arrays[idx].is_empty();
+        if !have {
+            return Err(anyhow!(
+                "`{}` needs `{}`: give it as an argument or as `--{}`",
+                op.address,
+                op.params[idx].name,
+                op.params[idx].flag()
+            ));
+        }
+    }
+
+    let mut arguments = Vec::new();
+    for (idx, p) in op.params.iter().enumerate() {
+        if p.is_array() {
+            if !arrays[idx].is_empty() {
+                arguments.push(serde_json::json!({
+                    "name": p.name,
+                    "value": arrays[idx].clone(),
+                }));
+            }
+        } else if let Some(v) = &scalars[idx] {
+            arguments.push(serde_json::json!({ "name": p.name, "value": v }));
+        }
+    }
+    Ok(arguments)
+}
+
+/// Call `stdlib/reflect` and parse its answer into the raw member list. A scope that does not offer
+/// reflect or `call` (no route, a refusal, or a 404/410/501 fault) is not an error to report up the
+/// normal path: it means "no reflected surface here", which `bd` and this CLI both signal as exit 3
+/// rather than a stack trace or an empty tree.
+async fn reflect_members<S: BdpScope>(scope: &S) -> Result<Vec<serde_json::Value>> {
+    let req = serde_json::json!({
+        "arguments": [],
+        "async": false,
+        "idempotencyKey": new_idempotency_key(),
+    });
+    let request = p::Request(p::RawJson(Bytes::from(serde_json::to_vec(&req)?)));
+    // A transport error (unreachable, timed out) is a real failure, not "no reflected surface" —
+    // propagate it with its own status rather than masquerading as capability-not-supported.
+    let res = scope.call(&rid_of("stdlib/reflect", None), request).await.map_err(be)?;
+    if res.not_implemented {
+        no_reflect("the scope does not implement `call`");
+    }
+    let outcome = match res.value {
+        Some(o) => o,
+        None => no_reflect("reflect returned no value"),
+    };
+    match outcome {
+        p::Outcome::Ok(p::CallValue::Reply(reply)) => {
+            let members: Vec<serde_json::Value> = serde_json::from_slice(&reply.0 .0)
+                .context("parsing `stdlib/reflect`'s member list")?;
+            Ok(members)
+        }
+        p::Outcome::Ok(p::CallValue::Async(_)) => {
+            Err(anyhow!("`stdlib/reflect` answered async; expected a synchronous member list"))
+        }
+        p::Outcome::Refused(_) => no_reflect("the scope refused `stdlib/reflect`"),
+        p::Outcome::Canceled => no_reflect("`stdlib/reflect` was canceled"),
+        p::Outcome::Fault(e) => {
+            // A route-absent / not-offered fault is "no reflect here"; anything else is a real fault.
+            let err = be(e);
+            let status = err.downcast_ref::<Faulted>().map(|f| f.status);
+            match status {
+                Some(404) | Some(410) | Some(501) => {
+                    no_reflect(&format!("the scope offers no `stdlib/reflect` ({err})"))
+                }
+                _ => Err(err),
+            }
+        }
+    }
+}
+
+/// Report "no reflected surface" and exit 3 (`bdp-cli.md` §10: capability-not-supported), the same
+/// code `bd asbuilt` uses against a service with no reflect / no call.
+fn no_reflect(detail: &str) -> ! {
+    eprintln!(
+        "asbuilt: this scope has no reflected command surface — {detail}. \
+         (A reflected tree needs a scope that answers `stdlib/reflect` over `call`.)"
+    );
+    std::process::exit(3);
+}
+
+async fn run_asbuilt<S: BdpScope>(scope: &S, path: Vec<String>) -> Result<()> {
+    let members = reflect_members(scope).await?;
+    let root = build_tree(&members)?;
+    match resolve(&root, &path)? {
+        Resolved::Help(text) => {
+            println!("{text}");
+            Ok(())
+        }
+        Resolved::Call { address, arguments } => {
+            // A leaf is the `call` path: the same Request shape, the same rendering, the same exit
+            // codes. Nothing new to design for output or failure.
+            let req = serde_json::json!({
+                "arguments": arguments,
+                "async": false,
+                "idempotencyKey": new_idempotency_key(),
+            });
+            let request = p::Request(p::RawJson(Bytes::from(serde_json::to_vec(&req)?)));
+            match scope.call(&rid_of(&address, None), request).await {
+                Ok(res) if res.not_implemented => unimpl("call"),
+                Ok(res) => match res.value {
+                    Some(outcome) => render_outcome(outcome),
                     None => ok_null(),
                 },
                 Err(e) => Err(be(e)),
