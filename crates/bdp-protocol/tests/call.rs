@@ -150,16 +150,18 @@ async fn a_pre_dispatch_failure_is_a_bare_problem_with_no_outcome() {
 }
 
 #[tokio::test]
-async fn discovery_advertises_call_exactly_when_the_scope_offers_it() {
+async fn discovery_always_advertises_call_and_a_scope_without_it_refuses_every_other_op() {
     with_server(EchoScope, |h| async move {
         let caps = get_json(&h, "/sys/capabilities").await;
         assert_eq!(caps["body"]["core"]["call"], json!({"async": false}), "{caps}");
     })
     .await;
     with_server(InMemScope::new("t"), |h| async move {
+        // CHANGED with `sys/stdlib/reflect` (gastownhall/bdp#687): the binding answers reflect for
+        // every scope, so `call` is advertised even over inmem, which has no `call` of its own.
         let caps = get_json(&h, "/sys/capabilities").await;
-        assert!(caps["body"]["core"].get("call").is_none(), "inmem does not offer call: {caps}");
-        // ...and the route still refuses, exactly as before this change.
+        assert_eq!(caps["body"]["core"]["call"], json!({"async": false}), "{caps}");
+        // ...and every op path but reflect still refuses, exactly as before.
         let (st, v) = post(&h, "/echo/x/-/call", REQ).await;
         assert_eq!((st, v["code"].as_str()), (405, Some("capability-not-supported")), "{v}");
     })

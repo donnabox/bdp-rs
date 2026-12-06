@@ -108,3 +108,33 @@ fn bdp_call_against_a_scope_without_call_still_exits_3() {
     let o = bdp(&h, &["call", "echo/x", "--arg", "a=1"]);
     assert_eq!(o.status.code(), Some(3), "stderr: {}", String::from_utf8_lossy(&o.stderr));
 }
+
+/// `bdp call sys/stdlib/reflect --arg member-type=operation` — the binding's provisional catalogue
+/// (gastownhall/bdp#687), through the real binary: just reflect over inmem, and reflect plus every
+/// callable `v0/*` operation over a v0 scope (whose bd is never contacted).
+#[test]
+fn bdp_call_reflect_lists_operations_for_any_scope() {
+    let ids = |o: &Output| -> Vec<String> {
+        assert_eq!(o.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&o.stderr));
+        let v = stdout_json(o);
+        assert_eq!(v["kind"], "success", "{v}");
+        v["reply"].as_array().unwrap().iter().map(|i| i["id"]["id"].as_str().unwrap().to_string()).collect()
+    };
+    let args = ["call", "sys/stdlib/reflect", "--arg", "member-type=operation"];
+
+    let h = connected("reflect-inmem", &serve(InMemScope::new("t")));
+    assert_eq!(ids(&bdp(&h, &args)), ["sys/stdlib/reflect"]);
+
+    let h = connected("reflect-v0", &serve(bdp_v0::V0Scope::new("http://127.0.0.1:9").unwrap()));
+    let got = ids(&bdp(&h, &args));
+    assert_eq!(got[0], "sys/stdlib/reflect");
+    assert_eq!(got.len(), 46, "reflect + 45 callable v0 operations: {got:?}");
+    assert!(got[1..].iter().all(|i| i.starts_with("v0/")), "{got:?}");
+    assert!(got.iter().any(|i| i == "v0/getIssue"));
+
+    // Another member type is a pre-dispatch 400: no outcome printed.
+    let o = bdp(&h, &["call", "sys/stdlib/reflect", "--arg", "member-type=type"]);
+    assert_ne!(o.status.code(), Some(0));
+    assert!(o.stdout.is_empty(), "a bare Problem prints no outcome");
+    assert!(String::from_utf8_lossy(&o.stderr).contains("invalid-parameter"), "{}", String::from_utf8_lossy(&o.stderr));
+}

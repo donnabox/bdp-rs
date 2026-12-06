@@ -241,8 +241,15 @@ impl<S: BdpScope> Server<S> {
             p::PrimitiveCapabilities::Call(cc) => Some(cc),
             _ => None,
         });
-        let Some(call_caps) = advertised else {
-            return not_offered("call is not offered by this scope");
+        // `sys/stdlib/reflect` is the BINDING's operation, answered for every scope it serves —
+        // so `call` is advertised even over a scope that offers none of its own (see
+        // `do_capabilities`), and reflect is the one op path such a scope answers
+        // (gastownhall/bdp#687, `crate::reflect`).
+        let is_reflect = op.trim_matches('/') == crate::reflect::REFLECT_OP;
+        let call_caps = match advertised {
+            Some(cc) => cc,
+            None if is_reflect => p::CallCaps { async_supported: false },
+            None => return not_offered("call is not offered by this scope"),
         };
 
         // ---- the Request, checked against core.lumen#Request's REQUIRED members ----
@@ -277,22 +284,53 @@ impl<S: BdpScope> Server<S> {
         }
         let caused_by = obj.get("causedBy").and_then(serde_json::Value::as_str).map(str::to_string);
 
+        let outcome = if is_reflect {
+            // Reflect's signature is `async: "no"`, whatever the scope offers for its own ops.
+            if wants_async {
+                return problem_response(&p::BdpError::InvalidParameter {
+                    param: "mode".into(),
+                    detail: format!("`{}` is sync-only (`async: \"no\"`)", crate::reflect::REFLECT_OP),
+                });
+            }
+            match crate::reflect::answer(&self.scope.operations(), &req.body) {
+                Ok(o) => o,
+                Err(e) => return problem_response(&e),
+            }
+        } else {
+            match self.scope_call(op, &req.body).await {
+                Ok(o) => o,
+                Err(resp) => return resp,
+            }
+        };
+        self.reply(outcome, caused_by)
+    }
+
+    /// The scope's own `call`, pre-dispatch failures already shaped as the bare Problem response.
+    async fn scope_call(
+        &self,
+        op: &str,
+        body: &[u8],
+    ) -> Result<p::Outcome<p::CallValue, p::Refusal>, HttpResponse> {
         let rid = resource_id_from(op, None);
-        let request = p::Request(p::RawJson(bytes::Bytes::from(req.body.clone())));
-        let outcome = match self.scope.call(&rid, request).await {
-            Err(e) => return problem_response(&e),
+        let request = p::Request(p::RawJson(bytes::Bytes::copy_from_slice(body)));
+        Ok(match self.scope.call(&rid, request).await {
+            Err(e) => return Err(problem_response(&e)),
             Ok(res) if res.not_implemented => {
-                return not_offered("call is advertised but not implemented by this scope")
+                return Err(not_offered("call is advertised but not implemented by this scope"))
             }
             Ok(res) => match res.value {
                 Some(o) => o,
                 None => {
-                    return problem_response(&p::BdpError::Backend(
+                    return Err(problem_response(&p::BdpError::Backend(
                         "the scope settled `call` with no outcome".into(),
-                    ))
+                    )))
                 }
             },
-        };
+        })
+    }
+
+    /// The `Reply` envelope for a settled outcome, at the status core aligns to it.
+    fn reply(&self, outcome: p::Outcome<p::CallValue, p::Refusal>, caused_by: Option<String>) -> HttpResponse {
 
         let raw = |r: &p::RawJson| -> serde_json::Value {
             serde_json::from_slice(&r.0).unwrap_or(serde_json::Value::Null)
@@ -386,8 +424,15 @@ impl<S: BdpScope> Server<S> {
         // the note on `Route::Import`), and serving a superseded shape would be a worse answer than
         // not offering it. Filtering makes the document true today without making that choice look
         // settled.
-        let advertised: Vec<p::PrimitiveCapabilities> =
+        let mut advertised: Vec<p::PrimitiveCapabilities> =
             self.scope.capabilities().into_iter().filter(binding_routes).collect();
+        // `call` is ALWAYS offered: the binding itself answers `sys/stdlib/reflect` for every
+        // scope (gastownhall/bdp#687). Over a scope with no `call` of its own, reflect is the only
+        // op path that does not answer 405 — and it lists only itself, so the advertisement and
+        // the catalogue agree.
+        if !advertised.iter().any(|c| matches!(c, p::PrimitiveCapabilities::Call(_))) {
+            advertised.push(p::PrimitiveCapabilities::Call(p::CallCaps { async_supported: false }));
+        }
         let doc = crate::wire::WireCapabilitiesDoc {
             core: crate::wire::caps_to_wire(&advertised),
             scope: crate::wire::WireScopeCapabilities::from_trait(&self.scope.scope_capabilities()),

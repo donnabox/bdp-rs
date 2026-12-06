@@ -1515,6 +1515,35 @@ pub struct EvaluateCaps {
 #[derive(Clone, Debug, Default)]
 pub struct CallCaps { pub async_supported: bool }
 
+/// One operation a scope offers to `call`, as a core.lumen#Operation descriptor would state it.
+///
+/// Added for the v0 bridge's reflection (2026-12-06, gastownhall/bdp#687): RC3.1 removed Core's
+/// `/sys/operations` roots and typed discovery waits on an RC4 stdlib profile, so the binding's
+/// provisional `sys/stdlib/reflect` reads THESE. Only what a scope can state truthfully is here:
+/// `success`/`failure` are not (no scope in this workspace knows them yet), and every effect marker
+/// is three-valued like the spec's — `None` is "unknown", never "false".
+#[derive(Clone, Debug, PartialEq)]
+pub struct OperationDecl {
+    /// The operation path a caller passes to `call` (e.g. `v0/getIssue`).
+    pub id: String,
+    pub parameters: Vec<ParameterDecl>,
+    pub pure: Option<bool>,
+    pub safe: Option<bool>,
+    pub idempotent: Option<bool>,
+    /// core.lumen#Signature `async`: `"no"` · `"optional"` · `"required"`; `None` = unstated.
+    pub async_mode: Option<&'static str>,
+}
+
+/// core.lumen#ParameterDeclaration. `ty` is the BeadSchema WIRE form (internally tagged by `kind`),
+/// kept as raw JSON so this crate does not grow a BeadSchema model ahead of the types pass.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ParameterDecl {
+    pub name: String,
+    pub ty: RawJson,
+    /// `None` = not stated (the spec's `required?`).
+    pub required: Option<bool>,
+}
+
 /// `aliases` resolution — AN OVERLAY ON ID RESOLUTION, NOT AN OPERATION.
 ///
 /// This doc used to read "Presence ⇒ the scope implements `resolve_alias`", which rc1 makes wrong
@@ -1883,6 +1912,13 @@ pub trait BdpScope: Send + Sync {
     async fn call(&self, _operation: &ResourceId, _request: Request)
         -> Result<BdpResult<Outcome<CallValue, Refusal>>, BdpError> {
         Ok(BdpResult::not_implemented())
+    }
+
+    /// The operations this scope offers to `call`, for the binding's provisional
+    /// `sys/stdlib/reflect` (gastownhall/bdp#687). Default: none. A scope that implements `call`
+    /// should list what it answers; the binding adds `sys/stdlib/reflect` itself.
+    fn operations(&self) -> Vec<OperationDecl> {
+        Vec::new()
     }
 
     /// cancel — kill -9 on a running `AsyncResult` (core.lumen#cancel): settle it as `canceled` and
