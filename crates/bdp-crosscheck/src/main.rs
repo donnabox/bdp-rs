@@ -123,6 +123,13 @@ const ROUTE_GAPS: &[RouteGap] = &[];
 /// path is a ROUTE divergence, not an absent channel.
 const WITNESS_CHANNEL: &str = "sys/changes";
 
+/// The operations the route witness probes. This is the SUBJECT SET of the witness, and it is the
+/// load-bearing list now that [`ROUTE_GAPS`] is empty: emptying the gaps does NOT make strict
+/// vacuous precisely because coverage is driven from HERE, not from the (now empty) gap list. A
+/// regression that dropped an op from this list would silently stop witnessing it under strict and
+/// nothing else would notice — so [`the_witness_still_covers_pull_and_push`] pins it.
+const WITNESSED_ROUTES: &[&str] = &["pull", "push"];
+
 #[derive(Debug, PartialEq, Eq)]
 enum RouteObserved {
     /// The declared path answered with a non-404 status — the route exists. The operation may still
@@ -357,7 +364,7 @@ async fn main() -> ExitCode {
     //    PINNED OpenAPI declares. Needs `--openapi`; gated on advertisement so a subject that does
     //    not offer a primitive is skipped, not scored as a divergence.
     if let Some(oa) = openapi.as_ref() {
-        for op in ["pull", "push"] {
+        for &op in WITNESSED_ROUTES {
             let path_in_oa = op_path(oa, op);
             let declared = path_in_oa
                 .as_ref()
@@ -722,6 +729,8 @@ mod tests {
 
     #[test]
     fn every_route_gap_names_its_tracking_issue_so_it_cannot_go_quiet() {
+        // ROUTE_GAPS is empty post-promotion (the fence landed), so this guards the live invariant:
+        // IF a gap is ever re-added, it must still carry its #637 anchor and never go quiet.
         for g in ROUTE_GAPS {
             assert!(
                 g.why.contains("gastownhall/bdp#637"),
@@ -729,5 +738,22 @@ mod tests {
                 g.op
             );
         }
+    }
+
+    #[test]
+    fn the_witness_still_covers_pull_and_push() {
+        // THE REAL POST-PROMOTION INVARIANT. With ROUTE_GAPS empty, strict is non-vacuous only
+        // because the probe drives its subject set from `WITNESSED_ROUTES`. If a refactor dropped an
+        // op from that list, strict would silently stop witnessing it and nothing else would catch
+        // it — so pin the subject set here. pull/push are the two channel primitives #649 put on the
+        // fence; that is exactly what #637 promoted to strict.
+        assert!(
+            WITNESSED_ROUTES.contains(&"pull"),
+            "the route witness must still probe `pull` under strict (gastownhall/bdp#637)"
+        );
+        assert!(
+            WITNESSED_ROUTES.contains(&"push"),
+            "the route witness must still probe `push` under strict (gastownhall/bdp#637)"
+        );
     }
 }
