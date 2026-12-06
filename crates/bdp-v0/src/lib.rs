@@ -254,7 +254,8 @@ pub fn parse_request(request: &Request) -> Result<Vec<(String, serde_json::Value
 
 // ---- S3: HTTP → Outcome --------------------------------------------------------------------
 
-/// The extension member a tunnelled v0 problem rides under in a `fault`.
+/// The extension member a tunnelled v0 problem rides under in a `fault`: `Upstream.extensions`
+/// is `{"v0": <the v0 problem verbatim>}`.
 pub const V0_MEMBER: &str = "v0";
 
 /// The Core `(status, code)` a v0 fault at `v0_status` becomes — closest Core code by status.
@@ -327,8 +328,9 @@ fn upstream(v0_status: u16, title: &str, payload: &serde_json::Value) -> BdpErro
         code,
         title: title.to_string(),
         detail,
-        member: V0_MEMBER,
-        payload: RawJson(Bytes::from(serde_json::to_vec(payload).unwrap_or_default())),
+        extensions: RawJson(Bytes::from(
+            serde_json::to_vec(&serde_json::json!({ V0_MEMBER: payload })).unwrap_or_default(),
+        )),
     }
 }
 

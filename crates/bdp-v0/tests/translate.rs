@@ -164,11 +164,10 @@ fn undeclared_409_and_every_other_error_is_fault_with_v0_member() {
     for (path, v0_status, v0_code, want_status, want_code) in cases {
         let body = problem(v0_status, v0_code);
         match settle(lookup(path).unwrap(), v0_status, &body) {
-            Outcome::Fault(BdpError::Upstream { status, code, member, payload, detail, .. }) => {
+            Outcome::Fault(BdpError::Upstream { status, code, extensions, detail, .. }) => {
                 assert_eq!((status, code), (want_status, want_code), "{path} {v0_status} {v0_code}");
-                assert_eq!(member, "v0");
-                let back: serde_json::Value = serde_json::from_slice(&payload.0).unwrap();
-                assert_eq!(back, serde_json::from_slice::<serde_json::Value>(&body).unwrap());
+                let back: serde_json::Value = serde_json::from_slice(&extensions.0).unwrap();
+                assert_eq!(back, json!({ "v0": serde_json::from_slice::<serde_json::Value>(&body).unwrap() }));
                 assert_eq!(detail.as_deref(), Some("d"));
             }
             other => panic!("{path} {v0_status}: {other:?}"),
@@ -180,8 +179,8 @@ fn undeclared_409_and_every_other_error_is_fault_with_v0_member() {
 fn non_json_error_body_still_rides_as_v0() {
     let op = lookup("v0/getIssue").unwrap();
     match settle(op, 502, b"Bad Gateway") {
-        Outcome::Fault(BdpError::Upstream { status: 503, payload, .. }) => {
-            assert_eq!(&payload.0[..], br#""Bad Gateway""#)
+        Outcome::Fault(BdpError::Upstream { status: 503, extensions, .. }) => {
+            assert_eq!(&extensions.0[..], br#"{"v0":"Bad Gateway"}"#)
         }
         other => panic!("{other:?}"),
     }
@@ -304,9 +303,9 @@ async fn round_trip_not_found_is_fault() {
     let s = V0Scope::new(&base).unwrap();
     let res = s.call(&op_id("v0/getIssue"), call_req(json!([{ "name": "id", "value": "nope" }]))).await.unwrap();
     match res.value.unwrap() {
-        Outcome::Fault(BdpError::Upstream { status: 404, code: "resource-not-found", payload, .. }) => {
-            let v: serde_json::Value = serde_json::from_slice(&payload.0).unwrap();
-            assert_eq!(v["code"], "not_found");
+        Outcome::Fault(BdpError::Upstream { status: 404, code: "resource-not-found", extensions, .. }) => {
+            let v: serde_json::Value = serde_json::from_slice(&extensions.0).unwrap();
+            assert_eq!(v["v0"]["code"], "not_found");
         }
         other => panic!("{other:?}"),
     }

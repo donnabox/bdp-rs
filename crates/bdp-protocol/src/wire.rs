@@ -957,15 +957,31 @@ impl WireProblem {
             // A fronted service's fault (the v0 bridge). The code was chosen by the producer's
             // table; the census below checks every code that table can emit. The upstream problem
             // is carried verbatim, never re-shaped.
-            p::BdpError::Upstream { status, code, title, detail, member, payload } => {
+            p::BdpError::Upstream { status, code, title, detail, extensions } => {
                 out = Self::of(*status, code, title, detail.clone());
-                out.extensions.insert((*member).to_string(), raw_to_json(payload));
+                // Merged member by member. A name this struct already carries as a field (`code`,
+                // `status`, …) is skipped, so an extension can never shadow the Core members the
+                // census checks — serde's `flatten` would otherwise emit the key twice.
+                if let serde_json::Value::Object(m) = raw_to_json(extensions) {
+                    for (k, v) in m {
+                        if !PROBLEM_MEMBERS.contains(&k.as_str()) {
+                            out.extensions.insert(k, v);
+                        }
+                    }
+                }
                 return (*status, out);
             }
         };
         (status, Self::of(status, code, title, detail))
     }
 }
+
+/// The member names `WireProblem` carries as named fields. An `Upstream` extension of one of these
+/// names is dropped, never merged.
+const PROBLEM_MEMBERS: [&str; 15] = [
+    "type", "title", "status", "code", "retry", "detail", "instance", "capability", "limit",
+    "constraint", "property", "conflictsWith", "expected", "found", "revision",
+];
 
 fn id_text(id: &p::ResourceId) -> String {
     match &id.rev {
@@ -2366,8 +2382,8 @@ mod tests {
                 code,
                 title: "v0 fault".into(),
                 detail: None,
-                member: bdp_v0::V0_MEMBER,
-                payload: p::RawJson(Bytes::from_static(br#"{"code":"x"}"#)),
+                // `code` here is the shadowing attempt: it must NOT replace the Core code.
+                extensions: p::RawJson(Bytes::from_static(br#"{"v0":{"code":"x"},"code":"x"}"#)),
             });
         }
         // D.9's register, TWENTY-THREE codes, in the spec's own order so this diffs against
@@ -2611,12 +2627,15 @@ mod tests {
             // A stable `tag:` URI per code — never a dereferenceable https URL.
             assert_eq!(prob.r#type, format!("tag:bdp.dev,2026:problem/{want_code}"));
             assert!(!prob.r#type.starts_with("http"));
-            if let p::BdpError::Upstream { member, .. } = err {
+            if let p::BdpError::Upstream { .. } = err {
                 assert_eq!(
-                    prob.extensions.get(*member),
-                    Some(&serde_json::json!({ "code": "x" })),
-                    "the upstream problem must ride verbatim under its member"
+                    prob.extensions,
+                    *serde_json::json!({ "v0": { "code": "x" } }).as_object().unwrap(),
+                    "the upstream problem must ride verbatim under `v0`, and an extension named \
+                     like a Core member (`code`) must be dropped, never merged"
                 );
+                let wire = serde_json::to_value(&prob).unwrap();
+                assert_eq!(wire["code"], serde_json::json!(want_code), "an extension cannot shadow `code`");
             }
             seen_variants.push(variant_name(err));
             // EVERY `Conflict` SAMPLE'S EMITTED SHAPE, read off the problem `from_error` PRODUCED
