@@ -1,0 +1,104 @@
+//! `bdp call` end to end, as a PROCESS: an HTTP server over a scope that implements `call`, then
+//! `bdp connect <url>`, then `bdp call <op> --arg …` — the v0 bridge's S5/S6 acceptance
+//! (docs/bridge/02 and 03), against the test-only `EchoScope` so the round trip needs no bd.
+//!
+//! The server is `bdp_protocol::Server` in-process — the same type and `serve` loop `bdp serve`
+//! runs, minus the CLI's backend selection, which has no arm for a test-only scope. Everything on
+//! the client side is the real binary: its remembered connection, its discovery handshake, its
+//! `Request` builder, its outcome rendering and its exit codes.
+
+use std::path::PathBuf;
+use std::process::{Command, Output};
+
+use bdp_inmem::InMemScope;
+use bdp_primitives::BdpScope;
+use bdp_protocol::testing::EchoScope;
+use bdp_protocol::Server;
+use serde_json::{json, Value};
+
+/// Stand `scope` behind an HTTP server on a background runtime; returns its base URL. The thread
+/// lives until the test process exits, which is the lifetime a test server needs.
+fn serve<S: BdpScope + Send + 'static>(scope: S) -> String {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async move {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            tx.send(format!("http://{}", listener.local_addr().unwrap())).unwrap();
+            let _ = Server::new(scope).serve(listener).await;
+        });
+    });
+    rx.recv().unwrap()
+}
+
+fn home(name: &str) -> PathBuf {
+    let mut p = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    p.push(format!("bdp-call-home-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&p);
+    std::fs::create_dir_all(&p).unwrap();
+    p
+}
+
+/// `bdp` with NO `--scope`: the target is whatever `bdp connect` remembered in this `BDP_HOME`.
+fn bdp(home: &PathBuf, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_bdp"))
+        .env("BDP_HOME", home)
+        .env_remove("BDP_SCOPE")
+        .args(args)
+        .output()
+        .expect("running bdp")
+}
+
+fn connected(name: &str, url: &str) -> PathBuf {
+    let h = home(name);
+    let o = bdp(&h, &["connect", url]);
+    assert!(o.status.success(), "connect {url}: {}", String::from_utf8_lossy(&o.stderr));
+    h
+}
+
+fn stdout_json(o: &Output) -> Value {
+    serde_json::from_slice(&o.stdout).unwrap_or_else(|e| {
+        panic!("stdout is not JSON ({e}): {:?} / stderr {:?}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))
+    })
+}
+
+#[test]
+fn bdp_call_round_trips_through_serve_and_connect() {
+    let h = connected("echo", &serve(EchoScope));
+
+    // success → exit 0; the scope received the Request the CLI built, argument typed as JSON.
+    let o = bdp(&h, &["call", "echo/x", "--arg", "a=1", "--idempotency-key", "k-1"]);
+    assert_eq!(o.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&o.stderr));
+    let v = stdout_json(&o);
+    assert_eq!(v["kind"], "success", "{v}");
+    assert_eq!(v["reply"]["operation"], "echo/x");
+    assert_eq!(v["reply"]["request"]["arguments"], json!([{ "name": "a", "value": 1 }]));
+    assert_eq!(v["reply"]["request"]["idempotencyKey"], "k-1");
+
+    // failure → the declared error printed, exit 4.
+    let o = bdp(&h, &["call", "fail/x"]);
+    assert_eq!(o.status.code(), Some(4), "stderr: {}", String::from_utf8_lossy(&o.stderr));
+    let v = stdout_json(&o);
+    assert_eq!(v["kind"], "failure", "{v}");
+    assert_eq!(v["refusal"]["code"], "echo-refused");
+
+    // fault → `kind: fault` and the Problem on stderr, exit 4 (its status is 404).
+    let o = bdp(&h, &["call", "fault/x"]);
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert_eq!(o.status.code(), Some(4), "stderr: {err}");
+    assert!(err.contains(r#"{"kind":"fault"}"#), "stderr: {err}");
+    assert!(err.contains("404 resource-not-found"), "stderr: {err}");
+
+    // pre-dispatch bare Problem (no such operation) → exit 4, and NO outcome printed.
+    let o = bdp(&h, &["call", "nope/x"]);
+    assert_eq!(o.status.code(), Some(4), "stderr: {}", String::from_utf8_lossy(&o.stderr));
+    assert!(o.stdout.is_empty(), "a bare Problem prints no outcome");
+    assert!(!String::from_utf8_lossy(&o.stderr).contains("kind"), "and claims no arm");
+}
+
+#[test]
+fn bdp_call_against_a_scope_without_call_still_exits_3() {
+    let h = connected("inmem", &serve(InMemScope::new("t")));
+    let o = bdp(&h, &["call", "echo/x", "--arg", "a=1"]);
+    assert_eq!(o.status.code(), Some(3), "stderr: {}", String::from_utf8_lossy(&o.stderr));
+}

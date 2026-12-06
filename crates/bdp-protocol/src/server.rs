@@ -227,12 +227,15 @@ impl<S: BdpScope> Server<S> {
     ///
     /// WHAT THIS BINDING DOES NOT DO, each filed `bdpbridge` rather than guessed:
     ///   * 201 for an operation that `creates` — the binding cannot see the Operation's
-    ///     declaration, so success is always 200.
+    ///     declaration, so success is always 200 (gastownhall/bdp#679).
     ///   * async (`?mode=async` → 202 + `AsyncResult`) — no scope here offers it, and a scope that
     ///     returns `CallValue::Async` anyway gets a 503 rather than an invented 202 body.
     ///   * idempotency replay — `idempotencyKey` is required and passed to the scope inside the
-    ///     `Request`; collapsing a retry onto its first effect is the scope's job, not done here.
-    ///   * `canceled` has no aligned status in core for a SYNC reply; it is answered 200.
+    ///     `Request`; collapsing a retry onto its first effect is not done here (gastownhall/bdp#681).
+    ///   * `canceled` has no aligned status in core for a SYNC reply; it is answered 200
+    ///     (gastownhall/bdp#680).
+    ///   * `transaction` is never emitted, and `callId`/`cause` are minted here, because the
+    ///     trait's `Outcome` has no room for a scope's correlation members (gastownhall/bdp#682).
     async fn do_call(&self, req: &HttpRequest, op: &str) -> HttpResponse {
         let advertised = self.scope.capabilities().into_iter().find_map(|c| match c {
             p::PrimitiveCapabilities::Call(cc) => Some(cc),
@@ -314,7 +317,8 @@ impl<S: BdpScope> Server<S> {
         };
         let call_id = mint_call_id();
         // `cause` is REQUIRED on a Reply: the caller's `causedBy` when it sent one (the call runs
-        // under that cause), else this call initiates a chain and its own id is the cause.
+        // under that cause), else this call initiates a chain and its own id is the cause. The
+        // minted value is unspecified in core; gastownhall/bdp#680.
         let cause = caused_by.unwrap_or_else(|| call_id.clone());
         let reply = serde_json::json!({ "outcome": wire_outcome, "cause": cause, "callId": call_id });
         HttpResponse::json(status, serde_json::to_vec(&reply).unwrap())
