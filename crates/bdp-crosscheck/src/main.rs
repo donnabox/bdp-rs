@@ -389,17 +389,27 @@ async fn main() -> ExitCode {
 
     print_report(&report, &advertised, openapi.as_ref());
 
-    // A route divergence is fatal ONLY under `--strict-routes`; otherwise it is reported loudly and
-    // left non-fatal, so a body regression and an open route gap never share an exit code.
     let route_diverged = report
         .route_findings
         .iter()
         .any(|f| matches!(f.observed, RouteObserved::Diverged(_)));
-    if report.failed.is_empty() && !(strict_routes && route_diverged) {
-        ExitCode::SUCCESS
-    } else {
+    if run_is_fatal(!report.failed.is_empty(), strict_routes, route_diverged) {
         ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
     }
+}
+
+/// The exit decision, as a pure function so the strict-promotion wiring (gastownhall/bdp#637) is
+/// pinned against a silent refactor-break rather than resting on a one-time manual run.
+///
+/// A body regression ALWAYS reds — that is the floor this instrument has always been. A route
+/// divergence reds ONLY under `--strict-routes`; without the flag it is reported loudly and left
+/// non-fatal, so an open route gap and a body regression never share an exit code. Verified
+/// end-to-end once (divergent OpenAPI vs a live subject: strict→exit 1, non-strict→exit 0); this
+/// function is what keeps that true under later edits.
+fn run_is_fatal(body_failed: bool, strict_routes: bool, route_diverged: bool) -> bool {
+    body_failed || (strict_routes && route_diverged)
 }
 
 /// `/items/37/storageClass` → `/items/*/storageClass`, so one defect across many items collapses.
@@ -738,6 +748,28 @@ mod tests {
                 g.op
             );
         }
+    }
+
+    #[test]
+    fn strict_routes_is_what_makes_a_route_divergence_fatal() {
+        // THE PROMOTION'S LOAD-BEARING WIRING (gastownhall/bdp#637), pinned so a refactor cannot
+        // quietly turn the red back off. The one-time live run proved the end-to-end path; this is
+        // the standing guard on the decision itself.
+
+        // A body regression ALWAYS reds — the flag does not touch it.
+        assert!(run_is_fatal(true, false, false), "a body regression reds with or without strict");
+        assert!(run_is_fatal(true, true, true));
+
+        // The crux: a route divergence reds ONLY under --strict-routes.
+        assert!(run_is_fatal(false, true, true), "strict + divergence MUST red (the promotion)");
+        assert!(
+            !run_is_fatal(false, false, true),
+            "a divergence WITHOUT strict is a loud-but-non-fatal gap, not a red"
+        );
+
+        // No divergence: strict is a no-op, and a clean run passes.
+        assert!(!run_is_fatal(false, true, false), "strict with nothing diverged must not red");
+        assert!(!run_is_fatal(false, false, false), "a clean run passes");
     }
 
     #[test]
