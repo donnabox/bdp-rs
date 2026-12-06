@@ -138,3 +138,27 @@ async fn reflect_through_remote_scope() {
     })
     .await;
 }
+
+/// Reflect NEVER touches the upstream (Donna, 2026-12-06): `V0Scope`'s catalogue is its static
+/// generated table, so no request reaches `bd serve` — not even `getContext`. Proved with an
+/// upstream port that is CLOSED (bound, then released), and the same scope's `call v0/health`
+/// faulting on that port shows the URL really is unreachable rather than accidentally served.
+#[tokio::test]
+async fn reflect_over_v0_never_contacts_the_upstream() {
+    let closed = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
+    };
+    let scope = bdp_v0::V0Scope::new(&format!("http://127.0.0.1:{closed}")).unwrap();
+    with_server(scope, |h| async move {
+        let (st, v) = post(&h, REFLECT, OPS).await;
+        assert_eq!((st, v["outcome"]["kind"].as_str()), (200, Some("success")), "{v}");
+        assert_eq!(v["outcome"]["value"].as_array().unwrap().len(), 46, "{v}");
+
+        // The control: anything that DOES reach bd fails on this port.
+        let (st, v) = post(&h, "/v0/health/-/call", r#"{"arguments":[],"idempotencyKey":"k2"}"#).await;
+        assert_eq!(v["outcome"]["kind"], "fault", "health must fail on a closed port: {st} {v}");
+        assert_eq!(v["outcome"]["problem"]["code"], "temporarily-unavailable", "{v}");
+    })
+    .await;
+}
