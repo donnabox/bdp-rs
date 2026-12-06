@@ -102,20 +102,22 @@ struct RouteGap {
 /// KNOWN, OPEN route divergences — same discipline as [`EXEMPTIONS`]: printed loudly every run,
 /// reported even when they do NOT fire, and a gap that has stopped firing is the signal to DELETE
 /// it and promote the witness to `--strict-routes`.
-const ROUTE_GAPS: &[RouteGap] = &[
-    RouteGap {
-        op: "pull",
-        why: "gastownhall/bdp#637: pull moved to `GET /{channel}/-/pull` (#649). A divergence here \
-              means the subject still serves the pre-fence bare path; it greens when the bdp-rs \
-              `/-/` fence implementation lands (bdp-rs impl lane). When it stops firing, delete \
-              this entry and pass `--strict-routes` to make route divergence fatal.",
-    },
-    RouteGap {
-        op: "push",
-        why: "gastownhall/bdp#637: push moved to `POST /{channel}/-/push` (#649). Same disposition \
-              as pull — probed with an EMPTY (no-op) body, so it witnesses the ROUTE, never a write.",
-    },
-];
+///
+/// EMPTY, and that is the point of having had one. The two entries here forgave `pull` and `push`
+/// while the bdp-rs `/-/` fence implementation was still missing: the subject served the pre-fence
+/// bare `/{channel}` and would have 404'd the fenced path the moment the spec-pin advanced past
+/// #649. The fence impl has now LANDED (bdp-rs: `route::parse` routes `GET /{channel}/-/pull` and
+/// `POST /{channel}/-/push`, verified by `tests/action_fence.rs`), so the subject serves BOTH the
+/// bare path the pinned OpenAPI still declares AND the fenced path `main` declares — the witness
+/// reports SERVED either way. With the gaps gone, CI passes `--strict-routes`, so any FUTURE route
+/// divergence (a primitive the OpenAPI declares but the subject 404s) is fatal, not forgiven.
+///
+/// NOTE ON THE PIN: at the current pin (`scripts/spec-pin`, pre-#649) the witness probes the BARE
+/// path, so strict asserts the bare path is served; once the pin advances to a rev declaring the
+/// fence, the same strict run asserts the FENCED path. Both are green against this subject because
+/// the fence impl serves both. Do NOT re-add an entry to silence a real future divergence — fix the
+/// route, exactly as the EXEMPTIONS tombstone above warns.
+const ROUTE_GAPS: &[RouteGap] = &[];
 
 /// The well-known changefeed channel. It is guaranteed to exist, so a 404 at its declared pull/push
 /// path is a ROUTE divergence, not an absent channel.
