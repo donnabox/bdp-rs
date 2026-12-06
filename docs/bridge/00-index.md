@@ -24,6 +24,12 @@ breaks. Every BDP primitive except `call` is ignored. Translation tables come fr
 | 03 | bdp-rs | [`RemoteScope` sends `call`](03-bdp-remote-call.md) | 02 |
 | 04 | beads | [BDP dispatcher (twin of `wire.Client.Do`)](04-bd-bdp-dispatcher.md) | 01, 02 |
 | 05 | beads | [`bd connect --protocol v0\|bdp`](05-bd-connect-protocol.md) | 04 |
+| 06 | Rachel's call | [OpenAPI → Lumen translator (brief)](06-openapi-to-lumen-brief.md) | — |
+
+06 runs in parallel and is off the hello-world critical path: `rust:v0` v1 reads the OpenAPI
+directly, then switches to the translator's Lumen output, cross-checked against it first.
+Discovery/reflection and typed `bd call` arguments depend on 06. The hand-written oracle it is
+diffed against is in [`induced-v0/`](induced-v0/README.md).
 
 ## Phases
 

@@ -1,0 +1,812 @@
+// =============================================================================
+// induced/issues.lumen — the v0 issues surface, AS BUILT
+// =============================================================================
+// Induced from the beads v0 OpenAPI (`internal/httpapi/spec/openapi.v0.yaml`,
+// the `/v0/beads/issues...` cluster), which the beads Go server is generated
+// against. This is the AS-BUILT baseline — what v0 does today — not the target.
+// Names are the CONTRACT's own (operationId, path, schema), never our internal
+// pack names.
+//
+// THE HEADLINE SHAPE. The central `Issue` representation is ONE FLAT schema —
+// no envelope, no nesting — and every list/detail/neighbor element is that same
+// pinned Go struct with a few members added. It carries an opaque int64
+// `revision` optimistic-concurrency token; guarded writes take an opaque int64
+// `expected_version`, EQUALITY-compared and never ordered or computed. Every
+// write is one storage transaction with no hooks and no auto-commit.
+//
+// HEADLINE GAPS to the enhanced set, carried in §3 sidebars:
+//   - `issue_type` is a free-STRING label validated only against a workspace's
+//     configured vocabulary — NOT a type in the Lumen/BDP sense.
+//   - `revision` is PARTIAL-COVERAGE (direct text writes do not remint it) and
+//     is ABSENT from list rows (the list element is also the interchange row).
+//   - The sole edge is Dependency (Issue↔Issue). Dependency OPS live in a
+//     sibling file (`dependencies.lumen`); only `listRelatedIssues` is here,
+//     because it is an issues path.
+//   - Shared error responses: 401 `unauthenticated`, 500 `internal`,
+//     503 (`busy`/`db_unavailable`). The error body is `Problem` (RFC 9457).
+// =============================================================================
+
+// -----------------------------------------------------------------------------
+// §1. Representations
+// -----------------------------------------------------------------------------
+
+/// description: Canonical issue id, e.g. `bd-abc`. Resolved EXACTLY everywhere on this surface — no fuzzy, prefix or substring match — so a lookup never resolves to a different issue than the caller named.
+type IssueId is string
+
+/// description: The row's optimistic-concurrency token.
+/// normative: EQUALITY-ONLY, opaque int64: compare it, never order or interpret it. A change signals the row was mutated since you read it, nothing more. Coverage is PARTIAL — reminted by claim/close/unclaim/the generic update path, NOT by direct-update paths that rewrite text. Always present including 0 (a backfilled legacy row). Decode as a 64-bit integer; a double-parser corrupts it silently and only surfaces as a later `precondition_failed`.
+type Revision is int64
+
+/// description: One metadata value — ANY JSON value (string, number, boolean, null, array or object). Not a string; a client must not decode it as one.
+/// normative: An OMITTED member means the key is absent; a member present holding `null` means the key exists holding null. Those are different states and this surface reports both. Equality is canonical; numbers compare as their source literal (`1` ≠ `1.0`), so compose a guard from a prior observed value, not your own spelling.
+type MetadataValue is json
+
+/// description: Opaque reference to a bead this row was bonded from. Plumbing; full shape not induced in this pass.
+type BondRef is string
+
+/// description: A dependency edge between two issues — the stored edge ROW (targets spelled exactly as stored, nothing looked up). `metadata` here is a STRING, unlike `Issue.metadata`.
+type Dependency = {
+  id?:            string,
+  issue_id:       IssueId,
+  depends_on_id:  string,
+  /// description: Edge type, e.g. `blocks`, `parent-child`, `related`, `discovered-from`. OPEN vocabulary.
+  type:           string,
+  created_at:     string,
+  created_by?:    string,
+  metadata?:      string,
+  thread_id?:     string,
+}
+
+/// description: One comment on an issue's thread. `author` is caller-asserted, never the authenticated principal.
+type Comment = {
+  id:         string,
+  issue_id:   IssueId,
+  author:     string,
+  text:       string,
+  created_at: string,
+}
+
+/// description: A tracked work item — THE central representation, one flat schema. Property semantics defined here apply to every schema that repeats them. Pinned to the Go struct `types.Issue`, which is also what `bd export` writes to JSONL.
+/// normative: `status` and `issue_type` are OPEN vocabularies (built-ins plus workspace-configured values); a client must treat an unrecognized value as "some value I do not know", and `issue_type` is a free-string LABEL, not a type. `metadata` values may be of ANY JSON type — never decode into a string→string map.
+type Issue = {
+  id:                   IssueId,
+  title:                string,
+  description?:         string,
+  design?:              string,
+  acceptance_criteria?: string,
+  notes?:               string,
+  spec_id?:             string,
+  /// description: `open`, `in_progress`, `blocked`, `closed`, or a workspace custom status. NOT closed vocabulary.
+  status?:              string,
+  /// description: 0 (most urgent) through 4. Always present; 0 is a real value.
+  priority:             int,
+  /// description: `bug`, `feature`, `task`, `epic`, `chore`, `gate`, plus workspace-configured types. A free-string LABEL, not closed vocabulary.
+  issue_type?:          string,
+  /// description: Persisted readiness projection. NOT populated by the /v0 read endpoints — its absence here says nothing about whether an issue is blocked (use `/v0/beads/ready` or the dependency endpoints).
+  is_blocked?:          boolean,
+  assignee?:            string,
+  owner?:               string,
+  estimated_minutes?:   int,
+  created_at:           string,
+  created_by?:          string,
+  updated_at:           string,
+  started_at?:          string,
+  closed_at?:           string,
+  close_reason?:        string,
+  closed_by_session?:   string,
+  lease_expires_at?:    string,
+  heartbeat_at?:        string,
+  lease_granted_node?:  string,
+  due_at?:              string,
+  defer_until?:         string,
+  external_ref?:        string,
+  source_system?:       string,
+  metadata?:            MetadataValue,
+  compaction_level?:    int,
+  compacted_at?:        string,
+  compacted_at_commit?: string,
+  original_size?:       int,
+  labels?:              [string],
+  /// description: Dependency edges. Populated in export/interchange contexts; the detail read returns richer entries (see `IssueDetails`).
+  dependencies?:        [Dependency],
+  comments?:            [Comment],
+  sender?:              string,
+  /// description: Ephemeral records are not synced.
+  ephemeral?:           boolean,
+  no_history?:          boolean,
+  wisp_type?:           string,
+  storage_class?:       string,
+  pinned?:              boolean,
+  is_template?:         boolean,
+  bonded_from?:         [BondRef],
+  await_type?:          string,
+  await_id?:            string,
+  /// description: Gate timeout in NANOSECONDS — a Go `time.Duration` encoded as an int64 nanosecond count.
+  timeout?:             int64,
+  waiters?:             [string],
+  source_formula?:      string,
+  source_location?:     string,
+  mol_type?:            string,
+  work_type?:           string,
+  event_kind?:          string,
+  /// description: For event records, the entity that caused the event. Unrelated to the claiming actor in a write request.
+  actor?:               string,
+  target?:              string,
+  payload?:             string,
+}
+
+/// description: An `Issue` plus relationship cardinalities — the element type of `GET /v0/beads/issues`, `GET /v0/beads/ready`, and `claimNext`'s `claimed`. Matches `bd list --json`.
+/// normative: Carries NO `revision`: it is also the interchange row `bd export` writes, and a per-write-random token would churn a git-tracked JSONL. A list-then-guard loop reads each row it intends to write via `getIssue`.
+type IssueWithCounts = {
+  // ... every `Issue` member, repeated verbatim (the pinned struct) ...
+  /// description: Number of issues this one depends on.
+  dependency_count: int,
+  /// description: Number of issues that depend on this one.
+  dependent_count:  int,
+  comment_count:    int,
+  /// description: Parent issue id, computed from the parent-child edge.
+  parent?:          string,
+}
+
+/// description: A full `Issue` plus the type of the dependency edge that led to it — the element of `IssueDetails.dependencies`/`dependents` and of `RelatedIssues.items`. Carries no `revision`.
+type IssueWithDependencyMetadata = {
+  // ... every `Issue` member ...
+  /// description: The edge type (`blocks`, `parent-child`, `related`, `discovered-from`, …). OPEN vocabulary.
+  dependency_type: string,
+}
+
+/// description: An `Issue` with its labels, dependency edges and cardinalities — the body of `GET /v0/beads/issues/{id}`. `dependencies`/`dependents` carry FULL issue objects plus the edge type, not bare edges.
+/// normative: THE read that sources a guard: it carries `revision`, the anchor row's alone. Nested neighbours carry none. `comments` and `dependents` are populated only when the request asks; `comments_omitted` disambiguates an absent `comments` ("not asked for") from "no comments".
+type IssueDetails = {
+  // ... every `Issue` member ...
+  labels?:                 [string],
+  /// description: Issues this one depends on, each carrying its edge type.
+  dependencies?:           [IssueWithDependencyMetadata],
+  /// description: Populated only when `include_comments` is set.
+  comments?:               [Comment],
+  /// description: Issues that depend on this one; populated only when `include_dependents` is set.
+  dependents?:             [IssueWithDependencyMetadata],
+  parent?:                 string,
+  dependency_count:        int64,
+  dependent_count:         int64,
+  comment_count:           int64,
+  /// description: True when `comment_count` is nonzero and `comments` was left out.
+  comments_omitted?:       boolean,
+  epic_total_children?:    int,
+  epic_closed_children?:   int,
+  epic_closeable?:         boolean,
+  revision:                Revision,
+}
+
+// --- Pages & scalar-answer envelopes ---
+
+/// description: A page of issues ordered by the requested `sort`. `next_cursor` is present iff `has_more` is true; pass it back verbatim as `cursor`. Opaque and server-private.
+type IssuesPage = {
+  items:        [IssueWithCounts],
+  has_more:     boolean,
+  next_cursor?: string,
+}
+
+/// description: A page of query results. `ReadyPage`'s shape, NOT `IssuesPage`'s — the missing `next_cursor` is the point: a predicate query's matching set is assembled outside the database, so there is no keyset position to encode. `has_more` is exact.
+type QueryPage = {
+  items:    [IssueWithCounts],
+  has_more: boolean,
+}
+
+/// description: The size of a matching set, and its buckets when `group_by` asked for them. One schema for both shapes.
+/// normative: `groups` is PRESENT exactly when `group_by` was sent and ABSENT otherwise; an empty object means "nothing matched". `total` is NOT the sum of `groups` for `label` (label buckets overlap). The two numbers are not promised to describe one snapshot.
+type IssueCount = {
+  total:   int64,
+  groups?: { [string]: int },
+}
+
+/// description: One issue's neighbors — the body of `GET /v0/beads/issues/{id}/related`. NOT a page (one anchor, no limit, no cursor). No `missing` member: the single absent anchor is a 404.
+/// normative: An edge with no far end in THIS database (an `external:` ref, a foreign-repo id, a deleted target) contributes nothing — no placeholder, no error. `items`.length is a NEIGHBOR count, never an edge count.
+type RelatedIssues = {
+  items: [IssueWithDependencyMetadata],
+}
+
+// --- Write request/response bodies ---
+
+/// description: Caller-asserted actor rules, shared by every write: trimmed, then refused when empty, over 256 BYTES, or carrying any control character (incl. newline, C1, U+2028/9). It is provenance of the ACT, never the authenticated principal.
+type Actor is string
+
+/// description: Body of `POST /v0/beads/issues`. Flat (no nested `issue`). `id` is CREATE-ONLY — an occupied id is 409 `already_exists`. Edges ride on the request. `created_at`/`created_by` and workflow plumbing are deliberately not settable.
+type CreateIssueRequest = {
+  actor:                       Actor,
+  id?:                         IssueId,
+  title:                       string,
+  description?:                string,
+  design?:                     string,
+  acceptance_criteria?:        string,
+  notes?:                      string,
+  /// description: Free-string label; validated by the ROLE against the workspace vocabulary. SEND ONE — an omitted `issue_type` is refused in practice on every shipped workspace.
+  issue_type?:                 string,
+  status?:                     string,
+  priority?:                   int,
+  assignee?:                   string,
+  owner?:                      string,
+  labels?:                     [string],
+  estimated_minutes?:          int,
+  external_ref?:               string,
+  due_at?:                     string,
+  defer_until?:                string,
+  sender?:                     string,
+  metadata?:                   MetadataValue,
+  /// description: Create on the ephemeral plane. Mutually exclusive with `no_history`.
+  ephemeral?:                  boolean,
+  no_history?:                 boolean,
+  parent_id?:                  IssueId,
+  /// description: Copy the parent's labels on top of `labels`. Default FALSE — diverges from `bd create --parent`, which inherits.
+  inherit_labels_from_parent?: boolean,
+  dependencies?:               [CreateIssueDependency],
+  waits_for?:                  CreateIssueWaitsFor,
+  force_id_prefix?:            boolean,
+}
+
+/// description: One edge created with the issue. Carries `reverse` (which `BatchCreateDependency` lacks) to write an edge INTO the id being minted — the only way a create can close a scheduling cycle.
+type CreateIssueDependency = {
+  target_id: string,
+  type:      string,
+  reverse?:  boolean,
+  metadata?: MetadataValue,
+}
+
+/// description: A typed `waits-for` edge from the new issue to a spawner whose children gate it. A readiness primitive, not scheduling policy.
+type CreateIssueWaitsFor = {
+  spawner_id: IssueId,
+  /// description: `all-children` or `any-children`; absent/empty defaults to `all-children`. Anything else is a 400.
+  gate?:      string,
+}
+
+/// description: Body of `PATCH /v0/beads/issues/{id}`. `patch` presence is the signal; an empty `patch` is a 400. Guards (`expected_*`) are checked before the patch and a miss refuses the WHOLE request.
+type UpdateIssueRequest = {
+  actor:                    Actor,
+  patch:                    IssuePatchBody,
+  expected_version?:        Revision,
+  expected_status?:         string,
+  /// description: A match AUTHORIZES the `patch.assignee` transfer and replaces the anti-steal fence; must not accompany `force_assignee_transfer`.
+  expected_assignee?:       string,
+  force_close_policy?:      boolean,
+  force_assignee_transfer?: boolean,
+}
+
+/// description: The fields an update writes. Every member optional; PRESENCE is the signal. The four nullable members clear on explicit `null`; `null` elsewhere is a 400.
+/// normative: `labels` is COMPLETE REPLACEMENT; `add_labels`/`remove_labels` are the safe-concurrent pair (replace → add → remove, removal wins). `notes`/`append_notes` mutually exclusive. A `status` crossing into the done category answers to close policy; `assignee` transfer to the assignee fence; `parent_id` to the graph.
+type IssuePatchBody = {
+  title?:             string,
+  description?:       string,
+  design?:            string,
+  acceptance_criteria?: string,
+  notes?:             string,
+  append_notes?:      string,
+  priority?:          int,
+  issue_type?:        string,
+  status?:            string,
+  assignee?:          string,
+  /// description: Replaces all parents atomically; empty string removes every parent-child edge. A graph edit — earns `dependency_cycle` (plain)/`dependency_exists`/400.
+  parent_id?:         IssueId,
+  labels?:            [string],
+  add_labels?:        [string],
+  remove_labels?:     [string],
+  /// description: Explicit `null` CLEARS.
+  estimated_minutes?: int,
+  external_ref?:      string,
+  due_at?:            string,
+  defer_until?:       string,
+  metadata?:          ApplyMetadataPatch,
+}
+
+/// description: A metadata edit algebra shared by update and batch-apply. `replace` is mutually exclusive with the rest; otherwise merge → set (key order) → unset, so UNSET WINS. Clearing stores the empty JSON document, not SQL null.
+type ApplyMetadataPatch = {
+  replace?: MetadataValue,
+  merge?:   MetadataValue,
+  set?:     { [string]: MetadataValue },
+  unset?:   [string],
+}
+
+/// description: Response of update. A same-value patch is 200 with `changed: false`, not an error.
+type UpdateIssueResponse = {
+  issue:    Issue,
+  changed:  boolean,
+  revision: Revision,
+}
+
+/// description: Body of claim/release/close/reopen/casMetadata that carry only an actor; specialized per op below.
+type ClaimRequest = {
+  actor: Actor,
+}
+
+/// description: Response of claim. A re-claim by the current holder is 200 with `already_claimed: true`; a foreign holder is 409.
+type ClaimResponse = {
+  issue:           Issue,
+  already_claimed: boolean,
+}
+
+/// description: Body of release. `actor` is also the ownership-fence subject on the unconditional path. `expected_assignee` (separator-insensitive compare, empty string is a 400) replaces the fence; `force` ignores the holder only. The two may not combine.
+type ReleaseIssueRequest = {
+  actor:              Actor,
+  expected_assignee?: string,
+  force?:             boolean,
+}
+
+/// description: Response of release. `changed` is TRUE on every 200 (unheld rows are a 409, not a no-op) — there is deliberately no `already_released`. A release REMINTS `revision`.
+type ReleaseIssueResponse = {
+  issue:    Issue,
+  changed:  boolean,
+  revision: Revision,
+}
+
+/// description: Body of close. `expected_version` checked FIRST (and before the idempotent re-close). `force` bypasses close policy only, never the guard.
+type CloseIssueRequest = {
+  actor:             Actor,
+  reason?:           string,
+  session?:          string,
+  force?:            boolean,
+  expected_version?: Revision,
+}
+
+/// description: Response of close. First-close-wins: an idempotent re-close is 200 with `already_closed: true` and rewrites neither reason nor session. `open_children` is reported by a forced close.
+type CloseIssueResponse = {
+  issue:          Issue,
+  already_closed: boolean,
+  open_children:  int,
+  revision:       Revision,
+}
+
+/// description: Body of reopen. `expected_version` checked FIRST. Reopening clears `close_reason`/`closed_by_session`; the reason is recorded on the `reopened` event, not returned.
+type ReopenIssueRequest = {
+  actor:             Actor,
+  reason?:           string,
+  expected_version?: Revision,
+}
+
+/// description: Response of reopen. A non-done issue is 200 with `already_open: true`. No policy conflict exists for reopen — `not_closable` is never in its vocabulary.
+type ReopenIssueResponse = {
+  issue:        Issue,
+  already_open: boolean,
+  revision:     Revision,
+}
+
+/// description: Body of casMetadata. Conditional write: set `metadata[key]` iff it holds `expected`. OMITTING `expected` means "absent before"; omitting `value` means "delete". A present `null` is a real value, not absent.
+type CompareAndSetMetadataRequest = {
+  actor:     Actor,
+  /// description: ONE top-level metadata key (a dotted `gc.lease` is a dotted key, not a path), matching the metadata-key syntax.
+  key:       string,
+  expected?: MetadataValue,
+  value?:    MetadataValue,
+}
+
+/// description: Response of casMetadata. A refused swap is a 200 (not a 409) — DISPATCH ON `swapped`. `current` is always the value the row holds, read in the deciding transaction; absent means the key is absent.
+type CompareAndSetMetadataResponse = {
+  swapped:  boolean,
+  current?: MetadataValue,
+}
+
+/// description: Body of sweep. Predicate is FIXED at "closed beads of one tier"; the two members only narrow it. A `durable` sweep with neither `closed_before` nor `pattern` is refused by the library surface (safety gate).
+type SweepRequest = {
+  tier:                string,   // enum: ephemeral | durable (disjoint planes)
+  actor?:              Actor,
+  closed_before?:      string,
+  /// description: Shell glob over id; absent matches the whole tier; malformed is a 400. `*` also crosses `-` and `.`.
+  pattern?:            string,
+  /// description: Skip candidates CITED by any not-done bead. DEFAULTS ON here (unlike the library), because the shared bearer is not a per-caller right.
+  protect_referenced?: boolean,
+  dry_run?:            boolean,
+}
+
+/// description: What one sweep did; every number describes one snapshot. `referenced_ids` is a bounded sample (≤100) of `skipped.referenced`.
+type SweepResult = {
+  dry_run:         boolean,
+  swept:           int,
+  dependencies:    int,
+  labels:          int,
+  events:          int,
+  skipped:         SweepSkips,
+  referenced_ids?: [string],
+}
+
+/// description: Candidates a sweep declined, bucketed by why. The first two are PROTECTIONS; the last four are the sweep declining to trust its own input (a non-zero value there is a defense firing).
+type SweepSkips = {
+  pinned:                    int,
+  referenced:                int,
+  not_closed:                int,
+  unknown_closed_at:         int,
+  closed_at_or_after_cutoff: int,
+  unreadable:                int,
+}
+
+/// description: Body of delete. Names beads to erase; no predicate (so no require-a-filter gate). `expected_version` requires a SINGLE distinct id. Neither `cascade` nor `force` bypasses the guard — they bypass the dependents POLICY.
+type DeleteIssuesRequest = {
+  ids:               [IssueId],
+  actor?:            Actor,
+  /// description: Also delete the transitive closure of dependents; makes `force` moot.
+  cascade?:          boolean,
+  /// description: Delete the named beads and leave dependents ORPHANED. Defaults false (the guarded mode).
+  force?:            boolean,
+  dry_run?:          boolean,
+  expected_version?: Revision,
+}
+
+/// description: What one delete did, in one transaction. `orphaned` is present exactly when `force` without `cascade` (direct dependents only).
+type DeleteIssuesResult = {
+  dry_run:            boolean,
+  deleted:            int,
+  dependencies:       int,
+  labels:             int,
+  events:             int,
+  references_updated: int,
+  orphaned?:          [string],
+}
+
+/// description: Body of batchCreate — the NARROW fast path (server mints every id; no `id`, `status`, `sender`, `metadata`, `ephemeral`, `no_history`). All-or-nothing. ≤100 items.
+type BatchCreateRequest = {
+  actor: Actor,
+  items: [BatchCreateItem],
+}
+
+/// description: One issue to create in a batch. An item CANNOT be a dependency target (use batchApply for self-referential plans).
+type BatchCreateItem = {
+  title:                string,
+  description?:         string,
+  design?:             string,
+  acceptance_criteria?: string,
+  priority?:           int,
+  issue_type?:         string,
+  assignee?:           string,
+  labels?:             [string],
+  dependencies?:       [BatchCreateDependency],
+}
+
+/// description: An edge a batch-created issue carries. `target_id` may be a held issue, an `external:` ref, or a foreign-repo id — never an item of this request.
+type BatchCreateDependency = {
+  target_id: string,
+  type:      string,
+}
+
+/// description: Response of batchCreate — stored issues in request order. Not a page.
+type BatchCreateResponse = {
+  items: [Issue],
+}
+
+/// description: Body of batchApply — an ORDERED, heterogeneous plan applied as one transaction, or none. ≤100 items. A create item may name itself with a `key`; a key reaches BACKWARD only (except `create.metadata_refs`).
+type ApplyBatchRequest = {
+  actor:                     Actor,
+  items:                     [ApplyItem],
+  /// description: Labels the one history entry; empty composes a default naming per-kind counts, not ids.
+  provenance?:               string,
+  force_id_prefix?:          boolean,
+  /// description: Drops the PER-EDGE cycle probe only; never the END GATE (which re-validates the whole graph the request built).
+  skip_per_edge_cycle_check?: boolean,
+}
+
+/// description: One plan item: a `kind` tag plus exactly one matching payload member. A TAGGED single-shape object (this contract uses no oneOf/anyOf/allOf, to keep the pinned Go types). Send `kind`, send only that member.
+type ApplyItem = {
+  kind:     string,   // enum: create | update | close | dep_add
+  create?:  ApplyCreateItem,
+  update?:  ApplyUpdateItem,
+  close?:   ApplyCloseItem,
+  dep_add?: ApplyDepAddItem,
+}
+
+/// description: Names ONE issue — exactly one of `key` (a create item's self-name earlier in this request) or `id` (an existing id, exact). Both set, or neither, is a 400.
+type Ref = {
+  key?: string,
+  id?:  IssueId,
+}
+
+/// description: A create item that publishes the WHOLE create vocabulary (unlike batchCreate). Edges are NOT here — they are `dep_add` items. `metadata_refs` splices resolved ids into metadata and is the one place a key may reach forward.
+type ApplyCreateItem = {
+  key?:           string,
+  id?:            IssueId,
+  title:          string,
+  description?:   string,
+  design?:        string,
+  acceptance_criteria?: string,
+  notes?:         string,
+  issue_type?:    string,
+  status?:        string,
+  priority?:      int,
+  assignee?:      string,
+  owner?:         string,
+  labels?:        [string],
+  estimated_minutes?: int,
+  external_ref?:  string,
+  due_at?:        string,
+  defer_until?:   string,
+  sender?:        string,
+  metadata?:      MetadataValue,
+  ephemeral?:     boolean,
+  no_history?:    boolean,
+  metadata_refs?: { [string]: Ref },
+}
+
+/// description: An update item under `updateIssue`'s rules. Its guards evaluate AS-MODIFIED (against the row as earlier items changed it); a miss takes the WHOLE plan down. `expected_version` on an already-written row is a 400, not a 409.
+type ApplyUpdateItem = {
+  target:                   Ref,
+  patch:                    ApplyPatchBody,
+  expected_version?:        Revision,
+  expected_status?:         string,
+  expected_assignee?:       string,
+  force_close_policy?:      boolean,
+  force_assignee_transfer?: boolean,
+}
+
+/// description: An update item's patch — mirrors `IssuePatchBody` but `labels` is an ordered add/remove/replace patch (`ApplyLabelPatch`), because a plan edits a set it did not compose. `parent_id`/`persistence` are deliberately absent (a parent is a `dep_add`).
+type ApplyPatchBody = {
+  title?:             string,
+  description?:       string,
+  design?:            string,
+  acceptance_criteria?: string,
+  notes?:             string,
+  append_notes?:      string,
+  priority?:          int,
+  issue_type?:        string,
+  status?:            string,
+  assignee?:          string,
+  owner?:             string,
+  labels?:            ApplyLabelPatch,
+  estimated_minutes?: int,
+  external_ref?:      string,
+  due_at?:            string,
+  defer_until?:       string,
+  metadata?:          ApplyMetadataPatch,
+}
+
+/// description: An ordered label edit: replace → add → remove, so REMOVAL WINS. Empty-string entries are dropped. An empty `replace` array clears every label.
+type ApplyLabelPatch = {
+  replace?: [string],
+  add?:     [string],
+  remove?:  [string],
+}
+
+/// description: A close item under `{id}:close`'s rules incl. first-close-wins. Has `expected_version` but deliberately no `expected_status` (a close is idempotent).
+type ApplyCloseItem = {
+  target:            Ref,
+  reason?:           string,
+  session?:          string,
+  force?:            boolean,
+  expected_version?: Revision,
+}
+
+/// description: Asserts ONE dependency edge under `dependencies:add`'s rules. Self-edge is a 400. A target may be external/foreign; a source may not. A `waits-for` edge normalizes empty metadata to `{"gate":"all-children"}`.
+type ApplyDepAddItem = {
+  source:    Ref,
+  target:    Ref,
+  type:      string,
+  metadata?: MetadataValue,
+}
+
+/// description: Response of batchApply. `keys` maps every named create item's key to its minted id. `items` is one lean result per item (NO hydrated issue).
+type ApplyBatchResponse = {
+  keys:  { [string]: IssueId },
+  items: [ApplyItemResult],
+}
+
+/// description: What one plan item did. Lean by design — ids and a revision, not a row. `depends_on_id` present only for `dep_add`; `revision` is 0 for a `dep_add` (acts on no single row).
+type ApplyItemResult = {
+  kind:           string,
+  issue_id:       IssueId,
+  depends_on_id?: string,
+  changed:        boolean,
+  revision:       Revision,
+}
+
+/// description: Body of batchClose. ≤100 items. NOT all-or-nothing — a refused id is skipped and survivors commit. `force` bypasses close policy for every item.
+type BatchCloseRequest = {
+  actor:    Actor,
+  items:    [BatchCloseItem],
+  session?: string,
+  force?:   boolean,
+}
+
+/// description: One issue to close in a batch. Duplicates are admissible (the second is an idempotent re-close at its own index). `reason` is per-item (positional, as `bd close`).
+type BatchCloseItem = {
+  id:      IssueId,
+  reason?: string,
+}
+
+/// description: Response of batchClose — a 200 even when items refused. One `outcome` per item, in request order. A NON-2xx means the batch never ran.
+type BatchCloseResponse = {
+  outcomes: [CloseOutcome],
+}
+
+/// description: What happened to ONE batch-close item. `code` is the discriminator: present ⇒ refused (`not_found`/`not_closable`), absent ⇒ succeeded (and `issue`/`already_closed`/`open_children` present). `open_children` presence tells the two `not_closable` refusals apart.
+type CloseOutcome = {
+  issue_id:        IssueId,
+  issue?:          Issue,
+  already_closed?: boolean,
+  open_children?:  int,
+  code?:           string,
+  detail?:         string,
+}
+
+/// description: Body of claimNext — the ONLY member is `actor`; the ready FILTER travels in the query string (one spelling of the ready predicate, shared with `GET /v0/beads/ready`).
+type ClaimNextRequest = {
+  actor: Actor,
+}
+
+/// description: Response of claimNext. `claimed` is ABSENT when nothing was eligible (the whole signal; branch on presence) — nothing eligible is a 200, not a 404. The row is `IssueWithCounts`, hydrated inside the committing transaction.
+type ClaimNextResponse = {
+  claimed?: IssueWithCounts,
+}
+
+/// description: RFC 9457 problem detail — the only error shape on this surface. `code` is the ONLY member a client may dispatch on; clients MUST default-branch on unknown codes and fall back to the status class. Adding a status+code pair is non-breaking.
+type Problem = {
+  type?:           string,
+  status:          int,
+  /// description: Human-facing status phrase; never dispatch on it.
+  title:           string,
+  code:            string,
+  request_id:      string,
+  /// description: Never load-bearing; FIXED per code for 5xx and `unauthenticated` (which must not echo input/secrets), specific for other 4xx.
+  detail?:         string,
+  /// description: With `invalid_argument`, the offending parameter/member/header; with `precondition_failed`, the guard member that missed.
+  param?:          string,
+  /// description: With `invalid_argument`: `unknown_parameter` | `invalid_value` | `project_mismatch`.
+  reason?:         string,
+  /// description: With `already_claimed`, the current holder — optional on every op but claim; absent means "could not name the holder", never "nobody holds it".
+  assignee?:       string,
+  issue_status?:   string,
+  /// description: With `not_closable` (open-children arm only; its PRESENCE is the discriminator from the live-blocker arm).
+  open_children?:  int,
+  existing_type?:  string,
+  requested_type?: string,
+}
+
+// -----------------------------------------------------------------------------
+// §2. The verbs — the 19 operations of the issues cluster.
+// -----------------------------------------------------------------------------
+
+/// description: List issues under `bd list`'s default exclusions, each with dependency/dependent/comment counts. `sort` vocabulary is CLOSED (`created`, `priority`) because each value is a keyset cursor contract; a `cursor` is a position in the order it was minted in, and re-sending it under another `sort` is refused.
+/// cli.name: list
+/// openapi: GET /v0/beads/issues (operationId listIssues)
+/// errors: 400 invalid_argument (unknown/malformed param; bad type), invalid_cursor (undecodable or wrong-order cursor; recovery: restart paging)
+fn listIssues(status?: [string], type?: string, assignee?: string, label?: [string], label_any?: [string], exclude_label?: [string], parent?: string, all?: boolean, include_templates?: boolean, include_gates?: boolean, include_infra?: boolean, include_ephemeral?: boolean, created_before?: string, created_after?: string, metadata_field?: [string], has_metadata_key?: string, sort?: string, cursor?: string, limit?: int, brief?: boolean) -> IssuesPage
+
+/// description: Create one issue, with its parent, explicit edges and waits-for gate, as ONE transaction. Publishes the whole create vocabulary. `id` is create-only.
+/// cli.name: create
+/// openapi: POST /v0/beads/issues (operationId createIssue; body CreateIssueRequest)
+/// errors: 400 invalid_argument (bad body/actor/title; null member; ephemeral+no_history; self/duplicate edge; a dep/parent target naming nothing held — a 400 not a 404); 409 already_exists (occupied `id`), dependency_cycle (scheduling or hierarchy; hierarchy arm carries issue_id/blocker_id/blocker_is_ancestor)
+fn createIssue(body: CreateIssueRequest) -> Issue
+
+/// description: The `bd query` boolean-expression language over HTTP — the one operation taking a DISJUNCTION. Every match is in scope (the predicate is evaluated over every candidate row, then the page is cut). No cursor and no offset.
+/// cli.name: query
+/// openapi: GET /v0/beads/issues:count → no; GET /v0/beads/issues:query (operationId queryIssues)
+/// errors: 400 invalid_argument (unknown/malformed param; a `q` the server cannot parse or evaluate)
+fn queryIssues(q: string, all?: boolean, sort?: string, reverse?: boolean, limit?: int) -> QueryPage
+
+/// description: How many issues match, and — with `group_by` — how many per bucket. NOT a listing with the page removed: it hides nothing by default (closed rows included). No limit/offset/cursor. Unknown `status`/`type` match nothing and answer 0; only an unknown `group_by` is refused.
+/// cli.name: count
+/// openapi: GET /v0/beads/issues:count (operationId countIssues)
+/// errors: 400 invalid_argument (unknown/repeated/malformed param; `group_by` outside the closed set)
+fn countIssues(status?: string, type?: string, assignee?: string, priority?: int, priority_min?: int, priority_max?: int, label?: [string], label_any?: [string], title?: string, id?: string, title_contains?: string, desc_contains?: string, notes_contains?: string, created_after?: string, created_before?: string, updated_after?: string, updated_before?: string, closed_after?: string, closed_before?: string, empty_description?: boolean, no_assignee?: boolean, no_labels?: boolean, include_infra?: boolean, group_by?: string) -> IssueCount
+
+/// description: Get one issue with its labels, dependency edges and counts. THE token source for a guarded write (`revision`). Comment bodies and dependents are asked for, never volunteered. Wisp records are a fallback lookup.
+/// cli.name: show
+/// openapi: GET /v0/beads/issues/{id} (operationId getIssue)
+/// errors: 400 invalid_argument; 404 not_found
+fn getIssue(id: IssueId, include_comments?: boolean, include_dependents?: boolean, brief_deps?: boolean) -> IssueDetails
+
+/// description: Partial update of one named issue; member presence is the signal. Guards and forces answer the conflicts policy raises (`not_closable`, `already_claimed`, `dependency_*`). Resolves across both planes.
+/// cli.name: update
+/// openapi: PATCH /v0/beads/issues/{id} (operationId updateIssue; body UpdateIssueRequest)
+/// errors: 400 invalid_argument (bad body; empty patch; non-nullable null; notes+append_notes; parent naming nothing — a 400 not a 404); 404 not_found (path id); 409 precondition_failed, not_closable, already_claimed, dependency_cycle (PLAIN — no hierarchy members here), dependency_exists
+fn updateIssue(id: IssueId, body: UpdateIssueRequest) -> UpdateIssueResponse
+
+/// description: This issue's neighbours in a named direction, each a hydrated issue carrying its edge type. A sub-resource of the issue; an edge whose far end this database holds no row for is not a neighbour. An id naming neither issue nor wisp is a 404 (unlike the batched graph reads). Both planes read; order pinned ascending by neighbour id.
+/// cli.name: dep list
+/// openapi: GET /v0/beads/issues/{id}/related (operationId listRelatedIssues)
+/// errors: 400 invalid_argument (missing/unknown `direction`; bad `type`); 404 not_found (anchor)
+fn listRelatedIssues(id: IssueId, direction: string, type?: [string]) -> RelatedIssues
+
+/// description: Append one comment to the issue's thread, atomically. `author` is caller-asserted, not `actor` and not the authenticated principal. No conflict code, no `expected_version`, no idempotency key — a retry appends a second comment. Both planes; a wisp is a legal target.
+/// cli.name: comment
+/// openapi: POST /v0/beads/issues/{id}/comments (operationId addComment; body AddCommentRequest)
+/// errors: 400 invalid_argument (bad body; author missing/empty/over-256-bytes/control-char; blank text); 404 not_found
+fn addComment(id: IssueId, author: string, text: string) -> Comment
+
+/// description: Compare-and-set claim for an actor (caller-named). A re-claim by the current holder is idempotent (200, `already_claimed: true`); a foreign holder is 409 carrying the holder; a non-claimable state is 409 carrying `issue_status`.
+/// cli.name: claim
+/// openapi: POST /v0/beads/issues/{id}:claim (operationId claimIssue; body ClaimRequest)
+/// errors: 400 invalid_argument; 404 not_found; 409 already_claimed, not_claimable
+fn claimIssue(id: IssueId, body: ClaimRequest) -> ClaimResponse
+
+/// description: Give back the claim (the inverse of claim; `bd unclaim`). NOT idempotent — an unheld row is 409 `not_releasable`, which covers TWO conditions and names neither, so on it READ THE ROW. `actor` is the ownership-fence subject; `expected_assignee` or `force` are the two ways to release a claim you do not hold. Succeeds over `open` AND `in_progress`.
+/// cli.name: unclaim
+/// openapi: POST /v0/beads/issues/{id}:release (operationId releaseIssue; body ReleaseIssueRequest)
+/// errors: 400 invalid_argument (force beside expected_assignee); 404 not_found; 409 not_releasable, already_claimed, precondition_failed (decided in that order)
+fn releaseIssue(id: IssueId, body: ReleaseIssueRequest) -> ReleaseIssueResponse
+
+/// description: Close one issue, moving it to literal `closed`. First-close-wins (idempotent re-close is 200, `already_closed: true`). `expected_version` checked first; `force` bypasses close policy only.
+/// cli.name: close
+/// openapi: POST /v0/beads/issues/{id}:close (operationId closeIssue; body CloseIssueRequest)
+/// errors: 400 invalid_argument; 404 not_found; 409 precondition_failed, not_closable (open_children present ⇒ open children; absent ⇒ live blocker)
+fn closeIssue(id: IssueId, body: CloseIssueRequest) -> CloseIssueResponse
+
+/// description: Reopen one issue (close's mirror); clears close_reason/closed_by_session. A non-done issue is 200 `already_open: true`. Its ONLY conflict is `precondition_failed` — there is no policy refusal.
+/// cli.name: reopen
+/// openapi: POST /v0/beads/issues/{id}:reopen (operationId reopenIssue; body ReopenIssueRequest)
+/// errors: 400 invalid_argument; 404 not_found; 409 precondition_failed
+fn reopenIssue(id: IssueId, body: ReopenIssueRequest) -> ReopenIssueResponse
+
+/// description: Set one metadata key iff it currently holds `expected`. The one operation called in a LOOP. A refused swap is a 200 (DISPATCH ON `swapped`), not a 409. Sibling keys survive; both planes. A non-object stored metadata answers 500 (the row is corrupt).
+/// openapi: POST /v0/beads/issues/{id}:casMetadata (operationId compareAndSetMetadata; body CompareAndSetMetadataRequest)
+/// errors: 400 invalid_argument (bad body/actor; empty or bad-syntax `key`); 404 not_found
+fn compareAndSetMetadata(id: IssueId, body: CompareAndSetMetadataRequest) -> CompareAndSetMetadataResponse
+
+/// description: Bulk-delete CLOSED beads from ONE tier (`bd purge`/`bd prune`). DESTRUCTIVE. Selection and deletion share one transaction. A `durable` sweep with no `closed_before`/`pattern` is refused by the library (safety gate). `dry_run` first.
+/// cli.name: prune / purge
+/// openapi: POST /v0/beads/issues:sweep (operationId sweepIssues; body SweepRequest)
+/// errors: 400 invalid_argument (bad body; tier outside enum; malformed pattern; unfiltered durable sweep)
+fn sweepIssues(body: SweepRequest) -> SweepResult
+
+/// description: Erase the beads this request NAMES, and under `cascade` their dependents' closure. DESTRUCTIVE. Every id must resolve exactly (a miss is a 404, nothing deleted). Refusal order: shape → 404 → guard (409) → dependents (400). `dry_run` first.
+/// cli.name: delete
+/// openapi: POST /v0/beads/issues:delete (operationId deleteIssues; body DeleteIssuesRequest)
+/// errors: 400 invalid_argument (bad ids/actor; expected_version beside >1 distinct id; unnamed dependent w/o cascade|force); 404 not_found (any id); 409 precondition_failed
+fn deleteIssues(body: DeleteIssuesRequest) -> DeleteIssuesResult
+
+/// description: Create many issues as ONE act — all or none, no per-item status. The server assigns every id (no adoption/overwrite). The narrow fast path; an item cannot be a dependency target.
+/// openapi: POST /v0/beads/issues:batchCreate (operationId batchCreateIssues; body BatchCreateRequest)
+/// errors: 400 invalid_argument (bad body/actor; empty or >100 items; item the workspace refuses; dep target naming nothing held)
+fn batchCreateIssues(body: BatchCreateRequest) -> BatchCreateResponse
+
+/// description: Apply an ORDERED, heterogeneous plan (create/update/close/dep_add) as ONE transaction, or none. Items never reorder; an END GATE re-validates the whole graph built. Keys reach backward only (except create.metadata_refs). A precondition miss is a 409 here (not an answer). ≤100 items; one history entry.
+/// openapi: POST /v0/beads/issues:batchApply (operationId applyBatch; body ApplyBatchRequest)
+/// errors: 400 invalid_argument (`param` as items[i].kind.member; ref declared_later true/false by VALUE; expected_version on an already-written row; occupied create.id for an edge endpoint); 404 not_found (an update/close target); 409 precondition_failed, not_closable, already_claimed, dependency_cycle, dependency_exists, already_exists (create.id)
+fn applyBatch(body: ApplyBatchRequest) -> ApplyBatchResponse
+
+/// description: Close many issues as one act. NOT all-or-nothing — refused ids skip, survivors commit; the answer is a 200 with per-item `outcomes` in request order. A non-2xx means the batch never ran. Duplicates admissible; wisp ids admissible. No composed claim and no per-item precondition.
+/// cli.name: close (multi)
+/// openapi: POST /v0/beads/issues:batchClose (operationId batchCloseIssues; body BatchCloseRequest)
+/// errors: 400 invalid_argument (bad body/actor; absent/empty/>100 items; item without id); per-ITEM refusals carried in CloseOutcome.code (not_found, not_closable)
+fn batchCloseIssues(body: BatchCloseRequest) -> BatchCloseResponse
+
+/// description: Claim the next ready issue in ONE transaction (`bd ready --claim`), retiring the list-then-claim race. The caller names a QUESTION, not a row. Nothing eligible is a 200 with `claimed` ABSENT. Filters are `GET /v0/beads/ready`'s exactly; no `limit` (sending one is a 400). An ephemeral win carries no lease.
+/// cli.name: ready --claim
+/// openapi: POST /v0/beads/issues:claimNext (operationId claimNextIssue; body ClaimNextRequest; filters in query)
+/// errors: 400 invalid_argument (bad filter; a `limit`; bad body/actor)
+fn claimNextIssue(assignee?: string, unassigned?: boolean, type?: string, exclude_type?: [string], label?: [string], label_any?: [string], exclude_label?: [string], label_pattern?: string, label_regex?: string, priority?: int, parent?: string, metadata_field?: [string], has_metadata_key?: string, include_ephemeral?: boolean, include_deferred?: boolean, sort?: string, body: ClaimNextRequest) -> ClaimNextResponse
+
+// -----------------------------------------------------------------------------
+// §3. Gaps to the enhanced set.
+// -----------------------------------------------------------------------------
+
+// > **Open — `issue_type` is a label, not a type.** v0 carries `issue_type` as a
+// > free STRING validated only against a workspace's configured vocabulary (an
+// > unknown one is a 400 on `create`/`list`, but silently matches nothing on
+// > `count`/`ready`). The enhanced set would model issue kinds as real types;
+// > here it is a label the surface neither closes nor interprets.
+
+// > **Open — `revision` coverage is partial, and it is off the list rows.** The
+// > token is reminted by claim/close/unclaim/the generic update path and NOT by
+// > the direct-update paths that rewrite text, so a client needing complete
+// > change detection combines it with `updated_at`, `status` and the label set.
+// > It is absent from `IssueWithCounts` because that element is ALSO the `bd
+// > export` interchange row (one pinned Go struct), and a per-write-random token
+// > would churn a git-tracked JSONL. The door to putting it on list rows is a
+// > list element that is NOT the interchange element. A list-then-guard loop
+// > reads each row it intends to write via `getIssue`.
+
+// > **Open — the refusal vocabulary leans on member PRESENCE and ORDER.**
+// > `not_closable` (open_children present vs absent), `dependency_cycle`
+// > (hierarchy members present only where a blocking edge is written),
+// > `release`'s single `not_releasable` covering two conditions, and the
+// > per-operation decision order are all contract facts a typed model would make
+// > explicit rather than carry as "present ⇒ …". Any distinction earned later
+// > arrives as an ADDITION (a new member or code), never a merge.
+
+// > **Open — the edge is Dependency, and its OPS live elsewhere.** The sole edge
+// > is Dependency (Issue↔Issue), surfaced here only through `Issue.dependencies`,
+// > `IssueDetails.dependencies`/`dependents`, and the issue-anchored
+// > `listRelatedIssues`. The dependency collection ops (`:add`, list, count,
+// > remove, tree, cycles) are a sibling file (`dependencies.lumen`) and are not
+// > induced here. `waits-for` is a Dependency edge normalized to a `{gate}`
+// > metadata blob rather than a typed carrier.
+
+// > **Open — two planes, one surface.** Every lifecycle verb resolves ids across
+// > the durable and ephemeral (wisp) planes; an ephemeral landing records NO
+// > durable history entry and (for claimNext) carries no lease or reaper. The
+// > enhanced set would make the plane a first-class property rather than a set
+// > of per-operation "resolves across both planes" footnotes.

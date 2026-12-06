@@ -1,0 +1,274 @@
+// =============================================================================
+// induced/system.lumen — v0's top-level operations, AS BUILT
+// =============================================================================
+// Induced from the beads v0 OpenAPI (`internal/httpapi/spec/openapi.v0.yaml`),
+// which the beads Go server is generated against. This is the AS-BUILT baseline
+// — what v0 does today — not the target. Gaps to the idealized packs are called
+// out in sidebars.
+//
+// These are v0's top-level operations (no collection noun in the path). Our
+// idealized cross-cutting packs scatter several of them: `health`,
+// `getContext`, `getStats`, `listReadyWork`/`countReadyWork` are all top-level
+// paths in the contract, not members of any resource area.
+//
+// WHAT LIVES HERE. `getContext` returns a workspace snapshot (identity
+// handshake); `getStats` returns workspace statistics; `health` is a liveness
+// probe. `listReadyWork`/`countReadyWork` are ready-work queries — issue-domain
+// in meaning, but mounted at top level in the contract's path hierarchy, so
+// they are induced here with the paths as built.
+//
+// NOT HERE. The contract's `/v0/beads/dependencies/cycles` and
+// `/v0/beads/dependencies/tree` operations sit between these in the document
+// but belong to the dependency surface; they are induced in a sibling file.
+// =============================================================================
+
+// -----------------------------------------------------------------------------
+// §1. Representations
+// -----------------------------------------------------------------------------
+
+/// description: A canonical issue id, e.g. `bd-abc`. Used verbatim; there is no fuzzy, prefix or substring resolution on this surface.
+type IssueId is string
+
+/// description: The process-liveness answer. Carries nothing about the workspace or the database — `/healthz` answers from the process itself and never touches the database.
+/// normative: `status` is a single-member closed vocabulary: the only value v0 emits is `ok`. The probe stays green while the database is unreachable; readiness is a different question (`GET /v0/beads/ready?limit=1`).
+type Health = {
+  status: string,
+}
+
+/// description: The server's identity handshake — a startup snapshot of the served workspace plus the API's own identity.
+/// normative: The field set is an ALLOWLIST, frozen by a test that checks it against both this document and the generated Go struct, so a field cannot arrive as a side effect of the server's configuration growing one. The sync remote URL, the database bind host/port, and the loopback/non-loopback bind mode are deliberately EXCLUDED (remote URLs embed credentials; advertising the bind invites clients to dial the database directly). `beads_dir` and `repo_root` are the only two optional members — they describe the SERVER's filesystem, not the workspace's logical identity, and a client must read them as absent. `schema_version` is diagnostic only; clients MUST NOT branch on it. The workspace is identified by the required `project_id` and `database`.
+type ContextResponse = {
+  /// description: The path major this server serves. `v0` for this document.
+  api_version:    string,
+  /// description: The release version of the serving binary. The only field a client may compare as a version, and only for behavioral changes tied to a release.
+  bd_version:     string,
+  /// description: The shared JSON schema version — can move for CLI-only reasons with no HTTP wire change. Diagnostic only; MUST NOT be branched on.
+  schema_version: int,
+  /// description: Storage backend name.
+  backend:        string,
+  /// description: Which storage mode this workspace is served from.
+  dolt_mode:      string,
+  /// description: Logical database name (not a host or a DSN).
+  database:       string,
+  /// description: Logical project identifier.
+  project_id:     string,
+  /// description: The tokens this server advertises: the OPERATIONS it implements (derived from its route table) and the server-wide BEHAVIORS it enforces. This — never the version string — is how a client checks for an operation or behavior. BUILD-LEVEL, not workspace-level, with `events.list`/`events.watch` the two exceptions (advertised but may 409 `events_journal_disabled` per workspace). Grows additively.
+  capabilities:   [string],
+  /// description: Absolute path of the served workspace's `.beads` directory, when the server discloses it. OPTIONAL; absent means only that this server does not disclose its filesystem layout. Display only — a client cannot open a path on the SERVER's filesystem.
+  beads_dir?:     string,
+  /// description: Absolute path of the served repository root, when the server discloses it. OPTIONAL on the same terms as `beads_dir`.
+  repo_root?:     string,
+}
+
+/// description: An issue plus its relationship cardinalities — the element type of both `/v0/beads/ready` and `/v0/beads/issues`, matching what `bd ready --json` and `bd list --json` emit.
+/// normative: This is the whole `types.Issue` encoding (pinned: `types.Issue`'s JSON IS the contract) with three counts and `parent` added. Only `id`, `title`, `priority`, `created_at`, `updated_at`, `dependency_count`, `dependent_count`, `comment_count` are required; every other member is optional. `status` and `issue_type` are OPEN vocabularies — a client treats an unrecognized value as "some status/type I do not know". `is_blocked` is NOT populated by the /v0 read endpoints (they hydrate without it), so its absence here says nothing about whether an issue is blocked; use `/v0/beads/ready` or the dependency endpoints to answer that. The property semantics are documented in full on the Issue representation in the sibling issues file; this file lists the shape it carries on the wire.
+type IssueWithCounts = {
+  id:                   IssueId,
+  title:                string,
+  priority:             int,
+  created_at:           string,
+  updated_at:           string,
+  /// description: Number of issues this one depends on.
+  dependency_count:     int,
+  /// description: Number of issues that depend on this one.
+  dependent_count:      int,
+  comment_count:        int,
+  /// description: Parent issue id, computed from the parent-child edge.
+  parent?:              IssueId,
+  description?:         string,
+  design?:              string,
+  acceptance_criteria?: string,
+  notes?:               string,
+  spec_id?:             string,
+  status?:              string,
+  issue_type?:          string,
+  /// description: The persisted readiness projection. NOT populated by /v0 reads — absent, and its absence is not a claim either way.
+  is_blocked?:          boolean,
+  assignee?:            string,
+  owner?:               string,
+  estimated_minutes?:   int,
+  created_by?:          string,
+  started_at?:          string,
+  closed_at?:           string,
+  close_reason?:        string,
+  closed_by_session?:   string,
+  lease_expires_at?:    string,
+  heartbeat_at?:        string,
+  lease_granted_node?:  string,
+  due_at?:              string,
+  defer_until?:         string,
+  external_ref?:        string,
+  source_system?:       string,
+  metadata?:            object,
+  compaction_level?:    int,
+  compacted_at?:        string,
+  compacted_at_commit?: string,
+  original_size?:       int,
+  labels?:              [string],
+  dependencies?:        [object],
+  comments?:            [object],
+  sender?:              string,
+  ephemeral?:           boolean,
+  no_history?:          boolean,
+  wisp_type?:           string,
+  storage_class?:       string,
+  pinned?:              boolean,
+  is_template?:         boolean,
+  bonded_from?:         [object],
+  await_type?:          string,
+  await_id?:            string,
+  timeout?:             int,
+  waiters?:             [string],
+  source_formula?:      string,
+  source_location?:     string,
+  mol_type?:            string,
+  work_type?:           string,
+  event_kind?:          string,
+  actor?:               string,
+  target?:              string,
+  payload?:             string,
+}
+
+/// description: A page of ready work, ordered by the requested sort policy.
+/// normative: `items` is an empty array (never null) when nothing is ready. There is no cursor on this operation — `has_more` reports only whether `limit` truncated the result; a client narrows the filters or raises the limit.
+type ReadyPage = {
+  items:    [IssueWithCounts],
+  has_more: boolean,
+}
+
+/// description: Workspace summary counts — the struct `bd status --json` marshals under `summary`. Two numbers are DEPENDENCY-AWARE and two are structurally always zero.
+/// normative: The status counts do NOT sum to `total_issues` (a row whose status is none of the four falls into no bucket; `pinned_issues` overlaps all of them). `blocked_issues`/`ready_issues` are null TOGETHER when `skip_blocked` is honored — never one without the other. When `assignee` is set FOUR definitions change at once (named on the members): the set widens to the ephemeral tier, `blocked_issues` counts the `blocked` STATUS instead of the dependency flag, `ready_issues` becomes the real ready-work count instead of the `open_issues - blocked_issues` subtraction, and `pinned_issues` is always 0; none of these three is null in that mode. `epics_eligible_for_closure` and `average_lead_time_hours` are ALWAYS 0 — no implementation computes them, documented rather than dropped because the schema is pinned to the struct both surfaces marshal.
+type Statistics = {
+  total_issues:               int,
+  open_issues:                int,
+  in_progress_issues:         int,
+  closed_issues:              int,
+  deferred_issues:            int,
+  /// description: Rows the dependency graph blocks (the transitive is_blocked flag), NOT rows whose status is `blocked`. Null when `skip_blocked` was honored; a per-actor STATUS count (never null) when `assignee` is set.
+  blocked_issues?:            int,
+  /// description: ARITHMETIC: `open_issues` minus `blocked_issues`, clamped at zero — NOT the cardinality of `GET /v0/beads/ready`. Null under the same conditions as `blocked_issues`; the real per-actor ready count (never null) when `assignee` is set.
+  ready_issues?:              int,
+  /// description: Rows carrying the pinned flag, overlapping every status bucket. Always 0 when `assignee` is set.
+  pinned_issues:              int,
+  /// description: ALWAYS 0. No implementation computes it on any backend or surface.
+  epics_eligible_for_closure: int,
+  /// description: ALWAYS 0, for the reason above.
+  average_lead_time_hours:    number,
+}
+
+/// description: The `bd status --json` envelope, minus one member: the CLI also carries `recent_activity`, which every shipped code path leaves absent, so it is not published here.
+type StatsResponse = {
+  summary:               Statistics,
+  /// description: True when the summary came back without the blocked-set scan — exactly `summary.blocked_issues == null`. DERIVED from the answer, not echoed from the request: `skip_blocked` is a hint, and a backend with no cheaper path answers with the full numbers and this flag false.
+  blocked_count_skipped: boolean,
+}
+
+/// description: The size of a ready set — a number about a set, carrying no items, no `has_more` and no cursor.
+/// normative: `total` is never negative; 0 when nothing is ready is a 200, not a 404 — a question about a set has an answer even when the set is empty. It is an int64, and it is an IDENTITY, not an estimate: exactly how many `GET /v0/beads/ready` would return for the same filters with `limit=0` (the two operations answer from one role over one predicate).
+type ReadyCount = {
+  total: int,
+}
+
+// -----------------------------------------------------------------------------
+// §2. The verbs — v0's top-level operations.
+// -----------------------------------------------------------------------------
+
+/// description: health — process liveness. Answers from the process itself and never touches the database, so it stays green while the database is unreachable. For readiness, probe `listReadyWork` with `limit=1` instead. Unauthenticated, no 503.
+/// openapi: GET /healthz  (operationId health)
+fn health() -> Health
+
+/// description: getContext — the server's identity handshake: a startup snapshot of the served workspace plus the API's own identity. Serves a fixed field allowlist and never carries a sync remote URL (those embed credentials). Answers from the snapshot without touching the database, which is why no 503 is documented.
+/// openapi: GET /v0/beads/context  (operationId getContext)
+/// errors: 401 · 500
+fn getContext() -> ContextResponse
+
+/// description: listReadyWork — list unblocked, open work, ordered by the requested sort policy. The result set is ALWAYS `status=open` (no status parameter) and there is no cursor (the sort policies admit no keyset predicate; the intended usage is snapshot-and-requery). Items are `IssueWithCounts`, the same element `bd ready --json` emits.
+/// normative: SOME TYPES ARE EXCLUDED BY DEFAULT (`merge-request`, `gate`, `molecule`, `rig`, the workspace's configured infrastructure types, plus anything in `exclude_type`), exactly as `bd ready` excludes them. Setting `type` DROPS THAT ENTIRE EXCLUSION SET (and makes `exclude_type` ignored), so `type=molecule` returns records the default view never shows. `type` does only shorthand alias expansion and otherwise matches an unrecognized value to nothing rather than erroring (unlike `issues:list`, which validates it). `limit=0` means unlimited and is the shared `bd ready --limit 0` semantics — EXCEPT under `--allow-non-loopback`, where `limit=0` is refused 400 (unlimited reads are loopback-only); the bind mode is not advertised, so a client re-issues with an explicit limit. `brief` omits free-form text fields with no marker, so an omitted field is indistinguishable from an empty one.
+/// cli.name: ready
+/// openapi: GET /v0/beads/ready  (operationId listReadyWork)
+/// errors: 400 invalid_argument (unknown param; bad sort; negative limit; invalid metadata_field key; `limit=0` under --allow-non-loopback) · 401 · 500 · 503
+fn listReadyWork(
+  assignee?:         string,
+  unassigned?:       boolean,
+  type?:             string,
+  exclude_type?:     [string],
+  label?:            [string],
+  label_any?:        [string],
+  exclude_label?:    [string],
+  label_pattern?:    string,
+  label_regex?:      string,
+  priority?:         int,
+  parent?:           IssueId,
+  metadata_field?:   [string],
+  has_metadata_key?: string,
+  include_ephemeral?: boolean,
+  include_deferred?: boolean,
+  sort?:             string,
+  limit?:            int,
+  brief?:            boolean,
+) -> ReadyPage
+
+/// description: getStats — the workspace summary `bd status` prints (and its `bd stats` alias reprints): rows by status across the durable plane, plus the two DEPENDENCY-AWARE numbers (blocked count and the readiness derived from it). It is `stats` not `status` in the path deliberately — `status` on an HTTP surface reads as the SERVER's condition (`/healthz`); this answers about the WORKSPACE and touches the database.
+/// normative: THE WISP TIER IS NOT INCLUDED in the workspace-wide answer, so a workspace whose work lives in ephemeral rows reports zeros — unless `assignee` is set, which widens the set and changes four definitions at once (see `Statistics`). THERE IS NO PREDICATE and there will not be one: this operation is the summary or it is nothing.
+/// cli.name: status
+/// openapi: GET /v0/beads/stats  (operationId getStats)
+/// errors: 400 invalid_argument (empty `assignee`) · 401 · 500 · 503
+fn getStats(assignee?: string, skip_blocked?: boolean) -> StatsResponse
+
+/// description: countReadyWork — how many items `listReadyWork` would return for the same filters with `limit=0`. An identity, not an estimate: the two operations answer from one role over one predicate, so a client may page the listing and print this number beside it (what `bd ready` does with "showing 100 of 412"). It costs a query of its own — a client that only needs to know whether MORE work exists should read `has_more` on the listing instead.
+/// normative: THERE IS NO `limit` AND NO `sort` PARAMETER, and both absences are deliberate: a cardinality has no page (a limit would break the identity, so the role refuses one rather than dropping it) and no order (the count is the same under any sort policy). Every OTHER listing parameter is here and means exactly what it means there, including the default type exclusions and the way `type` drops them.
+/// cli.name: ready
+/// openapi: GET /v0/beads/ready:count  (operationId countReadyWork)
+/// errors: 400 invalid_argument (unknown param, including `limit`/`sort`; invalid metadata_field key) · 401 · 500 · 503
+fn countReadyWork(
+  assignee?:          string,
+  unassigned?:        boolean,
+  type?:              string,
+  exclude_type?:      [string],
+  label?:             [string],
+  label_any?:         [string],
+  exclude_label?:     [string],
+  label_pattern?:     string,
+  label_regex?:       string,
+  priority?:          int,
+  parent?:            IssueId,
+  metadata_field?:    [string],
+  has_metadata_key?:  string,
+  include_ephemeral?: boolean,
+  include_deferred?:  boolean,
+) -> ReadyCount
+
+// -----------------------------------------------------------------------------
+// §3. Gaps.
+// -----------------------------------------------------------------------------
+
+// > **Open — the paths lie about the shape.** Four of these five operations are
+// > cross-cutting system calls (`health`, `getContext`, `getStats`) or
+// > issue-domain queries (`listReadyWork`, `countReadyWork`) that the contract
+// > mounts at top level with no collection noun. The idealized packs route
+// > `health`/`getContext`/`getStats` through a system/meta surface and the two
+// > ready-work queries through the issue area. The verbs above do not change;
+// > their address does. Anyone inducing the issue area must know the ready-work
+// > pair is ALSO reachable here, under these top-level paths.
+
+// > **Open — `IssueWithCounts` is a flat marshal, not a modeled bead.** The
+// > element type is the whole `types.Issue` JSON encoding with three counts
+// > bolted on, carrying ~60 optional members across several unrelated feature
+// > eras (leases, wisps, molecules, bonding, await). The idealized issue model
+// > is far narrower and typed; this file lists the wire shape as built, with
+// > the member semantics owned by the sibling issues file's Issue
+// > representation. `is_blocked` is on the shape but NOT populated by these
+// > reads — a modeled surface would either populate it or not carry it.
+
+// > **Open — two always-zero summary members.** `epics_eligible_for_closure`
+// > and `average_lead_time_hours` are present and always 0 because the schema is
+// > pinned to the struct both surfaces marshal; no implementation computes them.
+// > A modeled summary would drop them rather than publish a 0 that is an absent
+// > computation, not an answer.
+
+// > **Open — `getStats`'s `assignee` is a mode switch, not a filter.** Supplying
+// > it silently changes four definitions at once (set membership,
+// > `blocked_issues`, `ready_issues`, `pinned_issues`). An idealized surface
+// > would either name the actor-scoped question as its own operation or carry an
+// > explicit discriminator, rather than overloading one optional parameter to
+// > re-define the answer shape.
