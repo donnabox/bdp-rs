@@ -70,6 +70,38 @@ the translator's requests, and the green above means they match bd's v0 requests
 **Not covered by D:** `watchEvents` (no shape streams), and anything beyond the corpus's 152
 shapes. The in-process client tiers (B, C) and the e2e request-line assertions (A) are next.
 
+**E, the `bd serve` + `bd connect` parity tests: pass over BDP (2026-12-07).**
+- Commits: beads `bridge/corpus-over-bdp` @ `8e26e4ce6` (the cmd/bd twin of the corpus hook:
+  `connectArgsFor` at the three connect sites); same bdp as D.
+- Command: `bazel test //cmd/bd:bd_proxied_test --config=doltserver-proxied
+  --test_sharding_strategy=disabled --test_arg='-test.run=^(TestProxiedServerSearchRoutesAgree|TestProxiedServerMoleculeLifecycleAgreesOnEveryRoute|TestProxiedServerServeDeleteIfRevisionSingleWinner)$'`,
+  locally, with and without `--test_env=BEADS_TEST_BDP_FRONT=<bdp>` (plus the macOS workarounds
+  below).
+
+| | v0 (control) | BDP | BDP, sabotaged |
+|---|---|---|---|
+| top-level tests | 3 passed | 3 passed | 3 failed |
+| `…SingleWinner/http` (no bd connect) | passed | passed | passed |
+| `…SingleWinner/bd_connect` | passed | passed | failed |
+| bdp fronts started | 0 | 3 | 3 |
+| skips | 0 | 0 | 0 |
+
+- Sabotage: the same bdp, its upstream pointed at a dead port. Every connect path fails
+  (`bd connect http://127.0.0.1:… --protocol bdp --json failed: exit status 1`) and the direct-HTTP
+  subtest still passes, so the green BDP run really went through the translator.
+- These three tests compare bd's output across routes (embedded/proxied/remote); they do not pin
+  v0 request bytes, so a pass here means "same answers over BDP", not "same v0 requests". D covers
+  the latter.
+
+**Running E locally on macOS (not a CI issue).** The lane's shard script assumes Linux userland:
+- it needs bash ≥ 4 (`declare -A`); the sandbox finds macOS's 3.2 first. Put Homebrew's bash first:
+  `--test_env=PATH=<shim>:/opt/homebrew/bin:/usr/bin:/bin`;
+- it discovers tests with `grep -r` over runfiles symlinks; BSD grep skips symlinks, so it selects
+  0 tests and the target fails in 0.1 s with an empty log. `<shim>/grep` is
+  `exec /usr/bin/grep -S "$@"`.
+- A plain `//cmd/bd:bd_test --test_filter=…` run is NOT a substitute: it reports PASSED with
+  "no tests to run" on all 16 shards.
+
 ## Topology
 
 ```
