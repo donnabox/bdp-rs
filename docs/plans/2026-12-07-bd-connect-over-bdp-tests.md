@@ -42,6 +42,34 @@ only the unit `watch_test.go`). These pin v0 bytes. Running them over BDP measur
    point `base` at a per-env `bdp serve`. This tier is the largest and the most likely to
    surface translation gaps argument by argument.
 
+## Results
+
+**D, the corpus: passes over BDP (2026-12-07).**
+- Commits: beads `bridge/corpus-over-bdp` @ `82c46abd6` (our bd stack `625bdf4` plus the
+  harness hook); bdp from bdp-rs `bridge/v0-user-agent` (#39).
+- Command: `bazel test //backend/http/corpus:corpus_served_test --config=embedded`, locally, 5
+  shards, with and without `--test_env=BEADS_TEST_BDP_FRONT=<bdp>`.
+
+| | v0 (control) | BDP |
+|---|---|---|
+| top-level tests | 24 passed, 0 failed | 24 passed, 0 failed |
+| shape subtests | 136 passed, 0 failed, 32 skipped | 136 passed, 0 failed, 32 skipped |
+| bdp fronts started | 0 | 6 (4 parts + current-capability + gate-check) |
+
+- The 32 skips are the same in both runs: the shapes the corpus marks `pending`.
+- A pass means served output equal to embedded output AND v0 requests equal to the shape's
+  recorded transcript.
+- Evidence that it really ran over BDP: bd's own errors in the BDP log read "BDP service at
+  127.0.0.1:… answered 409 …", which only the BDP dispatcher prints.
+
+**Sabotage check, so the green is not a pass by omission.** The same run with the bdp from before
+#39 (no User-Agent) fails: 5 of 6 served tests and 157 subtests, each with "the requests bd sent
+for <shape> drifted from testdata/transcripts/…: `"requests": []`". So the transcript check sees
+the translator's requests, and the green above means they match bd's v0 requests exactly.
+
+**Not covered by D:** `watchEvents` (no shape streams), and anything beyond the corpus's 152
+shapes. The in-process client tiers (B, C) and the e2e request-line assertions (A) are next.
+
 ## Topology
 
 ```
