@@ -56,9 +56,9 @@ server's. Transcripts and request pins then still see v0 requests.
 
 | Gap | Where it bites | Fix lives in |
 |---|---|---|
-| rust:v0 does not forward `Authorization: Bearer` (it sends only spec-declared headers) | D: the corpus server runs non-loopback with token-file auth, so every call 401s | bdp-rs: rust:v0 forwards the caller's credential, or is configured with the upstream token |
-| rust:v0 does not forward bd's `User-Agent` | D: the reference proxy counts and records only `bd/<ver> bd-http-backend/v0` (`subjectUserAgent`, `reference_proxy_test.go:157`); translator requests read as foreign, so request pins and transcripts see zero requests | bdp-rs (forward the UA), or the beads harness (accept the translator's UA) |
-| The corpus token is keyed to the address (`BEADS_HTTP_TOKEN=<addr>=token`) | D | beads harness: key it to the translator's address |
+| Bearer token to bd: the corpus server runs non-loopback with token-file auth | D | **Already configurable**: rust:v0 sends `BDP_V0_TOKEN` as `Authorization: Bearer` (the translator holds the upstream credential; it does not forward the caller's). The harness sets it. |
+| rust:v0 sent no `User-Agent` | D: the reference proxy counts and records only `bd/<ver> bd-http-backend/v0` (`subjectUserAgent`, `reference_proxy_test.go:157`); translator requests read as foreign, so request pins and transcripts see zero requests | **Fixed**: rust:v0 sends `bdp-v0/<version>` (donnabox/bdp-rs#39); the harness accepts it as the subject when the front is on (donnabox/beads `bridge/corpus-over-bdp`) |
+| The corpus token is keyed to the address (`BEADS_HTTP_TOKEN=<addr>=token`) | D | **Fixed** in the harness: it is keyed to the address bd connects to, which is the translator's |
 | `servedProtocolForbids` fails a v0-mode client that touches `/bdp` | B, C | beads harness: flip the witness when the tier runs over BDP |
 | Raw `GET /v0/beads/events` dials around the client (`served_journal_derived_actor_test.go:207-221`, plus 7 other served files with raw requests) | B | these bypass bd, so they still pass; they just don't exercise BDP. Count them apart |
 | The claim-skew fakes are v0-only by design (`served_protocol_seam_test.go:221-230`) | B | exclude them, and name them in the report |
