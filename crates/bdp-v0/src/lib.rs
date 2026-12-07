@@ -410,6 +410,9 @@ pub struct V0Scope {
 /// reference deployment is a loopback `bd serve`.
 pub const TOKEN_ENV: &str = "BDP_V0_TOKEN";
 
+/// The `User-Agent` on every request the translator sends to bd: `bdp-v0/<crate version>`.
+pub const USER_AGENT: &str = concat!("bdp-v0/", env!("CARGO_PKG_VERSION"));
+
 impl V0Scope {
     pub fn new(base: &str) -> Result<Self, BdpError> {
         let base = base.trim_end_matches('/').to_string();
@@ -421,6 +424,9 @@ impl V0Scope {
         let http = reqwest::Client::builder()
             // A redirect is answered by `settle` like any other non-2xx, never followed.
             .redirect(reqwest::redirect::Policy::none())
+            // The translator names itself to bd, so a bd-side log, proxy or test harness can tell
+            // its requests from any other client's (it does not impersonate the caller's bd).
+            .user_agent(USER_AGENT)
             .build()
             .map_err(|e| BdpError::Backend(format!("http client: {e}")))?;
         Ok(Self { base, http, token: std::env::var(TOKEN_ENV).ok().filter(|t| !t.is_empty()) })

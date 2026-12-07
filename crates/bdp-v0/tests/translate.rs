@@ -278,6 +278,9 @@ async fn round_trip_success() {
     }
     let seen = seen.lock().unwrap().clone();
     assert!(seen.head.starts_with("GET /v0/beads/issues/xx-foo HTTP/1.1\r\n"), "{}", seen.head);
+    let ua = format!("user-agent: {}\r\n", bdp_v0::USER_AGENT).to_ascii_lowercase();
+    assert!(seen.head.to_ascii_lowercase().contains(&ua), "{}", seen.head);
+    assert!(bdp_v0::USER_AGENT.starts_with("bdp-v0/"));
 }
 
 #[tokio::test]
