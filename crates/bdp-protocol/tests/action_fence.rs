@@ -5,7 +5,7 @@
 //!
 //!  1. the changefeed primitives are SERVED at their fenced paths — `GET /{channel}/-/pull` and
 //!     `POST /{channel}/-/push` (#649) — so the route witness greens once the spec-pin advances to
-//!     declare the fence. "Served" means non-404: `push` is not offered by this binding and answers
+//!     declare the fence, and the bare `/{channel}` is the channel's descriptor. "Served" means non-404: `push` is not offered by this binding and answers
 //!     405, which is a route that EXISTS and declines, not a missing route.
 //!
 //!  2. a write MINTING a bare `-` id segment is REFUSED (`reject_fence_id`), and the refusal cannot
@@ -62,9 +62,23 @@ async fn the_changefeed_is_served_at_its_fenced_path() {
                 push.body
             );
 
-            // The bare pre-#649 spelling the pinned OpenAPI still declares routes to the same feed.
+            // The bare channel path is the channel RESOURCE (#649): a `get` of its descriptor, a
+            // `rep<Channel>` of type `channel` — never the feed.
             let bare = hit(&addr, "GET", "/sys/changes", None, "").await;
-            assert_eq!(bare.status, 200, "the bare channel path still serves the feed: {}", bare.body);
+            assert_eq!(bare.status, 200, "the bare channel path serves the descriptor: {}", bare.body);
+            let rep: serde_json::Value = serde_json::from_str(&bare.body).expect("a JSON rep");
+            assert!(rep.is_object(), "a descriptor is a representation, not a feed: {rep}");
+            assert_eq!(rep["id"]["id"], "sys/changes", "{rep}");
+            assert_eq!(rep["type"], "channel", "{rep}");
+            assert_eq!(rep["storageClass"], "intrinsic", "{rep}");
+            assert_eq!(rep["body"]["direction"], "source", "{rep}");
+            assert_eq!(rep["body"]["memberName"], "sys/changes", "{rep}");
+            assert_eq!(rep["body"]["pullSchema"]["kind"], "json-type", "{rep}");
+            assert!(rep["body"].get("pushSchema").is_none(), "a source has no pushSchema: {rep}");
+
+            // And the bare path is no longer a write surface: there is no `POST /{id}`.
+            let bare_post = hit(&addr, "POST", "/sys/changes", Some("application/json"), "").await;
+            assert_eq!(bare_post.status, 404, "POST to the bare channel path is no route: {}", bare_post.body);
 
             // A fenced pull/push on an unknown channel is a 404 — not a pull of this feed under a
             // different name.

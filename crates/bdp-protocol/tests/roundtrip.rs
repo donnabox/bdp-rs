@@ -396,7 +396,7 @@ async fn pull_reads_the_changefeed_and_refuses_a_stream_nobody_declared() {
             .iter()
             .map(|r| serde_json::from_slice(&r.0).expect("each pulled item is one JSON event"))
             .collect();
-        let served = raw(&host, "GET", "/sys/changes", None, "").await;
+        let served = raw(&host, "GET", "/sys/changes/-/pull", None, "").await;
         assert_eq!(served.status, 200, "the changefeed route still serves the feed");
         let served = served.json();
         assert_eq!(
@@ -674,11 +674,11 @@ async fn an_unoffered_primitive_says_capability_not_supported() {
         // left it too once the binding took on answering `stdlib/reflect` for every scope
         // (gastownhall/bdp#687) — `call` is now OFFERED everywhere, so an op that resolves to
         // nothing faults 404 (unresolvable operation), not 405, and `call` is no longer an
-        // un-offered primitive. What remains is the changefeed (`/sys/changes`), a channel surface
+        // un-offered primitive. What remains is `push` on the changefeed (`/sys/changes/-/push`), a channel surface
         // no store here offers. `apply` and `resolve` are absent from this list because they are
         // absent from §3.3 — they have no route to refuse.
         for (method, target) in [
-            ("POST", "/sys/changes"),
+            ("POST", "/sys/changes/-/push"),
         ] {
             let r = raw(&host, method, target, Some("application/json"), "{}").await;
             // 405, not 501: D.8's own 405 line is "pull / push on the wrong channel direction;
@@ -1201,7 +1201,7 @@ async fn a_selector_is_refused_on_every_read_that_advertises_none() {
         // before: `export` and `revisions` refused while `/sys/changes` silently dropped the
         // parameter, so a caller's projection vanished without an error. One table, so the next
         // read added here has an obvious precedent to match.
-        for target in ["/-/export?select=/body", "/s1/-/revisions?select=/body", "/sys/changes?select=/body"] {
+        for target in ["/-/export?select=/body", "/s1/-/revisions?select=/body", "/sys/changes/-/pull?select=/body"] {
             let r = raw(&host, "GET", target, None, "").await;
             assert_eq!(r.status, 400, "{target} must refuse a selector: {:?}", r.json());
             assert_eq!(r.code(), "invalid-parameter", "{target}");
@@ -1222,7 +1222,7 @@ async fn a_selector_is_refused_on_every_read_that_advertises_none() {
 
         // And each still works WITHOUT one — a guard that refused everything would satisfy the
         // loop above while breaking the route.
-        for target in ["/-/export", "/s1/-/revisions", "/sys/changes"] {
+        for target in ["/-/export", "/s1/-/revisions", "/sys/changes/-/pull"] {
             assert_eq!(raw(&host, "GET", target, None, "").await.status, 200, "{target}");
         }
     })
@@ -1357,7 +1357,7 @@ async fn export_rejects_an_ordinal_resume_at_every_transport() {
         // ...while the changefeed, the one reader for which an ordinal IS the coordinate, still
         // takes it. A rule applied to every read would have broken `pull`, which is the whole
         // distinction #470 draws.
-        assert_eq!(raw(&host, "GET", "/sys/changes?from=1", None, "").await.status, 200);
+        assert_eq!(raw(&host, "GET", "/sys/changes/-/pull?from=1", None, "").await.status, 200);
     })
     .await;
 }
@@ -1608,9 +1608,9 @@ async fn an_unoffered_primitive_is_405_with_its_code_not_405_alone() {
         // primitive AND "pull / push on the wrong channel direction" — so a client that read 405
         // alone as "not offered" would turn a pushed-to-a-source-channel fault into "this scope
         // has no push", hiding a caller's mistake as a capability gap.
-        // `/sys/changes` (the changefeed) carries this check: `call` can no longer, since the
+        // `push` on the changefeed (`/sys/changes/-/push`) carries this check: `call` can no longer, since the
         // binding offers it everywhere via `stdlib/reflect` (gastownhall/bdp#687).
-        let r = raw(&host, "POST", "/sys/changes", Some("application/json"), "{}").await;
+        let r = raw(&host, "POST", "/sys/changes/-/push", Some("application/json"), "{}").await;
         assert_eq!(r.status, 405);
         assert_eq!(r.code(), "capability-not-supported");
         let v: Value = r.json();

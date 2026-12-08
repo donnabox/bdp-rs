@@ -107,16 +107,16 @@ struct RouteGap {
 /// while the bdp-rs `/-/` fence implementation was still missing: the subject served the pre-fence
 /// bare `/{channel}` and would have 404'd the fenced path the moment the spec-pin advanced past
 /// #649. The fence impl has now LANDED (bdp-rs: `route::parse` routes `GET /{channel}/-/pull` and
-/// `POST /{channel}/-/push`, verified by `tests/action_fence.rs`), so the subject serves BOTH the
-/// bare path the pinned OpenAPI still declares AND the fenced path `main` declares — the witness
-/// reports SERVED either way. With the gaps gone, CI passes `--strict-routes`, so any FUTURE route
-/// divergence (a primitive the OpenAPI declares but the subject 404s) is fatal, not forgiven.
+/// `POST /{channel}/-/push`, verified by `tests/action_fence.rs`), and the bare `/{channel}` is no
+/// longer the feed: it is a `get` of the channel's descriptor (`rep<Channel>`), as #649 says. With
+/// the gaps gone, CI passes `--strict-routes`, so any FUTURE route divergence (a primitive the
+/// OpenAPI declares but the subject 404s) is fatal, not forgiven.
 ///
-/// NOTE ON THE PIN: at the current pin (`scripts/spec-pin`, pre-#649) the witness probes the BARE
-/// path, so strict asserts the bare path is served; once the pin advances to a rev declaring the
-/// fence, the same strict run asserts the FENCED path. Both are green against this subject because
-/// the fence impl serves both. Do NOT re-add an entry to silence a real future divergence — fix the
-/// route, exactly as the EXEMPTIONS tombstone above warns.
+/// NOTE ON THE PIN: `scripts/spec-pin` is at `893a9ed6` (gastownhall/bdp main with #649 and #653),
+/// which declares the fenced paths, so strict asserts the FENCED path. A pin older than #649 would
+/// probe the bare `POST /{channel}` for push and find it 404 — correctly, since that route is
+/// retired. Do NOT re-add an entry to silence a real future divergence — fix the route, exactly as
+/// the EXEMPTIONS tombstone above warns.
 const ROUTE_GAPS: &[RouteGap] = &[];
 
 /// The well-known changefeed channel. It is guaranteed to exist, so a 404 at its declared pull/push

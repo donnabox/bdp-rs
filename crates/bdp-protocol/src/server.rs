@@ -180,7 +180,8 @@ impl<S: BdpScope> Server<S> {
             Route::Import => self.do_import(&req).await,
 
             // ---- the changefeed channel ----
-            Route::Pull => self.do_changes(&req).await,
+            Route::ChangefeedDescriptor => self.do_changefeed_descriptor(),
+            Route::Pull(channel) => self.do_pull(&req, &channel).await,
             Route::Push => not_offered("push is not offered by this binding"),
 
             // ---- operations ----
@@ -468,6 +469,39 @@ impl<S: BdpScope> Server<S> {
         HttpResponse::json(200, serde_json::to_vec(&rep).unwrap())
     }
 
+    /// `GET /sys/changes` — a `get` of the changefeed's DESCRIPTOR, the `rep<Channel>` the spec
+    /// places at that id ("the changefeed at `/sys/changes` (type `channel`)", core.lumen
+    /// `Authority` FIXED CORE TYPE PATHS). gastownhall/bdp#649 moved the feed itself onto the fence
+    /// (`/sys/changes/-/pull`), which leaves the bare path an ordinary `get`.
+    ///
+    /// The binding answers it, like `/sys/capabilities`: the stores hold no descriptor bead. It is
+    /// served only when the scope offers the changefeed (`pull` or `changes` advertised); a scope
+    /// without one has no channel there, so 404, the same answer `/sys/changes/-/pull` would give.
+    ///
+    /// READINGS (each recorded in the PR, none settled by the spec):
+    /// * `memberName` is `sys/changes`, the channel's path in the scope's namespace; there is no
+    ///   `packageAuthority` (the core authority has no URL this binding could cite). The envelope
+    ///   omits `authority` for the same reason, as `/sys/capabilities` does.
+    /// * `pullSchema` names core's `ChangeEvent` through the `JsonType` escape by URL (core.schema.json
+    ///   pinned at the bdp commit this binding implements), because a structural `BeadSchema` for
+    ///   ChangeEvent would be invented here and `Ref` is `ref<T>`, not a type citation.
+    /// * `retention` is `forever`: no store here trims its feed (their `cursor-expired` is an
+    ///   unknown cursor, not a floor). `cardinality` is `broadcast`: every reader sees every event.
+    fn do_changefeed_descriptor(&self) -> HttpResponse {
+        let offers_feed = self
+            .scope
+            .capabilities()
+            .iter()
+            .any(|c| matches!(c, p::PrimitiveCapabilities::Pull(_) | p::PrimitiveCapabilities::Changes(_)));
+        if !offers_feed {
+            return problem_response(&p::BdpError::NotFound(p::ResourceId::head(
+                p::Scope::This,
+                p::Id(p::CHANGEFEED_ID.into()),
+            )));
+        }
+        HttpResponse::json(200, serde_json::to_vec(&changefeed_descriptor()).unwrap())
+    }
+
     /// `GET /bdp/openapi` — the static contract. This binding does not ship the generated document
     /// (it is projected from core.lumen by the spec toolchain, not written here).
     ///
@@ -619,7 +653,22 @@ impl<S: BdpScope> Server<S> {
         }
     }
 
-    /// `GET /sys/changes` — the built-in changefeed, read as `pull` over a channel resource.
+    /// `GET /{channel}/-/pull` (gastownhall/bdp#649). This binding's only channel is the
+    /// changefeed; any other id is no pullable channel, and the store says which kind of absent:
+    /// retired → its 410, anything else (nothing there, or a non-channel resource) → 404, per the
+    /// 2026-11-26/27 channel rulings.
+    async fn do_pull(&self, req: &HttpRequest, channel: &str) -> HttpResponse {
+        if channel == p::CHANGEFEED_ID {
+            return self.do_changes(req).await;
+        }
+        let rid = p::ResourceId::head(p::Scope::This, p::Id(channel.into()));
+        match self.scope.get(&rid, None).await {
+            Err(e @ p::BdpError::Erased { .. }) => problem_response(&e),
+            _ => problem_response(&p::BdpError::NotFound(rid)),
+        }
+    }
+
+    /// `GET /sys/changes/-/pull` — the built-in changefeed, read as `pull` over a channel resource.
     ///
     /// `?select=` is REFUSED, and before this it was silently dropped: this handler passed `None`
     /// for the selector unconditionally, so a caller's projection never reached the scope and
@@ -2045,4 +2094,28 @@ mod tests {
             );
         }
     }
+}
+
+/// The bdp commit whose core.schema.json the changefeed descriptor's `pullSchema` cites.
+pub const CORE_SCHEMA_URL: &str =
+    "https://raw.githubusercontent.com/gastownhall/bdp/893a9ed63bab6a050cbb28f0b148769e12a7788c/specs/generated/schema/core.schema.json";
+
+/// The changefeed's `rep<Channel>` (see [`Server::do_changefeed_descriptor`] for the readings).
+pub fn changefeed_descriptor() -> serde_json::Value {
+    serde_json::json!({
+        "id": crate::wire::WireResourceId::well_known(p::CHANGEFEED_ID),
+        "type": "channel",
+        "storageClass": "intrinsic",
+        "body": {
+            "memberName": p::CHANGEFEED_ID,
+            "pullSchema": {
+                "kind": "json-type",
+                "jsonSchema": { "kind": "url", "url": CORE_SCHEMA_URL },
+                "id": "#/$defs/ChangeEvent"
+            },
+            "direction": "source",
+            "retention": "forever",
+            "cardinality": "broadcast"
+        }
+    })
 }

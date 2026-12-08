@@ -39,9 +39,14 @@ pub enum Route {
     Delete(String),    // DELETE /{id}
     Revisions(String), // GET    /{id}/-/revisions
 
-    // ---- the changefeed channel (a `/sys` noun root, not an action) ----
-    Pull, // GET  /sys/changes
-    Push, // POST /sys/changes
+    // ---- the changefeed channel ----
+    /// `GET /sys/changes` — a `get` of the changefeed's own descriptor bead (`rep<Channel>`). The
+    /// bare channel path is the RESOURCE, not its feed (gastownhall/bdp#649).
+    ChangefeedDescriptor,
+    /// `GET /{channel}/-/pull`. Carries the channel so an absent one 404s and a RETIRED one 410s
+    /// (the 2026-11-26 channel ruling), which only resolving the id can tell apart.
+    Pull(String),
+    Push, // POST /sys/changes/-/push
 
     // ---- scope-level actions (empty left side of the fence) ----
     Create, // POST /-/create
@@ -78,8 +83,8 @@ const FENCE: &str = "/-/";
 /// The one changefeed channel this binding serves. `pull`/`push` on the fence are the channel
 /// primitives, and `{channel}` is the resource on the LEFT of the fence; this binding has exactly
 /// one such channel, so a fenced `pull`/`push` on any other left side is unroutable (404), not a
-/// pull of this feed under a different name. Shared with the bare `/sys/changes` arm so the two
-/// spellings of the one channel never drift.
+/// pull of this feed under a different name. Shared with the bare `/sys/changes` descriptor arm so
+/// the channel's resource and its feed name the same id.
 pub(crate) const CHANGEFEED_CHANNEL: &str = "sys/changes";
 
 /// The CLOSED action set to the right of the fence. Fence-free by construction, and closed so an
@@ -120,16 +125,12 @@ pub fn parse(method: &str, raw_path: &str) -> Route {
         ("GET", "bdp/openapi") => return Route::OpenApi,
         _ => {}
     }
-    // The changefeed, reachable at the bare channel path (`GET/POST /{channel}`, the pre-#649
-    // spelling the pinned OpenAPI still declares) as well as on the fence above. Kept as an alias so
-    // both the pinned and the post-#649 wire route to the one feed; whether #649 RETIRES the bare
-    // spelling is a wire-semantics call for the spec owner, left open here.
-    if p == CHANGEFEED_CHANNEL {
-        match method {
-            "GET" => return Route::Pull,
-            "POST" => return Route::Push,
-            _ => {}
-        }
+    // The bare changefeed path is a `get` of the channel's DESCRIPTOR (`rep<Channel>`), not its
+    // feed: #649 moved pull/push onto the fence, which leaves `/{channel}` an ordinary id. The
+    // binding answers it (the stores hold no descriptor), so it gets its own route. Any other
+    // method falls through to the id space below like every other id under the reserved root.
+    if p == CHANGEFEED_CHANNEL && method == "GET" {
+        return Route::ChangefeedDescriptor;
     }
     // `/bdp/*` holds static artifacts only — nothing else under it is a resource.
     if p == "bdp" || p.starts_with("bdp/") {
@@ -158,15 +159,14 @@ fn parse_action(method: &str, left: &str, action: &str) -> Route {
             _ => Route::Unroutable,
         };
     }
-    // The changefeed primitives ride the fence with the CHANNEL on the left (#649). This binding
-    // serves exactly one channel, so pull/push resolve only for it; any other left side is an
-    // unknown channel — a 404, not a pull of this feed under a different name.
-    if left == CHANGEFEED_CHANNEL {
-        match (method, action) {
-            ("GET", "pull") => return Route::Pull,
-            ("POST", "push") => return Route::Push,
-            _ => {}
-        }
+    // The changefeed primitives ride the fence with the CHANNEL on the left (#649). `pull` carries
+    // its channel to the server, which serves the changefeed and answers 404/410 for any other id
+    // (it must resolve the id to tell absent from retired). `push` is not offered by this binding,
+    // so it routes only for the changefeed, where it declines 405; elsewhere it is a 404.
+    match (method, action) {
+        ("GET", "pull") => return Route::Pull(left.to_string()),
+        ("POST", "push") if left == CHANGEFEED_CHANNEL => return Route::Push,
+        _ => {}
     }
     // Resource-level actions carry the id on the left.
     match (method, action) {
@@ -256,16 +256,17 @@ mod tests {
     }
 
     #[test]
-    fn the_changefeed_rides_the_fence_and_keeps_its_bare_alias() {
+    fn the_changefeed_rides_the_fence_and_its_bare_path_is_the_descriptor() {
         // #649 moved pull/push onto the fence with the CHANNEL on the left.
-        assert_eq!(parse("GET", "/sys/changes/-/pull"), Route::Pull);
+        assert_eq!(parse("GET", "/sys/changes/-/pull"), Route::Pull("sys/changes".into()));
         assert_eq!(parse("POST", "/sys/changes/-/push"), Route::Push);
-        // The pre-fence bare spelling the pinned OpenAPI still declares resolves to the same feed.
-        assert_eq!(parse("GET", "/sys/changes"), Route::Pull);
-        assert_eq!(parse("POST", "/sys/changes"), Route::Push);
-        // pull/push are closed to the one channel: another left side is an unknown channel (404),
-        // never a pull of this feed under a different name.
-        assert_eq!(parse("GET", "/other/-/pull"), Route::Unroutable);
+        // The bare channel path is the channel RESOURCE: GET reads its descriptor, and POST is
+        // no route at all (there is no `POST /{id}`).
+        assert_eq!(parse("GET", "/sys/changes"), Route::ChangefeedDescriptor);
+        assert_eq!(parse("POST", "/sys/changes"), Route::Unroutable);
+        // pull carries ANY channel to the server, which resolves it (absent 404, retired 410) and
+        // never reads this feed under a different name; push is closed to the changefeed.
+        assert_eq!(parse("GET", "/other/-/pull"), Route::Pull("other".into()));
         assert_eq!(parse("POST", "/other/-/push"), Route::Unroutable);
         // Wrong direction on the fence is unroutable, not a fallback.
         assert_eq!(parse("POST", "/sys/changes/-/pull"), Route::Unroutable);
@@ -280,9 +281,9 @@ mod tests {
         assert_eq!(parse("GET", "/"), Route::ServiceDescriptor);
         assert_eq!(parse("GET", "/sys/capabilities"), Route::Capabilities);
         assert_eq!(parse("GET", "/bdp/openapi"), Route::OpenApi);
-        // The changefeed is a `/sys` RESOURCE read with pull/push, not an action.
-        assert_eq!(parse("GET", "/sys/changes"), Route::Pull);
-        assert_eq!(parse("POST", "/sys/changes"), Route::Push);
+        // The changefeed is a `/sys` RESOURCE: a bare GET reads its descriptor; its feed is on the
+        // fence (`/sys/changes/-/pull`).
+        assert_eq!(parse("GET", "/sys/changes"), Route::ChangefeedDescriptor);
         // `/bdp/*` is static artifacts only.
         assert_eq!(parse("GET", "/bdp/anything-else"), Route::Unroutable);
         // A `/sys` bead that is not a well-known route is still an ordinary resource read.
