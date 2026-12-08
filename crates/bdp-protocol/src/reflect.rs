@@ -1,7 +1,7 @@
 //! `call stdlib/reflect` — the stdlib member-introspection op, answered by the binding for every
 //! scope it serves.
 //!
-//! Shaped after the reflection design in gastownhall/bdp#653 (draft, `rachel/reflection-beadtype`):
+//! Follows gastownhall/bdp#653 ("BDP Reflection V1", merged to bdp main at 893a9ed6):
 //! `docs/design/reflection-beadtype.md` §0/§6 and the `reflect` op in
 //! `specs/src/packs/stdlib/stdlib.lumen` §3.6:
 //!
@@ -9,8 +9,8 @@
 //! fn reflect(authority?: Authority, memberType?: "type" | "operation" | "channel") -> [ PackageMember ]
 //! ```
 //!
-//! Served here before that spec lands — a liberty recorded on gastownhall/bdp#687, with every
-//! reading of an ambiguity below.
+//! The readings of its ambiguities are listed below; they were first recorded on
+//! gastownhall/bdp#687, when this was served ahead of the spec.
 //!
 //! THE SHAPE (through the ordinary `call` route `POST /stdlib/reflect/-/call`):
 //!
