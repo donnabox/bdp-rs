@@ -338,10 +338,13 @@ fn upstream(v0_status: u16, title: &str, payload: &serde_json::Value) -> BdpErro
 // ---- reflection: the table as core.lumen#Operation descriptors -------------------------------
 
 /// The BeadSchema wire form for "any value": the table records no parameter types (the typed
-/// schemas come later from the OpenAPI → Lumen translator), so `JsonSchema { text: "{}" }` — the
-/// empty schema, which every value satisfies — is the one arm that claims nothing false.
-const ANY_SCHEMA: &str = r#"{"kind":"json-schema","text":"{}"}"#;
-const ANY_ARRAY_SCHEMA: &str = r#"{"kind":"array","element":{"kind":"json-schema","text":"{}"}}"#;
+/// schemas come later from the OpenAPI → Lumen translator), so `JsonType { jsonSchema: Inline
+/// { text: "{}" } }` — the empty JSON Schema, which every value satisfies — is the one arm that
+/// claims nothing false (core.lumen#BeadSchema at gastownhall/bdp#653). No v0 parameter is a
+/// `ref<T>`, so none uses the `Ref` arm.
+const ANY_SCHEMA: &str = r#"{"kind":"json-type","jsonSchema":{"kind":"inline","text":"{}"}}"#;
+const ANY_ARRAY_SCHEMA: &str =
+    r#"{"kind":"array","element":{"kind":"json-type","jsonSchema":{"kind":"inline","text":"{}"}}}"#;
 
 /// The `packageAuthority` of every v0 operation: bd's v0 API, named by its defining document — the
 /// OpenAPI file in gastownhall/beads — pinned at the vendored commit (`spec/PIN`). The URL is the

@@ -58,6 +58,11 @@ pub const STDLIB_AUTHORITY_URL: &str =
 pub const ARG_MEMBER_TYPE: &str = "memberType";
 pub const ARG_AUTHORITY: &str = "authority";
 
+/// The BeadSchema wire form for "any value" (gastownhall/bdp#653): `JsonType { jsonSchema: Inline
+/// { text: "{}" } }`, internally tagged with kebab-case `kind`s. Replaces the pre-#653
+/// `{"kind":"json-schema","text":"{}"}`, which no longer parses as a BeadSchema.
+pub const ANY_SCHEMA: &str = r#"{"kind":"json-type","jsonSchema":{"kind":"inline","text":"{}"}}"#;
+
 fn raw(s: &'static str) -> p::RawJson {
     p::RawJson(Bytes::from_static(s.as_bytes()))
 }
@@ -75,9 +80,10 @@ pub fn reflect_decl() -> p::OperationDecl {
             p::ParameterDecl {
                 name: ARG_AUTHORITY.to_string(),
                 // `Authority` is a structural alias (= ResourceRef) with no nominal TypeRef to
-                // cite, and a BeadSchema for it would be invented here; the empty schema claims
-                // nothing false.
-                ty: raw(r#"{"kind":"json-schema","text":"{}"}"#),
+                // cite, and a BeadSchema for it would be invented here; the empty JSON Schema,
+                // carried inline through the `JsonType` escape (core.lumen#BeadSchema), claims
+                // nothing false. Not `Ref`: that arm is `ref<T>`, and `authority` is not a ref.
+                ty: raw(ANY_SCHEMA),
                 required: Some(false),
             },
             p::ParameterDecl {
@@ -288,7 +294,7 @@ mod tests {
                 "memberName": "reflect",
                 "signature": {
                     "parameters": [
-                        { "name": "authority", "type": {"kind": "json-schema", "text": "{}"}, "required": false },
+                        { "name": "authority", "type": {"kind": "json-type", "jsonSchema": {"kind": "inline", "text": "{}"}}, "required": false },
                         { "name": "memberType", "type": {"kind": "union", "options": [
                             {"kind": "literal", "value": "type"},
                             {"kind": "literal", "value": "operation"},

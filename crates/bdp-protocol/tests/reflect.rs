@@ -96,6 +96,27 @@ async fn reflect_over_v0_lists_every_callable_v0_operation_after_itself() {
             .unwrap_or_else(|| panic!("getIssue declares `id`: {get_issue}"));
         assert_eq!(id_param["required"], true, "a path parameter is required: {id_param}");
 
+        // THE #653 SPELLINGS. Every parameter type is a BeadSchema in its post-#653 wire form:
+        // the any-value type is `JsonType { jsonSchema: Inline { text: "{}" } }`, an array param is
+        // `Array { element: <that> }`. The pre-#653 `{"kind":"json-schema","text":"{}"}` is gone,
+        // and no v0 parameter is a `ref<T>`, so the `Ref` arm never appears.
+        let any = json!({"kind": "json-type", "jsonSchema": {"kind": "inline", "text": "{}"}});
+        let any_array = json!({"kind": "array", "element": any.clone()});
+        let (mut scalars, mut arrays) = (0, 0);
+        for m in &items[1..] {
+            for p in m["signature"]["parameters"].as_array().unwrap() {
+                if p["type"] == any {
+                    scalars += 1;
+                } else if p["type"] == any_array {
+                    arrays += 1;
+                } else {
+                    panic!("{}.{} has a type outside the #653 any-value spellings: {p}", m["memberName"], p["name"]);
+                }
+            }
+        }
+        assert!(scalars > 0 && arrays > 0, "both spellings are exercised ({scalars} scalar, {arrays} array)");
+        assert!(!v.to_string().contains("json-schema"), "the retired `json-schema` kind must not appear: {v}");
+
         let create = items.iter().find(|i| i["memberName"] == "createIssue").unwrap();
         assert!(create.get("safe").is_none(), "a POST's safety is unknown, so absent: {create}");
 
