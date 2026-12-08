@@ -248,8 +248,12 @@ impl<S: BdpScope> Server<S> {
         let is_reflect = op.trim_matches('/') == crate::reflect::REFLECT_OP;
         let call_caps = match advertised {
             Some(cc) => cc,
-            None if is_reflect => p::CallCaps { async_supported: false },
-            None => return not_offered("call is not offered by this scope"),
+            // `call` is ALWAYS advertised by this binding — it answers `stdlib/reflect` for every
+            // scope it serves (see `do_capabilities`), so it is never un-offered and 405
+            // `capability-not-supported` would contradict the catalogue. Over a scope with no
+            // `call` of its own, reflect is the one op that resolves; any other op falls through
+            // to `scope_call` and faults there as an unresolvable operation (404), not 405.
+            None => p::CallCaps { async_supported: false },
         };
 
         // ---- the Request, checked against core.lumen#Request's REQUIRED members ----
@@ -316,7 +320,13 @@ impl<S: BdpScope> Server<S> {
         Ok(match self.scope.call(&rid, request).await {
             Err(e) => return Err(problem_response(&e)),
             Ok(res) if res.not_implemented => {
-                return Err(not_offered("call is advertised but not implemented by this scope"))
+                // `call` is advertised at this binding (it serves `stdlib/reflect`), so an
+                // operation the scope resolves to nothing is an UNRESOLVABLE OPERATION — a
+                // pre-dispatch 404, NOT 405 `capability-not-supported`, which would contradict the
+                // advertisement. (core.lumen call-dispatch: an operation that resolves to nothing
+                // faults as a bare Problem.) 404 decodes client-side to `NotFound`, an answer, not
+                // the `not_implemented` signal (405 + `capability-not-supported`).
+                return Err(problem_response(&p::BdpError::NotFound(rid.clone())))
             }
             Ok(res) => match res.value {
                 Some(o) => o,

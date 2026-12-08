@@ -150,7 +150,7 @@ async fn a_pre_dispatch_failure_is_a_bare_problem_with_no_outcome() {
 }
 
 #[tokio::test]
-async fn discovery_always_advertises_call_and_a_scope_without_it_refuses_every_other_op() {
+async fn discovery_always_advertises_call_and_an_unresolvable_op_faults_not_found() {
     with_server(EchoScope, |h| async move {
         let caps = get_json(&h, "/sys/capabilities").await;
         assert_eq!(caps["body"]["core"]["call"], json!({"async": false}), "{caps}");
@@ -161,9 +161,13 @@ async fn discovery_always_advertises_call_and_a_scope_without_it_refuses_every_o
         // every scope, so `call` is advertised even over inmem, which has no `call` of its own.
         let caps = get_json(&h, "/sys/capabilities").await;
         assert_eq!(caps["body"]["core"]["call"], json!({"async": false}), "{caps}");
-        // ...and every op path but reflect still refuses, exactly as before.
+        // ...so `call` IS offered, and an op that resolves to nothing is an UNRESOLVABLE OPERATION
+        // — a pre-dispatch 404 `resource-not-found` (core.lumen#call dispatch rule: 404 unresolvable
+        // operation), NOT 405 `capability-not-supported`, which the spec reserves for a primitive a
+        // scope does not offer at all. Asserting 405 here was the contradiction the conformance
+        // grid's `advertised ⟹ implemented: Call` probe caught.
         let (st, v) = post(&h, "/echo/x/-/call", REQ).await;
-        assert_eq!((st, v["code"].as_str()), (405, Some("capability-not-supported")), "{v}");
+        assert_eq!((st, v["code"].as_str()), (404, Some("resource-not-found")), "{v}");
     })
     .await;
 }
@@ -220,11 +224,20 @@ async fn remote_scope_round_trips_every_arm() {
 }
 
 #[tokio::test]
-async fn remote_scope_refuses_call_locally_when_discovery_did_not_advertise_it() {
+async fn remote_scope_maps_an_unresolvable_call_op_to_not_found() {
     with_server(InMemScope::new("t"), |h| async move {
+        // The binding advertises `call` (it serves reflect), so the client never sees
+        // `not_implemented` for `call` here — that signal (405 `capability-not-supported`) is
+        // reserved for a primitive a scope does not offer at all. An op that resolves to nothing
+        // is a pre-dispatch 404, which `RemoteScope.call` surfaces (like every call fault) as
+        // `BdpError::Upstream`, preserving the status and Core code verbatim — an answer, not the
+        // not-implemented signal (core.lumen#call dispatch rule).
         let remote = RemoteScope::connect(h).await.expect("connect");
         let r = remote.call(&op("echo/x"), request(json!({"arguments":[],"idempotencyKey":"k"}))).await;
-        assert!(r.unwrap().not_implemented, "un-advertised call is the not-implemented signal");
+        assert!(
+            matches!(r, Err(p::BdpError::Upstream { status: 404, code: "resource-not-found", .. })),
+            "unresolvable call op must fault 404 resource-not-found, got {r:?}"
+        );
     })
     .await;
 }
