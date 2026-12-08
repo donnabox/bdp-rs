@@ -950,8 +950,11 @@ impl BdpScope for RemoteScope {
     /// Added for the v0 bridge (2026-12-06; donnabox/bdp-rs docs/bridge/03).
     ///
     /// SENT ONLY WHEN DISCOVERY ADVERTISED `call` — otherwise refused locally with the
-    /// not-implemented signal, as every other un-advertised primitive is. That is what keeps `bdp
-    /// call` against an `inmem` scope at exit 3 without a round trip.
+    /// not-implemented signal, as every other un-advertised primitive is. This binding advertises
+    /// `call` for every scope it serves (it answers `stdlib/reflect`; see the server's
+    /// `do_capabilities`), so against it the op is always sent and a scope that has no such op
+    /// faults 404 `resource-not-found` (exit 4), NOT the old local exit-3 refusal. The guard below
+    /// still protects against a foreign peer that genuinely does not offer `call`.
     ///
     /// THE ARM IS READ FROM `outcome.kind`, NEVER FROM THE STATUS (core.lumen#Outcome: "a reader
     /// never infers the arm from the status alone"). A 409 is not assumed to be `failure`, nor a

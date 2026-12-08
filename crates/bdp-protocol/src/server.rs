@@ -217,10 +217,13 @@ impl<S: BdpScope> Server<S> {
     /// Added for the v0 bridge (2026-12-06; donnabox/bdp-rs docs/bridge/02). The shape, from
     /// core.lumen#call / #Request / #Reply / #Outcome:
     ///
-    ///   * PRE-dispatch failures are a BARE Problem with no `Outcome`: a scope that does not
-    ///     advertise `call` (405 `capability-not-supported`, exactly as before this route existed),
-    ///     a body that is not a `Request` (400 `malformed-request`), `async` asked of a sync-only
-    ///     scope (400 `invalid-parameter`, core.lumen#CallCaps), and any `Err` the scope returns.
+    ///   * PRE-dispatch failures are a BARE Problem with no `Outcome`: an operation that resolves
+    ///     to nothing (404 `resource-not-found` — this binding advertises `call` for EVERY scope,
+    ///     since it serves `stdlib/reflect`, so a missing op is an unresolvable operation and never
+    ///     405 `capability-not-supported`, which is reserved for a primitive a scope does not offer
+    ///     at all), a body that is not a `Request` (400 `malformed-request`), `async` asked of a
+    ///     sync-only scope (400 `invalid-parameter`, core.lumen#CallCaps), and any `Err` the scope
+    ///     returns.
     ///   * POST-dispatch, the `Reply` envelope `{outcome, cause, callId}` with the outcome
     ///     INTERNALLY TAGGED by `kind`, at the status core aligns to it: `success` 200, `failure`
     ///     409, `fault` the Problem's own status.

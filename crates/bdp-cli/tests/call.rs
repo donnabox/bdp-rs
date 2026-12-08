@@ -103,10 +103,19 @@ fn bdp_call_round_trips_through_serve_and_connect() {
 }
 
 #[test]
-fn bdp_call_against_a_scope_without_call_still_exits_3() {
+fn bdp_call_against_a_scope_without_the_op_faults_not_found_exit_4() {
+    // The binding advertises `call` for EVERY scope — it answers `stdlib/reflect` everywhere
+    // (gastownhall/bdp#687) — so a scope that has no `echo/x` is not "call not offered" (the old
+    // 501 → exit 3 path, which required an UNadvertised primitive). The operation simply resolves
+    // to nothing: a pre-dispatch bare Problem, 404 `resource-not-found` (core.lumen call-dispatch),
+    // which §10 maps to exit 4 — identical to the `nope/x` case above.
     let h = connected("inmem", &serve(InMemScope::new("t")));
     let o = bdp(&h, &["call", "echo/x", "--arg", "a=1"]);
-    assert_eq!(o.status.code(), Some(3), "stderr: {}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(o.status.code(), Some(4), "stderr: {}", String::from_utf8_lossy(&o.stderr));
+    assert!(o.stdout.is_empty(), "a bare Problem prints no outcome");
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(!err.contains("kind"), "a bare Problem claims no arm: {err}");
+    assert!(err.contains("404 resource-not-found"), "stderr: {err}");
 }
 
 /// `bdp call stdlib/reflect --arg memberType=operation` — the binding's reflect (gastownhall/bdp#653
