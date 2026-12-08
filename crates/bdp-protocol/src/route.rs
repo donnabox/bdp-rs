@@ -13,8 +13,10 @@
 //!   * NOUN ROOTS — `/sys/*` are in-band system RESOURCES (get-addressable beads: `/sys/changes`,
 //!     `/sys/capabilities`, `/sys/aliases/*`); `/bdp/*` are the protocol's own fixed routes.
 //!   * the ACTION FENCE `/-/` — `/{id}/-/revisions`, `/{opPath}/-/call`,
-//!     `/{asyncResultId}/-/cancel`; at the scope root the left side is empty, giving `/-/list`,
-//!     `/-/create`, `/-/export`, `/-/import`.
+//!     `/{asyncResultId}/-/cancel`, and the changefeed primitives `/{channel}/-/pull`,
+//!     `/{channel}/-/push` (gastownhall/bdp#649 moved these off the bare `/{channel}` onto the
+//!     fence); at the scope root the left side is empty, giving `/-/list`, `/-/create`, `/-/export`,
+//!     `/-/import`.
 //!
 //! The PARSE RULE is normative and this module implements it exactly: match the fence on the RAW
 //! path (PRE-decode) as the LAST `/-/`, then validate the right side against a CLOSED, fence-free
@@ -73,11 +75,18 @@ pub enum SpillOp {
 /// The fence: a bare `-` path segment.
 const FENCE: &str = "/-/";
 
+/// The one changefeed channel this binding serves. `pull`/`push` on the fence are the channel
+/// primitives, and `{channel}` is the resource on the LEFT of the fence; this binding has exactly
+/// one such channel, so a fenced `pull`/`push` on any other left side is unroutable (404), not a
+/// pull of this feed under a different name. Shared with the bare `/sys/changes` arm so the two
+/// spellings of the one channel never drift.
+pub(crate) const CHANGEFEED_CHANNEL: &str = "sys/changes";
+
 /// The CLOSED action set to the right of the fence. Fence-free by construction, and closed so an
 /// unrecognized action 404s instead of being read as part of an id.
 const ACTIONS: &[&str] = &[
     "revisions", "call", "cancel", "create", "list", "export", "import", "get", "put", "patch",
-    "delete",
+    "delete", "pull", "push",
 ];
 
 /// Parse `(method, raw_path)` into a route. `raw_path` is the request target's path component
@@ -109,9 +118,18 @@ pub fn parse(method: &str, raw_path: &str) -> Route {
         // The `/sys` and `/bdp` noun roots, which are reserved first path segments.
         ("GET", "sys/capabilities") => return Route::Capabilities,
         ("GET", "bdp/openapi") => return Route::OpenApi,
-        ("GET", "sys/changes") => return Route::Pull,
-        ("POST", "sys/changes") => return Route::Push,
         _ => {}
+    }
+    // The changefeed, reachable at the bare channel path (`GET/POST /{channel}`, the pre-#649
+    // spelling the pinned OpenAPI still declares) as well as on the fence above. Kept as an alias so
+    // both the pinned and the post-#649 wire route to the one feed; whether #649 RETIRES the bare
+    // spelling is a wire-semantics call for the spec owner, left open here.
+    if p == CHANGEFEED_CHANNEL {
+        match method {
+            "GET" => return Route::Pull,
+            "POST" => return Route::Push,
+            _ => {}
+        }
     }
     // `/bdp/*` holds static artifacts only — nothing else under it is a resource.
     if p == "bdp" || p.starts_with("bdp/") {
@@ -139,6 +157,16 @@ fn parse_action(method: &str, left: &str, action: &str) -> Route {
             ("POST", "import") => Route::Import,
             _ => Route::Unroutable,
         };
+    }
+    // The changefeed primitives ride the fence with the CHANNEL on the left (#649). This binding
+    // serves exactly one channel, so pull/push resolve only for it; any other left side is an
+    // unknown channel — a 404, not a pull of this feed under a different name.
+    if left == CHANGEFEED_CHANNEL {
+        match (method, action) {
+            ("GET", "pull") => return Route::Pull,
+            ("POST", "push") => return Route::Push,
+            _ => {}
+        }
     }
     // Resource-level actions carry the id on the left.
     match (method, action) {
@@ -225,6 +253,26 @@ mod tests {
         assert!(id_segment_is_bare_fence("-"));
         assert!(!id_segment_is_bare_fence("a/-b/c"));
         assert!(!id_segment_is_bare_fence("note-1"));
+    }
+
+    #[test]
+    fn the_changefeed_rides_the_fence_and_keeps_its_bare_alias() {
+        // #649 moved pull/push onto the fence with the CHANNEL on the left.
+        assert_eq!(parse("GET", "/sys/changes/-/pull"), Route::Pull);
+        assert_eq!(parse("POST", "/sys/changes/-/push"), Route::Push);
+        // The pre-fence bare spelling the pinned OpenAPI still declares resolves to the same feed.
+        assert_eq!(parse("GET", "/sys/changes"), Route::Pull);
+        assert_eq!(parse("POST", "/sys/changes"), Route::Push);
+        // pull/push are closed to the one channel: another left side is an unknown channel (404),
+        // never a pull of this feed under a different name.
+        assert_eq!(parse("GET", "/other/-/pull"), Route::Unroutable);
+        assert_eq!(parse("POST", "/other/-/push"), Route::Unroutable);
+        // Wrong direction on the fence is unroutable, not a fallback.
+        assert_eq!(parse("POST", "/sys/changes/-/pull"), Route::Unroutable);
+        assert_eq!(parse("GET", "/sys/changes/-/push"), Route::Unroutable);
+        // Empty left side: there is no scope-level pull/push.
+        assert_eq!(parse("GET", "/-/pull"), Route::Unroutable);
+        assert_eq!(parse("POST", "/-/push"), Route::Unroutable);
     }
 
     #[test]
