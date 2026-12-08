@@ -1,4 +1,4 @@
-//! `call stdlib/reflect` — the stdlib member-introspection op, answered by the binding for every
+//! `call /sys/packages/stdlib/reflect` — the stdlib member-introspection op, answered by the binding for every
 //! scope it serves.
 //!
 //! Follows gastownhall/bdp#653 ("BDP Reflection V1", merged to bdp main at 893a9ed6):
@@ -12,7 +12,7 @@
 //! The readings of its ambiguities are listed below; they were first recorded on
 //! gastownhall/bdp#687, when this was served ahead of the spec.
 //!
-//! THE SHAPE (through the ordinary `call` route `POST /stdlib/reflect/-/call`):
+//! THE SHAPE (through the ordinary `call` route `POST /sys/packages/stdlib/reflect/-/call`):
 //!
 //! * Request: core.lumen#Request with two OPTIONAL arguments, by their spec names.
 //!   - `memberType`: `"type"` | `"operation"` | `"channel"`; absent ⇒ all three. This binding hosts
@@ -30,9 +30,10 @@
 //!   `reflect` itself is a member (`memberName` `reflect` under [`STDLIB_AUTHORITY_URL`]) and comes
 //!   first, then the scope's operations in the scope's order.
 //!
-//! WHAT THIS DOES NOT DO: members are not ADDRESSED at `/sys/packages/<binding>/<name…>` (#653 §5).
-//! `call` keeps each scope's own op paths (`stdlib/reflect`, `v0/getIssue`); moving them is an open
-//! question on #687, for Donna to rule.
+//! ADDRESSING: a member is CALLED at its `/sys/packages/<binding>/<name…>` address (#653 §5;
+//! Donna's ruling, gastownhall/bdp#727): `/sys/packages/stdlib/reflect`, and bd's as-built v0
+//! operations at `/sys/packages/asbuilt/<operationId>`. The binding NODES at
+//! `/sys/packages/<binding>` are not served (deferred to 0.2.4).
 //!
 //! Reflect never contacts an upstream service: it reads [`p::BdpScope::operations`], which a scope
 //! answers from what it already holds.
@@ -42,8 +43,8 @@ use bytes::Bytes;
 
 use crate::wire::WireResourceId;
 
-/// The call address. Unchanged by #653's `/sys/packages/…` addressing (see the module docs).
-pub const REFLECT_OP: &str = "stdlib/reflect";
+/// The call address: the member's `/sys/packages/<binding>/<name>` address (gastownhall/bdp#727).
+pub const REFLECT_OP: &str = "sys/packages/stdlib/reflect";
 
 /// Reflect's own `memberName`.
 pub const REFLECT_MEMBER: &str = "reflect";

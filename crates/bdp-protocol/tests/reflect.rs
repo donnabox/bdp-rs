@@ -1,4 +1,4 @@
-//! `call stdlib/reflect` over the HTTP binding (gastownhall/bdp#653 shape; liberties on #687): the
+//! `call /sys/packages/stdlib/reflect` over the HTTP binding (gastownhall/bdp#653 shape; liberties on #687): the
 //! binding answers it for EVERY scope — one with its own `call` and operations (`V0Scope`), and one with neither
 //! (`InMemScope`) — on the wire and through `RemoteScope`.
 
@@ -40,7 +40,7 @@ async fn post(host: &str, target: &str, body: &str) -> (u16, Value) {
     (resp.status, serde_json::from_slice(&resp.body).unwrap_or(Value::Null))
 }
 
-const REFLECT: &str = "/stdlib/reflect/-/call";
+const REFLECT: &str = "/sys/packages/stdlib/reflect/-/call";
 const OPS: &str = r#"{"arguments":[{"name":"memberType","value":"operation"}],"idempotencyKey":"k1"}"#;
 
 /// A v0 scope pointed at a port nothing listens on: reflect must answer WITHOUT reaching bd.
@@ -163,7 +163,7 @@ async fn reflect_through_remote_scope() {
         let remote = RemoteScope::connect(h).await.expect("connect");
         let req = p::Request(p::RawJson(Bytes::from_static(OPS.as_bytes())));
         let r = remote
-            .call(&p::ResourceId::head(p::Scope::This, p::Id("stdlib/reflect".into())), req)
+            .call(&p::ResourceId::head(p::Scope::This, p::Id("sys/packages/stdlib/reflect".into())), req)
             .await
             .unwrap();
         match r.value.unwrap() {
@@ -179,7 +179,7 @@ async fn reflect_through_remote_scope() {
 
 /// Reflect NEVER touches the upstream (Donna, 2026-12-06): `V0Scope`'s catalogue is its static
 /// generated table, so no request reaches `bd serve` — not even `getContext`. Proved with an
-/// upstream port that is CLOSED (bound, then released), and the same scope's `call v0/health`
+/// upstream port that is CLOSED (bound, then released), and the same scope's `call /sys/packages/asbuilt/health`
 /// faulting on that port shows the URL really is unreachable rather than accidentally served.
 #[tokio::test]
 async fn reflect_over_v0_never_contacts_the_upstream() {
@@ -194,9 +194,22 @@ async fn reflect_over_v0_never_contacts_the_upstream() {
         assert_eq!(v["outcome"]["value"].as_array().unwrap().len(), 46, "{v}");
 
         // The control: anything that DOES reach bd fails on this port.
-        let (st, v) = post(&h, "/v0/health/-/call", r#"{"arguments":[],"idempotencyKey":"k2"}"#).await;
+        let (st, v) = post(&h, "/sys/packages/asbuilt/health/-/call", r#"{"arguments":[],"idempotencyKey":"k2"}"#).await;
         assert_eq!(v["outcome"]["kind"], "fault", "health must fail on a closed port: {st} {v}");
         assert_eq!(v["outcome"]["problem"]["code"], "temporarily-unavailable", "{v}");
+    })
+    .await;
+}
+
+/// The old call addresses are gone, not aliased (gastownhall/bdp#727): a member is called only at its
+/// `/sys/packages/<binding>/<name>` address, so `stdlib/reflect` and `v0/<op>` are unknown operations.
+#[tokio::test]
+async fn the_pre_727_call_addresses_are_not_served() {
+    with_server(v0(), |h| async move {
+        for old in ["/stdlib/reflect/-/call", "/v0/health/-/call"] {
+            let (st, v) = post(&h, old, OPS).await;
+            assert_eq!(st, 404, "{old}: {v}");
+        }
     })
     .await;
 }

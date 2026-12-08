@@ -671,7 +671,7 @@ async fn an_unoffered_primitive_says_capability_not_supported() {
         // — so a client is told, not left to infer from a 404 or a 500.
         //
         // `export`, `revisions` and `import` each left this list as their route was bound; `call`
-        // left it too once the binding took on answering `stdlib/reflect` for every scope
+        // left it too once the binding took on answering `/sys/packages/stdlib/reflect` for every scope
         // (gastownhall/bdp#687) — `call` is now OFFERED everywhere, so an op that resolves to
         // nothing faults 404 (unresolvable operation), not 405, and `call` is no longer an
         // un-offered primitive. What remains is `push` on the changefeed (`/sys/changes/-/push`), a channel surface
@@ -1609,7 +1609,7 @@ async fn an_unoffered_primitive_is_405_with_its_code_not_405_alone() {
         // alone as "not offered" would turn a pushed-to-a-source-channel fault into "this scope
         // has no push", hiding a caller's mistake as a capability gap.
         // `push` on the changefeed (`/sys/changes/-/push`) carries this check: `call` can no longer, since the
-        // binding offers it everywhere via `stdlib/reflect` (gastownhall/bdp#687).
+        // binding offers it everywhere via `/sys/packages/stdlib/reflect` (gastownhall/bdp#687).
         let r = raw(&host, "POST", "/sys/changes/-/push", Some("application/json"), "{}").await;
         assert_eq!(r.status, 405);
         assert_eq!(r.code(), "capability-not-supported");

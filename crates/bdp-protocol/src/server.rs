@@ -220,7 +220,7 @@ impl<S: BdpScope> Server<S> {
     ///
     ///   * PRE-dispatch failures are a BARE Problem with no `Outcome`: an operation that resolves
     ///     to nothing (404 `resource-not-found` — this binding advertises `call` for EVERY scope,
-    ///     since it serves `stdlib/reflect`, so a missing op is an unresolvable operation and never
+    ///     since it serves `/sys/packages/stdlib/reflect`, so a missing op is an unresolvable operation and never
     ///     405 `capability-not-supported`, which is reserved for a primitive a scope does not offer
     ///     at all), a body that is not a `Request` (400 `malformed-request`), `async` asked of a
     ///     sync-only scope (400 `invalid-parameter`, core.lumen#CallCaps), and any `Err` the scope
@@ -245,14 +245,14 @@ impl<S: BdpScope> Server<S> {
             p::PrimitiveCapabilities::Call(cc) => Some(cc),
             _ => None,
         });
-        // `stdlib/reflect` (gastownhall/bdp#653) is the BINDING's operation, answered for every scope it serves —
+        // `/sys/packages/stdlib/reflect` (gastownhall/bdp#653) is the BINDING's operation, answered for every scope it serves —
         // so `call` is advertised even over a scope that offers none of its own (see
         // `do_capabilities`), and reflect is the one op path such a scope answers
         // (liberties on gastownhall/bdp#687, `crate::reflect`).
         let is_reflect = op.trim_matches('/') == crate::reflect::REFLECT_OP;
         let call_caps = match advertised {
             Some(cc) => cc,
-            // `call` is ALWAYS advertised by this binding — it answers `stdlib/reflect` for every
+            // `call` is ALWAYS advertised by this binding — it answers `/sys/packages/stdlib/reflect` for every
             // scope it serves (see `do_capabilities`), so it is never un-offered and 405
             // `capability-not-supported` would contradict the catalogue. Over a scope with no
             // `call` of its own, reflect is the one op that resolves; any other op falls through
@@ -324,7 +324,7 @@ impl<S: BdpScope> Server<S> {
         Ok(match self.scope.call(&rid, request).await {
             Err(e) => return Err(problem_response(&e)),
             Ok(res) if res.not_implemented => {
-                // `call` is advertised at this binding (it serves `stdlib/reflect`), so an
+                // `call` is advertised at this binding (it serves `/sys/packages/stdlib/reflect`), so an
                 // operation the scope resolves to nothing is an UNRESOLVABLE OPERATION — a
                 // pre-dispatch 404, NOT 405 `capability-not-supported`, which would contradict the
                 // advertisement. (core.lumen call-dispatch: an operation that resolves to nothing
@@ -440,7 +440,7 @@ impl<S: BdpScope> Server<S> {
         // settled.
         let mut advertised: Vec<p::PrimitiveCapabilities> =
             self.scope.capabilities().into_iter().filter(binding_routes).collect();
-        // `call` is ALWAYS offered: the binding itself answers `stdlib/reflect` for every
+        // `call` is ALWAYS offered: the binding itself answers `/sys/packages/stdlib/reflect` for every
         // scope (gastownhall/bdp#687). Over a scope with no `call` of its own, reflect is the only
         // op path that does not answer 405 — and it lists only itself, so the advertisement and
         // the catalogue agree.

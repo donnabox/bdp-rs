@@ -17,25 +17,26 @@ fn args(v: &[(&str, serde_json::Value)]) -> Vec<(String, serde_json::Value)> {
 
 #[test]
 fn lookup_by_operation_path() {
-    assert_eq!(lookup("v0/getIssue").unwrap().path, "/v0/beads/issues/{id}");
-    assert_eq!(lookup("/v0/getIssue").unwrap().method, "GET");
-    assert!(lookup("getIssue").is_none(), "the v0/ prefix is the address");
-    assert!(lookup("v0/noSuchOp").is_none());
-    assert!(lookup("v0/watchEvents").is_none(), "the streaming operation is refused pre-dispatch");
+    assert_eq!(lookup("sys/packages/asbuilt/getIssue").unwrap().path, "/v0/beads/issues/{id}");
+    assert_eq!(lookup("/sys/packages/asbuilt/getIssue").unwrap().method, "GET");
+    assert!(lookup("getIssue").is_none(), "the /sys/packages/asbuilt/ prefix is the address");
+    assert!(lookup("v0/getIssue").is_none(), "the pre-#727 address is not kept as an alias");
+    assert!(lookup("sys/packages/asbuilt/noSuchOp").is_none());
+    assert!(lookup("sys/packages/asbuilt/watchEvents").is_none(), "the streaming operation is refused pre-dispatch");
 }
 
 // ---- S2 --------------------------------------------------------------------------------------
 
 #[test]
 fn path_argument_is_one_escaped_segment() {
-    let op = lookup("v0/getIssue").unwrap();
+    let op = lookup("sys/packages/asbuilt/getIssue").unwrap();
     let r = translate(op, &args(&[("id", json!("xx-foo"))])).unwrap();
     assert_eq!(r, V0Request { method: "GET", path_and_query: "/v0/beads/issues/xx-foo".into(), headers: vec![], body: None });
     // A `/`, `?` or `:` in an id cannot reshape the URL.
     let r = translate(op, &args(&[("id", json!("a/b?c:d"))])).unwrap();
     assert_eq!(r.path_and_query, "/v0/beads/issues/a%2Fb%3Fc%3Ad");
     // The literal text after the parameter is kept as written.
-    let claim = lookup("v0/claimIssue").unwrap();
+    let claim = lookup("sys/packages/asbuilt/claimIssue").unwrap();
     let r = translate(claim, &args(&[("id", json!("xx-1")), ("actor", json!("me"))])).unwrap();
     assert_eq!(r.path_and_query, "/v0/beads/issues/xx-1:claim");
     assert_eq!(r.method, "POST");
@@ -44,14 +45,14 @@ fn path_argument_is_one_escaped_segment() {
 
 #[test]
 fn setting_key_with_dots_is_one_segment() {
-    let op = lookup("v0/getSetting").unwrap();
+    let op = lookup("sys/packages/asbuilt/getSetting").unwrap();
     let r = translate(op, &args(&[("key", json!("status.custom"))])).unwrap();
     assert_eq!(r.path_and_query, "/v0/beads/config/status.custom");
 }
 
 #[test]
 fn query_scalars_and_booleans() {
-    let op = lookup("v0/getIssue").unwrap();
+    let op = lookup("sys/packages/asbuilt/getIssue").unwrap();
     let r = translate(op, &args(&[("id", json!("xx-1")), ("include_comments", json!(true))])).unwrap();
     assert_eq!(r.path_and_query, "/v0/beads/issues/xx-1?include_comments=true");
 }
@@ -83,7 +84,7 @@ fn query_array_is_sent_repeated() {
 
 #[test]
 fn body_members_by_name_and_empty_body_still_sent() {
-    let op = lookup("v0/createIssue").unwrap();
+    let op = lookup("sys/packages/asbuilt/createIssue").unwrap();
     let r = translate(op, &args(&[("actor", json!("me")), ("title", json!("Hello")), ("priority", json!(2))])).unwrap();
     assert_eq!(r.method, "POST");
     assert_eq!(r.path_and_query, "/v0/beads/issues");
@@ -94,7 +95,7 @@ fn body_members_by_name_and_empty_body_still_sent() {
 
 #[test]
 fn pre_dispatch_refusals() {
-    let op = lookup("v0/getIssue").unwrap();
+    let op = lookup("sys/packages/asbuilt/getIssue").unwrap();
     let param = |e: BdpError| match e {
         BdpError::InvalidParameter { param, .. } => param,
         other => panic!("expected invalid-parameter, got {other:?}"),
@@ -133,7 +134,7 @@ fn problem(status: u16, code: &str) -> Vec<u8> {
 
 #[test]
 fn success_carries_the_json_body() {
-    let op = lookup("v0/getIssue").unwrap();
+    let op = lookup("sys/packages/asbuilt/getIssue").unwrap();
     match settle(op, 200, br#"{"id":"xx-1"}"#) {
         Outcome::Ok(CallValue::Reply(r)) => assert_eq!(&r.0 .0[..], br#"{"id":"xx-1"}"#),
         other => panic!("{other:?}"),
@@ -142,7 +143,7 @@ fn success_carries_the_json_body() {
 
 #[test]
 fn declared_409_is_failure_verbatim() {
-    let op = lookup("v0/claimIssue").unwrap();
+    let op = lookup("sys/packages/asbuilt/claimIssue").unwrap();
     let body = problem(409, "already_claimed");
     match settle(op, 409, &body) {
         Outcome::Refused(r) => assert_eq!(&r.0 .0[..], &body[..]),
@@ -154,12 +155,12 @@ fn declared_409_is_failure_verbatim() {
 fn undeclared_409_and_every_other_error_is_fault_with_v0_member() {
     let cases: [(&str, u16, &str, u16, &str); 5] = [
         // An op that declares 409, sent a 409 code it does NOT declare for it.
-        ("v0/claimIssue", 409, "not_closable", 409, "identity-taken"),
+        ("sys/packages/asbuilt/claimIssue", 409, "not_closable", 409, "identity-taken"),
         // An op with no 409 at all.
-        ("v0/getIssue", 409, "already_claimed", 409, "identity-taken"),
-        ("v0/getIssue", 404, "not_found", 404, "resource-not-found"),
-        ("v0/getIssue", 400, "invalid_argument", 400, "invalid-parameter"),
-        ("v0/getContext", 503, "busy", 503, "temporarily-unavailable"),
+        ("sys/packages/asbuilt/getIssue", 409, "already_claimed", 409, "identity-taken"),
+        ("sys/packages/asbuilt/getIssue", 404, "not_found", 404, "resource-not-found"),
+        ("sys/packages/asbuilt/getIssue", 400, "invalid_argument", 400, "invalid-parameter"),
+        ("sys/packages/asbuilt/getContext", 503, "busy", 503, "temporarily-unavailable"),
     ];
     for (path, v0_status, v0_code, want_status, want_code) in cases {
         let body = problem(v0_status, v0_code);
@@ -177,7 +178,7 @@ fn undeclared_409_and_every_other_error_is_fault_with_v0_member() {
 
 #[test]
 fn non_json_error_body_still_rides_as_v0() {
-    let op = lookup("v0/getIssue").unwrap();
+    let op = lookup("sys/packages/asbuilt/getIssue").unwrap();
     match settle(op, 502, b"Bad Gateway") {
         Outcome::Fault(BdpError::Upstream { status: 503, extensions, .. }) => {
             assert_eq!(&extensions.0[..], br#"{"v0":"Bad Gateway"}"#)
@@ -271,7 +272,7 @@ fn op_id(path: &str) -> ResourceId {
 async fn round_trip_success() {
     let (base, seen) = stub(200, br#"{"id":"xx-foo","title":"Hello"}"#).await;
     let s = V0Scope::new(&base).unwrap();
-    let res = s.call(&op_id("v0/getIssue"), call_req(json!([{ "name": "id", "value": "xx-foo" }]))).await.unwrap();
+    let res = s.call(&op_id("sys/packages/asbuilt/getIssue"), call_req(json!([{ "name": "id", "value": "xx-foo" }]))).await.unwrap();
     match res.value.unwrap() {
         Outcome::Ok(CallValue::Reply(r)) => assert_eq!(&r.0 .0[..], br#"{"id":"xx-foo","title":"Hello"}"#),
         other => panic!("{other:?}"),
@@ -285,7 +286,7 @@ async fn round_trip_body_post() {
     let (base, seen) = stub(200, br#"{"id":"xx-1"}"#).await;
     let s = V0Scope::new(&base).unwrap();
     let res = s
-        .call(&op_id("v0/createIssue"), call_req(json!([
+        .call(&op_id("sys/packages/asbuilt/createIssue"), call_req(json!([
             { "name": "actor", "value": "me" }, { "name": "title", "value": "Hello" }
         ])))
         .await
@@ -301,7 +302,7 @@ async fn round_trip_body_post() {
 async fn round_trip_not_found_is_fault() {
     let (base, _) = stub(404, br#"{"status":404,"title":"Not Found","code":"not_found","request_id":"r"}"#).await;
     let s = V0Scope::new(&base).unwrap();
-    let res = s.call(&op_id("v0/getIssue"), call_req(json!([{ "name": "id", "value": "nope" }]))).await.unwrap();
+    let res = s.call(&op_id("sys/packages/asbuilt/getIssue"), call_req(json!([{ "name": "id", "value": "nope" }]))).await.unwrap();
     match res.value.unwrap() {
         Outcome::Fault(BdpError::Upstream { status: 404, code: "resource-not-found", extensions, .. }) => {
             let v: serde_json::Value = serde_json::from_slice(&extensions.0).unwrap();
@@ -314,7 +315,7 @@ async fn round_trip_not_found_is_fault() {
 #[tokio::test]
 async fn unknown_and_streaming_operations_are_pre_dispatch_404() {
     let s = V0Scope::new("http://127.0.0.1:9").unwrap();
-    for path in ["v0/nope", "v0/watchEvents", "getIssue"] {
+    for path in ["sys/packages/asbuilt/nope", "sys/packages/asbuilt/watchEvents", "getIssue", "v0/getIssue"] {
         assert!(matches!(s.call(&op_id(path), call_req(json!([]))).await, Err(BdpError::NotFound(_))), "{path}");
     }
 }
@@ -323,6 +324,6 @@ async fn unknown_and_streaming_operations_are_pre_dispatch_404() {
 async fn unreachable_service_is_a_fault_not_a_bare_problem() {
     // Port 9 (discard) is closed on loopback here; the request was dispatched and could not land.
     let s = V0Scope::new("http://127.0.0.1:9").unwrap();
-    let res = s.call(&op_id("v0/getContext"), call_req(json!([]))).await.unwrap();
+    let res = s.call(&op_id("sys/packages/asbuilt/getContext"), call_req(json!([]))).await.unwrap();
     assert!(matches!(res.value.unwrap(), Outcome::Fault(BdpError::Backend(_))));
 }

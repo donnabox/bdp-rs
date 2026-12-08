@@ -953,7 +953,7 @@ impl BdpScope for RemoteScope {
     ///
     /// SENT ONLY WHEN DISCOVERY ADVERTISED `call` — otherwise refused locally with the
     /// not-implemented signal, as every other un-advertised primitive is. This binding advertises
-    /// `call` for every scope it serves (it answers `stdlib/reflect`; see the server's
+    /// `call` for every scope it serves (it answers `/sys/packages/stdlib/reflect`; see the server's
     /// `do_capabilities`), so against it the op is always sent and a scope that has no such op
     /// faults 404 `resource-not-found` (exit 4), NOT the old local exit-3 refusal. The guard below
     /// still protects against a foreign peer that genuinely does not offer `call`.
