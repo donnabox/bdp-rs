@@ -178,6 +178,7 @@ async fn run_connect(url: Option<String>, show: bool, clear: bool) -> Result<()>
         Backend::Pg(s) => (s.capabilities().len(), s.scope_capabilities()),
         Backend::Remote(s) => (s.capabilities().len(), s.scope_capabilities()),
         Backend::V0(s) => (s.capabilities().len(), s.scope_capabilities()),
+        Backend::Github(s) => (s.capabilities().len(), s.scope_capabilities()),
     };
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
@@ -522,6 +523,9 @@ enum Backend {
     /// `rust:v0:<bd-serve-url>` — the v0 bridge: a call-only scope that tunnels `call
     /// v0/<operationId>` to a vanilla `bd serve` (`bdp-v0`).
     V0(bdp_v0::V0Scope),
+    /// `rust:github:<owner>/<repo>` — the GitHub Issues head: a scope over one repository's REST
+    /// Issues API, mapping the CRUD primitives and `call github/<op>` (`bdp-github`).
+    Github(bdp_github::GithubScope),
 }
 
 async fn open_store(spec: &str) -> Result<Backend> {
@@ -559,9 +563,14 @@ async fn open_store(spec: &str) -> Result<Backend> {
             let url = rest.ok_or_else(|| anyhow!("v0: needs a bd serve URL, e.g. rust:v0:http://127.0.0.1:54321"))?;
             Ok(Backend::V0(bdp_v0::V0Scope::new(url).map_err(be)?))
         }
+        "github" => {
+            let spec = rest.ok_or_else(|| anyhow!("github: needs <owner>/<repo>, e.g. rust:github:octocat/Hello-World"))?;
+            Ok(Backend::Github(bdp_github::GithubScope::new(spec).map_err(be)?))
+        }
         other => Err(anyhow!(
             "unknown backend '{other}' (expected rust:inmem: | rust:fs:<path> | rust:pg[:<conn>] \
-             | rust:v0:<bd-serve-url> for a local store, or http(s)://<host> for a service)"
+             | rust:v0:<bd-serve-url> | rust:github:<owner>/<repo> for a local store, or \
+             http(s)://<host> for a service)"
         )),
     }
 }
@@ -628,6 +637,7 @@ async fn run() -> Result<()> {
             // like any other — and the grid's Mixed column is exactly that shape.
             Backend::Remote(s) => serve(s, &bind, base).await,
             Backend::V0(s) => serve(s, &bind, base).await,
+            Backend::Github(s) => serve(s, &bind, base).await,
         };
     }
     // Dispatch is generic over the trait — one command implementation, any backend, local or
@@ -639,6 +649,7 @@ async fn run() -> Result<()> {
         Backend::Pg(s) => run_cmd(&s, cli.cmd, &target).await,
         Backend::Remote(s) => run_cmd(&s, cli.cmd, &target).await,
         Backend::V0(s) => run_cmd(&s, cli.cmd, &target).await,
+        Backend::Github(s) => run_cmd(&s, cli.cmd, &target).await,
     }
 }
 

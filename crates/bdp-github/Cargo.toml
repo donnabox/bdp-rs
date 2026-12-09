@@ -1,0 +1,23 @@
+[package]
+name = "bdp-github"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+# `rust:github:<owner>/<repo>` — a BDP head over GitHub's REST Issues API (version 2022-11-28,
+# the `/repos/{owner}/{repo}/issues…` cluster). The scope is ONE repository: it maps the BDP
+# primitives `get`/`list`/`create`/`patch`/`delete` onto the issue endpoints and answers the
+# comment/label/lock operations through `call github/<operationId>`.
+#
+# The surface oracle is hand-authored at `docs/heads/github-issues/issues.lumen.md`; the operation
+# table (`src/table.rs`) is hand-authored FROM that oracle rather than induced from GitHub's full
+# OpenAPI (`github/rest-api-description`), which the oracle's §4 defers. Nothing here makes a live
+# GitHub call at build or test time — the token is read from the environment at run time only.
+[dependencies]
+bdp-primitives = { path = "../bdp-primitives" }
+bytes = "1"
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "http2", "charset"] }
+serde_json = "1"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util"] }
