@@ -13,6 +13,7 @@ members = [
     "crates/bdp-conformance",
     "crates/bdp-crosscheck",
     "crates/bdp-v0",
+    "crates/bdp-github",
 ]
 
 # Decision F (2026-12-04): the LIVE crates. bdp-terminus and bdp-dolt are pre-0.2.2 spikes that do
@@ -30,6 +31,7 @@ default-members = [
     "crates/bdp-conformance",
     "crates/bdp-crosscheck",
     "crates/bdp-v0",
+    "crates/bdp-github",
 ]
 
 [workspace.package]

@@ -172,6 +172,7 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "bdp-fs",
+ "bdp-github",
  "bdp-inmem",
  "bdp-postgres",
  "bdp-primitives",
@@ -237,6 +238,17 @@ dependencies = [
  "serde_json",
  "time",
  "uuid",
+]
+
+[[package]]
+name = "bdp-github"
+version = "0.0.0"
+dependencies = [
+ "bdp-primitives",
+ "bytes",
+ "reqwest",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

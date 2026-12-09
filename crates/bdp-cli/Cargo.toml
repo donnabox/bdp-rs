@@ -19,6 +19,7 @@ bdp-inmem = { path = "../bdp-inmem" }
 bdp-fs = { path = "../bdp-fs" }
 bdp-postgres = { path = "../bdp-postgres" }
 bdp-v0 = { path = "../bdp-v0" }
+bdp-github = { path = "../bdp-github" }
 clap = { version = "4", features = ["derive"] }
 serde = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
