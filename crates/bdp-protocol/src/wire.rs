@@ -1047,6 +1047,7 @@ pub enum WireCapability {
     Delete {
         #[serde(rename = "ifRevision", default)] if_match: bool,
         #[serde(default)] precondition: bool,
+        #[serde(rename = "dryRun", default)] dry_run: bool,
     },
     #[serde(rename = "apply")]
     Apply {
@@ -1156,6 +1157,7 @@ impl WireCapability {
             C::Delete(x) => WireCapability::Delete {
                 if_match: x.if_match,
                 precondition: x.precondition,
+                dry_run: x.dry_run,
             },
             C::Apply(x) => WireCapability::Apply { max_writes: x.max_writes, acyclicity: x.acyclicity },
             C::Import(x) => WireCapability::Import { history_restore: x.history_restore, window: x.window },
@@ -1194,8 +1196,8 @@ impl WireCapability {
             WireCapability::Patch { if_match, precondition } => {
                 PrimitiveCapabilities::Patch(PatchCaps { if_match, precondition })
             }
-            WireCapability::Delete { if_match, precondition } => {
-                PrimitiveCapabilities::Delete(DeleteCaps { if_match, precondition })
+            WireCapability::Delete { if_match, precondition, dry_run } => {
+                PrimitiveCapabilities::Delete(DeleteCaps { if_match, precondition, dry_run })
             }
             WireCapability::Apply { max_writes, acyclicity } => PrimitiveCapabilities::Apply(ApplyCaps { max_writes, acyclicity }),
             WireCapability::Import { history_restore, window } => PrimitiveCapabilities::Import(ImportCaps { history_restore, window }),
@@ -2954,7 +2956,7 @@ mod tests {
         let core = vec![
             PrimitiveCapabilities::Get(GetCaps { selector: true }),
             PrimitiveCapabilities::Put(PutCaps { if_match: true, if_none_match: true, precondition: true }),
-            PrimitiveCapabilities::Delete(DeleteCaps { if_match: false, precondition: true }),
+            PrimitiveCapabilities::Delete(DeleteCaps { if_match: false, precondition: true, dry_run: false }),
         ];
         let scope = ScopeCapabilities {
             storage_classes: vec![StorageClass::Durable],

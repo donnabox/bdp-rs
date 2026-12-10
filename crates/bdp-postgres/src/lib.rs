@@ -1128,6 +1128,7 @@ impl BdpScope for PgScope {
             PrimitiveCapabilities::Delete(DeleteCaps {
                 if_match: true,
                 precondition: true,
+                dry_run: false,
             }),
             PrimitiveCapabilities::Apply(ApplyCaps { max_writes: None, acyclicity: true }),
             // `selector: false` — no backend here implements a selector on ANY read, so

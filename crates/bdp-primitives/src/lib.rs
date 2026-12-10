@@ -1460,7 +1460,7 @@ pub struct PutCaps {
 pub struct PatchCaps { pub if_match: bool, pub precondition: bool }
 
 #[derive(Clone, Debug, Default)]
-pub struct DeleteCaps { pub if_match: bool, pub precondition: bool }
+pub struct DeleteCaps { pub if_match: bool, pub precondition: bool, pub dry_run: bool }
 
 #[derive(Clone, Debug, Default)]
 pub struct ApplyCaps { pub max_writes: Option<u32>, pub acyclicity: bool }

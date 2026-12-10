@@ -620,28 +620,68 @@ impl<S: BdpScope> Server<S> {
                 );
             }
         }
-        let filter = match req.query.get("where") {
-            Some(s) => match crate::wire::filter_from_json(s) {
-                Ok(f) => f,
-                Err(e) => return bad_param("where", &e),
-            },
-            None => p::Filter::default(),
-        };
         if let Err(resp) = self.snapshot_format(req) {
             return resp;
         }
-        let page = match page_from_query(req) {
+        let mut page = match page_from_query(req) {
             Ok(pg) => pg,
             Err(resp) => return resp,
         };
         let limit = page.limit;
+        // #806: the cursor carries its own selection, so a resume re-applies the page-1 `where`
+        // without the caller resending it. Determine the EFFECTIVE where value and fix up
+        // `page.after` to the store's inner cursor.
+        //
+        // On resume (`after` present) the wire cursor is a JSON envelope `{w, a}`: unwrap it, hand
+        // the store back its inner position (`a`), and take the selection from `w`. A `where=` sent
+        // alongside a cursor must MATCH the one the cursor carries — a resume cannot re-select
+        // mid-walk — else 400.
+        let where_value: serde_json::Value = if let Some(cur) = page.after.clone() {
+            let (cur_where, inner) = match list_cursor_unwrap(&cur.0) {
+                Some(x) => x,
+                None => return bad_param("after", "not a valid list cursor"),
+            };
+            page.after = Some(p::Cursor(bytes::Bytes::from(inner)));
+            if let Some(wq) = req.query.get("where") {
+                let req_w: serde_json::Value = match serde_json::from_str(wq) {
+                    Ok(v) => v,
+                    Err(e) => return bad_param("where", &e.to_string()),
+                };
+                if req_w != cur_where {
+                    return bad_param(
+                        "where",
+                        "a resuming request must not change the selection the cursor carries (#806)",
+                    );
+                }
+            }
+            cur_where
+        } else {
+            match req.query.get("where").map(|s| serde_json::from_str::<serde_json::Value>(s)).transpose() {
+                Ok(v) => v.unwrap_or(serde_json::Value::Null),
+                Err(e) => return bad_param("where", &e.to_string()),
+            }
+        };
+        let filter = if where_value != serde_json::Value::Null {
+            match crate::wire::filter_from_json(&where_value.to_string()) {
+                Ok(f) => f,
+                Err(e) => return bad_param("where", &e),
+            }
+        } else {
+            p::Filter::default()
+        };
         // `None`, NOT the request's `select`: nothing in this binding parses a selector off the
         // wire (every `"select"` site here refuses on PRESENCE alone, and so does the client), so
         // there is no value to forward. The day a scope advertises `ListCaps.selector` the wire
         // encoding has to be settled first — the same question the `changes` site leaves to the spec.
         match self.scope.list(&filter, None, page).await {
             Ok(res) if res.not_implemented => not_offered("list is not implemented by this scope"),
-            Ok(res) => {
+            Ok(mut res) => {
+                // #806: re-wrap the store's inner cursor in the selection envelope, so the next
+                // resume carries the same `where` back.
+                if let Some(inner) = res.protocol.cursor.take() {
+                    res.protocol.cursor =
+                        Some(p::Cursor(bytes::Bytes::from(list_cursor_wrap(&where_value, &inner.0))));
+                }
                 // `WireRep`, NOT `WireResourceId` — and the same two lines `do_revisions` has run
                 // all along. bdp#487 pins both reads' 200 to `ResourcePage`, so the two routes
                 // emitting different element types was the divergence; now one shape, one mapper.
@@ -1401,11 +1441,25 @@ impl<S: BdpScope> Server<S> {
         {
             return resp;
         }
+        let target = resource_id_from(id, None);
+        // `?dryRun=true` (#807) PREVIEWS the delete and commits nothing. An existence check still
+        // runs first, so a missing target 404s and a retired one 410s exactly as the real delete
+        // would — a preview of a delete that could not happen is misleading. The success body is the
+        // delete's own shape minus any committed effect: an empty `cascaded` and the `dryRun` flag.
+        if req.query.get("dryRun").map(|s| s.as_str()) == Some("true") {
+            match self.scope.get(&target, None).await {
+                Err(e) => return problem_response(&e),
+                _ => {}
+            }
+            return HttpResponse::json(
+                200,
+                serde_json::to_vec(&serde_json::json!({"cascaded": [], "dryRun": true})).unwrap(),
+            );
+        }
         let guards = match guards_from(req, false) {
             Ok(g) => g,
             Err(resp) => return resp,
         };
-        let target = resource_id_from(id, None);
         match self.scope.delete(target, guards).await {
             Ok(res) if res.not_implemented => not_offered("delete is not implemented by this scope"),
             Ok(res) => {
@@ -1505,6 +1559,18 @@ fn page_response<T: serde::Serialize>(
     };
     let body = serde_json::to_vec(&crate::wire::WirePage { items, cursor, head }).unwrap();
     HttpResponse::json(200, body)
+}
+
+// #806: the list cursor is opaque and carries its selection. The wire cursor is base64url of this
+// envelope; `page_from_query` does the base64url layer, this does the JSON-envelope layer on top.
+fn list_cursor_wrap(where_value: &serde_json::Value, inner: &[u8]) -> Vec<u8> {
+    serde_json::to_vec(&serde_json::json!({ "w": where_value, "a": String::from_utf8_lossy(inner) })).unwrap()
+}
+fn list_cursor_unwrap(raw: &[u8]) -> Option<(serde_json::Value, Vec<u8>)> {
+    let env: serde_json::Value = serde_json::from_slice(raw).ok()?;
+    let a = env.get("a")?.as_str()?.as_bytes().to_vec();
+    let w = env.get("w").cloned().unwrap_or(serde_json::Value::Null);
+    Some((w, a))
 }
 
 /// Attach the `BdpResult` protocol-meta as the D.6 reply-context headers.

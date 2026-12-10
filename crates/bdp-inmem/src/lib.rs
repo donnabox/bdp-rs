@@ -1357,6 +1357,7 @@ impl BdpScope for InMemScope {
             PrimitiveCapabilities::Delete(DeleteCaps {
                 if_match: true,
                 precondition: true,
+                dry_run: true,
             }),
             // acyclicity ON: edges derived + family-scoped cycle check on write (§80 bare refs).
             PrimitiveCapabilities::Apply(ApplyCaps { max_writes: None, acyclicity: true }),

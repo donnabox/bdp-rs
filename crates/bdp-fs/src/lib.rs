@@ -105,7 +105,7 @@ impl BdpScope for FsScope {
                 precondition: true,
             }),
             PrimitiveCapabilities::Patch(PatchCaps { if_match: false, precondition: true }),
-            PrimitiveCapabilities::Delete(DeleteCaps { if_match: false, precondition: true }),
+            PrimitiveCapabilities::Delete(DeleteCaps { if_match: false, precondition: true, dry_run: false }),
             PrimitiveCapabilities::Apply(ApplyCaps { max_writes: None, acyclicity: false }),
             // Changefeed = `git log` over the store repo (one commit = one transaction). Windowed
             // vec, no streaming (sse/jsonl) and no filter/selector in this cut.
