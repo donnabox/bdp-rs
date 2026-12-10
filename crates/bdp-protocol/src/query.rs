@@ -112,6 +112,38 @@ pub fn parse_args(request_body: &[u8]) -> Result<QueryArgs, QueryError> {
     Ok(QueryArgs { where_expr, sort, limit })
 }
 
+/// Parse the `Request.arguments` of a `count` call. `where` is OPTIONAL (absent ⇒ count the whole
+/// state), evaluated by [`matches`] exactly as `query`'s is. `scope`/`select` are accepted and
+/// ignored, as in `query`. `groupBy` is REFUSED: grouped counts are a proposed trial (bd's
+/// `BD_BDP_COUNT_GROUPBY`, gastownhall/bdp gap 1) that this build does not implement, so a grouped
+/// request is refused outright rather than silently answered with an ungrouped total — an
+/// advertised capability governs behaviour (core.lumen:1654). Any other argument is also refused.
+pub fn parse_count_args(request_body: &[u8]) -> Result<Option<Value>, QueryError> {
+    let body: Value = serde_json::from_slice(request_body)
+        .map_err(|e| QueryError::malformed(format!("call body is not JSON: {e}")))?;
+    let args = body.get("arguments").and_then(Value::as_array).cloned().unwrap_or_default();
+    let mut where_expr: Option<Value> = None;
+    for a in &args {
+        let name = a.get("name").and_then(Value::as_str).unwrap_or_default();
+        let value = a.get("value").cloned().unwrap_or(Value::Null);
+        match name {
+            "where" => {
+                if !value.is_null() {
+                    where_expr = Some(value);
+                }
+            }
+            "scope" | "select" => {}
+            "groupBy" => {
+                return Err(QueryError::invalid(
+                    "this build does not implement `groupBy`; it answers an ungrouped total only",
+                ))
+            }
+            other => return Err(QueryError::invalid(format!("count takes no argument {other:?}"))),
+        }
+    }
+    Ok(where_expr)
+}
+
 /// `at(resource, path)` — walk a field path. A segment that is absent, or lands on a JSON `null`,
 /// reads as "missing" (`None`), exactly as the stand-in treats `MISSING`/`None` alike.
 fn lookup<'a>(resource: &'a Value, path: &[String]) -> Option<&'a Value> {
@@ -480,5 +512,28 @@ mod tests {
         assert_eq!(parse_args(ok).unwrap().limit, 2);
         let def = br#"{"arguments":[{"name":"where","value":{"kind":"all","of":[]}}],"idempotencyKey":"k"}"#;
         assert_eq!(parse_args(def).unwrap().limit, DEFAULT_LIMIT);
+    }
+
+    #[test]
+    fn count_where_is_optional() {
+        let none = br#"{"arguments":[],"idempotencyKey":"k"}"#;
+        assert!(parse_count_args(none).unwrap().is_none());
+        let some = br#"{"arguments":[{"name":"where","value":{"kind":"all","of":[]}}],"idempotencyKey":"k"}"#;
+        assert!(parse_count_args(some).unwrap().is_some());
+        // A null `where` reads as absent, not as an expression.
+        let null = br#"{"arguments":[{"name":"where","value":null}],"idempotencyKey":"k"}"#;
+        assert!(parse_count_args(null).unwrap().is_none());
+    }
+
+    #[test]
+    fn count_refuses_group_by_and_unknown_args() {
+        let grouped = br#"{"arguments":[{"name":"groupBy","value":["body","priority"]}],"idempotencyKey":"k"}"#;
+        let e = parse_count_args(grouped).unwrap_err();
+        assert!(!e.malformed, "groupBy is a refusal, not malformed");
+        let unknown = br#"{"arguments":[{"name":"bogus","value":1}],"idempotencyKey":"k"}"#;
+        assert!(parse_count_args(unknown).is_err());
+        // `scope`/`select` are accepted and ignored.
+        let ignored = br#"{"arguments":[{"name":"select","value":{}},{"name":"scope","value":"x"}],"idempotencyKey":"k"}"#;
+        assert!(parse_count_args(ignored).unwrap().is_none());
     }
 }

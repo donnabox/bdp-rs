@@ -119,8 +119,10 @@ fn bdp_call_against_a_scope_without_the_op_faults_not_found_exit_4() {
 }
 
 /// `bdp call sys/packages/stdlib/reflect --arg memberType=operation` — the binding's reflect (gastownhall/bdp#653
-/// shape; liberties on #687), through the real binary: just reflect over inmem, and reflect plus
-/// every callable v0 operation over a v0 scope (whose bd is never contacted).
+/// shape; liberties on #687), through the real binary: the binding members over inmem, and the
+/// binding members plus every callable v0 operation over a v0 scope (whose bd is never contacted).
+/// The binding members are `reflect`, `query` (#806) and the batch family `count`/`showResources`/
+/// `deleteResources` (#810).
 #[test]
 fn bdp_call_reflect_lists_operations_for_any_scope() {
     let names = |o: &Output| -> Vec<String> {
@@ -131,13 +133,15 @@ fn bdp_call_reflect_lists_operations_for_any_scope() {
     };
     let args = ["call", "sys/packages/stdlib/reflect", "--arg", "memberType=operation"];
 
+    let binding = ["reflect", "query", "count", "showResources", "deleteResources"];
+
     let h = connected("reflect-inmem", &serve(InMemScope::new("t")));
-    assert_eq!(names(&bdp(&h, &args)), ["reflect"]);
+    assert_eq!(names(&bdp(&h, &args)), binding);
 
     let h = connected("reflect-v0", &serve(bdp_v0::V0Scope::new("http://127.0.0.1:9").unwrap()));
     let got = names(&bdp(&h, &args));
-    assert_eq!(got[0], "reflect");
-    assert_eq!(got.len(), 46, "reflect + 45 callable v0 operations: {got:?}");
+    assert_eq!(got[..5], binding);
+    assert_eq!(got.len(), 50, "5 binding members + 45 callable v0 operations: {got:?}");
     assert!(got.iter().any(|i| i == "getIssue"), "memberName is the bare operationId: {got:?}");
     assert!(!got.iter().any(|i| i.starts_with("v0/") || i.starts_with("sys/")), "no call-address prefix in memberName: {got:?}");
 

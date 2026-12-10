@@ -55,6 +55,22 @@ pub const REFLECT_MEMBER: &str = "reflect";
 pub const QUERY_OP: &str = "sys/packages/stdlib/query";
 pub const QUERY_MEMBER: &str = "query";
 
+/// The stdlib `count` op (gastownhall/bdp#810). A binding member like `query`: it reads the current
+/// state against an optional `QueryExpr` (`where`) and answers the number of matches.
+pub const COUNT_OP: &str = "sys/packages/stdlib/count";
+pub const COUNT_MEMBER: &str = "count";
+
+/// The stdlib `showResources` op (gastownhall/bdp#810) — the batch read, `getMany` renamed with Core's
+/// `get`→`show` (Donna, 12-10). A binding member: it `show`s each `ref` and partitions the answer
+/// into `found` and `missing`.
+pub const SHOW_RESOURCES_OP: &str = "sys/packages/stdlib/showResources";
+pub const SHOW_RESOURCES_MEMBER: &str = "showResources";
+
+/// The stdlib `deleteResources` op (gastownhall/bdp#810) — the batch delete. A binding member: it
+/// `delete`s each `ref` (honouring `cascade`/`dryRun`) and answers a per-ref status list.
+pub const DELETE_RESOURCES_OP: &str = "sys/packages/stdlib/deleteResources";
+pub const DELETE_RESOURCES_MEMBER: &str = "deleteResources";
+
 /// Reflect's `packageAuthority`: the stdlib pack, named by its defining document in the bdp repo
 /// (the design's "for now, the defining spec document's own URL"). stdlib.lumen declares no URL of
 /// its own; recorded on gastownhall/bdp#687.
@@ -156,6 +172,86 @@ pub const ARG_SORT: &str = "sort";
 pub const ARG_LIMIT: &str = "limit";
 pub const ARG_SELECT: &str = "select";
 pub const ARG_SCOPE: &str = "scope";
+
+/// The batch ops' argument names. `resources` is the list of targets (Brianna's package-design
+/// decision, 12-10: one plural-named op per command, for one id or many — `refs` renamed).
+pub const ARG_RESOURCES: &str = "resources";
+pub const ARG_CASCADE: &str = "cascade";
+pub const ARG_DRY_RUN: &str = "dryRun";
+
+/// The `count` member (gastownhall/bdp#810): one optional `where` (a `QueryExpr`, the same escape
+/// `query` uses). Pure and safe like a read. `groupBy` is deliberately NOT declared — this build
+/// answers an ungrouped total only.
+pub fn count_decl() -> p::OperationDecl {
+    p::OperationDecl {
+        package_authority: Some(p::ResourceId {
+            scope: p::Scope::Web,
+            id: p::Id(STDLIB_AUTHORITY_URL.into()),
+            rev: None,
+        }),
+        member_name: COUNT_MEMBER.to_string(),
+        parameters: vec![p::ParameterDecl {
+            name: ARG_WHERE.to_string(),
+            ty: raw(ANY_SCHEMA),
+            required: Some(false),
+        }],
+        pure: Some(true),
+        safe: Some(true),
+        idempotent: None,
+        atomic: None,
+        async_mode: Some("no"),
+    }
+}
+
+/// The `showResources` member (gastownhall/bdp#810): a required `resources` list and an optional
+/// `select` (accepted and ignored, as `query`'s is — this build projects nothing). Pure and safe.
+pub fn show_resources_decl() -> p::OperationDecl {
+    p::OperationDecl {
+        package_authority: Some(p::ResourceId {
+            scope: p::Scope::Web,
+            id: p::Id(STDLIB_AUTHORITY_URL.into()),
+            rev: None,
+        }),
+        member_name: SHOW_RESOURCES_MEMBER.to_string(),
+        parameters: vec![
+            p::ParameterDecl { name: ARG_RESOURCES.to_string(), ty: raw(ANY_SCHEMA), required: Some(true) },
+            p::ParameterDecl { name: ARG_SELECT.to_string(), ty: raw(ANY_SCHEMA), required: Some(false) },
+        ],
+        pure: Some(true),
+        safe: Some(true),
+        idempotent: None,
+        atomic: None,
+        async_mode: Some("no"),
+    }
+}
+
+/// The `deleteResources` member (gastownhall/bdp#810): a required `resources` list and optional
+/// `cascade`/`dryRun` flags. A WRITE — not pure, not safe — but idempotent, as `delete` is.
+pub fn delete_resources_decl() -> p::OperationDecl {
+    let flag = |name: &str| p::ParameterDecl {
+        name: name.to_string(),
+        ty: raw(r#"{"kind":"scalar","of":"boolean"}"#),
+        required: Some(false),
+    };
+    p::OperationDecl {
+        package_authority: Some(p::ResourceId {
+            scope: p::Scope::Web,
+            id: p::Id(STDLIB_AUTHORITY_URL.into()),
+            rev: None,
+        }),
+        member_name: DELETE_RESOURCES_MEMBER.to_string(),
+        parameters: vec![
+            p::ParameterDecl { name: ARG_RESOURCES.to_string(), ty: raw(ANY_SCHEMA), required: Some(true) },
+            flag(ARG_CASCADE),
+            flag(ARG_DRY_RUN),
+        ],
+        pure: Some(false),
+        safe: Some(false),
+        idempotent: Some(true),
+        atomic: None,
+        async_mode: Some("no"),
+    }
+}
 
 /// One member, as a bare core.lumen#Operation body.
 pub fn decl_to_wire(d: &p::OperationDecl) -> serde_json::Value {
@@ -269,11 +365,16 @@ pub fn answer(
     let items: Vec<serde_json::Value> = match member_type.as_deref() {
         Some("type") | Some("channel") => Vec::new(),
         _ => {
-            let reflect = reflect_decl();
-            let query = query_decl();
-            // `reflect` and `query` are both BINDING members and come first, in that order; then the
-            // scope's own operations, with any that would shadow a binding member dropped.
-            let binding = [reflect.clone(), query.clone()];
+            // The BINDING members come first, in this order, then the scope's own operations, with
+            // any that would shadow a binding member dropped. `count`/`showResources`/`deleteResources` join
+            // `reflect`/`query` as stdlib ops the binding answers for every scope (#810).
+            let binding = [
+                reflect_decl(),
+                query_decl(),
+                count_decl(),
+                show_resources_decl(),
+                delete_resources_decl(),
+            ];
             let shadows = |d: &&p::OperationDecl| {
                 binding.iter().any(|b| {
                     d.member_name == b.member_name && d.package_authority == b.package_authority
@@ -348,8 +449,8 @@ mod tests {
     #[test]
     fn reflect_is_a_bare_operation_member_under_stdlib() {
         let got = items(answer(&[], &req(serde_json::json!([]))).unwrap());
-        // `reflect` first, then the binding's `query` member.
-        assert_eq!(names(&got), ["reflect", "query"]);
+        // `reflect` first, then the binding's other members, in order.
+        assert_eq!(names(&got), ["reflect", "query", "count", "showResources", "deleteResources"]);
         assert_eq!(
             got[0],
             serde_json::json!({
@@ -384,9 +485,9 @@ mod tests {
     #[test]
     fn stub_members_follow_reflect_in_order_and_unknown_markers_are_absent() {
         let got = items(answer(&stub(), &req(serde_json::json!([{"name": "memberType", "value": "operation"}]))).unwrap());
-        assert_eq!(names(&got), ["reflect", "query", "x/one", "two"]);
+        assert_eq!(names(&got), ["reflect", "query", "count", "showResources", "deleteResources", "x/one", "two"]);
         assert_eq!(
-            got[2],
+            got[5],
             serde_json::json!({
                 "packageAuthority": {"scope": "uri", "id": "https://example.test/a"},
                 "memberName": "x/one",
@@ -394,7 +495,7 @@ mod tests {
             })
         );
         assert_eq!(
-            got[3],
+            got[6],
             serde_json::json!({
                 "packageAuthority": {"scope": "uri", "id": "https://example.test/b", "rev": "r2"},
                 "memberName": "two",
@@ -439,16 +540,22 @@ mod tests {
         let got = items(
             answer(&stub(), &req(serde_json::json!([{"name": "authority", "value": STDLIB_AUTHORITY_URL}]))).unwrap(),
         );
-        // Both binding members live under the stdlib authority.
-        assert_eq!(names(&got), ["reflect", "query"]);
+        // Every binding member lives under the stdlib authority.
+        assert_eq!(names(&got), ["reflect", "query", "count", "showResources", "deleteResources"]);
     }
 
     #[test]
     fn a_scope_cannot_list_a_binding_member_twice() {
-        // A scope that declares its own `reflect`/`query` is shadowed by the binding's: each appears
+        // A scope that declares its own binding members is shadowed by the binding's: each appears
         // once, in binding order, and the scope's duplicates are dropped.
-        let got = items(answer(&[reflect_decl(), query_decl()], &req(serde_json::json!([]))).unwrap());
-        assert_eq!(names(&got), ["reflect", "query"]);
+        let got = items(
+            answer(
+                &[reflect_decl(), query_decl(), count_decl(), show_resources_decl(), delete_resources_decl()],
+                &req(serde_json::json!([])),
+            )
+            .unwrap(),
+        );
+        assert_eq!(names(&got), ["reflect", "query", "count", "showResources", "deleteResources"]);
     }
 
     #[test]

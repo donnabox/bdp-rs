@@ -56,16 +56,23 @@ async fn reflect_over_a_scope_without_call_lists_the_binding_members() {
         assert_eq!(v["outcome"]["kind"], "success", "{v}");
         assert!(v["callId"].is_string() && v["cause"].is_string(), "a full Reply envelope: {v}");
         let items = v["outcome"]["value"].as_array().unwrap();
-        // A scope with no `call` of its own still lists the binding's two members: `reflect` and
-        // the stdlib `query` op (gastownhall/bdp#806).
-        assert_eq!(items.len(), 2, "{v}");
-        assert_eq!(items[0]["memberName"], "reflect");
+        // A scope with no `call` of its own still lists the binding's members: `reflect`, the stdlib
+        // `query` op (gastownhall/bdp#806) and the batch family `count`/`showResources`/
+        // `deleteResources` (gastownhall/bdp#810).
+        let names: Vec<&str> = items.iter().map(|i| i["memberName"].as_str().unwrap()).collect();
+        assert_eq!(names, ["reflect", "query", "count", "showResources", "deleteResources"], "{v}");
         assert_eq!(items[0]["packageAuthority"]["id"], bdp_protocol::reflect::STDLIB_AUTHORITY_URL);
         assert_eq!(items[0]["pure"], true);
-        assert_eq!(items[1]["memberName"], "query");
-        assert_eq!(items[1]["packageAuthority"]["id"], bdp_protocol::reflect::STDLIB_AUTHORITY_URL);
         assert_eq!(items[1]["signature"]["parameters"][0]["name"], "where");
         assert_eq!(items[1]["signature"]["parameters"][0]["required"], true);
+        // `count`'s one optional `where`; `showResources`/`deleteResources` take `resources`.
+        assert_eq!(items[2]["signature"]["parameters"][0]["name"], "where");
+        assert_eq!(items[2]["signature"]["parameters"][0]["required"], false);
+        assert_eq!(items[3]["signature"]["parameters"][0]["name"], "resources");
+        assert_eq!(items[3]["signature"]["parameters"][0]["required"], true);
+        assert_eq!(items[4]["memberName"], "deleteResources");
+        assert_eq!(items[4]["idempotent"], true, "a batch delete is idempotent: {v}");
+        assert_eq!(items[4]["safe"], false, "a batch delete is not safe: {v}");
     })
     .await;
 }
@@ -83,10 +90,9 @@ async fn reflect_over_v0_lists_every_callable_v0_operation_after_itself() {
         assert_eq!(st, 200, "{v}");
         let items = v["outcome"]["value"].as_array().unwrap();
         let ids: Vec<&str> = items.iter().map(|i| i["memberName"].as_str().unwrap()).collect();
-        // The two BINDING members come first, in order, then the scope's own v0 operations.
-        assert_eq!(ids[0], "reflect");
-        assert_eq!(ids[1], "query");
-        assert_eq!(ids[2..], want.iter().map(String::as_str).collect::<Vec<_>>()[..]);
+        // The BINDING members come first, in order, then the scope's own v0 operations.
+        assert_eq!(ids[..5], ["reflect", "query", "count", "showResources", "deleteResources"]);
+        assert_eq!(ids[5..], want.iter().map(String::as_str).collect::<Vec<_>>()[..]);
 
         let get_issue = items.iter().find(|i| i["memberName"] == "getIssue").unwrap();
         assert_eq!(
@@ -111,9 +117,9 @@ async fn reflect_over_v0_lists_every_callable_v0_operation_after_itself() {
         let any = json!({"kind": "json-type", "jsonSchema": {"kind": "inline", "text": "{}"}});
         let any_array = json!({"kind": "array", "element": any.clone()});
         let (mut scalars, mut arrays) = (0, 0);
-        // Skip the two binding members (reflect, query): `query`'s `limit` is a scalar integer, not
-        // an any-value spelling, and this assertion is about the v0 operations' parameter lowering.
-        for m in &items[2..] {
+        // Skip the binding members: their parameters include scalar/boolean spellings (query's
+        // `limit`, deleteResources' flags), and this assertion is about the v0 operations' lowering.
+        for m in &items[5..] {
             for p in m["signature"]["parameters"].as_array().unwrap() {
                 if p["type"] == any {
                     scalars += 1;
@@ -134,9 +140,9 @@ async fn reflect_over_v0_lists_every_callable_v0_operation_after_itself() {
         let body = json!({"arguments":[{"name":"authority","value":bdp_v0::V0_AUTHORITY_URL}],"idempotencyKey":"k2"});
         let (_, v) = post(&h, REFLECT, &body.to_string()).await;
         assert_eq!(v["outcome"]["value"].as_array().unwrap().len(), 45, "{v}");
-        // No arguments at all = every member type = reflect + query + the 45 v0 ops.
+        // No arguments at all = every member type = the 5 binding members + the 45 v0 ops.
         let (_, v) = post(&h, REFLECT, r#"{"arguments":[],"idempotencyKey":"k3"}"#).await;
-        assert_eq!(v["outcome"]["value"].as_array().unwrap().len(), 47, "{v}");
+        assert_eq!(v["outcome"]["value"].as_array().unwrap().len(), 50, "{v}");
     })
     .await;
 }
@@ -201,7 +207,7 @@ async fn reflect_over_v0_never_contacts_the_upstream() {
     with_server(scope, |h| async move {
         let (st, v) = post(&h, REFLECT, OPS).await;
         assert_eq!((st, v["outcome"]["kind"].as_str()), (200, Some("success")), "{v}");
-        assert_eq!(v["outcome"]["value"].as_array().unwrap().len(), 47, "{v}");
+        assert_eq!(v["outcome"]["value"].as_array().unwrap().len(), 50, "{v}");
 
         // The control: anything that DOES reach bd fails on this port.
         let (st, v) = post(&h, "/sys/packages/asbuilt/health/-/call", r#"{"arguments":[],"idempotencyKey":"k2"}"#).await;

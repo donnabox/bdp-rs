@@ -254,6 +254,11 @@ impl<S: BdpScope> Server<S> {
         // answered for every scope it serves exactly as `reflect` is — so `call` stays always
         // advertised and a query is never a scope-resolved op that could 404/405.
         let is_query = op.trim_matches('/') == crate::reflect::QUERY_OP;
+        // The stdlib batch family (gastownhall/bdp#810), answered by the binding like `query`:
+        // `count` (query minus the channel), `showResources` (batch read), `deleteResources` (batch delete).
+        let is_count = op.trim_matches('/') == crate::reflect::COUNT_OP;
+        let is_show_resources = op.trim_matches('/') == crate::reflect::SHOW_RESOURCES_OP;
+        let is_delete_resources = op.trim_matches('/') == crate::reflect::DELETE_RESOURCES_OP;
         let call_caps = match advertised {
             Some(cc) => cc,
             // `call` is ALWAYS advertised by this binding — it answers `/sys/packages/stdlib/reflect` for every
@@ -315,6 +320,21 @@ impl<S: BdpScope> Server<S> {
                 Ok(o) => o,
                 Err(resp) => return resp,
             }
+        } else if is_count {
+            match self.run_count(&req.body).await {
+                Ok(o) => o,
+                Err(resp) => return resp,
+            }
+        } else if is_show_resources {
+            match self.run_show_resources(&req.body).await {
+                Ok(o) => o,
+                Err(resp) => return resp,
+            }
+        } else if is_delete_resources {
+            match self.run_delete_resources(&req.body).await {
+                Ok(o) => o,
+                Err(resp) => return resp,
+            }
         } else {
             match self.scope_call(op, &req.body).await {
                 Ok(o) => o,
@@ -354,6 +374,94 @@ impl<S: BdpScope> Server<S> {
         })
     }
 
+    /// The leaf grammar the query family (`query`, `count`) accepts, bound by what `list`
+    /// advertises (Lydia's rule): a `cond` of a kind the scope does not list under
+    /// `ListCaps.conditions` is refused, because the query grammar's leaves ARE `list`'s.
+    fn query_allowed_kinds(&self) -> Vec<&'static str> {
+        let advertised: Vec<p::ConditionKind> = self
+            .scope
+            .capabilities()
+            .into_iter()
+            .find_map(|c| match c {
+                p::PrimitiveCapabilities::List(l) => Some(l.conditions),
+                _ => None,
+            })
+            .unwrap_or_default();
+        crate::query::allowed_condition_kinds(&advertised)
+    }
+
+    /// Drain every current resource as its serialized `rep<any>` JSON — the stand-in's
+    /// `everything()`. The whole state is read through `list` (no filter), following the store's own
+    /// cursor to the head, because the query family evaluates richer-than-`list` expressions here
+    /// rather than on the wire. Shared by `query` and `count`. `Err` is the pre-dispatch response.
+    async fn drain_all_rows(&self) -> Result<Vec<serde_json::Value>, HttpResponse> {
+        let mut rows: Vec<serde_json::Value> = Vec::new();
+        let mut page = p::Page::default();
+        loop {
+            let res = match self.scope.list(&p::Filter::default(), None, page.clone()).await {
+                Ok(r) if r.not_implemented => {
+                    return Err(not_offered(
+                        "list is not implemented by this scope, so the query family cannot read the state",
+                    ))
+                }
+                Ok(r) => r,
+                Err(e) => return Err(problem_response(&e)),
+            };
+            for rep in res.value.unwrap_or_default().iter() {
+                let wire = WireRep::from_trait(rep);
+                rows.push(serde_json::to_value(&wire).unwrap_or(serde_json::Value::Null));
+            }
+            // Follow the store's own cursor until the head is reached. The cap is a guard against a
+            // backend that never signals the end, not an expected limit.
+            match res.protocol.cursor {
+                Some(c) if res.protocol.head != Some(true) => {
+                    page = p::Page { after: Some(c), ..Default::default() };
+                }
+                _ => break,
+            }
+            if rows.len() > 1_000_000 {
+                return Err(problem_response(&p::BdpError::Backend(
+                    "the query family drained over a million rows without reaching the end of the list".into(),
+                )));
+            }
+        }
+        Ok(rows)
+    }
+
+    /// stdlib `count` (gastownhall/bdp#810), the query family's cheapest member — `query` minus the
+    /// channel. Drain the state, keep the rows that match the optional `where` (none ⇒ every row),
+    /// and answer the COUNT as a bare integer (the stand-in's `len(rows)`). `groupBy` is refused in
+    /// [`crate::query::parse_count_args`]; this build answers an ungrouped total only.
+    async fn run_count(
+        &self,
+        body: &[u8],
+    ) -> Result<p::Outcome<p::CallValue, p::Refusal>, HttpResponse> {
+        let where_expr = match crate::query::parse_count_args(body) {
+            Ok(w) => w,
+            Err(e) => return Err(query_fault(e)),
+        };
+        let allowed = self.query_allowed_kinds();
+        let rows = self.drain_all_rows().await?;
+        let total = match where_expr {
+            None => rows.len(),
+            Some(expr) => {
+                let mut n = 0usize;
+                for r in &rows {
+                    match crate::query::matches(&expr, r, &allowed) {
+                        Ok(true) => n += 1,
+                        Ok(false) => {}
+                        Err(e) => return Err(query_fault(e)),
+                    }
+                }
+                n
+            }
+        };
+        let value = serde_json::json!(total);
+        Ok(p::Outcome::Ok(p::CallValue::Reply(p::Reply(p::RawJson(bytes::Bytes::from(
+            serde_json::to_vec(&value).unwrap(),
+        ))))))
+    }
+
     /// stdlib `query` (gastownhall/bdp#806), ported from `playtest/rc4/queryproxy.py`: evaluate a
     /// `QueryExpr` over the scope's CURRENT STATE and settle `{ initial, channel? }`.
     ///
@@ -375,47 +483,10 @@ impl<S: BdpScope> Server<S> {
             Err(e) => return Err(query_fault(e)),
         };
 
-        // The leaf grammar is bound by what `list` advertises (Lydia's rule): read `ListCaps.conditions`.
-        let advertised: Vec<p::ConditionKind> = self
-            .scope
-            .capabilities()
-            .into_iter()
-            .find_map(|c| match c {
-                p::PrimitiveCapabilities::List(l) => Some(l.conditions),
-                _ => None,
-            })
-            .unwrap_or_default();
-        let allowed = crate::query::allowed_condition_kinds(&advertised);
-
-        // Drain every current resource as its serialized `rep<any>` — the stand-in's `everything()`.
-        let mut rows: Vec<serde_json::Value> = Vec::new();
-        let mut page = p::Page::default();
-        loop {
-            let res = match self.scope.list(&p::Filter::default(), None, page.clone()).await {
-                Ok(r) if r.not_implemented => {
-                    return Err(not_offered("list is not implemented by this scope, so query cannot read the state"))
-                }
-                Ok(r) => r,
-                Err(e) => return Err(problem_response(&e)),
-            };
-            for rep in res.value.unwrap_or_default().iter() {
-                let wire = WireRep::from_trait(rep);
-                rows.push(serde_json::to_value(&wire).unwrap_or(serde_json::Value::Null));
-            }
-            // Follow the store's own cursor until the head is reached. The cap is a guard against a
-            // backend that never signals the end, not an expected limit.
-            match res.protocol.cursor {
-                Some(c) if res.protocol.head != Some(true) => {
-                    page = p::Page { after: Some(c), ..Default::default() };
-                }
-                _ => break,
-            }
-            if rows.len() > 1_000_000 {
-                return Err(problem_response(&p::BdpError::Backend(
-                    "query drained over a million rows without reaching the end of the list".into(),
-                )));
-            }
-        }
+        // The leaf grammar is bound by what `list` advertises (Lydia's rule). Drain every current
+        // resource as its serialized `rep<any>` — the stand-in's `everything()`.
+        let allowed = self.query_allowed_kinds();
+        let rows = self.drain_all_rows().await?;
 
         // Evaluate, then order.
         let mut kept: Vec<serde_json::Value> = Vec::new();
@@ -451,6 +522,113 @@ impl<S: BdpScope> Server<S> {
             // a `None` here is the honest answer for a backend that cannot).
         }
 
+        Ok(p::Outcome::Ok(p::CallValue::Reply(p::Reply(p::RawJson(bytes::Bytes::from(
+            serde_json::to_vec(&value).unwrap(),
+        ))))))
+    }
+
+    /// stdlib `showResources` (gastownhall/bdp#810) — `getMany` renamed with Core's get→show. `show` each
+    /// `ref` through this binding's OWN `do_get`, so a batch read is exactly N single reads and can
+    /// never drift from `show`'s semantics. Partition into `found` (`{ref, resource}`) and `missing`
+    /// (`{ref}`, plus `retired: true` on a 410). Dups by id are shown once, as the stand-in dedups.
+    async fn run_show_resources(
+        &self,
+        body: &[u8],
+    ) -> Result<p::Outcome<p::CallValue, p::Refusal>, HttpResponse> {
+        let args = call_args_map(body);
+        let refs = args.get("resources").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+        let mut found: Vec<serde_json::Value> = Vec::new();
+        let mut missing: Vec<serde_json::Value> = Vec::new();
+        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for r in &refs {
+            let Some(id) = ref_id_str(r) else {
+                return Err(bad_param("resources", "a ref is a resource id string or a ResourceRef with a string `id`"));
+            };
+            if !seen.insert(id.clone()) {
+                continue;
+            }
+            let sub = item_request("GET", std::collections::HashMap::new());
+            let resp = self.do_get(&sub, &id).await;
+            match resp.status {
+                200 => {
+                    let doc = serde_json::from_slice(&resp.body).unwrap_or(serde_json::Value::Null);
+                    found.push(serde_json::json!({ "ref": r, "resource": doc }));
+                }
+                404 => missing.push(serde_json::json!({ "ref": r })),
+                410 => missing.push(serde_json::json!({ "ref": r, "retired": true })),
+                // `get` is mandatory, so a 200/404/410 is the whole expected space; anything else
+                // (a backend fault) is surfaced as the bare problem it already is.
+                _ => return Err(resp),
+            }
+        }
+        let value = serde_json::json!({ "found": found, "missing": missing });
+        Ok(p::Outcome::Ok(p::CallValue::Reply(p::Reply(p::RawJson(bytes::Bytes::from(
+            serde_json::to_vec(&value).unwrap(),
+        ))))))
+    }
+
+    /// stdlib `deleteResources` (gastownhall/bdp#810) — `delete` each `ref` through this binding's OWN
+    /// `do_delete`, passing `cascade`/`dryRun` on the per-item request exactly as the single delete
+    /// reads them, so a batch delete is N single deletes. Answers a per-ref status ARRAY (the
+    /// stand-in's list): `deleted` / `would-delete` (dryRun) with the tombstone `rev` when the scope
+    /// mints one, `not-found` (404), `skipped` (410, already retired), or `blocked` (any other
+    /// refusal) with the refusal `code` as `reason`. Refs are NOT deduped, matching the stand-in.
+    async fn run_delete_resources(
+        &self,
+        body: &[u8],
+    ) -> Result<p::Outcome<p::CallValue, p::Refusal>, HttpResponse> {
+        let args = call_args_map(body);
+        let refs = args.get("resources").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+        let cascade = args.get("cascade").and_then(|v| v.as_bool()).unwrap_or(false);
+        let dry_run = args.get("dryRun").and_then(|v| v.as_bool()).unwrap_or(false);
+        let mut q = std::collections::HashMap::new();
+        if cascade {
+            q.insert("cascade".to_string(), "true".to_string());
+        }
+        if dry_run {
+            q.insert("dryRun".to_string(), "true".to_string());
+        }
+
+        let mut out: Vec<serde_json::Value> = Vec::new();
+        for r in &refs {
+            let Some(id) = ref_id_str(r) else {
+                return Err(bad_param("resources", "a ref is a resource id string or a ResourceRef with a string `id`"));
+            };
+            let sub = item_request("DELETE", q.clone());
+            let resp = self.do_delete(&sub, &id).await;
+            let entry = match resp.status {
+                404 => serde_json::json!({ "ref": r, "status": "not-found" }),
+                410 => serde_json::json!({ "ref": r, "status": "skipped" }),
+                s if s >= 300 => {
+                    let doc: serde_json::Value =
+                        serde_json::from_slice(&resp.body).unwrap_or(serde_json::Value::Null);
+                    let reason = doc
+                        .get("code")
+                        .and_then(|c| c.as_str())
+                        .map(str::to_string)
+                        .unwrap_or_else(|| s.to_string());
+                    serde_json::json!({ "ref": r, "status": "blocked", "reason": reason })
+                }
+                _ => {
+                    let doc: serde_json::Value =
+                        serde_json::from_slice(&resp.body).unwrap_or(serde_json::Value::Null);
+                    let mut o = serde_json::json!({
+                        "ref": r,
+                        "status": if dry_run { "would-delete" } else { "deleted" },
+                    });
+                    // The tombstone rev rides the answer when the scope mints one; an unversioned
+                    // scope's empty rev is omitted, as the stand-in omits a falsy `rev`.
+                    if let Some(rev) =
+                        doc.get("rev").and_then(|v| v.as_str()).filter(|s| !s.is_empty())
+                    {
+                        o["rev"] = serde_json::json!(rev);
+                    }
+                    o
+                }
+            };
+            out.push(entry);
+        }
+        let value = serde_json::Value::Array(out);
         Ok(p::Outcome::Ok(p::CallValue::Reply(p::Reply(p::RawJson(bytes::Bytes::from(
             serde_json::to_vec(&value).unwrap(),
         ))))))
@@ -1749,6 +1927,46 @@ impl<S: BdpScope> Server<S> {
 /// The old comment claimed "`Pull` is not [here] (a declared channel's pull has no route)". The
 /// first half became false with the `changes`→`pull` remap; the second half is still true and is
 /// why the route is only ever the changefeed.
+/// Collect a `Request`'s `arguments` into a name→value map. A later repeat of a name wins; the
+/// batch ops take each argument at most once, so a repeat is a client error that reads harmlessly
+/// as "the last value given". `bytes` that are not a JSON object yield an empty map.
+fn call_args_map(body: &[u8]) -> std::collections::BTreeMap<String, serde_json::Value> {
+    let v: serde_json::Value = serde_json::from_slice(body).unwrap_or(serde_json::Value::Null);
+    let mut m = std::collections::BTreeMap::new();
+    if let Some(args) = v.get("arguments").and_then(|a| a.as_array()) {
+        for a in args {
+            if let Some(name) = a.get("name").and_then(|n| n.as_str()) {
+                m.insert(name.to_string(), a.get("value").cloned().unwrap_or(serde_json::Value::Null));
+            }
+        }
+    }
+    m
+}
+
+/// A batch `ref` is a `ResourceRef` object (its string `id`) or a bare id string; a `rev` on the
+/// ref is ignored, as the stand-in's `ref_id` ignores it. Any other JSON shape has no id.
+fn ref_id_str(r: &serde_json::Value) -> Option<String> {
+    match r {
+        serde_json::Value::String(s) => Some(s.clone()),
+        serde_json::Value::Object(o) => o.get("id").and_then(|v| v.as_str()).map(str::to_string),
+        _ => None,
+    }
+}
+
+/// A synthetic in-process request for re-dispatching a batch item through this binding's own
+/// single-resource handler (`do_get`/`do_delete`). Those handlers read only the id (passed
+/// separately) and `query`, so `raw_path`/`path`/`headers`/`body` are left empty.
+fn item_request(method: &str, query: std::collections::HashMap<String, String>) -> HttpRequest {
+    HttpRequest {
+        method: method.to_string(),
+        raw_path: String::new(),
+        path: String::new(),
+        query,
+        headers: Vec::new(),
+        body: Vec::new(),
+    }
+}
+
 fn binding_routes(cap: &p::PrimitiveCapabilities) -> bool {
     use p::PrimitiveCapabilities as C;
     matches!(
