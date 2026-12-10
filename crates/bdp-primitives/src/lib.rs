@@ -1649,6 +1649,24 @@ pub enum BdpError {
     LimitExceeded { capability: String, limit: String, detail: String },
     CursorExpired(Cursor),
     Backend(String),
+    /// A fault raised by a service this scope FRONTS, passed through rather than re-raised as one
+    /// of the variants above. Added for the v0 bridge (`bdp-v0`, gastownhall/bdp#672): a `bd
+    /// serve` error is not a BDP error, so it surfaces as the Core `code` chosen for its status
+    /// (at `status`, the HTTP status of the BDP fault, which may differ from the upstream one),
+    /// with `extensions` — a JSON OBJECT of RFC 9457 extension members — merged into the Problem.
+    /// The v0 bridge sends `{"v0": <the upstream problem verbatim>}`. An object rather than one
+    /// named member so a client can rebuild this variant from a received Problem, whose extension
+    /// names it only learns at run time and of which there may be several.
+    ///
+    /// `code` is `&'static str` so it can only be a literal some table chose. Which literals may
+    /// appear is guarded in `bdp-protocol`'s fault census, against the producer's own table.
+    Upstream {
+        status: u16,
+        code: &'static str,
+        title: String,
+        detail: Option<String>,
+        extensions: RawJson,
+    },
 }
 
 #[derive(Clone, Debug)]
