@@ -64,15 +64,19 @@ diffed against is in [`induced-v0/`](induced-v0/README.md).
 
 ## Hello world
 
+Runnable as [`scripts/bridge/hello-world.sh`](../../scripts/bridge/hello-world.sh) `<bin dir holding bd and bdp>`.
+It picks free ports, keeps logs, and stops only the servers it started. The steps by hand:
+
 ```bash
 mkdir service client
 
 # SERVICE SIDE
+# bd serve refuses embedded Dolt (use --server) and workspaces under /tmp (use $TMPDIR)
 cd service
-bd init --prefix xx
-bd serve --addr 127.0.0.1:54321
-bdp serve --scope rust:v0:http://127.0.0.1:54321 --bind 127.0.0.1:12345
+bd init --prefix xx --server
 bd create "Hello, world" --id xx-foo
+bd serve --addr 127.0.0.1:54321
+bdp --scope rust:v0:http://127.0.0.1:54321 serve --bind 127.0.0.1:12345
 
 # CLIENT SIDE: bdp CLI (01, 02, 03)
 cd ../client
