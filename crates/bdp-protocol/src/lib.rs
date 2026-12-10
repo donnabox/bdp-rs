@@ -56,6 +56,8 @@ pub mod http;
 pub mod route;
 pub mod server;
 pub mod wire;
+#[cfg(feature = "testing")]
+pub mod testing;
 
 pub use bdp_primitives::BdpScope;
 pub use client::RemoteScope;

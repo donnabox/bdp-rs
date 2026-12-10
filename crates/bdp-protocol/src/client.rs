@@ -62,6 +62,8 @@ fn remote_forwards(cap: &p::PrimitiveCapabilities) -> bool {
             | C::Put(_)
             | C::Patch(_)
             | C::Delete(_)
+            // Forwarded since the v0 bridge's call plumbing (2026-12-06): `call` below.
+            | C::Call(_)
     )
 }
 
@@ -337,6 +339,33 @@ fn is_unoffered(resp: &crate::http::HttpResponse) -> bool {
     serde_json::from_slice::<WireProblem>(&resp.body)
         .map(|pb| pb.code == "capability-not-supported")
         .unwrap_or(false)
+}
+
+/// Rebuild a received Problem as [`p::BdpError::Upstream`], keeping its extension members.
+///
+/// The code must resolve through [`crate::wire::core_code`]: `Upstream.code` is a literal some
+/// table chose, and on this hop the table is Core's register. A code that does not resolve (a pack
+/// code, a v0 code a peer forgot to translate, or no Problem at all) is NOT smuggled into
+/// `Upstream`; it becomes `Backend`, naming what arrived.
+fn upstream_from(status: u16, body: &serde_json::Value) -> p::BdpError {
+    let prob = match serde_json::from_value::<WireProblem>(body.clone()) {
+        Ok(pb) => pb,
+        Err(e) => return p::BdpError::Backend(format!("http {status}: not a Problem ({e}): {body}")),
+    };
+    let Some(code) = crate::wire::core_code(&prob.code, status) else {
+        return p::BdpError::Backend(format!(
+            "http {status}: Problem code `{}` is not a Core ProblemCode: {body}",
+            prob.code
+        ));
+    };
+    let extensions = serde_json::to_vec(&prob.extensions).unwrap_or_else(|_| b"{}".to_vec());
+    p::BdpError::Upstream {
+        status,
+        code,
+        title: prob.title,
+        detail: prob.detail,
+        extensions: p::RawJson(bytes::Bytes::from(extensions)),
+    }
 }
 
 fn error_from(status: u16, body: &[u8], rid: &p::ResourceId) -> p::BdpError {
@@ -914,6 +943,74 @@ impl BdpScope for RemoteScope {
         } else {
             Err(error_from(resp.status, &resp.body, &target))
         }
+    }
+
+    /// `POST {base}/{opPath}/-/call` with the `Request`, decoding the `Reply` (core.lumen#call).
+    ///
+    /// Added for the v0 bridge (2026-12-06; donnabox/bdp-rs docs/bridge/03).
+    ///
+    /// SENT ONLY WHEN DISCOVERY ADVERTISED `call` — otherwise refused locally with the
+    /// not-implemented signal, as every other un-advertised primitive is. That is what keeps `bdp
+    /// call` against an `inmem` scope at exit 3 without a round trip.
+    ///
+    /// THE ARM IS READ FROM `outcome.kind`, NEVER FROM THE STATUS (core.lumen#Outcome: "a reader
+    /// never infers the arm from the status alone"). A 409 is not assumed to be `failure`, nor a
+    /// 4xx a bare Problem: a body with an `outcome` is a `Reply` whatever its status, and only a
+    /// body without one is a pre-dispatch Problem.
+    ///
+    /// A BARE PROBLEM AND A `fault`'S PROBLEM ARE BOTH REBUILT AS [`p::BdpError::Upstream`] at
+    /// their own status (see [`upstream_from`]), rather than re-typed by `error_from`.
+    /// `error_from` keys on code+status and folds anything it does not recognise into `Backend`
+    /// (→ 503), which would turn an operation's 404 into exit 5 instead of 4, and it drops every
+    /// extension member — the v0 bridge's `v0` among them, which the bd client maps errors by.
+    async fn call(
+        &self,
+        operation: &p::ResourceId,
+        request: p::Request,
+    ) -> Result<p::BdpResult<p::Outcome<p::CallValue, p::Refusal>>, p::BdpError> {
+        if !self.caps.iter().any(|c| matches!(c, p::PrimitiveCapabilities::Call(_))) {
+            return not_implemented();
+        }
+        let target = format!("{}/-/call", id_target(&operation.id.0));
+        let headers = vec![("content-type".into(), "application/json".into())];
+        let resp = self.request("POST", &target, headers, request.0 .0.to_vec()).await?;
+        if is_unoffered(&resp) {
+            return not_implemented();
+        }
+        let body: serde_json::Value = serde_json::from_slice(&resp.body).map_err(|e| {
+            p::BdpError::Backend(format!("call answered http {} with a non-JSON body: {e}", resp.status))
+        })?;
+        let raw = |v: &serde_json::Value| p::RawJson(bytes::Bytes::from(serde_json::to_vec(v).unwrap_or_default()));
+        let Some(outcome) = body.get("outcome") else {
+            // No `Outcome`: a pre-dispatch Problem. Kept whole, at its status.
+            return Err(upstream_from(resp.status, &body));
+        };
+        let kind = outcome.get("kind").and_then(serde_json::Value::as_str).unwrap_or_default();
+        let null = serde_json::Value::Null;
+        let settled = match kind {
+            "success" => p::Outcome::Ok(p::CallValue::Reply(p::Reply(raw(outcome.get("value").unwrap_or(&null))))),
+            "failure" => p::Outcome::Refused(p::Refusal(raw(outcome.get("error").unwrap_or(&null)))),
+            "fault" => {
+                let prob = outcome.get("problem").unwrap_or(&null);
+                // The problem's own `status` when it has one: it is the fault's status by
+                // definition, and the response line merely aligns to it.
+                let status = prob
+                    .get("status")
+                    .and_then(serde_json::Value::as_u64)
+                    .and_then(|s| u16::try_from(s).ok())
+                    .unwrap_or(resp.status);
+                p::Outcome::Fault(upstream_from(status, prob))
+            }
+            "canceled" => p::Outcome::Canceled,
+            // core.lumen#Outcome is a declared-OPEN union: a reader MUST tolerate an arm it does not
+            // know. Tolerate = do not crash and do not call it success; it surfaces as a fault that
+            // names the arm, at the status the server chose.
+            other => p::Outcome::Fault(p::BdpError::Backend(format!(
+                "call settled with an outcome arm this client does not know: `{other}` (http {})",
+                resp.status
+            ))),
+        };
+        Ok(p::BdpResult::ok(settled))
     }
 }
 
