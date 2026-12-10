@@ -384,14 +384,13 @@ pub fn order(rows: &mut [Value], sort: &[SortKey]) {
     }
 }
 
-/// The DEFAULT order when no `sort` is given: by `body.priority`, then `id.id`. The conformance
-/// check "the default order is by priority" pins the first; the id tiebreak makes it total so a
-/// paged walk is reproducible.
+/// The DEFAULT order when no `sort` is given: by `id.id`, the same order a plain `list` returns.
+/// `query` is a stdlib operation over ANY type, so the reference does NOT bake in bd's
+/// issue-specific `body.priority` ordering — #806 states no default order for `query`. bd always
+/// sends an explicit `sort` (its own default is body.priority then id.id), so a bd client is
+/// unaffected; a client that sends no `sort` gets a stable, total id order. (Lydia, #806, 12-10.)
 pub fn default_sort() -> Vec<SortKey> {
-    vec![
-        SortKey { field: vec!["body".into(), "priority".into()], desc: false },
-        SortKey { field: vec!["id".into(), "id".into()], desc: false },
-    ]
+    vec![SortKey { field: vec!["id".into(), "id".into()], desc: false }]
 }
 
 #[cfg(test)]
@@ -446,11 +445,11 @@ mod tests {
     }
 
     #[test]
-    fn default_order_is_by_priority() {
+    fn default_order_is_by_id() {
         let mut rows = vec![rep("c", 2, "c", None), rep("a", 0, "a", None), rep("b", 1, "b", None)];
         order(&mut rows, &default_sort());
-        let pri: Vec<i64> = rows.iter().map(|r| r["body"]["priority"].as_i64().unwrap()).collect();
-        assert_eq!(pri, vec![0, 1, 2]);
+        let ids: Vec<&str> = rows.iter().map(|r| r["id"]["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, vec!["a", "b", "c"]);
     }
 
     #[test]
