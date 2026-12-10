@@ -166,10 +166,12 @@ jobs:
           # PIPESTATUS preserves the script's real exit (a body regression still reds this job).
           bash scripts/nightly-crosscheck.sh 2>&1 | tee "$RUNNER_TEMP/xc.out"
           rc=${PIPESTATUS[0]}
-          # ROUTE WITNESS (gastownhall/bdp#637): a route divergence is an OPEN, tracked gap, not a
-          # regression — surface it VISIBLY as a warning but do NOT block (the bdp-rs `/-/` fence
-          # impl greens it). Promote to a hard failure by passing the binary `--strict-routes` once
-          # the fence lands and the ROUTE_GAPS entries are deleted.
+          # ROUTE WITNESS (gastownhall/bdp#637): PROMOTED TO STRICT. The bdp-rs `/-/` fence impl has
+          # landed, so `scripts/nightly-crosscheck.sh` passes the binary `--strict-routes` for MY
+          # OWN subjects and the ROUTE_GAPS entries are deleted — a route divergence on my subject
+          # now REDS this job via the script's exit (preserved through PIPESTATUS below). The warning
+          # surfacing is kept as a belt-and-braces annotation; under strict a real divergence will
+          # also fail the step, not merely warn.
           if grep -q 'ROUTE-DIVERGENCE' "$RUNNER_TEMP/xc.out"; then
             grep -h 'ROUTE-DIVERGENCE' "$RUNNER_TEMP/xc.out" | sort -u | while IFS= read -r line; do
               echo "::warning title=route divergence (gastownhall/bdp#637)::$line"

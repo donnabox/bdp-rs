@@ -1525,8 +1525,8 @@ pub struct CallCaps { pub async_supported: bool }
 /// workspace knows them yet), and every effect marker is three-valued like the spec's — `None` is
 /// "unknown", never "false".
 ///
-/// Identity is NOT the call address: `call` addressing (e.g. `v0/getIssue` for `memberName`
-/// `getIssue`) is the scope's own and is left where it was; #687 records the open question.
+/// Identity is NOT the call address: a member is called at its `/sys/packages/<binding>/<name>`
+/// address (e.g. `/sys/packages/asbuilt/getIssue` for `memberName` `getIssue`; gastownhall/bdp#727).
 #[derive(Clone, Debug, PartialEq)]
 pub struct OperationDecl {
     /// core.lumen#PackageMember `packageAuthority`; `None` = relative / in-document.
@@ -1923,7 +1923,7 @@ pub trait BdpScope: Send + Sync {
     }
 
     /// The operations this scope offers to `call`, as Operation member beads, for the binding's
-    /// `stdlib/reflect` (gastownhall/bdp#653 shape; liberties on #687). Default: none. A scope that
+    /// `/sys/packages/stdlib/reflect` (gastownhall/bdp#653 shape; liberties on #687). Default: none. A scope that
     /// implements `call` should list what it answers; the binding adds `reflect` itself. MUST be
     /// answered from what the scope already holds — reflect never contacts an upstream service.
     fn operations(&self) -> Vec<OperationDecl> {

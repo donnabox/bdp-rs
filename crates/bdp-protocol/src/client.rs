@@ -68,7 +68,7 @@ fn remote_forwards(cap: &p::PrimitiveCapabilities) -> bool {
 }
 
 impl RemoteScope {
-    /// `GET /sys/changes` — the changefeed read, now reached only through [`BdpScope::pull`].
+    /// `GET /sys/changes/-/pull` — the changefeed read, now reached only through [`BdpScope::pull`].
     ///
     /// Kept as a private helper rather than inlined into `pull` so the route, its query-string
     /// projection and its decode stay in ONE place; `changes` on the trait is the thing that
@@ -92,7 +92,9 @@ impl RemoteScope {
             }
         }
         q.extend(page_query(&page));
-        let target = with_query(&target_for(&channel.id, None), &q);
+        // `pull` rides the action fence: `GET /{channel}/-/pull` (gastownhall/bdp#649). The bare
+        // `GET /{channel}` is a `get` of the channel's descriptor, not its feed.
+        let target = with_query(&format!("{}/-/pull", target_for(&channel.id, None)), &q);
         let resp = self.request("GET", &target, vec![], vec![]).await?;
         if resp.status == 200 {
             // A 200 THAT IS NOT A FEED MEANS THERE IS NO CHANNEL HERE — 404, per an
@@ -104,10 +106,10 @@ impl RemoteScope {
             // "method not allowed") but makes the handler resolve the resource, check its kind and
             // emit a kind-specific fault for a difference no client acts on.
             //
-            // This binding cannot learn it from the status, because `pull GET /{channel}` and
-            // `get GET /{id}` are THE SAME REQUEST: a server with no channel at that id serves the
-            // resource, 200. So the discriminator is STRUCTURAL — a feed is a JSON array, a
-            // representation is an object — and it is checked as a shape rather than inferred from
+            // Since #649 the fenced `pull` and a bare `get` are different requests, so a conformant
+            // server 404s a non-channel itself. The STRUCTURAL check stays for a peer that answers
+            // the fence with a resource anyway: a feed is a JSON array, a representation is an
+            // object, and it is checked as a shape rather than inferred from
             // a parse failure, so a genuinely malformed feed still reports as a backend fault
             // rather than being reported as an absent channel.
             let shape: serde_json::Value = serde_json::from_slice(&resp.body)
@@ -613,7 +615,7 @@ impl BdpScope for RemoteScope {
     /// `pull` over the well-known changefeed, which is one of exactly two targets the primitive's
     /// own description names (core.lumen L668: "Read a Channel — the changefeed (well-known
     /// `/sys/changes`) or a declared stream"). This binding's router had already made the same
-    /// identification independently — `GET /sys/changes` parses to `Route::Pull` — so routing
+    /// identification independently — `GET /sys/changes/-/pull` parses to `Route::Pull` — so routing
     /// `pull` here reuses that route rather than adding a second way to read the same stream.
     ///
     /// A declared stream is the other target and is `not_implemented` here, because no store
@@ -951,7 +953,7 @@ impl BdpScope for RemoteScope {
     ///
     /// SENT ONLY WHEN DISCOVERY ADVERTISED `call` — otherwise refused locally with the
     /// not-implemented signal, as every other un-advertised primitive is. This binding advertises
-    /// `call` for every scope it serves (it answers `stdlib/reflect`; see the server's
+    /// `call` for every scope it serves (it answers `/sys/packages/stdlib/reflect`; see the server's
     /// `do_capabilities`), so against it the op is always sent and a scope that has no such op
     /// faults 404 `resource-not-found` (exit 4), NOT the old local exit-3 refusal. The guard below
     /// still protects against a foreign peer that genuinely does not offer `call`.

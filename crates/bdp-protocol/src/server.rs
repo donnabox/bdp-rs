@@ -180,7 +180,8 @@ impl<S: BdpScope> Server<S> {
             Route::Import => self.do_import(&req).await,
 
             // ---- the changefeed channel ----
-            Route::Pull => self.do_changes(&req).await,
+            Route::ChangefeedDescriptor => self.do_changefeed_descriptor(),
+            Route::Pull(channel) => self.do_pull(&req, &channel).await,
             Route::Push => not_offered("push is not offered by this binding"),
 
             // ---- operations ----
@@ -219,7 +220,7 @@ impl<S: BdpScope> Server<S> {
     ///
     ///   * PRE-dispatch failures are a BARE Problem with no `Outcome`: an operation that resolves
     ///     to nothing (404 `resource-not-found` — this binding advertises `call` for EVERY scope,
-    ///     since it serves `stdlib/reflect`, so a missing op is an unresolvable operation and never
+    ///     since it serves `/sys/packages/stdlib/reflect`, so a missing op is an unresolvable operation and never
     ///     405 `capability-not-supported`, which is reserved for a primitive a scope does not offer
     ///     at all), a body that is not a `Request` (400 `malformed-request`), `async` asked of a
     ///     sync-only scope (400 `invalid-parameter`, core.lumen#CallCaps), and any `Err` the scope
@@ -244,14 +245,14 @@ impl<S: BdpScope> Server<S> {
             p::PrimitiveCapabilities::Call(cc) => Some(cc),
             _ => None,
         });
-        // `stdlib/reflect` (gastownhall/bdp#653) is the BINDING's operation, answered for every scope it serves —
+        // `/sys/packages/stdlib/reflect` (gastownhall/bdp#653) is the BINDING's operation, answered for every scope it serves —
         // so `call` is advertised even over a scope that offers none of its own (see
         // `do_capabilities`), and reflect is the one op path such a scope answers
         // (liberties on gastownhall/bdp#687, `crate::reflect`).
         let is_reflect = op.trim_matches('/') == crate::reflect::REFLECT_OP;
         let call_caps = match advertised {
             Some(cc) => cc,
-            // `call` is ALWAYS advertised by this binding — it answers `stdlib/reflect` for every
+            // `call` is ALWAYS advertised by this binding — it answers `/sys/packages/stdlib/reflect` for every
             // scope it serves (see `do_capabilities`), so it is never un-offered and 405
             // `capability-not-supported` would contradict the catalogue. Over a scope with no
             // `call` of its own, reflect is the one op that resolves; any other op falls through
@@ -323,7 +324,7 @@ impl<S: BdpScope> Server<S> {
         Ok(match self.scope.call(&rid, request).await {
             Err(e) => return Err(problem_response(&e)),
             Ok(res) if res.not_implemented => {
-                // `call` is advertised at this binding (it serves `stdlib/reflect`), so an
+                // `call` is advertised at this binding (it serves `/sys/packages/stdlib/reflect`), so an
                 // operation the scope resolves to nothing is an UNRESOLVABLE OPERATION — a
                 // pre-dispatch 404, NOT 405 `capability-not-supported`, which would contradict the
                 // advertisement. (core.lumen call-dispatch: an operation that resolves to nothing
@@ -439,7 +440,7 @@ impl<S: BdpScope> Server<S> {
         // settled.
         let mut advertised: Vec<p::PrimitiveCapabilities> =
             self.scope.capabilities().into_iter().filter(binding_routes).collect();
-        // `call` is ALWAYS offered: the binding itself answers `stdlib/reflect` for every
+        // `call` is ALWAYS offered: the binding itself answers `/sys/packages/stdlib/reflect` for every
         // scope (gastownhall/bdp#687). Over a scope with no `call` of its own, reflect is the only
         // op path that does not answer 405 — and it lists only itself, so the advertisement and
         // the catalogue agree.
@@ -466,6 +467,39 @@ impl<S: BdpScope> Server<S> {
             body: doc,
         };
         HttpResponse::json(200, serde_json::to_vec(&rep).unwrap())
+    }
+
+    /// `GET /sys/changes` — a `get` of the changefeed's DESCRIPTOR, the `rep<Channel>` the spec
+    /// places at that id ("the changefeed at `/sys/changes` (type `channel`)", core.lumen
+    /// `Authority` FIXED CORE TYPE PATHS). gastownhall/bdp#649 moved the feed itself onto the fence
+    /// (`/sys/changes/-/pull`), which leaves the bare path an ordinary `get`.
+    ///
+    /// The binding answers it, like `/sys/capabilities`: the stores hold no descriptor bead. It is
+    /// served only when the scope offers the changefeed (`pull` or `changes` advertised); a scope
+    /// without one has no channel there, so 404, the same answer `/sys/changes/-/pull` would give.
+    ///
+    /// READINGS (each recorded in the PR, none settled by the spec):
+    /// * `memberName` is `sys/changes`, the channel's path in the scope's namespace; there is no
+    ///   `packageAuthority` (the core authority has no URL this binding could cite). The envelope
+    ///   omits `authority` for the same reason, as `/sys/capabilities` does.
+    /// * `pullSchema` names core's `ChangeEvent` through the `JsonType` escape by URL (core.schema.json
+    ///   pinned at the bdp commit this binding implements), because a structural `BeadSchema` for
+    ///   ChangeEvent would be invented here and `Ref` is `ref<T>`, not a type citation.
+    /// * `retention` is `forever`: no store here trims its feed (their `cursor-expired` is an
+    ///   unknown cursor, not a floor). `cardinality` is `broadcast`: every reader sees every event.
+    fn do_changefeed_descriptor(&self) -> HttpResponse {
+        let offers_feed = self
+            .scope
+            .capabilities()
+            .iter()
+            .any(|c| matches!(c, p::PrimitiveCapabilities::Pull(_) | p::PrimitiveCapabilities::Changes(_)));
+        if !offers_feed {
+            return problem_response(&p::BdpError::NotFound(p::ResourceId::head(
+                p::Scope::This,
+                p::Id(p::CHANGEFEED_ID.into()),
+            )));
+        }
+        HttpResponse::json(200, serde_json::to_vec(&changefeed_descriptor()).unwrap())
     }
 
     /// `GET /bdp/openapi` — the static contract. This binding does not ship the generated document
@@ -619,7 +653,22 @@ impl<S: BdpScope> Server<S> {
         }
     }
 
-    /// `GET /sys/changes` — the built-in changefeed, read as `pull` over a channel resource.
+    /// `GET /{channel}/-/pull` (gastownhall/bdp#649). This binding's only channel is the
+    /// changefeed; any other id is no pullable channel, and the store says which kind of absent:
+    /// retired → its 410, anything else (nothing there, or a non-channel resource) → 404, per the
+    /// 2026-11-26/27 channel rulings.
+    async fn do_pull(&self, req: &HttpRequest, channel: &str) -> HttpResponse {
+        if channel == p::CHANGEFEED_ID {
+            return self.do_changes(req).await;
+        }
+        let rid = p::ResourceId::head(p::Scope::This, p::Id(channel.into()));
+        match self.scope.get(&rid, None).await {
+            Err(e @ p::BdpError::Erased { .. }) => problem_response(&e),
+            _ => problem_response(&p::BdpError::NotFound(rid)),
+        }
+    }
+
+    /// `GET /sys/changes/-/pull` — the built-in changefeed, read as `pull` over a channel resource.
     ///
     /// `?select=` is REFUSED, and before this it was silently dropped: this handler passed `None`
     /// for the selector unconditionally, so a caller's projection never reached the scope and
@@ -2045,4 +2094,28 @@ mod tests {
             );
         }
     }
+}
+
+/// The bdp commit whose core.schema.json the changefeed descriptor's `pullSchema` cites.
+pub const CORE_SCHEMA_URL: &str =
+    "https://raw.githubusercontent.com/gastownhall/bdp/893a9ed63bab6a050cbb28f0b148769e12a7788c/specs/generated/schema/core.schema.json";
+
+/// The changefeed's `rep<Channel>` (see [`Server::do_changefeed_descriptor`] for the readings).
+pub fn changefeed_descriptor() -> serde_json::Value {
+    serde_json::json!({
+        "id": crate::wire::WireResourceId::well_known(p::CHANGEFEED_ID),
+        "type": "channel",
+        "storageClass": "intrinsic",
+        "body": {
+            "memberName": p::CHANGEFEED_ID,
+            "pullSchema": {
+                "kind": "json-type",
+                "jsonSchema": { "kind": "url", "url": CORE_SCHEMA_URL },
+                "id": "#/$defs/ChangeEvent"
+            },
+            "direction": "source",
+            "retention": "forever",
+            "cardinality": "broadcast"
+        }
+    })
 }

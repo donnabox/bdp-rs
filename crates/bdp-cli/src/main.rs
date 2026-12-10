@@ -520,7 +520,7 @@ enum Backend {
     Pg(bdp_postgres::PgScope),
     Remote(bdp_protocol::RemoteScope),
     /// `rust:v0:<bd-serve-url>` — the v0 bridge: a call-only scope that tunnels `call
-    /// v0/<operationId>` to a vanilla `bd serve` (`bdp-v0`).
+    /// sys/packages/asbuilt/<operationId>` to a vanilla `bd serve` (`bdp-v0`).
     V0(bdp_v0::V0Scope),
 }
 

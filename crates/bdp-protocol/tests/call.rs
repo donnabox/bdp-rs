@@ -157,7 +157,7 @@ async fn discovery_always_advertises_call_and_an_unresolvable_op_faults_not_foun
     })
     .await;
     with_server(InMemScope::new("t"), |h| async move {
-        // CHANGED with `sys/stdlib/reflect` (gastownhall/bdp#687): the binding answers reflect for
+        // CHANGED with `/sys/packages/stdlib/reflect` (gastownhall/bdp#687): the binding answers reflect for
         // every scope, so `call` is advertised even over inmem, which has no `call` of its own.
         let caps = get_json(&h, "/sys/capabilities").await;
         assert_eq!(caps["body"]["core"]["call"], json!({"async": false}), "{caps}");
@@ -277,7 +277,7 @@ async fn a_v0_fault_keeps_its_v0_member_through_serve_and_remote_scope() {
     with_server(scope, |h| async move {
         // On the wire: the Reply's fault carries `v0` verbatim.
         let body = r#"{"arguments":[{"name":"id","value":"bd-zzz"}],"idempotencyKey":"k"}"#;
-        let (st, v) = post(&h, "/v0/getIssue/-/call", body).await;
+        let (st, v) = post(&h, "/sys/packages/asbuilt/getIssue/-/call", body).await;
         assert_eq!(st, 404, "{v}");
         assert_eq!(v["outcome"]["kind"], "fault", "{v}");
         let want: Value = serde_json::from_str(V0_PROBLEM).unwrap();
@@ -287,7 +287,7 @@ async fn a_v0_fault_keeps_its_v0_member_through_serve_and_remote_scope() {
         // Through RemoteScope: still there.
         let remote = RemoteScope::connect(h).await.expect("connect");
         let r = remote
-            .call(&op("v0/getIssue"), request(json!({"arguments":[{"name":"id","value":"bd-zzz"}],"idempotencyKey":"k"})))
+            .call(&op("sys/packages/asbuilt/getIssue"), request(json!({"arguments":[{"name":"id","value":"bd-zzz"}],"idempotencyKey":"k"})))
             .await
             .expect("dispatched");
         match r.value.unwrap() {

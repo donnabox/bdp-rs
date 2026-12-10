@@ -5,7 +5,7 @@
 //! read off bd's own OpenAPI, and anything the mapping cannot express is filed as a `bdpbridge`
 //! issue on gastownhall/bdp rather than papered over here.
 //!
-//! * Addressing: `call v0/<operationId>`. An unknown operation, and `watchEvents` (the one
+//! * Addressing: `call /sys/packages/asbuilt/<operationId>` (gastownhall/bdp#727). An unknown operation, and `watchEvents` (the one
 //!   streaming operation), are a PRE-dispatch `404` with no `Outcome`.
 //! * S2, arguments → HTTP: [`translate`]. Each `Request.arguments` name is looked up in the
 //!   operation's row; a path parameter fills the template (escaped as ONE segment), a query or
@@ -86,10 +86,12 @@ impl Op {
     }
 }
 
-/// The operation path prefix: `call v0/<operationId>`.
-pub const OP_PREFIX: &str = "v0/";
+/// The operation path prefix: `call /sys/packages/asbuilt/<operationId>`. Package operations are
+/// called at their `/sys/packages/<binding>/<name>` address (Donna's ruling, gastownhall/bdp#727);
+/// `asbuilt` is the binding for bd's as-built v0 operations. The old `v0/` prefix is not kept.
+pub const OP_PREFIX: &str = "sys/packages/asbuilt/";
 
-/// Resolve `v0/<operationId>` to its row. `None` for an unknown name, a missing prefix, and the
+/// Resolve `sys/packages/asbuilt/<operationId>` to its row. `None` for an unknown name, a missing prefix, and the
 /// streaming operation, all of which are the same pre-dispatch 404 to a caller.
 pub fn lookup(op_path: &str) -> Option<&'static Op> {
     let id = op_path.trim_start_matches('/').strip_prefix(OP_PREFIX)?;
@@ -338,10 +340,13 @@ fn upstream(v0_status: u16, title: &str, payload: &serde_json::Value) -> BdpErro
 // ---- reflection: the table as core.lumen#Operation descriptors -------------------------------
 
 /// The BeadSchema wire form for "any value": the table records no parameter types (the typed
-/// schemas come later from the OpenAPI → Lumen translator), so `JsonSchema { text: "{}" }` — the
-/// empty schema, which every value satisfies — is the one arm that claims nothing false.
-const ANY_SCHEMA: &str = r#"{"kind":"json-schema","text":"{}"}"#;
-const ANY_ARRAY_SCHEMA: &str = r#"{"kind":"array","element":{"kind":"json-schema","text":"{}"}}"#;
+/// schemas come later from the OpenAPI → Lumen translator), so `JsonType { jsonSchema: Inline
+/// { text: "{}" } }` — the empty JSON Schema, which every value satisfies — is the one arm that
+/// claims nothing false (core.lumen#BeadSchema at gastownhall/bdp#653). No v0 parameter is a
+/// `ref<T>`, so none uses the `Ref` arm.
+const ANY_SCHEMA: &str = r#"{"kind":"json-type","jsonSchema":{"kind":"inline","text":"{}"}}"#;
+const ANY_ARRAY_SCHEMA: &str =
+    r#"{"kind":"array","element":{"kind":"json-type","jsonSchema":{"kind":"inline","text":"{}"}}}"#;
 
 /// The `packageAuthority` of every v0 operation: bd's v0 API, named by its defining document — the
 /// OpenAPI file in gastownhall/beads — pinned at the vendored commit (`spec/PIN`). The URL is the
@@ -354,8 +359,8 @@ pub const V0_AUTHORITY_REV: &str = "c9d5848a9";
 /// Every operation `call` answers, as an `Operation` member bead (gastownhall/bdp#653 shape).
 ///
 /// * identity: `packageAuthority` [`V0_AUTHORITY_URL`]@[`V0_AUTHORITY_REV`], `memberName` the bare
-///   `operationId` (`getIssue`) — NO `v0/` prefix; that prefix is this scope's CALL address, which
-///   is unchanged (`call v0/getIssue`).
+///   `operationId` (`getIssue`) — NO call prefix; that prefix is this scope's CALL address
+///   (`call /sys/packages/asbuilt/getIssue`).
 /// * the streaming `watchEvents` is LEFT OUT, because `call` refuses it (pre-dispatch 404,
 ///   [`lookup`]) and listing an operation that cannot be called would be false.
 /// * parameters by their spec name, in table order. `required: true` only for a PATH parameter
