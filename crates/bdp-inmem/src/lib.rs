@@ -455,6 +455,28 @@ fn apply_one(store: &mut Store, scope_name: &str, w: &Write, txn: &str, journal:
                 }
             }
             check_guards(&head, target, guards)?;
+            // Rev requirement (Core main 6344d67d): a PUT whose result equals the current state
+            // mints no revision and no event — return the current rev. Only reachable in the update
+            // case (a live head): `if_absent` with a head already returned 409 above, and a bare PUT
+            // over a tombstone returned 410, so a `Some(h)` here is a live resource.
+            if let Some(h) = &head {
+                let (ts, ti) = authority_parts(body.authority.as_ref());
+                let new_kind = body.r#type.0.to_string();
+                if state_unchanged(
+                    h,
+                    &new_kind,
+                    &ts,
+                    &ti,
+                    &json_str(&body.body),
+                    &metadata_str(body.metadata.as_ref()),
+                ) {
+                    return Ok(ResourceId::pinned(
+                        target.scope.clone(),
+                        target.id.clone(),
+                        Rev(h.rev.clone().into()),
+                    ));
+                }
+            }
             let (op, prev, created_at) = match &head {
                 None => ("create", None, now_rfc3339()),
                 Some(h) => ("update", Some(h.rev.clone()), h.created_at.clone()),
@@ -606,6 +628,15 @@ fn apply_one(store: &mut Store, scope_name: &str, w: &Write, txn: &str, journal:
                 _ => (None, None),
             };
 
+            // Rev requirement (Core main 6344d67d): a patch whose result equals the current state
+            // mints no revision and no event — return the current rev.
+            if state_unchanged(&head, &type_s, &ts, &ti, &body_s, &meta_s) {
+                return Ok(ResourceId::pinned(
+                    target.scope.clone(),
+                    target.id.clone(),
+                    Rev(head.rev.clone().into()),
+                ));
+            }
             journal_touch(store, journal, &(scope.clone(), id_s.clone()));
             let rev = Uuid::new_v4().to_string();
             store.append(Row {
@@ -676,6 +707,32 @@ fn authority_parts(a: Option<&ResourceId>) -> (Option<String>, Option<String>) {
 /// `metadata?` → the stored string. Absent ⇒ `{}` (no metadata).
 fn metadata_str(m: Option<&RawJson>) -> String {
     m.map(json_str).unwrap_or_else(|| "{}".to_string())
+}
+
+/// Core's Rev requirement (main 6344d67d): "The revision changes exactly when the resource's state
+/// changes; a write that would leave the state unchanged mints no new revision (and produces no
+/// event)." STATE is everything the resource carries — type, authority, body AND metadata — not the
+/// body alone (a PUT that changes only metadata is a real change). Body and metadata are compared
+/// SEMANTICALLY as parsed JSON, which is order-insensitive here (no `preserve_order`), so a re-PUT
+/// of a representation re-serialized in a different key order is still unchanged; type and authority
+/// are the stored scalars. A caller that reaches this with `true` returns the CURRENT rev and
+/// appends no row — so no changefeed event is minted either (E.9: a change record per resource per
+/// commit, "none for a no-change request"). This is the no-op side of the same rule that already
+/// makes a no-change delete mint nothing.
+fn state_unchanged(
+    head: &Row,
+    new_kind: &str,
+    new_ts: &Option<String>,
+    new_ti: &Option<String>,
+    new_props: &str,
+    new_meta: &str,
+) -> bool {
+    if head.kind != new_kind || head.type_scope != *new_ts || head.type_id != *new_ti {
+        return false;
+    }
+    let as_val = |s: &str| serde_json::from_str::<serde_json::Value>(s).ok();
+    as_val(head.properties.as_deref().unwrap_or("{}")) == as_val(new_props)
+        && as_val(head.metadata.as_deref().unwrap_or("{}")) == as_val(new_meta)
 }
 
 /// The 0.2.3 write guards, evaluated against the CURRENT head. Guards are preconditions: a failing

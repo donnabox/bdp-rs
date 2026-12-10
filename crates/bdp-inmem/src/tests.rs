@@ -1389,3 +1389,60 @@ async fn seeded_channel_refuses_select() {
     let filt = Filter(vec![]);
     assert!(s.pull(&ch, Page::default(), Some(&filt), None).await.is_ok());
 }
+
+/// Core's Rev requirement (main 6344d67d): a write that leaves the state unchanged mints no
+/// revision and no changefeed event. The DELETE facet has a conformance case
+/// (`no_change_delete_mints_nothing`); the PUT/PATCH facet had NONE, which is how an
+/// unconditional-mint-on-identical-PUT defect survived green (the same rule on two carriers, tested
+/// on one). This pins the PUT and PATCH facets for inmem.
+#[tokio::test]
+async fn a_no_change_put_or_patch_mints_no_revision_and_no_event() {
+    let s = scope();
+    let t = || ResourceId::head(Scope::This, Id("nc1".into()));
+
+    let r0 =
+        s.put(t(), body("Task", r#"{"status":"open"}"#), Guards::default()).await.unwrap().value.unwrap().rev.unwrap();
+    let events0 = s.changes(Page::default(), None, None).await.unwrap().value.unwrap().len();
+
+    // (1) A re-PUT of the SAME state returns the current rev and adds no event.
+    let r1 =
+        s.put(t(), body("Task", r#"{"status":"open"}"#), Guards::default()).await.unwrap().value.unwrap().rev.unwrap();
+    assert_eq!(r0.0, r1.0, "a no-change PUT must return the current rev, not mint a new one");
+    assert_eq!(
+        events0,
+        s.changes(Page::default(), None, None).await.unwrap().value.unwrap().len(),
+        "a no-change PUT must publish no changefeed event"
+    );
+
+    // A body re-serialized with different whitespace/key order is still no change (the compare is
+    // semantic, not byte-for-byte).
+    let r_reorder =
+        s.put(t(), body("Task", r#"{  "status" :  "open"  }"#), Guards::default()).await.unwrap().value.unwrap().rev.unwrap();
+    assert_eq!(r0.0, r_reorder.0, "a re-serialized identical body is still no change");
+    assert_eq!(
+        events0,
+        s.changes(Page::default(), None, None).await.unwrap().value.unwrap().len(),
+        "and still mints no event"
+    );
+
+    // (2) Control: a REAL state change mints a new rev and exactly one event.
+    let r2 =
+        s.put(t(), body("Task", r#"{"status":"closed"}"#), Guards::default()).await.unwrap().value.unwrap().rev.unwrap();
+    assert_ne!(r0.0, r2.0, "a real state change mints a new rev");
+    assert_eq!(
+        events0 + 1,
+        s.changes(Page::default(), None, None).await.unwrap().value.unwrap().len(),
+        "a real change publishes exactly one event"
+    );
+
+    // (3) A PATCH whose result equals the current state mints nothing either (empty patch = identity).
+    let noop = JsonPatch(RawJson(Bytes::from(r#"[]"#.as_bytes().to_vec())));
+    let events_before_patch = s.changes(Page::default(), None, None).await.unwrap().value.unwrap().len();
+    let r3 = s.patch(t(), noop, Guards::default()).await.unwrap().value.unwrap().rev.unwrap();
+    assert_eq!(r2.0, r3.0, "a patch whose result equals the current state mints no new rev");
+    assert_eq!(
+        events_before_patch,
+        s.changes(Page::default(), None, None).await.unwrap().value.unwrap().len(),
+        "a no-change PATCH publishes no event"
+    );
+}
