@@ -1283,3 +1283,109 @@ async fn istype_is_root_exempt_without_exempting_the_rest_of_the_filter() {
         );
     }
 }
+
+// ============================================================================
+// EXPERIMENTAL channel substrate (ported from bdp#804 §2.7). These exercise the
+// seeded-`source`-channel port directly on `InMemScope` — seed, position, end,
+// fixity, retirement — independently of any operation that might one day seed one.
+// ============================================================================
+
+/// One pre-serialized channel event (a bare JSON body; the port echoes it verbatim).
+fn ev(s: &str) -> RawJson {
+    RawJson(Bytes::from(s.to_string()))
+}
+
+fn ev_bodies(v: &[RawJson]) -> Vec<String> {
+    v.iter().map(|r| String::from_utf8_lossy(&r.0).to_string()).collect()
+}
+
+#[tokio::test]
+async fn seeded_channel_serves_in_order_to_exhaustion() {
+    let s = scope();
+    let id = s.seed_source_channel(vec![ev(r#"{"n":1}"#), ev(r#"{"n":2}"#), ev(r#"{"n":3}"#)]);
+    let ch = ResourceId::head(Scope::This, Id(id.clone().into()));
+
+    // No position + no limit: the whole channel, in order, head reached, no cursor.
+    let page = s.pull(&ch, Page::default(), None, None).await.unwrap();
+    assert!(!page.not_implemented);
+    assert_eq!(ev_bodies(page.value.as_ref().unwrap()), vec![r#"{"n":1}"#, r#"{"n":2}"#, r#"{"n":3}"#]);
+    assert_eq!(page.protocol.head, Some(true));
+    assert!(page.protocol.cursor.is_none(), "the page delivering the last event carries no cursor");
+
+    // A pull PAST the end is empty and carries no cursor (not a fault).
+    let past = Page { after: Some(Cursor(Bytes::from("3"))), ..Default::default() };
+    let tail = s.pull(&ch, past, None, None).await.unwrap();
+    assert!(tail.value.as_ref().unwrap().is_empty());
+    assert!(tail.protocol.cursor.is_none());
+    assert_eq!(tail.protocol.head, Some(true));
+}
+
+#[tokio::test]
+async fn seeded_channel_pages_and_resumes_by_cursor() {
+    let s = scope();
+    let id = s.seed_source_channel(vec![ev(r#"{"n":1}"#), ev(r#"{"n":2}"#), ev(r#"{"n":3}"#)]);
+    let ch = ResourceId::head(Scope::This, Id(id.into()));
+
+    // First page of 2: both events, a cursor for the rest.
+    let p1 = s.pull(&ch, Page { limit: Some(2), ..Default::default() }, None, None).await.unwrap();
+    assert_eq!(ev_bodies(p1.value.as_ref().unwrap()), vec![r#"{"n":1}"#, r#"{"n":2}"#]);
+    let cursor = p1.protocol.cursor.clone().expect("more remains, so a cursor");
+    assert_eq!(p1.protocol.head, Some(false));
+
+    // Resume after it: the last event, no cursor (the page delivering the last event ends it).
+    let p2 = s.pull(&ch, Page { after: Some(cursor), limit: Some(2), ..Default::default() }, None, None).await.unwrap();
+    assert_eq!(ev_bodies(p2.value.as_ref().unwrap()), vec![r#"{"n":3}"#]);
+    assert!(p2.protocol.cursor.is_none());
+    assert_eq!(p2.protocol.head, Some(true));
+}
+
+#[tokio::test]
+async fn seeded_channel_is_fixed_under_a_concurrent_write() {
+    let s = scope();
+    let id = s.seed_source_channel(vec![ev(r#"{"n":1}"#), ev(r#"{"n":2}"#)]);
+    let ch = ResourceId::head(Scope::This, Id(id.into()));
+
+    // A write lands AFTER the channel was seeded. The snapshot is frozen, so it is invisible here.
+    s.put(ResourceId::head(Scope::This, Id("late".into())), body("Task", "{}"), Guards::default()).await.unwrap();
+
+    let page = s.pull(&ch, Page::default(), None, None).await.unwrap();
+    assert_eq!(ev_bodies(page.value.as_ref().unwrap()), vec![r#"{"n":1}"#, r#"{"n":2}"#],
+        "a delivered position is fixed: the concurrent write does not enter the frozen snapshot");
+}
+
+#[tokio::test]
+async fn retired_channel_is_erased_410() {
+    let s = scope();
+    let id = s.seed_source_channel(vec![ev(r#"{"n":1}"#)]);
+    let ch = ResourceId::head(Scope::This, Id(id.clone().into()));
+
+    assert!(s.retire_source_channel(&id), "a live channel retires");
+    assert!(!s.retire_source_channel(&id), "retiring an already-retired id reports nothing to retire");
+
+    let r = s.pull(&ch, Page::default(), None, None).await;
+    assert!(matches!(r, Err(BdpError::Erased { .. })), "a pull of a retired channel faults resource-erased (410); got {r:?}");
+}
+
+#[tokio::test]
+async fn never_seeded_channel_is_not_implemented() {
+    let s = scope();
+    // An id that was never seeded is not ours: not_implemented cedes it to the binding (→ 404),
+    // and the well-known changefeed path is untouched by this override.
+    let ch = ResourceId::head(Scope::This, Id("sys/channels/does-not-exist".into()));
+    assert!(s.pull(&ch, Page::default(), None, None).await.unwrap().not_implemented);
+}
+
+#[tokio::test]
+async fn seeded_channel_refuses_select() {
+    let s = scope();
+    let id = s.seed_source_channel(vec![ev(r#"{"n":1}"#)]);
+    let ch = ResourceId::head(Scope::This, Id(id.into()));
+    let sel = Selector(RawJson(Bytes::from_static(b"[\"/n\"]")));
+    assert!(matches!(
+        s.pull(&ch, Page::default(), None, Some(&sel)).await,
+        Err(BdpError::InvalidParameter { .. })
+    ), "a seeded channel is pre-projected; `select` on the pull is refused");
+    // An empty filter is a no-op and is accepted.
+    let filt = Filter(vec![]);
+    assert!(s.pull(&ch, Page::default(), Some(&filt), None).await.is_ok());
+}

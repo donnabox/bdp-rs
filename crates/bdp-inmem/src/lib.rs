@@ -27,7 +27,7 @@
 //! declared TypeDescriptor replaces structural sniffing (the Type, not the value shape, is the
 //! authority on ref-ness).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::RwLock;
 
 use bdp_primitives::*;
@@ -93,6 +93,29 @@ struct Store {
     log: Vec<Row>,
     by_id: HashMap<(String, String), Vec<usize>>,
     edges: HashMap<(String, String), Vec<Edge>>,
+    /// EXPERIMENTAL channel substrate (ported from bdp#804 §2.7). Per-channel event streams for
+    /// service-seeded `source` channels, keyed `(scope, channel id)`. A SEPARATE LOG FROM `log`:
+    /// these events never mint a revision and never ride the `/sys/changes` changefeed — the
+    /// channel is service-seeded and pull-only, not a resource whose revisions are tracked. Ported
+    /// from the vendored conformance subject's `channels` map, trimmed to what a service-seeded
+    /// `source` channel needs (no descriptor bead, no `push` path). Kept for a possible future
+    /// `query` shape; nothing seeds these in normal serving yet.
+    channels: HashMap<(String, String), ChannelLog>,
+    /// EXPERIMENTAL channel substrate (ported from bdp#804 §2.7). Keys of channels the service has
+    /// RETIRED. Kept as a tombstone set so a `pull` of a retired id can fault `resource-erased`
+    /// (410) rather than `resource-not-found` (404) — retirement stays observable, and is told
+    /// apart from a channel id that never existed.
+    retired_channels: HashSet<(String, String)>,
+}
+
+/// EXPERIMENTAL channel substrate (ported from bdp#804 §2.7). One seeded channel's stream: its
+/// events by ordinal (1-based, ascending), each the pre-serialized bare representation of one
+/// resource. Append-only and never mutated after seeding — which is how "a delivered position is
+/// fixed" holds even under a concurrent write: the snapshot is taken at seed time and projected
+/// lazily here.
+#[derive(Clone, Default)]
+struct ChannelLog {
+    events: Vec<(u64, RawJson)>,
 }
 
 impl Store {
@@ -154,6 +177,46 @@ impl InMemScope {
     /// inherent accessor that feeds discovery (§78); nothing about the versioned core changes.
     pub fn storage_class(&self) -> StorageClass {
         StorageClass::Ephemeral
+    }
+
+    /// EXPERIMENTAL channel substrate (ported from bdp#804 §2.7). Seed a transient `source` channel
+    /// from `rest` — already-serialized bare representations — and return its opaque id: a path
+    /// from the root under `sys/channels/` (the reserved service-managed root), which is the `pull`
+    /// address. The reps arrive pre-serialized so this crate stays free of any wire-rep encoder;
+    /// the seeder projects them once and the channel echoes them verbatim.
+    ///
+    /// A PORT kept for a possible future `query` shape: no operation seeds channels today, so this
+    /// is reachable only directly (e.g. from tests). Inherent rather than a trait method — nothing
+    /// is ruled, so no speculative surface is added to the `BdpScope` trait.
+    #[doc(hidden)]
+    pub fn seed_source_channel(&self, rest: Vec<RawJson>) -> String {
+        let id = format!("sys/channels/{}", Uuid::new_v4());
+        let events: Vec<(u64, RawJson)> =
+            rest.into_iter().enumerate().map(|(i, body)| (i as u64 + 1, body)).collect();
+        let mut store = self.store.write().unwrap();
+        store.channels.insert((self.scope_name.clone(), id.clone()), ChannelLog { events });
+        id
+    }
+
+    /// EXPERIMENTAL channel substrate (ported from bdp#804 §2.7). Retire a seeded channel: drop its
+    /// stream and tombstone its id, so a later `pull` of it faults `resource-erased` (410). Returns
+    /// whether a live channel by that id was found and retired.
+    ///
+    /// Models the service's own retirement decision — the trial leaves WHEN to a service ("once it
+    /// has ended, or when it has gone unread for a time the service chooses"). A control hook rather
+    /// than an automatic sweep on purpose: auto-retiring the instant a channel's last event is
+    /// delivered would contradict the end-of-channel rule, which requires a `pull` PAST the end to
+    /// answer an empty page (200, no cursor), not a 410. Retirement is a separate, later event.
+    #[doc(hidden)]
+    pub fn retire_source_channel(&self, id: &str) -> bool {
+        let mut store = self.store.write().unwrap();
+        let key = (self.scope_name.clone(), id.to_string());
+        if store.channels.remove(&key).is_some() {
+            store.retired_channels.insert(key);
+            true
+        } else {
+            false
+        }
     }
 
     /// walk — the edges-backed traversal (the BDPAst walk-op lowering target). From `from`, follow
@@ -1640,6 +1703,68 @@ impl BdpScope for InMemScope {
         let head = !more;
         let cursor = Cursor(Bytes::from(last_ordinal.to_string()));
         Ok(BdpResult::ok(events).with_protocol(ProtocolMeta { cursor: Some(cursor), head: Some(head), ..Default::default() }))
+    }
+
+    /// EXPERIMENTAL channel substrate (ported from bdp#804 §2.7's trial). `pull` over a
+    /// service-seeded `source` channel — the ones [`InMemScope::seed_source_channel`] makes. This
+    /// is a PORT kept for a possible future `query` shape; no operation seeds these channels yet, so
+    /// in normal serving nothing routes here, and the well-known changefeed stays served by the
+    /// binding over `changes`. A request for any id this method does not hold answers
+    /// `not_implemented`, which cedes it to that path (and to the binding's absent/retired
+    /// resolution), so adding this override does not change changefeed behaviour.
+    ///
+    /// Positional semantics (what the port preserves): a page is bare reps; `where`/`select` are
+    /// refused here (a channel is pre-filtered and pre-projected); a `pull` with no position starts
+    /// at the first event; the page delivering the last event carries no cursor, and a pull PAST the
+    /// end is empty with no cursor; events are projected from a frozen snapshot, so a re-read of a
+    /// delivered position returns the same resource; a retired channel faults `resource-erased`
+    /// (410).
+    async fn pull(&self, channel: &ResourceId, page: Page, filter: Option<&Filter>, selector: Option<&Selector>)
+        -> Result<BdpResult<Vec<RawJson>>, BdpError> {
+        let key = (self.scope_str(&channel.scope), channel.id.0.to_string());
+        let store = self.store.read().unwrap();
+        let Some(log) = store.channels.get(&key) else {
+            // A retired channel is `resource-erased` (410); the changefeed and any never-seeded id
+            // are not ours — `not_implemented` cedes them to the binding, which serves the
+            // changefeed and answers 404 for an id that never existed.
+            if store.retired_channels.contains(&key) {
+                return Err(BdpError::Erased { id: channel.clone(), at: Rev(std::sync::Arc::from("retired")) });
+            }
+            return Ok(BdpResult::not_implemented());
+        };
+        // A seeded channel carried its filter and projection at seed time; a `pull` of it carries
+        // only a position and a size, so either option here is `invalid-parameter`.
+        if selector.is_some() {
+            return Err(BdpError::InvalidParameter {
+                param: "select".into(),
+                detail: "a seeded channel is pre-projected; `select` belongs at seed time, not the pull".into(),
+            });
+        }
+        if filter.is_some_and(|f| !f.0.is_empty()) {
+            return Err(BdpError::InvalidParameter {
+                param: "where".into(),
+                detail: "a seeded channel is pre-filtered; `where` belongs at seed time, not the pull".into(),
+            });
+        }
+        // The cursor is the last ordinal delivered, as a decimal string (the encoding `changes` and
+        // `revisions` use); `after` resumes strictly past it, `from` is the inclusive ordinal.
+        let after: u64 = match (&page.after, &page.from) {
+            (Some(c), _) => String::from_utf8_lossy(&c.0)
+                .parse()
+                .map_err(|_| BdpError::CursorExpired(c.clone()))?,
+            (None, Some(Ordinal(o))) => o.saturating_sub(1),
+            _ => 0,
+        };
+        let limit = page.limit.map(|l| l as usize).unwrap_or(usize::MAX);
+        let out: Vec<RawJson> =
+            log.events.iter().filter(|(o, _)| *o > after).take(limit).map(|(_, b)| b.clone()).collect();
+        let last_delivered = after + out.len() as u64;
+        let remaining = log.events.iter().any(|(o, _)| *o > last_delivered);
+        Ok(BdpResult::ok(out).with_protocol(ProtocolMeta {
+            cursor: if remaining { Some(Cursor(Bytes::from(last_delivered.to_string()))) } else { None },
+            head: Some(!remaining),
+            ..Default::default()
+        }))
     }
 
     /// export — a self-describing stream: Begin(cursor) · Record(Resource)* · End(count).
