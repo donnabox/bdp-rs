@@ -923,10 +923,7 @@ impl<S: BdpScope> Server<S> {
                         "the channel served an item that is not one JSON event: {e}"
                     ))),
                 };
-                return attach(
-                    HttpResponse::json(200, serde_json::to_vec(&raw).unwrap()),
-                    &res.protocol,
-                );
+                return changefeed_page(raw, &res.protocol);
             }
             Err(e) => return problem_response(&e),
             Ok(_) => {}
@@ -936,7 +933,7 @@ impl<S: BdpScope> Server<S> {
             Ok(res) => {
                 let evs = res.value.unwrap_or_default();
                 let wire: Vec<WireChangeEvent> = evs.iter().map(WireChangeEvent::from_trait).collect();
-                attach(HttpResponse::json(200, serde_json::to_vec(&wire).unwrap()), &res.protocol)
+                changefeed_page(wire, &res.protocol)
             }
             Err(e) => problem_response(&e),
         }
@@ -1832,6 +1829,28 @@ fn list_cursor_unwrap(raw: &[u8]) -> Option<(serde_json::Value, Vec<u8>)> {
 fn attach(mut resp: HttpResponse, meta: &p::ProtocolMeta) -> HttpResponse {
     for (k, v) in crate::wire::protocol_to_headers(meta) {
         resp = resp.header(&k, &v);
+    }
+    resp
+}
+
+/// #815: the changefeed (`GET /sys/changes/-/pull`) with no `format` answers a `Page`, NOT a bare
+/// array — "omitted format = page" is the floor across every read nature, the changefeed included
+/// (Lydia, 2026-12-10, from Core `main` 6344d67d — reading (A), already in the text). A LIVE source
+/// carries `head: true` when caught up to the live edge AND a cursor to resume future events; Core's
+/// `Page.head` is literally "Caught up to the live edge?", and the cursor bullet carves the live
+/// source out of #492's snapshot rule ("ABSENT once head on a snapshot; a live source always carries
+/// one"). So the body carries `cursor` (always, on the live feed) and `head`.
+///
+/// `cursor` and `head` ride the BODY. `BDP-Cursor` is a jsonl-read header (export, a jsonl pull) and
+/// does NOT belong on a page, so it is not emitted here; `BDP-Head` is not in Core and is kept only
+/// as a non-normative convenience mirror of the body field.
+fn changefeed_page<T: serde::Serialize>(items: Vec<T>, meta: &p::ProtocolMeta) -> HttpResponse {
+    let cursor = meta.cursor.as_ref().map(|c| crate::http::b64url_encode(&c.0));
+    let head = meta.head.unwrap_or(false);
+    let body = serde_json::to_vec(&crate::wire::WirePage { items, cursor, head }).unwrap();
+    let mut resp = HttpResponse::json(200, body);
+    if let Some(h) = meta.head {
+        resp = resp.header("BDP-Head", &h.to_string());
     }
     resp
 }

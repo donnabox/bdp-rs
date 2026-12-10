@@ -399,10 +399,28 @@ async fn pull_reads_the_changefeed_and_refuses_a_stream_nobody_declared() {
         let served = raw(&host, "GET", "/sys/changes/-/pull", None, "").await;
         assert_eq!(served.status, 200, "the changefeed route still serves the feed");
         let served = served.json();
+        // #815: the changefeed with no `format` answers a `Page`, not a bare array (Lydia, from
+        // Core main 6344d67d — reading (A)). The body carries `items`, and a LIVE source always
+        // carries a `cursor` with `head:true` when caught up to the live edge. Pinned against the
+        // RAW HTTP body, which is stronger than comparing two client methods: it catches the client
+        // and server agreeing on a shape that is wrong.
+        assert!(
+            served.get("items").and_then(|i| i.as_array()).is_some(),
+            "the changefeed answers a Page with an `items` array, not a bare array (#815): {served}"
+        );
+        assert!(
+            served.get("cursor").and_then(|c| c.as_str()).is_some(),
+            "a live changefeed Page always carries a cursor (#815): {served}"
+        );
+        assert_eq!(
+            served.get("head").and_then(|h| h.as_bool()),
+            Some(true),
+            "caught up to the live edge, so head:true (#815): {served}"
+        );
         assert_eq!(
             &serde_json::Value::Array(parsed.clone()),
-            &served,
-            "pull hands back exactly what the route serves"
+            &served["items"],
+            "pull hands back exactly the events the route's Page serves"
         );
         // `created`, not `create`: the lifecycle op names are past-tense on the wire (core.lumen
         // L1333, "lowercased (`created` … `call-leave`)") while the trait enum is
