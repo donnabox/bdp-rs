@@ -1582,21 +1582,113 @@ pub struct WirePage<T> {
 
 // ---- import: the acknowledgement -------------------------------------------------
 
-/// The fate of one offered record. Externally tagged on the arm name, matching rc1's union arms
-/// (`Accepted` / `Deduped` / `Deferred` / `Conflicted`) rather than inventing a `kind` field.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+/// The fate of one offered record — `core.lumen#ImportResult`, which the generated schema lowers as
+/// a `kind`-DISCRIMINATED union (`discriminator.propertyName = "kind"`), NOT an externally-tagged
+/// one. The arms are `{kind:"accepted",ordinal}`, `{kind:"deduped",ordinal}`, the bare string const
+/// `"deferred"`, and `{kind:"conflicted",ordinal,reason,id?,revision?}` — lowercase `kind` values,
+/// and `deferred` is a STRING, not an object. ImportResult mirrors `PushResult`, which lowers the
+/// same way.
+///
+/// THIS USED TO SERIALIZE EXTERNALLY-TAGGED (`{"Accepted":{ordinal}}`, PascalCase), on a reading of
+/// "rc1's union arms" rather than of the generated schema — the lowering the wire must match. The
+/// derive round-tripped against itself, so the drift was invisible until a foreign client
+/// (`bd`, bdp#815-adjacent) read it against the schema. serde's derive cannot express this shape
+/// anyway: one arm is a bare string while the rest are `kind`-tagged objects, so Serialize and
+/// Deserialize are hand-written. See the module's `check-output-against-source` discipline — a
+/// generator checked only against itself proves nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WireImportResult {
     Accepted { ordinal: u64 },
     Deduped { ordinal: u64 },
     Deferred,
     Conflicted {
         ordinal: u64,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
         id: Option<WireResourceId>,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
         revision: Option<String>,
         reason: String,
     },
+}
+
+impl Serialize for WireImportResult {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        match self {
+            // `deferred` is a bare string const, not `{kind:"deferred"}` — the schema's one arm with
+            // no payload lowers to `{"const":"deferred"}`.
+            WireImportResult::Deferred => s.serialize_str("deferred"),
+            WireImportResult::Accepted { ordinal } => {
+                let mut m = s.serialize_map(Some(2))?;
+                m.serialize_entry("kind", "accepted")?;
+                m.serialize_entry("ordinal", ordinal)?;
+                m.end()
+            }
+            WireImportResult::Deduped { ordinal } => {
+                let mut m = s.serialize_map(Some(2))?;
+                m.serialize_entry("kind", "deduped")?;
+                m.serialize_entry("ordinal", ordinal)?;
+                m.end()
+            }
+            WireImportResult::Conflicted { ordinal, id, revision, reason } => {
+                // `id`/`revision` are context: OMITTED when absent, never sent null (same rule as
+                // `WireImportConflict`).
+                let n = 3 + id.is_some() as usize + revision.is_some() as usize;
+                let mut m = s.serialize_map(Some(n))?;
+                m.serialize_entry("kind", "conflicted")?;
+                m.serialize_entry("ordinal", ordinal)?;
+                if let Some(id) = id {
+                    m.serialize_entry("id", id)?;
+                }
+                if let Some(rev) = revision {
+                    m.serialize_entry("revision", rev)?;
+                }
+                m.serialize_entry("reason", reason)?;
+                m.end()
+            }
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for WireImportResult {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use serde::de::Error as _;
+        // The object arms share `kind`; the string arm is handled before them. `untagged` tries the
+        // string first, then the `kind`-tagged object.
+        #[derive(Deserialize)]
+        #[serde(tag = "kind", rename_all = "lowercase")]
+        enum Obj {
+            Accepted {
+                ordinal: u64,
+            },
+            Deduped {
+                ordinal: u64,
+            },
+            Conflicted {
+                ordinal: u64,
+                #[serde(default)]
+                id: Option<WireResourceId>,
+                #[serde(default)]
+                revision: Option<String>,
+                reason: String,
+            },
+        }
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Raw {
+            Str(String),
+            Obj(Obj),
+        }
+        match Raw::deserialize(d)? {
+            Raw::Str(s) if s == "deferred" => Ok(WireImportResult::Deferred),
+            Raw::Str(s) => {
+                Err(D::Error::custom(format!("unknown ImportResult const `{s}`; expected `deferred`")))
+            }
+            Raw::Obj(Obj::Accepted { ordinal }) => Ok(WireImportResult::Accepted { ordinal }),
+            Raw::Obj(Obj::Deduped { ordinal }) => Ok(WireImportResult::Deduped { ordinal }),
+            Raw::Obj(Obj::Conflicted { ordinal, id, revision, reason }) => {
+                Ok(WireImportResult::Conflicted { ordinal, id, revision, reason })
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -1750,32 +1842,69 @@ mod import_conflict_tests {
             reason: "because".into(),
         };
 
-        // The arm is externally tagged, so its payload is the inner object.
+        // The arm is `kind`-tagged and FLAT (not externally tagged): its members sit beside the
+        // `kind` discriminant, so strip `kind` before comparing against `ImportConflict`.
+        let without_kind = |v: &serde_json::Value| -> Vec<String> {
+            let mut k: Vec<String> =
+                v.as_object().expect("a `kind`-tagged object").keys().filter(|k| *k != "kind").cloned().collect();
+            k.sort();
+            k
+        };
         let arm_json = serde_json::to_value(&arm).unwrap();
-        let payload = arm_json
-            .as_object()
-            .and_then(|o| o.values().next().cloned())
-            .expect("an externally tagged arm wraps one payload object");
+        assert_eq!(
+            arm_json.get("kind").and_then(|v| v.as_str()),
+            Some("conflicted"),
+            "the conflicted arm carries the kind discriminant: {arm_json}"
+        );
 
         assert_eq!(
             keys(serde_json::to_value(&conflict).unwrap()),
-            keys(payload),
-            "`ImportConflict` and `ImportResult::Conflicted` must agree member-for-member; the \
-             spec ties them in prose, so this is the only place the tie can be checked"
+            without_kind(&arm_json),
+            "`ImportConflict` and `ImportResult::Conflicted` must agree member-for-member (beside \
+             the `kind` discriminant); the spec ties them in prose, so this is the only place the \
+             tie can be checked"
         );
 
         // and both omit absent context rather than sending null, so the agreement holds in the
         // shape that actually travels for a malformed record
         let bare_conflict = WireImportConflict { ordinal: 1, id: None, revision: None, reason: "x".into() };
         let bare_arm = WireImportResult::Conflicted { ordinal: 1, id: None, revision: None, reason: "x".into() };
-        let bare_payload = serde_json::to_value(&bare_arm)
-            .unwrap()
-            .as_object()
-            .and_then(|o| o.values().next().cloned())
-            .unwrap();
-        assert_eq!(keys(serde_json::to_value(&bare_conflict).unwrap()), keys(bare_payload.clone()));
-        assert_eq!(keys(bare_payload.clone()), vec!["ordinal".to_string(), "reason".to_string()],
-            "absent context is omitted on both: {bare_payload}");
+        let bare_arm_json = serde_json::to_value(&bare_arm).unwrap();
+        assert_eq!(keys(serde_json::to_value(&bare_conflict).unwrap()), without_kind(&bare_arm_json));
+        assert_eq!(without_kind(&bare_arm_json), vec!["ordinal".to_string(), "reason".to_string()],
+            "absent context is omitted on both: {bare_arm_json}");
+        assert!(!bare_arm_json.to_string().contains("null"),
+            "absent context is omitted, not sent as null: {bare_arm_json}");
+    }
+
+    /// Pin the exact lowering of `ImportResult` to the generated schema's `kind`-discriminated
+    /// union: `{kind:"accepted"|"deduped"|"conflicted", ...}` with LOWERCASE kinds, and the bare
+    /// string const `"deferred"`. This is the assertion the derive could not make — it round-tripped
+    /// against itself while disagreeing with the schema the wire must match.
+    #[test]
+    fn import_result_lowers_kind_discriminated_lowercase() {
+        use serde_json::json;
+        let v = |r: &WireImportResult| serde_json::to_value(r).unwrap();
+
+        assert_eq!(v(&WireImportResult::Accepted { ordinal: 4 }), json!({"kind":"accepted","ordinal":4}));
+        assert_eq!(v(&WireImportResult::Deduped { ordinal: 5 }), json!({"kind":"deduped","ordinal":5}));
+        // deferred is a STRING const, not an object
+        assert_eq!(v(&WireImportResult::Deferred), json!("deferred"));
+        assert_eq!(
+            v(&WireImportResult::Conflicted { ordinal: 6, id: None, revision: None, reason: "nope".into() }),
+            json!({"kind":"conflicted","ordinal":6,"reason":"nope"})
+        );
+
+        // and each lowering reads back to the same arm
+        for arm in [
+            WireImportResult::Accepted { ordinal: 4 },
+            WireImportResult::Deduped { ordinal: 5 },
+            WireImportResult::Deferred,
+            WireImportResult::Conflicted { ordinal: 6, id: None, revision: None, reason: "nope".into() },
+        ] {
+            let round: WireImportResult = serde_json::from_value(v(&arm)).unwrap();
+            assert_eq!(round, arm, "arm round-trips through its schema lowering");
+        }
     }
 
     #[test]
