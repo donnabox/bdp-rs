@@ -1,0 +1,100 @@
+// =============================================================================
+// induced/memory.lumen — the v0 memory surface, AS BUILT
+// =============================================================================
+// Induced from the beads v0 OpenAPI (`internal/httpapi/spec/openapi.v0.yaml`,
+// paths `/v0/beads/memories` and `/v0/beads/memories/{key}`), which the beads Go
+// server is generated against. This is the AS-BUILT baseline — what v0 does
+// today — not the target. The gap to the idealized Memory pack
+// (`specs/src/packs/memory`) is called out in sidebars and carried into the
+// enhanced set (see the cross-impact table).
+//
+// THE HEADLINE GAP. In v0 a memory is a flat (key, value) pair. It is NOT a
+// Bead: no id-as-identity, no revision, no provenance, no type, no
+// relationships. The idealized pack models Memory as a Bead with the Constraint
+// family and five `rel<Source, Target>` relationship beads. This file models
+// only what the wire carries now.
+// =============================================================================
+
+// -----------------------------------------------------------------------------
+// §1. Representations
+// -----------------------------------------------------------------------------
+
+/// description: A memory key — one opaque path segment, used verbatim (no case folding, no dash/underscore equivalence). Stored under exactly the bytes supplied; a key with a control character is storable by the CLI but then unreachable by path.
+type MemoryKey is string
+
+/// description: One entry of the workspace's persistent memory plane. A flat key/value pair — NOT a Bead: no id, revision, provenance, type or relationship.
+/// normative: This is the whole representation; there is no envelope beyond these two members. There is deliberately no `redacted` member — keys are derived from content, so a key-name heuristic cannot protect a value, and the surface states the exposure rather than implying a protection it lacks. `value` is served verbatim and never withheld.
+type Memory = {
+  /// description: The memory's key, echoed verbatim.
+  key:   MemoryKey,
+  /// description: The stored content, verbatim — never truncated, never withheld. Empty string only for a row written out of band (which GET answers 404 and the list enumerates).
+  value: string,
+}
+
+/// description: The result of a store: the stored pair plus whether it overwrote a previous value under the same key.
+/// normative: `Memory`'s shape with `replaced` added (the document repeats property lists rather than composing). No 201/200 split — `replaced` already reports whether a row existed.
+type RememberedMemory = {
+  key:      MemoryKey,
+  value:    string,
+  /// description: True when a previous value existed under `key` and this write overwrote it; false when the key was new. Observed in the write's own transaction. A previous EMPTY-STRING value reports true (the row existed) even though GET would have answered 404 for it — the storage seam's conflation showing through.
+  replaced: boolean,
+}
+
+/// description: A page of memories, ordered by key.
+/// normative: `hasMore` is ALWAYS false in v0 — the whole plane returns in one page; there is no `limit` and no cursor. The envelope exists so a later revision can page without a breaking change. `items` is an empty array (never null) when none match.
+type MemoriesPage = {
+  items:   [Memory],
+  hasMore: boolean,
+}
+
+// -----------------------------------------------------------------------------
+// §2. The four verbs — the frozen CLI surface over the v0 memory plane.
+// -----------------------------------------------------------------------------
+
+/// description: remember — store one memory. An UPSERT: a key that already holds a memory is overwritten, and `replaced` reports which happened. With no `key`, the server derives one from `content` (the derivation `bd remember` has always used) and returns it. A supplied `key` is used verbatim — no trimming, slugging or charset restriction.
+/// cli.name: remember
+/// openapi: POST /v0/beads/memories  (operationId rememberMemory; body RememberRequest { content, key? })
+/// errors: 400 invalid_argument (missing/empty/non-derivable `content`, unknown member, oversized body) · 401 · 500 · 503
+fn remember(content: string, key?: MemoryKey) -> RememberedMemory
+
+/// description: recall — read one memory by key, used verbatim. A miss is a real 404 (this is the one place the plane diverges from the settings plane, which has none): `bd recall` already distinguishes a miss by exit code, so the 404 reports a distinction that exists rather than minting one.
+/// cli.name: recall
+/// openapi: GET /v0/beads/memories/{key}  (operationId getMemory)
+/// errors: 400 invalid_argument (empty-after-trim or control-char key) · 401 · 404 not_found (no row, OR a row stored empty — same answer) · 500 · 503
+fn recall(key: MemoryKey) -> Memory
+
+/// description: memories — list the workspace's memories, optionally narrowed by `search`. ONLY the memory plane (not settings, not the generic kv namespace, even a memory whose key shadows a settings name).
+/// normative: `search` is a case-insensitive SUBSTRING match over key and value — deliberately NOT the `issues:query` `q` expression language, and spelled `search` for that reason (`q` is refused as unknown, not treated as a search term). Absent/empty means everything.
+/// cli.name: memories
+/// openapi: GET /v0/beads/memories?search={substring}  (operationId listMemories)
+/// errors: 400 invalid_argument (unknown param, including `q`; repeated `search`) · 401 · 500 · 503
+fn memories(search?: string) -> MemoriesPage
+
+/// description: forget — remove one memory by key and answer with what it held (read in the deletion's own transaction). DESTRUCTIVE and unauthenticated on the OSS store; recovery is the workspace's version control, not this API. The first and only DELETE method on the surface — it names one resource by path, carries no body and takes no flags.
+/// cli.name: forget
+/// openapi: DELETE /v0/beads/memories/{key}  (operationId forgetMemory)
+/// errors: 400 invalid_argument (empty-after-trim or control-char key; nothing removed) · 401 · 404 not_found (no row, or a row stored empty; nothing removed) · 500 · 503
+fn forget(key: MemoryKey) -> Memory
+
+// -----------------------------------------------------------------------------
+// §3. Gaps to the enhanced set.
+// -----------------------------------------------------------------------------
+
+// > **Open — memory is not a Bead.** The enhanced set makes the memory id a bead
+// > id (so an un-keyed `remember` allocates an id rather than hashing content),
+// > and adds a revision carrier, provenance, and type/authority to the
+// > representation. Issues already carry an opaque int64 `revision` + an
+// > `expected_version` write guard; memory does not — this is the memory-plane
+// > surgery. The four verbs above do not change; their backing does.
+// > (Cross-impact table rows 4, 5, 6, 8.)
+
+// > **Open — no relationships.** The idealized pack carries five `rel<Source,
+// > Target>` relationship beads (References, SupersededBy, Requires,
+// > Subrequirement, SubjectTo), some heterogeneous (one endpoint may be any
+// > bead, including an Issue). v0 has no carrier; the enhanced set tunnels them
+// > as ordinary bead operations over `call`, backend-capability-gated, with new
+// > additive CLI verbs (e.g. `bd memory references`). (Table rows 2, 9.)
+
+// > **Open — no history.** v0 has no per-resource history / as-of read; only the
+// > `events:watch` change-feed. A `:history` listing would be a new op over
+// > `call`, not a spelling to pin. (§7 open items.)

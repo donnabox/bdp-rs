@@ -177,6 +177,7 @@ async fn run_connect(url: Option<String>, show: bool, clear: bool) -> Result<()>
         Backend::Fs(s) => (s.capabilities().len(), s.scope_capabilities()),
         Backend::Pg(s) => (s.capabilities().len(), s.scope_capabilities()),
         Backend::Remote(s) => (s.capabilities().len(), s.scope_capabilities()),
+        Backend::V0(s) => (s.capabilities().len(), s.scope_capabilities()),
     };
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
@@ -518,6 +519,9 @@ enum Backend {
     Fs(bdp_fs::FsScope),
     Pg(bdp_postgres::PgScope),
     Remote(bdp_protocol::RemoteScope),
+    /// `rust:v0:<bd-serve-url>` — the v0 bridge: a call-only scope that tunnels `call
+    /// sys/packages/asbuilt/<operationId>` to a vanilla `bd serve` (`bdp-v0`).
+    V0(bdp_v0::V0Scope),
 }
 
 async fn open_store(spec: &str) -> Result<Backend> {
@@ -551,9 +555,13 @@ async fn open_store(spec: &str) -> Result<Backend> {
             // so `caps` over a remote store reports the REAL backing scope, not a guess.
             Ok(Backend::Remote(bdp_protocol::RemoteScope::connect(host).await.map_err(be)?))
         }
+        "v0" => {
+            let url = rest.ok_or_else(|| anyhow!("v0: needs a bd serve URL, e.g. rust:v0:http://127.0.0.1:54321"))?;
+            Ok(Backend::V0(bdp_v0::V0Scope::new(url).map_err(be)?))
+        }
         other => Err(anyhow!(
             "unknown backend '{other}' (expected rust:inmem: | rust:fs:<path> | rust:pg[:<conn>] \
-             for a local store, or http(s)://<host> for a service)"
+             | rust:v0:<bd-serve-url> for a local store, or http(s)://<host> for a service)"
         )),
     }
 }
@@ -619,6 +627,7 @@ async fn run() -> Result<()> {
             // Serving a remote store makes this a proxy. It works — `RemoteScope` is a `BdpScope`
             // like any other — and the grid's Mixed column is exactly that shape.
             Backend::Remote(s) => serve(s, &bind, base).await,
+            Backend::V0(s) => serve(s, &bind, base).await,
         };
     }
     // Dispatch is generic over the trait — one command implementation, any backend, local or
@@ -629,6 +638,7 @@ async fn run() -> Result<()> {
         Backend::Fs(s) => run_cmd(&s, cli.cmd, &target).await,
         Backend::Pg(s) => run_cmd(&s, cli.cmd, &target).await,
         Backend::Remote(s) => run_cmd(&s, cli.cmd, &target).await,
+        Backend::V0(s) => run_cmd(&s, cli.cmd, &target).await,
     }
 }
 
@@ -1563,7 +1573,12 @@ fn render_outcome(outcome: p::Outcome<p::CallValue, p::Refusal>) -> Result<()> {
         p::Outcome::Fault(e) => {
             // A POST-dispatch fault. It routes through the same fault mapping a bare Problem does,
             // so one Problem gets one exit status no matter which side of dispatch raised it.
-            eprintln!("{{\"kind\":\"fault\"}}");
+            //
+            // The Problem rides in the line too (core.lumen#Outcome's `fault { problem }`), because
+            // a fault's extension members — a tunnelled v0 problem under `v0` — exist nowhere
+            // else in what this command prints. The message below carries title, code and detail.
+            let (_, prob) = wire::WireProblem::from_error(&e);
+            eprintln!("{}", serde_json::json!({ "kind": "fault", "problem": prob }));
             Err(be(e))
         }
         p::Outcome::Canceled => {

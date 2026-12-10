@@ -102,24 +102,33 @@ struct RouteGap {
 /// KNOWN, OPEN route divergences — same discipline as [`EXEMPTIONS`]: printed loudly every run,
 /// reported even when they do NOT fire, and a gap that has stopped firing is the signal to DELETE
 /// it and promote the witness to `--strict-routes`.
-const ROUTE_GAPS: &[RouteGap] = &[
-    RouteGap {
-        op: "pull",
-        why: "gastownhall/bdp#637: pull moved to `GET /{channel}/-/pull` (#649). A divergence here \
-              means the subject still serves the pre-fence bare path; it greens when the bdp-rs \
-              `/-/` fence implementation lands (bdp-rs impl lane). When it stops firing, delete \
-              this entry and pass `--strict-routes` to make route divergence fatal.",
-    },
-    RouteGap {
-        op: "push",
-        why: "gastownhall/bdp#637: push moved to `POST /{channel}/-/push` (#649). Same disposition \
-              as pull — probed with an EMPTY (no-op) body, so it witnesses the ROUTE, never a write.",
-    },
-];
+///
+/// EMPTY, and that is the point of having had one. The two entries here forgave `pull` and `push`
+/// while the bdp-rs `/-/` fence implementation was still missing: the subject served the pre-fence
+/// bare `/{channel}` and would have 404'd the fenced path the moment the spec-pin advanced past
+/// #649. The fence impl has now LANDED (bdp-rs: `route::parse` routes `GET /{channel}/-/pull` and
+/// `POST /{channel}/-/push`, verified by `tests/action_fence.rs`), and the bare `/{channel}` is no
+/// longer the feed: it is a `get` of the channel's descriptor (`rep<Channel>`), as #649 says. With
+/// the gaps gone, CI passes `--strict-routes`, so any FUTURE route divergence (a primitive the
+/// OpenAPI declares but the subject 404s) is fatal, not forgiven.
+///
+/// NOTE ON THE PIN: `scripts/spec-pin` is at `893a9ed6` (gastownhall/bdp main with #649 and #653),
+/// which declares the fenced paths, so strict asserts the FENCED path. A pin older than #649 would
+/// probe the bare `POST /{channel}` for push and find it 404 — correctly, since that route is
+/// retired. Do NOT re-add an entry to silence a real future divergence — fix the route, exactly as
+/// the EXEMPTIONS tombstone above warns.
+const ROUTE_GAPS: &[RouteGap] = &[];
 
 /// The well-known changefeed channel. It is guaranteed to exist, so a 404 at its declared pull/push
 /// path is a ROUTE divergence, not an absent channel.
 const WITNESS_CHANNEL: &str = "sys/changes";
+
+/// The operations the route witness probes. This is the SUBJECT SET of the witness, and it is the
+/// load-bearing list now that [`ROUTE_GAPS`] is empty: emptying the gaps does NOT make strict
+/// vacuous precisely because coverage is driven from HERE, not from the (now empty) gap list. A
+/// regression that dropped an op from this list would silently stop witnessing it under strict and
+/// nothing else would notice — so [`the_witness_still_covers_pull_and_push`] pins it.
+const WITNESSED_ROUTES: &[&str] = &["pull", "push"];
 
 #[derive(Debug, PartialEq, Eq)]
 enum RouteObserved {
@@ -355,7 +364,7 @@ async fn main() -> ExitCode {
     //    PINNED OpenAPI declares. Needs `--openapi`; gated on advertisement so a subject that does
     //    not offer a primitive is skipped, not scored as a divergence.
     if let Some(oa) = openapi.as_ref() {
-        for op in ["pull", "push"] {
+        for &op in WITNESSED_ROUTES {
             let path_in_oa = op_path(oa, op);
             let declared = path_in_oa
                 .as_ref()
@@ -380,17 +389,27 @@ async fn main() -> ExitCode {
 
     print_report(&report, &advertised, openapi.as_ref());
 
-    // A route divergence is fatal ONLY under `--strict-routes`; otherwise it is reported loudly and
-    // left non-fatal, so a body regression and an open route gap never share an exit code.
     let route_diverged = report
         .route_findings
         .iter()
         .any(|f| matches!(f.observed, RouteObserved::Diverged(_)));
-    if report.failed.is_empty() && !(strict_routes && route_diverged) {
-        ExitCode::SUCCESS
-    } else {
+    if run_is_fatal(!report.failed.is_empty(), strict_routes, route_diverged) {
         ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
     }
+}
+
+/// The exit decision, as a pure function so the strict-promotion wiring (gastownhall/bdp#637) is
+/// pinned against a silent refactor-break rather than resting on a one-time manual run.
+///
+/// A body regression ALWAYS reds — that is the floor this instrument has always been. A route
+/// divergence reds ONLY under `--strict-routes`; without the flag it is reported loudly and left
+/// non-fatal, so an open route gap and a body regression never share an exit code. Verified
+/// end-to-end once (divergent OpenAPI vs a live subject: strict→exit 1, non-strict→exit 0); this
+/// function is what keeps that true under later edits.
+fn run_is_fatal(body_failed: bool, strict_routes: bool, route_diverged: bool) -> bool {
+    body_failed || (strict_routes && route_diverged)
 }
 
 /// `/items/37/storageClass` → `/items/*/storageClass`, so one defect across many items collapses.
@@ -720,6 +739,8 @@ mod tests {
 
     #[test]
     fn every_route_gap_names_its_tracking_issue_so_it_cannot_go_quiet() {
+        // ROUTE_GAPS is empty post-promotion (the fence landed), so this guards the live invariant:
+        // IF a gap is ever re-added, it must still carry its #637 anchor and never go quiet.
         for g in ROUTE_GAPS {
             assert!(
                 g.why.contains("gastownhall/bdp#637"),
@@ -727,5 +748,44 @@ mod tests {
                 g.op
             );
         }
+    }
+
+    #[test]
+    fn strict_routes_is_what_makes_a_route_divergence_fatal() {
+        // THE PROMOTION'S LOAD-BEARING WIRING (gastownhall/bdp#637), pinned so a refactor cannot
+        // quietly turn the red back off. The one-time live run proved the end-to-end path; this is
+        // the standing guard on the decision itself.
+
+        // A body regression ALWAYS reds — the flag does not touch it.
+        assert!(run_is_fatal(true, false, false), "a body regression reds with or without strict");
+        assert!(run_is_fatal(true, true, true));
+
+        // The crux: a route divergence reds ONLY under --strict-routes.
+        assert!(run_is_fatal(false, true, true), "strict + divergence MUST red (the promotion)");
+        assert!(
+            !run_is_fatal(false, false, true),
+            "a divergence WITHOUT strict is a loud-but-non-fatal gap, not a red"
+        );
+
+        // No divergence: strict is a no-op, and a clean run passes.
+        assert!(!run_is_fatal(false, true, false), "strict with nothing diverged must not red");
+        assert!(!run_is_fatal(false, false, false), "a clean run passes");
+    }
+
+    #[test]
+    fn the_witness_still_covers_pull_and_push() {
+        // THE REAL POST-PROMOTION INVARIANT. With ROUTE_GAPS empty, strict is non-vacuous only
+        // because the probe drives its subject set from `WITNESSED_ROUTES`. If a refactor dropped an
+        // op from that list, strict would silently stop witnessing it and nothing else would catch
+        // it — so pin the subject set here. pull/push are the two channel primitives #649 put on the
+        // fence; that is exactly what #637 promoted to strict.
+        assert!(
+            WITNESSED_ROUTES.contains(&"pull"),
+            "the route witness must still probe `pull` under strict (gastownhall/bdp#637)"
+        );
+        assert!(
+            WITNESSED_ROUTES.contains(&"push"),
+            "the route witness must still probe `push` under strict (gastownhall/bdp#637)"
+        );
     }
 }

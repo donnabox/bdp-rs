@@ -1,0 +1,120 @@
+// =============================================================================
+// induced/config.lumen — the v0 config/settings surface, AS BUILT
+// =============================================================================
+// Induced from the beads v0 OpenAPI (`internal/httpapi/spec/openapi.v0.yaml`,
+// paths `/v0/beads/config` and `/v0/beads/config/{key}`), which the beads Go
+// server is generated against. This is the AS-BUILT baseline — what v0 does
+// today — not the target. Uses the CONTRACT's own names (config, setting), not
+// our internal pack names.
+//
+// MAPPING NOTE. Our idealized cross-cutting pack ops `getConfig` / `listConfig`
+// correspond to v0's `getSetting` / `listSettings` here.
+//
+// THE HEADLINE GAPS. (1) This is the STORED settings plane only — the rows in
+// the workspace database that `bd config list` reads — never the effective
+// configuration, which also draws on `config.yaml`, environment variables and
+// git config on the CLIENT's machine (`bd config show` has no HTTP operation
+// for that reason). (2) The plane SHARES one storage table with the memory
+// plane and the generic `kv.` namespace; `kv.`-prefixed rows (which carry the
+// memories) are deliberately omitted from the listing. (3) Unlike `Memory`, a
+// `Setting` carries a `redacted` member — a key-NAME heuristic that withholds
+// credential-bearing values. (4) `GET /v0/beads/config/{key}` has NO 404 — a
+// missing key and an empty-stored value read identically — contrast the memory
+// plane's real 404.
+// =============================================================================
+
+// -----------------------------------------------------------------------------
+// §1. Representations
+// -----------------------------------------------------------------------------
+
+/// description: A setting key — one opaque path segment, used verbatim (no namespace completion, no case folding, no dash/underscore equivalence). Keys routinely contain dots (`status.custom`); stored untrimmed. Percent-decoded once.
+type SettingKey is string
+
+/// description: One entry of the workspace's stored settings plane. A flat key/value pair with a redaction flag — NOT a Bead.
+/// normative: `value` is ABSENT in two cases, and `redacted` says which. With `redacted: false` the workspace stored nothing OR stored the empty string — indistinguishable through this surface (the same conflation behind the no-404 read). With `redacted: true` a value may be stored and is withheld because the KEY name marks it credential-bearing (contains `token`, `secret`, `password`, or an API-key spelling) — a decision about the key alone, never the caller, never the value. `value` is never emitted empty and never masked: an unavailable value is omitted, not placeholdered. `redacted` is always present, including when false.
+type Setting = {
+  /// description: The setting's key, echoed verbatim.
+  key:      SettingKey,
+  /// description: The stored value, verbatim. Absent when unset/empty (redacted false) or withheld (redacted true); never emitted as an empty string, never transformed.
+  value?:   string,
+  /// description: True when `value` is withheld because the KEY marks the setting credential-bearing. A credential stored under an innocuous name is NOT protected and must not live in this plane.
+  redacted: boolean,
+}
+
+/// description: The outcome of removing one setting — the key and nothing else.
+/// normative: No `removed` flag (the storage seam discards the affected-row count on every implementation, so it would be a value one had to invent) and no `value` (reporting what was there would publish, on the one operation that withholds nothing, exactly the credential `getSetting` redacts).
+type RemovedSetting = {
+  /// description: The key that now holds nothing, echoed verbatim.
+  key: SettingKey,
+}
+
+/// description: A page of settings, ordered by key.
+/// normative: `has_more` is ALWAYS false in v0 — settings are a keyed namespace a workspace holds tens of, not a collection to scan, so the whole plane returns in one page; there is no `limit` and no cursor. The envelope exists so a keyset cursor is expressible later without a breaking change. `items` is an empty array (never null) when the workspace stores none. `next_cursor` is present if and only if `has_more` is true, which is never in v0.
+type SettingsPage = {
+  items:        [Setting],
+  has_more:     boolean,
+  next_cursor?: string,
+}
+
+/// description: The body of a store: just the value. The key is the path's, so it is not a member here (one request, one anchor).
+/// normative: No `actor` and no write guard — this plane records no history entry to attribute a write on and holds no row version to compare. `value` is stored VERBATIM (not trimmed, not character-filtered — two keys carry structured configuration a filter would corrupt), bounded at 65535 BYTES (the storage column; a `400` names this member rather than letting the column raise a 500). The empty string is a legal, stored value, read back INDISTINGUISHABLE from unset — to remove, send DELETE.
+type SetSettingRequest = {
+  value: string,
+}
+
+// -----------------------------------------------------------------------------
+// §2. The verbs — the frozen CLI surface over the v0 settings plane.
+// -----------------------------------------------------------------------------
+
+/// description: config list — list the workspace's STORED settings, ordered by key. NOT the effective configuration (file/env/git sources on the client are absent — `bd config show` has no HTTP op). `kv.`-prefixed rows are omitted: the generic `bd kv` namespace and the `bd remember` memories ride in the same table but are user data, and enumerating them here published a workspace's memories to anything that could reach the port. `getSetting` still answers a `kv.` key named exactly; this is where it stopped being discoverable. Takes no filter.
+/// normative: Credential-bearing keys appear with `redacted: true` and no `value`. A configured bearer does NOT narrow redaction — authentication here is a deployment posture and the credential, where present, is a single shared token that decides WHO may call, never what a caller let in may read; there is no TLS. The rule is the KEY's and the same for every caller.
+/// cli.name: config list
+/// openapi: GET /v0/beads/config  (operationId listSettings)
+/// errors: 401 · 500 · 503
+fn listSettings() -> SettingsPage
+
+/// description: config get — read one setting by key, used verbatim.
+/// normative: THERE IS NO 404, deliberately — contrast the memory plane's `recall`, which has a real 404. A key nothing stored and a key stored as the empty string are one answer here (200 with `value` absent) because the storage seam behind it cannot tell them apart and neither can `bd config get`, which prints "(not set)" for both. Answering 404 for one would publish a distinction this server would have to invent.
+/// cli.name: config get
+/// openapi: GET /v0/beads/config/{key}  (operationId getSetting)
+/// errors: 400 invalid_argument (unknown query param, or a `key` empty-after-trim or carrying a control character) · 401 · 500 · 503
+fn getSetting(key: SettingKey) -> Setting
+
+/// description: config set — store one setting under the key the path names, REPLACING any value already there. PUT, not a collection POST: the resource has a canonical URI the caller always names, so the request carries the value that becomes its whole state and the write is idempotent (contrast `remember`, which POSTs to the collection because its key may be derived from content). The key is the path's and appears nowhere in the body.
+/// normative: Refuses, with NOTHING WRITTEN: `issue_prefix` in either spelling (owned by `bd init`/`bootstrap`/`rename-prefix`, which rewrite ids this plane cannot), and a `status.custom` that does not parse (it is projected into `custom_statuses` in the SAME TRANSACTION as the row; `types.custom` → `custom_types` likewise). A credential-bearing key IS writable (refusing protects nothing already in the writer's hand), but the 200 response WITHHOLDS the value anyway — the `Setting` is projected by `getSetting`'s rule, so a `redacted: true` key comes back with no `value`, byte-identical to the read that follows.
+/// cli.name: config set
+/// openapi: PUT /v0/beads/config/{key}  (operationId setSetting; body SetSettingRequest { value })
+/// errors: 400 invalid_argument (unknown query param; unparseable/oversized body; unknown member; `value` missing, non-string, or over the 65535-byte column; `key` empty-after-trim, control-char, or over the 255-char column; `issue_prefix` or an unparseable `status.custom`) · 401 · 500 · 503
+fn setSetting(key: SettingKey, value: string) -> Setting
+
+/// description: config unset — remove the setting stored under one key. DELETE for `forget`'s reason: names ONE resource by path, no body, no flags.
+/// normative: Removing a key nothing set SUCCEEDS (200) — this is where it parts from the memory `forget`, which answers 404 for a miss. The storage seam discards the affected-row count on all three implementations, so an absent key and an empty-stored key are one answer (the same conflation `getSetting` has no 404 for); this states an INTENDED END STATE, not an act performed. Hence no `removed` member. UNSET DOES NOT UNDO config set's PROJECTION: removing `status.custom`/`types.custom` deletes the row but leaves the normalized table as the last write left it. `issue_prefix` — unwritable here — IS removable (shipped asymmetry, bd-yby99.34); a credential-bearing key is removable (removal discloses nothing).
+/// cli.name: config unset
+/// openapi: DELETE /v0/beads/config/{key}  (operationId unsetSetting)
+/// errors: 400 invalid_argument (unknown query param, or a `key` empty-after-trim or carrying a control character; nothing removed) · 401 · 500 · 503
+fn unsetSetting(key: SettingKey) -> RemovedSetting
+
+// -----------------------------------------------------------------------------
+// §3. Gaps to the enhanced set.
+// -----------------------------------------------------------------------------
+
+// > **Open — redaction is a key-name heuristic, not an access control.** A
+// > value is withheld because its KEY contains `token`/`secret`/`password`/an
+// > API-key spelling — no value is inspected, so a credential under an
+// > innocuous name is served in full, and the surface has no per-key or
+// > per-caller authorization (the bearer, when present, is one shared
+// > surface-wide token with no TLS). The enhanced set would need a real
+// > authorization carrier before redaction can be more than advisory.
+
+// > **Open — one table, three planes.** Settings, the generic `kv.` namespace
+// > and `bd remember` memories share a single storage table; the settings
+// > listing omits `kv.` rows by a filter in the shared role both the HTTP door
+// > and `bd config list` call. The idealized model separates these planes; v0's
+// > conflation (and the empty-vs-unset indistinguishability it forces onto the
+// > no-404 read and the `removed`-less delete) is the seam showing through.
+
+// > **Open — no history, no attribution, no write guard.** `SetSettingRequest`
+// > carries no `actor` and no expected-version guard because this plane records
+// > no history entry and holds no row version — unlike every issue mutation on
+// > this surface. A per-setting history / as-of read would be new surface, not
+// > a spelling to pin here.

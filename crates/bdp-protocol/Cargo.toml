@@ -33,7 +33,15 @@ serde_json = { version = "1", features = ["raw_value"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync"] }
 url = "2.5.9"
 
+[features]
+# Test-only scopes (`bdp_protocol::testing`), for the `call` wire tests here and in bdp-cli.
+testing = []
+
 [dev-dependencies]
+# Self-dependency so this crate's own integration tests see the `testing` module.
+bdp-protocol = { path = ".", features = ["testing"] }
 # The 0.2.3 reference backend, so the wire tests run against a REAL scope rather than a stub.
 bdp-inmem = { path = "../bdp-inmem" }
+# The v0 bridge's fault table, so the fault census samples every Core code it can emit.
+bdp-v0 = { path = "../bdp-v0" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util"] }

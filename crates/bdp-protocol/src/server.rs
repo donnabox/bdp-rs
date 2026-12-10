@@ -180,11 +180,12 @@ impl<S: BdpScope> Server<S> {
             Route::Import => self.do_import(&req).await,
 
             // ---- the changefeed channel ----
-            Route::Pull => self.do_changes(&req).await,
+            Route::ChangefeedDescriptor => self.do_changefeed_descriptor(),
+            Route::Pull(channel) => self.do_pull(&req, &channel).await,
             Route::Push => not_offered("push is not offered by this binding"),
 
             // ---- operations ----
-            Route::Call(_) => not_offered("call is not offered by this binding"),
+            Route::Call(op) => self.do_call(&req, &op).await,
             Route::Cancel(_) => not_offered("cancel is not offered by this binding"),
 
             // ---- the OPTIONAL body-form spill ----
@@ -208,6 +209,171 @@ impl<S: BdpScope> Server<S> {
                 WireProblem::of(404, "resource-not-found", "No such route", Some(format!("{} {}", req.method, req.path))),
             ),
         }
+    }
+
+    // ---- operations (core.lumen#call) -----------------------------------------------
+
+    /// `POST /{opPath}/-/call` — invoke an Operation and answer its `Reply`.
+    ///
+    /// Added for the v0 bridge (2026-12-06; donnabox/bdp-rs docs/bridge/02). The shape, from
+    /// core.lumen#call / #Request / #Reply / #Outcome:
+    ///
+    ///   * PRE-dispatch failures are a BARE Problem with no `Outcome`: an operation that resolves
+    ///     to nothing (404 `resource-not-found` — this binding advertises `call` for EVERY scope,
+    ///     since it serves `/sys/packages/stdlib/reflect`, so a missing op is an unresolvable operation and never
+    ///     405 `capability-not-supported`, which is reserved for a primitive a scope does not offer
+    ///     at all), a body that is not a `Request` (400 `malformed-request`), `async` asked of a
+    ///     sync-only scope (400 `invalid-parameter`, core.lumen#CallCaps), and any `Err` the scope
+    ///     returns.
+    ///   * POST-dispatch, the `Reply` envelope `{outcome, cause, callId}` with the outcome
+    ///     INTERNALLY TAGGED by `kind`, at the status core aligns to it: `success` 200, `failure`
+    ///     409, `fault` the Problem's own status.
+    ///
+    /// WHAT THIS BINDING DOES NOT DO, each filed `bdpbridge` rather than guessed:
+    ///   * 201 for an operation that `creates` — the binding cannot see the Operation's
+    ///     declaration, so success is always 200 (gastownhall/bdp#679).
+    ///   * async (`?mode=async` → 202 + `AsyncResult`) — no scope here offers it, and a scope that
+    ///     returns `CallValue::Async` anyway gets a 503 rather than an invented 202 body.
+    ///   * idempotency replay — `idempotencyKey` is required and passed to the scope inside the
+    ///     `Request`; collapsing a retry onto its first effect is not done here (gastownhall/bdp#681).
+    ///   * `canceled` has no aligned status in core for a SYNC reply; it is answered 200
+    ///     (gastownhall/bdp#680).
+    ///   * `transaction` is never emitted, and `callId`/`cause` are minted here, because the
+    ///     trait's `Outcome` has no room for a scope's correlation members (gastownhall/bdp#682).
+    async fn do_call(&self, req: &HttpRequest, op: &str) -> HttpResponse {
+        let advertised = self.scope.capabilities().into_iter().find_map(|c| match c {
+            p::PrimitiveCapabilities::Call(cc) => Some(cc),
+            _ => None,
+        });
+        // `/sys/packages/stdlib/reflect` (gastownhall/bdp#653) is the BINDING's operation, answered for every scope it serves —
+        // so `call` is advertised even over a scope that offers none of its own (see
+        // `do_capabilities`), and reflect is the one op path such a scope answers
+        // (liberties on gastownhall/bdp#687, `crate::reflect`).
+        let is_reflect = op.trim_matches('/') == crate::reflect::REFLECT_OP;
+        let call_caps = match advertised {
+            Some(cc) => cc,
+            // `call` is ALWAYS advertised by this binding — it answers `/sys/packages/stdlib/reflect` for every
+            // scope it serves (see `do_capabilities`), so it is never un-offered and 405
+            // `capability-not-supported` would contradict the catalogue. Over a scope with no
+            // `call` of its own, reflect is the one op that resolves; any other op falls through
+            // to `scope_call` and faults there as an unresolvable operation (404), not 405.
+            None => p::CallCaps { async_supported: false },
+        };
+
+        // ---- the Request, checked against core.lumen#Request's REQUIRED members ----
+        let body: serde_json::Value = match serde_json::from_slice(&req.body) {
+            Ok(v) => v,
+            Err(e) => return malformed(&format!("call body is not JSON: {e}")),
+        };
+        let Some(obj) = body.as_object() else {
+            return malformed("call body must be a `Request` object");
+        };
+        if !obj.get("arguments").is_some_and(|a| a.is_array()) {
+            return malformed("`Request.arguments` is required and must be an array");
+        }
+        if !obj.get("idempotencyKey").is_some_and(|k| k.is_string()) {
+            return malformed("`Request.idempotencyKey` is required and must be a string");
+        }
+        let wants_async = req.query.get("mode").map(String::as_str) == Some("async")
+            || obj.get("async").and_then(serde_json::Value::as_bool) == Some(true);
+        if let Some(mode) = req.query.get("mode") {
+            if mode != "sync" && mode != "async" {
+                return problem_response(&p::BdpError::InvalidParameter {
+                    param: "mode".into(),
+                    detail: format!("`mode` is `sync` or `async`, not `{mode}`"),
+                });
+            }
+        }
+        if wants_async && !call_caps.async_supported {
+            return problem_response(&p::BdpError::InvalidParameter {
+                param: "mode".into(),
+                detail: "this scope advertises `call.async: false`; it is sync-only".into(),
+            });
+        }
+        let caused_by = obj.get("causedBy").and_then(serde_json::Value::as_str).map(str::to_string);
+
+        let outcome = if is_reflect {
+            // Reflect's signature is `async: "no"`, whatever the scope offers for its own ops.
+            if wants_async {
+                return problem_response(&p::BdpError::InvalidParameter {
+                    param: "mode".into(),
+                    detail: format!("`{}` is sync-only (`async: \"no\"`)", crate::reflect::REFLECT_OP),
+                });
+            }
+            match crate::reflect::answer(&self.scope.operations(), &req.body) {
+                Ok(o) => o,
+                Err(e) => return problem_response(&e),
+            }
+        } else {
+            match self.scope_call(op, &req.body).await {
+                Ok(o) => o,
+                Err(resp) => return resp,
+            }
+        };
+        self.reply(outcome, caused_by)
+    }
+
+    /// The scope's own `call`, pre-dispatch failures already shaped as the bare Problem response.
+    async fn scope_call(
+        &self,
+        op: &str,
+        body: &[u8],
+    ) -> Result<p::Outcome<p::CallValue, p::Refusal>, HttpResponse> {
+        let rid = resource_id_from(op, None);
+        let request = p::Request(p::RawJson(bytes::Bytes::copy_from_slice(body)));
+        Ok(match self.scope.call(&rid, request).await {
+            Err(e) => return Err(problem_response(&e)),
+            Ok(res) if res.not_implemented => {
+                // `call` is advertised at this binding (it serves `/sys/packages/stdlib/reflect`), so an
+                // operation the scope resolves to nothing is an UNRESOLVABLE OPERATION — a
+                // pre-dispatch 404, NOT 405 `capability-not-supported`, which would contradict the
+                // advertisement. (core.lumen call-dispatch: an operation that resolves to nothing
+                // faults as a bare Problem.) 404 decodes client-side to `NotFound`, an answer, not
+                // the `not_implemented` signal (405 + `capability-not-supported`).
+                return Err(problem_response(&p::BdpError::NotFound(rid.clone())))
+            }
+            Ok(res) => match res.value {
+                Some(o) => o,
+                None => {
+                    return Err(problem_response(&p::BdpError::Backend(
+                        "the scope settled `call` with no outcome".into(),
+                    )))
+                }
+            },
+        })
+    }
+
+    /// The `Reply` envelope for a settled outcome, at the status core aligns to it.
+    fn reply(&self, outcome: p::Outcome<p::CallValue, p::Refusal>, caused_by: Option<String>) -> HttpResponse {
+
+        let raw = |r: &p::RawJson| -> serde_json::Value {
+            serde_json::from_slice(&r.0).unwrap_or(serde_json::Value::Null)
+        };
+        let (status, wire_outcome) = match outcome {
+            p::Outcome::Ok(p::CallValue::Reply(p::Reply(v))) => {
+                (200, serde_json::json!({ "kind": "success", "value": raw(&v) }))
+            }
+            p::Outcome::Ok(p::CallValue::Async(_)) => {
+                return problem_response(&p::BdpError::Backend(
+                    "the scope settled a sync call as async; this binding does not serve async".into(),
+                ))
+            }
+            p::Outcome::Refused(p::Refusal(e)) => {
+                (409, serde_json::json!({ "kind": "failure", "error": raw(&e) }))
+            }
+            p::Outcome::Fault(e) => {
+                let (st, prob) = WireProblem::from_error(&e);
+                (st, serde_json::json!({ "kind": "fault", "problem": prob }))
+            }
+            p::Outcome::Canceled => (200, serde_json::json!({ "kind": "canceled" })),
+        };
+        let call_id = mint_call_id();
+        // `cause` is REQUIRED on a Reply: the caller's `causedBy` when it sent one (the call runs
+        // under that cause), else this call initiates a chain and its own id is the cause. The
+        // minted value is unspecified in core; gastownhall/bdp#680.
+        let cause = caused_by.unwrap_or_else(|| call_id.clone());
+        let reply = serde_json::json!({ "outcome": wire_outcome, "cause": cause, "callId": call_id });
+        HttpResponse::json(status, serde_json::to_vec(&reply).unwrap())
     }
 
     // ---- discovery (D.2) --------------------------------------------------------
@@ -272,8 +438,15 @@ impl<S: BdpScope> Server<S> {
         // the note on `Route::Import`), and serving a superseded shape would be a worse answer than
         // not offering it. Filtering makes the document true today without making that choice look
         // settled.
-        let advertised: Vec<p::PrimitiveCapabilities> =
+        let mut advertised: Vec<p::PrimitiveCapabilities> =
             self.scope.capabilities().into_iter().filter(binding_routes).collect();
+        // `call` is ALWAYS offered: the binding itself answers `/sys/packages/stdlib/reflect` for every
+        // scope (gastownhall/bdp#687). Over a scope with no `call` of its own, reflect is the only
+        // op path that does not answer 405 — and it lists only itself, so the advertisement and
+        // the catalogue agree.
+        if !advertised.iter().any(|c| matches!(c, p::PrimitiveCapabilities::Call(_))) {
+            advertised.push(p::PrimitiveCapabilities::Call(p::CallCaps { async_supported: false }));
+        }
         let doc = crate::wire::WireCapabilitiesDoc {
             core: crate::wire::caps_to_wire(&advertised),
             scope: crate::wire::WireScopeCapabilities::from_trait(&self.scope.scope_capabilities()),
@@ -294,6 +467,39 @@ impl<S: BdpScope> Server<S> {
             body: doc,
         };
         HttpResponse::json(200, serde_json::to_vec(&rep).unwrap())
+    }
+
+    /// `GET /sys/changes` — a `get` of the changefeed's DESCRIPTOR, the `rep<Channel>` the spec
+    /// places at that id ("the changefeed at `/sys/changes` (type `channel`)", core.lumen
+    /// `Authority` FIXED CORE TYPE PATHS). gastownhall/bdp#649 moved the feed itself onto the fence
+    /// (`/sys/changes/-/pull`), which leaves the bare path an ordinary `get`.
+    ///
+    /// The binding answers it, like `/sys/capabilities`: the stores hold no descriptor bead. It is
+    /// served only when the scope offers the changefeed (`pull` or `changes` advertised); a scope
+    /// without one has no channel there, so 404, the same answer `/sys/changes/-/pull` would give.
+    ///
+    /// READINGS (each recorded in the PR, none settled by the spec):
+    /// * `memberName` is `sys/changes`, the channel's path in the scope's namespace; there is no
+    ///   `packageAuthority` (the core authority has no URL this binding could cite). The envelope
+    ///   omits `authority` for the same reason, as `/sys/capabilities` does.
+    /// * `pullSchema` names core's `ChangeEvent` through the `JsonType` escape by URL (core.schema.json
+    ///   pinned at the bdp commit this binding implements), because a structural `BeadSchema` for
+    ///   ChangeEvent would be invented here and `Ref` is `ref<T>`, not a type citation.
+    /// * `retention` is `forever`: no store here trims its feed (their `cursor-expired` is an
+    ///   unknown cursor, not a floor). `cardinality` is `broadcast`: every reader sees every event.
+    fn do_changefeed_descriptor(&self) -> HttpResponse {
+        let offers_feed = self
+            .scope
+            .capabilities()
+            .iter()
+            .any(|c| matches!(c, p::PrimitiveCapabilities::Pull(_) | p::PrimitiveCapabilities::Changes(_)));
+        if !offers_feed {
+            return problem_response(&p::BdpError::NotFound(p::ResourceId::head(
+                p::Scope::This,
+                p::Id(p::CHANGEFEED_ID.into()),
+            )));
+        }
+        HttpResponse::json(200, serde_json::to_vec(&changefeed_descriptor()).unwrap())
     }
 
     /// `GET /bdp/openapi` — the static contract. This binding does not ship the generated document
@@ -447,7 +653,22 @@ impl<S: BdpScope> Server<S> {
         }
     }
 
-    /// `GET /sys/changes` — the built-in changefeed, read as `pull` over a channel resource.
+    /// `GET /{channel}/-/pull` (gastownhall/bdp#649). This binding's only channel is the
+    /// changefeed; any other id is no pullable channel, and the store says which kind of absent:
+    /// retired → its 410, anything else (nothing there, or a non-channel resource) → 404, per the
+    /// 2026-11-26/27 channel rulings.
+    async fn do_pull(&self, req: &HttpRequest, channel: &str) -> HttpResponse {
+        if channel == p::CHANGEFEED_ID {
+            return self.do_changes(req).await;
+        }
+        let rid = p::ResourceId::head(p::Scope::This, p::Id(channel.into()));
+        match self.scope.get(&rid, None).await {
+            Err(e @ p::BdpError::Erased { .. }) => problem_response(&e),
+            _ => problem_response(&p::BdpError::NotFound(rid)),
+        }
+    }
+
+    /// `GET /sys/changes/-/pull` — the built-in changefeed, read as `pull` over a channel resource.
     ///
     /// `?select=` is REFUSED, and before this it was silently dropped: this handler passed `None`
     /// for the selector unconditionally, so a caller's projection never reached the scope and
@@ -1237,6 +1458,9 @@ fn binding_routes(cap: &p::PrimitiveCapabilities) -> bool {
             | C::Put(_)
             | C::Patch(_)
             | C::Delete(_)
+            // Routed since the v0 bridge's call plumbing (2026-12-06): `do_call`. Advertised
+            // only when the SCOPE lists `Call`, so a scope without it is unchanged.
+            | C::Call(_)
     )
 }
 
@@ -1625,6 +1849,18 @@ fn bad_param(name: &str, detail: &str) -> HttpResponse {
 /// A primitive this binding or scope does not offer. `capability-not-supported` is the spec's code
 /// for a request needing an un-offered primitive — a client reads the advertisement once and never
 /// has to guess, so this should be unreachable for a well-behaved one.
+/// A process-unique `CallId` (core.lumen#CallId is an opaque string). Time plus a counter, so two
+/// calls in one nanosecond still differ; uniqueness ACROSS processes is not claimed.
+fn mint_call_id() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    format!("call-{nanos:x}-{:x}", SEQ.fetch_add(1, Ordering::Relaxed))
+}
+
 fn not_offered(detail: &str) -> HttpResponse {
     // 405, NOT 501, and the positive answer is in D.8's own 405 line: "pull / push on the wrong
     // channel direction; **patch where a Scope offers no patch**". An un-offered primitive is a
@@ -1858,4 +2094,28 @@ mod tests {
             );
         }
     }
+}
+
+/// The bdp commit whose core.schema.json the changefeed descriptor's `pullSchema` cites.
+pub const CORE_SCHEMA_URL: &str =
+    "https://raw.githubusercontent.com/gastownhall/bdp/893a9ed63bab6a050cbb28f0b148769e12a7788c/specs/generated/schema/core.schema.json";
+
+/// The changefeed's `rep<Channel>` (see [`Server::do_changefeed_descriptor`] for the readings).
+pub fn changefeed_descriptor() -> serde_json::Value {
+    serde_json::json!({
+        "id": crate::wire::WireResourceId::well_known(p::CHANGEFEED_ID),
+        "type": "channel",
+        "storageClass": "intrinsic",
+        "body": {
+            "memberName": p::CHANGEFEED_ID,
+            "pullSchema": {
+                "kind": "json-type",
+                "jsonSchema": { "kind": "url", "url": CORE_SCHEMA_URL },
+                "id": "#/$defs/ChangeEvent"
+            },
+            "direction": "source",
+            "retention": "forever",
+            "cardinality": "broadcast"
+        }
+    })
 }

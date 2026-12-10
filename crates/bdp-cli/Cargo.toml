@@ -18,6 +18,7 @@ bdp-protocol = { path = "../bdp-protocol" }
 bdp-inmem = { path = "../bdp-inmem" }
 bdp-fs = { path = "../bdp-fs" }
 bdp-postgres = { path = "../bdp-postgres" }
+bdp-v0 = { path = "../bdp-v0" }
 clap = { version = "4", features = ["derive"] }
 serde = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
@@ -32,3 +33,8 @@ time = { version = "0.3.55", features = ["formatting"] }
 serde_json = "1"
 # The pg resource-id nonce. A PID is not a nonce -- see tests/cli.rs.
 uuid = { version = "1", features = ["v4"] }
+# tests/call.rs stands an in-process `Server` over the test-only `EchoScope` (and over inmem) and
+# drives the built `bdp` against it — `bdp connect`, then `bdp call` — as a process.
+bdp-protocol = { path = "../bdp-protocol", features = ["testing"] }
+bdp-inmem = { path = "../bdp-inmem" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net"] }

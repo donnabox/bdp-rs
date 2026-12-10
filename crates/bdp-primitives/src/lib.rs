@@ -1515,6 +1515,43 @@ pub struct EvaluateCaps {
 #[derive(Clone, Debug, Default)]
 pub struct CallCaps { pub async_supported: bool }
 
+/// One operation a scope offers to `call`, as a core.lumen#Operation member bead states it.
+///
+/// Added for the v0 bridge's reflection (2026-12-06, gastownhall/bdp#687), shaped after the
+/// reflection design in gastownhall/bdp#653: an Operation `is PackageMember`, so its identity is
+/// `packageAuthority` (the defining body, an `Authority` — a `ResourceRef`, here always the
+/// `"uri"` arm, i.e. [`Scope::Web`]) plus `memberName` (its hierarchical name within that body).
+/// Only what a scope can state truthfully is here: `success`/`failure` are not (no scope in this
+/// workspace knows them yet), and every effect marker is three-valued like the spec's — `None` is
+/// "unknown", never "false".
+///
+/// Identity is NOT the call address: a member is called at its `/sys/packages/<binding>/<name>`
+/// address (e.g. `/sys/packages/asbuilt/getIssue` for `memberName` `getIssue`; gastownhall/bdp#727).
+#[derive(Clone, Debug, PartialEq)]
+pub struct OperationDecl {
+    /// core.lumen#PackageMember `packageAuthority`; `None` = relative / in-document.
+    pub package_authority: Option<ResourceId>,
+    /// core.lumen#PackageMember `memberName` (a PathString).
+    pub member_name: String,
+    pub parameters: Vec<ParameterDecl>,
+    pub pure: Option<bool>,
+    pub safe: Option<bool>,
+    pub idempotent: Option<bool>,
+    pub atomic: Option<bool>,
+    /// core.lumen#Signature `async`: `"no"` · `"optional"` · `"required"`; `None` = unstated.
+    pub async_mode: Option<&'static str>,
+}
+
+/// core.lumen#ParameterDeclaration. `ty` is the BeadSchema WIRE form (internally tagged by `kind`),
+/// kept as raw JSON so this crate does not grow a BeadSchema model ahead of the types pass.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ParameterDecl {
+    pub name: String,
+    pub ty: RawJson,
+    /// `None` = not stated (the spec's `required?`).
+    pub required: Option<bool>,
+}
+
 /// `aliases` resolution — AN OVERLAY ON ID RESOLUTION, NOT AN OPERATION.
 ///
 /// This doc used to read "Presence ⇒ the scope implements `resolve_alias`", which rc1 makes wrong
@@ -1649,6 +1686,24 @@ pub enum BdpError {
     LimitExceeded { capability: String, limit: String, detail: String },
     CursorExpired(Cursor),
     Backend(String),
+    /// A fault raised by a service this scope FRONTS, passed through rather than re-raised as one
+    /// of the variants above. Added for the v0 bridge (`bdp-v0`, gastownhall/bdp#672): a `bd
+    /// serve` error is not a BDP error, so it surfaces as the Core `code` chosen for its status
+    /// (at `status`, the HTTP status of the BDP fault, which may differ from the upstream one),
+    /// with `extensions` — a JSON OBJECT of RFC 9457 extension members — merged into the Problem.
+    /// The v0 bridge sends `{"v0": <the upstream problem verbatim>}`. An object rather than one
+    /// named member so a client can rebuild this variant from a received Problem, whose extension
+    /// names it only learns at run time and of which there may be several.
+    ///
+    /// `code` is `&'static str` so it can only be a literal some table chose. Which literals may
+    /// appear is guarded in `bdp-protocol`'s fault census, against the producer's own table.
+    Upstream {
+        status: u16,
+        code: &'static str,
+        title: String,
+        detail: Option<String>,
+        extensions: RawJson,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -1865,6 +1920,14 @@ pub trait BdpScope: Send + Sync {
     async fn call(&self, _operation: &ResourceId, _request: Request)
         -> Result<BdpResult<Outcome<CallValue, Refusal>>, BdpError> {
         Ok(BdpResult::not_implemented())
+    }
+
+    /// The operations this scope offers to `call`, as Operation member beads, for the binding's
+    /// `/sys/packages/stdlib/reflect` (gastownhall/bdp#653 shape; liberties on #687). Default: none. A scope that
+    /// implements `call` should list what it answers; the binding adds `reflect` itself. MUST be
+    /// answered from what the scope already holds — reflect never contacts an upstream service.
+    fn operations(&self) -> Vec<OperationDecl> {
+        Vec::new()
     }
 
     /// cancel — kill -9 on a running `AsyncResult` (core.lumen#cancel): settle it as `canceled` and

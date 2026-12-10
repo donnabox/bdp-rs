@@ -1,0 +1,121 @@
+// =============================================================================
+// induced/events.lumen — the v0 events plane, AS BUILT
+// =============================================================================
+// Induced from the beads v0 OpenAPI (`internal/httpapi/spec/openapi.v0.yaml`,
+// paths `/v0/beads/events` and `/v0/beads/events:watch`), which the beads Go
+// server is generated against. This is the AS-BUILT baseline — what v0 does
+// today — not the target. This is the well-known channel behind the `pull` /
+// `bd changes` primitive: an append-only journal of committed issue mutations,
+// read polled (`listEvents`) or pushed as Server-Sent Events (`watchEvents`).
+//
+// THE HEADLINE GAP. The journal is CURSOR- based, not resource-addressed: there
+// are no ids in its addressing, only an int64 `seq` the journal itself assigns.
+// A checkpoint is scoped PER REPLICA and PER BRANCH — each replica has its own
+// seq space — so a cursor is meaningful only against the server that issued it.
+// Lumen `fn` return types cannot express a held-open stream; `watchEvents` is
+// modelled as returning the entry type with the SSE framing stated normatively
+// (see §1 `EventStream` and the §3 sidebar), not as a real type.
+// =============================================================================
+
+// -----------------------------------------------------------------------------
+// §1. Representations
+// -----------------------------------------------------------------------------
+
+/// description: A journal position — an int64 sequence number the journal assigned inside a mutation's own transaction. Gapless, strictly increasing in commit order, never reused, never reset. Scoped to ONE replica: the same number names a different record on another server.
+type Seq is int64
+
+/// description: The edge half of an EventRecord, present only on `dep_add` / `dep_remove`.
+/// normative: `metadata` differs in PROVENANCE between the two ops — on `dep_add` it is the caller-supplied value being written, on `dep_remove` it is the stored column read back just before the delete. Compare parsed values, never strings.
+type Dep = {
+  kind:     string,
+  target:   string,
+  metadata: string,
+}
+
+/// description: The comment half of an EventRecord, present only on the `comment` op.
+type CommentRef = {
+  id:         string,
+  author:     string,
+  text:       string,
+  created_at: string,
+  source:     string,
+}
+
+/// description: One record of the durable events journal — a single committed issue mutation, byte-for-byte the record `bd events tail` and `bd events export` print one per line. A committed golden fixture pins the encoding field by field.
+/// normative: `issue` is ALWAYS PRESENT and carries literal `null` on a delete (the one place the "treat null as absent" rule is suspended — a consumer must tell a delete from an unrecorded payload). `dep` and `comment` are instead ABSENT on ops that have no such half. `op` is a closed set in v0 (`create`, `update`, `close`, `delete`, `dep_add`, `dep_remove`, `comment`) but a client MUST default-branch on an unknown value so additions stay additive. `ts` is NOT monotone in `seq` — order by `seq` only.
+type EventRecord = {
+  /// description: This record's position; the value to pass back as `since`.
+  seq:      Seq,
+  /// description: UTC insert time, RFC 3339, stamped inside the committing transaction. Not monotone in `seq`.
+  ts:       string,
+  /// description: What was done — one of the closed op set; default-branch on unknown.
+  op:       string,
+  /// description: The mutated issue's canonical id.
+  issue_id: string,
+  /// description: The acting identity, as resolved for the audit-events table (on a `comment` record, the comment's author). Absent for derived maintenance and most deletes; an absent actor is system/unknown, never user attribution.
+  actor?:   string,
+  /// description: Full issue state after the mutation (same shape as `Issue`), or null on a delete. The member is always emitted.
+  issue:    Issue,
+  /// description: Edge detail on `dep_add` / `dep_remove` only; absent otherwise.
+  dep?:     Dep,
+  /// description: Comment detail on the `comment` op only; absent otherwise.
+  comment?: CommentRef,
+}
+
+/// description: One page of the journal plus the position of its end, in ascending `seq` order.
+/// normative: There is NO `has_more`. The caught-up test is the only correct one: compare the last record's `seq` against `head` — equal means caught up, lower means keep reading; a full page proves nothing. `records` is contiguous (a gap in the retained window is a 410, never a quietly shortened list) and an empty array (never null) when caught up.
+type EventsPage = {
+  records: [EventRecord],
+  /// description: The highest `seq` this journal has EVER assigned, read in the same transaction as the records. It is history, not contents: pruning never touches the counter. `0` means an enabled journal not yet written to (a disabled journal is refused 409, not answered). Always >= the last record's `seq`.
+  head:    Seq,
+}
+
+/// description: The held-open Server-Sent Events body of `watchEvents`. NOT a Lumen type the wire carries as JSON — it is the shape of a `text/event-stream` and is modelled only to name what the op yields.
+/// normative: Framing, in order: `retry: 3000` once at the top; then per record an UNNAMED (default `message`) event with `id: <seq>` and `data:` set to exactly one EventRecord as a single JSON line; `: heartbeat` comment lines every ~20s of silence; and the one in-band failure `event: truncated` whose `data:` is a `Problem` (code `events_journal_truncated`) carrying the same `since`/`floor`/`head` window as the 410 body, after which the stream closes behind a raised `retry`. The server sets `X-Accel-Buffering: no`. The stream is STATELESS — no per-consumer state, no redelivery — and every `id:` equals the record's `seq`, the same number `since` and `Last-Event-ID` take.
+type EventStream is [EventRecord]
+
+// -----------------------------------------------------------------------------
+// §2. The verbs — the frozen CLI surface over the v0 events journal.
+// -----------------------------------------------------------------------------
+
+/// description: listEvents — the polled read of the journal from a caller-held checkpoint: records with `seq` strictly greater than `since`, in ascending order, plus `head`. The HTTP form of `bd events tail --since`. Polls only — no long poll, no `follow`. A caught-up read is a 200 with an empty `records`, never a 404.
+/// normative: `since` is REQUIRED and deliberately not defaulted (an omitted checkpoint would flood the whole retained window). `limit` is 1..10000, default 1000, with NO unlimited read (`0` is a 400 here, unlike issue listings). The operation never deletes; retention is the workspace's decision.
+/// openapi: GET /v0/beads/events  (operationId listEvents; query since!, limit?)
+/// errors: 400 invalid_argument (since absent/negative/unparseable, limit outside 1..10000, unknown param) · 401 · 409 events_journal_disabled (journal off on this workspace — distinct from an empty enabled journal, which is the 200) · 410 events_journal_truncated (checkpoint fell below the retained floor; body carries since/floor/head) · 500 · 503
+fn listEvents(since: Seq, limit?: int) -> EventsPage
+
+/// description: watchEvents — the same journal PUSHED as a `text/event-stream`: each committed mutation emitted as it lands, from the same `since` as listEvents. This is the channel behind `pull` / `bd changes`. A stream is the reads you would have performed yourself, performed on your behalf — not a subscription and not a faster way to catch up. Watch when latency is the point; poll otherwise (a poller is never refused for capacity).
+/// normative: Return type is a façade — the real body is the SSE stream described by `EventStream`, which Lumen `fn` return types cannot express. `since` is REQUIRED on every connect (including a reconnect). `Last-Event-ID`, when present and nonempty, REPLACES `since` as the resume point (it wins, which makes a browser `EventSource` correct without code); an empty header is treated as absent. There are NO resource ids in the addressing — the cursor is the whole contract. Every refusal below is decided BEFORE any stream byte.
+/// cli.name: changes
+/// openapi: GET /v0/beads/events:watch  (operationId watchEvents; query since!, header Last-Event-ID?)
+/// errors: 400 invalid_argument (since absent/negative/unparseable, non-integer Last-Event-ID, unknown param) · 401 · 409 events_journal_disabled · 410 events_journal_truncated (resume point pruned past; identical to listEvents's 410; a blind reconnect loops here) · 500 · 503 (events_watch_saturated — stream cap reached, fall back to listEvents; db_unavailable; busy — carries Retry-After)
+fn watchEvents(since: Seq, lastEventId?: Seq) -> EventStream
+
+// -----------------------------------------------------------------------------
+// §3. Gaps and framing notes.
+// -----------------------------------------------------------------------------
+
+// > **Open — the stream has no Lumen carrier.** `watchEvents` returns a
+// > held-open `text/event-stream`, not a JSON value: `retry`, unnamed `message`
+// > events carrying one `EventRecord` each, `: heartbeat` comments every ~20s,
+// > and a single in-band `event: truncated` (a `Problem` with the 410's
+// > since/floor/head window) that ends the stream. `X-Accel-Buffering: no`
+// > suppresses proxy buffering. A Lumen `fn` return type cannot say "stream of
+// > T"; `EventStream`/`watchEvents` state it normatively instead. A future
+// > surface wanting first-class streams needs a carrier the language lacks.
+
+// > **Open — the cursor is replica-and-branch scoped.** `seq` lives in ONE
+// > replica's own seq space, counted from its first mutation; a checkpoint
+// > against one server is meaningless against another, where the same number
+// > names a different record and a number above head reads as "caught up" and
+// > stalls forever. Track a checkpoint per server URL and re-baseline after a
+// > sync. Nothing in the representation carries the replica identity that would
+// > make a cursor portable.
+
+// > **Open — coverage is not total, and the capability does not promise rows.**
+// > Merges (`bd dolt pull`), raw `bd sql` DML, and open-time migrations are NOT
+// > journaled; `dep_add` is emitted on an idempotent re-add (treat as an edge
+// > upsert) while a no-op `dep_remove` emits nothing. `events.list` /
+// > `events.watch` in `ContextResponse.capabilities` says this BUILD serves the
+// > operation, not that this workspace has a journal enabled (a per-workspace
+// > setting, off by default, that answers 409 when off).

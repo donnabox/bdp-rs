@@ -1,0 +1,232 @@
+// =============================================================================
+// induced/dependencies.lumen — the v0 dependency surface, AS BUILT
+// =============================================================================
+// Induced from the beads v0 OpenAPI (`internal/httpapi/spec/openapi.v0.yaml`,
+// paths under `/v0/beads/dependencies*`), which the beads Go server is
+// generated against. This is the AS-BUILT baseline — what v0 does today — not
+// the target. The gap to the idealized dependency model is called out in
+// sidebars.
+//
+// THE HEADLINE GAP. In v0 a dependency is a flat STORED EDGE ROW between two
+// issues, identified by the `(issue_id, depends_on_id, type)` triple — the
+// row's surrogate `id` is not even selected on the listing surface. It is NOT
+// a Bead: no revision, no provenance envelope, no relationship beads. The edge
+// vocabulary is OPEN (a workspace configures its own types), and the two
+// load-bearing scheduling types are `blocks` / `conditional-blocks`.
+//
+// TWO ASYMMETRIES WORTH NAMING. (1) The listing is OUTGOING ONLY and takes no
+// direction, while the count REQUIRES one and answers either end — so the
+// count is deliberately NOT "the listing counted". (2) A target may be an
+// `external:` reference or an id in another repository (open, legitimate,
+// unseeable), but a SOURCE must be a row this database holds — an edge follows
+// its source.
+// =============================================================================
+
+// -----------------------------------------------------------------------------
+// §1. Representations
+// -----------------------------------------------------------------------------
+
+/// description: A canonical issue id, used verbatim — there is no fuzzy, prefix or substring resolution anywhere on this surface.
+type IssueId is string
+
+/// description: The full issue body this surface reaches through (id, title, status, priority, timestamps, dependencies, comments, and the wisp/ephemeral members). Its property semantics are documented on the issues surface; it is named here only so the tree node and the cycle member can carry it.
+type Issue is object
+
+/// description: A stored dependency edge row between two issues — the element `bd dep list --json` emits.
+/// normative: Identified on this surface by the `(issue_id, depends_on_id, type)` triple: the listing read does NOT select the surrogate `id`, so `id` is absent there. The target may be an `external:` reference or an id in another repository — nothing is looked up on the far end. `metadata` is a STRING here (unlike an issue's object metadata).
+type Dependency = {
+  /// description: The surrogate row key. ABSENT on the listing surface (the read does not select it); the identifying triple is below.
+  id?:            IssueId,
+  /// description: The edge's source — the issue that depends on the other end.
+  issue_id:       IssueId,
+  /// description: The edge's target — the issue depended upon; may name a row this database does not hold.
+  depends_on_id:  IssueId,
+  /// description: Edge type, from an OPEN vocabulary. Not a closed set.
+  type:           string,
+  created_at:     string,
+  created_by?:    string,
+  /// description: Free-form edge annotation, a STRING.
+  metadata?:      string,
+  thread_id?:     string,
+}
+
+/// description: One directed edge as a REQUEST names it — the three members a caller supplies, not the stored row.
+/// normative: `issue_id` (source) must be a canonical id this database holds (an edge follows its source). `depends_on_id` (target) may be a canonical id, an `external:` reference, or an id in another repository — only an absence this database can SEE is refused — and must differ from `issue_id` (a self-edge is a 400). `type` is checked only for being storable, never for membership of a known-types list. Each id is 1..255 bytes.
+type DependencyEdge = {
+  issue_id:      IssueId,
+  depends_on_id: IssueId,
+  type:          string,
+}
+
+/// description: One node on a dependency cycle.
+/// normative: `id` is ALWAYS present and its presence is what proves the node is on the cycle. `issue` is ABSENT (never null) when this workspace holds no record for that id — a target in another repo's namespace, an `external:` reference, or a row whose edges outlived it — meaning the node cannot be DESCRIBED here, never that it is not really on the cycle.
+type CycleMember = {
+  id:     IssueId,
+  issue?: Issue,
+}
+
+/// description: One circular blocking dependency: its members in EDGE ORDER, so members[i] blocks on members[i+1] and the last blocks on the first. The closing edge is implied, not repeated.
+/// normative: Rotation is canonical — the lowest id comes first — which makes two snapshots of an unchanged workspace comparable. `members` is never empty and is complete either way; `partial` is true when at least one member has no `issue` (the DESCRIPTIONS are incomplete, not the path).
+type Cycle = {
+  members: [CycleMember],
+  partial: boolean,
+}
+
+/// description: One node of a walked dependency tree: a full issue PLUS where the walk reached it.
+/// normative: The tree is FLAT — a node's place is read from `depth` (root is 0) and `parent_id` (empty on the root), not from nesting, and a subtree is contiguous in the page. Every node appears AT MOST ONCE per walk, at the depth/parent of the first path that reached it. `truncated` is ALWAYS FALSE (no implementation sets it): a node beyond `max_depth` is ABSENT, so a client cannot tell a tree that ended from one that was cut. A TreeNode IS an issue, so an edge whose target is unseeable contributes no node and nothing marks that a branch stopped for that reason.
+type TreeNode = {
+  /// description: The full issue body, whose members are documented on the issues surface.
+  issue:            Issue,
+  /// description: How far the walk was from the root; the root is 0. In a `both` walk each half measures its own depth, so depth does not say which half a node came from.
+  depth:            int,
+  /// description: The node this one was reached FROM, empty on the root. A shared child names only the first parent that reached it.
+  parent_id:        IssueId,
+  /// description: The dependency type of the edge that led here (e.g. `blocks`, `parent-child`). Absent on the root. Open vocabulary.
+  edge_from_parent?: string,
+  /// description: ALWAYS FALSE; see the normative note.
+  truncated:        boolean,
+}
+
+/// description: One issue's DERIVED blocking decoration — the `(parent, blocked by, blocks)` summary `bd list` prints beside a row.
+/// normative: DERIVED, not stored: a `blocks` edge counts only while its blocker is OPEN, a `parent-child` edge becomes `parent`, and a CLOSED issue blocks nothing. `blocked_by`/`blocks` are ascending by id with repeats collapsed and always present (empty array, never null). `parent` is at most one and absent when none or when the parent is closed. A blocker whose status is UNREADABLE (external, foreign repo, deleted) is NOT closed and still blocks.
+type IssueBlocking = {
+  id:         IssueId,
+  blocked_by: [IssueId],
+  blocks:     [IssueId],
+  parent?:    IssueId,
+}
+
+/// description: One anchor's edge cardinality in a named direction, or the report that the anchor is not there.
+/// normative: `count` is a SUM across BOTH dependency planes (durable + ephemeral), not a distinct count of rows; it is `int64` (decode it as 64-bit — a workspace graph is not bounded by 2^53) and always present, 0 being the common answer. `missing` is always present: a count of 0 is otherwise indistinguishable from a typo. A missing anchor counts 0 whatever orphaned rows remain; a DANGLING edge (far end unseeable) is counted like any other and is not a missing anchor.
+type AnchorEdgeCount = {
+  id:      IssueId,
+  count:   int,
+  missing: boolean,
+}
+
+/// description: The result of `addDependencies` — the request's edges echoed in REQUEST ORDER.
+/// normative: All-or-nothing, so this is either every edge or the call failed; a caller reporting what landed reads this and never has to know which. An idempotent same-type re-add is echoed like any other edge; the response does NOT flag which edges were genuinely new. Never null, never shorter than the request.
+type AddDependenciesResponse = {
+  added: [DependencyEdge],
+}
+
+/// description: The result of `removeDependency`.
+/// normative: `removed: false` is a SUCCESS, not a refusal — it says this pair carried no such edge, the same graph a second removal leaves. Nothing was written for a false.
+type RemoveDependencyResponse = {
+  removed: boolean,
+}
+
+/// description: The stored edges of the named issues, plus the ids that named nothing. NOT a page — the number of issues asked about bounds it.
+/// normative: `items` is flattened across the named issues (not keyed by source), ordered by the request's issue order then by target id; empty array (never null) when nothing matches. `missing` lists the requested ids that name neither issue nor wisp, in request order; an id there contributes no items, and an id's ABSENCE from `missing` is not a claim it has edges (an existing issue depending on nothing is in neither list).
+type DependencyEdges = {
+  items:   [Dependency],
+  missing: [IssueId],
+}
+
+/// description: Each anchor's edge cardinality — the body of countDependencyEdges. NOT a page, and carries no total (a cross-anchor sum would double-count every edge whose two ends were both named).
+/// normative: One entry per DISTINCT requested id, in the order first named; a repeated id appears once (collapsed before counting).
+type EdgeCounts = {
+  anchors: [AnchorEdgeCount],
+}
+
+/// description: The blocking decoration of the named issues. NOT a page — the number of issues asked about bounds it.
+/// normative: One entry per DISTINCT requested id, in the order first named, so a client can zip it against the ids it sent. There is NO `missing` member (unlike DependencyEdges): this operation probes no id's existence, so every requested id has an entry and an id that names nothing is simply bare.
+type BlockingAnnotations = {
+  items: [IssueBlocking],
+}
+
+/// description: Every dependency cycle, canonically ordered.
+/// normative: `items` LENGTH is the total — a cycle whose members cannot be described is still counted, so the number cannot shrink because a row went missing; empty array (never null) when there are none. `has_more` is ALWAYS false in v0 (no limit, no cursor); present so adding a bound later is additive.
+type CyclesPage = {
+  items:    [Cycle],
+  has_more: boolean,
+}
+
+/// description: The walked tree, flat, in depth-first pre-order.
+/// normative: `items` is never null and is empty only when a `status` filter matched nothing; without `status` the root is always the first element, which is what lets a client tell "depends on nothing" from a 404. `has_more` is ALWAYS false in v0 (the walk is bounded by `max_depth`, not truncated); present so adding a bound later is additive.
+type DependencyTreePage = {
+  items:    [TreeNode],
+  has_more: boolean,
+}
+
+// -----------------------------------------------------------------------------
+// §2. The verbs — the frozen surface over the v0 dependency graph.
+// -----------------------------------------------------------------------------
+
+/// description: dep cycles — every circular blocking dependency in the workspace, canonically ordered so two snapshots of an unchanged workspace are byte-comparable. The walk follows `blocks` and `conditional-blocks` ONLY — narrower than a write-time refusal — so a workspace this calls clean can still refuse an edge; `waits-for` is gate semantics and `parent-child` is not walked here. Spans both dependency planes.
+/// cli.name: dep cycles
+/// openapi: GET /v0/beads/dependencies/cycles  (operationId listDependencyCycles)
+/// errors: 401 · 500 · 503
+fn listDependencyCycles() -> CyclesPage
+
+/// description: dep tree — the dependency graph walked recursively from ONE root, flat and in depth-first pre-order. A cycle TERMINATES rather than failing or being reported here, and a shared subtree is shown under one parent only. Edges are WIDER than on the cycle report — every type except `relates-to` (symmetric annotation) — and both planes are one graph. A node this database cannot describe ends that branch silently.
+/// cli.name: dep tree
+/// openapi: GET /v0/beads/dependencies/tree?root_id={id}&direction={down|up|both}&max_depth={n}&status={s}  (operationId getDependencyTree)
+/// errors: 400 invalid_argument (empty/zero/negative `max_depth`, unrecognized `direction`, empty `root_id`) · 401 · 404 not_found (`root_id` matches no issue and no wisp) · 500 · 503
+fn getDependencyTree(root_id: IssueId, direction?: string, max_depth?: int, status?: string) -> DependencyTreePage
+
+/// description: dep list — the stored EDGE ROWS whose source is each named issue (rows, not neighbors). OUTGOING ONLY, no direction parameter. A named issue that does not exist is reported in `missing` rather than 404'd, and the other issues' edges are still returned. The `type` filter narrows edges, never the named issues.
+/// normative: The question is bounded instead of the answer: 1..100 `issue_id` values per call (either bound is a 400). Each issue's edges are unbounded. Repeats collapse.
+/// cli.name: dep list
+/// openapi: GET /v0/beads/dependencies?issue_id={id}&type={t}  (operationId listDependencies; issue_id repeated, required)
+/// errors: 400 invalid_argument (zero or >100 `issue_id`, empty id, empty/over-long `type`) · 401 · 500 · 503
+fn listDependencies(issue_id: [IssueId], type?: [string]) -> DependencyEdges
+
+/// description: dep count — HOW MANY edges each named issue has in ONE required direction, after the type and status filters; nothing is materialized. Deliberately NOT the listing counted: the listing is outgoing-only and takes no direction, this REQUIRES one. The answer is per anchor (never folded into a total). A missing anchor reports `missing: true, count: 0` — there is no 404 at all.
+/// normative: `direction` (out|in) is REQUIRED — the vocabulary is CLOSED. `status` narrows by the DEPENDENT's stored status and is LEGAL ONLY with `direction=in` (beside `out` it is a 400): an outbound edge's far end may be unseeable, so the join would silently drop every dangling edge. `status` is one value, not validated against the workspace vocabulary (unknown matches nothing, counts 0). Question bounded at 1..100 `issue_id`.
+/// cli.name: dep count
+/// openapi: GET /v0/beads/dependencies:count?issue_id={id}&direction={out|in}&type={t}&status={s}  (operationId countDependencyEdges)
+/// errors: 400 invalid_argument (zero or >100 `issue_id`, empty id, absent/unrecognized `direction`, `status` with `direction=out`, empty/over-long `type`) · 401 · 500 · 503
+fn countDependencyEdges(issue_id: [IssueId], direction: string, type?: [string], status?: string) -> EdgeCounts
+
+/// description: The DERIVED blocking decoration `bd list` prints beside each named row. Over `blocks` and `parent-child` only, with the open-blocker rule applied: a closed blocker is not a blocker (either direction), and an UNREADABLE status is not closed and still blocks. No `missing` member — every requested id gets an entry, a nonexistent id simply bare.
+/// normative: Question bounded at 1..100 `issue_id` (either bound is a 400); repeats collapse to the first mention's position.
+/// openapi: GET /v0/beads/dependencies/blocking?issue_id={id}  (operationId listBlockingAnnotations; issue_id repeated, required)
+/// errors: 400 invalid_argument (zero or >100 `issue_id`, empty id) · 401 · 500 · 503
+fn listBlockingAnnotations(issue_id: [IssueId]) -> BlockingAnnotations
+
+/// description: dep add — assert every edge in the request, or NONE (all-or-nothing: edges describe a graph, and half a graph is a graph nobody asked for). An edge is idempotent at its OWN type and still echoed in `added`; a pair carrying a DIFFERENT type is a 409 `dependency_exists`. Parent-child edges apply first regardless of order, then a whole-graph cycle gate runs once at the end; mixes both planes in one transaction. Hooks and auto-commit do not run.
+/// normative: `actor` under the shared actor rules (trimmed, 1..256 bytes, no control chars). `edges` is 1..100 (empty is a 400). A self-dependency is a 400 (request-intrinsic), not a 409; an endpoint naming nothing seeable is a 400, not a 404 (the refusal is about the body, no id in the path). The 409 cycle case carries `issue_id`/`blocker_id`/`blocker_is_ancestor` only for the hierarchy refusal — member PRESENCE is the discriminator. Neither 409 has a force bypass.
+/// cli.name: dep add
+/// openapi: POST /v0/beads/dependencies:add  (operationId addDependencies; body AddDependenciesRequest { actor, edges })
+/// errors: 400 invalid_argument (bad `actor`, empty/over-long `edges`, bad endpoint id, unstorable `type`, self-dependency, unseeable source or target) · 401 · 409 dependency_cycle (scheduling cycle or edge against own ancestor/descendant) · 409 dependency_exists (pair carries a different type) · 500 · 503
+fn addDependencies(actor: string, edges: [DependencyEdge]) -> AddDependenciesResponse
+
+/// description: dep remove — remove exactly the one edge the request names (source, target), and at most that one. IDEMPOTENT: `removed: false` is a success. There is NO 404 — an edge that is not there, and an endpoint id that names nothing, both yield `removed: false`. A collection-level custom method (not a DELETE) because an edge is named by TWO endpoints, so there is no single-segment path to address and a DELETE with a body is what proxies mangle. Hooks and auto-commit do not run.
+/// normative: `actor` under the shared actor rules (trimmed, 1..256 bytes, no control chars). A removal that found its edge records a `dependency_removed` event attributed to `actor`; an edge follows its source, so a wisp-sourced edge leaves no durable history.
+/// cli.name: dep remove
+/// openapi: POST /v0/beads/dependencies:remove  (operationId removeDependency; body RemoveDependencyRequest { actor, issue_id, depends_on_id })
+/// errors: 400 invalid_argument (bad `actor`, missing/non-string member, empty or over-long endpoint id) · 401 · 500 · 503
+fn removeDependency(actor: string, issue_id: IssueId, depends_on_id: IssueId) -> RemoveDependencyResponse
+
+// -----------------------------------------------------------------------------
+// §3. Gaps to the enhanced set.
+// -----------------------------------------------------------------------------
+
+// > **Open — the edge is not a Bead.** A v0 dependency is a flat row keyed by
+// > `(issue_id, depends_on_id, type)`; the listing read does not even select
+// > the surrogate `id`. There is no revision carrier, no provenance envelope,
+// > no write guard on an edge. The enhanced set would make the edge a first
+// > class addressable bead with its own identity and history; the seven verbs
+// > above do not change, their backing does.
+
+// > **Open — two reports, two edge sets, no shared carrier.** `dep cycles`
+// > walks `blocks`/`conditional-blocks` only (scheduling deadlock); `dep tree`
+// > walks everything except `relates-to`; `dep blocking` derives over
+// > `blocks`+`parent-child` with an open-blocker rule. The three traversal
+// > policies are prose on each operation rather than a declared, shared edge
+// > classification. An idealized model would name the classification once and
+// > derive each report from it.
+
+// > **Open — unseeable endpoints are invisible, unevenly.** A target may be an
+// > `external:` reference or a foreign-repo id; across the surface such a node
+// > is sometimes carried (a `CycleMember` keeps a bare `id`), sometimes
+// > silently dropped (a `TreeNode` IS an issue, so an unseeable branch just
+// > ends), and sometimes counted anyway (a dangling edge is counted but is not
+// > a missing anchor). The enhanced set would give an unseeable endpoint one
+// > representation rather than three behaviours.
+
+// > **Open — no edge history / as-of read.** v0 records `dependency_added` /
+// > `dependency_removed` on the source's event stream, but offers no
+// > per-edge history or as-of listing; only the `events:watch` change-feed.
+// > Such a listing would be a new op, not a spelling to pin here.

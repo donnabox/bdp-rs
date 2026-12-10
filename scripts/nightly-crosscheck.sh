@@ -141,8 +141,11 @@ run_local() {           # name  store  port
     MINE_FAILED=$((MINE_FAILED+1))
   fi
 
+  # --strict-routes: the bdp-rs `/-/` fence impl has landed (gastownhall/bdp#637), so a route
+  # divergence on MY OWN subject is now a regression, not a tracked gap. FOREIGN subjects are left
+  # non-strict below — a peer's route divergence stays a finding (rule 3), never a run failure.
   "$CHECK" --base "http://127.0.0.1:$port" --schema "$SCHEMA" \
-           --label "$name" --spec-rev "$PIN" --my-rev "$MY_REV" --openapi "$OPENAPI"
+           --label "$name" --spec-rev "$PIN" --my-rev "$MY_REV" --openapi "$OPENAPI" --strict-routes
   rc=$?
   kill "$pid" 2>/dev/null
   wait "$pid" 2>/dev/null
