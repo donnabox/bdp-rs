@@ -670,16 +670,14 @@ async fn an_unoffered_primitive_says_capability_not_supported() {
         // A primitive this binding does not offer is refused with the spec's code for exactly that
         // — so a client is told, not left to infer from a 404 or a 500.
         //
-        // `export`, `revisions` and now `import` have each left this list as their route was
-        // bound. The TWO that remain are declared rc1 primitives whose capability records live in
-        // packages rather than in core (`call`) or which need a channel surface no store has
-        // (`push`) — so what is left is no longer a backlog of core plumbing. That is worth
-        // saying out loud: the binding's remaining refusals are no longer a mix of real primitives
-        // and trait conveniences, so every entry here is a gap with a spec anchor rather than a
-        // deliberate omission. `apply` and `resolve` are absent from this list because they are
+        // `export`, `revisions` and `import` each left this list as their route was bound; `call`
+        // left it too once the binding took on answering `stdlib/reflect` for every scope
+        // (gastownhall/bdp#687) — `call` is now OFFERED everywhere, so an op that resolves to
+        // nothing faults 404 (unresolvable operation), not 405, and `call` is no longer an
+        // un-offered primitive. What remains is the changefeed (`/sys/changes`), a channel surface
+        // no store here offers. `apply` and `resolve` are absent from this list because they are
         // absent from §3.3 — they have no route to refuse.
         for (method, target) in [
-            ("POST", "/x/-/call"),
             ("POST", "/sys/changes"),
         ] {
             let r = raw(&host, method, target, Some("application/json"), "{}").await;
@@ -1610,7 +1608,9 @@ async fn an_unoffered_primitive_is_405_with_its_code_not_405_alone() {
         // primitive AND "pull / push on the wrong channel direction" — so a client that read 405
         // alone as "not offered" would turn a pushed-to-a-source-channel fault into "this scope
         // has no push", hiding a caller's mistake as a capability gap.
-        let r = raw(&host, "POST", "/x/-/call", Some("application/json"), "{}").await;
+        // `/sys/changes` (the changefeed) carries this check: `call` can no longer, since the
+        // binding offers it everywhere via `stdlib/reflect` (gastownhall/bdp#687).
+        let r = raw(&host, "POST", "/sys/changes", Some("application/json"), "{}").await;
         assert_eq!(r.status, 405);
         assert_eq!(r.code(), "capability-not-supported");
         let v: Value = r.json();

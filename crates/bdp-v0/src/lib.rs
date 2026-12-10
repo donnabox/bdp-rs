@@ -19,8 +19,9 @@
 use bytes::Bytes;
 
 use bdp_primitives::{
-    BdpError, BdpResult, BdpScope, CallCaps, CallValue, IdModel, Outcome, PrimitiveCapabilities, RawJson,
-    Refusal, Reply, Request, Resource, ResourceId, RevisionModel, ScopeCapabilities, Selector,
+    BdpError, BdpResult, BdpScope, CallCaps, CallValue, IdModel, OperationDecl, Outcome, ParameterDecl,
+    PrimitiveCapabilities, RawJson, Refusal, Reply, Request, Resource, ResourceId, RevisionModel,
+    ScopeCapabilities, Selector,
 };
 
 mod table;
@@ -334,6 +335,68 @@ fn upstream(v0_status: u16, title: &str, payload: &serde_json::Value) -> BdpErro
     }
 }
 
+// ---- reflection: the table as core.lumen#Operation descriptors -------------------------------
+
+/// The BeadSchema wire form for "any value": the table records no parameter types (the typed
+/// schemas come later from the OpenAPI → Lumen translator), so `JsonSchema { text: "{}" }` — the
+/// empty schema, which every value satisfies — is the one arm that claims nothing false.
+const ANY_SCHEMA: &str = r#"{"kind":"json-schema","text":"{}"}"#;
+const ANY_ARRAY_SCHEMA: &str = r#"{"kind":"array","element":{"kind":"json-schema","text":"{}"}}"#;
+
+/// The `packageAuthority` of every v0 operation: bd's v0 API, named by its defining document — the
+/// OpenAPI file in gastownhall/beads — pinned at the vendored commit (`spec/PIN`). The URL is the
+/// stable identity; `rev` moves when the spec is re-vendored. Recorded on gastownhall/bdp#687.
+pub const V0_AUTHORITY_URL: &str =
+    "https://github.com/gastownhall/beads/blob/main/internal/httpapi/spec/openapi.v0.yaml";
+/// The vendored commit, as in `spec/PIN`.
+pub const V0_AUTHORITY_REV: &str = "c9d5848a9";
+
+/// Every operation `call` answers, as an `Operation` member bead (gastownhall/bdp#653 shape).
+///
+/// * identity: `packageAuthority` [`V0_AUTHORITY_URL`]@[`V0_AUTHORITY_REV`], `memberName` the bare
+///   `operationId` (`getIssue`) — NO `v0/` prefix; that prefix is this scope's CALL address, which
+///   is unchanged (`call v0/getIssue`).
+/// * the streaming `watchEvents` is LEFT OUT, because `call` refuses it (pre-dispatch 404,
+///   [`lookup`]) and listing an operation that cannot be called would be false.
+/// * parameters by their spec name, in table order. `required: true` only for a PATH parameter
+///   (OpenAPI makes every path parameter required); every other is unstated — the table does not
+///   carry `required`, and absent is the spec's "unknown".
+/// * `safe: true` for a GET (HTTP's safe method, which is what bd's spec declares by choosing it);
+///   nothing else is claimed. `async: "no"` — this scope is sync-only.
+///
+/// Built from the static table alone: no request ever reaches bd.
+pub fn operation_decls() -> Vec<OperationDecl> {
+    OPERATIONS
+        .iter()
+        .filter(|o| !o.streaming)
+        .map(|o| OperationDecl {
+            package_authority: Some(ResourceId {
+                scope: bdp_primitives::Scope::Web,
+                id: bdp_primitives::Id(V0_AUTHORITY_URL.into()),
+                rev: Some(bdp_primitives::Rev(V0_AUTHORITY_REV.into())),
+            }),
+            member_name: o.operation_id.to_string(),
+            parameters: o
+                .params
+                .iter()
+                .map(|p| ParameterDecl {
+                    name: p.name.to_string(),
+                    ty: RawJson(Bytes::from_static(match p.shape {
+                        Shape::Scalar => ANY_SCHEMA.as_bytes(),
+                        Shape::Array => ANY_ARRAY_SCHEMA.as_bytes(),
+                    })),
+                    required: (p.loc == Loc::Path).then_some(true),
+                })
+                .collect(),
+            pure: None,
+            safe: (o.method == "GET").then_some(true),
+            idempotent: None,
+            atomic: None,
+            async_mode: Some("no"),
+        })
+        .collect()
+}
+
 // ---- S4: the scope ---------------------------------------------------------------------------
 
 /// A call-only scope over a `bd serve` at `base` (e.g. `http://127.0.0.1:54321`).
@@ -420,5 +483,9 @@ impl BdpScope for V0Scope {
             Err(e) => Outcome::Fault(e),
         };
         Ok(BdpResult::ok(outcome))
+    }
+
+    fn operations(&self) -> Vec<OperationDecl> {
+        operation_decls()
     }
 }
