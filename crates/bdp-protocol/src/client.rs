@@ -108,19 +108,34 @@ impl RemoteScope {
             //
             // Since #649 the fenced `pull` and a bare `get` are different requests, so a conformant
             // server 404s a non-channel itself. The STRUCTURAL check stays for a peer that answers
-            // the fence with a resource anyway: a feed is a JSON array, a representation is an
-            // object, and it is checked as a shape rather than inferred from
-            // a parse failure, so a genuinely malformed feed still reports as a backend fault
-            // rather than being reported as an absent channel.
+            // the fence with a resource anyway: a feed read is a `Page` — an object carrying an
+            // `items` array — while a representation is an object WITHOUT `items`. Checked as a
+            // shape rather than inferred from a parse failure, so a genuinely malformed feed still
+            // reports as a backend fault rather than as an absent channel.
+            //
+            // #815: the changefeed body is a `Page` ({items, cursor, head}), not a bare array, and
+            // `cursor`/`head` ride the BODY (`BDP-Cursor` is a jsonl-read header, not a page's).
+            // This is the client end of the shape the binding emits — both move together or a
+            // RemoteScope stops reading its own server, which is how the Mixed subjects would catch
+            // a one-sided change.
             let shape: serde_json::Value = serde_json::from_slice(&resp.body)
                 .map_err(|e| p::BdpError::Backend(format!("bad channel response: {e}")))?;
-            if !shape.is_array() {
+            if shape.get("items").and_then(|i| i.as_array()).is_none() {
                 return Err(p::BdpError::NotFound(channel.clone()));
             }
-            let wire: Vec<WireChangeEvent> = serde_json::from_value(shape)
+            let page: crate::wire::WirePage<WireChangeEvent> = serde_json::from_value(shape)
                 .map_err(|e| p::BdpError::Backend(format!("bad changefeed response: {e}")))?;
-            let mut res = p::BdpResult::ok(wire.into_iter().map(|w| w.into_trait()).collect());
+            let mut res =
+                p::BdpResult::ok(page.items.into_iter().map(|w| w.into_trait()).collect());
+            // Headers carry etag/transaction/warnings; `cursor`/`head` come from the Page BODY,
+            // which #815 makes authoritative (and where the server now puts them).
             res.protocol = crate::wire::protocol_from_headers(&resp);
+            res.protocol.cursor = page
+                .cursor
+                .as_deref()
+                .and_then(crate::http::b64url_decode)
+                .map(|raw| p::Cursor(bytes::Bytes::from(raw)));
+            res.protocol.head = Some(page.head);
             Ok(res)
         } else if is_unoffered(&resp) {
             not_implemented()
