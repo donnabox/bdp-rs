@@ -250,6 +250,10 @@ impl<S: BdpScope> Server<S> {
         // `do_capabilities`), and reflect is the one op path such a scope answers
         // (liberties on gastownhall/bdp#687, `crate::reflect`).
         let is_reflect = op.trim_matches('/') == crate::reflect::REFLECT_OP;
+        // `/sys/packages/stdlib/query` is the binding's OTHER operation (gastownhall/bdp#806),
+        // answered for every scope it serves exactly as `reflect` is — so `call` stays always
+        // advertised and a query is never a scope-resolved op that could 404/405.
+        let is_query = op.trim_matches('/') == crate::reflect::QUERY_OP;
         let call_caps = match advertised {
             Some(cc) => cc,
             // `call` is ALWAYS advertised by this binding — it answers `/sys/packages/stdlib/reflect` for every
@@ -304,6 +308,13 @@ impl<S: BdpScope> Server<S> {
                 Ok(o) => o,
                 Err(e) => return problem_response(&e),
             }
+        } else if is_query {
+            // `query`, like `reflect`, is sync-only; the generic `wants_async` check above has
+            // already refused an async request over a scope that advertises no `call.async`.
+            match self.run_query(&req.body).await {
+                Ok(o) => o,
+                Err(resp) => return resp,
+            }
         } else {
             match self.scope_call(op, &req.body).await {
                 Ok(o) => o,
@@ -341,6 +352,108 @@ impl<S: BdpScope> Server<S> {
                 }
             },
         })
+    }
+
+    /// stdlib `query` (gastownhall/bdp#806), ported from `playtest/rc4/queryproxy.py`: evaluate a
+    /// `QueryExpr` over the scope's CURRENT STATE and settle `{ initial, channel? }`.
+    ///
+    /// THE WHOLE STATE IS DRAINED through `list` (no filter) and the expression is evaluated here,
+    /// because `query`'s grammar (`all`/`any`/`not`/`cond`) is richer than `list`'s flat-AND
+    /// `Filter` and has no wire route of its own — the stand-in reads the store the same way. The
+    /// survivors are ordered (by the call's `sort`, else by `body.priority` then `id.id`), the first
+    /// `limit` become `initial`, and any remainder is seeded into a `source` channel the caller
+    /// walks with `pull`. A scope with no channel substrate (`seed_query_channel` → `None`) simply
+    /// caps the answer at the page and offers no channel.
+    ///
+    /// `Ok` always settles `success`; `Err` is the pre-dispatch bare-Problem response.
+    async fn run_query(
+        &self,
+        body: &[u8],
+    ) -> Result<p::Outcome<p::CallValue, p::Refusal>, HttpResponse> {
+        let args = match crate::query::parse_args(body) {
+            Ok(a) => a,
+            Err(e) => return Err(query_fault(e)),
+        };
+
+        // The leaf grammar is bound by what `list` advertises (Lydia's rule): read `ListCaps.conditions`.
+        let advertised: Vec<p::ConditionKind> = self
+            .scope
+            .capabilities()
+            .into_iter()
+            .find_map(|c| match c {
+                p::PrimitiveCapabilities::List(l) => Some(l.conditions),
+                _ => None,
+            })
+            .unwrap_or_default();
+        let allowed = crate::query::allowed_condition_kinds(&advertised);
+
+        // Drain every current resource as its serialized `rep<any>` — the stand-in's `everything()`.
+        let mut rows: Vec<serde_json::Value> = Vec::new();
+        let mut page = p::Page::default();
+        loop {
+            let res = match self.scope.list(&p::Filter::default(), None, page.clone()).await {
+                Ok(r) if r.not_implemented => {
+                    return Err(not_offered("list is not implemented by this scope, so query cannot read the state"))
+                }
+                Ok(r) => r,
+                Err(e) => return Err(problem_response(&e)),
+            };
+            for rep in res.value.unwrap_or_default().iter() {
+                let wire = WireRep::from_trait(rep);
+                rows.push(serde_json::to_value(&wire).unwrap_or(serde_json::Value::Null));
+            }
+            // Follow the store's own cursor until the head is reached. The cap is a guard against a
+            // backend that never signals the end, not an expected limit.
+            match res.protocol.cursor {
+                Some(c) if res.protocol.head != Some(true) => {
+                    page = p::Page { after: Some(c), ..Default::default() };
+                }
+                _ => break,
+            }
+            if rows.len() > 1_000_000 {
+                return Err(problem_response(&p::BdpError::Backend(
+                    "query drained over a million rows without reaching the end of the list".into(),
+                )));
+            }
+        }
+
+        // Evaluate, then order.
+        let mut kept: Vec<serde_json::Value> = Vec::new();
+        for r in rows {
+            match crate::query::matches(&args.where_expr, &r, &allowed) {
+                Ok(true) => kept.push(r),
+                Ok(false) => {}
+                Err(e) => return Err(query_fault(e)),
+            }
+        }
+        if args.sort.is_empty() {
+            crate::query::order(&mut kept, &crate::query::default_sort());
+        } else {
+            crate::query::order(&mut kept, &args.sort);
+        }
+
+        // The first `limit` are the reply's `initial`; the rest seed a channel, if the scope can.
+        let rest: Vec<serde_json::Value> =
+            if kept.len() > args.limit { kept.split_off(args.limit) } else { Vec::new() };
+        let initial = kept;
+
+        let mut value = serde_json::json!({ "initial": initial });
+        if !rest.is_empty() {
+            let raw: Vec<p::RawJson> = rest
+                .iter()
+                .map(|v| p::RawJson(bytes::Bytes::from(serde_json::to_vec(v).unwrap_or_default())))
+                .collect();
+            if let Some(cid) = self.scope.seed_query_channel(raw) {
+                value["channel"] = serde_json::json!({ "id": cid });
+            }
+            // A scope with no channel substrate offers no channel; `initial` is then the whole page
+            // the caller asked for, and the tail is simply not paged (the stand-in always seeds, but
+            // a `None` here is the honest answer for a backend that cannot).
+        }
+
+        Ok(p::Outcome::Ok(p::CallValue::Reply(p::Reply(p::RawJson(bytes::Bytes::from(
+            serde_json::to_vec(&value).unwrap(),
+        ))))))
     }
 
     /// The `Reply` envelope for a settled outcome, at the status core aligns to it.
@@ -702,9 +815,51 @@ impl<S: BdpScope> Server<S> {
             return self.do_changes(req).await;
         }
         let rid = p::ResourceId::head(p::Scope::This, p::Id(channel.into()));
-        match self.scope.get(&rid, None).await {
-            Err(e @ p::BdpError::Erased { .. }) => problem_response(&e),
-            _ => problem_response(&p::BdpError::NotFound(rid)),
+        // A SEEDED `source` CHANNEL (the ones stdlib `query` parks its tail in) is served through
+        // `pull` and answered as `{ items, cursor? }` — the shape `playtest/rc4/queryproxy.py`'s
+        // `pull` returns and `bd` resumes from. The store's `pull` override holds these channels; it
+        // cedes an id it never seeded (and the well-known changefeed, handled above) back here with
+        // `not_implemented`, where the absent/retired resolution below answers 404/410.
+        let page = match page_from_query(req) {
+            Ok(pg) => pg,
+            Err(resp) => return resp,
+        };
+        match self.scope.pull(&rid, page, None, None).await {
+            Ok(res) if !res.not_implemented => {
+                let items = res.value.unwrap_or_default();
+                let raw: Vec<&serde_json::value::RawValue> = match items
+                    .iter()
+                    .map(|r| serde_json::from_slice(&r.0))
+                    .collect::<Result<_, _>>()
+                {
+                    Ok(v) => v,
+                    Err(e) => {
+                        return problem_response(&p::BdpError::Backend(format!(
+                            "the channel served an item that is not one JSON representation: {e}"
+                        )))
+                    }
+                };
+                // `cursor` rides the BODY (not a header): the stand-in puts it there and `bd` reads
+                // it there, and it is omitted at the end of the channel. base64url so a re-sent
+                // `?after=` round-trips through `page_from_query`'s decoder.
+                let cursor = if res.protocol.head == Some(true) {
+                    None
+                } else {
+                    res.protocol.cursor.as_ref().map(|c| crate::http::b64url_encode(&c.0))
+                };
+                let mut doc = serde_json::json!({ "items": raw });
+                if let Some(c) = cursor {
+                    doc["cursor"] = serde_json::Value::String(c);
+                }
+                HttpResponse::json(200, serde_json::to_vec(&doc).unwrap())
+            }
+            Err(e) => problem_response(&e),
+            // `not_implemented`: not a channel this scope seeded. Resolve absent-vs-retired the same
+            // way the previous handler did — a retired id is 410, anything else 404.
+            Ok(_) => match self.scope.get(&rid, None).await {
+                Err(e @ p::BdpError::Erased { .. }) => problem_response(&e),
+                _ => problem_response(&p::BdpError::NotFound(rid)),
+            },
         }
     }
 
@@ -956,13 +1111,6 @@ impl<S: BdpScope> Server<S> {
     /// `reject_unsupported_selector` already answered 400, so the two layers disagreed on the
     /// same request.
     async fn do_export(&self, req: &HttpRequest) -> HttpResponse {
-        let filter = match req.query.get("where") {
-            Some(s) => match crate::wire::filter_from_json(s) {
-                Ok(f) => f,
-                Err(e) => return bad_param("where", &e),
-            },
-            None => p::Filter::default(),
-        };
         if req.query.contains_key("select") {
             // #461 set export's selector refusal at 400 `invalid-parameter` in
             // `reject_unsupported_selector`; this binding still answered 422, so the two layers
@@ -972,10 +1120,10 @@ impl<S: BdpScope> Server<S> {
                 "this scope does not advertise a selector on export; re-send without `select`",
             );
         }
-        let revisions = match req.query.get("revisions").map(|s| s.as_str()) {
-            None => false,
-            Some("true") => true,
-            Some("false") => false,
+        let req_revisions = match req.query.get("revisions").map(|s| s.as_str()) {
+            None => None,
+            Some("true") => Some(true),
+            Some("false") => Some(false),
             Some(other) => {
                 return bad_param(
                     "revisions",
@@ -991,6 +1139,17 @@ impl<S: BdpScope> Server<S> {
             Ok(pg) => pg,
             Err(resp) => return resp,
         };
+        // `from` IS PULL-ONLY (gastownhall/bdp#470): export is a snapshot read and resumes by a cut
+        // `Cursor` (`after`), not a fresh ordinal. Refused here with `invalid-parameter` — the
+        // binding now frames export itself, so this guard moves up from the (no longer called with a
+        // paging `from`) scope `export` to this route. `after`/`limit` are honoured below.
+        if page.from.is_some() {
+            return bad_param(
+                "from",
+                "`from` (an ordinal) is pull-only: `export` is a snapshot read and resumes from a \
+                 cut `Cursor` with `after` (gastownhall/bdp#470)",
+            );
+        }
         // `format` IS A FLOOR CONTROL AND WAS BEING IGNORED, which rc2 names as non-conformant in
         // so many words (core.lumen#ReadRequest): "Silently ignoring a resume cursor or a transport
         // selector — returning the whole set from the start, or the default encoding, as if the
@@ -1036,20 +1195,116 @@ impl<S: BdpScope> Server<S> {
                 return bad_param("format", &format!("unknown transport `{other}`; use `jsonl`"))
             }
         }
-        match self.scope.export(&filter, None, revisions, page).await {
-            Ok(res) if res.not_implemented => {
-                not_offered("export is not implemented by this scope")
+
+        // ---- THE SELECTION AND THE RESUME POSITION (ported from queryproxy.py `export`) ----
+        //
+        // An export's cursor carries its OWN selection (`where`, `revisions`), so a resume
+        // (`?after=`) re-applies them without the caller resending them — and a resume that ALSO
+        // sends a selection must send the cursor's own, else 400. The first part (`start == 0`) is
+        // framed with a begin record; a later part is not. A CUT part carries no end record and a
+        // `BDP-Cursor` response header; the LAST part carries the end record with the WHOLE total.
+        let (where_value, revisions, start) = if let Some(cur) = &page.after {
+            let token: serde_json::Value = match serde_json::from_slice(&cur.0) {
+                Ok(v) => v,
+                Err(_) => return bad_param("after", "that cursor is not one this service made"),
+            };
+            let cur_where = token.get("w").cloned().unwrap_or(serde_json::Value::Null);
+            let cur_rev = token.get("rev").and_then(serde_json::Value::as_bool).unwrap_or(false);
+            let at = token.get("at").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize;
+            // A repeated selection must be the cursor's own — a resume cannot re-select mid-walk.
+            if let Some(s) = req.query.get("where") {
+                let req_w: serde_json::Value = match serde_json::from_str(s) {
+                    Ok(v) => v,
+                    Err(e) => return bad_param("where", &e.to_string()),
+                };
+                if req_w != cur_where {
+                    return bad_param(
+                        "where",
+                        "the selection differs from the one this cursor was made with",
+                    );
+                }
             }
-            Ok(res) => {
-                let records = res.value.unwrap_or_default();
-                let body = crate::wire::export_to_jsonl(&records, &self.scope_base(req));
-                let mut r = HttpResponse::new(200);
-                r.headers.push(("content-type".into(), crate::wire::JSONL_MEDIA_TYPE.into()));
-                r.body = body;
-                attach(r, &res.protocol)
+            if req_revisions.is_some_and(|r| r != cur_rev) {
+                return bad_param(
+                    "revisions",
+                    "the selection differs from the one this cursor was made with",
+                );
             }
-            Err(e) => problem_response(&e),
+            (cur_where, cur_rev, at)
+        } else {
+            let w = match req.query.get("where") {
+                Some(s) => match serde_json::from_str::<serde_json::Value>(s) {
+                    Ok(v) => v,
+                    Err(e) => return bad_param("where", &e.to_string()),
+                },
+                None => serde_json::Value::Null,
+            };
+            (w, req_revisions.unwrap_or(false), 0usize)
+        };
+        let partial = where_value != serde_json::Value::Null;
+        let filter = if partial {
+            match crate::wire::filter_from_json(&where_value.to_string()) {
+                Ok(f) => f,
+                Err(e) => return bad_param("where", &e),
+            }
+        } else {
+            p::Filter::default()
+        };
+
+        // ---- DRAIN THE WHOLE SELECTION, then frame the requested part here ----
+        //
+        // `scope.export` with no page limit yields the matching set as a self-framed stream; the
+        // binding re-frames it (begin at `start==0`, end only on the last part, a cursor header on a
+        // cut) rather than trusting the store's framing, because the store knows nothing of this
+        // op's paging. The records are sorted by `id.id` so the walk is stable.
+        let drained = match self.scope.export(&filter, None, revisions, p::Page::default()).await {
+            Ok(res) if res.not_implemented => return not_offered("export is not implemented by this scope"),
+            Ok(res) => res.value.unwrap_or_default(),
+            Err(e) => return problem_response(&e),
+        };
+        let mut rows: Vec<p::Resource> = drained
+            .into_iter()
+            .filter_map(|r| match r {
+                p::ExportRecord::Record(res) => Some(res),
+                _ => None,
+            })
+            .collect();
+        rows.sort_by(|a, b| a.id.id.0.cmp(&b.id.id.0));
+        let total = rows.len();
+
+        let limit = page.limit.map(|l| l as usize);
+        let end = match limit {
+            Some(l) => (start + l).min(total),
+            None => total,
+        };
+        let start = start.min(total);
+        let last = end >= total;
+        let part: Vec<p::Resource> = if start < end { rows[start..end].to_vec() } else { Vec::new() };
+
+        // Build the stream: a begin ONLY on the first part, then the part's records, then an end
+        // record ONLY on the last part (its count is the WHOLE total). A cut part sets the
+        // `BDP-Cursor` header instead — base64url so a re-sent `?after=` round-trips.
+        let mut records: Vec<p::ExportRecord> = Vec::new();
+        if start == 0 {
+            records.push(p::ExportRecord::Begin(p::ExportBegin {
+                cursor: p::Cursor(bytes::Bytes::from_static(b"export")),
+                partial,
+            }));
         }
+        records.extend(part.into_iter().map(p::ExportRecord::Record));
+        if last {
+            records.push(p::ExportRecord::End(p::ExportEnd { count: total as u64 }));
+        }
+        let body = crate::wire::export_to_jsonl(&records, &self.scope_base(req));
+        let mut r = HttpResponse::new(200);
+        r.headers.push(("content-type".into(), crate::wire::JSONL_MEDIA_TYPE.into()));
+        r.body = body;
+        if !last {
+            let token = serde_json::json!({ "w": where_value, "rev": revisions, "at": end });
+            let raw = serde_json::to_vec(&token).unwrap();
+            r = r.header("BDP-Cursor", &crate::http::b64url_encode(&raw));
+        }
+        r
     }
 
     /// `Some(detail)` when the wrapped scope advertises no `ImportCaps.window`, i.e. resume is not
@@ -1903,6 +2158,19 @@ fn reject_undefined_envelope_members(raw: &[u8]) -> Option<HttpResponse> {
         }
     }
     None
+}
+
+/// A `query` parse/eval fault as a bare-Problem response. A missing `where` is `malformed-request`;
+/// every other fault is `invalid-parameter` — both D.9 codes already emitted here, so this adds no
+/// new (status, code) pair. The two refusals the conformance check pins (an expression with
+/// `--cursor`, an unknown field) are raised by `bd` before a request is sent, so they never reach
+/// this path.
+fn query_fault(e: crate::query::QueryError) -> HttpResponse {
+    if e.malformed {
+        malformed(&e.detail)
+    } else {
+        bad_param("query", &e.detail)
+    }
 }
 
 fn bad_param(name: &str, detail: &str) -> HttpResponse {

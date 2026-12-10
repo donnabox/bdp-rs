@@ -49,6 +49,12 @@ pub const REFLECT_OP: &str = "sys/packages/stdlib/reflect";
 /// Reflect's own `memberName`.
 pub const REFLECT_MEMBER: &str = "reflect";
 
+/// The stdlib `query` op's call address and member name (gastownhall/bdp#806). Like `reflect`, it
+/// is a BINDING member — the binding answers it for every scope it serves — so it is listed here
+/// rather than coming from the scope's own `operations()`.
+pub const QUERY_OP: &str = "sys/packages/stdlib/query";
+pub const QUERY_MEMBER: &str = "query";
+
 /// Reflect's `packageAuthority`: the stdlib pack, named by its defining document in the bdp repo
 /// (the design's "for now, the defining spec document's own URL"). stdlib.lumen declares no URL of
 /// its own; recorded on gastownhall/bdp#687.
@@ -103,6 +109,53 @@ pub fn reflect_decl() -> p::OperationDecl {
         async_mode: Some("no"),
     }
 }
+
+/// The stdlib `query` member, listed by `reflect` after itself (gastownhall/bdp#806). `query`
+/// reads the current state against a `QueryExpr` (`where`, required) and returns a first page plus
+/// an optional channel; `sort`/`limit`/`select`/`scope` shape the page. Pure and safe like a read.
+///
+/// `where`/`sort`/`select`/`scope` carry the "any value" JSON Schema escape (the same `JsonType`
+/// escape `reflect`'s `authority` uses) rather than an invented structural `BeadSchema`; `limit` is
+/// a plain integer. The one thing `bd` reads from this member is that `query` EXISTS as an
+/// operation under the stdlib authority — which is what lets it address `/sys/packages/stdlib/query/-/call`.
+pub fn query_decl() -> p::OperationDecl {
+    let any = |name: &str, required: bool| p::ParameterDecl {
+        name: name.to_string(),
+        ty: raw(ANY_SCHEMA),
+        required: Some(required),
+    };
+    p::OperationDecl {
+        package_authority: Some(p::ResourceId {
+            scope: p::Scope::Web,
+            id: p::Id(STDLIB_AUTHORITY_URL.into()),
+            rev: None,
+        }),
+        member_name: QUERY_MEMBER.to_string(),
+        parameters: vec![
+            any(ARG_WHERE, true),
+            any(ARG_SORT, false),
+            p::ParameterDecl {
+                name: ARG_LIMIT.to_string(),
+                ty: raw(r#"{"kind":"scalar","of":"integer"}"#),
+                required: Some(false),
+            },
+            any(ARG_SELECT, false),
+            any(ARG_SCOPE, false),
+        ],
+        pure: Some(true),
+        safe: Some(true),
+        idempotent: None,
+        atomic: None,
+        async_mode: Some("no"),
+    }
+}
+
+/// `query`'s argument names, as `bd` and the stand-in spell them.
+pub const ARG_WHERE: &str = "where";
+pub const ARG_SORT: &str = "sort";
+pub const ARG_LIMIT: &str = "limit";
+pub const ARG_SELECT: &str = "select";
+pub const ARG_SCOPE: &str = "scope";
 
 /// One member, as a bare core.lumen#Operation body.
 pub fn decl_to_wire(d: &p::OperationDecl) -> serde_json::Value {
@@ -217,11 +270,18 @@ pub fn answer(
         Some("type") | Some("channel") => Vec::new(),
         _ => {
             let reflect = reflect_decl();
-            std::iter::once(&reflect)
-                .chain(scope_ops.iter().filter(|d| {
-                    // A scope cannot shadow the binding's own reflect member.
-                    !(d.member_name == reflect.member_name && d.package_authority == reflect.package_authority)
-                }))
+            let query = query_decl();
+            // `reflect` and `query` are both BINDING members and come first, in that order; then the
+            // scope's own operations, with any that would shadow a binding member dropped.
+            let binding = [reflect.clone(), query.clone()];
+            let shadows = |d: &&p::OperationDecl| {
+                binding.iter().any(|b| {
+                    d.member_name == b.member_name && d.package_authority == b.package_authority
+                })
+            };
+            binding
+                .iter()
+                .chain(scope_ops.iter().filter(|d| !shadows(d)))
                 .filter(|d| authority.as_ref().map_or(true, |w| authority_matches(&d.package_authority, w)))
                 .map(decl_to_wire)
                 .collect()
@@ -288,9 +348,11 @@ mod tests {
     #[test]
     fn reflect_is_a_bare_operation_member_under_stdlib() {
         let got = items(answer(&[], &req(serde_json::json!([]))).unwrap());
+        // `reflect` first, then the binding's `query` member.
+        assert_eq!(names(&got), ["reflect", "query"]);
         assert_eq!(
-            got,
-            vec![serde_json::json!({
+            got[0],
+            serde_json::json!({
                 "packageAuthority": { "scope": "uri", "id": STDLIB_AUTHORITY_URL },
                 "memberName": "reflect",
                 "signature": {
@@ -306,16 +368,25 @@ mod tests {
                 },
                 "pure": true,
                 "safe": true
-            })]
+            })
         );
+    }
+
+    #[test]
+    fn query_is_listed_as_a_binding_member_under_stdlib() {
+        let got = items(answer(&[], &req(serde_json::json!([]))).unwrap());
+        assert_eq!(got[1]["memberName"], "query");
+        assert_eq!(got[1]["packageAuthority"]["id"], STDLIB_AUTHORITY_URL);
+        assert_eq!(got[1]["signature"]["parameters"][0]["name"], "where");
+        assert_eq!(got[1]["signature"]["parameters"][0]["required"], true);
     }
 
     #[test]
     fn stub_members_follow_reflect_in_order_and_unknown_markers_are_absent() {
         let got = items(answer(&stub(), &req(serde_json::json!([{"name": "memberType", "value": "operation"}]))).unwrap());
-        assert_eq!(names(&got), ["reflect", "x/one", "two"]);
+        assert_eq!(names(&got), ["reflect", "query", "x/one", "two"]);
         assert_eq!(
-            got[1],
+            got[2],
             serde_json::json!({
                 "packageAuthority": {"scope": "uri", "id": "https://example.test/a"},
                 "memberName": "x/one",
@@ -323,7 +394,7 @@ mod tests {
             })
         );
         assert_eq!(
-            got[2],
+            got[3],
             serde_json::json!({
                 "packageAuthority": {"scope": "uri", "id": "https://example.test/b", "rev": "r2"},
                 "memberName": "two",
@@ -368,13 +439,16 @@ mod tests {
         let got = items(
             answer(&stub(), &req(serde_json::json!([{"name": "authority", "value": STDLIB_AUTHORITY_URL}]))).unwrap(),
         );
-        assert_eq!(names(&got), ["reflect"]);
+        // Both binding members live under the stdlib authority.
+        assert_eq!(names(&got), ["reflect", "query"]);
     }
 
     #[test]
-    fn a_scope_cannot_list_reflect_twice() {
-        let got = items(answer(&[reflect_decl()], &req(serde_json::json!([]))).unwrap());
-        assert_eq!(got.len(), 1);
+    fn a_scope_cannot_list_a_binding_member_twice() {
+        // A scope that declares its own `reflect`/`query` is shadowed by the binding's: each appears
+        // once, in binding order, and the scope's duplicates are dropped.
+        let got = items(answer(&[reflect_decl(), query_decl()], &req(serde_json::json!([]))).unwrap());
+        assert_eq!(names(&got), ["reflect", "query"]);
     }
 
     #[test]

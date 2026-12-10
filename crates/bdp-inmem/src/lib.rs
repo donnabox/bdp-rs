@@ -1768,6 +1768,14 @@ impl BdpScope for InMemScope {
         }))
     }
 
+    /// The trait hook the binding's stdlib `query` reaches for: seed a transient `source` channel
+    /// and hand back its pullable id. Defers to the inherent [`InMemScope::seed_source_channel`],
+    /// which this crate's channel substrate (and the `pull` override above) already understand — so
+    /// `query`'s tail is walkable at `GET /{id}/-/pull` with no new machinery.
+    fn seed_query_channel(&self, rest: Vec<RawJson>) -> Option<String> {
+        Some(self.seed_source_channel(rest))
+    }
+
     /// export — a self-describing stream: Begin(cursor) · Record(Resource)* · End(count).
     /// revisions — the history of ONE resource, oldest-first (core.lumen#revisions): "id-targeted
     /// like `get`, list-shaped like `list`."

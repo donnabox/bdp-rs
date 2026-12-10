@@ -53,6 +53,7 @@
 
 pub mod client;
 pub mod http;
+pub mod query;
 pub mod reflect;
 pub mod route;
 pub mod server;

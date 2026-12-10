@@ -1819,6 +1819,18 @@ pub trait BdpScope: Send + Sync {
         Ok(BdpResult::not_implemented())
     }
 
+    /// Seed a transient `source` channel from `rest` — already-serialized bare representations —
+    /// and return its opaque, pullable id, or `None` for a scope with no channel substrate.
+    ///
+    /// The binding's stdlib `query` op uses this to carry the tail of a result set past the first
+    /// page: `initial` goes back in the call reply and `rest` becomes a channel the caller walks
+    /// with `pull`. A scope that returns `None` has no transient channels, so the binding caps the
+    /// result at the page and offers no channel. Synchronous and non-async: it only stores what it
+    /// is handed. Default `None` so the trait grows no obligation on backends that do not seed.
+    fn seed_query_channel(&self, _rest: Vec<RawJson>) -> Option<String> {
+        None
+    }
+
     /// revisions — the history of ONE resource: id-targeted like `get`, list-shaped like `list`
     /// (core.lumen#revisions). `selector` controls the payload per revision, ids-only vs full
     /// representations; the return is a snapshot either way.
