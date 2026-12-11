@@ -2385,7 +2385,7 @@ mod tests {
 
 /// The bdp commit whose core.schema.json the changefeed descriptor's `pullSchema` cites.
 pub const CORE_SCHEMA_URL: &str =
-    "https://raw.githubusercontent.com/gastownhall/bdp/d6acaefb336f4cfee914c91936147a0bf6a28bd6/specs/generated/schema/core.schema.json";
+    "https://raw.githubusercontent.com/gastownhall/bdp/b4124d24f7da1191c80918e85a41fbdc15ce3202/specs/generated/schema/core.schema.json";
 
 /// The changefeed's `rep<Channel>` (see [`Server::do_changefeed_descriptor`] for the readings).
 pub fn changefeed_descriptor() -> serde_json::Value {

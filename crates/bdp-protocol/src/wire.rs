@@ -1359,7 +1359,7 @@ pub struct WireCapabilitiesRep {
 pub const CAPABILITIES_TYPE: &str = "capabilities";
 
 /// The commit of the spec text this binding is built against (`scripts/spec-pin`).
-pub const SPEC_REVISION: &str = "d6acaefb336f4cfee914c91936147a0bf6a28bd6";
+pub const SPEC_REVISION: &str = "b4124d24f7da1191c80918e85a41fbdc15ce3202";
 
 /// The `id` of the core authority: the generated core document (bdp#768).
 pub const CORE_AUTHORITY_URL: &str =
