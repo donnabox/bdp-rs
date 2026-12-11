@@ -520,8 +520,8 @@ fn revisions_advertisement_agrees_with_revision_model<'a>(
 
 /// `select` on `revisions` is REFUSED, not honoured and not ignored.
 ///
-/// `RevisionsCaps` is empty — presence is the whole advertisement — so no scope advertises a
-/// selector for it. TWO commits settle this cell and they are easy to conflate: ea2495c6
+/// `RevisionsCaps.selector` is `false` on every bdp-rs scope — no scope honours a selector on
+/// `revisions`. TWO commits settle this cell and they are easy to conflate: ea2495c6
 /// (2026-11-26) wrote D.8's 422 MEMBERSHIP TEST — 422 iff SHRINKING the request fixes it — which is
 /// what evicts this case from 422; ae703386 (2026-11-27) then chose 400 `invalid-parameter` over
 /// 405 on the fixability axis, because the caller omits the option and no smaller request
@@ -571,13 +571,13 @@ fn revisions_select_is_refused<'a>(s: &'a dyn Subject, ctx: &'a Ctx) -> BoxFut<'
             // protocol-only suite would have reported conformance. It took one store behind two
             // transports.
             // #5 CLOSED at e72e457: both stores refuse at the trait now, so an acceptance here is
-            // a REGRESSION rather than the known gap. `RevisionsCaps {}` is empty, so no scope can
-            // advertise a selector, and `Subject` being a blanket impl over `BdpScope` is exactly
+            // a REGRESSION rather than the known gap. `RevisionsCaps.selector` is `false` on every
+            // scope, so none honours a selector, and `Subject` being a blanket impl over `BdpScope` is exactly
             // why the refusal has to live at the trait -- in-process driving is a supported path,
             // not a test fixture, so a wire-only refusal leaves the guarantee transport-dependent.
             Ok(_) => Outcome::Fail(
-                "a selector on `revisions` was ACCEPTED. `RevisionsCaps` is empty, so no scope \
-                 advertises one, and accepting it silently is worse than refusing or honouring: the \
+                "a selector on `revisions` was ACCEPTED. `RevisionsCaps.selector` is false on every \
+                 scope, so none honours one, and accepting it silently is worse than refusing or honouring: the \
                  caller cannot tell a projection it asked for from one it did not get."
                     .into(),
             ),

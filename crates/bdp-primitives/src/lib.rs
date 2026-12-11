@@ -852,7 +852,10 @@ pub fn reject_unsupported_selector(
             caps.iter().any(|c| matches!(c, PrimitiveCapabilities::List(l) if l.selector)),
             "`ListCaps.selector`",
         ),
-        SelectorSite::Revisions => (false, "`RevisionsCaps` (which carries no selector field)"),
+        SelectorSite::Revisions => (
+            caps.iter().any(|c| matches!(c, PrimitiveCapabilities::Revisions(r) if r.selector)),
+            "`RevisionsCaps.selector`",
+        ),
         SelectorSite::Export => (
             caps.iter().any(|c| matches!(c, PrimitiveCapabilities::Export(e) if e.selector)),
             "`ExportCaps.selector`",
@@ -1481,8 +1484,11 @@ pub struct ImportCaps {
     pub window: Option<u32>,
 }
 
-/// Advertised for `revisions`. EMPTY BY DESIGN — rc1's `RevisionsCaps = { }`, so presence alone is
-/// the advertisement and there are no limits to carry.
+/// Advertised for `revisions`, on a `versioned` scope only. `selector` — whether a `select`
+/// projection is honoured on `revisions` — is REQUIRED (`core.lumen#RevisionsCaps`, main
+/// `a4b7871b`; rc1's empty `{ }` gained the field). bdp-rs honours no selector on `revisions`, so
+/// every scope here advertises `selector: false`, and a selector is refused on the advertised-false
+/// guard rather than for want of a field to advertise it with.
 ///
 /// Normative, and a constraint on the advertiser rather than on the reader: `revisions` is "offered
 /// only by a `versioned` scope." An `unversioned` scope has no revision identity to enumerate, so
@@ -1490,7 +1496,9 @@ pub struct ImportCaps {
 /// enforce the pairing — it spans a per-primitive capability and a scope-wide trait — so it is
 /// recorded here for whoever advertises.
 #[derive(Clone, Debug, Default)]
-pub struct RevisionsCaps {}
+pub struct RevisionsCaps {
+    pub selector: bool,
+}
 
 /// Advertised for `push`. Both bounds are optional and mean "uncapped" when absent.
 #[derive(Clone, Debug, Default)]

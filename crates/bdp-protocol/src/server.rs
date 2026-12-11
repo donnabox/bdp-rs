@@ -51,7 +51,7 @@ use bdp_primitives::BdpScope;
 use crate::http::{HttpRequest, HttpResponse};
 use crate::route::Route;
 use crate::wire::{
-    WireChangeEvent, WireCreateBody, WireProblem, WireRep, WireResourceId, WireRev,
+    WireChangeEvent, WireCreateBody, WireDeleteResult, WireProblem, WireRep, WireResourceId,
     WireServiceDescriptor, JSON_PATCH_MEDIA_TYPE, REL_CHANGES, REL_SERVICE_DESC, REL_SERVICE_META,
 };
 
@@ -854,18 +854,20 @@ impl<S: BdpScope> Server<S> {
     /// than `export`, the read it resembles in content. Worth stating because the two neighbouring
     /// bulk reads genuinely differ here and the difference is easy to smooth over.
     ///
-    /// `select` is refused for the same reason as on `export`: `RevisionsCaps` is empty, so no
-    /// scope advertises a selector. The code is `invalid-parameter` (400) — the caller omits
-    /// `select` and no smaller request succeeds (ea2495c6 + ae703386; core.lumen:1457). `revisions`
-    /// declares `[400,404]` and never 422, so the 422 this answered was undeclared for the operation.
+    /// `select` is refused on the advertised-false guard, as on `export`: `RevisionsCaps.selector`
+    /// is `false` on every bdp-rs scope, so no scope honours a selector. The code is
+    /// `invalid-parameter` (400) — the caller omits `select` and no smaller request succeeds
+    /// (ea2495c6 + ae703386; core.lumen:1457). `revisions` declares `[400,404]` and never 422, so
+    /// the 422 this answered was undeclared for the operation.
     ///
-    /// THIS IS IN-VOCABULARY, NOT OUT OF IT, AND THE SPEC SAYS SO IN TWO PLACES THAT DISAGREE.
-    /// `fn revisions` DECLARES `select?: selector` in its signature (core.lumen:1223, "Projection
-    /// per revision"), so the parameter is squarely part of the operation — while `RevisionsCaps {}`
-    /// is empty, so no field can advertise it. In-vocabulary and unadvertisable is a THIRD class,
-    /// distinct from D.8's out-of-vocabulary guard case (`If-None-Match` on `patch`, where no field
-    /// exists AND the input is not a parameter of the op). Which 400-adjacent code it takes is
-    /// unruled; `invalid-parameter` is what this answers.
+    /// `select` IS in-vocabulary — `fn revisions` declares `select?: selector` in its signature
+    /// (core.lumen:1223, "Projection per revision") — and since gastownhall/bdp#734 added
+    /// `RevisionsCaps.selector`, there is now a field to advertise it with, so this is an ORDINARY
+    /// advertised-false option (`selector: false` → refused), no longer the in-vocabulary-but-
+    /// unadvertisable THIRD class it was under the empty `RevisionsCaps {}`. Still distinct from
+    /// D.8's out-of-vocabulary guard case (`If-None-Match` on `patch`, where no field exists AND the
+    /// input is not a parameter of the op). Which 400-adjacent code it takes is unruled;
+    /// `invalid-parameter` is what this answers.
     ///
     /// AND the `openapi =` annotation one line above `fn revisions` lists only `after`/`limit`/
     /// `format` — it omits the `select` the signature declares. Two renderings of one operation,
@@ -874,7 +876,7 @@ impl<S: BdpScope> Server<S> {
     /// their own artefact, which is why neither of us caught it alone.
     async fn do_revisions(&self, req: &HttpRequest, id: &str) -> HttpResponse {
         if req.query.contains_key("select") {
-            // `RevisionsCaps` carries no selector field, so none is advertised: 400
+            // `RevisionsCaps.selector` is `false` (not advertised), so a selector is refused: 400
             // `invalid-parameter` (ea2495c6 + ae703386, PR #460; core.lumen:1457). `revisions` declares
             // [400,404] and never 422, so the old code answered an undeclared status.
             return bad_param("select", "this scope does not advertise a selector on revisions");
@@ -1409,14 +1411,21 @@ impl<S: BdpScope> Server<S> {
         match self.scope.delete(target, guards).await {
             Ok(res) if res.not_implemented => not_offered("delete is not implemented by this scope"),
             Ok(res) => {
+                // `core.lumen#DeleteResult`. `rev` is the tombstone revision, ABSENT on an
+                // unversioned scope (no tombstone kept) rather than an empty string. This binding
+                // offers neither `cascade` nor `dryRun`, so `cascaded` is empty and `dryRun` is
+                // false — their base values.
                 let rev = res
                     .value
                     .as_ref()
                     .and_then(|r| r.rev.as_ref().map(|v| v.0.to_string()))
-                    .or_else(|| res.protocol.rev.as_ref().map(|v| v.0.to_string()))
-                    // An unversioned scope mints no tombstone revision, so there is none to report.
-                    .unwrap_or_default();
-                let out = serde_json::to_vec(&WireRev { rev }).unwrap();
+                    .or_else(|| res.protocol.rev.as_ref().map(|v| v.0.to_string()));
+                let out = serde_json::to_vec(&WireDeleteResult {
+                    rev,
+                    cascaded: vec![],
+                    dry_run: false,
+                })
+                .unwrap();
                 attach(HttpResponse::json(200, out), &res.protocol)
             }
             Err(e) => problem_response(&e),

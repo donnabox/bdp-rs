@@ -1323,7 +1323,7 @@ impl BdpScope for InMemScope {
         // enumerate. Reading the trait here instead of writing `true` means the pairing cannot rot
         // if this backend's revision model ever changes — the advertisement follows the fact.
         if self.scope_capabilities().revision_model == RevisionModel::Versioned {
-            caps.push(PrimitiveCapabilities::Revisions(RevisionsCaps {}));
+            caps.push(PrimitiveCapabilities::Revisions(RevisionsCaps { selector: false }));
         }
         caps
     }
@@ -1687,13 +1687,13 @@ impl BdpScope for InMemScope {
         // like this has to live. Caught by one store behind two transports; a direct-only suite
         // would have found it and a protocol-only suite would have called it conformant.
         if selector.is_some() {
-            // `RevisionsCaps` carries no selector field at all, so none is advertised and the
-            // caller omits `select`: 400 `invalid-parameter`, not 422 (ea2495c6 + ae703386, PR #460;
-            // core.lumen:1457). `revisions` declares [400,404] and never 422, so the old code
-            // answered a status its own operation does not declare.
+            // `RevisionsCaps.selector` is `false` on this scope, so a selector is refused on the
+            // advertised-false guard and the caller omits `select`: 400 `invalid-parameter`, not 422
+            // (ea2495c6 + ae703386, PR #460; core.lumen:1457). `revisions` declares [400,404] and
+            // never 422, so the old code answered a status its own operation does not declare.
             return Err(BdpError::InvalidParameter {
                 param: "select".into(),
-                detail: "revisions advertises no selector (RevisionsCaps is empty); re-send \
+                detail: "revisions advertises no selector (RevisionsCaps.selector is false); re-send \
                          without `select`"
                     .into(),
             });

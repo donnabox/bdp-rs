@@ -1058,10 +1058,13 @@ pub enum WireCapability {
         #[serde(rename = "historyRestore", default)] history_restore: bool,
         #[serde(skip_serializing_if = "Option::is_none", default)] window: Option<u32>,
     },
-    /// An EMPTY object on the wire — rc1's `RevisionsCaps = { }`, where presence is the
-    /// advertisement and there is nothing to carry.
+    /// `core.lumen#RevisionsCaps` — `{ selector: bool }`; `selector` (whether a `select` projection
+    /// is honoured on `revisions`) is REQUIRED since main `a4b7871b`, where rc1's empty `{ }` gained
+    /// the field.
     #[serde(rename = "revisions")]
-    Revisions {},
+    Revisions {
+        selector: bool,
+    },
     #[serde(rename = "push")]
     Push {
         #[serde(rename = "maxBatch", skip_serializing_if = "Option::is_none", default)] max_batch: Option<u32>,
@@ -1159,7 +1162,7 @@ impl WireCapability {
             },
             C::Apply(x) => WireCapability::Apply { max_writes: x.max_writes, acyclicity: x.acyclicity },
             C::Import(x) => WireCapability::Import { history_restore: x.history_restore, window: x.window },
-            C::Revisions(_) => WireCapability::Revisions {},
+            C::Revisions(x) => WireCapability::Revisions { selector: x.selector },
             C::Push(x) => WireCapability::Push { max_batch: x.max_batch, window: x.window },
             C::Evaluate(x) => WireCapability::Evaluate {
                 bdp_ast: x.bdp_ast, bdp_text: x.bdp_text, lumen_ast: x.lumen_ast, lumen_text: x.lumen_text, stg_specific: x.stg_specific,
@@ -1199,7 +1202,7 @@ impl WireCapability {
             }
             WireCapability::Apply { max_writes, acyclicity } => PrimitiveCapabilities::Apply(ApplyCaps { max_writes, acyclicity }),
             WireCapability::Import { history_restore, window } => PrimitiveCapabilities::Import(ImportCaps { history_restore, window }),
-            WireCapability::Revisions {} => PrimitiveCapabilities::Revisions(p::RevisionsCaps {}),
+            WireCapability::Revisions { selector } => PrimitiveCapabilities::Revisions(p::RevisionsCaps { selector }),
             WireCapability::Push { max_batch, window } => PrimitiveCapabilities::Push(p::PushCaps { max_batch, window }),
             WireCapability::Evaluate { bdp_ast, bdp_text, lumen_ast, lumen_text, stg_specific } => PrimitiveCapabilities::Evaluate(EvaluateCaps {
                 bdp_ast, bdp_text, lumen_ast, lumen_text, stg_specific,
@@ -1539,6 +1542,22 @@ impl WireChangeEvent {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WireRev {
     pub rev: String,
+}
+
+/// `core.lumen#DeleteResult` — the wire body of `delete`, a SUPERSET of the bare `{"rev":…}`
+/// (`core.lumen#RevResult`). `rev` is the target's tombstone revision (minted now, or the existing
+/// one on an idempotent re-delete); it is ABSENT under `dryRun`, and likewise absent on an
+/// `unversioned` scope, which keeps no tombstone revision to report — the empty-string `rev` this
+/// path used to emit was neither a `Rev` nor a valid omission. `cascaded` lists the `cascade`-typed
+/// structural dependents reaped (empty unless the scope offers `cascade` and the request set it);
+/// `dryRun` echoes the request. The `ETag` mirrors `rev`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WireDeleteResult {
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub rev: Option<String>,
+    pub cascaded: Vec<serde_json::Value>,
+    #[serde(rename = "dryRun")]
+    pub dry_run: bool,
 }
 
 /// rc2's `Page<T>` — the windowed floor every read offers: "one request, one page, nothing held

@@ -891,14 +891,14 @@ async fn run_cmd<S: BdpScope>(scope: &S, cmd: Cmd, store: &str) -> Result<()> {
                 None => None,
             };
             let page = p::Page { after, from: None, limit };
-            // ALWAYS CLIENT-SIDE here. `RevisionsCaps` carries no `selector` field at all — the
-            // trait's refusal site says so in as many words — so there is nothing to advertise and
-            // nothing to send; a projection on a history is applied to what comes back.
+            // ALWAYS CLIENT-SIDE here. `RevisionsCaps.selector` is `false` on every bdp-rs scope —
+            // no scope honours a server-side selector on a history — so there is nothing to send;
+            // a projection on a history is applied to what comes back.
             let pr = read.projection()?;
             if !pr.expand.is_empty() {
                 return Err(anyhow!(
                     "`--expand` inlines a reference, which only the service can do, and `revisions` \
-                     advertises no selector at all (`RevisionsCaps` has no such field). Drop \
+                     advertises no selector (`RevisionsCaps.selector` is false). Drop \
                      `--expand`; `--include`/`--omit` are applied here."
                 ));
             }
