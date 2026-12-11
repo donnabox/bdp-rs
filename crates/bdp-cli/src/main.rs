@@ -444,6 +444,10 @@ enum Cmd {
         channel: Option<String>,
         #[arg(long, short = 'n')]
         limit: Option<u32>,
+        /// How the channel is read: `page` (every scope offers it), `jsonl` or `sse`. A scope
+        /// that does not advertise the one asked for refuses it.
+        #[arg(long, value_enum, default_value = "page")]
+        transport: PullTransport,
     },
     /// push — append events to a sink channel.
     Push {
@@ -978,7 +982,8 @@ async fn run_cmd<S: BdpScope>(scope: &S, cmd: Cmd, store: &str) -> Result<()> {
             println!("{}", serde_json::to_string_pretty(&out)?);
             Ok(())
         }
-        Cmd::Pull { channel, limit } => {
+        Cmd::Pull { channel, limit, transport } => {
+            check_pull_transport(scope, transport)?;
             let channel = match channel {
                 Some(c) => rid_of(&c, None),
                 None => p::ResourceId::head(p::Scope::This, p::Id(p::CHANGEFEED_ID.into())),
@@ -1695,6 +1700,31 @@ impl Projection {
 }
 
 /// Does this scope honour a selector on this read? §5: server-side iff advertised.
+/// `pull`'s `transport` (core.lumen#Transport). `page` is the floor. Another is refused here, as
+/// the scope itself would refuse it, when the scope does not advertise it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+enum PullTransport {
+    Page,
+    Jsonl,
+    Sse,
+}
+
+fn check_pull_transport<S: BdpScope>(scope: &S, transport: PullTransport) -> Result<()> {
+    let (name, flag): (&str, fn(&p::PullCaps) -> bool) = match transport {
+        PullTransport::Page => return Ok(()),
+        PullTransport::Jsonl => ("jsonl", |c| c.jsonl),
+        PullTransport::Sse => ("sse", |c| c.sse),
+    };
+    let offered = scope.capabilities().iter().any(|c| matches!(c, p::PrimitiveCapabilities::Pull(x) if flag(x)));
+    if !offered {
+        return Err(be(p::BdpError::InvalidParameter {
+            param: "transport".into(),
+            detail: format!("this scope offers `pull` as `page` only: it does not advertise `{name}`"),
+        }));
+    }
+    Err(anyhow!("this scope offers `{name}`, but `bdp pull` reads `page` only so far"))
+}
+
 fn advertises_selector<S: BdpScope>(scope: &S, site: p::SelectorSite) -> bool {
     scope.capabilities().iter().any(|c| match (site, c) {
         (p::SelectorSite::Get, p::PrimitiveCapabilities::Get(g)) => g.selector,
