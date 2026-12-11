@@ -1000,7 +1000,8 @@ fn id_text(id: &p::ResourceId) -> String {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum WireCapability {
-    #[serde(rename = "get")]
+    // The primitive is `show` on the wire; the Rust names keep `Get`.
+    #[serde(rename = "show")]
     Get { #[serde(default)] selector: bool },
     #[serde(rename = "resolve")]
     Resolve {
@@ -1375,7 +1376,7 @@ impl WireScopeCapabilities {
 /// routes it; `cancel` is NOT, because nothing here offers it and no trait variant can produce it
 /// (the producibility check below would rightly fail). Recorded on gastownhall/bdp#671.
 pub const CORE_CAPABILITY_FIELDS: [&str; 12] = [
-    "get", "list", "pull", "create", "put", "patch", "delete", "revisions", "export", "import",
+    "show", "list", "pull", "create", "put", "patch", "delete", "revisions", "export", "import",
     "push", "call",
 ];
 
@@ -2934,7 +2935,7 @@ mod tests {
         let wire = caps_to_wire(&core);
         let mut keys: Vec<&str> = wire.keys().map(String::as_str).collect();
         keys.sort_unstable();
-        assert_eq!(keys, vec!["call", "get"], "only the core fields survive: {keys:?}");
+        assert_eq!(keys, vec!["call", "show"], "only the core fields survive: {keys:?}");
         assert_eq!(wire["call"], serde_json::json!({ "async": true }), "CallCaps is `{{async}}`");
 
         // THE LOOP THAT WAS HERE WAS TAUTOLOGICAL, and my first repair of it still was.
@@ -3073,10 +3074,10 @@ mod tests {
         assert!(!json.contains("packs"), "absent packs is absent, not empty: {json}");
 
         let back: WireCapabilitiesRep = serde_json::from_str(&json).unwrap();
-        assert!(back.body.core.contains_key("get"), "core survives the envelope");
+        assert!(back.body.core.contains_key("show"), "core survives the envelope");
 
         // The old bare shape is NOT a representation.
-        let bare = r#"{"core":{"get":{"selector":false}},"scope":{"revisionModel":"unversioned","idModel":"reusable","storageClasses":[]}}"#;
+        let bare = r#"{"core":{"show":{"selector":false}},"scope":{"revisionModel":"unversioned","idModel":"reusable","storageClasses":[]}}"#;
         assert!(
             serde_json::from_str::<WireCapabilitiesRep>(bare).is_err(),
             "the pre-fix bare record must be refused, not accepted alongside the rep"
@@ -3087,13 +3088,13 @@ mod tests {
         // what the peer offers.
         let foreign = r#"{"id":{"scope":"https://example.test/","id":"sys/capabilities"},
             "type":"core/capabilities","storageClass":{"kind":"intrinsic"},
-            "body":{"core":{"get":{"selector":true}},
+            "body":{"core":{"show":{"selector":true}},
                     "scope":{"revisionModel":"unversioned","idModel":"reusable","storageClasses":[]},
                     "packs":{"stdlib":{"query":{}}}}}"#;
         let peer: WireCapabilitiesRep =
             serde_json::from_str(foreign).expect("a peer's richer document still parses");
         assert!(peer.body.packs.is_some(), "packs is carried through, not dropped");
-        assert!(peer.body.core.contains_key("get"));
+        assert!(peer.body.core.contains_key("show"));
     }
 
     #[test]

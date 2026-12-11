@@ -503,7 +503,7 @@ async fn the_discovery_floor_is_at_its_fixed_paths() {
         let j = caps.json();
         let a = advertisement(&j);
         assert!(a.get("core").and_then(Value::as_object).is_some(), "core is a record: {j}");
-        assert!(a["core"].get("get").is_some(), "`get` is the mandatory floor and always present");
+        assert!(a["core"].get("show").is_some(), "`show` is the mandatory floor and always present");
         let sc = a.get("scope").expect("scope level");
         // Stated outright, never implied by presence — a client reads every answer against these.
         assert!(sc.get("revisionModel").and_then(Value::as_str).is_some(), "revisionModel stated");
@@ -1731,7 +1731,7 @@ async fn the_acyclicity_advertisement_is_trait_only_and_never_reaches_a_client()
         let core = advertisement(&v)
             .get("core")
             .expect("the record must carry a `core` member: {text}");
-        assert!(core.get("get").is_some(), "a core field must be present for this test to mean anything: {text}");
+        assert!(core.get("show").is_some(), "a core field must be present for this test to mean anything: {text}");
         // delete's `precondition` DOES cross, which is the core.lumen:1677 MUST made observable.
         assert_eq!(core.pointer("/delete/precondition").and_then(Value::as_bool), Some(true));
 

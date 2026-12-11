@@ -61,7 +61,7 @@ pub enum Route {
     // ---- the OPTIONAL advertised body-form spill (D.3/D.4) ----
     /// `POST /{id}/-/{put|patch|delete}` — an over-budget guard spilled into an `Envelope`.
     SpillWrite { id: String, op: SpillOp },
-    /// `POST /-/list` / `POST /{id}/-/get` — an over-budget read re-sent as a body-form.
+    /// `POST /-/list` / `POST /{id}/-/show` — an over-budget read re-sent as a body-form.
     SpillList,
     SpillGet(String),
 
@@ -90,7 +90,7 @@ pub(crate) const CHANGEFEED_CHANNEL: &str = "sys/changes";
 /// The CLOSED action set to the right of the fence. Fence-free by construction, and closed so an
 /// unrecognized action 404s instead of being read as part of an id.
 const ACTIONS: &[&str] = &[
-    "revisions", "call", "cancel", "create", "list", "export", "import", "get", "put", "patch",
+    "revisions", "call", "cancel", "create", "list", "export", "import", "show", "put", "patch",
     "delete", "pull", "push",
 ];
 
@@ -174,7 +174,7 @@ fn parse_action(method: &str, left: &str, action: &str) -> Route {
         ("POST", "call") => Route::Call(left.to_string()),
         ("POST", "cancel") => Route::Cancel(left.to_string()),
         // The OPTIONAL, advertised body-form spill for an over-budget guard or read.
-        ("POST", "get") => Route::SpillGet(left.to_string()),
+        ("POST", "show") => Route::SpillGet(left.to_string()),
         ("POST", "put") => Route::SpillWrite { id: left.to_string(), op: SpillOp::Put },
         ("POST", "patch") => Route::SpillWrite { id: left.to_string(), op: SpillOp::Patch },
         ("POST", "delete") => Route::SpillWrite { id: left.to_string(), op: SpillOp::Delete },
@@ -300,7 +300,7 @@ mod tests {
             parse("POST", "/note-1/-/delete"),
             Route::SpillWrite { id: "note-1".into(), op: SpillOp::Delete }
         );
-        assert_eq!(parse("POST", "/note-1/-/get"), Route::SpillGet("note-1".into()));
+        assert_eq!(parse("POST", "/note-1/-/show"), Route::SpillGet("note-1".into()));
         assert_eq!(parse("POST", "/-/list"), Route::SpillList);
     }
 
