@@ -991,7 +991,7 @@ async fn revisions_pages_and_separates_absent_from_empty() {
     .await;
 }
 
-/// `GET /-/list?select=` IS REFUSED ON THE WIRE, and this test exists because measuring the grid
+/// `GET /-/enumerate?select=` IS REFUSED ON THE WIRE, and this test exists because measuring the grid
 /// showed nothing covered it.
 ///
 /// THREE GUARDS SIT ON THIS ONE RULE, on three different inputs, and each is reachable alone:
@@ -1017,14 +1017,14 @@ async fn the_list_route_refuses_a_selector_on_the_wire() {
 
         // THE CONTROL FIRST. Without it "400" is satisfied by a route that is simply broken, and
         // the refusal below would read as a guard while proving nothing about `select`.
-        let ok = raw(&host, "GET", "/-/list", None, "").await;
+        let ok = raw(&host, "GET", "/-/enumerate", None, "").await;
         assert_eq!(ok.status, 200, "list answers without a selector: {:?}", ok.json());
 
-        let r = raw(&host, "GET", "/-/list?select=/body", None, "").await;
+        let r = raw(&host, "GET", "/-/enumerate?select=/body", None, "").await;
         assert_eq!(r.status, 400, "an unadvertised selector is refused: {:?}", r.json());
         assert_eq!(r.code(), "invalid-parameter", "list declares [400] only: {:?}", r.json());
         assert!(
-            r.json().get("detail").and_then(Value::as_str).unwrap_or_default().contains("ListCaps.selector"),
+            r.json().get("detail").and_then(Value::as_str).unwrap_or_default().contains("no selector on `enumerate`"),
             "the refusal names the flag the caller should read: {:?}", r.json()
         );
 
@@ -1034,8 +1034,8 @@ async fn the_list_route_refuses_a_selector_on_the_wire() {
         let doc: Value = serde_json::from_slice(&raw(&host, "GET", "/sys/capabilities", None, "").await.body).unwrap();
         let a = advertisement(&doc);
         assert_eq!(
-            a["core"]["list"]["selector"], Value::Bool(false),
-            "this test asserts a refusal, which is right only while the flag is false: {:#}", a["core"]["list"]
+            a["core"]["enumerate"]["selector"], Value::Bool(false),
+            "this test asserts a refusal, which is right only while the flag is false: {:#}", a["core"]["enumerate"]
         );
     })
     .await;
@@ -1054,8 +1054,11 @@ async fn the_revisions_route_refuses_a_selector_and_advertises_itself() {
         // this asserted the opposite of until the line was pointed out). A bare array was
         // conformant with neither `page` nor `jsonl`, so it was never right.
         assert!(arr["items"].is_array(), "revisions returns a Page window: {arr}");
-        assert_eq!(arr["head"], Value::Bool(true), "the whole history in one page");
-        assert!(arr["cursor"].is_null(), "null once head, per rc2");
+        // The whole history fits in one page, so there is nothing to continue: no channel and no
+        // cursor. `head` is a live source's member and a finite read omits it.
+        for absent in ["cursor", "channel", "head"] {
+            assert!(arr.get(absent).is_none(), "`{absent}` is absent when every value fits: {arr}");
+        }
 
         // A selector is a refusal the caller fixes, not an absent primitive.
         let r = raw(&host, "GET", "/h3/-/revisions?select=/body", None, "").await;
@@ -1100,11 +1103,6 @@ async fn a_revisions_page_can_actually_be_resumed() {
             assert_eq!(batch.len(), 1, "step {step}: one row per page");
             seen.push(props(&batch[0])["n"].clone());
 
-            let cursor = res
-                .protocol
-                .cursor
-                .clone()
-                .unwrap_or_else(|| panic!("step {step}: no cursor, so the read cannot be resumed"));
             // `head` must be false while rows remain and true on the last page — a caller loops on
             // it, so a wrong value either stops early or spins.
             assert_eq!(
@@ -1112,7 +1110,11 @@ async fn a_revisions_page_can_actually_be_resumed() {
                 Some(step == 2),
                 "step {step}: head must mark only the final page"
             );
-            page = p::Page { after: Some(cursor), from: None, limit: Some(1) };
+            // A finite channel's last page carries no cursor; every earlier one must.
+            match res.protocol.cursor.clone() {
+                Some(c) => page = p::Page { after: Some(c), from: None, limit: Some(1) },
+                None => assert_eq!(step, 2, "step {step}: no cursor, so the read cannot be resumed"),
+            }
         }
 
         // Walking the pages yields the whole history, in order, with nothing repeated or dropped —
@@ -1389,7 +1391,7 @@ async fn export_rejects_an_ordinal_resume_at_every_transport() {
         // guard concealed: `list` accepted `from` on `bdp-fs` (as an index offset) and IGNORED it
         // on inmem and postgres, so a client that passed it got a resumed page on one backend and
         // the whole set on two others, with nothing anywhere saying which it had received.
-        for target in ["/-/list?from=1", "/x1/-/revisions?from=1"] {
+        for target in ["/-/enumerate?from=1", "/x1/-/revisions?from=1"] {
             let r = raw(&host, "GET", target, None, "").await;
             assert_eq!(r.status, 400, "{target}: {:?}", r.json());
             assert_eq!(r.code(), "invalid-parameter", "{target}: {:?}", r.json());
@@ -1830,7 +1832,7 @@ async fn list_and_revisions_are_page_only_and_jsonl_is_an_invalid_parameter() {
     with_raw(|host| async move {
         raw(&host, "PUT", "/p1", Some("application/json"), r#"{"type":"issue","body":{}}"#).await;
 
-        for target in ["/-/list", "/p1/-/revisions"] {
+        for target in ["/-/enumerate", "/p1/-/revisions"] {
             // the ruled format, and the absent one, both serve
             for hdrs in [vec![("format", "page")], vec![]] {
                 let ok = raw_h(&host, "GET", target, hdrs.clone(), "").await;
@@ -2411,4 +2413,56 @@ async fn the_create_put_body_declares_exactly_this_revisions_envelope() {
     for k in writable {
         assert!(!proposal.contains(&k), "`{k}` cannot be both writable and a proposal");
     }
+}
+
+/// The whole `enumerate` walk over raw HTTP (core.lumen#enumerate), so the wire is checked without
+/// this crate's own client in the loop.
+#[tokio::test]
+async fn enumerate_answers_a_page_and_a_channel_that_holds_every_match() {
+    with_raw(|host| async move {
+        for id in ["e1", "e2", "e3"] {
+            raw(&host, "PUT", &format!("/{id}"), Some("application/json"), r#"{"type":"issue","body":{}}"#).await;
+        }
+        let ids = |page: &Value| -> Vec<String> {
+            page["items"].as_array().unwrap().iter().map(|i| i["id"]["id"].as_str().unwrap().to_string()).collect()
+        };
+
+        // Everything fits: no channel, no cursor.
+        let all = raw(&host, "GET", "/-/enumerate", None, "").await.json();
+        assert_eq!(ids(&all), ["e1", "e2", "e3"], "{all}");
+        assert!(all.get("channel").is_none() && all.get("cursor").is_none(), "{all}");
+
+        // More remain: a channel, and a cursor just after `items`.
+        let first = raw(&host, "GET", "/-/enumerate?limit=1", None, "").await.json();
+        assert_eq!(ids(&first), ["e1"], "{first}");
+        let channel = first["channel"]["id"].as_str().expect("a channel").to_string();
+        let cursor = first["cursor"].as_str().expect("a cursor").to_string();
+
+        let rest = raw(&host, "GET", &format!("/{channel}/-/pull?after={cursor}"), None, "").await.json();
+        assert_eq!(ids(&rest), ["e2", "e3"], "{rest}");
+        assert!(rest.get("cursor").is_none() && rest.get("channel").is_none(), "the channel ended: {rest}");
+
+        // The channel holds the WHOLE sequence: a pull with no `after` starts at the first value.
+        let bare = raw(&host, "GET", &format!("/{channel}/-/pull"), None, "").await.json();
+        assert_eq!(ids(&bare), ["e1", "e2", "e3"], "{bare}");
+
+        // `limit=0`: no items, always a channel, no cursor.
+        let zero = raw(&host, "GET", "/-/enumerate?limit=0", None, "").await.json();
+        assert!(ids(&zero).is_empty(), "{zero}");
+        assert!(zero.get("channel").is_some() && zero.get("cursor").is_none(), "{zero}");
+
+        // A cursor is bound to its channel, and these channels take no ordinal.
+        let other = zero["channel"]["id"].as_str().unwrap();
+        for target in [
+            format!("/{other}/-/pull?after={cursor}"),
+            format!("/{channel}/-/pull?from=1"),
+            "/-/enumerate?limit=-1".to_string(),
+            format!("/-/enumerate?after={cursor}"),
+            "/-/enumerate?sort=x".to_string(),
+        ] {
+            let r = raw(&host, "GET", &target, None, "").await;
+            assert_eq!((r.status, r.code().as_str()), (400, "invalid-parameter"), "{target}");
+        }
+    })
+    .await;
 }

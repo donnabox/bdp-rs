@@ -1008,7 +1008,8 @@ pub enum WireCapability {
         #[serde(default)] selector: bool,
         #[serde(rename = "maxBatch", skip_serializing_if = "Option::is_none", default)] max_batch: Option<u32>,
     },
-    #[serde(rename = "list")]
+    // The primitive is `enumerate` on the wire; the Rust names keep `List`.
+    #[serde(rename = "enumerate")]
     List {
         #[serde(default)] conditions: Vec<String>,
         #[serde(default)] selector: bool,
@@ -1376,7 +1377,7 @@ impl WireScopeCapabilities {
 /// routes it; `cancel` is NOT, because nothing here offers it and no trait variant can produce it
 /// (the producibility check below would rightly fail). Recorded on gastownhall/bdp#671.
 pub const CORE_CAPABILITY_FIELDS: [&str; 12] = [
-    "show", "list", "pull", "create", "put", "patch", "delete", "revisions", "export", "import",
+    "show", "enumerate", "pull", "create", "put", "patch", "delete", "revisions", "export", "import",
     "push", "call",
 ];
 
@@ -1594,8 +1595,14 @@ pub struct WirePage<T> {
     /// non-conformance behind a green run.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub cursor: Option<String>,
-    /// Caught up to the live edge? `cursor` resumes AFTER the last item, exclusive.
-    pub head: bool,
+    /// The channel holding the whole sequence. Carried only on the FIRST answer of `enumerate` or
+    /// `revisions`, when values remain beyond `items` or the caller asked for `limit: 0`; it is
+    /// read at `/{id}/-/pull`.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub channel: Option<WireResourceId>,
+    /// Caught up to the live edge? Only a live source says so.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub head: Option<bool>,
 }
 
 // ---- import: the acknowledgement -------------------------------------------------

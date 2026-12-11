@@ -63,11 +63,37 @@ pub struct Server<S: BdpScope> {
     /// The scope's public base URL (e.g. "http://127.0.0.1:PORT"). When set, `create` emits an
     /// ABSOLUTE `Location`; absent, a relative one.
     public_base: Option<String>,
+    /// The channels `enumerate` and `revisions` have opened. See [`OpenedChannels`].
+    channels: std::sync::Mutex<OpenedChannels>,
+}
+
+/// Where an opened channel's id lives. Under the reserved `sys` root, so no client-written id can
+/// collide with one.
+const OPENED_CHANNEL_ROOT: &str = "sys/channels/";
+
+/// The finite channels `enumerate` and `revisions` open (core.lumen#enumerate, "A CHANNEL
+/// FACTORY").
+///
+/// THE BINDING HOLDS THEM, NOT THE STORE: a channel's values are wire representations, and the
+/// store has no wire form. The store's windowed `list`/`revisions` reads are what a channel is
+/// opened over.
+///
+/// EACH CHANNEL IS A SNAPSHOT taken when it is opened, so a position it has delivered is fixed and
+/// a later write cannot move it. That trades away the SHOULD about doing no work until first read.
+///
+/// NEVER RETIRED, so a channel stays readable for the life of the server. The spec allows
+/// retiring one (`410`); until this binding does, its memory grows with every windowed read.
+#[derive(Default)]
+struct OpenedChannels {
+    /// The serial the next channel takes. It names the channel and binds its cursors to it.
+    next: u64,
+    /// Channel id -> (serial, every value it holds, first to last).
+    by_id: std::collections::HashMap<String, (u64, Vec<serde_json::Value>)>,
 }
 
 impl<S: BdpScope> Server<S> {
     pub fn new(scope: S) -> Self {
-        Self { scope, public_base: None }
+        Self { scope, public_base: None, channels: Default::default() }
     }
 
     /// Set the scope's public base URL so `create` can emit an absolute `Location`.
@@ -579,44 +605,37 @@ impl<S: BdpScope> Server<S> {
         }
     }
 
-    /// `GET /-/list` — `?where=` is the flat-AND Filter as URL-encoded JSON, plus the paging params.
+    /// `GET /-/enumerate` — a CHANNEL FACTORY over the scope's current resources
+    /// (core.lumen#enumerate). The answer is a `Page`: the first matches in `items` and, when more
+    /// remain, a `channel` holding EVERY match from the first, with a `cursor` just after `items`.
+    ///
+    /// THE SELECTION TRAVELS ONCE: `where` and anything else that shapes the members is checked
+    /// here, never by a later `pull`. What this binding cannot carry (a projection, a sort) is
+    /// REFUSED rather than dropped, and so is a resume point, which `enumerate` does not take:
+    /// ignoring `after` would answer page one again with a 200.
     async fn do_list(&self, req: &HttpRequest) -> HttpResponse {
-        // `?select=` ON LIST WAS DROPPED ENTIRELY — not ignored downstream, DROPPED here: this
-        // function never mentioned `select`, so nothing below it ever saw one. A client asking for a
-        // projection got 200 and whole bodies, which govern-the-flag (core.lumen:1654, merged) names
-        // outright: a scope "MUST NOT silently ignore the parameter and return an unqualified
-        // success", and `ListCaps.selector: false` is advertised here.
-        //
-        // READ OFF THE ADVERTISEMENT, not hardcoded, so the guard follows the flag rather than
-        // restating today's value of it: a scope that later advertises a list selector gets the
-        // honouring path by changing its capabilities, not by remembering to delete this.
-        //
-        // THE ROUTE-ONLY WEAKNESS IS CLOSED, and this guard stays — the two are not duplicates.
-        //
-        // It used to say the refusal "is not portable across transports — a non-HTTP caller
-        // reaching the trait directly still gets no refusal, and the grid cannot exercise this one
-        // because the grid goes through the trait", and that the durable fix was a selector
-        // parameter on the trait's `list`. The hold on that signature change was lifted on
-        // 2026-11-30; `BdpScope::list` now takes one and refuses through
-        // `reject_unsupported_selector(SelectorSite::List, ..)`, so the `direct` subjects are
-        // covered and the grid can reach it.
-        //
-        // KEEPING BOTH IS NOT THE SHADOWED-GUARD DEFECT. The two read DIFFERENT INPUTS on
-        // DIFFERENT PATHS: this one sees `?select=` on the request line, which no in-process
-        // caller can produce, and the trait's sees the `Option<&Selector>` argument, which no HTTP
-        // request can produce — because this binding has no selector PARSER, and passes `None`
-        // down a few lines below. Breaking either leaves a reachable silent success, which is the
-        // test a pair of guards has to pass before both are worth having.
-        if req.query.contains_key("select") {
-            let advertised = self.scope.capabilities().iter().any(|c| {
-                matches!(c, p::PrimitiveCapabilities::List(l) if l.selector)
-            });
-            if !advertised {
+        for k in ["select", "include", "omit", "expand"] {
+            if req.query.contains_key(k) {
                 return bad_param(
-                    "select",
-                    "this scope advertises no selector on `list` (`ListCaps.selector` is false), \
-                     so it refuses one rather than returning unprojected bodies as if `select` \
-                     were absent — an advertised capability governs behaviour (core.lumen:1654)",
+                    k,
+                    "this scope advertises no selector on `enumerate`, so it refuses a projection \
+                     rather than returning unprojected bodies as if none had been asked for",
+                );
+            }
+        }
+        if req.query.contains_key("sort") {
+            return bad_param(
+                "sort",
+                "this scope advertises no server-side sort, so it refuses one rather than \
+                 answering in its own order",
+            );
+        }
+        for k in ["after", "from"] {
+            if req.query.contains_key(k) {
+                return bad_param(
+                    k,
+                    "`enumerate` takes no resume point: continue with `pull` on the channel its \
+                     answer names",
                 );
             }
         }
@@ -630,27 +649,120 @@ impl<S: BdpScope> Server<S> {
         if let Err(resp) = self.snapshot_format(req) {
             return resp;
         }
-        let page = match page_from_query(req) {
-            Ok(pg) => pg,
+        let limit = match page_from_query(req) {
+            Ok(pg) => pg.limit,
             Err(resp) => return resp,
         };
-        let limit = page.limit;
-        // `None`, NOT the request's `select`: nothing in this binding parses a selector off the
-        // wire (every `"select"` site here refuses on PRESENCE alone, and so does the client), so
-        // there is no value to forward. The day a scope advertises `ListCaps.selector` the wire
-        // encoding has to be settled first — the same question the `changes` site leaves to the spec.
-        match self.scope.list(&filter, None, page).await {
-            Ok(res) if res.not_implemented => not_offered("list is not implemented by this scope"),
-            Ok(res) => {
-                // `WireRep`, NOT `WireResourceId` — and the same two lines `do_revisions` has run
-                // all along. bdp#487 pins both reads' 200 to `ResourcePage`, so the two routes
-                // emitting different element types was the divergence; now one shape, one mapper.
-                let reps = res.value.unwrap_or_default();
-                let items: Vec<WireRep> = reps.iter().map(WireRep::from_trait).collect();
-                attach(page_response(items, limit, &res.protocol), &res.protocol)
+        let max_limit = self.scope.capabilities().into_iter().find_map(|c| match c {
+            p::PrimitiveCapabilities::List(l) => l.max_limit,
+            _ => None,
+        });
+        // EVERY MATCH, walked to the end of the store's own windows: the channel holds the whole
+        // sequence, so the first answer is cut from it.
+        let mut values: Vec<serde_json::Value> = Vec::new();
+        let mut after: Option<p::Cursor> = None;
+        loop {
+            let page = p::Page { after: after.take(), from: None, limit: None };
+            match self.scope.list(&filter, None, page).await {
+                Ok(res) if res.not_implemented => {
+                    return not_offered("enumerate is not implemented by this scope")
+                }
+                Ok(res) => {
+                    let reps = res.value.unwrap_or_default();
+                    let empty = reps.is_empty();
+                    values.extend(reps.iter().map(wire_value));
+                    match res.protocol.cursor {
+                        // An empty window that still carries a cursor would loop for ever.
+                        Some(c) if !empty && res.protocol.head != Some(true) => after = Some(c),
+                        _ => break,
+                    }
+                }
+                Err(e) => return problem_response(&e),
             }
-            Err(e) => problem_response(&e),
         }
+        self.first_answer(values, limit, max_limit)
+    }
+
+    /// The first answer of a channel factory, cut from every value the channel will hold.
+    ///
+    /// Three shapes, each stated by core.lumen#enumerate:
+    ///   - `limit: 0` — no items, ALWAYS a channel, and no cursor.
+    ///   - every value fits — no channel and no cursor.
+    ///   - more remain — the first `limit` values, the channel, and the cursor just after them.
+    ///
+    /// `Cache-Control: no-store` because each request opens its own channel.
+    fn first_answer(
+        &self,
+        values: Vec<serde_json::Value>,
+        limit: Option<u32>,
+        max_limit: Option<u32>,
+    ) -> HttpResponse {
+        let total = values.len();
+        let window = match (limit, max_limit) {
+            (Some(l), Some(m)) => l.min(m) as usize,
+            (Some(l), None) => l as usize,
+            (None, Some(m)) => m as usize,
+            (None, None) => total,
+        };
+        let mut page = crate::wire::WirePage { items: Vec::new(), cursor: None, channel: None, head: None };
+        if limit != Some(0) && window >= total {
+            page.items = values;
+        } else {
+            page.items = values[..window.min(total)].to_vec();
+            let mut table = self.channels.lock().unwrap();
+            let serial = table.next;
+            table.next += 1;
+            let id = format!("{OPENED_CHANNEL_ROOT}{serial}");
+            table.by_id.insert(id.clone(), (serial, values));
+            if limit != Some(0) {
+                page.cursor = Some(opened_cursor(serial, window));
+            }
+            page.channel = Some(WireResourceId { scope: None, id, rev: None });
+        }
+        HttpResponse::json(200, serde_json::to_vec(&page).unwrap()).header("Cache-Control", "no-store")
+    }
+
+    /// `pull` of a channel `enumerate` or `revisions` opened, or `None` when `channel` is not one.
+    ///
+    /// Such a pull carries only a position and a window size. With no `after` it starts at the
+    /// channel's first value; a window carries a `cursor` while the channel continues and none
+    /// once it delivers the last value. These channels have no ordinals, so `from` is refused.
+    fn pull_opened(&self, req: &HttpRequest, channel: &str) -> Option<HttpResponse> {
+        let table = self.channels.lock().unwrap();
+        let (serial, values) = table.by_id.get(channel)?;
+        for k in ["from", "where", "select"] {
+            if req.query.contains_key(k) {
+                return Some(bad_param(
+                    k,
+                    "a pull of this channel carries only `after` and `limit`: the selection was \
+                     fixed when the channel was opened",
+                ));
+            }
+        }
+        let page = match page_from_query(req) {
+            Ok(pg) => pg,
+            Err(resp) => return Some(resp),
+        };
+        // A cursor is bound to its channel, so one minted elsewhere is refused, never read as the
+        // start.
+        let start = match &page.after {
+            None => 0,
+            Some(c) => match read_opened_cursor(c) {
+                Some((s, n)) if s == *serial && n <= values.len() => n,
+                _ => return Some(bad_param("after", "not a cursor of this channel")),
+            },
+        };
+        let end = match page.limit {
+            Some(l) => start.saturating_add(l as usize).min(values.len()),
+            None => values.len(),
+        };
+        let window = crate::wire::WirePage {
+            items: values[start..end].to_vec(),
+            cursor: (end < values.len()).then(|| opened_cursor(*serial, end)),
+            channel: None,
+            head: None,
+        };
+        Some(HttpResponse::json(200, serde_json::to_vec(&window).unwrap()))
     }
 
     /// `GET /{channel}/-/pull` (gastownhall/bdp#649). This binding's only channel is the
@@ -658,6 +770,10 @@ impl<S: BdpScope> Server<S> {
     /// retired → its 410, anything else (nothing there, or a non-channel resource) → 404, per the
     /// 2026-11-26/27 channel rulings.
     async fn do_pull(&self, req: &HttpRequest, channel: &str) -> HttpResponse {
+        // A channel `enumerate` or `revisions` opened is read here; anything else is the scope's.
+        if let Some(resp) = self.pull_opened(req, channel) {
+            return resp;
+        }
         if channel == p::CHANGEFEED_ID {
             return self.do_changes(req).await;
         }
@@ -881,23 +997,44 @@ impl<S: BdpScope> Server<S> {
         if let Err(resp) = self.snapshot_format(req) {
             return resp;
         }
-        let page = match page_from_query(req) {
-            Ok(pg) => pg,
+        for k in ["after", "from"] {
+            if req.query.contains_key(k) {
+                return bad_param(
+                    k,
+                    "`revisions` takes no resume point: continue with `pull` on the channel its \
+                     answer names",
+                );
+            }
+        }
+        let limit = match page_from_query(req) {
+            Ok(pg) => pg.limit,
             Err(resp) => return resp,
         };
-        let limit = page.limit;
         let target = resource_id_from(id, None);
-        match self.scope.revisions(&target, None, page).await {
-            Ok(res) if res.not_implemented => {
-                not_offered("revisions is not implemented by this scope")
+        // A CHANNEL FACTORY, as `enumerate` is: every revision, oldest first, walked to the end of
+        // the store's own windows, then the first answer cut from it.
+        let mut values: Vec<serde_json::Value> = Vec::new();
+        let mut after: Option<p::Cursor> = None;
+        loop {
+            let page = p::Page { after: after.take(), from: None, limit: None };
+            match self.scope.revisions(&target, None, page).await {
+                Ok(res) if res.not_implemented => {
+                    return not_offered("revisions is not implemented by this scope")
+                }
+                Ok(res) => {
+                    let reps = res.value.unwrap_or_default();
+                    let empty = reps.is_empty();
+                    values.extend(reps.iter().map(wire_value));
+                    match res.protocol.cursor {
+                        Some(c) if !empty && res.protocol.head != Some(true) => after = Some(c),
+                        _ => break,
+                    }
+                }
+                Err(e) => return problem_response(&e),
             }
-            Ok(res) => {
-                let reps = res.value.unwrap_or_default();
-                let items: Vec<WireRep> = reps.iter().map(WireRep::from_trait).collect();
-                attach(page_response(items, limit, &res.protocol), &res.protocol)
-            }
-            Err(e) => problem_response(&e),
         }
+        // `RevisionsCaps` carries no `maxLimit`, so only `limit` bounds the first answer.
+        self.first_answer(values, limit, None)
     }
 
     /// `GET /-/export` — the bulk read, served as `application/jsonl` (core.lumen#export).
@@ -1470,47 +1607,21 @@ fn binding_routes(cap: &p::PrimitiveCapabilities) -> bool {
     )
 }
 
-/// Build a `Page` body for a snapshot read.
-///
-/// `head` is false only when a limit was supplied and the items filled it — the conservative rule
-/// export uses, for the same reason: telling a caller it holds the whole set when it holds a prefix
-/// is the error they cannot detect later. `cursor` is `null` once `head`, per rc2's "null/absent
-/// once `head`".
-///
-/// THE CURSOR COMES FROM THE SCOPE, never from this layer. Where the store supplied one in
-/// `protocol.cursor` it is used; where it did not, a truncated page carries `null` rather than a
-/// fabricated value that would resolve to nothing. That `list` supplies none is a real gap, and it
-/// is now VISIBLE as a null cursor on a truncated page — before, there was no envelope to carry it,
-/// so the absence could not be seen at all.
-fn page_response<T: serde::Serialize>(
-    items: Vec<T>,
-    limit: Option<u32>,
-    meta: &p::ProtocolMeta,
-) -> HttpResponse {
-    // THE SCOPE'S OWN `head` WINS where it supplied one, and the limit heuristic is only the
-    // fallback. My first cut used the heuristic unconditionally and it was wrong on the LAST page
-    // of a walk: a final page that exactly fills the limit reports `items.len() < limit` as false,
-    // so `head` said "more remains" at the end and a caller looping on it never terminates.
-    //
-    // inmem and postgres already compute the real answer for `revisions` (whether any row remains
-    // past the last emitted ordinal) and put it in `protocol.head`. Preferring a heuristic over an
-    // authoritative signal that was already in hand is the error here, not the heuristic itself —
-    // which still earns its place for a store that supplies nothing, where a filled limit is the
-    // only evidence available and "assume more" is the safe direction.
-    let head = match meta.head {
-        Some(h) => h,
-        None => match limit {
-            Some(l) => items.len() < l as usize,
-            None => true,
-        },
-    };
-    let cursor = if head {
-        None
-    } else {
-        meta.cursor.as_ref().map(|c| crate::http::b64url_encode(&c.0))
-    };
-    let body = serde_json::to_vec(&crate::wire::WirePage { items, cursor, head }).unwrap();
-    HttpResponse::json(200, body)
+/// A resource in its wire form, as a value an opened channel can hold.
+fn wire_value(rep: &p::Resource) -> serde_json::Value {
+    serde_json::to_value(WireRep::from_trait(rep)).expect("a representation serializes")
+}
+
+/// An opened channel's cursor: its serial and a position, base64url as every cursor is. The serial
+/// is what lets a pull refuse a cursor minted for another channel.
+fn opened_cursor(serial: u64, position: usize) -> String {
+    crate::http::b64url_encode(format!("{serial}.{position}").as_bytes())
+}
+
+/// Unpack [`opened_cursor`], after the base64url layer has been removed.
+fn read_opened_cursor(c: &p::Cursor) -> Option<(u64, usize)> {
+    let (serial, position) = std::str::from_utf8(&c.0).ok()?.split_once('.')?;
+    Some((serial.parse().ok()?, position.parse().ok()?))
 }
 
 /// Attach the `BdpResult` protocol-meta as the D.6 reply-context headers.
@@ -1535,7 +1646,8 @@ fn attach(mut resp: HttpResponse, meta: &p::ProtocolMeta) -> HttpResponse {
 fn changefeed_page<T: serde::Serialize>(items: Vec<T>, meta: &p::ProtocolMeta) -> HttpResponse {
     let cursor = meta.cursor.as_ref().map(|c| crate::http::b64url_encode(&c.0));
     let head = meta.head.unwrap_or(false);
-    let body = serde_json::to_vec(&crate::wire::WirePage { items, cursor, head }).unwrap();
+    let page = crate::wire::WirePage { items, cursor, channel: None, head: Some(head) };
+    let body = serde_json::to_vec(&page).unwrap();
     let mut resp = HttpResponse::json(200, body);
     if let Some(h) = meta.head {
         resp = resp.header("BDP-Head", &h.to_string());

@@ -1361,9 +1361,10 @@ fn print_page(reps: Vec<p::Resource>, meta: &p::ProtocolMeta) -> Result<()> {
             .cursor
             .as_ref()
             .map(|c| bdp_protocol::http::b64url_encode(&c.0)),
+        channel: None,
         // Absent ⇒ `true`: a scope that supplies no `head` emitted no cursor either, so there is
         // nothing to resume from and the window is the whole answer.
-        head: meta.head.unwrap_or(true),
+        head: Some(meta.head.unwrap_or(true)),
     };
     print_json(&page)
 }
@@ -2015,7 +2016,8 @@ fn page_value(reps: Vec<p::Resource>, meta: &p::ProtocolMeta) -> Result<serde_js
     let page = wire::WirePage {
         items: reps.iter().map(wire::WireRep::from_trait).collect::<Vec<_>>(),
         cursor: meta.cursor.as_ref().map(|c| bdp_protocol::http::b64url_encode(&c.0)),
-        head: meta.head.unwrap_or(true),
+        channel: None,
+        head: Some(meta.head.unwrap_or(true)),
     };
     Ok(serde_json::to_value(page)?)
 }
