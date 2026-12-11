@@ -883,6 +883,44 @@ async fn the_export_route_serves_jsonl_and_guards_its_query_string() {
     .await;
 }
 
+/// #814: `where` labels the stream `filtered` (no `partial`); import accepts it, leaves resources
+/// it does not carry alone, and refuses a `projected` stream with 400.
+#[tokio::test]
+async fn export_labels_filtered_and_import_refuses_only_a_projected_stream() {
+    with_raw(|host| async move {
+        assert_eq!(create_proposing(&host, "x1", r#"{"type":"issue","body":{"s":"open"}}"#).await.status, 201);
+        assert_eq!(create_proposing(&host, "x2", r#"{"type":"issue","body":{"s":"done"}}"#).await.status, 201);
+
+        let begin = |bytes: &[u8]| -> Value {
+            serde_json::from_str(std::str::from_utf8(bytes).unwrap().lines().next().unwrap()).unwrap()
+        };
+
+        let whole = raw(&host, "GET", "/-/export", None, "").await;
+        let b = begin(&whole.body);
+        for member in ["filtered", "projected", "partial"] {
+            assert!(b.get(member).is_none(), "a complete export carries no `{member}`: {b}");
+        }
+
+        let where_ = "%5B%7B%22kind%22%3A%22compare%22%2C%22field%22%3A%5B%22body%22%2C%22s%22%5D%2C%22op%22%3A%22eq%22%2C%22value%22%3A%22open%22%7D%5D";
+        let cut = raw(&host, "GET", &format!("/-/export?where={where_}"), None, "").await;
+        assert_eq!(cut.status, 200, "{:?}", cut.json());
+        let b = begin(&cut.body);
+        assert_eq!(b["filtered"], true, "{b}");
+        assert!(b.get("projected").is_none() && b.get("partial").is_none(), "{b}");
+
+        let stream = String::from_utf8(cut.body).unwrap();
+        let r = raw(&host, "POST", "/-/import", Some("application/jsonl"), &stream).await;
+        assert_eq!(r.status, 200, "a filtered stream imports: {:?}", r.json());
+        assert_eq!(raw(&host, "GET", "/x2", None, "").await.status, 200, "import deletes nothing");
+
+        let projected = stream.replacen(r#""filtered":true"#, r#""projected":true"#, 1);
+        assert_ne!(projected, stream);
+        let r = raw(&host, "POST", "/-/import", Some("application/jsonl"), &projected).await;
+        assert_eq!(r.status, 400, "{:?}", r.json());
+    })
+    .await;
+}
+
 /// `/sys/capabilities`, unwrapped to the ADVERTISEMENT BODY — and the envelope asserted on the way.
 ///
 /// The route is a `get`, so its 200 is a `Resource` and the two advertisement levels (`core`,

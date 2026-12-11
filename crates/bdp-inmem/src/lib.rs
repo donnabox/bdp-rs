@@ -1834,14 +1834,15 @@ impl BdpScope for InMemScope {
         // name an addressable root. Faults `invalid-parameter` rather than silently
         // no-matching or falling through to the body.
         filter.validate_roots()?;
-        let partial = export_projection(filter, selector, revisions)?;
+        let (filtered, projected) = export_projection(filter, selector, revisions)?;
         // THEN the capability: a selector is REFUSED, not ignored. This scope advertises
-        // `selector: false`, and an ignored `select` would make the `partial` label above assert a
+        // `selector: false`, and an ignored `select` would make the `projected` label above assert a
         // projection that never happened. Mirrors what `changes` already does.
         reject_unsupported_selector(SelectorSite::Export, selector, &self.capabilities())?;
         let mut out = vec![ExportRecord::Begin(ExportBegin {
             cursor: Cursor(Bytes::from(cur_ord.to_string().into_bytes())),
-            partial,
+            filtered,
+            projected,
         })];
         // AN UNFILTERED HISTORY EXPORT ENUMERATES FROM THE LOG, not from `list`, and that is the
         // difference between a backup and a backup of the survivors. `list` returns LIVE
@@ -1949,9 +1950,8 @@ impl BdpScope for InMemScope {
     ///     invention, so this declines until the semantics are specified.
     async fn import(&self, records: &[ExportRecord], strategy: ImportStrategy)
         -> Result<BdpResult<ImportAck>, BdpError> {
-        // By ruling: a labelled (`partial`) export is not a restore source. The shared
-        // rule, so the three backends cannot drift.
-        reject_partial_restore(records)?;
+        // A projected stream is refused before anything is applied.
+        reject_projected_restore(records)?;
         if strategy.id_root.is_some() {
             // `idRoot` is a caller field this scope does not offer. No smaller stream succeeds —
             // the caller drops `idRoot` — so 400 `invalid-parameter`, not 422 (ea2495c6 + ae703386, PR #460).

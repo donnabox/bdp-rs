@@ -769,29 +769,15 @@ pub enum ExportRecord {
     End(ExportEnd),
 }
 
-/// The other half of the projection ruling: **import refuses a labelled stream as a restore
-/// source** (2026-11-26).
+/// `import` refuses a PROJECTED stream (400): a cut-down record would overwrite the whole resource.
+/// A `filtered` stream is accepted, since each of its records is a whole resource.
 ///
-/// A `partial` export is a projection, and what it omits is invisible from inside it — a reader
-/// cannot tell a scope that held three resources from a projection of a scope that held three
-/// thousand. Importing one would therefore produce a scope that looks complete and is not, which
-/// is the failure the label exists to prevent. So the refusal is on the IMPORT side, where the
-/// damage would be done, rather than on export, where the stream is legitimately useful.
-///
-/// Scans every record rather than only the first: a resumed import re-offers a tail with no
-/// `Begin`, so there is nothing to find there, and a stream carrying a `Begin` anywhere must not
-/// slip the check by not leading with it.
-///
-/// 400, which `import` declares. D.8's 400 row already covers a body that cannot serve the
-/// operation ("a truncated export"), and a labelled projection is that case rather than a limit
-/// (422) or an identity clash (409). NOT 409: whether `import` has a 409 of its own is still
-/// unresolved, and answering under a status that is not yet settled is deliberately avoided here.
-pub fn reject_partial_restore(records: &[ExportRecord]) -> Result<(), BdpError> {
-    if records.iter().any(|r| matches!(r, ExportRecord::Begin(b) if b.partial)) {
+/// Every backend calls this before applying anything.
+pub fn reject_projected_restore(records: &[ExportRecord]) -> Result<(), BdpError> {
+    if records.iter().any(|r| matches!(r, ExportRecord::Begin(b) if b.projected)) {
         return Err(BdpError::Unprocessable(
-            "import: this stream is labelled `partial` — a projected export is not a restore \
-             source, because what it omits cannot be seen from inside it. Re-export without \
-             `where`/`select` to restore."
+            "import: this stream is labelled `projected` — a record cut down by `select` would \
+             overwrite the whole resource. Re-export without `select`."
                 .into(),
         ));
     }
@@ -909,57 +895,35 @@ pub fn reject_unsupported_selector(
     })
 }
 
-/// The export-projection ruling (2026-11-26, option B) in ONE place.
+/// The labelling rule for `export`, in one place for every backend.
 ///
-/// Returns the `partial` label for the stream's [`ExportBegin`], or the refusal when the request
-/// combines a history export with a projection.
-///
-/// - **history + projection → refused.** A narrowed history is not a slice of a backup, it is a
-///   backup missing revisions with nothing in it to say which. Refusing is honest where labelling
-///   would imply the result is usable with care. 400, matching rc2's own treatment of the request
-///   envelope's `filter`/`select`/`from` on export.
-/// - **current-state + projection → `partial: true`.** Still a useful stream (seed a cache, feed an
-///   analysis) and not a restore source, because what it omits is invisible from inside it.
-/// - **no projection → `partial: false`**, for either kind.
-///
-/// IN ONE FUNCTION ON PURPOSE. Three backends implement `export`, and the same rule written three
-/// times is three chances to drift plus three comments that read like three confirmations of one
-/// decision. Here a divergence is a compile error rather than a behaviour difference.
+/// Returns `(filtered, projected)` for the stream's [`ExportBegin`]: `where` narrows the set,
+/// `select` cuts down the records. A history export refuses both (400).
 pub fn export_projection(
     filter: &Filter,
     selector: Option<&Selector>,
     revisions: bool,
-) -> Result<bool, BdpError> {
-    let projected = !filter.0.is_empty() || selector.is_some();
-    if revisions && projected {
+) -> Result<(bool, bool), BdpError> {
+    let filtered = !filter.0.is_empty();
+    let projected = selector.is_some();
+    if revisions && (filtered || projected) {
         return Err(BdpError::Unprocessable(
             "export: a history export (`--revisions`) refuses `where`/`select` — a narrowed \
-             history cannot say which revisions it omitted, so it is neither a backup nor a \
-             labelled projection. Export the history whole, or project the current state."
+             history cannot say which revisions it omitted. Export the history whole, or narrow \
+             the current state."
                 .into(),
         ));
     }
-    Ok(projected)
+    Ok((filtered, projected))
 }
 
 #[derive(Clone, Debug)]
 pub struct ExportBegin {
     pub cursor: Cursor,
-    /// SELF-LABEL: this stream is a PROJECTION, not a faithful snapshot (2026-11-26,
-    /// projection option B).
-    ///
-    /// `true` when a current-state export was narrowed by the op's own `where`/`select`. Such a
-    /// stream is useful — a slice to seed a cache, feed an analysis, hand to another tool — and it
-    /// is NOT a restore source, because what it omits is invisible from inside it: a reader cannot
-    /// tell a scope that held three resources from a projection of a scope that held three
-    /// thousand. The label is the only thing that can carry that, so it rides the stream rather
-    /// than the request that produced it, and [`BdpScope::import`] refuses a labelled stream.
-    ///
-    /// A HISTORY export is never partial: `where`/`select` are refused outright there rather than
-    /// labelled, because a narrowed history is not a slice of a backup, it is a backup missing
-    /// revisions with nothing to say which. Refusing is the honest answer where labelling would
-    /// imply the result is usable with care.
-    pub partial: bool,
+    /// `where` narrowed the resource set; every record is still a whole resource.
+    pub filtered: bool,
+    /// `select` cut the records down; [`BdpScope::import`] refuses such a stream.
+    pub projected: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -1999,7 +1963,7 @@ mod tests {
     use super::*;
 
     fn begin() -> ExportRecord {
-        ExportRecord::Begin(ExportBegin { cursor: Cursor(Bytes::from_static(b"cut-1")), partial: false })
+        ExportRecord::Begin(ExportBegin { cursor: Cursor(Bytes::from_static(b"cut-1")), filtered: false, projected: false })
     }
 
     fn end(count: u64) -> ExportRecord {
@@ -2138,85 +2102,41 @@ mod tests {
         assert!(!ack.complete, "ExportEnd was not consumed on this call");
     }
 
-    /// `export_projection` CARRIES A RULING AND HAD NO DIRECT TEST — three callers, pinned
-    /// through ONE of them.
-    ///
-    /// THE FIRST VERSION OF THIS COMMENT SAID "zero coverage", AND THAT WAS WRONG. The ruling's
-    /// BEHAVIOUR is covered end to end, in `bdp-inmem`'s own tests: a filtered current-state export
-    /// is asserted `partial`, a history export refuses both narrowings, an unnarrowed export is
-    /// asserted NOT labelled, and `import` is shown refusing the labelled stream. What was missing
-    /// is narrower and still worth closing — the shared FUNCTION had no test of its own, so pg's
-    /// and fs's use of it rested entirely on inmem's behavioural arms. The whole point of putting
-    /// the rule in one function is that a divergence becomes a compile error rather than a
-    /// behaviour difference; a helper pinned through only one of its three callers gives that up
-    /// halfway.
-    ///
-    /// Found by measuring reachability rather than reading the call site. Every backend here
-    /// advertises `ExportCaps { selector: false }` and runs `reject_unsupported_selector` right
-    /// after this function, so the SELECTOR argument is refused before it can reach anything
-    /// downstream: `self.get(rid, selector)` in all three exports is a provably-`None` argument
-    /// today. That made me call this function's `partial` arm unreachable — and it is not, because
-    /// `projected` is `filter OR selector` and a non-empty FILTER reaches it with nothing refusing
-    /// it. The dead half is the selector; the live half is the filter.
-    ///
-    /// WHICH ALSO SETTLES WHAT `partial` MEANS, and it is not what I first assumed. A filtered
-    /// current-state export emits FULL records and is still `partial: true` — because the flag
-    /// describes the STREAM's completeness (it omits resources, so it is not a restore source),
-    /// not the records' shape. "A complete payload labelled partial" is therefore not a defect
-    /// here; it is the flag working.
-    ///
-    /// The ruling, 2026-11-26 (option B), is what the first arm enforces: history + any
-    /// narrowing is REFUSED rather than labelled, because a narrowed history cannot say which
-    /// revisions it omitted. Both narrowings must refuse, which is the pairing a test over one of
-    /// them would miss.
+    /// A history export refuses either narrowing; a current-state export labels each one
+    /// separately.
     #[test]
-    fn the_export_projection_ruling_refuses_a_narrowed_history_and_labels_a_narrowed_snapshot() {
+    fn export_labels_filtered_and_projected_separately_and_refuses_a_narrowed_history() {
         let sel = Selector(RawJson(Bytes::from_static(b"[]")));
         let none = Filter::default();
         let some = Filter(vec![ListCondition::Has { field: FieldPath(vec!["body".into()]) }]);
 
-        // ---- history (`revisions: true`): every narrowing refuses, by EITHER route ----
-        match export_projection(&some, None, true) {
-            Err(BdpError::Unprocessable(_)) => {}
-            other => panic!("history + filter must refuse; got {other:?}"),
+        for (f, s) in [(&some, None), (&none, Some(&sel)), (&some, Some(&sel))] {
+            match export_projection(f, s, true) {
+                Err(BdpError::Unprocessable(_)) => {}
+                other => panic!("a narrowed history must refuse; got {other:?}"),
+            }
         }
-        match export_projection(&none, Some(&sel), true) {
-            Err(BdpError::Unprocessable(_)) => {}
-            other => panic!("history + selector must refuse; got {other:?}"),
-        }
-        // BOTH AT ONCE still refuses — not an arm anyone would write, but the `||` makes the two
-        // routes indistinguishable here and a reader should not have to work out whether the pair
-        // short-circuits into something else.
-        match export_projection(&some, Some(&sel), true) {
-            Err(BdpError::Unprocessable(_)) => {}
-            other => panic!("history + both must refuse; got {other:?}"),
-        }
-        // A WHOLE history is the point of the op and must NOT refuse. Without this arm the three
-        // above are satisfied by a function that refuses every history export.
-        assert_eq!(
-            export_projection(&none, None, true).expect("a whole history export is the backup case"),
-            false,
-            "an unnarrowed history is not partial"
-        );
+        assert_eq!(export_projection(&none, None, true).unwrap(), (false, false));
 
-        // ---- current state: narrowing is LABELLED, not refused ----
-        assert_eq!(
-            export_projection(&some, None, false).expect("a filtered snapshot is allowed"),
-            true,
-            "a filtered current-state export omits RESOURCES, so the stream is partial"
-        );
-        assert_eq!(
-            export_projection(&none, Some(&sel), false).expect("a projected snapshot is allowed"),
-            true,
-            "a projected current-state export omits FIELDS, so the stream is partial"
-        );
-        // The control, and it is what stops every assertion above passing on a function that
-        // returns `true` unconditionally.
-        assert_eq!(
-            export_projection(&none, None, false).expect("an unnarrowed snapshot is allowed"),
-            false,
-            "a whole current-state export is not partial"
-        );
+        assert_eq!(export_projection(&some, None, false).unwrap(), (true, false));
+        assert_eq!(export_projection(&none, Some(&sel), false).unwrap(), (false, true));
+        assert_eq!(export_projection(&some, Some(&sel), false).unwrap(), (true, true));
+        assert_eq!(export_projection(&none, None, false).unwrap(), (false, false));
+    }
+
+    #[test]
+    fn restore_refuses_a_projected_stream_and_accepts_a_filtered_one() {
+        let begin = |filtered, projected| {
+            vec![ExportRecord::Begin(ExportBegin {
+                cursor: Cursor(Bytes::from_static(b"cut-1")),
+                filtered,
+                projected,
+            })]
+        };
+        assert!(reject_projected_restore(&begin(false, false)).is_ok());
+        assert!(reject_projected_restore(&begin(true, false)).is_ok());
+        assert!(reject_projected_restore(&begin(false, true)).is_err());
+        assert!(reject_projected_restore(&begin(true, true)).is_err());
     }
 
     /// THE REFUSAL FOLLOWS THE ADVERTISEMENT, which is the whole point of #461 giving `ExportCaps`

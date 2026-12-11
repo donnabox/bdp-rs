@@ -2074,10 +2074,12 @@ pub struct WireExportBegin {
     pub scope: String,
     /// The cut, base64url as every `Cursor` is on this wire.
     pub cursor: String,
-    /// `true` iff this stream is a projection and therefore not a restore source (ruled
-    /// 2026-11-26). Omitted when false so an unlabelled stream stays byte-identical to rc2's.
+    /// `where` narrowed the set. Omitted when false.
     #[serde(skip_serializing_if = "std::ops::Not::not", default)]
-    pub partial: bool,
+    pub filtered: bool,
+    /// `select` cut the records down; not importable. Omitted when false.
+    #[serde(skip_serializing_if = "std::ops::Not::not", default)]
+    pub projected: bool,
 }
 
 /// The closing line — `core.lumen#ExportEnd`.
@@ -2164,7 +2166,8 @@ impl WireExportRecord {
                 kind: BeginKind::ExportBegin,
                 scope: scope_base.to_string(),
                 cursor: crate::http::b64url_encode(&b.cursor.0),
-                partial: b.partial,
+                filtered: b.filtered,
+                projected: b.projected,
             }),
             p::ExportRecord::Record(res) => Self::Record(WireRep::from_trait(res)),
             p::ExportRecord::End(e) => {
@@ -2182,7 +2185,8 @@ impl WireExportRecord {
                 cursor: p::Cursor(Bytes::from(
                     crate::http::b64url_decode(&b.cursor).unwrap_or_default(),
                 )),
-                partial: b.partial,
+                filtered: b.filtered,
+                projected: b.projected,
             }),
             Self::Record(rep) => p::ExportRecord::Record(rep.to_trait()),
             Self::End(e) => p::ExportRecord::End(p::ExportEnd { count: e.count }),
@@ -3255,7 +3259,7 @@ mod tests {
     fn export_stream() -> Vec<p::ExportRecord> {
         vec![
             p::ExportRecord::Begin(p::ExportBegin {
-                cursor: p::Cursor(Bytes::from_static(b"cut-7")), partial: false }),
+                cursor: p::Cursor(Bytes::from_static(b"cut-7")), filtered: false, projected: false }),
             p::ExportRecord::Record(sample()),
             p::ExportRecord::End(p::ExportEnd { count: 1 }),
         ]

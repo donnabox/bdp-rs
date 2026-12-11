@@ -508,12 +508,12 @@ async fn list_unadvertised_condition_is_limit_exceeded() {
 ///
 /// WHAT BREAKS IF SOMEONE FLIPS THE FLAG, and it is worse than a silent drop:
 ///   1. `reject_unsupported_selector` returns Ok, so the selector is accepted;
-///   2. `export_projection` computes `projected` from `selector.is_some()` (primitives:705) —
-///      PRESENCE, not projection — so the stream is labelled `partial: true`;
+///   2. `export_projection` computes `projected` from `selector.is_some()` —
+///      PRESENCE, not projection — so the stream is labelled `projected: true`;
 ///   3. nothing projects, so the records are complete representations;
-///   4. `reject_partial_restore` then refuses that stream as a restore source.
+///   4. `reject_projected_restore` then refuses that stream as a restore source.
 /// The result is an export that LIES about being projected and is rejected as a backup for it.
-/// `export`'s own comment says an ignored `select` "would make the `partial` label assert a
+/// `export`'s own comment says an ignored `select` "would make the `projected` label assert a
 /// projection that never happened" — the guard prevents that only while this value stays false.
 ///
 /// So this asserts a CONFIGURATION, deliberately, and it is meant to fail the day someone
@@ -533,7 +533,7 @@ async fn export_selector_stays_unadvertised_while_nothing_projects() {
     assert!(
         !ex.selector,
         "ExportCaps.selector is advertised TRUE but nothing in this workspace projects: a \
-         selector would be accepted, the stream labelled `partial: true` by presence alone, and \
+         selector would be accepted, the stream labelled `projected: true` by presence alone, and \
          the unprojected result then refused as a restore source. Implement projection (and make \
          `get` read its selector) before advertising it."
     );
@@ -979,16 +979,10 @@ async fn a_patch_that_closes_a_cycle_faults_409_and_a_well_formed_one_does_not()
     assert_eq!(s.edges_from("Z"), vec![("dependsOn".to_string(), "A".to_string(), "dependsOn".to_string())]);
 }
 
-/// THE EXPORT-PROJECTION RULING (option B), all three behaviours with the arms
-/// that stop the test passing for the wrong reason.
-///
-/// A history export refuses `where`/`select`; a projected current-state export self-labels
-/// `partial`; and import refuses a labelled stream as a restore source. Each is paired with its
-/// negative: an unprojected history export must SUCCEED (so the refusal is not blanket), an
-/// unprojected current-state export must be UNLABELLED (so the label is not always on), and an
-/// unlabelled stream must IMPORT (so the guard is not refusing everything).
+/// A history export refuses `where`/`select`; a `where` export is labelled `filtered`; and
+/// import accepts that stream without touching resources it does not carry.
 #[tokio::test]
-async fn export_projection_option_b_refuses_history_labels_current_and_blocks_restore() {
+async fn export_labels_filtered_and_a_filtered_stream_imports_without_deleting() {
     let s = scope();
     s.put(ResourceId::head(Scope::This, Id("a".into())), body("Task", r#"{"status":"open"}"#), Guards::default()).await.unwrap();
     s.put(ResourceId::head(Scope::This, Id("b".into())), body("Task", r#"{"status":"done"}"#), Guards::default()).await.unwrap();
@@ -1017,27 +1011,14 @@ async fn export_projection_option_b_refuses_history_labels_current_and_blocks_re
 
     // ...and an UNPROJECTED history export still works, so the refusal is not blanket.
     let hist = s.export(&Filter::default(), None, true, Page::default()).await.unwrap().value.unwrap();
-    assert!(!begin_of(&hist).partial, "a whole history export is never partial");
+    let h = begin_of(&hist);
+    assert!(!h.filtered && !h.projected, "a whole history export carries neither label");
 
-    // 2. CURRENT-STATE + projection → self-labelled.
+    // 2. CURRENT-STATE + where → `filtered`.
     let proj = s.export(&projection, None, false, Page::default()).await.unwrap().value.unwrap();
-    assert!(begin_of(&proj).partial, "a projected current-state export must self-label partial");
-    // `select` ALONE: on THIS scope the ruling's label rule is unreachable, because the scope
-    // advertises `ExportCaps.selector: false` and therefore refuses a selector rather than
-    // ignoring it — at **400 `invalid-parameter`** since #461, not the
-    // `limit-exceeded`/422 this first raised. A selector is a read PARAMETER, so an unsupported
-    // one is a parameter fault; `capability-not-supported` and its 405 are operation-level, which
-    // is the same capability-scope test that settled `/bdp/openapi`. A 400-vs-405
-    // confirm is pending, and both candidates differ from 422 in the same direction.
-    //
-    // This assertion used to require `partial` here, and it was WRONG — found by measurement after
-    // a measurement that was itself wrong. The backend silently dropped the selector, so the
-    // stream came back with every body member intact and marked `partial`: the label asserted a
-    // projection that had not happened. Two separate things were conflated, and this arm now keeps
-    // them apart:
-    //   * the LABEL rule is the spec's — a projected current-state export self-labels;
-    //   * whether this scope CAN project is its own advertisement, and it says no.
-    // A scope advertising `selector: true` would label; one advertising false must refuse.
+    let p = begin_of(&proj);
+    assert!(p.filtered && !p.projected, "a `where` export is filtered, not projected: {p:?}");
+    // This scope advertises `ExportCaps.selector: false`, so `select` is refused.
     let refused = s.export(&Filter::default(), Some(&select), false, Page::default()).await;
     assert!(
         matches!(refused, Err(BdpError::InvalidParameter { ref param, .. }) if param == "select"),
@@ -1047,19 +1028,26 @@ async fn export_projection_option_b_refuses_history_labels_current_and_blocks_re
 
     // ...and an unprojected one is NOT labelled, so the label is not always on.
     let whole = s.export(&Filter::default(), None, false, Page::default()).await.unwrap().value.unwrap();
-    assert!(!begin_of(&whole).partial, "an unprojected export must not be labelled");
+    let w = begin_of(&whole);
+    assert!(!w.filtered && !w.projected, "an unnarrowed export must not be labelled");
 
-    // 3. IMPORT refuses the labelled stream, and accepts the unlabelled one.
+    // 3. IMPORT accepts the filtered stream and leaves `b`, which it does not carry, alone.
+    s.import(&proj, ImportStrategy::default()).await.unwrap();
+    s.get(&ResourceId::head(Scope::This, Id("b".into())), None)
+        .await
+        .expect("a resource absent from the stream must survive an import");
+
+    // ...and refuses a stream labelled `projected`, before applying anything.
+    let mut cut = whole.clone();
+    cut[0] = ExportRecord::Begin(ExportBegin { projected: true, ..begin_of(&whole) });
     let fresh = scope();
-    let refused = fresh.import(&proj, ImportStrategy::default()).await;
+    let refused = fresh.import(&cut, ImportStrategy::default()).await;
     assert!(
         matches!(refused, Err(BdpError::Unprocessable(_))),
-        "import must refuse a labelled stream as a restore source; got {refused:?}"
+        "import must refuse a projected stream; got {refused:?}"
     );
-    fresh
-        .import(&whole, ImportStrategy::default())
-        .await
-        .expect("an unlabelled export must still import");
+    assert!(fresh.get(&ResourceId::head(Scope::This, Id("a".into())), None).await.is_err());
+    fresh.import(&whole, ImportStrategy::default()).await.unwrap();
 }
 
 /// A FIELD PATH'S FIRST SEGMENT MUST NAME AN ADDRESSABLE ROOT, and the pair of arms is the point.
