@@ -991,6 +991,61 @@ async fn the_remote_client_carries_revive() {
     .await;
 }
 
+/// #800: `{"kind":"not","condition":…}` on enumerate `where`, export `where` and `precondition`.
+/// `not` over an absent member matches.
+#[tokio::test]
+async fn the_not_condition_applies_wherever_a_filter_does() {
+    with_raw(|host| async move {
+        for (id, b) in [("yes", r#"{"pinned":true}"#), ("no", r#"{"pinned":false}"#), ("unset", "{}")] {
+            let rep = format!(r#"{{"type":"issue","body":{b}}}"#);
+            assert_eq!(create_proposing(&host, id, &rep).await.status, 201);
+        }
+        let not_pinned = bdp_protocol::http::pct_encode(
+            r#"[{"kind":"not","condition":{"kind":"compare","field":["body","pinned"],"op":"eq","value":true}}]"#,
+        );
+
+        let caps = raw(&host, "GET", "/sys/capabilities", None, "").await.json();
+        let kinds = advertisement(&caps)["core"]["enumerate"]["conditions"].clone();
+        assert!(kinds.as_array().unwrap().iter().any(|k| k == "not"), "{kinds}");
+
+        let r = raw(&host, "GET", &format!("/-/enumerate?where={not_pinned}"), None, "").await;
+        assert_eq!(r.status, 200, "{:?}", r.json());
+        let mut ids: Vec<String> = r.json()["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["id"]["id"].as_str().unwrap().to_string())
+            .collect();
+        ids.sort();
+        assert_eq!(ids, ["no", "unset"]);
+
+        let r = raw(&host, "GET", &format!("/-/export?where={not_pinned}"), None, "").await;
+        assert_eq!(r.status, 200);
+        let text = String::from_utf8(r.body).unwrap();
+        assert!(text.contains(r#""count":2"#), "{text}");
+
+        let patch = |id: &str| {
+            let target = format!("/{id}?precondition={not_pinned}");
+            let host = host.clone();
+            async move {
+                raw(&host, "PATCH", &target, Some("application/json-patch+json"),
+                    r#"[{"op":"add","path":"/body/seen","value":true}]"#).await
+            }
+        };
+        assert_eq!(patch("unset").await.status, 200);
+        let r = patch("yes").await;
+        assert_eq!((r.status, r.code().as_str()), (412, "precondition-failed"));
+
+        // The roots rule reaches inside `not`.
+        let bad = bdp_protocol::http::pct_encode(
+            r#"[{"kind":"not","condition":{"kind":"has","field":["nonsense"]}}]"#,
+        );
+        let r = raw(&host, "GET", &format!("/-/enumerate?where={bad}"), None, "").await;
+        assert_eq!((r.status, r.code().as_str()), (400, "invalid-parameter"));
+    })
+    .await;
+}
+
 /// `/sys/capabilities`, unwrapped to the ADVERTISEMENT BODY — and the envelope asserted on the way.
 ///
 /// The route is a `get`, so its 200 is a `Resource` and the two advertisement levels (`core`,

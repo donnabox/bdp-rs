@@ -529,6 +529,8 @@ pub enum WireCondition {
     Excludes { field: Vec<String>, value: serde_json::Value },
     #[serde(rename = "isType")]
     IsType { r#type: String, exact: bool },
+    #[serde(rename = "not")]
+    Not { condition: Box<WireCondition> },
 }
 
 fn op_str(op: p::CompareOp) -> &'static str {
@@ -603,6 +605,9 @@ impl WireCondition {
             C::IsType { r#type, exact } => {
                 WireCondition::IsType { r#type: r#type.0.clone(), exact: *exact }
             }
+            C::Not { condition } => {
+                WireCondition::Not { condition: Box::new(WireCondition::from_trait(condition)) }
+            }
         }
     }
 
@@ -636,6 +641,9 @@ impl WireCondition {
             }
             WireCondition::IsType { r#type, exact } => {
                 C::IsType { r#type: p::RelativeId(r#type), exact }
+            }
+            WireCondition::Not { condition } => {
+                C::Not { condition: Box::new(condition.into_trait()?) }
             }
         })
     }
@@ -1100,6 +1108,7 @@ fn condition_to_str(c: &p::ConditionKind) -> &'static str {
         K::ContainsAny => "containsAny",
         K::Excludes => "excludes",
         K::IsType => "isType",
+        K::Not => "not",
     }
 }
 
@@ -1114,6 +1123,7 @@ fn condition_from_str(s: &str) -> Option<p::ConditionKind> {
         "containsAny" => K::ContainsAny,
         "excludes" => K::Excludes,
         "isType" => K::IsType,
+        "not" => K::Not,
         _ => return None, // an unknown condition kind: drop it rather than invent one
     })
 }

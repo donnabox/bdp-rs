@@ -1067,3 +1067,23 @@ fn revive_is_advertised_false_and_refused() {
         "got {got:?}"
     );
 }
+
+#[test]
+fn not_matches_where_the_inner_condition_does_not() {
+    let dir = tmp();
+    let s = scope(&dir);
+    for (id, b) in [("yes", json!({"pinned": true})), ("no", json!({"pinned": false})), ("unset", json!({}))] {
+        block_on(s.put(rid(id), body("note", b, json!({})), Guards::default())).unwrap();
+    }
+    let not_pinned = Filter(vec![ListCondition::Not {
+        condition: Box::new(ListCondition::Compare {
+            field: FieldPath(vec!["body".into(), "pinned".into()]),
+            op: CompareOp::Eq,
+            value: RawJson(Bytes::from_static(b"true")),
+        }),
+    }]);
+    let hits = block_on(s.list(&not_pinned, None, Page::default())).unwrap().value.unwrap();
+    let mut ids: Vec<&str> = hits.iter().map(|r| r.id.id.0.as_ref()).collect();
+    ids.sort();
+    assert_eq!(ids, ["no", "unset"]);
+}

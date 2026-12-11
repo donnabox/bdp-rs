@@ -33,7 +33,10 @@ pub fn matches(doc: &Value, filter: &Filter) -> Result<bool, String> {
 /// string for the first offending condition, else `None`. Checked up front so the verdict does not
 /// depend on whether any stored resource happens to match the field.
 pub fn unsupported_condition(filter: &Filter) -> Option<String> {
-    for cond in &filter.0 {
+    for mut cond in &filter.0 {
+        while let ListCondition::Not { condition } = cond {
+            cond = condition;
+        }
         if let ListCondition::Matches { using: MatchKind::Regex, .. } = cond {
             return Some(
                 "list condition `Matches` uses the Regex matcher, which is not in the advertised \
@@ -80,6 +83,7 @@ fn eval(doc: &Value, cond: &ListCondition) -> Result<bool, String> {
             Ok(!contains(lookup(doc, field), &needle))
         }
         ListCondition::IsType { r#type, exact } => Ok(is_type(doc, r#type, *exact)),
+        ListCondition::Not { condition } => Ok(!eval(doc, condition)?),
     }
 }
 

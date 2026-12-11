@@ -456,7 +456,11 @@ impl Filter {
     /// `?where=`, `export`'s `where`, and the write guard's `?precondition=` — which is the same
     /// scope-wide reading that makes `ListCaps.conditions` the single Filter advertisement.
     pub fn validate_roots(&self) -> Result<(), BdpError> {
-        for cond in &self.0 {
+        for mut cond in &self.0 {
+            // `not` has the roots of whatever it wraps.
+            while let ListCondition::Not { condition } = cond {
+                cond = condition;
+            }
             let field = match cond {
                 ListCondition::Compare { field, .. }
                 | ListCondition::Matches { field, .. }
@@ -473,6 +477,7 @@ impl Filter {
                 // I had not accounted for (`Contains`/`ContainsAny`/`Excludes`) precisely because
                 // the match is exhaustive — keep it that way.
                 ListCondition::IsType { .. } => continue,
+                ListCondition::Not { .. } => unreachable!("unwrapped above"),
             };
             match field.0.first() {
                 Some(seg) if ADDRESSABLE_ROOTS.contains(&seg.as_str()) => {}
@@ -512,6 +517,8 @@ pub enum ListCondition {
     ContainsAny { field: FieldPath, values: Vec<RawJson> },
     Excludes { field: FieldPath, value: RawJson },
     IsType { r#type: RelativeId, exact: bool },
+    /// Matches exactly when `condition` does not, so `not` over an absent member matches.
+    Not { condition: Box<ListCondition> },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1359,7 +1366,7 @@ pub struct ListCaps {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ConditionKind { Compare, Matches, Has, Missing, Contains, ContainsAny, Excludes, IsType }
+pub enum ConditionKind { Compare, Matches, Has, Missing, Contains, ContainsAny, Excludes, IsType, Not }
 
 #[derive(Clone, Debug, Default)]
 pub struct ChangesCaps { pub sse: bool, pub jsonl: bool, pub filter: bool, pub selector: bool }

@@ -944,6 +944,10 @@ fn list_condition_sql(cond: &ListCondition, params: &mut Vec<String>) -> Result<
             let (col, path) = pg_path(field);
             format!("({col} #> '{path}') is null")
         }
+        // An absent member makes the inner SQL NULL, which is a no-match, so `not` must match it.
+        ListCondition::Not { condition } => {
+            format!("not coalesce(({}), false)", list_condition_sql(condition, params)?)
+        }
         ListCondition::IsType { r#type, exact } => {
             let t = r#type.0.clone();
             if *exact {
@@ -1156,6 +1160,7 @@ impl BdpScope for PgScope {
                     ConditionKind::Has,
                     ConditionKind::Missing,
                     ConditionKind::IsType,
+                    ConditionKind::Not,
                 ],
                 selector: false,
                 sort: false,
@@ -2037,6 +2042,31 @@ mod tests {
         }]);
         let hits = s.list(&by_inception, None, Page::default()).await.unwrap().value.unwrap();
         assert_eq!(hits.len(), 1);
+    }
+
+    /// `not` over an absent member matches: the inner SQL is NULL there, not false.
+    #[tokio::test]
+    async fn not_matches_where_the_inner_condition_does_not() {
+        let s = scope().await;
+        for (id, b) in [("yes", r#"{"pinned":true}"#), ("no", r#"{"pinned":false}"#), ("unset", "{}")] {
+            s.put(ResourceId::head(Scope::This, Id(id.into())), body("Task", b), Guards::default()).await.unwrap();
+        }
+        let not_pinned = Filter(vec![ListCondition::Not {
+            condition: Box::new(ListCondition::Compare {
+                field: FieldPath(vec!["body".into(), "pinned".into()]),
+                op: CompareOp::Eq,
+                value: RawJson(Bytes::from_static(b"true")),
+            }),
+        }]);
+        let hits = s.list(&not_pinned, None, Page::default()).await.unwrap().value.unwrap();
+        let mut ids: Vec<&str> = hits.iter().map(|r| r.id.id.0.as_ref()).collect();
+        ids.sort();
+        assert_eq!(ids, ["no", "unset"]);
+
+        let guard = Guards { precondition: Some(not_pinned), ..Default::default() };
+        let yes = ResourceId::head(Scope::This, Id("yes".into()));
+        let got = s.put(yes, body("Task", r#"{"n":1}"#), guard).await;
+        assert!(matches!(got, Err(BdpError::PreconditionFailed { .. })), "got {got:?}");
     }
 
     /// 0.2.3 guard: `ifAbsent` (`If-None-Match: *`) is create-if-absent, faulting with the SAME code

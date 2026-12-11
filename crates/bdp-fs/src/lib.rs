@@ -88,7 +88,7 @@ impl BdpScope for FsScope {
             PrimitiveCapabilities::Resolve(ResolveCaps { selector: false, max_batch: None }),
             PrimitiveCapabilities::List(ListCaps {
                 // Matches supports Substring + Glob (not Regex); IsType is kind-equality only.
-                conditions: vec![Compare, Matches, Has, Missing, Contains, ContainsAny, Excludes, IsType],
+                conditions: vec![Compare, Matches, Has, Missing, Contains, ContainsAny, Excludes, IsType, Not],
                 selector: false,
                 sort: false,
                 max_limit: None,

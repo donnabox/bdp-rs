@@ -1027,6 +1027,7 @@ fn matches_condition(
             matches!(field_value(row, props, meta, field).and_then(|v| text_of(&v)), Some(t) if !t.is_empty())
         }
         ListCondition::Missing { field } => field_value(row, props, meta, field).and_then(|v| text_of(&v)).is_none(),
+        ListCondition::Not { condition } => !matches_condition(row, props, meta, condition)?,
         ListCondition::IsType { r#type, exact } => {
             let t = &r#type.0;
             if *exact {
@@ -1388,6 +1389,7 @@ impl BdpScope for InMemScope {
                     ConditionKind::Has,
                     ConditionKind::Missing,
                     ConditionKind::IsType,
+                    ConditionKind::Not,
                 ],
                 selector: false,
                 sort: false,
