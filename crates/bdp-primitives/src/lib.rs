@@ -468,29 +468,9 @@ impl Filter {
     /// `?where=`, `export`'s `where`, and the write guard's `?precondition=` — which is the same
     /// scope-wide reading that makes `ListCaps.conditions` the single Filter advertisement.
     pub fn validate_roots(&self) -> Result<(), BdpError> {
-        for mut cond in &self.0 {
-            // `not` has the roots of whatever it wraps.
-            while let ListCondition::Not { condition } = cond {
-                cond = condition;
-            }
-            let field = match cond {
-                ListCondition::Compare { field, .. }
-                | ListCondition::Matches { field, .. }
-                | ListCondition::Has { field }
-                | ListCondition::Missing { field }
-                | ListCondition::Contains { field, .. }
-                | ListCondition::ContainsAny { field, .. }
-                | ListCondition::Excludes { field, .. } => field,
-                // `IsType` names a TYPE, not a field path, so it has no root to validate.
-                //
-                // Enumerated rather than caught with `_`: a catch-all here would silently skip
-                // validation for any condition kind added later, which is the same shape as the
-                // silent options this ruling exists to remove. The compiler found three variants
-                // I had not accounted for (`Contains`/`ContainsAny`/`Excludes`) precisely because
-                // the match is exhaustive — keep it that way.
-                ListCondition::IsType { .. } => continue,
-                ListCondition::Not { .. } => unreachable!("unwrapped above"),
-            };
+        for cond in &self.0 {
+            // `is-type` names a TYPE, not a field path, so it has no root to validate.
+            let Some(field) = cond.field() else { continue };
             match field.0.first() {
                 Some(seg) if ADDRESSABLE_ROOTS.contains(&seg.as_str()) => {}
                 Some(seg) => {
@@ -531,6 +511,57 @@ pub enum ListCondition {
     IsType { r#type: TypeRef, r#match: TypeMatch },
     /// Matches exactly when `condition` does not, so `not` over an absent member matches.
     Not { condition: Box<ListCondition> },
+    /// `condition` reads `authority` as the scope at `base` SERVES it (see [`served_scope`]).
+    /// A server adds this around a filter it received; it has no wire form of its own.
+    ServedFrom { base: String, condition: Box<ListCondition> },
+}
+
+impl ListCondition {
+    /// The condition inside any `not` and `served-from` wrappers.
+    pub fn innermost(&self) -> &ListCondition {
+        match self {
+            ListCondition::Not { condition } | ListCondition::ServedFrom { condition, .. } => {
+                condition.innermost()
+            }
+            other => other,
+        }
+    }
+
+    /// The field this condition reads. `is-type` names a type instead.
+    pub fn field(&self) -> Option<&FieldPath> {
+        match self.innermost() {
+            ListCondition::Compare { field, .. }
+            | ListCondition::Matches { field, .. }
+            | ListCondition::Has { field }
+            | ListCondition::Missing { field }
+            | ListCondition::Contains { field, .. }
+            | ListCondition::ContainsAny { field, .. }
+            | ListCondition::Excludes { field, .. } => Some(field),
+            ListCondition::IsType { .. }
+            | ListCondition::Not { .. }
+            | ListCondition::ServedFrom { .. } => None,
+        }
+    }
+}
+
+/// Whether a string is an absolute URI: it starts with a scheme (`https:`, `urn:`, `tag:`, ...).
+pub fn is_absolute_uri(s: &str) -> bool {
+    s.split_once(':').is_some_and(|(scheme, _)| {
+        scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+            && scheme.chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
+    })
+}
+
+/// The `scope` an authority is served with by the scope at `base`, given its STORED scope. No scope,
+/// or a bare scope id, is this scope. An absolute one is served exactly as written.
+pub fn served_scope<'a>(stored: Option<&'a str>, base: &'a str) -> &'a str {
+    match stored {
+        // How the stores spell the `"uri"` arm.
+        Some("WEB") => "uri",
+        Some("uri") => "uri",
+        Some(s) if is_absolute_uri(s) => s,
+        _ => base,
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

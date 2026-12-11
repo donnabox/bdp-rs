@@ -8,6 +8,7 @@
 use std::cmp::Ordering;
 
 use bdp_primitives::{
+    served_scope,
     CompareOp, FieldPath, ListCondition, Filter, MatchKind, Scope, TypeMatch, TypeRef,
 };
 use crate::util::scope_key;
@@ -35,11 +36,8 @@ pub fn matches(doc: &Value, filter: &Filter) -> Result<bool, String> {
 /// string for the first offending condition, else `None`. Checked up front so the verdict does not
 /// depend on whether any stored resource happens to match the field.
 pub fn unsupported_condition(filter: &Filter) -> Option<String> {
-    for mut cond in &filter.0 {
-        while let ListCondition::Not { condition } = cond {
-            cond = condition;
-        }
-        if let ListCondition::Matches { using: MatchKind::Regex, .. } = cond {
+    for cond in &filter.0 {
+        if let ListCondition::Matches { using: MatchKind::Regex, .. } = cond.innermost() {
             return Some(
                 "list condition `Matches` uses the Regex matcher, which is not in the advertised \
                  set (fs advertises Substring + Glob)"
@@ -88,6 +86,14 @@ fn eval(doc: &Value, cond: &ListCondition) -> Result<bool, String> {
         }
         ListCondition::IsType { r#type, r#match } => Ok(is_type(doc, r#type, *r#match)),
         ListCondition::Not { condition } => Ok(!eval(doc, condition)?),
+        ListCondition::ServedFrom { base, condition } => {
+            let mut served = doc.clone();
+            if let Some(a) = served.get_mut("authority").and_then(Value::as_object_mut) {
+                let scope = served_scope(a.get("scope").and_then(Value::as_str), base).to_string();
+                a.insert("scope".into(), Value::String(scope));
+            }
+            eval(&served, condition)
+        }
     }
 }
 

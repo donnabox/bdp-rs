@@ -119,7 +119,7 @@ impl WireResourceId {
     pub fn from_authority(r: &p::ResourceId) -> Self {
         let mut wire = Self::from_trait(r);
         if let p::Scope::Named(n) = &r.scope {
-            if n.0.contains("://") {
+            if p::is_absolute_uri(&n.0) {
                 wire.scope = Some(n.0.to_string());
             }
         }
@@ -654,6 +654,8 @@ impl WireCondition {
             C::Not { condition } => {
                 WireCondition::Not { condition: Box::new(WireCondition::from_trait(condition)) }
             }
+            // No wire form: whoever receives the condition resolves it against their own URL.
+            C::ServedFrom { condition, .. } => WireCondition::from_trait(condition),
         }
     }
 

@@ -881,7 +881,7 @@ impl<S: BdpScope> Server<S> {
                     415,
                     WireProblem::of(
                         415,
-                        "invalid-parameter",
+                        "unsupported-media-type",
                         "Unsupported media type for import",
                         Some(format!(
                             "the import body is the export stream and rc2 fixes its type as {}; got {}",
@@ -1618,29 +1618,76 @@ fn vary_on_transport(resp: HttpResponse) -> HttpResponse {
     resp.header("Vary", "transport, Accept")
 }
 
-/// A resource in its wire form, as a value an opened channel can hold.
-/// An authority naming this scope by its own URL is stored in the relative form, so that writing
-/// back what a read served changes nothing.
+/// An authority naming this scope, by its own URL or by a bare scope id, is stored in the relative
+/// form, so that writing back what a read served changes nothing.
 fn localize_authority(authority: &mut Option<p::ResourceId>, base: &str) {
     if let Some(a) = authority {
-        let ours = matches!(&a.scope, p::Scope::Named(n)
-            if !base.is_empty() && n.0.trim_end_matches('/') == base.trim_end_matches('/'));
+        let ours = matches!(&a.scope, p::Scope::Named(n) if !base.is_empty()
+            && (!p::is_absolute_uri(&n.0)
+                || n.0.trim_end_matches('/') == base.trim_end_matches('/')));
         if ours {
             a.scope = p::Scope::This;
         }
     }
 }
 
-/// [`localize_authority`] for the authority an `is-type` condition names, so the authority a read
-/// served matches.
+/// Makes a filter that arrived over the wire mean what the client meant, whatever form the store
+/// keeps an authority in (bdp#794). A condition on the `authority` member compares what a read
+/// serves; an `is-type` authority is matched in the stored form.
 fn localize_filter(filter: &mut p::Filter, base: &str) {
-    for mut condition in &mut filter.0 {
-        while let p::ListCondition::Not { condition: inner } = condition {
-            condition = inner;
+    filter.0 = std::mem::take(&mut filter.0)
+        .into_iter()
+        .map(|mut condition| {
+            let on_authority =
+                condition.field().and_then(|f| f.0.first()).is_some_and(|root| root == "authority");
+            if on_authority && !base.is_empty() {
+                resolve_authority_operand(&mut condition, base);
+                return p::ListCondition::ServedFrom {
+                    base: base.to_string(),
+                    condition: Box::new(condition),
+                };
+            }
+            localize_is_type(&mut condition, base);
+            condition
+        })
+        .collect();
+}
+
+fn localize_is_type(condition: &mut p::ListCondition, base: &str) {
+    match condition {
+        p::ListCondition::Not { condition } => localize_is_type(condition, base),
+        p::ListCondition::IsType { r#type, .. } => localize_authority(&mut r#type.authority, base),
+        _ => {}
+    }
+}
+
+/// Resolves a value compared with `authority`, or with `authority.scope`, against this scope: one
+/// with no scope, or a bare scope id, names this scope. An absolute one is left exactly as written.
+fn resolve_authority_operand(condition: &mut p::ListCondition, base: &str) {
+    use serde_json::Value;
+    match condition {
+        p::ListCondition::Not { condition } => resolve_authority_operand(condition, base),
+        p::ListCondition::Compare { field, op, value }
+            if matches!(op, p::CompareOp::Eq | p::CompareOp::Ne | p::CompareOp::In) =>
+        {
+            let Ok(mut operand) = serde_json::from_slice::<Value>(&value.0) else { return };
+            let member = field.0.get(1).map(String::as_str);
+            let resolve = |v: &mut Value| match (member, v) {
+                (None, Value::Object(a)) if a.contains_key("id") => {
+                    let scope = p::served_scope(a.get("scope").and_then(Value::as_str), base);
+                    let scope = scope.to_string();
+                    a.insert("scope".into(), scope.into());
+                }
+                (Some("scope"), Value::String(s)) => *s = p::served_scope(Some(s), base).to_string(),
+                _ => {}
+            };
+            match (*op, &mut operand) {
+                (p::CompareOp::In, Value::Array(set)) => set.iter_mut().for_each(resolve),
+                (_, one) => resolve(one),
+            }
+            *value = p::RawJson(operand.to_string().into_bytes().into());
         }
-        if let p::ListCondition::IsType { r#type, .. } = condition {
-            localize_authority(&mut r#type.authority, base);
-        }
+        _ => {}
     }
 }
 
@@ -1682,6 +1729,7 @@ fn content_validator(bytes: &[u8]) -> String {
     format!("{hash:016x}")
 }
 
+/// A resource in its wire form, as a value an opened channel can hold.
 fn wire_value(rep: &p::Resource, base: &str) -> serde_json::Value {
     serde_json::to_value(WireRep::from_trait(rep).served_from(base))
         .expect("a representation serializes")
@@ -2298,9 +2346,9 @@ mod tests {
         pairs.dedup();
         assert_eq!(
             pairs.len(),
-            6,
-            "expected 6 distinct (status, code) pairs, found {}: {pairs:?}. Pinned SEPARATELY from \
-             the site count because the two move independently — eight sites answering six \
+            5,
+            "expected 5 distinct (status, code) pairs, found {}: {pairs:?}. Pinned SEPARATELY from \
+             the site count because the two move independently — eight sites answering five \
              distinct ways today, and a helper refactor changes the first without touching the \
              second",
             pairs.len()

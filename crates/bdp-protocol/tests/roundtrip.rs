@@ -1846,8 +1846,10 @@ async fn the_import_route_guards_its_strategy_and_its_media_type() {
         // rc2 FIXES `application/jsonl` on import's request, so an absent type is refused too.
         // This asserted the opposite under rc1, which stated nothing for import and where
         // requiring it would have been inventing a rule. The leniency expired with the spec.
-        assert_eq!(raw(&host, "POST", "/-/import", Some("application/json"), stream).await.status, 415);
-        assert_eq!(raw(&host, "POST", "/-/import", None, stream).await.status, 415);
+        let r = raw(&host, "POST", "/-/import", Some("application/json"), stream).await;
+        assert_eq!((r.status, r.code().as_str()), (415, "unsupported-media-type"));
+        let r = raw(&host, "POST", "/-/import", None, stream).await;
+        assert_eq!((r.status, r.code().as_str()), (415, "unsupported-media-type"));
 
         // STRICT STRATEGY FLAGS. `dryRun=yes` read as false would WRITE a bulk load the caller
         // asked to have validated and discarded — the worst outcome this route can produce.
@@ -2147,8 +2149,10 @@ async fn the_import_route_follows_rc2_on_type_and_resume() {
         // it was accepted under rc1, which stated nothing. The leniency expired with the spec, not
         // with a decision of mine.
         assert_eq!(raw(&host, "POST", "/-/import", Some("application/jsonl"), stream).await.status, 200);
-        assert_eq!(raw(&host, "POST", "/-/import", None, stream).await.status, 415);
-        assert_eq!(raw(&host, "POST", "/-/import", Some("application/json"), stream).await.status, 415);
+        let r = raw(&host, "POST", "/-/import", None, stream).await;
+        assert_eq!((r.status, r.code().as_str()), (415, "unsupported-media-type"));
+        let r = raw(&host, "POST", "/-/import", Some("application/json"), stream).await;
+        assert_eq!((r.status, r.code().as_str()), (415, "unsupported-media-type"));
 
         // RESUME IS REFUSED because no store here advertises `ImportCaps.window`. Accepting
         // `importId`/`fromOrdinal` would promise a session this binding does not keep — batch two
@@ -3107,3 +3111,106 @@ async fn a_limited_export_is_cut_and_the_parts_make_the_whole() {
     })
     .await;
 }
+
+/// A revive is reported as `created`; `inception: revive` tells it from a first create.
+#[tokio::test]
+async fn a_revive_is_reported_on_the_changefeed_as_created() {
+    with_raw(|host| async move {
+        assert_eq!(create_proposing(&host, "r1", r#"{"type":"issue","body":{}}"#).await.status, 201);
+        assert_eq!(raw(&host, "DELETE", "/r1", None, "").await.status, 200);
+        let rep = r#"{"type":"issue","body":{}}"#;
+        let r = raw(&host, "PUT", "/r1?revive=true", Some("application/json"), rep).await;
+        assert_eq!(r.status, 200, "{:?}", r.json());
+
+        let feed = raw(&host, "GET", "/sys/changes/-/pull", None, "").await.json();
+        let events = feed["items"].as_array().unwrap();
+        let ops: Vec<&str> = events.iter().map(|e| e["op"].as_str().unwrap()).collect();
+        assert_eq!(ops, ["created", "deleted", "created"]);
+        let revived = &events[2]["content"]["representation"];
+        assert_eq!(revived["provenance"]["inception"], "revive", "{feed}");
+    })
+    .await;
+}
+
+/// A revive's `precondition` is tested against the tombstone: its body is `null`, so `missing`
+/// matches a body field and nothing that reads one does.
+#[tokio::test]
+async fn a_revives_precondition_is_tested_against_the_tombstone() {
+    with_raw(|host| async move {
+        let rep = r#"{"type":"issue","body":{"n":1}}"#;
+        assert_eq!(create_proposing(&host, "r1", rep).await.status, 201);
+        assert_eq!(raw(&host, "DELETE", "/r1", None, "").await.status, 200);
+        let revive = |condition: &str| {
+            let target = format!("/r1?revive=true&precondition={}", bdp_protocol::http::pct_encode(condition));
+            let host = host.clone();
+            async move { raw(&host, "PUT", &target, Some("application/json"), rep).await }
+        };
+        for refused in [
+            r#"[{"kind":"compare","field":["body","n"],"op":"eq","value":1}]"#,
+            r#"[{"kind":"compare","field":["body","n"],"op":"ne","value":1}]"#,
+            r#"[{"kind":"has","field":["body","n"]}]"#,
+        ] {
+            let r = revive(refused).await;
+            assert_eq!((r.status, r.code().as_str()), (412, "precondition-failed"), "{refused}");
+        }
+        let r = revive(r#"[{"kind":"missing","field":["body","n"]}]"#).await;
+        assert_eq!(r.status, 200, "{:?}", r.json());
+    })
+    .await;
+}
+
+/// #794: a condition on `authority` compares what a read serves, however it was written.
+#[tokio::test]
+async fn an_authority_filter_compares_the_served_form() {
+    with_raw(|host| async move {
+        let base = format!("http://{host}");
+        for (id, authority) in [
+            ("local", r#"{"id":"defs/issue"}"#),
+            ("foreign", r#"{"scope":"https://types.example/scope","id":"defs/issue"}"#),
+            ("urn", r#"{"scope":"uri","id":"urn:example:issue"}"#),
+        ] {
+            let rep = format!(r#"{{"type":"issue","authority":{authority},"body":{{}}}}"#);
+            assert_eq!(create_proposing(&host, id, &rep).await.status, 201);
+        }
+        assert_eq!(create_proposing(&host, "adhoc", r#"{"type":"issue","body":{}}"#).await.status, 201);
+
+        let compare = |field: &str, op: &str, value: Value| {
+            serde_json::json!([{"kind":"compare","field":field.split('.').collect::<Vec<_>>(),"op":op,"value":value}])
+                .to_string()
+        };
+        let ours = serde_json::json!({"scope": base, "id": "defs/issue"});
+        let cases = [
+            (compare("authority.scope", "eq", base.clone().into()), vec!["local"]),
+            (compare("authority.scope", "eq", "a-bare-scope-id".into()), vec!["local"]),
+            (compare("authority.scope", "eq", "uri".into()), vec!["urn"]),
+            (compare("authority.scope", "eq", "https://types.example/scope".into()), vec!["foreign"]),
+            (compare("authority.scope", "ne", base.clone().into()), vec!["foreign", "urn"]),
+            (compare("authority", "eq", ours.clone()), vec!["local"]),
+            // No scope in the value means this scope.
+            (compare("authority", "eq", serde_json::json!({"id": "defs/issue"})), vec!["local"]),
+            (compare("authority", "in", serde_json::json!([{"id": "defs/issue"}])), vec!["local"]),
+            // An absolute value is compared as written, never resolved as a relative URL.
+            (compare("authority", "eq", serde_json::json!({"scope":"uri","id":"urn:example:issue"})), vec!["urn"]),
+            (r#"[{"kind":"missing","field":["authority","scope"]}]"#.to_string(), vec!["adhoc"]),
+        ];
+        for (filter, want) in cases {
+            let target = format!("/-/enumerate?where={}", bdp_protocol::http::pct_encode(&filter));
+            let r = raw(&host, "GET", &target, None, "").await;
+            assert_eq!(r.status, 200, "{filter}: {:?}", r.json());
+            let page = r.json();
+            let mut got: Vec<&str> =
+                page["items"].as_array().unwrap().iter().map(|i| i["id"]["id"].as_str().unwrap()).collect();
+            got.sort();
+            assert_eq!(got, want, "{filter}");
+        }
+
+        // The same comparison guards a write.
+        let rep = r#"{"type":"issue","authority":{"id":"defs/issue"},"body":{"n":2}}"#;
+        let guard = compare("authority.scope", "eq", base.clone().into());
+        let target = format!("/local?precondition={}", bdp_protocol::http::pct_encode(&guard));
+        let r = raw(&host, "PUT", &target, Some("application/json"), rep).await;
+        assert_eq!(r.status, 200, "{:?}", r.json());
+    })
+    .await;
+}
+

@@ -436,7 +436,7 @@ impl PgScope {
                 "with current as ( \
                     select distinct on (id) * \
                     from resources where scope = $1 and id = $2 order by id, ordinal desc \
-                 ) select 1 from current where op <> 'delete'{where_sql}"
+                 ) select 1 from current where true{where_sql}"
             );
             let refs: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> =
                 params.iter().map(|s| s as &(dyn tokio_postgres::types::ToSql + Sync)).collect();
@@ -863,13 +863,27 @@ fn rfc3339_sql(col: &str) -> String {
     )
 }
 
+/// The `authority` member as stored: `{scope?, id}`, or SQL NULL for an ad-hoc resource.
+const AUTHORITY: &str = "(case when type_id is null or type_id = '' then null::jsonb \
+     when type_scope is null then jsonb_build_object('id', type_id) \
+     else jsonb_build_object('scope', type_scope, 'id', type_id) end)";
+
+/// [`AUTHORITY`] as the scope whose URL is parameter `$base` serves it: the SQL of
+/// [`bdp_primitives::served_scope`].
+fn served_authority_sql(base: usize) -> String {
+    format!(
+        "(case when type_id is null or type_id = '' then null::jsonb else jsonb_build_object(\
+         'scope', (case when type_scope in ('WEB', 'uri') then 'uri' \
+                        when type_scope ~ '^[A-Za-z][A-Za-z0-9+.-]*:' then type_scope \
+                        else ${base}::text end), \
+         'id', type_id) end)"
+    )
+}
+
 fn pg_path(field: &FieldPath) -> (String, String) {
     let segs = &field.0;
     // `scope` is omitted when absent so the object matches what fs exposes; `jsonb_build_object`
     // would otherwise carry an explicit `"scope": null`.
-    const AUTHORITY: &str = "(case when type_id is null or type_id = '' then null::jsonb \
-         when type_scope is null then jsonb_build_object('id', type_id) \
-         else jsonb_build_object('scope', type_scope, 'id', type_id) end)";
     // THE NINE ROOTS, in envelope order (gastownhall/bdp#468, 2026-11-28): the filterable
     // roots are EXACTLY the closed `rep<T>` envelope. Only `body` and `metadata` are jsonb columns;
     // the other seven are scalar columns, a derived pair, or computed from `op`, so each is lifted
@@ -897,10 +911,10 @@ fn pg_path(field: &FieldPath) -> (String, String) {
         Some("id") => (id_obj.to_string(), &segs[1..]),
         Some("authority") => (AUTHORITY.to_string(), &segs[1..]),
         Some("type") => ("to_jsonb(kind)".to_string(), &segs[1..]),
-        // SQL NULL (absence) for a tombstone. Unobservable here: both filter sites select
-        // `where op <> 'delete'`, so no tombstone row reaches a condition.
+        // A tombstone's body is JSON `null`, so any member under it is absent. Only a write's
+        // precondition ever tests a tombstone.
         Some("body") => (
-            "(case when op = 'delete' then null::jsonb else properties end)".to_string(),
+            "(case when op = 'delete' then 'null'::jsonb else properties end)".to_string(),
             &segs[1..],
         ),
         Some("metadata") => ("metadata".to_string(), &segs[1..]),
@@ -1022,6 +1036,10 @@ fn list_condition_sql(cond: &ListCondition, params: &mut Vec<String>) -> Result<
         // An absent member makes the inner SQL NULL, which is a no-match, so `not` must match it.
         ListCondition::Not { condition } => {
             format!("not coalesce(({}), false)", list_condition_sql(condition, params)?)
+        }
+        ListCondition::ServedFrom { base, condition } => {
+            let n = push(base.clone());
+            list_condition_sql(condition, params)?.replace(AUTHORITY, &served_authority_sql(n))
         }
         ListCondition::IsType { r#type, r#match } => {
             let t = r#type.r#type.0.clone();
@@ -1937,7 +1955,9 @@ impl BdpScope for PgScope {
 
             let subject = ResourceId::pinned(Scope::Named(ScopeName(scope.clone().into())), Id(id.into()), Rev(rev.into()));
             let op = match op_s.as_str() {
-                "create" => ChangeOp::Create,
+                // A revive is a create to a consumer that dropped the resource on delete;
+                // `inception: revive` tells the two apart.
+                "create" | "revive" => ChangeOp::Create,
                 "delete" => ChangeOp::Delete,
                 _ => ChangeOp::Update,
             };
@@ -2150,6 +2170,58 @@ mod tests {
         }]);
         let hits = s.list(&by_inception, None, Page::default()).await.unwrap().value.unwrap();
         assert_eq!(hits.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_revive_is_created_and_its_precondition_reads_the_tombstone() {
+        let s = scope().await;
+        let t = || ResourceId::head(Scope::This, Id("rv".into()));
+        s.put(t(), body("Task", r#"{"n":1}"#), Guards::default()).await.unwrap();
+        s.delete(t(), Guards::default()).await.unwrap();
+        let n = || FieldPath(vec!["body".into(), "n".into()]);
+        let revive_if = |c: ListCondition| Guards {
+            revive: true,
+            precondition: Some(Filter(vec![c])),
+            ..Default::default()
+        };
+        let got = s.put(t(), body("Task", "{}"), revive_if(ListCondition::Has { field: n() })).await;
+        assert!(matches!(got, Err(BdpError::PreconditionFailed { .. })), "got {got:?}");
+        s.put(t(), body("Task", "{}"), revive_if(ListCondition::Missing { field: n() })).await.unwrap();
+
+        let feed = s.changes(Page::default(), None, None).await.unwrap().value.unwrap();
+        let ops: Vec<ChangeOp> = feed.iter().map(|e| e.op).collect();
+        assert_eq!(ops, vec![ChangeOp::Create, ChangeOp::Delete, ChangeOp::Create]);
+    }
+
+    #[tokio::test]
+    async fn an_authority_filter_compares_the_served_form() {
+        let s = scope().await;
+        for (id, scope, authority) in [
+            ("local", Scope::This, "defs/issue"),
+            ("foreign", Scope::Named(ScopeName("https://types.example/scope".into())), "defs/issue"),
+            ("urn", Scope::Web, "urn:example:issue"),
+        ] {
+            let mut b = body("t", "{}");
+            b.authority = Some(ResourceId::head(scope, Id(authority.into())));
+            s.put(ResourceId::head(Scope::This, Id(id.into())), b, Guards::default()).await.unwrap();
+        }
+        for (value, want) in [
+            (r#""http://here.example""#, "local"),
+            (r#""uri""#, "urn"),
+            (r#""https://types.example/scope""#, "foreign"),
+        ] {
+            let f = Filter(vec![ListCondition::ServedFrom {
+                base: "http://here.example".into(),
+                condition: Box::new(ListCondition::Compare {
+                    field: FieldPath(vec!["authority".into(), "scope".into()]),
+                    op: CompareOp::Eq,
+                    value: RawJson(Bytes::from(value.to_string())),
+                }),
+            }]);
+            let hits = s.list(&f, None, Page::default()).await.unwrap().value.unwrap();
+            let got: Vec<&str> = hits.iter().map(|r| r.id.id.0.as_ref()).collect();
+            assert_eq!(got, [want], "{value}");
+        }
     }
 
     /// `not` over an absent member matches: the inner SQL is NULL there, not false.

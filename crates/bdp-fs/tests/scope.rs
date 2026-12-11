@@ -1210,3 +1210,36 @@ fn in_with_a_mixed_array_matches_each_element_by_json_value() {
         assert_eq!(got, ids, "{value}");
     }
 }
+
+#[test]
+fn an_authority_filter_compares_the_served_form() {
+    let dir = tmp();
+    let s = scope(&dir);
+    for (id, scope, authority) in [
+        ("local", Scope::This, "defs/issue"),
+        ("foreign", Scope::Named(bdp_primitives::ScopeName("https://types.example/scope".into())), "defs/issue"),
+        ("urn", Scope::Web, "urn:example:issue"),
+    ] {
+        let mut b = body("t", json!({}), json!({}));
+        b.authority = Some(ResourceId::head(scope, bdp_primitives::Id(authority.into())));
+        block_on(s.put(rid(id), b, Guards::default())).unwrap();
+    }
+    for (value, want) in [
+        (r#""http://here.example""#, "local"),
+        (r#""uri""#, "urn"),
+        (r#""https://types.example/scope""#, "foreign"),
+    ] {
+        let f = Filter(vec![ListCondition::ServedFrom {
+            base: "http://here.example".into(),
+            condition: Box::new(ListCondition::Compare {
+                field: FieldPath(vec!["authority".into(), "scope".into()]),
+                op: CompareOp::Eq,
+                value: RawJson(Bytes::from(value.to_string())),
+            }),
+        }]);
+        let hits = block_on(s.list(&f, None, Page::default())).unwrap().value.unwrap();
+        let got: Vec<&str> = hits.iter().map(|r| r.id.id.0.as_ref()).collect();
+        assert_eq!(got, [want], "{value}");
+    }
+}
+

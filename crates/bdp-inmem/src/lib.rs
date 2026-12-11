@@ -384,17 +384,8 @@ fn apply_one(store: &mut Store, scope_name: &str, w: &Write, txn: &str, journal:
                     return Err(BdpError::IdentityTaken(target.clone()));
                 }
             } else if let Some(h) = &head {
-                if h.op == "delete" {
-                    if !guards.revive {
-                        return Err(BdpError::Erased { id: target.clone(), at: Rev(h.rev.clone().into()) });
-                    }
-                    // A deleted resource has no current state for a state guard to match.
-                    if guards.precondition.is_some() {
-                        return Err(BdpError::PreconditionFailed {
-                            id: target.clone(),
-                            detail: "precondition: the resource is deleted".into(),
-                        });
-                    }
+                if h.op == "delete" && !guards.revive {
+                    return Err(BdpError::Erased { id: target.clone(), at: Rev(h.rev.clone().into()) });
                 }
             }
             check_guards(&head, target, guards)?;
@@ -1046,6 +1037,13 @@ fn matches_condition(
         ListCondition::Has { field } => field_value(row, props, meta, field).is_some(),
         ListCondition::Missing { field } => field_value(row, props, meta, field).is_none(),
         ListCondition::Not { condition } => !matches_condition(row, props, meta, condition)?,
+        ListCondition::ServedFrom { base, condition } => {
+            let mut served = row.clone();
+            if served.type_id.as_deref().is_some_and(|id| !id.is_empty()) {
+                served.type_scope = Some(served_scope(row.type_scope.as_deref(), base).to_string());
+            }
+            matches_condition(&served, props, meta, condition)?
+        }
         ListCondition::IsType { r#type, r#match } => {
             let ad_hoc = row.type_id.as_deref().unwrap_or("").is_empty();
             let same_authority = r#type.authority.as_ref().map_or(true, |want| {
@@ -1705,7 +1703,9 @@ impl BdpScope for InMemScope {
             let subject = ResourceId::pinned(scope_du.clone(), Id(row.id.clone().into()), Rev(row.rev.clone().into()));
             let kind_k = Kind(row.kind.clone().into());
             let op = match row.op.as_str() {
-                "create" => ChangeOp::Create,
+                // A revive is a create to a consumer that dropped the resource on delete;
+                // `inception: revive` tells the two apart.
+                "create" | "revive" => ChangeOp::Create,
                 "delete" => ChangeOp::Delete,
                 _ => ChangeOp::Update,
             };
