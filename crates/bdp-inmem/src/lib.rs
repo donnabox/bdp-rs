@@ -2050,6 +2050,17 @@ impl BdpScope for InMemScope {
             let ExportRecord::Record(res) = rec else { continue };
             ordinal += 1;
             let ord = Ordinal(ordinal);
+            let id = res.id.id.0.to_string();
+            // A live record over a retired id is rejected on its own, and the load goes on.
+            if res.retired != Some(true)
+                && self.store.read().unwrap().head(&self.scope_name, &id).is_some_and(|h| h.op == "delete")
+            {
+                let target = ResourceId::head(scope_du.clone(), res.id.id.clone());
+                let (result, conflict) = ImportConflict::retired(ord, target);
+                results.push(result);
+                tallies.conflicts.push(conflict);
+                continue;
+            }
             if strategy.dedup {
                 let present = {
                     let store = self.store.read().unwrap();

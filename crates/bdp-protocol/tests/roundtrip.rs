@@ -1490,6 +1490,37 @@ async fn a_null_member_is_present() {
     .await;
 }
 
+/// A live record over a retired id is that record's conflict: no 410, no revival, and the records
+/// after it still load.
+#[tokio::test]
+async fn importing_over_a_retired_id_conflicts_that_record_and_loads_the_rest() {
+    with_raw(|host| async move {
+        for id in ["r1", "r2", "r3"] {
+            assert_eq!(create_proposing(&host, id, r#"{"type":"issue","body":{"v":"saved"}}"#).await.status, 201);
+        }
+        let export = String::from_utf8(raw(&host, "GET", "/-/export", None, "").await.body).unwrap();
+        assert_eq!(raw(&host, "DELETE", "/r2", None, "").await.status, 200);
+        let r = raw(&host, "PUT", "/r3", Some("application/json"), r#"{"type":"issue","body":{"v":"later"}}"#).await;
+        assert_eq!(r.status, 200);
+
+        for query in ["", "?dryRun=true", "?dedup=true"] {
+            let r = raw(&host, "POST", &format!("/-/import{query}"), Some("application/jsonl"), &export).await;
+            assert_eq!(r.status, 200, "{query}: {:?}", r.json());
+            let ack = r.json();
+            assert_eq!(ack["acceptedThrough"], 3, "{ack}");
+            assert_eq!(ack["complete"], true, "{ack}");
+            assert_eq!(ack["results"][1]["kind"], "conflicted", "{query}: {ack}");
+            assert_eq!(ack["results"][1]["ordinal"], 2);
+            assert_eq!(ack["results"][1]["id"]["id"], "r2");
+            assert_eq!(ack["tallies"]["conflicts"].as_array().unwrap().len(), 1, "{ack}");
+        }
+        assert_eq!(raw(&host, "GET", "/r2", None, "").await.status, 410, "import never revives");
+        // The record after the conflicted one was applied by the first import.
+        assert_eq!(raw(&host, "GET", "/r3", None, "").await.json()["body"]["v"], "saved");
+    })
+    .await;
+}
+
 /// `/sys/capabilities`, unwrapped to the ADVERTISEMENT BODY — and the envelope asserted on the way.
 ///
 /// The route is a `get`, so its 200 is a `Resource` and the two advertisement levels (`core`,

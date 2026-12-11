@@ -1655,8 +1655,18 @@ impl BdpScope for PgScope {
             let ExportRecord::Record(res) = rec else { continue };
             ordinal += 1;
             let ord = Ordinal(ordinal);
+            let id = res.id.id.0.to_string();
+            // A live record over a retired id is rejected on its own, and the load goes on.
+            if res.retired != Some(true)
+                && self.head(&self.scope_name, &id).await?.is_some_and(|h| h.op == "delete")
+            {
+                let target = ResourceId::head(scope_du.clone(), res.id.id.clone());
+                let (result, conflict) = ImportConflict::retired(ord, target);
+                results.push(result);
+                tallies.conflicts.push(conflict);
+                continue;
+            }
             if strategy.dedup {
-                let id = res.id.id.0.to_string();
                 let present: i64 = self
                     .client
                     .query_one(
@@ -2276,6 +2286,26 @@ mod tests {
             got.sort();
             assert_eq!(got, ids, "{cond:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn importing_over_a_retired_id_conflicts_that_record_and_loads_the_rest() {
+        let s = scope().await;
+        let t = |id: &str| ResourceId::head(Scope::This, Id(id.into()));
+        for id in ["r1", "r2", "r3"] {
+            s.put(t(id), body("issue", r#"{"v":"saved"}"#), Guards::default()).await.unwrap();
+        }
+        let export = s.export(&Filter::default(), None, false, Page::default()).await.unwrap().value.unwrap();
+        s.delete(t("r2"), Guards::default()).await.unwrap();
+        s.put(t("r3"), body("issue", r#"{"v":"later"}"#), Guards::default()).await.unwrap();
+
+        let ack = s.import(&export, ImportStrategy::default()).await.unwrap().value.unwrap();
+        assert!(matches!(ack.results[1], ImportResult::Conflicted { .. }), "{:?}", ack.results);
+        assert_eq!(ack.accepted_through, Ordinal(3));
+        assert_eq!((ack.tallies.imported, ack.tallies.conflicts.len()), (2, 1));
+        assert!(matches!(s.get(&t("r2"), None).await, Err(BdpError::Erased { .. })));
+        let r3 = s.get(&t("r3"), None).await.unwrap().value.unwrap();
+        assert!(String::from_utf8_lossy(&r3.body.0).contains("saved"));
     }
 
     /// 0.2.3 guard: `ifAbsent` (`If-None-Match: *`) is create-if-absent, faulting with the SAME code

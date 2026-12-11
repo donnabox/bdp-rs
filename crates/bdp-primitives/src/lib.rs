@@ -1262,6 +1262,18 @@ pub struct ImportConflict {
     pub reason: String,
 }
 
+impl ImportConflict {
+    /// A live record whose id is retired: `import` never revives, so the record is rejected and
+    /// the load goes on (core.lumen#import). Returns its result and its tally entry.
+    pub fn retired(ordinal: Ordinal, id: ResourceId) -> (ImportResult, ImportConflict) {
+        let reason = "the id is retired, and import does not revive a deleted resource".to_string();
+        (
+            ImportResult::Conflicted { ordinal: ordinal.clone(), id: Some(id.clone()), revision: None, reason: reason.clone() },
+            ImportConflict { ordinal, id: Some(id), revision: None, reason },
+        )
+    }
+}
+
 /// What rc1's `import` returns: the push-style acknowledgement for a resumable, backpressured bulk
 /// load.
 ///
