@@ -626,6 +626,23 @@ pub enum Write {
     Delete { target: ResourceId, guards: Guards },
 }
 
+impl Write {
+    /// See [`reject_inexact_numbers`]. Every backend runs this before applying a write.
+    pub fn reject_inexact_numbers(&self) -> Result<(), BdpError> {
+        match self {
+            Write::Create { body, .. } | Write::Put { body, .. } => {
+                reject_inexact_numbers("body", &body.body.0)?;
+                match &body.metadata {
+                    Some(m) => reject_inexact_numbers("metadata", &m.0),
+                    None => Ok(()),
+                }
+            }
+            Write::Patch { patch, .. } => reject_inexact_numbers("patch", &patch.0 .0),
+            Write::Delete { .. } => Ok(()),
+        }
+    }
+}
+
 /// Write ops return the **pinned ref**: the written `ResourceId` whose `rev` is the minted
 /// revision (precision principle — base signatures return `pinned<resource>`; a non-versioned
 /// scope relaxes to `unpinned` via capability). The create-vs-update lifecycle is NOT on the
@@ -1694,6 +1711,74 @@ pub enum ConstraintViolation {
     Uniqueness { fromprop: String, to: ResourceId },
     Cycle { family: String, from: ResourceId, to: ResourceId },
     Cardinality { fromprop: String, detail: String },
+    /// A value inside the write that the scope cannot keep exactly.
+    Fidelity { property: String, detail: String },
+}
+
+/// Refuse a number that would not read back unchanged (bdp#793). Numbers are carried as `i64`,
+/// `u64` or `f64`, so anything outside those would be silently rounded.
+pub fn reject_inexact_numbers(property: &str, json: &[u8]) -> Result<(), BdpError> {
+    let mut i = 0;
+    while i < json.len() {
+        match json[i] {
+            // Skip strings whole: digits inside one are text.
+            b'"' => {
+                i += 1;
+                while i < json.len() && json[i] != b'"' {
+                    i += if json[i] == b'\\' { 2 } else { 1 };
+                }
+                i += 1;
+            }
+            b'-' | b'0'..=b'9' => {
+                let start = i;
+                while i < json.len() && matches!(json[i], b'0'..=b'9' | b'-' | b'+' | b'.' | b'e' | b'E') {
+                    i += 1;
+                }
+                let number = String::from_utf8_lossy(&json[start..i]);
+                if !is_exact_number(&number) {
+                    return Err(BdpError::Conflict(ConstraintViolation::Fidelity {
+                        property: property.into(),
+                        detail: format!("this scope cannot store the number {number} exactly"),
+                    }));
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    Ok(())
+}
+
+fn is_exact_number(literal: &str) -> bool {
+    if !literal.contains(['.', 'e', 'E']) {
+        return literal.parse::<i64>().is_ok() || literal.parse::<u64>().is_ok();
+    }
+    match literal.parse::<f64>() {
+        // `{:e}` prints the shortest digits that round-trip, which is what a read would send back.
+        Ok(f) if f.is_finite() => decimal(literal) == decimal(&format!("{f:e}")),
+        _ => false,
+    }
+}
+
+/// A number literal as (negative, significant digits, power of ten), so that two spellings of one
+/// value compare equal.
+fn decimal(literal: &str) -> Option<(bool, String, i64)> {
+    let (negative, rest) = match literal.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, literal),
+    };
+    let (mantissa, exponent) = match rest.split_once(['e', 'E']) {
+        Some((m, e)) => (m, e.parse::<i64>().ok()?),
+        None => (rest, 0),
+    };
+    let (int, frac) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let all = format!("{int}{frac}");
+    let all = all.trim_start_matches('0');
+    let digits = all.trim_end_matches('0');
+    if digits.is_empty() {
+        return Some((false, String::new(), 0));
+    }
+    let power = exponent.checked_sub(frac.len() as i64)? + (all.len() - digits.len()) as i64;
+    Some((negative, digits.to_string(), power))
 }
 
 // =============================================================================
@@ -2134,6 +2219,24 @@ mod tests {
         assert_eq!(export_projection(&none, Some(&sel), false).unwrap(), (false, true));
         assert_eq!(export_projection(&some, Some(&sel), false).unwrap(), (true, true));
         assert_eq!(export_projection(&none, None, false).unwrap(), (false, false));
+    }
+
+    #[test]
+    fn only_numbers_that_read_back_unchanged_are_accepted() {
+        for ok in [
+            "0", "-0", "-0.0", "1", "1.0", "1.50", "100e-2", "1E+3", "0.1", "-2.5e-10",
+            "9007199254740993", "-9223372036854775808", "18446744073709551615", "1.7976931348623157e308",
+            r#"{"s":"123456789012345678901234567890","t":"\\\"1e999"}"#,
+        ] {
+            assert!(reject_inexact_numbers("body", ok.as_bytes()).is_ok(), "{ok}");
+        }
+        for bad in [
+            "18446744073709551616", "-9223372036854775809", "123456789012345678901234567890",
+            "0.1000000000000000000001", "3.141592653589793238", "1e400", "1e-400",
+            "12345678901234567890.0", r#"{"a":[1,{"b":18446744073709551616}]}"#,
+        ] {
+            assert!(reject_inexact_numbers("body", bad.as_bytes()).is_err(), "{bad}");
+        }
     }
 
     #[test]

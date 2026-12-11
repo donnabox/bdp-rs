@@ -1046,6 +1046,41 @@ async fn the_not_condition_applies_wherever_a_filter_does() {
     .await;
 }
 
+/// #793: a number the scope cannot keep exactly is refused `validation-failed`, never rounded.
+#[tokio::test]
+async fn a_body_number_that_cannot_be_kept_exactly_is_refused() {
+    with_raw(|host| async move {
+        let put = |id: &'static str, rep: &'static str| {
+            let host = host.clone();
+            async move { raw(&host, "PUT", id, Some("application/json"), rep).await }
+        };
+        for rep in [
+            r#"{"type":"issue","body":{"n":123456789012345678901234567890}}"#,
+            r#"{"type":"issue","body":{"n":0.1000000000000000000001}}"#,
+            r#"{"type":"issue","body":{"n":1e400}}"#,
+            r#"{"type":"issue","body":{},"metadata":{"n":18446744073709551616}}"#,
+        ] {
+            let r = put("/n1", rep).await;
+            assert_eq!((r.status, r.code().as_str()), (400, "validation-failed"), "{rep}");
+        }
+        assert_eq!(raw(&host, "GET", "/n1", None, "").await.status, 404, "nothing was written");
+
+        // Past 2^53 but still an exact integer: accepted, and it reads back digit for digit.
+        let r = put("/n2", r#"{"type":"issue","body":{"n":9007199254740993,"f":0.1}}"#).await;
+        assert_eq!(r.status, 200, "{:?}", r.json());
+        for target in ["/n2", "/-/enumerate", "/-/export"] {
+            let r = raw(&host, "GET", target, None, "").await;
+            let text = String::from_utf8(r.body).unwrap();
+            assert!(text.contains("9007199254740993"), "{target}: {text}");
+        }
+
+        let r = raw(&host, "PATCH", "/n2", Some("application/json-patch+json"),
+            r#"[{"op":"replace","path":"/body/n","value":18446744073709551616}]"#).await;
+        assert_eq!((r.status, r.code().as_str()), (400, "validation-failed"), "{:?}", r.json());
+    })
+    .await;
+}
+
 /// `/sys/capabilities`, unwrapped to the ADVERTISEMENT BODY — and the envelope asserted on the way.
 ///
 /// The route is a `get`, so its 200 is a `Resource` and the two advertisement levels (`core`,

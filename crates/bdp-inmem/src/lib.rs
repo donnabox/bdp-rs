@@ -310,6 +310,7 @@ fn journal_touch(store: &Store, journal: &mut Vec<Undo>, key: &(String, String))
 /// Apply one write to the store in place (mutating real state so later writes in the same set see
 /// it — pg's in-transaction visibility). Any `Err` leaves `commit` to roll the whole set back.
 fn apply_one(store: &mut Store, scope_name: &str, w: &Write, txn: &str, journal: &mut Vec<Undo>) -> Result<ResourceId, BdpError> {
+    w.reject_inexact_numbers()?;
     match w {
         Write::Create { requested, body } => {
             let scope = scope_name.to_string();

@@ -463,6 +463,10 @@ fn error_from(status: u16, body: &[u8], rid: &p::ResourceId) -> p::BdpError {
                     from: rid.clone(),
                     to: rid.clone(),
                 }),
+                Some("fidelity") => p::BdpError::Conflict(p::ConstraintViolation::Fidelity {
+                    property: pb.property.clone().unwrap_or_default(),
+                    detail,
+                }),
                 other => p::BdpError::Conflict(p::ConstraintViolation::Cardinality {
                     fromprop: pb.property.clone().unwrap_or_default(),
                     detail: format!("constraint {other:?}: {detail}"),

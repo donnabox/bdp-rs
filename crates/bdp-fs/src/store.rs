@@ -460,6 +460,7 @@ impl Inner {
         now: &str,
         staged: &HashMap<String, Option<StoredRep>>,
     ) -> Result<Planned, BdpError> {
+        w.reject_inexact_numbers()?;
         match w {
             Write::Create { requested, body } => {
                 // THIS STORE MINTS FROM A COUNTER, NOT A UUID, so a prefix mint genuinely can

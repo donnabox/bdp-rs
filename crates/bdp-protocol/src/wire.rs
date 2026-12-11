@@ -899,6 +899,11 @@ impl WireProblem {
                         out.property = Some(fromprop.clone());
                         format!("{fromprop}: {detail}")
                     }
+                    p::ConstraintViolation::Fidelity { property, detail } => {
+                        out.constraint = Some("fidelity".to_string());
+                        out.property = Some(property.clone());
+                        format!("{property}: {detail}")
+                    }
                 };
                 out.detail = Some(msg);
                 // THE HTTP STATUS AND THE PROBLEM'S OWN `status` MEMBER ARE SET IN TWO PLACES and
@@ -2572,6 +2577,10 @@ mod tests {
                 fromprop: "owner".into(),
                 detail: "too many".into(),
             }),
+            p::BdpError::Conflict(p::ConstraintViolation::Fidelity {
+                property: "body".into(),
+                detail: "inexact".into(),
+            }),
             p::BdpError::InvalidParameter { param: "where".into(), detail: "bad root".into() },
             p::BdpError::Unprocessable("bad".into()),
             p::BdpError::LimitExceeded {
@@ -2911,6 +2920,7 @@ mod tests {
         let want_shapes: Vec<(Option<String>, bool, bool)> = vec![
             (Some("cardinality".to_string()), true, false),
             (Some("cycle".to_string()), false, false),
+            (Some("fidelity".to_string()), true, false),
             (Some("uniqueness".to_string()), true, true),
         ];
         assert_eq!(

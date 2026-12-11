@@ -420,6 +420,7 @@ impl PgScope {
     }
 
     async fn apply_one(&self, w: &Write, txn: &str) -> Result<ResourceId, BdpError> {
+        w.reject_inexact_numbers()?;
         match w {
             Write::Create { requested, body } => {
                 let scope = self.scope_name.clone();
@@ -2067,6 +2068,14 @@ mod tests {
         let yes = ResourceId::head(Scope::This, Id("yes".into()));
         let got = s.put(yes, body("Task", r#"{"n":1}"#), guard).await;
         assert!(matches!(got, Err(BdpError::PreconditionFailed { .. })), "got {got:?}");
+    }
+
+    #[tokio::test]
+    async fn an_inexact_number_is_refused() {
+        let s = scope().await;
+        let t = ResourceId::head(Scope::This, Id("n".into()));
+        let got = s.put(t, body("Task", r#"{"n":18446744073709551616}"#), Guards::default()).await;
+        assert!(matches!(got, Err(BdpError::Conflict(ConstraintViolation::Fidelity { .. }))), "got {got:?}");
     }
 
     /// 0.2.3 guard: `ifAbsent` (`If-None-Match: *`) is create-if-absent, faulting with the SAME code

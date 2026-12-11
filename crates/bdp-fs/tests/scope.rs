@@ -1087,3 +1087,13 @@ fn not_matches_where_the_inner_condition_does_not() {
     ids.sort();
     assert_eq!(ids, ["no", "unset"]);
 }
+
+#[test]
+fn an_inexact_number_is_refused() {
+    let dir = tmp();
+    let s = scope(&dir);
+    let mut b = body("note", json!({}), json!({}));
+    b.body = RawJson(Bytes::from_static(br#"{"n":18446744073709551616}"#));
+    let got = block_on(s.put(rid("a"), b, Guards::default()));
+    assert!(matches!(got, Err(BdpError::Conflict(ConstraintViolation::Fidelity { .. }))), "got {got:?}");
+}
