@@ -273,7 +273,7 @@ async fn round_trip_success() {
     let (base, seen) = stub(200, br#"{"id":"xx-foo","title":"Hello"}"#).await;
     let s = V0Scope::new(&base).unwrap();
     let res = s.call(&op_id("sys/packages/asbuilt/getIssue"), call_req(json!([{ "name": "id", "value": "xx-foo" }]))).await.unwrap();
-    match res.value.unwrap() {
+    match res.value.unwrap().outcome {
         Outcome::Ok(CallValue::Reply(r)) => assert_eq!(&r.0 .0[..], br#"{"id":"xx-foo","title":"Hello"}"#),
         other => panic!("{other:?}"),
     }
@@ -291,7 +291,7 @@ async fn round_trip_body_post() {
         ])))
         .await
         .unwrap();
-    assert!(matches!(res.value.unwrap(), Outcome::Ok(_)));
+    assert!(matches!(res.value.unwrap().outcome, Outcome::Ok(_)));
     let seen = seen.lock().unwrap().clone();
     assert!(seen.head.starts_with("POST /v0/beads/issues HTTP/1.1\r\n"), "{}", seen.head);
     assert!(seen.head.to_ascii_lowercase().contains("content-type: application/json"));
@@ -303,7 +303,7 @@ async fn round_trip_not_found_is_fault() {
     let (base, _) = stub(404, br#"{"status":404,"title":"Not Found","code":"not_found","request_id":"r"}"#).await;
     let s = V0Scope::new(&base).unwrap();
     let res = s.call(&op_id("sys/packages/asbuilt/getIssue"), call_req(json!([{ "name": "id", "value": "nope" }]))).await.unwrap();
-    match res.value.unwrap() {
+    match res.value.unwrap().outcome {
         Outcome::Fault(BdpError::Upstream { status: 404, code: "resource-not-found", extensions, .. }) => {
             let v: serde_json::Value = serde_json::from_slice(&extensions.0).unwrap();
             assert_eq!(v["v0"]["code"], "not_found");
@@ -325,5 +325,5 @@ async fn unreachable_service_is_a_fault_not_a_bare_problem() {
     // Port 9 (discard) is closed on loopback here; the request was dispatched and could not land.
     let s = V0Scope::new("http://127.0.0.1:9").unwrap();
     let res = s.call(&op_id("sys/packages/asbuilt/getContext"), call_req(json!([]))).await.unwrap();
-    assert!(matches!(res.value.unwrap(), Outcome::Fault(BdpError::Backend(_))));
+    assert!(matches!(res.value.unwrap().outcome, Outcome::Fault(BdpError::Backend(_))));
 }

@@ -3,9 +3,9 @@
 //! `RemoteScope` plug in unchanged. Futures are non-`Send` by design (crate docs).
 
 use bdp_primitives::{
-    BdpError, BdpResult, BdpScope, CallValue, ChangeEvent, CreateBody, ExportRecord, Filter, Guards,
-    ImportAck, ImportStrategy, JsonPatch, Outcome, Page, PrimitiveCapabilities, RawJson,
-    PushAck, PushEvent, Refusal, Request, Resource, ResolvedResource, ResourceId, ScopeCapabilities,
+    BdpError, BdpResult, BdpScope, CallReply, ChangeEvent, CreateBody, ExportRecord, Filter, Guards,
+    ImportAck, ImportStrategy, JsonPatch, Page, PrimitiveCapabilities, RawJson,
+    PushAck, PushEvent, Request, Resource, ResolvedResource, ResourceId, ScopeCapabilities,
     Selector, Write, RequestedId,};
 
 use crate::BoxFut;
@@ -85,11 +85,12 @@ pub trait Subject: Send + Sync {
 
     /// call — invoke an operation (core.lumen#call).
     ///
-    /// Also 9 previously-unprobeable rows. The return is an `Outcome`, not a `Result`: a domain
-    /// failure rides the outcome rather than the error channel, so a case asserting "it faulted"
-    /// has to read the arm and not merely the `Err`.
+    /// Also 9 previously-unprobeable rows. The return is a `CallReply` (the `Outcome` plus the
+    /// `Reply` envelope's correlation), not a `Result`: a domain failure rides the outcome rather
+    /// than the error channel, so a case asserting "it faulted" has to read the arm (`.outcome`)
+    /// and not merely the `Err`.
     fn call<'a>(&'a self, operation: &'a ResourceId, request: Request)
-        -> BoxFut<'a, R<Outcome<CallValue, Refusal>>>;
+        -> BoxFut<'a, R<CallReply>>;
 
     /// revisions — the history of ONE resource (core.lumen#revisions): id-targeted like `get`,
     /// list-shaped like `list`.
@@ -185,7 +186,7 @@ impl<S: BdpScope + ?Sized> Subject for S {
     }
 
     fn call<'a>(&'a self, operation: &'a ResourceId, request: Request)
-        -> BoxFut<'a, R<Outcome<CallValue, Refusal>>> {
+        -> BoxFut<'a, R<CallReply>> {
         Box::pin(BdpScope::call(self, operation, request))
     }
 

@@ -642,6 +642,11 @@ pub struct Transaction(pub Arc<str>);
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Cause(pub Arc<str>);
 
+/// core.lumen#CallId — a correlation token naming ONE call (a node in the call tree). Opaque
+/// string; minted by the server when a scope reports none (gastownhall/bdp#682).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct CallId(pub Arc<str>);
+
 /// One committed change. The new revision IS `subject.rev`.
 #[derive(Clone, Debug)]
 pub struct ChangeEvent {
@@ -732,6 +737,31 @@ pub enum CallValue {
 
 #[derive(Clone, Debug)]
 pub struct Reply(pub RawJson);
+
+/// What a `call` SETTLES to, trait-side: the `Outcome`, PLUS the `Reply` envelope's correlation
+/// members (core.lumen#Reply — `callId`, `cause`, `transaction`).
+///
+/// The bare `Outcome` had no room for them (gastownhall/bdp#682), so `RemoteScope::call` read them
+/// off the wire and dropped them, a proxying `bdp serve` over a `RemoteScope` could not forward a
+/// scope's `transaction` (or its own `callId`), and `bdp call` could not print the `callId` of the
+/// call it just made. A scope that tracks no correlation of its own returns [`CallReply::bare`];
+/// the server then mints `callId`/`cause` for it exactly as before, and emits `transaction` only
+/// when the scope reported one.
+#[derive(Clone, Debug)]
+pub struct CallReply {
+    pub outcome: Outcome<CallValue, Refusal>,
+    pub call_id: Option<CallId>,
+    pub cause: Option<Cause>,
+    pub transaction: Option<Transaction>,
+}
+
+impl CallReply {
+    /// An outcome with no correlation of its own — the common case for a scope that does not track
+    /// the `Reply` envelope. The server supplies `callId`/`cause`.
+    pub fn bare(outcome: Outcome<CallValue, Refusal>) -> Self {
+        Self { outcome, call_id: None, cause: None, transaction: None }
+    }
+}
 
 /// One line of an export: begin marker, resource record, or end marker (JSONL framing).
 #[derive(Clone, Debug)]
@@ -1925,8 +1955,13 @@ pub trait BdpScope: Send + Sync {
     /// business refusal comes back as `Outcome::Refused` and a post-dispatch fault as
     /// `Outcome::Fault`. A PRE-dispatch failure (no such operation, malformed request) is a bare
     /// Problem — the outer `Err(BdpError)` — and carries no `Outcome`.
+    ///
+    /// The return carries the whole [`CallReply`] (the `Outcome` plus the `Reply` envelope's
+    /// `callId`/`cause`/`transaction`), not the bare `Outcome`, so a scope that knows its own
+    /// correlation can report it and a proxy can forward it (gastownhall/bdp#682). A scope that
+    /// tracks none returns [`CallReply::bare`].
     async fn call(&self, _operation: &ResourceId, _request: Request)
-        -> Result<BdpResult<Outcome<CallValue, Refusal>>, BdpError> {
+        -> Result<BdpResult<CallReply>, BdpError> {
         Ok(BdpResult::not_implemented())
     }
 
