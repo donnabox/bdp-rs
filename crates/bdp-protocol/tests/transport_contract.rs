@@ -68,14 +68,14 @@ fn matrix() -> Vec<Probe> {
         // ---- the mandatory floor, and ids that contain slashes ----
         p("GET", "/", 200, None, "ServiceDescriptor at the scope base"),
         p("GET", "/sys/capabilities", 200, None, "an id with a SLASH in it, served as a `get`"),
-        p("GET", "/-/list", 200, None, "the list action behind the fence"),
+        p("GET", "/-/enumerate", 200, None, "the enumerate action behind the fence"),
         p("GET", "/-/export", 200, None, "export behind the fence"),
         p("GET", "/contract-1", 200, None, "a plain id"),
         p("GET", "/contract-1/-/revisions", 200, None, "a resource action behind the fence"),
 
         // ---- FENCE FORGERY: the reason `raw_path` exists ----
         p("GET", "/%2D/list", 404, Some("resource-not-found"),
-          "`%2D` is `-` DECODED; if routing ran on the decoded path this would become `/-/list` \
+          "`%2D` is `-` DECODED; if routing ran on the decoded path this would become `/-/enumerate` \
            and a caller could reach an action through an id segment"),
         p("GET", "/%2D%2Flist", 404, Some("resource-not-found"),
           "`%2D%2F` is `-/`; same forgery one character further"),
@@ -83,9 +83,9 @@ fn matrix() -> Vec<Probe> {
           "an ENCODED slash inside an id: must stay one segment, not become `x/y`"),
 
         // ---- path shapes a router normalizes ----
-        p("GET", "/-/list/", 404, Some("resource-not-found"),
+        p("GET", "/-/enumerate/", 404, Some("resource-not-found"),
           "TRAILING SLASH is a different path; a framework that strips it would make this 200"),
-        p("GET", "//-/list", 200, None,
+        p("GET", "//-/enumerate", 200, None,
           "DOUBLE SLASH is ALREADY accepted as the list action — I guessed 404 and the probe said \
            200, which is why this file was written before the swap and not after. Frozen as \
            observed; a framework that does NOT collapse the empty segment would turn this into a \
@@ -104,7 +104,7 @@ fn matrix() -> Vec<Probe> {
         // OpenAPI. An operation answering a status its own declaration does not list is the defect
         // this binding has already fixed twice. Whether a known path with an unusable method should
         // answer 405 anyway is a spec question, not a transport one.
-        p("DELETE", "/-/list", 404, Some("resource-not-found"), "wrong method on a read action"),
+        p("DELETE", "/-/enumerate", 404, Some("resource-not-found"), "wrong method on a read action"),
         p("PUT", "/-/create", 404, Some("resource-not-found"), "wrong method on a write action"),
         p("POST", "/sys/capabilities", 404, Some("resource-not-found"), "discovery is read-only"),
 
@@ -118,11 +118,11 @@ fn matrix() -> Vec<Probe> {
            "malformed JSON is a 400, not a 500"),
 
         // ---- floor controls: malformed values MUST fault (core.lumen:643) ----
-        p("GET", "/-/list?limit=abc", 400, Some("invalid-parameter"), "a malformed limit faults"),
-        p("GET", "/-/list?after=not%20base64%21", 400, Some("invalid-parameter"),
+        p("GET", "/-/enumerate?limit=abc", 400, Some("invalid-parameter"), "a malformed limit faults"),
+        p("GET", "/-/enumerate?after=not%20base64%21", 400, Some("invalid-parameter"),
           "a malformed cursor faults — it used to decode silently and answer 200 from a DIFFERENT \
            position, which `base64`'s strict decoder closed"),
-        p("GET", "/-/list?limit=1", 200, None, "a well-formed limit still works"),
+        p("GET", "/-/enumerate?limit=1", 200, None, "a well-formed limit still works"),
 
         // ---- RESERVED-ROOT WRITES: these rows are NEW BEHAVIOUR, not frozen observation ----
         //

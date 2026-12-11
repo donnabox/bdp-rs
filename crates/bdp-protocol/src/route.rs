@@ -15,7 +15,7 @@
 //!   * the ACTION FENCE `/-/` — `/{id}/-/revisions`, `/{opPath}/-/call`,
 //!     `/{asyncResultId}/-/cancel`, and the changefeed primitives `/{channel}/-/pull`,
 //!     `/{channel}/-/push` (gastownhall/bdp#649 moved these off the bare `/{channel}` onto the
-//!     fence); at the scope root the left side is empty, giving `/-/list`, `/-/create`, `/-/export`,
+//!     fence); at the scope root the left side is empty, giving `/-/enumerate`, `/-/create`, `/-/export`,
 //!     `/-/import`.
 //!
 //! The PARSE RULE is normative and this module implements it exactly: match the fence on the RAW
@@ -50,7 +50,7 @@ pub enum Route {
 
     // ---- scope-level actions (empty left side of the fence) ----
     Create, // POST /-/create
-    List,   // GET  /-/list
+    List,   // GET  /-/enumerate
     Export, // GET  /-/export
     Import, // POST /-/import
 
@@ -61,7 +61,7 @@ pub enum Route {
     // ---- the OPTIONAL advertised body-form spill (D.3/D.4) ----
     /// `POST /{id}/-/{put|patch|delete}` — an over-budget guard spilled into an `Envelope`.
     SpillWrite { id: String, op: SpillOp },
-    /// `POST /-/list` / `POST /{id}/-/get` — an over-budget read re-sent as a body-form.
+    /// `POST /-/enumerate` / `POST /{id}/-/show` — an over-budget read re-sent as a body-form.
     SpillList,
     SpillGet(String),
 
@@ -90,7 +90,7 @@ pub(crate) const CHANGEFEED_CHANNEL: &str = "sys/changes";
 /// The CLOSED action set to the right of the fence. Fence-free by construction, and closed so an
 /// unrecognized action 404s instead of being read as part of an id.
 const ACTIONS: &[&str] = &[
-    "revisions", "call", "cancel", "create", "list", "export", "import", "get", "put", "patch",
+    "revisions", "call", "cancel", "create", "enumerate", "export", "import", "show", "put", "patch",
     "delete", "pull", "push",
 ];
 
@@ -115,7 +115,7 @@ pub fn parse(method: &str, raw_path: &str) -> Route {
 
     if p.is_empty() {
         // `GET /` is the service descriptor. The scope root takes no other method: creating is
-        // `POST /-/create`, listing is `GET /-/list`.
+        // `POST /-/create`, enumerating is `GET /-/enumerate`.
         return if method == "GET" { Route::ServiceDescriptor } else { Route::Unroutable };
     }
 
@@ -148,12 +148,12 @@ pub fn parse(method: &str, raw_path: &str) -> Route {
 }
 
 fn parse_action(method: &str, left: &str, action: &str) -> Route {
-    // Scope-level actions have an EMPTY left side (`/-/list`).
+    // Scope-level actions have an EMPTY left side (`/-/enumerate`).
     if left.is_empty() {
         return match (method, action) {
             ("POST", "create") => Route::Create,
-            ("GET", "list") => Route::List,
-            ("POST", "list") => Route::SpillList, // the advertised body-form read
+            ("GET", "enumerate") => Route::List,
+            ("POST", "enumerate") => Route::SpillList, // the advertised body-form read
             ("GET", "export") => Route::Export,
             ("POST", "import") => Route::Import,
             _ => Route::Unroutable,
@@ -174,7 +174,7 @@ fn parse_action(method: &str, left: &str, action: &str) -> Route {
         ("POST", "call") => Route::Call(left.to_string()),
         ("POST", "cancel") => Route::Cancel(left.to_string()),
         // The OPTIONAL, advertised body-form spill for an over-budget guard or read.
-        ("POST", "get") => Route::SpillGet(left.to_string()),
+        ("POST", "show") => Route::SpillGet(left.to_string()),
         ("POST", "put") => Route::SpillWrite { id: left.to_string(), op: SpillOp::Put },
         ("POST", "patch") => Route::SpillWrite { id: left.to_string(), op: SpillOp::Patch },
         ("POST", "delete") => Route::SpillWrite { id: left.to_string(), op: SpillOp::Delete },
@@ -203,7 +203,9 @@ mod tests {
     #[test]
     fn the_fence_carries_actions_at_both_levels() {
         assert_eq!(parse("POST", "/-/create"), Route::Create);
-        assert_eq!(parse("GET", "/-/list"), Route::List);
+        assert_eq!(parse("GET", "/-/enumerate"), Route::List);
+        // `list` is retired, so the old action names nothing.
+        assert_eq!(parse("GET", "/-/list"), Route::Unroutable);
         assert_eq!(parse("GET", "/-/export"), Route::Export);
         assert_eq!(parse("POST", "/-/import"), Route::Import);
         assert_eq!(parse("GET", "/note-1/-/revisions"), Route::Revisions("note-1".into()));
@@ -239,7 +241,7 @@ mod tests {
         assert_eq!(parse("GET", "/note-1/-/bogus"), Route::Unroutable);
         assert_eq!(parse("GET", "/-/bogus"), Route::Unroutable);
         // Right action, wrong method: also unroutable, not a fallback read.
-        assert_eq!(parse("DELETE", "/-/list"), Route::Unroutable);
+        assert_eq!(parse("DELETE", "/-/enumerate"), Route::Unroutable);
         assert_eq!(parse("PUT", "/note-1/-/revisions"), Route::Unroutable);
     }
 
@@ -300,8 +302,8 @@ mod tests {
             parse("POST", "/note-1/-/delete"),
             Route::SpillWrite { id: "note-1".into(), op: SpillOp::Delete }
         );
-        assert_eq!(parse("POST", "/note-1/-/get"), Route::SpillGet("note-1".into()));
-        assert_eq!(parse("POST", "/-/list"), Route::SpillList);
+        assert_eq!(parse("POST", "/note-1/-/show"), Route::SpillGet("note-1".into()));
+        assert_eq!(parse("POST", "/-/enumerate"), Route::SpillList);
     }
 
     #[test]

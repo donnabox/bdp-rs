@@ -895,7 +895,7 @@ pub fn reject_unsupported_selector(
         return Ok(());
     }
     let op = match site {
-        SelectorSite::Get => "get",
+        SelectorSite::Get => "show",
         SelectorSite::Resolve => "resolve",
         SelectorSite::List => "list",
         SelectorSite::Revisions => "revisions",

@@ -69,6 +69,38 @@ fn remote_forwards(cap: &p::PrimitiveCapabilities) -> bool {
 }
 
 impl RemoteScope {
+    /// One later window of a walk: a `pull` of the channel a [`walk_cursor`] names, from its
+    /// position. The window's own cursor continues the walk; none means the channel ended.
+    async fn pull_walk(
+        &self,
+        op: &str,
+        c: &p::Cursor,
+        limit: Option<u32>,
+    ) -> Result<p::BdpResult<Vec<p::Resource>>, p::BdpError> {
+        let (channel, after) = read_walk_cursor(op, c)?;
+        let mut q = Vec::new();
+        if let Some(a) = &after {
+            q.push(format!("after={}", pct_encode(a)));
+        }
+        if let Some(l) = limit {
+            q.push(format!("limit={l}"));
+        }
+        let target = with_query(&format!("{}/-/pull", id_target(&channel)), &q);
+        let resp = self.request("GET", &target, vec![], vec![]).await?;
+        if resp.status != 200 {
+            let ch = p::ResourceId::head(p::Scope::This, p::Id(channel.as_str().into()));
+            return Err(error_from(resp.status, &resp.body, &ch));
+        }
+        let page: crate::wire::WirePage<WireRep> = serde_json::from_slice(&resp.body)
+            .map_err(|e| p::BdpError::Backend(format!("bad {op} pull response: {e}")))?;
+        let next = page.cursor.as_deref().map(|n| walk_cursor(&channel, Some(n)));
+        let mut res = p::BdpResult::ok(page.items.iter().map(|w| w.to_trait()).collect::<Vec<_>>());
+        res.protocol = crate::wire::protocol_from_headers(&resp);
+        res.protocol.head = Some(next.is_none());
+        res.protocol.cursor = next;
+        Ok(res)
+    }
+
     /// `GET /sys/changes/-/pull` — the changefeed read, now reached only through [`BdpScope::pull`].
     ///
     /// Kept as a private helper rather than inlined into `pull` so the route, its query-string
@@ -136,7 +168,7 @@ impl RemoteScope {
                 .as_deref()
                 .and_then(crate::http::b64url_decode)
                 .map(|raw| p::Cursor(bytes::Bytes::from(raw)));
-            res.protocol.head = Some(page.head);
+            res.protocol.head = page.head;
             Ok(res)
         } else if is_unoffered(&resp) {
             not_implemented()
@@ -569,39 +601,23 @@ impl BdpScope for RemoteScope {
                     .into(),
             });
         }
+        // These channels have no ordinals, so an ordinal start cannot be carried.
+        if page.from.is_some() {
+            return Err(no_ordinal_start("enumerate"));
+        }
+        // A resumed walk is a `pull` of the channel; the selection travelled once, already.
+        if let Some(c) = &page.after {
+            return self.pull_walk("enumerate", c, page.limit).await;
+        }
         let mut q = Vec::new();
         if !filter.0.is_empty() {
             q.push(format!("where={}", pct_encode(&crate::wire::filter_to_json(filter))));
         }
         q.extend(page_query(&page));
-        let target = with_query("/-/list", &q);
+        let target = with_query("/-/enumerate", &q);
         let resp = self.request("GET", &target, vec![], vec![]).await?;
         if resp.status == 200 {
-            // A `Page`, not a bare array — rc2's return-unified rule. The cursor and `head` ride
-            // IN THE BODY, so they are lifted onto `protocol` here: the trait returns a plain
-            // `Vec`, and a caller that cannot see the envelope cannot resume.
-            // `WirePage<WireRep>` — bdp#487 pins `list`'s 200 to `ResourcePage`, whose items are
-            // `Resource`. This decoded `WirePage<WireResourceId>`, which is why a peer serving the
-            // spec's shape would have failed HERE, as `bad list response`, rather than anywhere
-            // that named the real disagreement.
-            let page: crate::wire::WirePage<WireRep> = serde_json::from_slice(&resp.body)
-                .map_err(|e| p::BdpError::Backend(format!("bad list response: {e}")))?;
-            let mut res = p::BdpResult::ok(
-                page.items.iter().map(|w| w.to_trait()).collect::<Vec<_>>(),
-            );
-            res.protocol = crate::wire::protocol_from_headers(&resp);
-            res.protocol.head = Some(page.head);
-            if let Some(c) = &page.cursor {
-                res.protocol.cursor =
-                    Some(p::Cursor(bytes::Bytes::from(
-                        crate::http::b64url_decode(c).ok_or_else(|| {
-                            p::BdpError::Backend(format!(
-                                "peer sent a cursor that is not valid unpadded base64url: {c:?}"
-                            ))
-                        })?,
-                    )));
-            }
-            Ok(res)
+            first_window("enumerate", &resp)
         } else if is_unoffered(&resp) {
             not_implemented()
         } else {
@@ -724,27 +740,17 @@ impl BdpScope for RemoteScope {
                 detail: "revisions advertises no selector".into(),
             });
         }
+        if page.from.is_some() {
+            return Err(no_ordinal_start("revisions"));
+        }
+        if let Some(c) = &page.after {
+            return self.pull_walk("revisions", c, page.limit).await;
+        }
         let base = format!("{}/-/revisions", id_target(&resource.id.0));
         let target = with_query(&base, &page_query(&page));
         let resp = self.request("GET", &target, vec![], vec![]).await?;
         if resp.status == 200 {
-            // A `Page`, as with `list`.
-            let page: crate::wire::WirePage<WireRep> = serde_json::from_slice(&resp.body)
-                .map_err(|e| p::BdpError::Backend(format!("bad revisions response: {e}")))?;
-            let mut res = p::BdpResult::ok(page.items.iter().map(|w| w.to_trait()).collect());
-            res.protocol = crate::wire::protocol_from_headers(&resp);
-            res.protocol.head = Some(page.head);
-            if let Some(c) = &page.cursor {
-                res.protocol.cursor =
-                    Some(p::Cursor(bytes::Bytes::from(
-                        crate::http::b64url_decode(c).ok_or_else(|| {
-                            p::BdpError::Backend(format!(
-                                "peer sent a cursor that is not valid unpadded base64url: {c:?}"
-                            ))
-                        })?,
-                    )));
-            }
-            Ok(res)
+            first_window("revisions", &resp)
         } else if is_unoffered(&resp) {
             not_implemented()
         } else {
@@ -1047,6 +1053,51 @@ impl BdpScope for RemoteScope {
             transaction: str_member("transaction").map(p::Transaction),
         };
         Ok(p::BdpResult::ok(reply))
+    }
+}
+
+/// The first answer of `enumerate` or `revisions`: its items, and a [`walk_cursor`] when it names
+/// a channel. A channel with no wire cursor (`limit: 0`) resumes at its first value; no channel
+/// means every value is in `items`.
+fn first_window(
+    op: &str,
+    resp: &crate::http::HttpResponse,
+) -> Result<p::BdpResult<Vec<p::Resource>>, p::BdpError> {
+    let page: crate::wire::WirePage<WireRep> = serde_json::from_slice(&resp.body)
+        .map_err(|e| p::BdpError::Backend(format!("bad {op} response: {e}")))?;
+    let next = page.channel.as_ref().map(|ch| walk_cursor(&ch.id, page.cursor.as_deref()));
+    let mut res = p::BdpResult::ok(page.items.iter().map(|w| w.to_trait()).collect::<Vec<_>>());
+    res.protocol = crate::wire::protocol_from_headers(resp);
+    res.protocol.head = Some(next.is_none());
+    res.protocol.cursor = next;
+    Ok(res)
+}
+
+/// The position of a walk over an opened channel, as THIS CLIENT'S cursor.
+///
+/// The wire walk takes two request shapes (the factory read, then `pull` on the channel it named)
+/// and the trait resumes by `page.after` alone. So the cursor handed back carries both halves, the
+/// channel's id and the wire cursor, and is as opaque to the caller as the wire cursor is to us.
+fn walk_cursor(channel: &str, after: Option<&str>) -> p::Cursor {
+    let doc = serde_json::json!({ "channel": channel, "after": after });
+    p::Cursor(bytes::Bytes::from(serde_json::to_vec(&doc).expect("a cursor serializes")))
+}
+
+/// Unpack [`walk_cursor`]: the channel id, and the wire cursor to resume after, if any.
+fn read_walk_cursor(op: &str, c: &p::Cursor) -> Result<(String, Option<String>), p::BdpError> {
+    let foreign = || p::BdpError::InvalidParameter {
+        param: "after".into(),
+        detail: format!("`{op}` was handed a cursor this client did not mint"),
+    };
+    let doc: serde_json::Value = serde_json::from_slice(&c.0).map_err(|_| foreign())?;
+    let channel = doc["channel"].as_str().ok_or_else(foreign)?.to_string();
+    Ok((channel, doc["after"].as_str().map(str::to_string)))
+}
+
+fn no_ordinal_start(op: &str) -> p::BdpError {
+    p::BdpError::InvalidParameter {
+        param: "from".into(),
+        detail: format!("the channel `{op}` opens has no ordinals: it resumes only by cursor"),
     }
 }
 
