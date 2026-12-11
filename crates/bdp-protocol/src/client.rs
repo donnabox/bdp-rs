@@ -682,6 +682,8 @@ impl BdpScope for RemoteScope {
         filter: Option<&p::Filter>,
         selector: Option<&p::Selector>,
     ) -> Result<p::BdpResult<Vec<p::RawJson>>, p::BdpError> {
+        // The URL cannot carry a `rev`, so it is refused here rather than dropped.
+        channel.require_unpinned("channel")?;
         // NO LOCAL REFUSAL. This scope advertises `pull`, so answering `not_implemented` for a
         // channel it does not hold would contradict its own capability record (core.lumen:1611 —
         // a primitive is supported iff its capability is present). The channel is a resource, so
@@ -739,6 +741,7 @@ impl BdpScope for RemoteScope {
         selector: Option<&p::Selector>,
         page: p::Page,
     ) -> Result<p::BdpResult<Vec<p::Resource>>, p::BdpError> {
+        resource.require_unpinned("resource")?;
         if selector.is_some() {
             // Matches the server's answer for the same request (ea2495c6 + ae703386; core.lumen:1457) so a
             // RemoteScope and a local scope refuse identically — the symmetry this crate exists
@@ -915,6 +918,7 @@ impl BdpScope for RemoteScope {
         body: p::CreateBody,
         guards: p::Guards,
     ) -> Result<p::BdpResult<p::ResourceId>, p::BdpError> {
+        target.require_unpinned("resource")?;
         let payload = serde_json::to_vec(&WireCreateBody::from_trait(&body)).unwrap();
         let (mut headers, query) = guards_onto_request(&guards);
         headers.push(("content-type".into(), "application/json".into()));
@@ -935,6 +939,7 @@ impl BdpScope for RemoteScope {
         patch: p::JsonPatch,
         guards: p::Guards,
     ) -> Result<p::BdpResult<p::ResourceId>, p::BdpError> {
+        target.require_unpinned("resource")?;
         let (mut headers, query) = guards_onto_request(&guards);
         // REQUIRED for a direct patch: a different media type is a 415, never a silent merge-patch.
         headers.push(("content-type".into(), JSON_PATCH_MEDIA_TYPE.into()));
@@ -954,6 +959,7 @@ impl BdpScope for RemoteScope {
         target: p::ResourceId,
         guards: p::Guards,
     ) -> Result<p::BdpResult<p::ResourceId>, p::BdpError> {
+        target.require_unpinned("resource")?;
         let (headers, query) = guards_onto_request(&guards);
         let t = format!("{}{query}", id_target(&target.id.0));
         let resp = self.request("DELETE", &t, headers, vec![]).await?;

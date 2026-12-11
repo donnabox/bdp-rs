@@ -1163,6 +1163,33 @@ async fn ordering_operators_match_only_the_operands_json_type() {
     .await;
 }
 
+/// #639: a `rev` where an unpinned reference is expected is declined. The URL cannot carry one, so
+/// the client must refuse rather than drop it.
+#[tokio::test]
+async fn the_remote_client_refuses_a_pinned_ref_where_unpinned_is_expected() {
+    with_remote(|remote| async move {
+        let t = rid("u1");
+        let pinned = remote
+            .put(t.clone(), body("issue", "{}"), p::Guards::default())
+            .await
+            .unwrap()
+            .value
+            .unwrap();
+        assert!(pinned.rev.is_some());
+        let refused = |e: p::BdpError| {
+            assert!(matches!(e, p::BdpError::InvalidParameter { .. }), "got {e:?}")
+        };
+        let patch = p::JsonPatch(p::RawJson(Bytes::from_static(b"[]")));
+        refused(remote.put(pinned.clone(), body("issue", "{}"), p::Guards::default()).await.unwrap_err());
+        refused(remote.patch(pinned.clone(), patch, p::Guards::default()).await.unwrap_err());
+        refused(remote.revisions(&pinned, None, p::Page::default()).await.unwrap_err());
+        refused(remote.pull(&pinned, p::Page::default(), None, None).await.unwrap_err());
+        refused(remote.delete(pinned, p::Guards::default()).await.unwrap_err());
+        remote.get(&t, None).await.expect("nothing was deleted");
+    })
+    .await;
+}
+
 /// `/sys/capabilities`, unwrapped to the ADVERTISEMENT BODY — and the envelope asserted on the way.
 ///
 /// The route is a `get`, so its 200 is a `Resource` and the two advertisement levels (`core`,

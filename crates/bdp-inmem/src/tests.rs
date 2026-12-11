@@ -1328,3 +1328,20 @@ async fn a_no_change_put_or_patch_mints_no_revision_and_no_event() {
         "a no-change PATCH publishes no event"
     );
 }
+
+#[tokio::test]
+async fn a_pinned_target_is_declined_by_every_write_and_by_revisions() {
+    let s = scope();
+    let t = ResourceId::head(Scope::This, Id("u".into()));
+    let pinned = s.put(t.clone(), body("Task", "{}"), Guards::default()).await.unwrap().value.unwrap();
+    assert!(pinned.rev.is_some());
+    let refused = |e: BdpError| {
+        assert!(matches!(e, BdpError::InvalidParameter { ref param, .. } if param == "resource"), "got {e:?}")
+    };
+    let patch = JsonPatch(RawJson(Bytes::from_static(b"[]")));
+    refused(s.put(pinned.clone(), body("Task", "{}"), Guards::default()).await.unwrap_err());
+    refused(s.patch(pinned.clone(), patch, Guards::default()).await.unwrap_err());
+    refused(s.revisions(&pinned, None, Page::default()).await.unwrap_err());
+    refused(s.delete(pinned, Guards::default()).await.unwrap_err());
+    s.get(&t, None).await.expect("nothing was deleted");
+}

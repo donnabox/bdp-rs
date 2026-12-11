@@ -420,7 +420,7 @@ impl PgScope {
     }
 
     async fn apply_one(&self, w: &Write, txn: &str) -> Result<ResourceId, BdpError> {
-        w.reject_inexact_numbers()?;
+        w.validate()?;
         match w {
             Write::Create { requested, body } => {
                 let scope = self.scope_name.clone();
@@ -1330,6 +1330,7 @@ impl BdpScope for PgScope {
     /// without a second round trip.
     async fn revisions(&self, resource: &ResourceId, selector: Option<&Selector>, page: Page)
         -> Result<BdpResult<Vec<Resource>>, BdpError> {
+        resource.require_unpinned("resource")?;
         // `from` is pull-only (#470): a snapshot read refuses it rather than resuming by it.
         page.reject_from("revisions")?;
         // A SELECTOR IS REFUSED, NOT IGNORED (bdp-rs#5). `RevisionsCaps` is empty, so no

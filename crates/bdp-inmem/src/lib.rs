@@ -310,7 +310,7 @@ fn journal_touch(store: &Store, journal: &mut Vec<Undo>, key: &(String, String))
 /// Apply one write to the store in place (mutating real state so later writes in the same set see
 /// it — pg's in-transaction visibility). Any `Err` leaves `commit` to roll the whole set back.
 fn apply_one(store: &mut Store, scope_name: &str, w: &Write, txn: &str, journal: &mut Vec<Undo>) -> Result<ResourceId, BdpError> {
-    w.reject_inexact_numbers()?;
+    w.validate()?;
     match w {
         Write::Create { requested, body } => {
             let scope = scope_name.to_string();
@@ -1795,6 +1795,7 @@ impl BdpScope for InMemScope {
     /// not that a caller could ask for the next.
     async fn revisions(&self, resource: &ResourceId, selector: Option<&Selector>, page: Page)
         -> Result<BdpResult<Vec<Resource>>, BdpError> {
+        resource.require_unpinned("resource")?;
         // `from` is pull-only (#470): a snapshot read refuses it rather than resuming by it.
         page.reject_from("revisions")?;
         // A SELECTOR IS REFUSED, NOT IGNORED (bdp-rs#5). `RevisionsCaps` is empty, so no

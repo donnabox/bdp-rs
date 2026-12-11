@@ -152,6 +152,18 @@ impl ResourceId {
     pub fn pinned(scope: Scope, id: Id, rev: Rev) -> Self {
         Self { scope, id, rev: Some(rev) }
     }
+    /// For a position that takes an unpinned ref (bdp#639): a `rev` is declined, never ignored.
+    /// Those are the `resource` of put, patch, delete and revisions, and the `channel` of pull and
+    /// push.
+    pub fn require_unpinned(&self, param: &str) -> Result<(), BdpError> {
+        match self.rev {
+            None => Ok(()),
+            Some(_) => Err(BdpError::InvalidParameter {
+                param: param.into(),
+                detail: format!("`{param}` takes an unpinned reference; re-send without `rev`"),
+            }),
+        }
+    }
 }
 
 /// resourceRef — `ref<T>` ( = `ResourceId` + phantom target type). Typed above; erases to
@@ -627,8 +639,15 @@ pub enum Write {
 }
 
 impl Write {
-    /// See [`reject_inexact_numbers`]. Every backend runs this before applying a write.
-    pub fn reject_inexact_numbers(&self) -> Result<(), BdpError> {
+    /// The checks every backend runs before applying a write: an unpinned target, and numbers
+    /// that can be kept exactly ([`reject_inexact_numbers`]).
+    pub fn validate(&self) -> Result<(), BdpError> {
+        match self {
+            Write::Put { target, .. } | Write::Patch { target, .. } | Write::Delete { target, .. } => {
+                target.require_unpinned("resource")?
+            }
+            Write::Create { .. } => {}
+        }
         match self {
             Write::Create { body, .. } | Write::Put { body, .. } => {
                 reject_inexact_numbers("body", &body.body.0)?;
