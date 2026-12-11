@@ -112,8 +112,8 @@ struct RouteGap {
 /// the gaps gone, CI passes `--strict-routes`, so any FUTURE route divergence (a primitive the
 /// OpenAPI declares but the subject 404s) is fatal, not forgiven.
 ///
-/// NOTE ON THE PIN: `scripts/spec-pin` is at `893a9ed6` (gastownhall/bdp main with #649 and #653),
-/// which declares the fenced paths, so strict asserts the FENCED path. A pin older than #649 would
+/// NOTE ON THE PIN: `scripts/spec-pin` is past #649 and #653,
+/// which declare the fenced paths, so strict asserts the FENCED path. A pin older than #649 would
 /// probe the bare `POST /{channel}` for push and find it 404 — correctly, since that route is
 /// retired. Do NOT re-add an entry to silence a real future divergence — fix the route, exactly as
 /// the EXEMPTIONS tombstone above warns.

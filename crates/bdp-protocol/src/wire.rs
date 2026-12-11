@@ -1311,11 +1311,31 @@ pub struct WireCapabilitiesRep {
     pub id: WireResourceId,
     #[serde(rename = "type")]
     pub r#type: String,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub authority: Option<WireResourceId>,
     pub body: WireCapabilitiesDoc,
 }
 
-/// The `type` every capabilities representation carries, matching what deployed services emit.
-pub const CAPABILITIES_TYPE: &str = "core/capabilities";
+/// The literal Core type path of the capabilities resource. The authority carries the "core" role,
+/// so there is no `core/` prefix.
+pub const CAPABILITIES_TYPE: &str = "capabilities";
+
+/// The commit of the spec text this binding is built against (`scripts/spec-pin`).
+pub const SPEC_REVISION: &str = "d6acaefb336f4cfee914c91936147a0bf6a28bd6";
+
+/// The `id` of the core authority: the generated core document (bdp#768).
+pub const CORE_AUTHORITY_URL: &str =
+    "https://github.com/gastownhall/bdp/blob/main/specs/generated/core.md";
+
+/// The core authority, pinned to the spec revision `GET /` reports. A scope writes it wherever it
+/// serves a Core type absolutely.
+pub fn core_authority() -> WireResourceId {
+    WireResourceId {
+        scope: Some("uri".to_string()),
+        id: CORE_AUTHORITY_URL.to_string(),
+        rev: Some(SPEC_REVISION.to_string()),
+    }
+}
 
 /// The well-known id of the discovery resource, relative to the scope.
 pub const CAPABILITIES_ID: &str = "sys/capabilities";
@@ -3137,6 +3157,7 @@ mod tests {
         let rep = WireCapabilitiesRep {
             id: WireResourceId::well_known(CAPABILITIES_ID),
             r#type: CAPABILITIES_TYPE.to_string(),
+            authority: None,
             body: WireCapabilitiesDoc {
                 core: caps_to_wire(&core),
                 scope: WireScopeCapabilities::from_trait(&scope),
@@ -3145,7 +3166,7 @@ mod tests {
         };
         let json = serde_json::to_string(&rep).unwrap();
         assert!(json.contains(r#""id":{"id":"sys/capabilities"}"#), "{json}");
-        assert!(json.contains(r#""type":"core/capabilities""#), "{json}");
+        assert!(json.contains(r#""type":"capabilities""#), "{json}");
         assert!(json.contains(r#""body":{"#), "the advertisement rides in `body`: {json}");
         assert!(!json.contains("packs"), "absent packs is absent, not empty: {json}");
 

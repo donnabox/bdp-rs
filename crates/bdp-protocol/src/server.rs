@@ -409,9 +409,7 @@ impl<S: BdpScope> Server<S> {
         // verified against the text here.
         let desc = WireServiceDescriptor {
             version: BDP_VERSION.to_string(),
-            // No build provenance to report: this binding is not stamped with a spec commit. The
-            // field exists so provenance need never be smuggled into `version`.
-            revision: None,
+            revision: Some(crate::wire::SPEC_REVISION.to_string()),
             scope: None,
             base: self.public_base.clone(),
             links: crate::wire::WireServiceLinks {
@@ -486,6 +484,7 @@ impl<S: BdpScope> Server<S> {
         let rep = crate::wire::WireCapabilitiesRep {
             id: crate::wire::WireResourceId::well_known(crate::wire::CAPABILITIES_ID),
             r#type: crate::wire::CAPABILITIES_TYPE.to_string(),
+            authority: Some(crate::wire::core_authority()),
             body: doc,
         };
         intrinsic_show(req, serde_json::to_value(&rep).unwrap())
@@ -501,9 +500,8 @@ impl<S: BdpScope> Server<S> {
     /// without one has no channel there, so 404, the same answer `/sys/changes/-/pull` would give.
     ///
     /// READINGS (each recorded in the PR, none settled by the spec):
-    /// * `memberName` is `sys/changes`, the channel's path in the scope's namespace; there is no
-    ///   `packageAuthority` (the core authority has no URL this binding could cite). The envelope
-    ///   omits `authority` for the same reason, as `/sys/capabilities` does.
+    /// * `memberName` is `sys/changes`, the channel's path in the scope's namespace. Both
+    ///   `packageAuthority` and the envelope `authority` are the core authority (bdp#768).
     /// * `pullSchema` names core's `ChangeEvent` through the `JsonType` escape by URL (core.schema.json
     ///   pinned at the bdp commit this binding implements), because a structural `BeadSchema` for
     ///   ChangeEvent would be invented here and `Ref` is `ref<T>`, not a type citation.
@@ -2333,15 +2331,17 @@ mod tests {
 
 /// The bdp commit whose core.schema.json the changefeed descriptor's `pullSchema` cites.
 pub const CORE_SCHEMA_URL: &str =
-    "https://raw.githubusercontent.com/gastownhall/bdp/893a9ed63bab6a050cbb28f0b148769e12a7788c/specs/generated/schema/core.schema.json";
+    "https://raw.githubusercontent.com/gastownhall/bdp/d6acaefb336f4cfee914c91936147a0bf6a28bd6/specs/generated/schema/core.schema.json";
 
 /// The changefeed's `rep<Channel>` (see [`Server::do_changefeed_descriptor`] for the readings).
 pub fn changefeed_descriptor() -> serde_json::Value {
     serde_json::json!({
         "id": crate::wire::WireResourceId::well_known(p::CHANGEFEED_ID),
         "type": "channel",
+        "authority": crate::wire::core_authority(),
         "storageClass": "intrinsic",
         "body": {
+            "packageAuthority": crate::wire::core_authority(),
             "memberName": p::CHANGEFEED_ID,
             "pullSchema": {
                 "kind": "json-type",

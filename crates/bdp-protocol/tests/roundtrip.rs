@@ -1277,6 +1277,29 @@ async fn an_ad_hoc_type_is_never_a_subtype_of_a_core_type() {
     .await;
 }
 
+/// #768: the core authority is a pinned reference to the core spec, at the revision `GET /` reports.
+#[tokio::test]
+async fn core_types_are_served_under_the_core_authority() {
+    with_raw(|host| async move {
+        let revision = raw(&host, "GET", "/", None, "").await.json()["revision"].clone();
+        let pin = include_str!("../../../scripts/spec-pin").trim();
+        assert!(revision.as_str().is_some_and(|r| r.starts_with(pin)), "{revision}");
+        let core = serde_json::json!({
+            "scope": "uri",
+            "id": "https://github.com/gastownhall/bdp/blob/main/specs/generated/core.md",
+            "rev": revision,
+        });
+        let caps = raw(&host, "GET", "/sys/capabilities", None, "").await.json();
+        assert_eq!(caps["type"], "capabilities");
+        assert_eq!(caps["authority"], core);
+        let feed = raw(&host, "GET", "/sys/changes", None, "").await.json();
+        assert_eq!(feed["type"], "channel");
+        assert_eq!(feed["authority"], core);
+        assert_eq!(feed["body"]["packageAuthority"], core);
+    })
+    .await;
+}
+
 /// `/sys/capabilities`, unwrapped to the ADVERTISEMENT BODY — and the envelope asserted on the way.
 ///
 /// The route is a `get`, so its 200 is a `Resource` and the two advertisement levels (`core`,
@@ -1289,7 +1312,7 @@ async fn an_ad_hoc_type_is_never_a_subtype_of_a_core_type() {
 /// now also checks the `id`/`type` wrapper for free rather than ignoring it.
 fn advertisement(caps: &Value) -> &Value {
     assert_eq!(
-        caps["type"], "core/capabilities",
+        caps["type"], "capabilities",
         "the discovery resource names its type: {caps}"
     );
     assert_eq!(caps["id"]["id"], "sys/capabilities", "and its id: {caps}");
