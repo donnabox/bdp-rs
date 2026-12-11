@@ -21,7 +21,8 @@ use bdp_primitives::BdpScope;
 use crate::http::pct_encode;
 use crate::route::id_target;
 use crate::wire::{
-    WireChangeEvent, WireCreateBody, WireProblem, WireRep, WireRequestedId, WireResourceId, WireRev,
+    WireChangeEvent, WireCreateBody, WireDeleteResult, WireProblem, WireRep, WireRequestedId,
+    WireResourceId,
     JSON_PATCH_MEDIA_TYPE,
 };
 
@@ -943,12 +944,16 @@ impl BdpScope for RemoteScope {
         let t = format!("{}{query}", id_target(&target.id.0));
         let resp = self.request("DELETE", &t, headers, vec![]).await?;
         if resp.status == 200 {
-            // `delete` returns the tombstone Rev as `{"rev": …}`. The trait's return is the written
-            // ref, so the rev is folded back onto the target's identity.
-            let rev: WireRev = serde_json::from_slice(&resp.body)
+            // `delete` returns a `DeleteResult` (core.lumen#DeleteResult). The trait's return is the
+            // written ref, so the tombstone rev — ABSENT on an unversioned scope — is folded back
+            // onto the target's identity; `cascaded`/`dryRun` are not carried on the trait return.
+            let result: WireDeleteResult = serde_json::from_slice(&resp.body)
                 .map_err(|e| p::BdpError::Backend(format!("bad delete response: {e}")))?;
             let mut reference = target.clone();
-            reference.rev = if rev.rev.is_empty() { None } else { Some(p::Rev(Arc::from(rev.rev.as_str()))) };
+            reference.rev = result
+                .rev
+                .filter(|r| !r.is_empty())
+                .map(|r| p::Rev(Arc::from(r.as_str())));
             let mut res = p::BdpResult::ok(reference);
             res.protocol = crate::wire::protocol_from_headers(&resp);
             if res.protocol.rev.is_none() {

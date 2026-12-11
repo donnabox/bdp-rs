@@ -508,6 +508,17 @@ async fn the_discovery_floor_is_at_its_fixed_paths() {
         // Stated outright, never implied by presence — a client reads every answer against these.
         assert!(sc.get("revisionModel").and_then(Value::as_str).is_some(), "revisionModel stated");
         assert!(sc.get("idModel").and_then(Value::as_str).is_some(), "idModel stated");
+        // #734: `revisions` advertises `RevisionsCaps { selector }` — `selector` is REQUIRED, so the
+        // rc1-era empty `{}` is non-conformant. inmem is versioned and honours no selector, so it is
+        // `false`.
+        let rev = a["core"]
+            .get("revisions")
+            .expect("inmem is versioned, so it advertises `revisions`");
+        assert_eq!(
+            rev.get("selector").and_then(Value::as_bool),
+            Some(false),
+            "revisions advertises `selector: false`, not an empty object: {j}"
+        );
     })
     .await;
 }
@@ -615,6 +626,17 @@ async fn delete_returns_a_self_describing_rev_not_a_bare_string() {
         let j = del.json();
         assert!(j.is_object(), "delete must return an object, got {j}");
         assert!(j.get("rev").and_then(Value::as_str).is_some(), "with a `rev` member: {j}");
+        // #731: the body is a `DeleteResult` (core.lumen#DeleteResult), a superset of the bare
+        // `{"rev":…}` — `cascaded` is a (here empty) array and `dryRun` echoes the request.
+        assert!(
+            j.get("cascaded").and_then(Value::as_array).is_some_and(|a| a.is_empty()),
+            "cascaded is an empty array (no cascade here): {j}"
+        );
+        assert_eq!(
+            j.get("dryRun").and_then(Value::as_bool),
+            Some(false),
+            "dryRun echoes the request: {j}"
+        );
         assert_eq!(del.header("etag").map(|e| e.trim_matches('"').to_string()),
                    j.get("rev").and_then(Value::as_str).map(str::to_string),
                    "the ETag mirrors the tombstone rev");
