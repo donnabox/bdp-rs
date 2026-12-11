@@ -294,13 +294,13 @@ async fn main() -> ExitCode {
     println!("advertised: {}", advertised.join(" "));
     println!();
 
-    // 2. `list`, both a windowed page and the final one — the two differ in exactly the member
+    // 2. `enumerate`, both a windowed page and a complete one — the two differ in exactly the member
     //    this instrument is most likely to find a problem in.
     let mut first_id: Option<String> = None;
-    if advertised.iter().any(|a| a == "list") {
+    if advertised.iter().any(|a| a == "enumerate") {
         for (op, target) in [
-            ("list (windowed)", format!("{base}/-/list?limit=1")),
-            ("list (final page)", format!("{base}/-/list")),
+            ("enumerate (windowed)", format!("{base}/-/enumerate?limit=1")),
+            ("enumerate (complete)", format!("{base}/-/enumerate")),
         ] {
             match fetch(&http, &target).await {
                 Ok((200, v)) => {
@@ -317,14 +317,14 @@ async fn main() -> ExitCode {
             }
         }
     } else {
-        report.skipped.push(("list".into(), "not advertised".into()));
+        report.skipped.push(("enumerate".into(), "not advertised".into()));
     }
 
-    // 3. `get` and `revisions` need a real id, and the only honest source of one is `list`.
+    // 3. `show` and `revisions` need a real id, and the only honest source of one is `enumerate`.
     match &first_id {
         Some(id) => {
             let mut checks = vec![Check {
-                op: "get",
+                op: "show",
                 target: format!("{base}/{id}"),
                 definition: "Resource",
             }];
@@ -605,7 +605,7 @@ fn print_report(r: &Report, advertised: &[String], openapi: Option<&Value>) {
             // body, a cleanup, and a decision about mutating someone else's scope. When the
             // pinned set jumped from 4 to 10 (bdp#492 et al.), "10 of 13 pin a schema" started
             // reading like "10 checked", which it is not. So the two numbers are reported apart.
-            let probed = ["get", "list", "revisions"];
+            let probed = ["show", "enumerate", "revisions"];
             let pinned_unprobed: Vec<&String> = pinned
                 .iter()
                 .filter(|o| !probed.contains(&o.as_str()))
