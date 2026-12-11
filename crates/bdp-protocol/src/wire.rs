@@ -2254,10 +2254,10 @@ pub fn export_from_jsonl(body: &[u8]) -> Result<Vec<p::ExportRecord>, String> {
 /// `mod tests` below. Do not add a code here without reading that.
 // PUBLIC and not test-only since the v0 bridge: `core_code` below resolves a RECEIVED code against
 // it at runtime (`RemoteScope::call`), and a backend's fault table can be checked against it.
-pub const CORE_D9: [&str; 18] = [
+pub const CORE_D9: [&str; 19] = [
     "malformed-request", "invalid-parameter", "unauthenticated", "forbidden",
     "resource-not-found", "resource-erased", "revision-mismatch",
-    "precondition-failed", "identity-taken", "validation-failed",
+    "precondition-failed", "identity-taken", "referential-integrity", "validation-failed",
     "cursor-expired", "request-too-large", "unsupported-media-type", "limit-exceeded",
     "rate-limited", "capability-not-supported",
     "channel-not-pullable", "channel-not-pushable",
@@ -2274,8 +2274,9 @@ pub(crate) const PACK_CODES: [&str; 5] = [
     "callable-not-found", "callable-unavailable", "mode-not-supported", "mode-refused",
 ];
 
-/// `temporarily-unavailable` — the blessed 503 convention shape, which #473 removed from the
-/// register entirely. Conformant in the 5xx band and nowhere else.
+/// `temporarily-unavailable` — a Core `ProblemCode` (#615) that is only sent in the 5xx band,
+/// which stays off-surface. Kept apart so the censuses can hold it to that.
+/// `CORE_D9` plus this is the whole closed `ProblemCode` set.
 pub const OFF_SURFACE_5XX: [&str; 1] = ["temporarily-unavailable"];
 
 /// A code RECEIVED off the wire, as the `&'static str` [`p::BdpError::Upstream`] requires — or
@@ -2294,6 +2295,24 @@ pub fn core_code(code: &str, status: u16) -> Option<&'static str> {
 mod tests {
     use super::*;
     use crate::http::HttpResponse;
+
+    /// The registers against `ProblemCode` in core.lumen at d6acaefb, transcribed.
+    #[test]
+    fn the_registers_cover_exactly_the_specs_problem_codes() {
+        let spec = [
+            "malformed-request", "invalid-parameter", "unauthenticated", "forbidden",
+            "resource-not-found", "resource-erased", "revision-mismatch", "precondition-failed",
+            "identity-taken", "referential-integrity", "validation-failed", "cursor-expired",
+            "request-too-large", "unsupported-media-type", "limit-exceeded", "rate-limited",
+            "capability-not-supported", "channel-not-pullable", "channel-not-pushable",
+            "temporarily-unavailable",
+        ];
+        let mut ours: Vec<&str> = CORE_D9.iter().chain(OFF_SURFACE_5XX.iter()).copied().collect();
+        ours.sort_unstable();
+        let mut want = spec.to_vec();
+        want.sort_unstable();
+        assert_eq!(ours, want);
+    }
 
     fn raw(s: &str) -> p::RawJson {
         p::RawJson(Bytes::from(s.as_bytes().to_vec()))
@@ -2738,19 +2757,14 @@ mod tests {
         // spec sentence, not an independent instrument.
         assert_eq!(
             CORE_D9.len() + PACK_CODES.len() + OFF_SURFACE_5XX.len(),
-            24,
+            25,
             "the three registers must still account for every code the single pre-#473 array held, \
              so a code cannot be dropped from Core without landing in one of the other two. WHAT \
              THIS CATCHES: a member lost in the split. WHAT IT CANNOT: a member moved to the WRONG \
              register, which preserves the total — the per-register counts below are what pin that, \
              and only reading merged core.lumen pins those"
         );
-        assert_eq!(
-            CORE_D9.len(),
-            18,
-            "Core's register, hand-transcribed from `ProblemCode`; #759 added \
-             `unsupported-media-type`"
-        );
+        assert_eq!(CORE_D9.len(), 19);
         // EACH OF THE THREE ARMS BELOW WAS RUN TO FAILURE, 2026-11-29, because a green suite says
         // only that the split compiles. Breaks applied to BOTH `expected_fault` and `from_error`
         // together — changing the census alone fires the earlier `prob.code` equality and never

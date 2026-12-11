@@ -1140,6 +1140,18 @@ mod tests {
         p::ResourceId::head(p::Scope::This, p::Id(Arc::from("x")))
     }
 
+    /// A 5xx from a proxy or gateway need not be a `Problem` (bdp#615). It must read as a
+    /// transport failure, never as a protocol outcome.
+    #[test]
+    fn a_5xx_that_is_not_a_problem_is_a_backend_failure() {
+        for status in [500, 502, 503, 504] {
+            for body in [&b"<html>Bad Gateway</html>"[..], b"", br#"{"error":"upstream"}"#] {
+                let got = error_from(status, body, &rid());
+                assert!(matches!(got, p::BdpError::Backend(_)), "{status}: {got:?}");
+            }
+        }
+    }
+
     /// Serialize through the REAL producer. A hand-built problem body drifts from `WireProblem`'s
     /// required members, and a body that fails to deserialize reads as "no code" — which lands on
     /// the tolerant arms and looks like the mapping working.
