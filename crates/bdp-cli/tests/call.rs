@@ -69,9 +69,7 @@ fn bdp_call_round_trips_through_serve_and_connect() {
     // success → exit 0; the scope received the Request the CLI built. The output is Core's `Reply`
     // envelope (gastownhall/bdp#678): `outcome.kind` = `success`, the value under `value` (NOT the
     // old `reply`), with the correlation the trait now round-trips (gastownhall/bdp#682).
-    // `a` is not a declared parameter of `echo/x`, so it falls back to the JSON-or-string guess
-    // and stays the number `1`.
-    let o = bdp(&h, &["call", "echo/x", "--arg", "a=1", "--idempotency-key", "k-1"]);
+    let o = bdp(&h, &["call", "echo/x", "--arg-json", "a=1", "--idempotency-key", "k-1"]);
     assert_eq!(o.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&o.stderr));
     let v = stdout_json(&o);
     assert_eq!(v["outcome"]["kind"], "success", "{v}");
@@ -81,16 +79,25 @@ fn bdp_call_round_trips_through_serve_and_connect() {
     assert_eq!(v["outcome"]["value"]["request"]["arguments"], json!([{ "name": "a", "value": 1 }]));
     assert_eq!(v["outcome"]["value"]["request"]["idempotencyKey"], "k-1");
 
-    // #677: `title` IS declared `string` on `echo/x`, so a value that looks like JSON (`true`) is
-    // sent as the string `"true"`, not retyped to a boolean. The old guess sent `true`.
-    let o = bdp(&h, &["call", "echo/x", "--arg", "title=true"]);
+    // #677: `--arg` is text however it looks; `--arg-json` is the value it spells.
+    let o = bdp(&h, &["call", "echo/x", "--arg", "title=true", "--arg", "n=1", "--arg-json", "dry=true"]);
     assert_eq!(o.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&o.stderr));
     let v = stdout_json(&o);
     assert_eq!(
         v["outcome"]["value"]["request"]["arguments"],
-        json!([{ "name": "title", "value": "true" }]),
-        "declared string parameter keeps the raw text: {v}"
+        json!([
+            { "name": "title", "value": "true" },
+            { "name": "n", "value": "1" },
+            { "name": "dry", "value": true },
+        ]),
+        "{v}"
     );
+
+    // A value that is not JSON is refused before anything is sent.
+    let o = bdp(&h, &["call", "echo/x", "--arg-json", "n=one"]);
+    assert_ne!(o.status.code(), Some(0));
+    assert!(o.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&o.stderr).contains("is not JSON"), "{}", String::from_utf8_lossy(&o.stderr));
 
     // failure → the declared error printed under `error` (not the old `refusal`), exit 4.
     let o = bdp(&h, &["call", "fail/x"]);
