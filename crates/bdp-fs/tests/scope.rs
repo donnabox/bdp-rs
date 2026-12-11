@@ -1176,3 +1176,37 @@ fn a_null_member_is_present_and_absence_matches_only_missing() {
         assert_eq!(got, ids, "{cond:?}");
     }
 }
+
+/// `in` matches any element by JSON value, so a caller who wants a value as text or as a literal
+/// sends both. bd's `--metadata-field` depends on it.
+#[test]
+fn in_with_a_mixed_array_matches_each_element_by_json_value() {
+    let dir = tmp();
+    let s = scope(&dir);
+    for (id, v) in [
+        ("num", json!(1)),
+        ("num_text", json!("1")),
+        ("flag", json!(true)),
+        ("flag_text", json!("true")),
+        ("nil", json!(null)),
+        ("nil_text", json!("null")),
+        ("other", json!(2)),
+    ] {
+        block_on(s.put(rid(id), body("t", json!({}), json!({ "n": v })), Guards::default())).unwrap();
+    }
+    for (value, ids) in [
+        (r#"["1",1]"#, ["num", "num_text"]),
+        (r#"["true",true]"#, ["flag", "flag_text"]),
+        (r#"["null",null]"#, ["nil", "nil_text"]),
+    ] {
+        let f = Filter(vec![ListCondition::Compare {
+            field: FieldPath(vec!["metadata".into(), "n".into()]),
+            op: CompareOp::In,
+            value: RawJson(Bytes::from(value.to_string())),
+        }]);
+        let hits = block_on(s.list(&f, None, Page::default())).unwrap().value.unwrap();
+        let mut got: Vec<&str> = hits.iter().map(|r| r.id.id.0.as_ref()).collect();
+        got.sort();
+        assert_eq!(got, ids, "{value}");
+    }
+}

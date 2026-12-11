@@ -2270,6 +2270,40 @@ mod tests {
         }
     }
 
+    /// `in` matches any element by JSON value; bd's `--metadata-field` depends on it.
+    #[tokio::test]
+    async fn in_with_a_mixed_array_matches_each_element_by_json_value() {
+        let s = scope().await;
+        for (id, v) in [
+            ("num", "1"),
+            ("num_text", r#""1""#),
+            ("flag", "true"),
+            ("flag_text", r#""true""#),
+            ("nil", "null"),
+            ("nil_text", r#""null""#),
+            ("other", "2"),
+        ] {
+            let mut b = body("t", "{}");
+            b.metadata = Some(RawJson(Bytes::from(format!(r#"{{"n":{v}}}"#))));
+            s.put(ResourceId::head(Scope::This, Id(id.into())), b, Guards::default()).await.unwrap();
+        }
+        for (value, ids) in [
+            (r#"["1",1]"#, ["num", "num_text"]),
+            (r#"["true",true]"#, ["flag", "flag_text"]),
+            (r#"["null",null]"#, ["nil", "nil_text"]),
+        ] {
+            let f = Filter(vec![ListCondition::Compare {
+                field: FieldPath(vec!["metadata".into(), "n".into()]),
+                op: CompareOp::In,
+                value: RawJson(Bytes::from(value.to_string())),
+            }]);
+            let hits = s.list(&f, None, Page::default()).await.unwrap().value.unwrap();
+            let mut got: Vec<&str> = hits.iter().map(|r| r.id.id.0.as_ref()).collect();
+            got.sort();
+            assert_eq!(got, ids, "{value}");
+        }
+    }
+
     #[tokio::test]
     async fn a_null_member_is_present() {
         let s = scope().await;
