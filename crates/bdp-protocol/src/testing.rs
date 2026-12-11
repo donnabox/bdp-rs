@@ -33,7 +33,7 @@ impl p::BdpScope for EchoScope {
     fn capabilities(&self) -> Vec<p::PrimitiveCapabilities> {
         vec![
             p::PrimitiveCapabilities::Get(p::GetCaps::default()),
-            p::PrimitiveCapabilities::Call(p::CallCaps { async_supported: false }),
+            p::PrimitiveCapabilities::Call(p::CallCaps {}),
         ]
     }
 
@@ -101,7 +101,6 @@ impl p::BdpScope for EchoScope {
             safe: None,
             idempotent: None,
             atomic: None,
-            async_mode: Some("no"),
         }]
     }
 }

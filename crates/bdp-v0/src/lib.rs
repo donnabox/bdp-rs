@@ -237,7 +237,7 @@ pub fn parse_request(request: &Request) -> Result<Vec<(String, serde_json::Value
     let v: serde_json::Value = serde_json::from_slice(&request.0 .0)
         .map_err(|e| BdpError::Unprocessable(format!("call Request is not JSON: {e}")))?;
     if v.get("async").and_then(serde_json::Value::as_bool) == Some(true) {
-        return Err(bad("async", "this scope advertises CallCaps { async: false }"));
+        return Err(bad("async", "this service has no asynchronous call"));
     }
     let args = match v.get("arguments") {
         None | Some(serde_json::Value::Null) => return Ok(Vec::new()),
@@ -397,7 +397,6 @@ pub fn operation_decls() -> Vec<OperationDecl> {
             safe: (o.method == "GET").then_some(true),
             idempotent: None,
             atomic: None,
-            async_mode: Some("no"),
         })
         .collect()
 }
@@ -456,7 +455,7 @@ impl V0Scope {
 
 impl BdpScope for V0Scope {
     fn capabilities(&self) -> Vec<PrimitiveCapabilities> {
-        vec![PrimitiveCapabilities::Call(CallCaps { async_supported: false })]
+        vec![PrimitiveCapabilities::Call(CallCaps {})]
     }
 
     /// REQUIRED with no default, so a call-only scope must still answer. It hosts no resources:

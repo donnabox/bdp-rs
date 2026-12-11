@@ -842,11 +842,10 @@ async fn honest_unadvertised_ops_are_not_implemented() {
             "a history stream must be refused 400 invalid-parameter, not 405/501; got {other:?}"
         ),
     }
-    // `push` and `cancel` exist on the trait and nowhere else yet. Asserting them HERE keeps their
-    // arrival honest: each must answer not_implemented until this backend advertises it, so a
-    // half-done implementation cannot pass by being silently absent.
+    // `push` exists on the trait and nowhere else yet. Asserting it HERE keeps its arrival honest:
+    // it must answer not_implemented until this backend advertises it, so a half-done
+    // implementation cannot pass by being silently absent.
     assert!(s.push(&ResourceId::head(Scope::This, Id("ch".into())), &[]).await.unwrap().not_implemented);
-    assert!(s.cancel(&ResourceId::head(Scope::This, Id("async-1".into()))).await.unwrap().not_implemented);
 
     // `revisions` LEFT THIS LIST by being implemented, and it left by FAILING — which is the point
     // worth keeping. The line here asserted `not_implemented`; implementing revisions made it

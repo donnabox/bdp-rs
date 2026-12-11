@@ -1081,9 +1081,8 @@ pub enum WireCapability {
         #[serde(rename = "stgSpecific", default)] stg_specific: bool,
     },
     #[serde(rename = "call")]
-    // `async`, per core.lumen#CallCaps (RC3). It was spelled `asyncSupported` here — a name from no
-    // spec revision — and nothing noticed because nothing emitted `call` until the v0 bridge.
-    Call { #[serde(rename = "async", default)] async_supported: bool },
+    // core.lumen#CallCaps is an empty record: presence is the whole advertisement.
+    Call {},
 }
 
 fn condition_to_str(c: &p::ConditionKind) -> &'static str {
@@ -1169,7 +1168,7 @@ impl WireCapability {
             C::Evaluate(x) => WireCapability::Evaluate {
                 bdp_ast: x.bdp_ast, bdp_text: x.bdp_text, lumen_ast: x.lumen_ast, lumen_text: x.lumen_text, stg_specific: x.stg_specific,
             },
-            C::Call(x) => WireCapability::Call { async_supported: x.async_supported },
+            C::Call(_) => WireCapability::Call {},
             _ => return None,
         })
     }
@@ -1209,7 +1208,7 @@ impl WireCapability {
             WireCapability::Evaluate { bdp_ast, bdp_text, lumen_ast, lumen_text, stg_specific } => PrimitiveCapabilities::Evaluate(EvaluateCaps {
                 bdp_ast, bdp_text, lumen_ast, lumen_text, stg_specific,
             }),
-            WireCapability::Call { async_supported } => PrimitiveCapabilities::Call(CallCaps { async_supported }),
+            WireCapability::Call {} => PrimitiveCapabilities::Call(CallCaps {}),
         }
     }
 }
@@ -2937,13 +2936,13 @@ mod tests {
             // `CoreCapabilities`. It stays in this fixture as the key that must now SURVIVE, under
             // the spec's member name `async` — the `asyncSupported` spelling this enum used was
             // from no spec revision.
-            PrimitiveCapabilities::Call(CallCaps { async_supported: true }),
+            PrimitiveCapabilities::Call(CallCaps {}),
         ];
         let wire = caps_to_wire(&core);
         let mut keys: Vec<&str> = wire.keys().map(String::as_str).collect();
         keys.sort_unstable();
         assert_eq!(keys, vec!["call", "show"], "only the core fields survive: {keys:?}");
-        assert_eq!(wire["call"], serde_json::json!({ "async": true }), "CallCaps is `{{async}}`");
+        assert_eq!(wire["call"], serde_json::json!({}), "CallCaps is an empty record");
 
         // THE LOOP THAT WAS HERE WAS TAUTOLOGICAL, and my first repair of it still was.
         //

@@ -13,7 +13,7 @@
 //!   * NOUN ROOTS — `/sys/*` are in-band system RESOURCES (get-addressable beads: `/sys/changes`,
 //!     `/sys/capabilities`, `/sys/aliases/*`); `/bdp/*` are the protocol's own fixed routes.
 //!   * the ACTION FENCE `/-/` — `/{id}/-/revisions`, `/{opPath}/-/call`,
-//!     `/{asyncResultId}/-/cancel`, and the changefeed primitives `/{channel}/-/pull`,
+//!     and the changefeed primitives `/{channel}/-/pull`,
 //!     `/{channel}/-/push` (gastownhall/bdp#649 moved these off the bare `/{channel}` onto the
 //!     fence); at the scope root the left side is empty, giving `/-/enumerate`, `/-/create`, `/-/export`,
 //!     `/-/import`.
@@ -56,7 +56,6 @@ pub enum Route {
 
     // ---- operations ----
     Call(String),   // POST /{opPath}/-/call
-    Cancel(String), // POST /{asyncResultId}/-/cancel
 
     // ---- the OPTIONAL advertised body-form spill (D.3/D.4) ----
     /// `POST /{id}/-/{put|patch|delete}` — an over-budget guard spilled into an `Envelope`.
@@ -90,7 +89,7 @@ pub(crate) const CHANGEFEED_CHANNEL: &str = "sys/changes";
 /// The CLOSED action set to the right of the fence. Fence-free by construction, and closed so an
 /// unrecognized action 404s instead of being read as part of an id.
 const ACTIONS: &[&str] = &[
-    "revisions", "call", "cancel", "create", "enumerate", "export", "import", "show", "put", "patch",
+    "revisions", "call", "create", "enumerate", "export", "import", "show", "put", "patch",
     "delete", "pull", "push",
 ];
 
@@ -172,7 +171,6 @@ fn parse_action(method: &str, left: &str, action: &str) -> Route {
     match (method, action) {
         ("GET", "revisions") => Route::Revisions(left.to_string()),
         ("POST", "call") => Route::Call(left.to_string()),
-        ("POST", "cancel") => Route::Cancel(left.to_string()),
         // The OPTIONAL, advertised body-form spill for an over-budget guard or read.
         ("POST", "show") => Route::SpillGet(left.to_string()),
         ("POST", "put") => Route::SpillWrite { id: left.to_string(), op: SpillOp::Put },
@@ -210,7 +208,7 @@ mod tests {
         assert_eq!(parse("POST", "/-/import"), Route::Import);
         assert_eq!(parse("GET", "/note-1/-/revisions"), Route::Revisions("note-1".into()));
         assert_eq!(parse("POST", "/ops/rollup/-/call"), Route::Call("ops/rollup".into()));
-        assert_eq!(parse("POST", "/async-7/-/cancel"), Route::Cancel("async-7".into()));
+        assert_eq!(parse("POST", "/async-7/-/cancel"), Route::Unroutable);
     }
 
     #[test]
