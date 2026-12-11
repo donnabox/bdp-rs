@@ -582,7 +582,7 @@ impl<S: BdpScope> Server<S> {
                 let protocol = res.protocol.clone();
                 match res.value {
                     Some(rep) => {
-                        let wire = WireRep::from_trait(&rep);
+                        let wire = WireRep::from_trait(&rep).served_from(&self.scope_base(req));
                         let body = serde_json::to_vec(&wire).unwrap();
                         let mut r = attach(HttpResponse::json(200, body), &protocol);
                         // The representation carries its own rev; surface it as the read's
@@ -663,7 +663,8 @@ impl<S: BdpScope> Server<S> {
                 Ok(res) => {
                     let reps = res.value.unwrap_or_default();
                     let empty = reps.is_empty();
-                    values.extend(reps.iter().map(wire_value));
+                    let base = self.scope_base(req);
+                    values.extend(reps.iter().map(|r| wire_value(r, &base)));
                     match res.protocol.cursor {
                         // An empty window that still carries a cursor would loop for ever.
                         Some(c) if !empty && res.protocol.head != Some(true) => after = Some(c),
@@ -854,7 +855,11 @@ impl<S: BdpScope> Server<S> {
             Ok(res) if res.not_implemented => not_offered("the changefeed is not implemented by this scope"),
             Ok(res) => {
                 let evs = res.value.unwrap_or_default();
-                let wire: Vec<WireChangeEvent> = evs.iter().map(WireChangeEvent::from_trait).collect();
+                let base = self.scope_base(req);
+                let wire: Vec<WireChangeEvent> = evs
+                    .iter()
+                    .map(|e| WireChangeEvent::from_trait(e).served_from(&base))
+                    .collect();
                 changefeed_page(wire, &res.protocol)
             }
             Err(e) => problem_response(&e),
@@ -935,10 +940,16 @@ impl<S: BdpScope> Server<S> {
             Ok(st) => st,
             Err(e) => return bad_param("strategy", &e),
         };
-        let records = match crate::wire::export_from_jsonl(&req.body) {
+        let mut records = match crate::wire::export_from_jsonl(&req.body) {
             Ok(r) => r,
             Err(e) => return malformed(&format!("bad import stream: {e}")),
         };
+        let base = self.scope_base(req);
+        for record in &mut records {
+            if let p::ExportRecord::Record(res) = record {
+                localize_authority(&mut res.authority, &base);
+            }
+        }
         match self.scope.import(&records, strategy).await {
             Ok(res) if res.not_implemented => {
                 not_offered("import of this stream is not implemented by this scope")
@@ -1022,7 +1033,8 @@ impl<S: BdpScope> Server<S> {
                 Ok(res) => {
                     let reps = res.value.unwrap_or_default();
                     let empty = reps.is_empty();
-                    values.extend(reps.iter().map(wire_value));
+                    let base = self.scope_base(req);
+                    values.extend(reps.iter().map(|r| wire_value(r, &base)));
                     match res.protocol.cursor {
                         Some(c) if !empty && res.protocol.head != Some(true) => after = Some(c),
                         _ => break,
@@ -1388,7 +1400,9 @@ impl<S: BdpScope> Server<S> {
                 return resp;
             }
         }
-        match self.scope.create(proposed, body.into_trait()).await {
+        let mut body = body.into_trait();
+        localize_authority(&mut body.authority, &self.scope_base(req));
+        match self.scope.create(proposed, body).await {
             Ok(res) if res.not_implemented => not_offered("create is not implemented by this scope"),
             Ok(res) => match res.value.as_ref() {
                 Some(reference) => {
@@ -1461,7 +1475,9 @@ impl<S: BdpScope> Server<S> {
             Err(resp) => return resp,
         };
         let target = resource_id_from(id, None);
-        match self.scope.put(target, body.into_trait(), guards).await {
+        let mut body = body.into_trait();
+        localize_authority(&mut body.authority, &self.scope_base(req));
+        match self.scope.put(target, body, guards).await {
             Ok(res) if res.not_implemented => not_offered("put is not implemented by this scope"),
             Ok(res) => write_ok(&res),
             Err(e) => problem_response(&e),
@@ -1621,8 +1637,21 @@ fn vary_on_transport(resp: HttpResponse) -> HttpResponse {
 }
 
 /// A resource in its wire form, as a value an opened channel can hold.
-fn wire_value(rep: &p::Resource) -> serde_json::Value {
-    serde_json::to_value(WireRep::from_trait(rep)).expect("a representation serializes")
+/// An authority naming this scope by its own URL is stored in the relative form, so that writing
+/// back what a read served changes nothing.
+fn localize_authority(authority: &mut Option<p::ResourceId>, base: &str) {
+    if let Some(a) = authority {
+        let ours = matches!(&a.scope, p::Scope::Named(n)
+            if !base.is_empty() && n.0.trim_end_matches('/') == base.trim_end_matches('/'));
+        if ours {
+            a.scope = p::Scope::This;
+        }
+    }
+}
+
+fn wire_value(rep: &p::Resource, base: &str) -> serde_json::Value {
+    serde_json::to_value(WireRep::from_trait(rep).served_from(base))
+        .expect("a representation serializes")
 }
 
 /// An opened channel's cursor: its serial and a position, base64url as every cursor is. The serial

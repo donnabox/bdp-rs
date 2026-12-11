@@ -1081,6 +1081,50 @@ async fn a_body_number_that_cannot_be_kept_exactly_is_refused() {
     .await;
 }
 
+/// #794: a resource's `authority` is served absolute on every read and every change event, and
+/// writing the served form back changes nothing.
+#[tokio::test]
+async fn a_resources_authority_is_served_absolute_on_every_read() {
+    with_raw(|host| async move {
+        let base = format!("http://{host}");
+        let rep = r#"{"type":"issue","authority":{"id":"defs/issue"},"body":{}}"#;
+        assert_eq!(create_proposing(&host, "a1", rep).await.status, 201);
+
+        let want = serde_json::json!({"scope": base, "id": "defs/issue"});
+        let shown = raw(&host, "GET", "/a1", None, "").await.json();
+        assert_eq!(shown["authority"], want, "show");
+        let listed = raw(&host, "GET", "/-/enumerate", None, "").await.json();
+        assert_eq!(listed["items"][0]["authority"], want, "enumerate");
+        let history = raw(&host, "GET", "/a1/-/revisions", None, "").await.json();
+        assert_eq!(history["items"][0]["authority"], want, "revisions");
+        let export = String::from_utf8(raw(&host, "GET", "/-/export", None, "").await.body).unwrap();
+        let line: Value = serde_json::from_str(export.lines().nth(1).unwrap()).unwrap();
+        assert_eq!(line["authority"], want, "export");
+        let feed = raw(&host, "GET", "/sys/changes/-/pull", None, "").await.json();
+        assert_eq!(feed["items"][0]["content"]["representation"]["authority"], want, "event: {feed}");
+
+        let r = raw(&host, "PUT", "/a1", Some("application/json"), &shown.to_string()).await;
+        assert_eq!(r.status, 200, "{:?}", r.json());
+        let again = raw(&host, "GET", "/a1", None, "").await.json();
+        assert_eq!(again["id"], shown["id"], "a show -> put round-trip mints nothing");
+        let r = raw(&host, "POST", "/-/import", Some("application/jsonl"), &export).await;
+        assert_eq!(r.status, 200);
+        assert_eq!(raw(&host, "GET", "/a1", None, "").await.json()["id"], shown["id"]);
+
+        // Another scope's URL, and a plain URI, are served as given.
+        for (id, authority) in [
+            ("a2", r#"{"scope":"https://types.example/scope","id":"issue"}"#),
+            ("a3", r#"{"scope":"uri","id":"https://types.example/issue.md"}"#),
+        ] {
+            let rep = format!(r#"{{"type":"issue","authority":{authority},"body":{{}}}}"#);
+            assert_eq!(create_proposing(&host, id, &rep).await.status, 201);
+            let got = raw(&host, "GET", &format!("/{id}"), None, "").await.json();
+            assert_eq!(got["authority"], serde_json::from_str::<Value>(authority).unwrap());
+        }
+    })
+    .await;
+}
+
 /// `/sys/capabilities`, unwrapped to the ADVERTISEMENT BODY — and the envelope asserted on the way.
 ///
 /// The route is a `get`, so its 200 is a `Resource` and the two advertisement levels (`core`,

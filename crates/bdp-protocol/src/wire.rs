@@ -115,6 +115,16 @@ impl WireResourceId {
             rev: r.rev.as_ref().map(|rv| rv.0.to_string()),
         }
     }
+    /// An `authority`, which unlike a resource's own id may name ANOTHER scope: its URL is kept.
+    pub fn from_authority(r: &p::ResourceId) -> Self {
+        let mut wire = Self::from_trait(r);
+        if let p::Scope::Named(n) = &r.scope {
+            if n.0.contains("://") {
+                wire.scope = Some(n.0.to_string());
+            }
+        }
+        wire
+    }
     pub fn to_trait(&self) -> p::ResourceId {
         p::ResourceId {
             scope: match self.scope.as_deref() {
@@ -278,10 +288,21 @@ fn storage_class_from(s: &str) -> Option<p::StorageClass> {
 }
 
 impl WireRep {
+    /// A served `authority` is absolute (core.lumen#TypeRef, bdp#794). One that names no scope
+    /// belongs to the serving scope, whose URL is `base`.
+    pub fn served_from(mut self, base: &str) -> Self {
+        if let Some(a) = self.authority.as_mut() {
+            if a.scope.is_none() && !base.is_empty() {
+                a.scope = Some(base.to_string());
+            }
+        }
+        self
+    }
+
     pub fn from_trait(r: &p::Resource) -> Self {
         Self {
             id: WireResourceId::from_trait(&r.id),
-            authority: r.authority.as_ref().map(WireResourceId::from_trait),
+            authority: r.authority.as_ref().map(WireResourceId::from_authority),
             r#type: r.r#type.0.to_string(),
             body: raw_to_value(&r.body),
             metadata: opt_raw_to_value(&r.metadata),
@@ -411,7 +432,7 @@ impl WireCreateBody {
             storage_class: None,
             provenance: None,
             created_at: None,
-            authority: b.authority.as_ref().map(WireResourceId::from_trait),
+            authority: b.authority.as_ref().map(WireResourceId::from_authority),
             r#type: b.r#type.0.to_string(),
             body: raw_to_value(&b.body),
             metadata: opt_raw_to_value(&b.metadata),
@@ -1512,6 +1533,14 @@ fn op_from_str(s: &str) -> p::ChangeOp {
 }
 
 impl WireChangeEvent {
+    /// See [`WireRep::served_from`].
+    pub fn served_from(mut self, base: &str) -> Self {
+        if let Some(content) = self.content.as_mut() {
+            content.representation = content.representation.take().map(|r| r.served_from(base));
+        }
+        self
+    }
+
     pub fn from_trait(e: &p::ChangeEvent) -> Self {
         Self {
             ordinal: e.ordinal.0,
@@ -2189,7 +2218,9 @@ impl WireExportRecord {
                 filtered: b.filtered,
                 projected: b.projected,
             }),
-            p::ExportRecord::Record(res) => Self::Record(WireRep::from_trait(res)),
+            p::ExportRecord::Record(res) => {
+                Self::Record(WireRep::from_trait(res).served_from(scope_base))
+            }
             p::ExportRecord::End(e) => {
                 Self::End(WireExportEnd { kind: EndKind::ExportEnd, count: e.count })
             }
