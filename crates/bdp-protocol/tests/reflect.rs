@@ -166,7 +166,7 @@ async fn reflect_through_remote_scope() {
             .call(&p::ResourceId::head(p::Scope::This, p::Id("sys/packages/stdlib/reflect".into())), req)
             .await
             .unwrap();
-        match r.value.unwrap() {
+        match r.value.unwrap().outcome {
             p::Outcome::Ok(p::CallValue::Reply(p::Reply(v))) => {
                 let v: Value = serde_json::from_slice(&v.0).unwrap();
                 assert_eq!(v[0]["memberName"], "reflect", "{v}");

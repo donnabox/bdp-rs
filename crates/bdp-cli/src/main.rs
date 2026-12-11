@@ -452,9 +452,12 @@ enum Cmd {
     Call {
         /// The operation's path.
         operation: String,
-        /// One argument, `name=value`; `value` is parsed as JSON when it parses, else a string.
+        /// One text argument, `name=value`. The value is always sent as a string.
         #[arg(long = "arg")]
         args: Vec<String>,
+        /// One argument of any other type, `name=JSON`: `n=1`, `dry=true`, `tags=["a","b"]`.
+        #[arg(long = "arg-json")]
+        json_args: Vec<String>,
         /// `sync` (default) or `async` — the wire's `?mode=`.
         #[arg(long, default_value = "sync")]
         mode: String,
@@ -1025,28 +1028,16 @@ async fn run_cmd<S: BdpScope>(scope: &S, cmd: Cmd, store: &str) -> Result<()> {
                 Err(e) => Err(be(e)),
             }
         }
-        Cmd::Call { operation, args, mode, principal, idempotency_key } => {
+        Cmd::Call { operation, args, json_args, mode, principal, idempotency_key } => {
             let is_async = match mode.as_str() {
                 "sync" => false,
                 "async" => true,
                 other => return Err(anyhow!("`--mode` is `sync` or `async`, not `{other}`")),
             };
-            let mut arguments = Vec::new();
-            for a in &args {
-                let (name, raw) = a
-                    .split_once('=')
-                    .ok_or_else(|| anyhow!("`--arg` takes `name=value`, got `{a}`"))?;
-                // JSON when it parses, else the literal string — so `--arg n=1` is a number and
-                // `--arg n=hello` is a string, without a second quoting dialect to learn.
-                let value: serde_json::Value = serde_json::from_str(raw)
-                    .unwrap_or_else(|_| serde_json::Value::String(raw.to_string()));
-                arguments.push(serde_json::json!({ "name": name, "value": value }));
-            }
+            let arguments = call_arguments(&args, &json_args)?;
             let key = idempotency_key.unwrap_or_else(new_idempotency_key);
-            // Shaped from core.lumen#Request's declared members. UNEXERCISED: no backend in this
-            // workspace implements `call`, so nothing has ever parsed this body. It is written from
-            // the declaration rather than from a producer's output, which is the weaker evidence of
-            // the two, and it is why this is the one request shape here with no round-trip test.
+            // Shaped from core.lumen#Request's declared members, and exercised end-to-end by the
+            // `EchoScope`, which echoes the exact `Request` the binding delivered (tests/call.rs).
             let mut req = serde_json::json!({
                 "arguments": arguments,
                 "async": is_async,
@@ -1063,7 +1054,7 @@ async fn run_cmd<S: BdpScope>(scope: &S, cmd: Cmd, store: &str) -> Result<()> {
             match scope.call(&rid_of(&operation, None), request).await {
                 Ok(res) if res.not_implemented => unimpl("call"),
                 Ok(res) => match res.value {
-                    Some(outcome) => render_outcome(outcome),
+                    Some(reply) => render_outcome(reply),
                     None => ok_null(),
                 },
                 Err(e) => Err(be(e)),
@@ -1538,35 +1529,79 @@ fn render_import_ack(a: &p::ImportAck) -> serde_json::Value {
     serde_json::Value::Object(o)
 }
 
-/// §10.2 — an `Outcome` rendered with its `kind` tag, and §10.3's exit status.
+/// A call's arguments. The flag says the type, so nothing is guessed from how a value looks
+/// (gastownhall/bdp#677) and the call is one request: `--arg` is a string, `--arg-json` is JSON.
+fn call_arguments(text: &[String], json: &[String]) -> Result<Vec<serde_json::Value>> {
+    fn split<'a>(flag: &str, a: &'a str) -> Result<(&'a str, &'a str)> {
+        a.split_once('=').ok_or_else(|| anyhow!("`{flag}` takes `name=value`, got `{a}`"))
+    }
+    let mut arguments = Vec::new();
+    for a in text {
+        let (name, value) = split("--arg", a)?;
+        arguments.push(serde_json::json!({ "name": name, "value": value }));
+    }
+    for a in json {
+        let (name, raw) = split("--arg-json", a)?;
+        let value: serde_json::Value = serde_json::from_str(raw)
+            .map_err(|e| anyhow!("`--arg-json {name}`: `{raw}` is not JSON ({e})"))?;
+        arguments.push(serde_json::json!({ "name": name, "value": value }));
+    }
+    Ok(arguments)
+}
+
+/// §10.2 — a `call`'s `Reply` rendered as core.lumen's own encoding, and §10.3's exit status.
 ///
-/// The mapping §10.3 left implicit, now stated in the spec too: `refused` is the "domain failure"
+/// THE SHAPE IS CORE'S (gastownhall/bdp#678): the `Reply` envelope `{ outcome, callId, cause,
+/// transaction? }`, its `outcome` INTERNALLY TAGGED by `kind` with Core's arm members — `success {
+/// value }`, `failure { error }`, `canceled { reason? }` — NOT the earlier bdp-rs spelling
+/// (`reply` / `refusal`), which named members Core does not have. The envelope also carries the
+/// correlation the trait now round-trips (gastownhall/bdp#682), so a caller can read the `callId`
+/// of the call it just made.
+///
+/// The mapping §10.3 left implicit, now stated in the spec too: `failure` is the "domain failure"
 /// that section already routes to `4`, and `canceled` is a SETTLED fate rather than a fault, so it
 /// exits `0`. A canceled call that exited non-zero would make cancellation look like breakage, and
 /// cancellation is a thing the caller asked for.
-fn render_outcome(outcome: p::Outcome<p::CallValue, p::Refusal>) -> Result<()> {
+fn render_outcome(reply: p::CallReply) -> Result<()> {
     fn body_of(raw: &p::RawJson) -> serde_json::Value {
         serde_json::from_slice(&raw.0)
             .unwrap_or_else(|_| serde_json::Value::String(String::from_utf8_lossy(&raw.0).into()))
     }
+    let p::CallReply { outcome, call_id, cause, transaction } = reply;
+    // The `Reply` envelope around a settled `outcome`, carrying the correlation the wire supplied.
+    let envelope = |outcome: serde_json::Value| -> serde_json::Value {
+        let mut o = serde_json::Map::new();
+        o.insert("outcome".into(), outcome);
+        if let Some(c) = &call_id {
+            o.insert("callId".into(), serde_json::json!(&*c.0));
+        }
+        if let Some(c) = &cause {
+            o.insert("cause".into(), serde_json::json!(&*c.0));
+        }
+        if let Some(t) = &transaction {
+            o.insert("transaction".into(), serde_json::json!(&*t.0));
+        }
+        serde_json::Value::Object(o)
+    };
     match outcome {
         p::Outcome::Ok(v) => {
             let rendered = match v {
                 p::CallValue::Reply(r) => {
-                    serde_json::json!({ "kind": "success", "reply": body_of(&r.0) })
+                    serde_json::json!({ "kind": "success", "value": body_of(&r.0) })
                 }
                 // The async acceptance: the caller asked for `?mode=async` and the scope took it,
-                // handing back the `AsyncResult` bead's ref. That ref is what `cancel` takes.
+                // handing back the `AsyncResult` bead's ref. That ref is what `cancel` takes. Not a
+                // Core `Outcome` arm — the async wire is a 202 + `AsyncResult`, distinct from the
+                // sync `Reply` — so it keeps its own `asyncResult` member under `success`.
                 p::CallValue::Async(id) => {
                     serde_json::json!({ "kind": "success", "asyncResult": render_rid(&id) })
                 }
             };
-            println!("{}", serde_json::to_string_pretty(&rendered)?);
+            println!("{}", serde_json::to_string_pretty(&envelope(rendered))?);
             Ok(())
         }
         p::Outcome::Refused(r) => {
-            let rendered =
-                serde_json::json!({ "kind": "failure", "refusal": body_of(&r.0) });
+            let rendered = envelope(serde_json::json!({ "kind": "failure", "error": body_of(&r.0) }));
             println!("{}", serde_json::to_string_pretty(&rendered)?);
             std::process::exit(4);
         }
@@ -1582,7 +1617,8 @@ fn render_outcome(outcome: p::Outcome<p::CallValue, p::Refusal>) -> Result<()> {
             Err(be(e))
         }
         p::Outcome::Canceled => {
-            println!("{}", serde_json::to_string_pretty(&serde_json::json!({ "kind": "canceled" }))?);
+            let rendered = envelope(serde_json::json!({ "kind": "canceled" }));
+            println!("{}", serde_json::to_string_pretty(&rendered)?);
             Ok(())
         }
     }

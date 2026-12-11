@@ -185,7 +185,13 @@ async fn remote_scope_round_trips_every_arm() {
         let sent = json!({"arguments":[{"name":"a","value":1}],"idempotencyKey":"k1"});
 
         let r = remote.call(&op("echo/x"), request(sent.clone())).await.unwrap();
-        match r.value.unwrap() {
+        let reply = r.value.unwrap();
+        // gastownhall/bdp#682: the Reply envelope's correlation survives the hop. The binding mints
+        // `callId`/`cause` for a scope (EchoScope) that tracks none, and `RemoteScope` now KEEPS
+        // them rather than collapsing the envelope to the outcome alone.
+        assert!(reply.call_id.is_some(), "RemoteScope keeps the wire's callId");
+        assert!(reply.cause.is_some(), "RemoteScope keeps the wire's cause");
+        match reply.outcome {
             p::Outcome::Ok(p::CallValue::Reply(p::Reply(v))) => {
                 assert_eq!(json_of(&v), json!({"operation":"echo/x","request":sent}));
             }
@@ -193,13 +199,13 @@ async fn remote_scope_round_trips_every_arm() {
         }
 
         let r = remote.call(&op("fail/x"), request(sent.clone())).await.unwrap();
-        match r.value.unwrap() {
+        match r.value.unwrap().outcome {
             p::Outcome::Refused(p::Refusal(e)) => assert_eq!(json_of(&e)["code"], "echo-refused"),
             other => panic!("expected failure, got {other:?}"),
         }
 
         let r = remote.call(&op("fault/x"), request(sent.clone())).await.unwrap();
-        match r.value.unwrap() {
+        match r.value.unwrap().outcome {
             p::Outcome::Fault(p::BdpError::Upstream { status, code, extensions, .. }) => {
                 assert_eq!((status, code), (404, "resource-not-found"));
                 assert_eq!(json_of(&extensions)["v0"]["code"], "not_found", "the client keeps `v0` too");
@@ -208,7 +214,7 @@ async fn remote_scope_round_trips_every_arm() {
         }
 
         let r = remote.call(&op("cancel/x"), request(sent.clone())).await.unwrap();
-        assert!(matches!(r.value.unwrap(), p::Outcome::Canceled));
+        assert!(matches!(r.value.unwrap().outcome, p::Outcome::Canceled));
 
         // A bare Problem is an Err, at its own status — never an Outcome.
         match remote.call(&op("nope/x"), request(sent.clone())).await {
@@ -290,7 +296,7 @@ async fn a_v0_fault_keeps_its_v0_member_through_serve_and_remote_scope() {
             .call(&op("sys/packages/asbuilt/getIssue"), request(json!({"arguments":[{"name":"id","value":"bd-zzz"}],"idempotencyKey":"k"})))
             .await
             .expect("dispatched");
-        match r.value.unwrap() {
+        match r.value.unwrap().outcome {
             p::Outcome::Fault(p::BdpError::Upstream { status, code, extensions, .. }) => {
                 assert_eq!((status, code), (404, "resource-not-found"));
                 assert_eq!(json_of(&extensions)["v0"], want, "after RemoteScope");

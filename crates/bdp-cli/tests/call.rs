@@ -66,21 +66,45 @@ fn stdout_json(o: &Output) -> Value {
 fn bdp_call_round_trips_through_serve_and_connect() {
     let h = connected("echo", &serve(EchoScope));
 
-    // success → exit 0; the scope received the Request the CLI built, argument typed as JSON.
-    let o = bdp(&h, &["call", "echo/x", "--arg", "a=1", "--idempotency-key", "k-1"]);
+    // success → exit 0; the scope received the Request the CLI built. The output is Core's `Reply`
+    // envelope (gastownhall/bdp#678): `outcome.kind` = `success`, the value under `value` (NOT the
+    // old `reply`), with the correlation the trait now round-trips (gastownhall/bdp#682).
+    let o = bdp(&h, &["call", "echo/x", "--arg-json", "a=1", "--idempotency-key", "k-1"]);
     assert_eq!(o.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&o.stderr));
     let v = stdout_json(&o);
-    assert_eq!(v["kind"], "success", "{v}");
-    assert_eq!(v["reply"]["operation"], "echo/x");
-    assert_eq!(v["reply"]["request"]["arguments"], json!([{ "name": "a", "value": 1 }]));
-    assert_eq!(v["reply"]["request"]["idempotencyKey"], "k-1");
+    assert_eq!(v["outcome"]["kind"], "success", "{v}");
+    assert!(v["callId"].is_string(), "the Reply carries a callId: {v}");
+    assert!(v["cause"].is_string(), "the Reply carries a cause: {v}");
+    assert_eq!(v["outcome"]["value"]["operation"], "echo/x");
+    assert_eq!(v["outcome"]["value"]["request"]["arguments"], json!([{ "name": "a", "value": 1 }]));
+    assert_eq!(v["outcome"]["value"]["request"]["idempotencyKey"], "k-1");
 
-    // failure → the declared error printed, exit 4.
+    // #677: `--arg` is text however it looks; `--arg-json` is the value it spells.
+    let o = bdp(&h, &["call", "echo/x", "--arg", "title=true", "--arg", "n=1", "--arg-json", "dry=true"]);
+    assert_eq!(o.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&o.stderr));
+    let v = stdout_json(&o);
+    assert_eq!(
+        v["outcome"]["value"]["request"]["arguments"],
+        json!([
+            { "name": "title", "value": "true" },
+            { "name": "n", "value": "1" },
+            { "name": "dry", "value": true },
+        ]),
+        "{v}"
+    );
+
+    // A value that is not JSON is refused before anything is sent.
+    let o = bdp(&h, &["call", "echo/x", "--arg-json", "n=one"]);
+    assert_ne!(o.status.code(), Some(0));
+    assert!(o.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&o.stderr).contains("is not JSON"), "{}", String::from_utf8_lossy(&o.stderr));
+
+    // failure → the declared error printed under `error` (not the old `refusal`), exit 4.
     let o = bdp(&h, &["call", "fail/x"]);
     assert_eq!(o.status.code(), Some(4), "stderr: {}", String::from_utf8_lossy(&o.stderr));
     let v = stdout_json(&o);
-    assert_eq!(v["kind"], "failure", "{v}");
-    assert_eq!(v["refusal"]["code"], "echo-refused");
+    assert_eq!(v["outcome"]["kind"], "failure", "{v}");
+    assert_eq!(v["outcome"]["error"]["code"], "echo-refused");
 
     // fault → `kind: fault` and the Problem on stderr, exit 4 (its status is 404).
     let o = bdp(&h, &["call", "fault/x"]);
@@ -126,8 +150,8 @@ fn bdp_call_reflect_lists_operations_for_any_scope() {
     let names = |o: &Output| -> Vec<String> {
         assert_eq!(o.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&o.stderr));
         let v = stdout_json(o);
-        assert_eq!(v["kind"], "success", "{v}");
-        v["reply"].as_array().unwrap().iter().map(|i| i["memberName"].as_str().unwrap().to_string()).collect()
+        assert_eq!(v["outcome"]["kind"], "success", "{v}");
+        v["outcome"]["value"].as_array().unwrap().iter().map(|i| i["memberName"].as_str().unwrap().to_string()).collect()
     };
     let args = ["call", "sys/packages/stdlib/reflect", "--arg", "memberType=operation"];
 
