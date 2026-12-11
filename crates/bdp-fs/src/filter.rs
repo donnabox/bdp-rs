@@ -11,6 +11,7 @@ use bdp_primitives::{
     CompareOp, FieldPath, ListCondition, Filter, MatchKind, Scope, TypeMatch, TypeRef,
 };
 use crate::util::scope_key;
+use bdp_jsonpatch::json_equal;
 use serde_json::Value;
 
 /// `true` iff every condition holds (empty filter => everything matches). `Err` for a condition we
@@ -110,10 +111,10 @@ fn parse_raw(raw: &bdp_primitives::RawJson) -> Result<Value, String> {
 
 fn compare(lhs: Option<&Value>, op: CompareOp, rhs: &Value) -> bool {
     match op {
-        CompareOp::Eq => lhs == Some(rhs),
-        CompareOp::Ne => lhs != Some(rhs),
+        CompareOp::Eq => lhs.is_some_and(|l| json_equal(l, rhs)),
+        CompareOp::Ne => !lhs.is_some_and(|l| json_equal(l, rhs)),
         CompareOp::In => match rhs {
-            Value::Array(items) => lhs.map_or(false, |l| items.iter().any(|i| i == l)),
+            Value::Array(items) => lhs.is_some_and(|l| items.iter().any(|i| json_equal(i, l))),
             _ => false,
         },
         CompareOp::Lt | CompareOp::Le | CompareOp::Gt | CompareOp::Ge => {
@@ -153,7 +154,7 @@ fn json_cmp(a: &Value, b: &Value) -> Option<Ordering> {
 /// `contains`: array membership (deep-eq), or substring when both field and needle are strings.
 fn contains(field: Option<&Value>, needle: &Value) -> bool {
     match field {
-        Some(Value::Array(items)) => items.iter().any(|i| i == needle),
+        Some(Value::Array(items)) => items.iter().any(|i| json_equal(i, needle)),
         Some(Value::String(s)) => needle.as_str().map_or(false, |n| s.contains(n)),
         _ => false,
     }

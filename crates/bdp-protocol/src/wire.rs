@@ -663,11 +663,14 @@ impl WireCondition {
         use p::ListCondition as C;
         let fp = p::FieldPath;
         Some(match self {
-            WireCondition::Compare { field, op, value } => C::Compare {
-                field: fp(field),
-                op: op_from(&op)?,
-                value: json_to_raw(&value),
-            },
+            WireCondition::Compare { field, op, value } => {
+                let op = op_from(&op)?;
+                // `in` tests membership of a set, so its value is an array.
+                if op == p::CompareOp::In && !value.is_array() {
+                    return None;
+                }
+                C::Compare { field: fp(field), op, value: json_to_raw(&value) }
+            }
             WireCondition::Matches { field, pattern, using } => C::Matches {
                 field: fp(field),
                 pattern,

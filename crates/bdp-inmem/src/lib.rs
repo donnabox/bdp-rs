@@ -875,6 +875,9 @@ fn field_value(
         Some("id") => (&id_v, &segs[1..]),
         Some("authority") => {
             let a = authority_value(row);
+            if a.is_null() {
+                return None;
+            }
             return navigate(&a, &segs[1..]);
         }
         Some("type") => (&type_v, &segs[1..]),
@@ -897,8 +900,10 @@ fn field_value(
         // Absent (not `false`) on a live revision, matching `retired?: bool` on the wire — so
         // `missing ["retired"]` selects the live resources and `has` selects the tombstones.
         Some("retired") => {
-            let r = if tombstone { serde_json::Value::Bool(true) } else { serde_json::Value::Null };
-            return navigate(&r, &segs[1..]);
+            if !tombstone {
+                return None;
+            }
+            return navigate(&serde_json::Value::Bool(true), &segs[1..]);
         }
         // UNREACHABLE: every entry point calls `Filter::validate_roots` first, which faults 400 on
         // a non-member first segment. The arm returns `None` rather than falling back to
@@ -967,19 +972,9 @@ fn text_of(v: &serde_json::Value) -> Option<String> {
     }
 }
 
-/// The RHS text of a `Compare`/condition value (mirrors pg `json_scalar_text`).
-fn rhs_text(v: &RawJson) -> String {
-    match serde_json::from_slice::<serde_json::Value>(&v.0) {
-        Ok(serde_json::Value::String(s)) => s,
-        Ok(serde_json::Value::Null) => String::new(),
-        Ok(other) => other.to_string(),
-        Err(_) => String::from_utf8_lossy(&v.0).to_string(),
-    }
-}
-
-/// Does `row` satisfy one `ListCondition`? Mirrors pg's lowering: Compare/Matches use `#>>` text
-/// comparison; Has/Missing test presence; IsType is the kind-path prefix. An unadvertised kind is
-/// `InvalidParameter` (400, ea2495c6 + ae703386); an unwired sub-option (Glob/In) is `Unprocessable` —
+/// Does `row` satisfy one `ListCondition`? Mirrors pg's lowering: Compare is by JSON value, Matches
+/// reads text, Has/Missing test presence, IsType reads the type. An unadvertised kind is
+/// `InvalidParameter` (400, ea2495c6 + ae703386); an unwired sub-option (Glob) is `Unprocessable` —
 /// exactly as pg emits.
 /// One `ListCondition` against one row. Takes the ROW rather than loose pieces: seven of the nine
 /// addressable roots (#468) are not json docs at all, so a predicate that only ever saw
@@ -1015,43 +1010,25 @@ fn matches_condition(
     cond: &ListCondition,
 ) -> Result<bool, BdpError> {
     Ok(match cond {
-        ListCondition::Compare {
-            field,
-            op: op @ (CompareOp::Lt | CompareOp::Le | CompareOp::Gt | CompareOp::Ge),
-            value,
-        } => {
+        ListCondition::Compare { field, op, value } => {
             let operand: serde_json::Value = serde_json::from_slice(&value.0).map_err(|e| {
                 BdpError::InvalidParameter {
                     param: "where".into(),
                     detail: format!("the comparison value is not JSON: {e}"),
                 }
             })?;
-            let Some(order) = field_value(row, props, meta, field)
-                .and_then(|v| same_type_order(&v, &operand))
-            else {
-                return Ok(false);
-            };
+            let Some(found) = field_value(row, props, meta, field) else { return Ok(false) };
+            let equals = |v: &serde_json::Value| bdp_jsonpatch::json_equal(&found, v);
+            let order = || same_type_order(&found, &operand);
+            // `eq`, `ne` and `in` compare by JSON value: `1` is not `"1"`, and `1` is `1.0`.
             match op {
-                CompareOp::Lt => order.is_lt(),
-                CompareOp::Le => order.is_le(),
-                CompareOp::Gt => order.is_gt(),
-                _ => order.is_ge(),
-            }
-        }
-        ListCondition::Compare { field, op, value } => {
-            let lhs = field_value(row, props, meta, field).and_then(|v| text_of(&v));
-            let lhs = match lhs {
-                Some(t) => t,
-                None => return Ok(false), // null LHS → SQL null → not matched
-            };
-            let rhs = rhs_text(value);
-            match op {
-                CompareOp::Eq => lhs == rhs,
-                CompareOp::Ne => lhs != rhs,
-                CompareOp::Lt | CompareOp::Le | CompareOp::Gt | CompareOp::Ge => {
-                    unreachable!("ordering operators are matched above")
-                }
-                CompareOp::In => return Err(BdpError::Unprocessable("list: `in` not wired".into())),
+                CompareOp::Eq => equals(&operand),
+                CompareOp::Ne => !equals(&operand),
+                CompareOp::In => operand.as_array().is_some_and(|set| set.iter().any(equals)),
+                CompareOp::Lt => order().is_some_and(|o| o.is_lt()),
+                CompareOp::Le => order().is_some_and(|o| o.is_le()),
+                CompareOp::Gt => order().is_some_and(|o| o.is_gt()),
+                CompareOp::Ge => order().is_some_and(|o| o.is_ge()),
             }
         }
         ListCondition::Matches { field, pattern, using } => {

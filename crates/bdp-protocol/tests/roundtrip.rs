@@ -1399,6 +1399,52 @@ async fn is_type_takes_a_type_ref_and_stays_within_its_authority() {
     .await;
 }
 
+/// `eq`, `ne` and `in` compare by JSON value: a number is never its string.
+#[tokio::test]
+async fn equality_is_by_json_value_not_by_text() {
+    with_raw(|host| async move {
+        for (id, rep) in [
+            ("num", r#"{"type":"t","body":{"v":1,"o":{"a":1,"b":[2]}}}"#),
+            ("str", r#"{"type":"t","body":{"v":"1"}}"#),
+            ("flag", r#"{"type":"t","body":{"v":true}}"#),
+            ("word", r#"{"type":"t","body":{"v":"true"}}"#),
+            ("none", r#"{"type":"t","body":{}}"#),
+        ] {
+            assert_eq!(create_proposing(&host, id, rep).await.status, 201);
+        }
+        for (cond, ids) in [
+            (r#""field":["body","v"],"op":"eq","value":1"#, vec!["num"]),
+            (r#""field":["body","v"],"op":"eq","value":1.0"#, vec!["num"]),
+            (r#""field":["body","v"],"op":"eq","value":"1""#, vec!["str"]),
+            (r#""field":["body","v"],"op":"eq","value":true"#, vec!["flag"]),
+            (r#""field":["body","v"],"op":"ne","value":1"#, vec!["flag", "str", "word"]),
+            (r#""field":["body","v"],"op":"in","value":[1,"true"]"#, vec!["num", "word"]),
+            (r#""field":["body","v"],"op":"in","value":[]"#, vec![]),
+            // Deep equality, member order aside.
+            (r#""field":["body","o"],"op":"eq","value":{"b":[2.0],"a":1}"#, vec!["num"]),
+            // An absent envelope member matches nothing, `ne` included.
+            (r#""field":["authority"],"op":"ne","value":1"#, vec![]),
+            (r#""field":["retired"],"op":"ne","value":true"#, vec![]),
+        ] {
+            let q = bdp_protocol::http::pct_encode(&format!(r#"[{{"kind":"compare",{cond}}}]"#));
+            let r = raw(&host, "GET", &format!("/-/enumerate?where={q}"), None, "").await;
+            assert_eq!(r.status, 200, "{cond}: {:?}", r.json());
+            let mut got: Vec<String> = r.json()["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|i| i["id"]["id"].as_str().unwrap().to_string())
+                .collect();
+            got.sort();
+            assert_eq!(got, ids, "{cond}");
+        }
+        let q = bdp_protocol::http::pct_encode(r#"[{"kind":"compare","field":["body","v"],"op":"in","value":1}]"#);
+        let r = raw(&host, "GET", &format!("/-/enumerate?where={q}"), None, "").await;
+        assert_eq!((r.status, r.code().as_str()), (400, "invalid-parameter"));
+    })
+    .await;
+}
+
 /// `/sys/capabilities`, unwrapped to the ADVERTISEMENT BODY — and the envelope asserted on the way.
 ///
 /// The route is a `get`, so its 200 is a `Resource` and the two advertisement levels (`core`,

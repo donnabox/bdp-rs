@@ -954,24 +954,31 @@ fn list_condition_sql(cond: &ListCondition, params: &mut Vec<String>) -> Result<
     Ok(match cond {
         ListCondition::Compare { field, op, value } => {
             let (col, path) = pg_path(field);
-            let sqlop = match op {
-                CompareOp::Eq => "=",
-                CompareOp::Ne => "<>",
-                CompareOp::Lt => "<",
-                CompareOp::Le => "<=",
-                CompareOp::Gt => ">",
-                CompareOp::Ge => ">=",
-                CompareOp::In => return Err(BdpError::Unprocessable("list: `in` not wired".into())),
-            };
-            if matches!(op, CompareOp::Eq | CompareOp::Ne) {
-                let n = push(json_scalar_text(value));
-                return Ok(format!("({col} #>> '{path}') {sqlop} ${n}"));
-            }
             let operand: serde_json::Value =
                 serde_json::from_slice(&value.0).map_err(|e| BdpError::InvalidParameter {
                     param: "where".into(),
                     detail: format!("the comparison value is not JSON: {e}"),
                 })?;
+            let sqlop = match op {
+                // By JSON value, which is what jsonb equality is: `1` is not `"1"`, and `1` is
+                // `1.0`. An absent member is SQL NULL, so none of the three matches it.
+                CompareOp::Eq | CompareOp::Ne | CompareOp::In => {
+                    if *op == CompareOp::In && !operand.is_array() {
+                        return Ok("false".to_string());
+                    }
+                    let n = push(String::from_utf8_lossy(&value.0).into_owned());
+                    let found = format!("({col} #> '{path}')");
+                    return Ok(match op {
+                        CompareOp::Eq => format!("{found} = ${n}::text::jsonb"),
+                        CompareOp::Ne => format!("{found} <> ${n}::text::jsonb"),
+                        _ => format!("{found} in (select jsonb_array_elements(${n}::text::jsonb))"),
+                    });
+                }
+                CompareOp::Lt => "<",
+                CompareOp::Le => "<=",
+                CompareOp::Gt => ">",
+                CompareOp::Ge => ">=",
+            };
             // An ordering operator matches only a value of the operand's JSON type (bdp#766).
             // `case` keeps the cast from running on any other type; `collate "C"` is code point
             // order.
@@ -2229,6 +2236,31 @@ mod tests {
         let hits = s.list(&is_a, None, Page::default()).await.unwrap().value.unwrap();
         let ids: Vec<&str> = hits.iter().map(|r| r.id.id.0.as_ref()).collect();
         assert_eq!(ids, ["declared"]);
+    }
+
+    #[tokio::test]
+    async fn equality_is_by_json_value_not_by_text() {
+        let s = scope().await;
+        for (id, b) in [("num", r#"{"v":1}"#), ("str", r#"{"v":"1"}"#), ("none", "{}")] {
+            s.put(ResourceId::head(Scope::This, Id(id.into())), body("t", b), Guards::default()).await.unwrap();
+        }
+        for (op, value, ids) in [
+            (CompareOp::Eq, "1", vec!["num"]),
+            (CompareOp::Eq, "1.0", vec!["num"]),
+            (CompareOp::Eq, r#""1""#, vec!["str"]),
+            (CompareOp::Ne, "1", vec!["str"]),
+            (CompareOp::In, r#"[1,2]"#, vec!["num"]),
+            (CompareOp::In, "[]", vec![]),
+        ] {
+            let f = Filter(vec![ListCondition::Compare {
+                field: FieldPath(vec!["body".into(), "v".into()]),
+                op,
+                value: RawJson(Bytes::from(value.to_string())),
+            }]);
+            let hits = s.list(&f, None, Page::default()).await.unwrap().value.unwrap();
+            let got: Vec<&str> = hits.iter().map(|r| r.id.id.0.as_ref()).collect();
+            assert_eq!(got, ids, "{op:?} {value}");
+        }
     }
 
     /// 0.2.3 guard: `ifAbsent` (`If-None-Match: *`) is create-if-absent, faulting with the SAME code

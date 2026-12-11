@@ -1132,3 +1132,22 @@ fn an_ad_hoc_type_is_never_a_subtype_of_a_core_type() {
     let hits = block_on(s.list(&is_a, None, Page::default())).unwrap().value.unwrap();
     assert!(hits.is_empty(), "{hits:?}");
 }
+
+#[test]
+fn equality_is_by_json_value_not_by_text() {
+    let dir = tmp();
+    let s = scope(&dir);
+    for (id, v) in [("num", json!(1)), ("str", json!("1"))] {
+        block_on(s.put(rid(id), body("t", json!({ "v": v }), json!({})), Guards::default())).unwrap();
+    }
+    for value in ["1", "1.0"] {
+        let f = Filter(vec![ListCondition::Compare {
+            field: FieldPath(vec!["body".into(), "v".into()]),
+            op: CompareOp::Eq,
+            value: RawJson(Bytes::from(value.to_string())),
+        }]);
+        let hits = block_on(s.list(&f, None, Page::default())).unwrap().value.unwrap();
+        let got: Vec<&str> = hits.iter().map(|r| r.id.id.0.as_ref()).collect();
+        assert_eq!(got, ["num"], "{value}");
+    }
+}
