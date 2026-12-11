@@ -19,7 +19,7 @@
 use bytes::Bytes;
 
 use bdp_primitives::{
-    BdpError, BdpResult, BdpScope, CallCaps, CallValue, IdModel, OperationDecl, Outcome, ParameterDecl,
+    BdpError, BdpResult, BdpScope, CallCaps, CallReply, CallValue, IdModel, OperationDecl, Outcome, ParameterDecl,
     PrimitiveCapabilities, RawJson, Refusal, Reply, Request, Resource, ResourceId, RevisionModel,
     ScopeCapabilities, Selector,
 };
@@ -477,7 +477,7 @@ impl BdpScope for V0Scope {
     }
 
     async fn call(&self, operation: &ResourceId, request: Request)
-        -> Result<BdpResult<Outcome<CallValue, Refusal>>, BdpError> {
+        -> Result<BdpResult<CallReply>, BdpError> {
         let op = lookup(&operation.id.0).ok_or_else(|| BdpError::NotFound(operation.clone()))?;
         let args = parse_request(&request)?;
         let req = translate(op, &args)?;
@@ -487,7 +487,8 @@ impl BdpScope for V0Scope {
             Ok((status, body)) => settle(op, status, &body),
             Err(e) => Outcome::Fault(e),
         };
-        Ok(BdpResult::ok(outcome))
+        // The v0 wire carries no BDP correlation, so none to report; the binding mints it.
+        Ok(BdpResult::ok(CallReply::bare(outcome)))
     }
 
     fn operations(&self) -> Vec<OperationDecl> {

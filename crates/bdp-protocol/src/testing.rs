@@ -59,7 +59,7 @@ impl p::BdpScope for EchoScope {
         &self,
         operation: &p::ResourceId,
         request: p::Request,
-    ) -> Result<p::BdpResult<p::Outcome<p::CallValue, p::Refusal>>, p::BdpError> {
+    ) -> Result<p::BdpResult<p::CallReply>, p::BdpError> {
         let op = operation.id.0.to_string();
         let sent: serde_json::Value =
             serde_json::from_slice(&request.0 .0).unwrap_or(serde_json::Value::Null);
@@ -80,6 +80,28 @@ impl p::BdpScope for EchoScope {
             "cancel" => p::Outcome::Canceled,
             _ => return Err(p::BdpError::NotFound(operation.clone())),
         };
-        Ok(p::BdpResult::ok(outcome))
+        // A test scope tracks no correlation of its own; the binding mints `callId`/`cause`.
+        Ok(p::BdpResult::ok(p::CallReply::bare(outcome)))
+    }
+
+    /// Declares one reflectable operation, `echo/x`, with a `string`-typed `title`, so a test can
+    /// prove `bdp call --arg title=…` respects the declared type (gastownhall/bdp#677): `title`
+    /// stays a string, while an argument the declaration does not name (e.g. `a`) still falls back
+    /// to the JSON-or-string guess.
+    fn operations(&self) -> Vec<p::OperationDecl> {
+        vec![p::OperationDecl {
+            package_authority: None,
+            member_name: "echo/x".to_string(),
+            parameters: vec![p::ParameterDecl {
+                name: "title".to_string(),
+                ty: raw(serde_json::json!({ "kind": "scalar", "of": "string" })),
+                required: Some(false),
+            }],
+            pure: None,
+            safe: None,
+            idempotent: None,
+            atomic: None,
+            async_mode: Some("no"),
+        }]
     }
 }

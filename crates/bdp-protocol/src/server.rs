@@ -265,7 +265,7 @@ impl<S: BdpScope> Server<S> {
     ///     at all), a body that is not a `Request` (400 `malformed-request`), `async` asked of a
     ///     sync-only scope (400 `invalid-parameter`, core.lumen#CallCaps), and any `Err` the scope
     ///     returns.
-    ///   * POST-dispatch, the `Reply` envelope `{outcome, cause, callId}` with the outcome
+    ///   * POST-dispatch, the `Reply` envelope `{outcome, cause, callId, transaction?}` with the outcome
     ///     INTERNALLY TAGGED by `kind`, at the status core aligns to it: `success` 200, `failure`
     ///     409, `fault` the Problem's own status.
     ///
@@ -278,8 +278,9 @@ impl<S: BdpScope> Server<S> {
     ///     `Request`; collapsing a retry onto its first effect is not done here (gastownhall/bdp#681).
     ///   * `canceled` has no aligned status in core for a SYNC reply; it is answered 200
     ///     (gastownhall/bdp#680).
-    ///   * `transaction` is never emitted, and `callId`/`cause` are minted here, because the
-    ///     trait's `Outcome` has no room for a scope's correlation members (gastownhall/bdp#682).
+    ///   * `callId`/`cause`/`transaction` come from the scope's `CallReply` when it reports them (a
+    ///     proxy forwards an upstream's); a scope that tracks none still has `callId`/`cause` minted
+    ///     here and emits no `transaction` (gastownhall/bdp#682).
     async fn do_call(&self, req: &HttpRequest, op: &str) -> HttpResponse {
         let advertised = self.scope.capabilities().into_iter().find_map(|c| match c {
             p::PrimitiveCapabilities::Call(cc) => Some(cc),
@@ -332,7 +333,7 @@ impl<S: BdpScope> Server<S> {
         }
         let caused_by = obj.get("causedBy").and_then(serde_json::Value::as_str).map(str::to_string);
 
-        let outcome = if is_reflect {
+        let reply = if is_reflect {
             // Reflect's signature is `async: "no"`, whatever the scope offers for its own ops.
             if wants_async {
                 return problem_response(&p::BdpError::InvalidParameter {
@@ -341,16 +342,17 @@ impl<S: BdpScope> Server<S> {
                 });
             }
             match crate::reflect::answer(&self.scope.operations(), &req.body) {
-                Ok(o) => o,
+                // Reflect carries no correlation of its own; this binding mints `callId`/`cause`.
+                Ok(o) => p::CallReply::bare(o),
                 Err(e) => return problem_response(&e),
             }
         } else {
             match self.scope_call(op, &req.body).await {
-                Ok(o) => o,
+                Ok(r) => r,
                 Err(resp) => return resp,
             }
         };
-        self.reply(outcome, caused_by)
+        self.reply(reply, caused_by)
     }
 
     /// The scope's own `call`, pre-dispatch failures already shaped as the bare Problem response.
@@ -358,7 +360,7 @@ impl<S: BdpScope> Server<S> {
         &self,
         op: &str,
         body: &[u8],
-    ) -> Result<p::Outcome<p::CallValue, p::Refusal>, HttpResponse> {
+    ) -> Result<p::CallReply, HttpResponse> {
         let rid = resource_id_from(op, None);
         let request = p::Request(p::RawJson(bytes::Bytes::copy_from_slice(body)));
         Ok(match self.scope.call(&rid, request).await {
@@ -373,19 +375,23 @@ impl<S: BdpScope> Server<S> {
                 return Err(problem_response(&p::BdpError::NotFound(rid.clone())))
             }
             Ok(res) => match res.value {
-                Some(o) => o,
+                Some(r) => r,
                 None => {
                     return Err(problem_response(&p::BdpError::Backend(
-                        "the scope settled `call` with no outcome".into(),
+                        "the scope settled `call` with no reply".into(),
                     )))
                 }
             },
         })
     }
 
-    /// The `Reply` envelope for a settled outcome, at the status core aligns to it.
-    fn reply(&self, outcome: p::Outcome<p::CallValue, p::Refusal>, caused_by: Option<String>) -> HttpResponse {
-
+    /// The `Reply` envelope for a settled [`p::CallReply`], at the status core aligns to it.
+    ///
+    /// `callId`/`cause`/`transaction` come from the scope when it reported them (a proxy forwards an
+    /// upstream's correlation, gastownhall/bdp#682); otherwise this binding mints `callId`/`cause`
+    /// as before and emits no `transaction`.
+    fn reply(&self, reply: p::CallReply, caused_by: Option<String>) -> HttpResponse {
+        let p::CallReply { outcome, call_id, cause: scope_cause, transaction } = reply;
         let raw = |r: &p::RawJson| -> serde_json::Value {
             serde_json::from_slice(&r.0).unwrap_or(serde_json::Value::Null)
         };
@@ -407,12 +413,22 @@ impl<S: BdpScope> Server<S> {
             }
             p::Outcome::Canceled => (200, serde_json::json!({ "kind": "canceled" })),
         };
-        let call_id = mint_call_id();
-        // `cause` is REQUIRED on a Reply: the caller's `causedBy` when it sent one (the call runs
-        // under that cause), else this call initiates a chain and its own id is the cause. The
-        // minted value is unspecified in core; gastownhall/bdp#680.
-        let cause = caused_by.unwrap_or_else(|| call_id.clone());
-        let reply = serde_json::json!({ "outcome": wire_outcome, "cause": cause, "callId": call_id });
+        // The scope's own `callId` when it has one (a proxy forwards the upstream's), else minted.
+        let call_id = call_id.map(|c| c.0.to_string()).unwrap_or_else(mint_call_id);
+        // `cause` is REQUIRED on a Reply: the scope's own cause when it reported one, else the
+        // caller's `causedBy` when it sent one (the call runs under that cause), else this call
+        // initiates a chain and its own id is the cause. The minted value is unspecified in core;
+        // gastownhall/bdp#680.
+        let cause = scope_cause
+            .map(|c| c.0.to_string())
+            .or(caused_by)
+            .unwrap_or_else(|| call_id.clone());
+        let mut reply = serde_json::json!({ "outcome": wire_outcome, "cause": cause, "callId": call_id });
+        // `transaction` is OPTIONAL on a Reply: emitted only when the scope committed as part of
+        // one and reported it. A scope that tracks none (every scope here but a proxy) omits it.
+        if let Some(t) = transaction {
+            reply["transaction"] = serde_json::Value::String(t.0.to_string());
+        }
         HttpResponse::json(status, serde_json::to_vec(&reply).unwrap())
     }
 

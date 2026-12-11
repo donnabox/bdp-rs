@@ -998,7 +998,7 @@ impl BdpScope for RemoteScope {
         &self,
         operation: &p::ResourceId,
         request: p::Request,
-    ) -> Result<p::BdpResult<p::Outcome<p::CallValue, p::Refusal>>, p::BdpError> {
+    ) -> Result<p::BdpResult<p::CallReply>, p::BdpError> {
         if !self.caps.iter().any(|c| matches!(c, p::PrimitiveCapabilities::Call(_))) {
             return not_implemented();
         }
@@ -1041,7 +1041,18 @@ impl BdpScope for RemoteScope {
                 resp.status
             ))),
         };
-        Ok(p::BdpResult::ok(settled))
+        // The `Reply` envelope's correlation (core.lumen#Reply): read off the wire and KEPT, so a
+        // proxying `bdp serve` can forward it and `bdp call` can print the `callId`
+        // (gastownhall/bdp#682). Previously these were ignored and the envelope collapsed to the
+        // outcome alone.
+        let str_member = |k: &str| body.get(k).and_then(serde_json::Value::as_str).map(|s| s.into());
+        let reply = p::CallReply {
+            outcome: settled,
+            call_id: str_member("callId").map(p::CallId),
+            cause: str_member("cause").map(p::Cause),
+            transaction: str_member("transaction").map(p::Transaction),
+        };
+        Ok(p::BdpResult::ok(reply))
     }
 }
 

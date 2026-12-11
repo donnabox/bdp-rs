@@ -1031,22 +1031,26 @@ async fn run_cmd<S: BdpScope>(scope: &S, cmd: Cmd, store: &str) -> Result<()> {
                 "async" => true,
                 other => return Err(anyhow!("`--mode` is `sync` or `async`, not `{other}`")),
             };
+            // #677: respect each parameter's DECLARED type instead of guessing JSON-vs-string, so a
+            // value that merely looks like JSON (`title=true`) is not silently retyped. Best-effort
+            // — the operation's types are learned by reflecting the scope (gastownhall/bdp#653); an
+            // operation that is not reflectable leaves every arg on the JSON-or-string fallback.
+            let declared = if args.is_empty() {
+                std::collections::HashMap::new()
+            } else {
+                reflect_param_types(scope, &operation).await
+            };
             let mut arguments = Vec::new();
             for a in &args {
                 let (name, raw) = a
                     .split_once('=')
                     .ok_or_else(|| anyhow!("`--arg` takes `name=value`, got `{a}`"))?;
-                // JSON when it parses, else the literal string — so `--arg n=1` is a number and
-                // `--arg n=hello` is a string, without a second quoting dialect to learn.
-                let value: serde_json::Value = serde_json::from_str(raw)
-                    .unwrap_or_else(|_| serde_json::Value::String(raw.to_string()));
+                let value = encode_arg(name, raw, declared.get(name))?;
                 arguments.push(serde_json::json!({ "name": name, "value": value }));
             }
             let key = idempotency_key.unwrap_or_else(new_idempotency_key);
-            // Shaped from core.lumen#Request's declared members. UNEXERCISED: no backend in this
-            // workspace implements `call`, so nothing has ever parsed this body. It is written from
-            // the declaration rather than from a producer's output, which is the weaker evidence of
-            // the two, and it is why this is the one request shape here with no round-trip test.
+            // Shaped from core.lumen#Request's declared members, and exercised end-to-end by the
+            // `EchoScope`, which echoes the exact `Request` the binding delivered (tests/call.rs).
             let mut req = serde_json::json!({
                 "arguments": arguments,
                 "async": is_async,
@@ -1063,7 +1067,7 @@ async fn run_cmd<S: BdpScope>(scope: &S, cmd: Cmd, store: &str) -> Result<()> {
             match scope.call(&rid_of(&operation, None), request).await {
                 Ok(res) if res.not_implemented => unimpl("call"),
                 Ok(res) => match res.value {
-                    Some(outcome) => render_outcome(outcome),
+                    Some(reply) => render_outcome(reply),
                     None => ok_null(),
                 },
                 Err(e) => Err(be(e)),
@@ -1539,35 +1543,186 @@ fn render_import_ack(a: &p::ImportAck) -> serde_json::Value {
     serde_json::Value::Object(o)
 }
 
-/// §10.2 — an `Outcome` rendered with its `kind` tag, and §10.3's exit status.
+/// #677 — the declared parameter types of `operation`, learned best-effort by reflecting the scope
+/// (gastownhall/bdp#653: `call /sys/packages/stdlib/reflect`). Returns `name -> BeadSchema wire
+/// type`. Any failure — the scope offers no `call`, reflect declines, nothing (or more than one
+/// member) matches the operation — yields an empty map, and the caller falls back to the
+/// JSON-or-string guess. Mirrors bd's beads#8765: a client learns an operation's argument types and
+/// encodes by them rather than guessing (gastownhall/bdp#684).
+async fn reflect_param_types<S: BdpScope>(
+    scope: &S,
+    operation: &str,
+) -> std::collections::HashMap<String, serde_json::Value> {
+    use bdp_protocol::reflect;
+    let empty = std::collections::HashMap::new();
+    // A LOCAL scope answers `operations()` directly (a `rust:v0:` scope's static catalogue), so its
+    // types need no round trip. A REMOTE scope's `operations()` is empty — reflect over the wire,
+    // the same member bodies the binding would serve. Both become bare PackageMember JSON via the
+    // binding's own `decl_to_wire`, so one matcher serves both.
+    let local = scope.operations();
+    let members: Vec<serde_json::Value> = if !local.is_empty() {
+        local.iter().map(reflect::decl_to_wire).collect()
+    } else {
+        let body = serde_json::json!({
+            "arguments": [ { "name": reflect::ARG_MEMBER_TYPE, "value": "operation" } ],
+            "idempotencyKey": new_idempotency_key(),
+        });
+        let Ok(bytes) = serde_json::to_vec(&body) else { return empty };
+        let request = p::Request(p::RawJson(Bytes::from(bytes)));
+        let reply = match scope.call(&rid_of(reflect::REFLECT_OP, None), request).await {
+            Ok(res) if res.not_implemented => return empty,
+            Ok(res) => match res.value {
+                Some(r) => r,
+                None => return empty,
+            },
+            Err(_) => return empty,
+        };
+        // Reflect settles `success` with a JSON array of bare PackageMember bodies.
+        match reply.outcome {
+            p::Outcome::Ok(p::CallValue::Reply(p::Reply(v))) => match serde_json::from_slice::<serde_json::Value>(&v.0) {
+                Ok(serde_json::Value::Array(a)) => a,
+                _ => return empty,
+            },
+            _ => return empty,
+        }
+    };
+    // The member whose call address is `operation`: `memberName` equals the op path, or is its
+    // trailing segment (op `v0/getIssue` -> member `getIssue`; `sys/packages/stdlib/reflect` ->
+    // `reflect`). An ambiguous or absent match leaves the types unknown — the caller falls back.
+    let op = operation.trim_matches('/');
+    let mut found: Option<&serde_json::Value> = None;
+    for m in &members {
+        let Some(name) = m.get("memberName").and_then(serde_json::Value::as_str) else { continue };
+        if op == name || op.ends_with(&format!("/{name}")) {
+            if found.is_some() {
+                return empty;
+            }
+            found = Some(m);
+        }
+    }
+    let Some(member) = found else { return empty };
+    let mut out = std::collections::HashMap::new();
+    if let Some(params) = member.pointer("/signature/parameters").and_then(serde_json::Value::as_array) {
+        for pd in params {
+            if let (Some(name), Some(ty)) =
+                (pd.get("name").and_then(serde_json::Value::as_str), pd.get("type"))
+            {
+                out.insert(name.to_string(), ty.clone());
+            }
+        }
+    }
+    out
+}
+
+/// #677 — encode a `--arg name=raw` value as the parameter's DECLARED type. A `string` (or any
+/// other text-form) parameter keeps the raw text verbatim, so a value that merely LOOKS like JSON
+/// (`true`, `123`, `null`) never changes type. A numeric or boolean parameter parses the text and
+/// is REFUSED LOCALLY when it will not parse, before anything is sent (bd's beads#8765 does the
+/// same). A parameter whose type is unknown — not reflected, or declared as free-form JSON — falls
+/// back to the JSON-or-string guess, which is the long-standing behaviour (`--arg n=1` a number,
+/// `--arg n=hello` a string) and what bd leaves as the string typed.
+fn encode_arg(name: &str, raw: &str, declared: Option<&serde_json::Value>) -> Result<serde_json::Value> {
+    let guess = || {
+        serde_json::from_str::<serde_json::Value>(raw)
+            .unwrap_or_else(|_| serde_json::Value::String(raw.to_string()))
+    };
+    let Some(ty) = declared else { return Ok(guess()) };
+    match ty.get("kind").and_then(serde_json::Value::as_str).unwrap_or_default() {
+        "scalar" => match ty.get("of").and_then(serde_json::Value::as_str).unwrap_or_default() {
+            "string" => Ok(serde_json::Value::String(raw.to_string())),
+            "integer" | "int" => raw
+                .parse::<i64>()
+                .map(|n| serde_json::json!(n))
+                .map_err(|_| anyhow!("`--arg {name}`: the operation declares `{name}` an integer, but `{raw}` is not one")),
+            "number" | "float" | "decimal" => raw
+                .parse::<f64>()
+                .ok()
+                .and_then(serde_json::Number::from_f64)
+                .map(serde_json::Value::Number)
+                .ok_or_else(|| anyhow!("`--arg {name}`: the operation declares `{name}` a number, but `{raw}` is not one")),
+            "boolean" | "bool" => match raw {
+                "true" => Ok(serde_json::Value::Bool(true)),
+                "false" => Ok(serde_json::Value::Bool(false)),
+                _ => Err(anyhow!("`--arg {name}`: the operation declares `{name}` a boolean, but `{raw}` is neither `true` nor `false`")),
+            },
+            // A scalar of some other spelling (a date, a uri, …) has a TEXT form — keep the string.
+            _ => Ok(serde_json::Value::String(raw.to_string())),
+        },
+        // A union of string literals (e.g. reflect's `memberType`) is text: keep the string, so a
+        // value like `true` stays the string `"true"` rather than becoming a boolean.
+        "union" if union_is_all_string_literals(ty) => Ok(serde_json::Value::String(raw.to_string())),
+        // A `ref<T>` is addressed by a string.
+        "ref" => Ok(serde_json::Value::String(raw.to_string())),
+        // Free-form JSON (`json-type`) or a type this client does not model — the guess.
+        _ => Ok(guess()),
+    }
+}
+
+/// Whether a `union` BeadSchema is wholly string `literal` options — a closed set of string values,
+/// which travels as a string.
+fn union_is_all_string_literals(ty: &serde_json::Value) -> bool {
+    ty.get("options").and_then(serde_json::Value::as_array).is_some_and(|opts| {
+        !opts.is_empty()
+            && opts.iter().all(|o| {
+                o.get("kind").and_then(serde_json::Value::as_str) == Some("literal")
+                    && o.get("value").is_some_and(serde_json::Value::is_string)
+            })
+    })
+}
+
+/// §10.2 — a `call`'s `Reply` rendered as core.lumen's own encoding, and §10.3's exit status.
 ///
-/// The mapping §10.3 left implicit, now stated in the spec too: `refused` is the "domain failure"
+/// THE SHAPE IS CORE'S (gastownhall/bdp#678): the `Reply` envelope `{ outcome, callId, cause,
+/// transaction? }`, its `outcome` INTERNALLY TAGGED by `kind` with Core's arm members — `success {
+/// value }`, `failure { error }`, `canceled { reason? }` — NOT the earlier bdp-rs spelling
+/// (`reply` / `refusal`), which named members Core does not have. The envelope also carries the
+/// correlation the trait now round-trips (gastownhall/bdp#682), so a caller can read the `callId`
+/// of the call it just made.
+///
+/// The mapping §10.3 left implicit, now stated in the spec too: `failure` is the "domain failure"
 /// that section already routes to `4`, and `canceled` is a SETTLED fate rather than a fault, so it
 /// exits `0`. A canceled call that exited non-zero would make cancellation look like breakage, and
 /// cancellation is a thing the caller asked for.
-fn render_outcome(outcome: p::Outcome<p::CallValue, p::Refusal>) -> Result<()> {
+fn render_outcome(reply: p::CallReply) -> Result<()> {
     fn body_of(raw: &p::RawJson) -> serde_json::Value {
         serde_json::from_slice(&raw.0)
             .unwrap_or_else(|_| serde_json::Value::String(String::from_utf8_lossy(&raw.0).into()))
     }
+    let p::CallReply { outcome, call_id, cause, transaction } = reply;
+    // The `Reply` envelope around a settled `outcome`, carrying the correlation the wire supplied.
+    let envelope = |outcome: serde_json::Value| -> serde_json::Value {
+        let mut o = serde_json::Map::new();
+        o.insert("outcome".into(), outcome);
+        if let Some(c) = &call_id {
+            o.insert("callId".into(), serde_json::json!(&*c.0));
+        }
+        if let Some(c) = &cause {
+            o.insert("cause".into(), serde_json::json!(&*c.0));
+        }
+        if let Some(t) = &transaction {
+            o.insert("transaction".into(), serde_json::json!(&*t.0));
+        }
+        serde_json::Value::Object(o)
+    };
     match outcome {
         p::Outcome::Ok(v) => {
             let rendered = match v {
                 p::CallValue::Reply(r) => {
-                    serde_json::json!({ "kind": "success", "reply": body_of(&r.0) })
+                    serde_json::json!({ "kind": "success", "value": body_of(&r.0) })
                 }
                 // The async acceptance: the caller asked for `?mode=async` and the scope took it,
-                // handing back the `AsyncResult` bead's ref. That ref is what `cancel` takes.
+                // handing back the `AsyncResult` bead's ref. That ref is what `cancel` takes. Not a
+                // Core `Outcome` arm — the async wire is a 202 + `AsyncResult`, distinct from the
+                // sync `Reply` — so it keeps its own `asyncResult` member under `success`.
                 p::CallValue::Async(id) => {
                     serde_json::json!({ "kind": "success", "asyncResult": render_rid(&id) })
                 }
             };
-            println!("{}", serde_json::to_string_pretty(&rendered)?);
+            println!("{}", serde_json::to_string_pretty(&envelope(rendered))?);
             Ok(())
         }
         p::Outcome::Refused(r) => {
-            let rendered =
-                serde_json::json!({ "kind": "failure", "refusal": body_of(&r.0) });
+            let rendered = envelope(serde_json::json!({ "kind": "failure", "error": body_of(&r.0) }));
             println!("{}", serde_json::to_string_pretty(&rendered)?);
             std::process::exit(4);
         }
@@ -1583,7 +1738,8 @@ fn render_outcome(outcome: p::Outcome<p::CallValue, p::Refusal>) -> Result<()> {
             Err(be(e))
         }
         p::Outcome::Canceled => {
-            println!("{}", serde_json::to_string_pretty(&serde_json::json!({ "kind": "canceled" }))?);
+            let rendered = envelope(serde_json::json!({ "kind": "canceled" }));
+            println!("{}", serde_json::to_string_pretty(&rendered)?);
             Ok(())
         }
     }
