@@ -133,7 +133,16 @@ fn compare(lhs: Option<&Value>, op: CompareOp, rhs: &Value) -> bool {
 /// bools false<true. Mixed/!comparable => `None` (predicate is then false).
 fn json_cmp(a: &Value, b: &Value) -> Option<Ordering> {
     match (a, b) {
-        (Value::Number(x), Value::Number(y)) => x.as_f64()?.partial_cmp(&y.as_f64()?),
+        (Value::Number(x), Value::Number(y)) => {
+            // Integers compare exactly; going through f64 would merge neighbours past 2^53.
+            let int = |n: &serde_json::Number| {
+                n.as_i64().map(i128::from).or_else(|| n.as_u64().map(i128::from))
+            };
+            match (int(x), int(y)) {
+                (Some(x), Some(y)) => Some(x.cmp(&y)),
+                _ => x.as_f64()?.partial_cmp(&y.as_f64()?),
+            }
+        }
         (Value::String(x), Value::String(y)) => Some(x.cmp(y)),
         (Value::Bool(x), Value::Bool(y)) => Some(x.cmp(y)),
         _ => None,

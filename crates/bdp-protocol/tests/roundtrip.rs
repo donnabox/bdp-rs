@@ -1125,6 +1125,44 @@ async fn a_resources_authority_is_served_absolute_on_every_read() {
     .await;
 }
 
+/// #766: `lt`/`le`/`gt`/`ge` match only a value of the operand's JSON type.
+#[tokio::test]
+async fn ordering_operators_match_only_the_operands_json_type() {
+    with_raw(|host| async move {
+        for (id, v) in [
+            ("s19", r#""2019""#), ("s21", r#""2021""#), ("n9", "9"), ("n10", "10"),
+            ("yes", "true"), ("nul", "null"), ("obj", "{}"), ("arr", "[1]"),
+        ] {
+            let rep = format!(r#"{{"type":"issue","body":{{"v":{v}}}}}"#);
+            assert_eq!(create_proposing(&host, id, &rep).await.status, 201);
+        }
+        for (op, value, want) in [
+            ("lt", r#""2020""#, vec!["s19"]),
+            ("ge", r#""2020""#, vec!["s21"]),
+            // Numerically: 9 < 10, which as text it is not.
+            ("lt", "10", vec!["n9"]),
+            ("ge", "9", vec!["n10", "n9"]),
+            ("gt", "false", vec!["yes"]),
+            ("lt", "null", vec![]),
+        ] {
+            let filter = bdp_protocol::http::pct_encode(&format!(
+                r#"[{{"kind":"compare","field":["body","v"],"op":"{op}","value":{value}}}]"#
+            ));
+            let r = raw(&host, "GET", &format!("/-/enumerate?where={filter}"), None, "").await;
+            assert_eq!(r.status, 200, "{:?}", r.json());
+            let mut ids: Vec<String> = r.json()["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|i| i["id"]["id"].as_str().unwrap().to_string())
+                .collect();
+            ids.sort();
+            assert_eq!(ids, want, "{op} {value}");
+        }
+    })
+    .await;
+}
+
 /// `/sys/capabilities`, unwrapped to the ADVERTISEMENT BODY — and the envelope asserted on the way.
 ///
 /// The route is a `get`, so its 200 is a `Resource` and the two advertisement levels (`core`,

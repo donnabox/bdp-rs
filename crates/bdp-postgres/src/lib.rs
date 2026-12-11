@@ -920,8 +920,35 @@ fn list_condition_sql(cond: &ListCondition, params: &mut Vec<String>) -> Result<
                 CompareOp::Ge => ">=",
                 CompareOp::In => return Err(BdpError::Unprocessable("list: `in` not wired".into())),
             };
+            if matches!(op, CompareOp::Eq | CompareOp::Ne) {
+                let n = push(json_scalar_text(value));
+                return Ok(format!("({col} #>> '{path}') {sqlop} ${n}"));
+            }
+            let operand: serde_json::Value =
+                serde_json::from_slice(&value.0).map_err(|e| BdpError::InvalidParameter {
+                    param: "where".into(),
+                    detail: format!("the comparison value is not JSON: {e}"),
+                })?;
+            // An ordering operator matches only a value of the operand's JSON type (bdp#766).
+            // `case` keeps the cast from running on any other type; `collate "C"` is code point
+            // order.
+            let (kind, lhs, cast) = match &operand {
+                serde_json::Value::Number(_) => {
+                    ("number", format!("({col} #>> '{path}')::numeric"), "::text::numeric")
+                }
+                serde_json::Value::String(_) => {
+                    ("string", format!("({col} #>> '{path}') collate \"C\""), "")
+                }
+                serde_json::Value::Bool(_) => {
+                    ("boolean", format!("({col} #>> '{path}')::boolean"), "::text::boolean")
+                }
+                _ => return Ok("false".to_string()),
+            };
             let n = push(json_scalar_text(value));
-            format!("({col} #>> '{path}') {sqlop} ${n}")
+            format!(
+                "case when jsonb_typeof({col} #> '{path}') = '{kind}' \
+                 then {lhs} {sqlop} ${n}{cast} else false end"
+            )
         }
         ListCondition::Matches { field, pattern, using } => {
             let (col, path) = pg_path(field);
@@ -2076,6 +2103,36 @@ mod tests {
         let t = ResourceId::head(Scope::This, Id("n".into()));
         let got = s.put(t, body("Task", r#"{"n":18446744073709551616}"#), Guards::default()).await;
         assert!(matches!(got, Err(BdpError::Conflict(ConstraintViolation::Fidelity { .. }))), "got {got:?}");
+    }
+
+    #[tokio::test]
+    async fn ordering_operators_match_only_the_operands_json_type() {
+        let s = scope().await;
+        for (id, v) in [
+            ("s19", r#""2019""#), ("s21", r#""2021""#), ("n9", "9"), ("n10", "10"),
+            ("yes", "true"), ("nul", "null"), ("obj", "{}"), ("arr", "[1]"),
+        ] {
+            let b = format!(r#"{{"v":{v}}}"#);
+            s.put(ResourceId::head(Scope::This, Id(id.into())), body("Task", &b), Guards::default()).await.unwrap();
+        }
+        for (op, value, want) in [
+            (CompareOp::Lt, r#""2020""#, vec!["s19"]),
+            (CompareOp::Ge, r#""2020""#, vec!["s21"]),
+            (CompareOp::Lt, "10", vec!["n9"]),
+            (CompareOp::Ge, "9", vec!["n10", "n9"]),
+            (CompareOp::Gt, "false", vec!["yes"]),
+            (CompareOp::Lt, "null", vec![]),
+        ] {
+            let filter = Filter(vec![ListCondition::Compare {
+                field: FieldPath(vec!["body".into(), "v".into()]),
+                op,
+                value: RawJson(Bytes::from(value.to_string())),
+            }]);
+            let hits = s.list(&filter, None, Page::default()).await.unwrap().value.unwrap();
+            let mut ids: Vec<&str> = hits.iter().map(|r| r.id.id.0.as_ref()).collect();
+            ids.sort();
+            assert_eq!(ids, want, "{op:?} {value}");
+        }
     }
 
     /// 0.2.3 guard: `ifAbsent` (`If-None-Match: *`) is create-if-absent, faulting with the SAME code

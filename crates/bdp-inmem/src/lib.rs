@@ -989,6 +989,28 @@ fn rhs_text(v: &RawJson) -> String {
 /// `props`/`meta`/`kind`/`authority` could not reach `id`, `provenance`, `createdAt`,
 /// `storageClass` or `retired`. `props`/`meta` stay as parsed arguments so a multi-condition filter
 /// parses each row's json once rather than once per condition.
+/// How `lt`/`le`/`gt`/`ge` order two values: only within one JSON type (bdp#766). `None` is a
+/// no-match, which covers differing types, `null`, objects and arrays.
+fn same_type_order(a: &serde_json::Value, b: &serde_json::Value) -> Option<std::cmp::Ordering> {
+    use serde_json::Value as V;
+    match (a, b) {
+        (V::Number(x), V::Number(y)) => {
+            // Integers compare exactly; going through f64 would merge neighbours past 2^53.
+            let int = |n: &serde_json::Number| {
+                n.as_i64().map(i128::from).or_else(|| n.as_u64().map(i128::from))
+            };
+            match (int(x), int(y)) {
+                (Some(x), Some(y)) => Some(x.cmp(&y)),
+                _ => x.as_f64()?.partial_cmp(&y.as_f64()?),
+            }
+        }
+        // Byte order of UTF-8 is code point order.
+        (V::String(x), V::String(y)) => Some(x.cmp(y)),
+        (V::Bool(x), V::Bool(y)) => Some(x.cmp(y)),
+        _ => None,
+    }
+}
+
 fn matches_condition(
     row: &Row,
     props: &serde_json::Value,
@@ -996,6 +1018,29 @@ fn matches_condition(
     cond: &ListCondition,
 ) -> Result<bool, BdpError> {
     Ok(match cond {
+        ListCondition::Compare {
+            field,
+            op: op @ (CompareOp::Lt | CompareOp::Le | CompareOp::Gt | CompareOp::Ge),
+            value,
+        } => {
+            let operand: serde_json::Value = serde_json::from_slice(&value.0).map_err(|e| {
+                BdpError::InvalidParameter {
+                    param: "where".into(),
+                    detail: format!("the comparison value is not JSON: {e}"),
+                }
+            })?;
+            let Some(order) = field_value(row, props, meta, field)
+                .and_then(|v| same_type_order(&v, &operand))
+            else {
+                return Ok(false);
+            };
+            match op {
+                CompareOp::Lt => order.is_lt(),
+                CompareOp::Le => order.is_le(),
+                CompareOp::Gt => order.is_gt(),
+                _ => order.is_ge(),
+            }
+        }
         ListCondition::Compare { field, op, value } => {
             let lhs = field_value(row, props, meta, field).and_then(|v| text_of(&v));
             let lhs = match lhs {
@@ -1006,10 +1051,9 @@ fn matches_condition(
             match op {
                 CompareOp::Eq => lhs == rhs,
                 CompareOp::Ne => lhs != rhs,
-                CompareOp::Lt => lhs < rhs,
-                CompareOp::Le => lhs <= rhs,
-                CompareOp::Gt => lhs > rhs,
-                CompareOp::Ge => lhs >= rhs,
+                CompareOp::Lt | CompareOp::Le | CompareOp::Gt | CompareOp::Ge => {
+                    unreachable!("ordering operators are matched above")
+                }
                 CompareOp::In => return Err(BdpError::Unprocessable("list: `in` not wired".into())),
             }
         }
