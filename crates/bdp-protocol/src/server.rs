@@ -65,6 +65,8 @@ pub struct Server<S: BdpScope> {
     public_base: Option<String>,
     /// The channels `enumerate` and `revisions` have opened. See [`OpenedChannels`].
     channels: std::sync::Mutex<OpenedChannels>,
+    /// Exports cut by `limit`, indexed by the serial their cursors carry.
+    cut_exports: std::sync::Mutex<Vec<std::sync::Arc<CutExport>>>,
 }
 
 /// Where an opened channel's id lives. Under the reserved `sys` root, so no client-written id can
@@ -91,9 +93,21 @@ struct OpenedChannels {
     by_id: std::collections::HashMap<String, (u64, Vec<serde_json::Value>)>,
 }
 
+/// An export that `limit` cut: the whole stream as it stood at the first request, so every later
+/// part reads the same cut. Never retired, like an opened channel.
+struct CutExport {
+    /// The `where` and `revisions` it was opened with. A resume may repeat them, not change them.
+    filter: Option<String>,
+    revisions: bool,
+    /// The `ExportBegin` line, which opens the first part only.
+    begin: Vec<p::ExportRecord>,
+    /// Every resource line.
+    rows: Vec<p::ExportRecord>,
+}
+
 impl<S: BdpScope> Server<S> {
     pub fn new(scope: S) -> Self {
-        Self { scope, public_base: None, channels: Default::default() }
+        Self { scope, public_base: None, channels: Default::default(), cut_exports: Default::default() }
     }
 
     /// Set the scope's public base URL so `create` can emit an absolute `Location`.
@@ -1089,22 +1103,101 @@ impl<S: BdpScope> Server<S> {
             Ok(pg) => pg,
             Err(resp) => return resp,
         };
+        if page.from.is_some() {
+            return bad_param("from", "`export` resumes from a cut cursor with `after`, not an ordinal");
+        }
+        let limit = page.limit.map(|l| l as usize);
+        if let Some(after) = &page.after {
+            return self.resume_export(req, after, revisions, limit);
+        }
         // ONE PATTERN: `export` answers in jsonl and takes no `transport`, so one sent to it is not
         // read (core.lumen#Transport). The same holds for `enumerate` and `revisions`.
-        match self.scope.export(&filter, None, revisions, page).await {
+        //
+        // The store is asked for everything and `limit` is applied here: a store frames whatever it
+        // returns with `ExportEnd`, which on a cut part would pass a prefix off as the whole export.
+        match self.scope.export(&filter, None, revisions, p::Page::default()).await {
             Ok(res) if res.not_implemented => {
                 not_offered("export is not implemented by this scope")
             }
             Ok(res) => {
                 let records = res.value.unwrap_or_default();
-                let body = crate::wire::export_to_jsonl(&records, &self.scope_base(req));
-                let mut r = HttpResponse::new(200);
-                r.headers.push(("content-type".into(), crate::wire::JSONL_MEDIA_TYPE.into()));
-                r.body = body;
-                attach(r, &res.protocol)
+                let total = records.iter().filter(|r| matches!(r, p::ExportRecord::Record(_))).count();
+                if limit.map_or(true, |n| n >= total) {
+                    return attach(self.export_response(req, &records), &res.protocol);
+                }
+                let (mut begin, mut rows) = (Vec::new(), Vec::new());
+                for record in records {
+                    match record {
+                        p::ExportRecord::Begin(_) => begin.push(record),
+                        p::ExportRecord::Record(_) => rows.push(record),
+                        p::ExportRecord::End(_) => {}
+                    }
+                }
+                let filter = req.query.get("where").cloned();
+                let cut = std::sync::Arc::new(CutExport { filter, revisions, begin, rows });
+                let serial = {
+                    let mut cuts = self.cut_exports.lock().unwrap();
+                    cuts.push(cut.clone());
+                    cuts.len() - 1
+                };
+                self.export_part(req, serial, &cut, None, limit)
             }
             Err(e) => problem_response(&e),
         }
+    }
+
+    /// A later part of a cut export, from the position `after` names.
+    fn resume_export(
+        &self,
+        req: &HttpRequest,
+        after: &p::Cursor,
+        revisions: bool,
+        limit: Option<usize>,
+    ) -> HttpResponse {
+        let found = read_export_cursor(after).and_then(|(serial, at)| {
+            let cut = self.cut_exports.lock().unwrap().get(serial).cloned()?;
+            (at <= cut.rows.len()).then_some((serial, at, cut))
+        });
+        let Some((serial, at, cut)) = found else {
+            return bad_param("after", "not a cursor this server's `export` issued");
+        };
+        if req.query.get("where").is_some_and(|w| Some(w) != cut.filter.as_ref()) {
+            return bad_param("where", "differs from the `where` this export was opened with");
+        }
+        if req.query.contains_key("revisions") && revisions != cut.revisions {
+            return bad_param("revisions", "differs from the `revisions` this export was opened with");
+        }
+        self.export_part(req, serial, &cut, Some(at), limit)
+    }
+
+    /// One part of a cut export (core.lumen#export): `ExportBegin` on the first only; `ExportEnd`,
+    /// counting the whole export, on the last only; `BDP-Cursor` on every part but the last.
+    /// `resume_at` is `None` for the first part.
+    fn export_part(
+        &self,
+        req: &HttpRequest,
+        serial: usize,
+        cut: &CutExport,
+        resume_at: Option<usize>,
+        limit: Option<usize>,
+    ) -> HttpResponse {
+        let start = resume_at.unwrap_or(0);
+        let total = cut.rows.len();
+        let end = limit.map_or(total, |n| start.saturating_add(n).min(total));
+        let mut records = if resume_at.is_none() { cut.begin.clone() } else { Vec::new() };
+        records.extend_from_slice(&cut.rows[start..end]);
+        if end == total {
+            records.push(p::ExportRecord::End(p::ExportEnd { count: total as u64 }));
+            return self.export_response(req, &records);
+        }
+        self.export_response(req, &records).header("BDP-Cursor", &export_cursor(serial, end))
+    }
+
+    fn export_response(&self, req: &HttpRequest, records: &[p::ExportRecord]) -> HttpResponse {
+        let mut r = HttpResponse::new(200);
+        r.headers.push(("content-type".into(), crate::wire::JSONL_MEDIA_TYPE.into()));
+        r.body = crate::wire::export_to_jsonl(records, &self.scope_base(req));
+        r
     }
 
     /// `Some(detail)` when the wrapped scope advertises no `ImportCaps.window`, i.e. resume is not
@@ -1559,6 +1652,18 @@ fn opened_cursor(serial: u64, position: usize) -> String {
 /// Unpack [`opened_cursor`], after the base64url layer has been removed.
 fn read_opened_cursor(c: &p::Cursor) -> Option<(u64, usize)> {
     let (serial, position) = std::str::from_utf8(&c.0).ok()?.split_once('.')?;
+    Some((serial.parse().ok()?, position.parse().ok()?))
+}
+
+/// A cut export's cursor. The prefix keeps it from reading as a channel's cursor.
+fn export_cursor(serial: usize, position: usize) -> String {
+    crate::http::b64url_encode(format!("export.{serial}.{position}").as_bytes())
+}
+
+/// Unpack [`export_cursor`], after the base64url layer has been removed.
+fn read_export_cursor(c: &p::Cursor) -> Option<(usize, usize)> {
+    let rest = std::str::from_utf8(&c.0).ok()?.strip_prefix("export.")?;
+    let (serial, position) = rest.split_once('.')?;
     Some((serial.parse().ok()?, position.parse().ok()?))
 }
 

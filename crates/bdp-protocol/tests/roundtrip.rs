@@ -2415,3 +2415,57 @@ async fn enumerate_answers_a_page_and_a_channel_that_holds_every_match() {
     })
     .await;
 }
+
+/// A cut export is a prefix with a cursor, never a short stream that ends like a whole one
+/// (core.lumen#export).
+#[tokio::test]
+async fn a_limited_export_is_cut_and_the_parts_make_the_whole() {
+    with_raw(|host| async move {
+        for id in ["c1", "c2", "c3", "c4", "c5"] {
+            let r = create_proposing(&host, id, r#"{"type":"issue","body":{}}"#).await;
+            assert_eq!(r.status, 201);
+        }
+        let lines = |r: &Raw| -> Vec<String> {
+            String::from_utf8(r.body.clone()).unwrap().lines().map(str::to_string).collect()
+        };
+        let cursor = |r: &Raw| r.headers.iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("bdp-cursor"))
+            .map(|(_, v)| v.clone());
+
+        let whole = raw(&host, "GET", "/-/export", None, "").await;
+        assert_eq!(lines(&whole).len(), 7, "begin, five resources, end");
+        assert!(cursor(&whole).is_none());
+
+        let first = raw(&host, "GET", "/-/export?limit=2", None, "").await;
+        assert_eq!(lines(&first).len(), 3, "begin and two resources, no end");
+        let c1 = cursor(&first).expect("a cut part carries a cursor");
+
+        // A write between parts does not move the cut.
+        assert_eq!(create_proposing(&host, "c0", r#"{"type":"issue","body":{}}"#).await.status, 201);
+
+        let second = raw(&host, "GET", &format!("/-/export?limit=2&after={c1}"), None, "").await;
+        assert_eq!(lines(&second).len(), 2, "two resources, no begin, no end");
+        let c2 = cursor(&second).expect("still cut");
+
+        let last = raw(&host, "GET", &format!("/-/export?limit=2&after={c2}"), None, "").await;
+        assert_eq!(lines(&last).len(), 2, "one resource and the end");
+        assert!(cursor(&last).is_none(), "the final part has no cursor");
+
+        let joined: Vec<String> = [&first, &second, &last].iter().flat_map(|r| lines(r)).collect();
+        assert_eq!(joined, lines(&whole), "the parts are the whole export, end count included");
+
+        // A limit that covers everything is not a cut.
+        let all = raw(&host, "GET", "/-/export?limit=6", None, "").await;
+        assert!(cursor(&all).is_none());
+        assert!(lines(&all).last().unwrap().contains("export-end"));
+
+        for target in [
+            "/-/export?after=bm90LW91cnM".to_string(),
+            format!("/-/export?revisions=true&after={c1}"),
+        ] {
+            let r = raw(&host, "GET", &target, None, "").await;
+            assert_eq!((r.status, r.code().as_str()), (400, "invalid-parameter"), "{target}");
+        }
+    })
+    .await;
+}
