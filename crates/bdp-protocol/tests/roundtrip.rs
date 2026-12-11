@@ -1530,61 +1530,6 @@ async fn the_import_route_follows_rc2_on_type_and_resume() {
 }
 
 #[tokio::test]
-async fn export_is_jsonl_native_and_refuses_every_other_transport() {
-    with_raw(|host| async move {
-        for id in ["p1", "p2", "p3"] {
-            let r = create_proposing(&host, id,
-                        r#"{"type":"issue","body":{}}"#).await;
-            assert_eq!(r.status, 201);
-        }
-
-        let ct = |r: &Raw| r.headers.iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case("content-type"))
-            .map(|(_, v)| v.clone()).unwrap_or_default();
-
-        // DEFAULT AND EXPLICIT `jsonl` AGREE — one encoding, not a default plus a second one.
-        let d = raw(&host, "GET", "/-/export", None, "").await;
-        assert_eq!(ct(&d), "application/jsonl");
-        let j = raw_h(&host, "GET", "/-/export", vec![("format", "jsonl")], "").await;
-        assert_eq!(ct(&j), "application/jsonl");
-        assert_eq!(j.body, d.body, "an explicit jsonl is the default, not a second encoding");
-
-        // `page` IS REFUSED. main `f620400b` (RC3 CATR3) amended the return-unified resolution:
-        // the WINDOWED reads return a `Page` and `export` is the one exception, a self-framed
-        // `jsonl` backup stream, so "`format` other than `jsonl` (including `page`) faults 400".
-        //
-        // THIS ASSERTION USED TO REQUIRE 200 + `application/json` + a `Page` shape, and it was
-        // right under the text it was written against ("the success media type follows `format`").
-        // The rule changed; the test's PURPOSE did not, which is why it is still here rather than
-        // deleted — see the next assertion.
-        let pg = raw_h(&host, "GET", "/-/export", vec![("format", "page")], "").await;
-        assert_eq!(
-            (pg.status, pg.code().as_str()),
-            (400, "invalid-parameter"),
-            "`page` is not a transport for export: {:?}",
-            pg.json()
-        );
-
-        // THE SILENT-FAILURE CLASS IS STILL WHAT THIS GUARDS, and the new rule does not retire it
-        // — it moves it. rc2 names "returning the default encoding, as if the param were absent"
-        // non-conformant by name; serving the jsonl bytes for `format=page` would be exactly that,
-        // and is the plausible wrong way to implement a dropped transport. So the bytes must NOT
-        // come back, which a status check alone would not establish.
-        assert_ne!(pg.body, d.body, "a refused transport must not return the jsonl bytes anyway");
-        assert_eq!(ct(&pg), "application/problem+json", "and it answers as a Problem");
-
-        // `sse` is valid only on a live source; an unknown transport is 400 as well. Three arms
-        // refused and one served, so this cannot pass by refusing everything.
-        for bad in ["sse", "nope"] {
-            let r = raw_h(&host, "GET", "/-/export", vec![("format", bad)], "").await;
-            assert_eq!(r.status, 400, "format={bad} must be refused");
-        }
-        assert_eq!(raw(&host, "GET", "/-/export", None, "").await.status, 200, "and jsonl still serves");
-    })
-    .await;
-}
-
-#[tokio::test]
 async fn a_list_page_can_actually_be_resumed() {
     with_remote(|remote| async move {
         for id in ["a1", "a2", "a3"] {
@@ -1817,37 +1762,41 @@ async fn pull_of_a_retired_channel_is_410_and_of_a_non_channel_id_is_404() {
     .await;
 }
 
-/// `list`/`revisions` ARE PAGE-ONLY (ruled 2026-11-26) — and this had NO coverage at all.
-///
-/// The refusal moved 405 `capability-not-supported` → 400 `invalid-parameter` when the ruling
-/// dropped jsonl from these reads' format set, and the whole suite stayed green: the only jsonl
-/// assertions in this file are for `export`. A behaviour change with nothing watching it, which is
-/// precisely the class this binding has spent the day cataloguing, so it gets a test on the way in
-/// rather than after someone relies on the old status.
-///
-/// Four arms, so the test cannot pass by refusing everything or by accepting everything: `page`
-/// and an absent `format` must SUCCEED on both reads, and `jsonl` must fail on both.
+/// `transport` IS `pull`'S ALONE (core.lumen#Transport). The other three reads have one pattern
+/// each, so a `transport` sent to them is not read; `pull` honours it or refuses it.
 #[tokio::test]
-async fn list_and_revisions_are_page_only_and_jsonl_is_an_invalid_parameter() {
+async fn the_transport_is_read_only_by_pull() {
     with_raw(|host| async move {
         raw(&host, "PUT", "/p1", Some("application/json"), r#"{"type":"issue","body":{}}"#).await;
+        let ct = |r: &Raw| r.headers.iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("content-type"))
+            .map(|(_, v)| v.clone()).unwrap_or_default();
 
-        for target in ["/-/enumerate", "/p1/-/revisions"] {
-            // the ruled format, and the absent one, both serve
-            for hdrs in [vec![("format", "page")], vec![]] {
-                let ok = raw_h(&host, "GET", target, hdrs.clone(), "").await;
-                assert_eq!(ok.status, 200, "GET {target} with {hdrs:?} must serve: {}", String::from_utf8_lossy(&ok.body));
+        for (target, media) in [
+            ("/-/enumerate", "application/json"),
+            ("/p1/-/revisions", "application/json"),
+            ("/-/export", "application/jsonl"),
+        ] {
+            for t in ["page", "jsonl", "sse", "nope"] {
+                let r = raw_h(&host, "GET", target, vec![("transport", t)], "").await;
+                assert_eq!(r.status, 200, "GET {target} must not read `transport: {t}`");
+                assert_eq!(ct(&r), media, "GET {target} has one pattern whatever is asked");
             }
-
-            // and jsonl is a value outside the vocabulary for a snapshot read
-            let r = raw_h(&host, "GET", target, vec![("format", "jsonl")], "").await;
-            assert_eq!(
-                (r.status, r.code().as_str()),
-                (400, "invalid-parameter"),
-                "jsonl on {target} is an invalid parameter value, not an unadvertised capability: {}",
-                String::from_utf8_lossy(&r.body)
-            );
         }
+
+        let feed = "/sys/changes/-/pull";
+        for hdrs in [vec![], vec![("transport", "page")]] {
+            assert_eq!(raw_h(&host, "GET", feed, hdrs.clone(), "").await.status, 200, "{hdrs:?}");
+        }
+        for t in ["jsonl", "sse", "nope"] {
+            let r = raw_h(&host, "GET", feed, vec![("transport", t)], "").await;
+            assert_eq!((r.status, r.code().as_str()), (400, "invalid-parameter"), "transport: {t}");
+        }
+        // The query form is the same parameter, so a conflicting pair is malformed.
+        let q = raw(&host, "GET", "/sys/changes/-/pull?transport=sse", None, "").await;
+        assert_eq!(q.status, 400, "the query form is honoured");
+        let both = raw_h(&host, "GET", "/sys/changes/-/pull?transport=page", vec![("transport", "sse")], "").await;
+        assert_eq!(both.status, 400, "header and query disagree");
     })
     .await;
 }

@@ -646,9 +646,6 @@ impl<S: BdpScope> Server<S> {
             },
             None => p::Filter::default(),
         };
-        if let Err(resp) = self.snapshot_format(req) {
-            return resp;
-        }
         let limit = match page_from_query(req) {
             Ok(pg) => pg.limit,
             Err(resp) => return resp,
@@ -770,6 +767,14 @@ impl<S: BdpScope> Server<S> {
     /// retired → its 410, anything else (nothing there, or a non-channel resource) → 404, per the
     /// 2026-11-26/27 channel rulings.
     async fn do_pull(&self, req: &HttpRequest, channel: &str) -> HttpResponse {
+        if let Err(resp) = pull_transport(req) {
+            return vary_on_transport(resp);
+        }
+        vary_on_transport(self.pull_page(req, channel).await)
+    }
+
+    /// The `page` answer to a pull, the one transport this binding serves.
+    async fn pull_page(&self, req: &HttpRequest, channel: &str) -> HttpResponse {
         // A channel `enumerate` or `revisions` opened is read here; anything else is the scope's.
         if let Some(resp) = self.pull_opened(req, channel) {
             return resp;
@@ -994,9 +999,6 @@ impl<S: BdpScope> Server<S> {
             // [400,404] and never 422, so the old code answered an undeclared status.
             return bad_param("select", "this scope does not advertise a selector on revisions");
         }
-        if let Err(resp) = self.snapshot_format(req) {
-            return resp;
-        }
         for k in ["after", "from"] {
             if req.query.contains_key(k) {
                 return bad_param(
@@ -1087,51 +1089,8 @@ impl<S: BdpScope> Server<S> {
             Ok(pg) => pg,
             Err(resp) => return resp,
         };
-        // `format` IS A FLOOR CONTROL AND WAS BEING IGNORED, which rc2 names as non-conformant in
-        // so many words (core.lumen#ReadRequest): "Silently ignoring a resume cursor or a transport
-        // selector — returning the whole set from the start, or the default encoding, as if the
-        // param were absent — is NON-CONFORMANT (the silent-failure class, like a dropped
-        // `where`). A declared floor param is a promise to act on it."
-        //
-        // It rides as a HEADER, not a query param (generated OpenAPI: `format in=header` on export,
-        // list, revisions and pull alike), which is easy to miss because every other control on
-        // this route is on the request line.
-        // EXPORT IS JSONL-NATIVE, and `page` is no longer one of its transports.
-        //
-        // main `f620400b` (RC3, CATR3): *"the success media type is `application/jsonl` — `export`
-        // is jsonl-native, self-framed by `ExportBegin`/`ExportEnd`; `format` other than `jsonl`
-        // (including `page`) faults `400`, since a backup is a stream, not a windowed `Page`."*
-        // The return-unified resolution was amended with it: the WINDOWED reads return a `Page`,
-        // and `export` is the one exception.
-        //
-        // This binding served `format=page` with 200 and `application/json` until that landed —
-        // correctly, under the text it was written against, which said the media type FOLLOWS
-        // `format`. The windowing code is gone rather than left unreachable: a transport nothing
-        // may ask for is dead weight that reads like an available option.
-        //
-        // `jsonl` and an ABSENT `format` both serve the stream; everything else, `page` included,
-        // is a value outside this read's vocabulary.
-        let fmt = req.header("format").map(|v| v.trim().to_ascii_lowercase());
-        match fmt.as_deref() {
-            None | Some("jsonl") => {}
-            Some("page") => {
-                return bad_param(
-                    "format",
-                    "`page` is not a transport for `export` — a backup is a self-framed `jsonl` \
-                     stream, not a windowed `Page` (RC3 CATR3). Use `format: jsonl` or omit it.",
-                )
-            }
-            // `sse` is valid only on a `source`; export is a snapshot.
-            Some("sse") => {
-                return bad_param(
-                    "format",
-                    "`sse` is valid only on a live `source`; export is a jsonl backup stream",
-                )
-            }
-            Some(other) => {
-                return bad_param("format", &format!("unknown transport `{other}`; use `jsonl`"))
-            }
-        }
+        // ONE PATTERN: `export` answers in jsonl and takes no `transport`, so one sent to it is not
+        // read (core.lumen#Transport). The same holds for `enumerate` and `revisions`.
         match self.scope.export(&filter, None, revisions, page).await {
             Ok(res) if res.not_implemented => {
                 not_offered("export is not implemented by this scope")
@@ -1161,56 +1120,6 @@ impl<S: BdpScope> Server<S> {
              send the whole stream in one request without `importId`/`fromOrdinal`"
                 .to_string()
         })
-    }
-
-    /// Read the `format` header for a SNAPSHOT read (`list`, `revisions`): `Ok(())` to proceed
-    /// with a `Page` body, or the fault to return.
-    ///
-    /// `page` is also the answer for an ABSENT `format`, and that is rc2's rule rather than a
-    /// default I chose: the return-unified resolution says every read "wire-returns a `Page` window
-    /// `{ items, cursor, head? }` … so `list`/`query` return a Page, NOT a bare array."
-    ///
-    /// `jsonl` IS REFUSED AS AN INVALID PARAMETER VALUE, and that is now ruled rather than held.
-    ///
-    /// Ruled 2026-11-26: **`list`/`revisions` are page-only — jsonl is dropped.** That dissolves
-    /// the three-way contradiction this comment used to record, rather than patching it. The old
-    /// problem was that refusing a *declared* floor param had no honest grounding: jsonl's
-    /// resume-cursor framing is unspecified for these two reads (`page` carries the cursor in-body,
-    /// `sse` as the event id, and jsonl has no channel for it here), while
-    /// `capability-not-supported` asserts an ADVERTISED absence and neither `ListCaps` nor
-    /// `RevisionsCaps` has a transport field to advertise it with. Mandated, unframable, and
-    /// undeclinable at once.
-    ///
-    /// Dropping jsonl from these reads' format set removes the first horn, and with it the other
-    /// two: there is no longer a declared option being refused, so the refusal needs no caps field
-    /// to ground it. `format: jsonl` is simply a value outside the vocabulary for a snapshot read
-    /// — `invalid-parameter` (400), per D.8's "AN INVALID PARAMETER VALUE" row.
-    ///
-    /// THIS CHANGED THE STATUS, 405 → 400, and the precedent was one arm below all along: `sse` is
-    /// a real protocol format that is wrong *for a snapshot*, and this binding has always answered
-    /// `invalid-parameter` for it. jsonl now sits in exactly that position, so the two arms agree
-    /// instead of one claiming a capability decline it cannot ground.
-    ///
-    /// `page` remains the answer for an ABSENT `format`, which is rc2's rule and not a default
-    /// chosen here: every read wire-returns a `Page` window `{ items, cursor, head? }`.
-    fn snapshot_format(&self, req: &HttpRequest) -> Result<(), HttpResponse> {
-        match req.header("format").map(|v| v.trim().to_ascii_lowercase()).as_deref() {
-            None | Some("page") => Ok(()),
-            Some("jsonl") => Err(bad_param(
-                "format",
-                "`jsonl` is not a format for this read — `list`/`revisions` are page-only \
-                 (ruled 2026-11-26). `page` carries the resume cursor in the body and `sse` \
-                 carries it as the event id; jsonl has no cursor channel here. Use `format: page`.",
-            )),
-            Some("sse") => Err(bad_param(
-                "format",
-                "`sse` is valid only on a live `source`; this is a snapshot (`page`)",
-            )),
-            Some(other) => Err(bad_param(
-                "format",
-                &format!("unknown transport `{other}`; this snapshot offers `page`"),
-            )),
-        }
     }
 
     /// The absolute base URL to stamp on an `ExportBegin`. The configured public base wins; failing
@@ -1605,6 +1514,35 @@ fn binding_routes(cap: &p::PrimitiveCapabilities) -> bool {
             // only when the SCOPE lists `Call`, so a scope without it is unchanged.
             | C::Call(_)
     )
+}
+
+/// `pull`'s `transport`: the request header, and the optional `?transport=` form of the same
+/// parameter (core.lumen#Transport). Omitted means `page`, which is the floor and the only one this
+/// binding serves; `jsonl` and `sse` are advertised false, so asking for one is a 400.
+fn pull_transport(req: &HttpRequest) -> Result<(), HttpResponse> {
+    let header = req.header("transport").map(|v| v.trim().to_ascii_lowercase());
+    let query = req.query.get("transport").map(|v| v.trim().to_ascii_lowercase());
+    if let (Some(h), Some(q)) = (&header, &query) {
+        if h != q {
+            return Err(bad_param("transport", "the header and the query parameter disagree"));
+        }
+    }
+    match header.or(query).as_deref() {
+        None | Some("") | Some("page") => Ok(()),
+        Some("jsonl") | Some("sse") => Err(bad_param(
+            "transport",
+            "this scope offers `pull` as `page` only: it advertises neither `jsonl` nor `sse`",
+        )),
+        Some(other) => Err(bad_param(
+            "transport",
+            &format!("must be `page`, `jsonl` or `sse`; got `{other}`"),
+        )),
+    }
+}
+
+/// A pull's answer depends on the `transport` header, so a cache must key on it.
+fn vary_on_transport(resp: HttpResponse) -> HttpResponse {
+    resp.header("Vary", "transport, Accept")
 }
 
 /// A resource in its wire form, as a value an opened channel can hold.
