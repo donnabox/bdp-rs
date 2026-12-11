@@ -325,8 +325,8 @@ async fn list_and_the_changefeed_cross_the_wire() {
         // A filter is projected onto the query string and reconstructed server-side; the SAME
         // grammar carries the precondition guard, so a drift here would desynchronize both.
         let f = p::Filter(vec![p::ListCondition::IsType {
-            r#type: p::RelativeId("issue".into()),
-            exact: true,
+            r#type: p::TypeRef::bare("issue"),
+            r#match: p::TypeMatch::Exact,
         }]);
         let items = remote.list(&f, None, p::Page::default()).await.unwrap().value.unwrap();
         let names: Vec<String> = items.iter().map(|r| r.id.id.0.to_string()).collect();
@@ -595,7 +595,9 @@ async fn the_status_and_problem_codes_are_the_d8_d9_vocabulary() {
             r#"[{"op":"replace","path":"/body/status","value":"x"}]"#,
         )
         .await;
-        assert_eq!(wrong_ct.status, 415, "{:?}", wrong_ct.json());
+        assert_eq!((wrong_ct.status, wrong_ct.code().as_str()), (415, "unsupported-media-type"));
+        let no_ct = raw(&host, "PATCH", "/s1", None, "[]").await;
+        assert_eq!((no_ct.status, no_ct.code().as_str()), (415, "unsupported-media-type"));
         // The same patch with the right media type succeeds.
         let ok_ct = raw(
             &host,
@@ -883,6 +885,642 @@ async fn the_export_route_serves_jsonl_and_guards_its_query_string() {
     .await;
 }
 
+/// #814: `where` labels the stream `filtered` (no `partial`); import accepts it, leaves resources
+/// it does not carry alone, and refuses a `projected` stream with 400.
+#[tokio::test]
+async fn export_labels_filtered_and_import_refuses_only_a_projected_stream() {
+    with_raw(|host| async move {
+        assert_eq!(create_proposing(&host, "x1", r#"{"type":"issue","body":{"s":"open"}}"#).await.status, 201);
+        assert_eq!(create_proposing(&host, "x2", r#"{"type":"issue","body":{"s":"done"}}"#).await.status, 201);
+
+        let begin = |bytes: &[u8]| -> Value {
+            serde_json::from_str(std::str::from_utf8(bytes).unwrap().lines().next().unwrap()).unwrap()
+        };
+
+        let whole = raw(&host, "GET", "/-/export", None, "").await;
+        let b = begin(&whole.body);
+        for member in ["filtered", "projected", "partial"] {
+            assert!(b.get(member).is_none(), "a complete export carries no `{member}`: {b}");
+        }
+
+        let where_ = "%5B%7B%22kind%22%3A%22compare%22%2C%22field%22%3A%5B%22body%22%2C%22s%22%5D%2C%22op%22%3A%22eq%22%2C%22value%22%3A%22open%22%7D%5D";
+        let cut = raw(&host, "GET", &format!("/-/export?where={where_}"), None, "").await;
+        assert_eq!(cut.status, 200, "{:?}", cut.json());
+        let b = begin(&cut.body);
+        assert_eq!(b["filtered"], true, "{b}");
+        assert!(b.get("projected").is_none() && b.get("partial").is_none(), "{b}");
+
+        let stream = String::from_utf8(cut.body).unwrap();
+        let r = raw(&host, "POST", "/-/import", Some("application/jsonl"), &stream).await;
+        assert_eq!(r.status, 200, "a filtered stream imports: {:?}", r.json());
+        assert_eq!(raw(&host, "GET", "/x2", None, "").await.status, 200, "import deletes nothing");
+
+        let projected = stream.replacen(r#""filtered":true"#, r#""projected":true"#, 1);
+        assert_ne!(projected, stream);
+        let r = raw(&host, "POST", "/-/import", Some("application/jsonl"), &projected).await;
+        assert_eq!(r.status, 400, "{:?}", r.json());
+    })
+    .await;
+}
+
+/// #811: `?revive=true` brings a deleted resource back, continuing its history.
+#[tokio::test]
+async fn put_revive_brings_a_deleted_resource_back() {
+    with_raw(|host| async move {
+        let put = |target: &'static str, headers: Vec<(&'static str, &'static str)>| {
+            let host = host.clone();
+            async move {
+                let mut h = vec![("content-type", "application/json")];
+                h.extend(headers);
+                raw_h(&host, "PUT", target, h, r#"{"type":"issue","body":{"n":1}}"#).await
+            }
+        };
+
+        let caps = raw(&host, "GET", "/sys/capabilities", None, "").await.json();
+        assert_eq!(advertisement(&caps)["core"]["put"]["revive"], true);
+
+        assert_eq!(put("/r1", vec![]).await.status, 200);
+        let deleted = raw(&host, "DELETE", "/r1", None, "").await;
+        assert_eq!(deleted.status, 200);
+        let tombstone = deleted.json()["rev"].as_str().expect("tombstone rev").to_string();
+
+        // Nothing revives by accident, and the other claiming paths are unchanged.
+        let r = put("/r1", vec![]).await;
+        assert_eq!((r.status, r.code().as_str()), (410, "resource-erased"));
+        assert_eq!(put("/r1?revive=false", vec![]).await.status, 410);
+        let r = put("/r1?revive=true", vec![("if-none-match", "*")]).await;
+        assert_eq!((r.status, r.code().as_str()), (409, "identity-taken"));
+        let r = create_proposing(&host, "r1", r#"{"type":"issue","body":{}}"#).await;
+        assert_eq!((r.status, r.code().as_str()), (409, "identity-taken"));
+        let r = raw(&host, "PATCH", "/r1?revive=true", Some("application/json-patch+json"), "[]").await;
+        assert_eq!(r.status, 410, "patch cannot revive");
+        let r = put("/r1?revive=yes", vec![]).await;
+        assert_eq!((r.status, r.code().as_str()), (400, "invalid-parameter"));
+
+        let r = put("/r1?revive=true", vec![]).await;
+        assert_eq!(r.status, 200, "{:?}", r.json());
+        let read = raw(&host, "GET", "/r1", None, "").await;
+        assert_eq!(read.status, 200);
+        let prov = read.json()["provenance"].clone();
+        assert_eq!(prov["inception"], "revive", "{prov}");
+        assert_eq!(prov["previousRevision"], tombstone.as_str(), "{prov}");
+
+        // On a never-used id and on a live one it is an ordinary put.
+        assert_eq!(put("/r2?revive=true", vec![]).await.status, 200);
+        let first = raw(&host, "GET", "/r2", None, "").await.json();
+        assert_eq!(first["provenance"]["inception"], "create");
+        assert_eq!(put("/r2?revive=true", vec![]).await.status, 200);
+        let again = raw(&host, "GET", "/r2", None, "").await.json();
+        assert_eq!(again["id"], first["id"], "an unchanged live put mints nothing");
+    })
+    .await;
+}
+
+/// The client sends `revive` alongside `precondition`.
+#[tokio::test]
+async fn the_remote_client_carries_revive() {
+    with_remote(|remote| async move {
+        let t = rid("rv");
+        remote.put(t.clone(), body("issue", "{}"), p::Guards::default()).await.unwrap();
+        remote.delete(t.clone(), p::Guards::default()).await.unwrap();
+        let revive = p::Guards { revive: true, ..Default::default() };
+        remote.put(t.clone(), body("issue", "{}"), revive).await.unwrap();
+        let read = remote.get(&t, None).await.unwrap().value.unwrap();
+        assert_eq!(read.provenance.unwrap().inception, p::Inception::Revive);
+    })
+    .await;
+}
+
+/// #800: `{"kind":"not","condition":…}` on enumerate `where`, export `where` and `precondition`.
+/// `not` over an absent member matches.
+#[tokio::test]
+async fn the_not_condition_applies_wherever_a_filter_does() {
+    with_raw(|host| async move {
+        for (id, b) in [("yes", r#"{"pinned":true}"#), ("no", r#"{"pinned":false}"#), ("unset", "{}")] {
+            let rep = format!(r#"{{"type":"issue","body":{b}}}"#);
+            assert_eq!(create_proposing(&host, id, &rep).await.status, 201);
+        }
+        let not_pinned = bdp_protocol::http::pct_encode(
+            r#"[{"kind":"not","condition":{"kind":"compare","field":["body","pinned"],"op":"eq","value":true}}]"#,
+        );
+
+        let caps = raw(&host, "GET", "/sys/capabilities", None, "").await.json();
+        let kinds = advertisement(&caps)["core"]["enumerate"]["conditions"].clone();
+        assert!(kinds.as_array().unwrap().iter().any(|k| k == "not"), "{kinds}");
+
+        let r = raw(&host, "GET", &format!("/-/enumerate?where={not_pinned}"), None, "").await;
+        assert_eq!(r.status, 200, "{:?}", r.json());
+        let mut ids: Vec<String> = r.json()["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["id"]["id"].as_str().unwrap().to_string())
+            .collect();
+        ids.sort();
+        assert_eq!(ids, ["no", "unset"]);
+
+        let r = raw(&host, "GET", &format!("/-/export?where={not_pinned}"), None, "").await;
+        assert_eq!(r.status, 200);
+        let text = String::from_utf8(r.body).unwrap();
+        assert!(text.contains(r#""count":2"#), "{text}");
+
+        let patch = |id: &str| {
+            let target = format!("/{id}?precondition={not_pinned}");
+            let host = host.clone();
+            async move {
+                raw(&host, "PATCH", &target, Some("application/json-patch+json"),
+                    r#"[{"op":"add","path":"/body/seen","value":true}]"#).await
+            }
+        };
+        assert_eq!(patch("unset").await.status, 200);
+        let r = patch("yes").await;
+        assert_eq!((r.status, r.code().as_str()), (412, "precondition-failed"));
+
+        // The roots rule reaches inside `not`.
+        let bad = bdp_protocol::http::pct_encode(
+            r#"[{"kind":"not","condition":{"kind":"has","field":["nonsense"]}}]"#,
+        );
+        let r = raw(&host, "GET", &format!("/-/enumerate?where={bad}"), None, "").await;
+        assert_eq!((r.status, r.code().as_str()), (400, "invalid-parameter"));
+    })
+    .await;
+}
+
+/// #793: a number the scope cannot keep exactly is refused `validation-failed`, never rounded.
+#[tokio::test]
+async fn a_body_number_that_cannot_be_kept_exactly_is_refused() {
+    with_raw(|host| async move {
+        let put = |id: &'static str, rep: &'static str| {
+            let host = host.clone();
+            async move { raw(&host, "PUT", id, Some("application/json"), rep).await }
+        };
+        for rep in [
+            r#"{"type":"issue","body":{"n":123456789012345678901234567890}}"#,
+            r#"{"type":"issue","body":{"n":0.1000000000000000000001}}"#,
+            r#"{"type":"issue","body":{"n":1e400}}"#,
+            r#"{"type":"issue","body":{},"metadata":{"n":18446744073709551616}}"#,
+        ] {
+            let r = put("/n1", rep).await;
+            assert_eq!((r.status, r.code().as_str()), (400, "validation-failed"), "{rep}");
+        }
+        assert_eq!(raw(&host, "GET", "/n1", None, "").await.status, 404, "nothing was written");
+
+        // Past 2^53 but still an exact integer: accepted, and it reads back digit for digit.
+        let r = put("/n2", r#"{"type":"issue","body":{"n":9007199254740993,"f":0.1}}"#).await;
+        assert_eq!(r.status, 200, "{:?}", r.json());
+        for target in ["/n2", "/-/enumerate", "/-/export"] {
+            let r = raw(&host, "GET", target, None, "").await;
+            let text = String::from_utf8(r.body).unwrap();
+            assert!(text.contains("9007199254740993"), "{target}: {text}");
+        }
+
+        let r = raw(&host, "PATCH", "/n2", Some("application/json-patch+json"),
+            r#"[{"op":"replace","path":"/body/n","value":18446744073709551616}]"#).await;
+        assert_eq!((r.status, r.code().as_str()), (400, "validation-failed"), "{:?}", r.json());
+    })
+    .await;
+}
+
+/// #794: a resource's `authority` is served absolute on every read and every change event, and
+/// writing the served form back changes nothing.
+#[tokio::test]
+async fn a_resources_authority_is_served_absolute_on_every_read() {
+    with_raw(|host| async move {
+        let base = format!("http://{host}");
+        let rep = r#"{"type":"issue","authority":{"id":"defs/issue"},"body":{}}"#;
+        assert_eq!(create_proposing(&host, "a1", rep).await.status, 201);
+
+        let want = serde_json::json!({"scope": base, "id": "defs/issue"});
+        let shown = raw(&host, "GET", "/a1", None, "").await.json();
+        assert_eq!(shown["authority"], want, "show");
+        let listed = raw(&host, "GET", "/-/enumerate", None, "").await.json();
+        assert_eq!(listed["items"][0]["authority"], want, "enumerate");
+        let history = raw(&host, "GET", "/a1/-/revisions", None, "").await.json();
+        assert_eq!(history["items"][0]["authority"], want, "revisions");
+        let export = String::from_utf8(raw(&host, "GET", "/-/export", None, "").await.body).unwrap();
+        let line: Value = serde_json::from_str(export.lines().nth(1).unwrap()).unwrap();
+        assert_eq!(line["authority"], want, "export");
+        let feed = raw(&host, "GET", "/sys/changes/-/pull", None, "").await.json();
+        assert_eq!(feed["items"][0]["content"]["representation"]["authority"], want, "event: {feed}");
+
+        let r = raw(&host, "PUT", "/a1", Some("application/json"), &shown.to_string()).await;
+        assert_eq!(r.status, 200, "{:?}", r.json());
+        let again = raw(&host, "GET", "/a1", None, "").await.json();
+        assert_eq!(again["id"], shown["id"], "a show -> put round-trip mints nothing");
+        let r = raw(&host, "POST", "/-/import", Some("application/jsonl"), &export).await;
+        assert_eq!(r.status, 200);
+        assert_eq!(raw(&host, "GET", "/a1", None, "").await.json()["id"], shown["id"]);
+
+        // Another scope's URL, and a plain URI, are served as given.
+        for (id, authority) in [
+            ("a2", r#"{"scope":"https://types.example/scope","id":"issue"}"#),
+            ("a3", r#"{"scope":"uri","id":"https://types.example/issue.md"}"#),
+        ] {
+            let rep = format!(r#"{{"type":"issue","authority":{authority},"body":{{}}}}"#);
+            assert_eq!(create_proposing(&host, id, &rep).await.status, 201);
+            let got = raw(&host, "GET", &format!("/{id}"), None, "").await.json();
+            assert_eq!(got["authority"], serde_json::from_str::<Value>(authority).unwrap());
+        }
+    })
+    .await;
+}
+
+/// #766: `lt`/`le`/`gt`/`ge` match only a value of the operand's JSON type.
+#[tokio::test]
+async fn ordering_operators_match_only_the_operands_json_type() {
+    with_raw(|host| async move {
+        for (id, v) in [
+            ("s19", r#""2019""#), ("s21", r#""2021""#), ("n9", "9"), ("n10", "10"),
+            ("yes", "true"), ("nul", "null"), ("obj", "{}"), ("arr", "[1]"),
+        ] {
+            let rep = format!(r#"{{"type":"issue","body":{{"v":{v}}}}}"#);
+            assert_eq!(create_proposing(&host, id, &rep).await.status, 201);
+        }
+        for (op, value, want) in [
+            ("lt", r#""2020""#, vec!["s19"]),
+            ("ge", r#""2020""#, vec!["s21"]),
+            // Numerically: 9 < 10, which as text it is not.
+            ("lt", "10", vec!["n9"]),
+            ("ge", "9", vec!["n10", "n9"]),
+            ("gt", "false", vec!["yes"]),
+            ("lt", "null", vec![]),
+        ] {
+            let filter = bdp_protocol::http::pct_encode(&format!(
+                r#"[{{"kind":"compare","field":["body","v"],"op":"{op}","value":{value}}}]"#
+            ));
+            let r = raw(&host, "GET", &format!("/-/enumerate?where={filter}"), None, "").await;
+            assert_eq!(r.status, 200, "{:?}", r.json());
+            let mut ids: Vec<String> = r.json()["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|i| i["id"]["id"].as_str().unwrap().to_string())
+                .collect();
+            ids.sort();
+            assert_eq!(ids, want, "{op} {value}");
+        }
+    })
+    .await;
+}
+
+/// #639: a `rev` where an unpinned reference is expected is declined. The URL cannot carry one, so
+/// the client must refuse rather than drop it.
+#[tokio::test]
+async fn the_remote_client_refuses_a_pinned_ref_where_unpinned_is_expected() {
+    with_remote(|remote| async move {
+        let t = rid("u1");
+        let pinned = remote
+            .put(t.clone(), body("issue", "{}"), p::Guards::default())
+            .await
+            .unwrap()
+            .value
+            .unwrap();
+        assert!(pinned.rev.is_some());
+        let refused = |e: p::BdpError| {
+            assert!(matches!(e, p::BdpError::InvalidParameter { .. }), "got {e:?}")
+        };
+        let patch = p::JsonPatch(p::RawJson(Bytes::from_static(b"[]")));
+        refused(remote.put(pinned.clone(), body("issue", "{}"), p::Guards::default()).await.unwrap_err());
+        refused(remote.patch(pinned.clone(), patch, p::Guards::default()).await.unwrap_err());
+        refused(remote.revisions(&pinned, None, p::Page::default()).await.unwrap_err());
+        refused(remote.pull(&pinned, p::Page::default(), None, None).await.unwrap_err());
+        refused(remote.delete(pinned, p::Guards::default()).await.unwrap_err());
+        remote.get(&t, None).await.expect("nothing was deleted");
+    })
+    .await;
+}
+
+/// #695: an intrinsic resource has a validator but no revisions.
+#[tokio::test]
+async fn an_intrinsic_resource_is_conditional_but_never_pinned() {
+    with_raw(|host| async move {
+        for target in ["/sys/capabilities", "/sys/changes"] {
+            let r = raw(&host, "GET", target, None, "").await;
+            assert_eq!(r.status, 200);
+            let rev = r.json()["id"]["rev"].as_str().expect("validator rev").to_string();
+            let tag = format!("\"{rev}\"");
+            assert_eq!(r.header("etag"), Some(tag.as_str()));
+
+            let same = raw_h(&host, "GET", target, vec![("if-none-match", &tag)], "").await;
+            assert_eq!(same.status, 304, "{target}");
+            assert!(same.body.is_empty());
+            let stale = raw_h(&host, "GET", target, vec![("if-none-match", "\"old\"")], "").await;
+            assert_eq!(stale.status, 200, "{target}");
+
+            // Pinned at any rev, the current one included.
+            for pin in [rev.as_str(), "old"] {
+                let r = raw(&host, "GET", &format!("{target}?revision={pin}"), None, "").await;
+                assert_eq!((r.status, r.code().as_str()), (400, "invalid-parameter"), "{target}");
+            }
+            let r = raw(&host, "GET", &format!("{target}/-/revisions"), None, "").await;
+            assert_eq!((r.status, r.code().as_str()), (400, "invalid-parameter"), "{target}");
+        }
+    })
+    .await;
+}
+
+/// #816: a write equal as a JSON value mints no revision and no event.
+#[tokio::test]
+async fn a_write_equal_as_a_json_value_changes_nothing() {
+    with_raw(|host| async move {
+        let put = |rep: &'static str| {
+            let host = host.clone();
+            async move { raw(&host, "PUT", "/eq", Some("application/json"), rep).await }
+        };
+        assert_eq!(put(r#"{"type":"issue","body":{"n":1,"l":[100],"s":"x"}}"#).await.status, 200);
+        let first = raw(&host, "GET", "/eq", None, "").await.json();
+
+        // Reordered, respaced, numbers and a string respelled.
+        let r = put(r#"{ "body": { "s": "\u0078", "l": [1e2], "n": 1.0 }, "type": "issue" }"#).await;
+        assert_eq!(r.status, 200);
+        assert_eq!(r.header("bdp-transaction"), None);
+        let r = raw(&host, "PATCH", "/eq", Some("application/json-patch+json"),
+            r#"[{"op":"replace","path":"/body/n","value":1.0}]"#).await;
+        assert_eq!(r.status, 200, "{:?}", r.json());
+
+        assert_eq!(raw(&host, "GET", "/eq", None, "").await.json()["id"], first["id"]);
+        let feed = raw(&host, "GET", "/sys/changes/-/pull", None, "").await.json();
+        assert_eq!(feed["items"].as_array().unwrap().len(), 1, "{feed}");
+    })
+    .await;
+}
+
+/// #795: an ad-hoc type is never `is-a` a Core type, whatever its path.
+#[tokio::test]
+async fn an_ad_hoc_type_is_never_a_subtype_of_a_core_type() {
+    with_raw(|host| async move {
+        for (id, rep) in [
+            ("adhoc", r#"{"type":"channel/custom","body":{}}"#),
+            ("declared", r#"{"type":"channel/custom","authority":{"id":"defs/c"},"body":{}}"#),
+            ("mine", r#"{"type":"issue/bug","body":{}}"#),
+        ] {
+            assert_eq!(create_proposing(&host, id, rep).await.status, 201);
+        }
+        for (want, ids) in [
+            ("channel", vec!["declared"]),
+            // Not a Core type, so the path reading still holds for ad-hoc types.
+            ("issue", vec!["mine"]),
+        ] {
+            let filter = bdp_protocol::http::pct_encode(&format!(
+                r#"[{{"kind":"is-type","type":{{"type":"{want}"}}}}]"#
+            ));
+            let r = raw(&host, "GET", &format!("/-/enumerate?where={filter}"), None, "").await;
+            let got: Vec<String> = r.json()["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|i| i["id"]["id"].as_str().unwrap().to_string())
+                .collect();
+            assert_eq!(got, ids, "is-a {want}");
+        }
+    })
+    .await;
+}
+
+/// #768: the core authority is a pinned reference to the core spec, at the revision `GET /` reports.
+#[tokio::test]
+async fn core_types_are_served_under_the_core_authority() {
+    with_raw(|host| async move {
+        let revision = raw(&host, "GET", "/", None, "").await.json()["revision"].clone();
+        let pin = include_str!("../../../scripts/spec-pin").trim();
+        assert!(revision.as_str().is_some_and(|r| r.starts_with(pin)), "{revision}");
+        let core = serde_json::json!({
+            "scope": "uri",
+            "id": "https://github.com/gastownhall/bdp/blob/main/specs/generated/core.md",
+            "rev": revision,
+        });
+        let caps = raw(&host, "GET", "/sys/capabilities", None, "").await.json();
+        assert_eq!(caps["type"], "capabilities");
+        assert_eq!(caps["authority"], core);
+        let feed = raw(&host, "GET", "/sys/changes", None, "").await.json();
+        assert_eq!(feed["type"], "channel");
+        assert_eq!(feed["authority"], core);
+        assert_eq!(feed["body"]["packageAuthority"], core);
+    })
+    .await;
+}
+
+/// #743 and #767: no read here has a selector, so each refuses one and none ignores it.
+#[tokio::test]
+async fn a_selector_is_refused_on_every_read() {
+    with_raw(|host| async move {
+        assert_eq!(create_proposing(&host, "sel", r#"{"type":"issue","body":{}}"#).await.status, 201);
+        for path in [
+            "/sel",
+            "/sys/capabilities",
+            "/sys/changes",
+            "/-/enumerate",
+            "/sel/-/revisions",
+            "/-/export",
+            "/sys/changes/-/pull",
+        ] {
+            for q in ["select=%7B%7D", "include=body", "omit=body", "expand=nosuch", "expand=authority"] {
+                let r = raw(&host, "GET", &format!("{path}?{q}"), None, "").await;
+                assert_eq!((r.status, r.code().as_str()), (400, "invalid-parameter"), "{path}?{q}");
+            }
+        }
+    })
+    .await;
+}
+
+/// #747: `is-type` takes a `TypeRef`, and the path-prefix reading holds only within its authority.
+#[tokio::test]
+async fn is_type_takes_a_type_ref_and_stays_within_its_authority() {
+    with_raw(|host| async move {
+        for (id, rep) in [
+            ("a1", r#"{"type":"issue","authority":{"id":"defs/a"},"body":{}}"#),
+            ("a2", r#"{"type":"issue/bug","authority":{"id":"defs/a"},"body":{}}"#),
+            ("b1", r#"{"type":"issue/bug","authority":{"id":"defs/b"},"body":{}}"#),
+            ("c1", r#"{"type":"issue/bug","body":{}}"#),
+        ] {
+            assert_eq!(create_proposing(&host, id, rep).await.status, 201);
+        }
+        let matching = |filter: serde_json::Value| {
+            let host = host.clone();
+            async move {
+                let q = bdp_protocol::http::pct_encode(&filter.to_string());
+                let r = raw(&host, "GET", &format!("/-/enumerate?where={q}"), None, "").await;
+                assert_eq!(r.status, 200, "{:?}", r.json());
+                r.json()["items"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|i| i["id"]["id"].as_str().unwrap().to_string())
+                    .collect::<Vec<_>>()
+            }
+        };
+        let is_type = |t: serde_json::Value, m: &str| serde_json::json!([{"kind":"is-type","type":t,"match":m}]);
+
+        // The bytes a deployed client sends, verbatim.
+        let wire = r#"[{"kind":"is-type","type":{"type":"issue"},"match":"is-a"}]"#;
+        let q = bdp_protocol::http::pct_encode(wire);
+        let r = raw(&host, "GET", &format!("/-/enumerate?where={q}"), None, "").await;
+        assert_eq!(r.status, 200, "{:?}", r.json());
+        assert_eq!(r.json()["items"].as_array().unwrap().len(), 4);
+
+        // No authority: the path, under any.
+        assert_eq!(matching(is_type(serde_json::json!({"type":"issue"}), "is-a")).await, ["a1", "a2", "b1", "c1"]);
+        let a = serde_json::json!({"authority":{"id":"defs/a"},"type":"issue"});
+        assert_eq!(matching(is_type(a.clone(), "is-a")).await, ["a1", "a2"]);
+        assert_eq!(matching(is_type(a.clone(), "exact")).await, ["a1"]);
+
+        // The authority exactly as a read serves it, with this scope's URL.
+        let served = raw(&host, "GET", "/a1", None, "").await.json()["authority"].clone();
+        assert!(served["scope"].as_str().is_some_and(|s| s.contains("://")), "{served}");
+        let t = serde_json::json!({"authority":served,"type":"issue"});
+        assert_eq!(matching(is_type(t.clone(), "is-a")).await, ["a1", "a2"]);
+        let not = serde_json::json!([{"kind":"not","condition":{"kind":"is-type","type":t}}]);
+        assert_eq!(matching(not).await, ["b1", "c1"]);
+
+        // The same grammar guards a write.
+        for (id, status) in [("a2", 200), ("b1", 412)] {
+            let q = bdp_protocol::http::pct_encode(&is_type(t.clone(), "is-a").to_string());
+            let r = raw(&host, "PUT", &format!("/{id}?precondition={q}"), Some("application/json"),
+                r#"{"type":"issue/bug","authority":{"id":"defs/a"},"body":{"n":1}}"#).await;
+            assert_eq!(r.status, status, "{id}: {:?}", r.json());
+        }
+
+        // Hard cutover.
+        for old in [
+            r#"[{"kind":"isType","type":"issue","exact":false}]"#,
+            r#"[{"kind":"is-type","type":"issue"}]"#,
+            r#"[{"kind":"is-type","type":{"type":"issue"},"exact":true}]"#,
+            r#"[{"kind":"containsAny","field":["body","l"],"values":[1]}]"#,
+        ] {
+            let q = bdp_protocol::http::pct_encode(old);
+            let r = raw(&host, "GET", &format!("/-/enumerate?where={q}"), None, "").await;
+            assert_eq!((r.status, r.code().as_str()), (400, "invalid-parameter"), "{old}");
+        }
+        let caps = raw(&host, "GET", "/sys/capabilities", None, "").await.json();
+        let kinds = advertisement(&caps)["core"]["enumerate"]["conditions"].as_array().unwrap().clone();
+        assert!(kinds.contains(&"is-type".into()), "{kinds:?}");
+        assert!(!kinds.contains(&"isType".into()), "{kinds:?}");
+    })
+    .await;
+}
+
+/// `eq`, `ne` and `in` compare by JSON value: a number is never its string.
+#[tokio::test]
+async fn equality_is_by_json_value_not_by_text() {
+    with_raw(|host| async move {
+        for (id, rep) in [
+            ("num", r#"{"type":"t","body":{"v":1,"o":{"a":1,"b":[2]}}}"#),
+            ("str", r#"{"type":"t","body":{"v":"1"}}"#),
+            ("flag", r#"{"type":"t","body":{"v":true}}"#),
+            ("word", r#"{"type":"t","body":{"v":"true"}}"#),
+            ("none", r#"{"type":"t","body":{}}"#),
+        ] {
+            assert_eq!(create_proposing(&host, id, rep).await.status, 201);
+        }
+        for (cond, ids) in [
+            (r#""field":["body","v"],"op":"eq","value":1"#, vec!["num"]),
+            (r#""field":["body","v"],"op":"eq","value":1.0"#, vec!["num"]),
+            (r#""field":["body","v"],"op":"eq","value":"1""#, vec!["str"]),
+            (r#""field":["body","v"],"op":"eq","value":true"#, vec!["flag"]),
+            (r#""field":["body","v"],"op":"ne","value":1"#, vec!["flag", "str", "word"]),
+            (r#""field":["body","v"],"op":"in","value":[1,"true"]"#, vec!["num", "word"]),
+            (r#""field":["body","v"],"op":"in","value":[]"#, vec![]),
+            // Deep equality, member order aside.
+            (r#""field":["body","o"],"op":"eq","value":{"b":[2.0],"a":1}"#, vec!["num"]),
+            // An absent envelope member matches nothing, `ne` included.
+            (r#""field":["authority"],"op":"ne","value":1"#, vec![]),
+            (r#""field":["retired"],"op":"ne","value":true"#, vec![]),
+        ] {
+            let q = bdp_protocol::http::pct_encode(&format!(r#"[{{"kind":"compare",{cond}}}]"#));
+            let r = raw(&host, "GET", &format!("/-/enumerate?where={q}"), None, "").await;
+            assert_eq!(r.status, 200, "{cond}: {:?}", r.json());
+            let mut got: Vec<String> = r.json()["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|i| i["id"]["id"].as_str().unwrap().to_string())
+                .collect();
+            got.sort();
+            assert_eq!(got, ids, "{cond}");
+        }
+        let q = bdp_protocol::http::pct_encode(r#"[{"kind":"compare","field":["body","v"],"op":"in","value":1}]"#);
+        let r = raw(&host, "GET", &format!("/-/enumerate?where={q}"), None, "").await;
+        assert_eq!((r.status, r.code().as_str()), (400, "invalid-parameter"));
+    })
+    .await;
+}
+
+/// A member holding `null` is present; only `missing` matches an absent one.
+#[tokio::test]
+async fn a_null_member_is_present() {
+    with_raw(|host| async move {
+        for (id, rep) in [
+            ("nil", r#"{"type":"t","body":{"v":null}}"#),
+            ("empty", r#"{"type":"t","body":{"v":""}}"#),
+            ("word", r#"{"type":"t","body":{"v":"x"}}"#),
+            ("none", r#"{"type":"t","body":{}}"#),
+        ] {
+            assert_eq!(create_proposing(&host, id, rep).await.status, 201);
+        }
+        let v = r#""field":["body","v"]"#;
+        for (cond, ids) in [
+            (format!(r#""kind":"has",{v}"#), vec!["empty", "nil", "word"]),
+            (format!(r#""kind":"missing",{v}"#), vec!["none"]),
+            (format!(r#""kind":"compare",{v},"op":"eq","value":null"#), vec!["nil"]),
+            (format!(r#""kind":"compare",{v},"op":"ne","value":"x""#), vec!["empty", "nil"]),
+            // These resources have no authority at all.
+            (r#""kind":"has","field":["authority"]"#.to_string(), vec![]),
+            (r#""kind":"missing","field":["authority"]"#.to_string(), vec!["empty", "nil", "none", "word"]),
+        ] {
+            let q = bdp_protocol::http::pct_encode(&format!("[{{{cond}}}]"));
+            let r = raw(&host, "GET", &format!("/-/enumerate?where={q}"), None, "").await;
+            assert_eq!(r.status, 200, "{cond}: {:?}", r.json());
+            let mut got: Vec<String> = r.json()["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|i| i["id"]["id"].as_str().unwrap().to_string())
+                .collect();
+            got.sort();
+            assert_eq!(got, ids, "{cond}");
+        }
+        // The same table governs a precondition.
+        for (id, status) in [("none", 412), ("nil", 200)] {
+            let q = bdp_protocol::http::pct_encode(&format!(r#"[{{"kind":"has",{v}}}]"#));
+            let r = raw(&host, "PUT", &format!("/{id}?precondition={q}"), Some("application/json"),
+                r#"{"type":"t","body":{"v":1}}"#).await;
+            assert_eq!(r.status, status, "{id}: {:?}", r.json());
+        }
+    })
+    .await;
+}
+
+/// A live record over a retired id is that record's conflict: no 410, no revival, and the records
+/// after it still load.
+#[tokio::test]
+async fn importing_over_a_retired_id_conflicts_that_record_and_loads_the_rest() {
+    with_raw(|host| async move {
+        for id in ["r1", "r2", "r3"] {
+            assert_eq!(create_proposing(&host, id, r#"{"type":"issue","body":{"v":"saved"}}"#).await.status, 201);
+        }
+        let export = String::from_utf8(raw(&host, "GET", "/-/export", None, "").await.body).unwrap();
+        assert_eq!(raw(&host, "DELETE", "/r2", None, "").await.status, 200);
+        let r = raw(&host, "PUT", "/r3", Some("application/json"), r#"{"type":"issue","body":{"v":"later"}}"#).await;
+        assert_eq!(r.status, 200);
+
+        for query in ["", "?dryRun=true", "?dedup=true"] {
+            let r = raw(&host, "POST", &format!("/-/import{query}"), Some("application/jsonl"), &export).await;
+            assert_eq!(r.status, 200, "{query}: {:?}", r.json());
+            let ack = r.json();
+            assert_eq!(ack["acceptedThrough"], 3, "{ack}");
+            assert_eq!(ack["complete"], true, "{ack}");
+            assert_eq!(ack["results"][1]["kind"], "conflicted", "{query}: {ack}");
+            assert_eq!(ack["results"][1]["ordinal"], 2);
+            assert_eq!(ack["results"][1]["id"]["id"], "r2");
+            assert_eq!(ack["tallies"]["conflicts"].as_array().unwrap().len(), 1, "{ack}");
+        }
+        assert_eq!(raw(&host, "GET", "/r2", None, "").await.status, 410, "import never revives");
+        // The record after the conflicted one was applied by the first import.
+        assert_eq!(raw(&host, "GET", "/r3", None, "").await.json()["body"]["v"], "saved");
+    })
+    .await;
+}
+
 /// `/sys/capabilities`, unwrapped to the ADVERTISEMENT BODY — and the envelope asserted on the way.
 ///
 /// The route is a `get`, so its 200 is a `Resource` and the two advertisement levels (`core`,
@@ -895,7 +1533,7 @@ async fn the_export_route_serves_jsonl_and_guards_its_query_string() {
 /// now also checks the `id`/`type` wrapper for free rather than ignoring it.
 fn advertisement(caps: &Value) -> &Value {
     assert_eq!(
-        caps["type"], "core/capabilities",
+        caps["type"], "capabilities",
         "the discovery resource names its type: {caps}"
     );
     assert_eq!(caps["id"]["id"], "sys/capabilities", "and its id: {caps}");
@@ -1208,8 +1846,10 @@ async fn the_import_route_guards_its_strategy_and_its_media_type() {
         // rc2 FIXES `application/jsonl` on import's request, so an absent type is refused too.
         // This asserted the opposite under rc1, which stated nothing for import and where
         // requiring it would have been inventing a rule. The leniency expired with the spec.
-        assert_eq!(raw(&host, "POST", "/-/import", Some("application/json"), stream).await.status, 415);
-        assert_eq!(raw(&host, "POST", "/-/import", None, stream).await.status, 415);
+        let r = raw(&host, "POST", "/-/import", Some("application/json"), stream).await;
+        assert_eq!((r.status, r.code().as_str()), (415, "unsupported-media-type"));
+        let r = raw(&host, "POST", "/-/import", None, stream).await;
+        assert_eq!((r.status, r.code().as_str()), (415, "unsupported-media-type"));
 
         // STRICT STRATEGY FLAGS. `dryRun=yes` read as false would WRITE a bulk load the caller
         // asked to have validated and discarded — the worst outcome this route can produce.
@@ -1509,8 +2149,10 @@ async fn the_import_route_follows_rc2_on_type_and_resume() {
         // it was accepted under rc1, which stated nothing. The leniency expired with the spec, not
         // with a decision of mine.
         assert_eq!(raw(&host, "POST", "/-/import", Some("application/jsonl"), stream).await.status, 200);
-        assert_eq!(raw(&host, "POST", "/-/import", None, stream).await.status, 415);
-        assert_eq!(raw(&host, "POST", "/-/import", Some("application/json"), stream).await.status, 415);
+        let r = raw(&host, "POST", "/-/import", None, stream).await;
+        assert_eq!((r.status, r.code().as_str()), (415, "unsupported-media-type"));
+        let r = raw(&host, "POST", "/-/import", Some("application/json"), stream).await;
+        assert_eq!((r.status, r.code().as_str()), (415, "unsupported-media-type"));
 
         // RESUME IS REFUSED because no store here advertises `ImportCaps.window`. Accepting
         // `importId`/`fromOrdinal` would promise a session this binding does not keep — batch two
@@ -2469,3 +3111,106 @@ async fn a_limited_export_is_cut_and_the_parts_make_the_whole() {
     })
     .await;
 }
+
+/// A revive is reported as `created`; `inception: revive` tells it from a first create.
+#[tokio::test]
+async fn a_revive_is_reported_on_the_changefeed_as_created() {
+    with_raw(|host| async move {
+        assert_eq!(create_proposing(&host, "r1", r#"{"type":"issue","body":{}}"#).await.status, 201);
+        assert_eq!(raw(&host, "DELETE", "/r1", None, "").await.status, 200);
+        let rep = r#"{"type":"issue","body":{}}"#;
+        let r = raw(&host, "PUT", "/r1?revive=true", Some("application/json"), rep).await;
+        assert_eq!(r.status, 200, "{:?}", r.json());
+
+        let feed = raw(&host, "GET", "/sys/changes/-/pull", None, "").await.json();
+        let events = feed["items"].as_array().unwrap();
+        let ops: Vec<&str> = events.iter().map(|e| e["op"].as_str().unwrap()).collect();
+        assert_eq!(ops, ["created", "deleted", "created"]);
+        let revived = &events[2]["content"]["representation"];
+        assert_eq!(revived["provenance"]["inception"], "revive", "{feed}");
+    })
+    .await;
+}
+
+/// A revive's `precondition` is tested against the tombstone: its body is `null`, so `missing`
+/// matches a body field and nothing that reads one does.
+#[tokio::test]
+async fn a_revives_precondition_is_tested_against_the_tombstone() {
+    with_raw(|host| async move {
+        let rep = r#"{"type":"issue","body":{"n":1}}"#;
+        assert_eq!(create_proposing(&host, "r1", rep).await.status, 201);
+        assert_eq!(raw(&host, "DELETE", "/r1", None, "").await.status, 200);
+        let revive = |condition: &str| {
+            let target = format!("/r1?revive=true&precondition={}", bdp_protocol::http::pct_encode(condition));
+            let host = host.clone();
+            async move { raw(&host, "PUT", &target, Some("application/json"), rep).await }
+        };
+        for refused in [
+            r#"[{"kind":"compare","field":["body","n"],"op":"eq","value":1}]"#,
+            r#"[{"kind":"compare","field":["body","n"],"op":"ne","value":1}]"#,
+            r#"[{"kind":"has","field":["body","n"]}]"#,
+        ] {
+            let r = revive(refused).await;
+            assert_eq!((r.status, r.code().as_str()), (412, "precondition-failed"), "{refused}");
+        }
+        let r = revive(r#"[{"kind":"missing","field":["body","n"]}]"#).await;
+        assert_eq!(r.status, 200, "{:?}", r.json());
+    })
+    .await;
+}
+
+/// #794: a condition on `authority` compares what a read serves, however it was written.
+#[tokio::test]
+async fn an_authority_filter_compares_the_served_form() {
+    with_raw(|host| async move {
+        let base = format!("http://{host}");
+        for (id, authority) in [
+            ("local", r#"{"id":"defs/issue"}"#),
+            ("foreign", r#"{"scope":"https://types.example/scope","id":"defs/issue"}"#),
+            ("urn", r#"{"scope":"uri","id":"urn:example:issue"}"#),
+        ] {
+            let rep = format!(r#"{{"type":"issue","authority":{authority},"body":{{}}}}"#);
+            assert_eq!(create_proposing(&host, id, &rep).await.status, 201);
+        }
+        assert_eq!(create_proposing(&host, "adhoc", r#"{"type":"issue","body":{}}"#).await.status, 201);
+
+        let compare = |field: &str, op: &str, value: Value| {
+            serde_json::json!([{"kind":"compare","field":field.split('.').collect::<Vec<_>>(),"op":op,"value":value}])
+                .to_string()
+        };
+        let ours = serde_json::json!({"scope": base, "id": "defs/issue"});
+        let cases = [
+            (compare("authority.scope", "eq", base.clone().into()), vec!["local"]),
+            (compare("authority.scope", "eq", "a-bare-scope-id".into()), vec!["local"]),
+            (compare("authority.scope", "eq", "uri".into()), vec!["urn"]),
+            (compare("authority.scope", "eq", "https://types.example/scope".into()), vec!["foreign"]),
+            (compare("authority.scope", "ne", base.clone().into()), vec!["foreign", "urn"]),
+            (compare("authority", "eq", ours.clone()), vec!["local"]),
+            // No scope in the value means this scope.
+            (compare("authority", "eq", serde_json::json!({"id": "defs/issue"})), vec!["local"]),
+            (compare("authority", "in", serde_json::json!([{"id": "defs/issue"}])), vec!["local"]),
+            // An absolute value is compared as written, never resolved as a relative URL.
+            (compare("authority", "eq", serde_json::json!({"scope":"uri","id":"urn:example:issue"})), vec!["urn"]),
+            (r#"[{"kind":"missing","field":["authority","scope"]}]"#.to_string(), vec!["adhoc"]),
+        ];
+        for (filter, want) in cases {
+            let target = format!("/-/enumerate?where={}", bdp_protocol::http::pct_encode(&filter));
+            let r = raw(&host, "GET", &target, None, "").await;
+            assert_eq!(r.status, 200, "{filter}: {:?}", r.json());
+            let page = r.json();
+            let mut got: Vec<&str> =
+                page["items"].as_array().unwrap().iter().map(|i| i["id"]["id"].as_str().unwrap()).collect();
+            got.sort();
+            assert_eq!(got, want, "{filter}");
+        }
+
+        // The same comparison guards a write.
+        let rep = r#"{"type":"issue","authority":{"id":"defs/issue"},"body":{"n":2}}"#;
+        let guard = compare("authority.scope", "eq", base.clone().into());
+        let target = format!("/local?precondition={}", bdp_protocol::http::pct_encode(&guard));
+        let r = raw(&host, "PUT", &target, Some("application/json"), rep).await;
+        assert_eq!(r.status, 200, "{:?}", r.json());
+    })
+    .await;
+}
+

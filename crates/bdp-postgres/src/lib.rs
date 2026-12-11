@@ -104,6 +104,37 @@ impl PgScope {
         Ok(row.map(|r| Head { rev: r.get(0), op: r.get(1), created_at: r.get(2), kind: r.get(3) }))
     }
 
+    /// Whether writing this state over the current revision would change nothing. A write that
+    /// changes nothing mints no revision and no event (core.lumen#Rev, bdp#816).
+    async fn state_unchanged(
+        &self,
+        scope: &str,
+        id: &str,
+        kind: &str,
+        authority: (Option<&str>, Option<&str>),
+        body: &str,
+        metadata: &str,
+    ) -> Result<bool, BdpError> {
+        let row = self
+            .client
+            .query_one(
+                "select kind, type_scope, type_id, properties::text, metadata::text from resources \
+                 where scope=$1 and id=$2 order by ordinal desc limit 1",
+                &[&scope, &id],
+            )
+            .await
+            .map_err(be)?;
+        let cur_kind: String = row.get(0);
+        let cur_scope: Option<String> = row.get(1);
+        let cur_id: Option<String> = row.get(2);
+        let cur_body: Option<String> = row.get(3);
+        let cur_meta: Option<String> = row.get(4);
+        Ok(cur_kind == kind
+            && (cur_scope.as_deref(), cur_id.as_deref()) == authority
+            && bdp_jsonpatch::json_text_equal(cur_body.as_deref().unwrap_or("{}"), body)
+            && bdp_jsonpatch::json_text_equal(cur_meta.as_deref().unwrap_or("{}"), metadata))
+    }
+
     /// Re-derive the holder's edge rows in the SAME transaction as its revision append (model §5),
     /// then run the family-scoped acyclicity reachability check (model §6). Delete-then-insert =
     /// the "current" projection. A uniqueness clash -> `Conflict(Uniqueness)`; a cycle ->
@@ -405,7 +436,7 @@ impl PgScope {
                 "with current as ( \
                     select distinct on (id) * \
                     from resources where scope = $1 and id = $2 order by id, ordinal desc \
-                 ) select 1 from current where op <> 'delete'{where_sql}"
+                 ) select 1 from current where true{where_sql}"
             );
             let refs: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> =
                 params.iter().map(|s| s as &(dyn tokio_postgres::types::ToSql + Sync)).collect();
@@ -420,6 +451,7 @@ impl PgScope {
     }
 
     async fn apply_one(&self, w: &Write, txn: &str) -> Result<ResourceId, BdpError> {
+        w.validate()?;
         match w {
             Write::Create { requested, body } => {
                 let scope = self.scope_name.clone();
@@ -463,16 +495,14 @@ impl PgScope {
                 // does is whether the caller asserted the id was free. Under `ifAbsent` the put
                 // CLAIMS the name, so a spent id — live or retired — is `IdentityTaken` (409), the
                 // same code as a `create` collision. A BARE put TARGETS the resource, so a retired
-                // target is `Erased` (410), the same answer `get` gives. The guard is tested FIRST,
+                // target is `Erased` (410) unless it carries `revive`. The guard is tested FIRST,
                 // because under `ifAbsent` a tombstone is a taken name rather than a gone resource.
                 if guards.if_absent {
                     if head.is_some() {
                         return Err(BdpError::IdentityTaken(target.clone()));
                     }
                 } else if let Some(h) = &head {
-                    if h.op == "delete" {
-                        // Terminal deletion: a bare put does not resurrect. Replaces the
-                        // pre-0.2.3 vestige that classified a tombstone head as a fresh create.
+                    if h.op == "delete" && !guards.revive {
                         return Err(BdpError::Erased {
                             id: target.clone(),
                             at: Rev(h.rev.clone().into()),
@@ -480,14 +510,24 @@ impl PgScope {
                     }
                 }
                 self.check_guards(&scope, &id_s, target, head.as_ref().map(|h| h.rev.as_str()), guards).await?;
+                let (ts, ti) = authority_parts(body.authority.as_ref());
+                let (props, meta) = (json_str(&body.body), metadata_str(body.metadata.as_ref()));
+                if let Some(h) = head.as_ref().filter(|h| h.op != "delete") {
+                    let authority = (ts.as_deref(), ti.as_deref());
+                    if self.state_unchanged(&scope, &id_s, body.r#type.0.as_ref(), authority, &props, &meta).await? {
+                        let rev = Rev(h.rev.clone().into());
+                        return Ok(ResourceId::pinned(target.scope.clone(), target.id.clone(), rev));
+                    }
+                }
                 let (op, prev, created_at) = match &head {
                     None => ("create", None, None),
-                    Some(h) => ("update", Some(h.rev.clone()), Some(h.created_at.clone())),
+                    Some(h) => {
+                        let op = if h.op == "delete" { "revive" } else { "update" };
+                        (op, Some(h.rev.clone()), Some(h.created_at.clone()))
+                    }
                 };
                 let rev = Uuid::new_v4().to_string();
-                let (ts, ti) = authority_parts(body.authority.as_ref());
                 let prov = prov_json(op, prev.as_deref());
-                let (props, meta) = (json_str(&body.body), metadata_str(body.metadata.as_ref()));
                 self.insert(&scope, &id_s, &rev, body.r#type.0.as_ref(), ts.as_deref(), ti.as_deref(),
                     Some(&props), Some(&meta), op, &prov, prev.as_deref(), txn, created_at.as_deref()).await?;
                 self.rederive_edges(&scope, &id_s, body.r#type.0.as_ref(), &body.body, &rev).await?;
@@ -631,6 +671,11 @@ impl PgScope {
                     _ => (None, None),
                 };
 
+                let authority = (ts2.as_deref(), ti2.as_deref());
+                if self.state_unchanged(&scope, &id_s, &type_s, authority, &body_s, &meta_s).await? {
+                    return Ok(ResourceId::pinned(target.scope.clone(), target.id.clone(), Rev(cur_rev.into())));
+                }
+
                 let rev = Uuid::new_v4().to_string();
                 let prov = prov_json("update", Some(&cur_rev));
                 self.insert(&scope, &id_s, &rev, &type_s, ts2.as_deref(), ti2.as_deref(),
@@ -722,7 +767,7 @@ fn resource_from_row(scope: &Scope, id: &Id, row: &tokio_postgres::Row) -> Resou
             .map(|m| RawJson(Bytes::from(m.into_bytes()))),
         provenance: Some(Provenance {
             principals: vec![],
-            inception: if op == "create" { Inception::Create } else { Inception::Unknown },
+            inception: inception_of(&op),
             committed_at: Timestamp(rfc3339(committed_at.as_str()).into()),
             message: None,
             previous_revision: prev.map(|p| Rev(p.into())),
@@ -818,13 +863,27 @@ fn rfc3339_sql(col: &str) -> String {
     )
 }
 
+/// The `authority` member as stored: `{scope?, id}`, or SQL NULL for an ad-hoc resource.
+const AUTHORITY: &str = "(case when type_id is null or type_id = '' then null::jsonb \
+     when type_scope is null then jsonb_build_object('id', type_id) \
+     else jsonb_build_object('scope', type_scope, 'id', type_id) end)";
+
+/// [`AUTHORITY`] as the scope whose URL is parameter `$base` serves it: the SQL of
+/// [`bdp_primitives::served_scope`].
+fn served_authority_sql(base: usize) -> String {
+    format!(
+        "(case when type_id is null or type_id = '' then null::jsonb else jsonb_build_object(\
+         'scope', (case when type_scope in ('WEB', 'uri') then 'uri' \
+                        when type_scope ~ '^[A-Za-z][A-Za-z0-9+.-]*:' then type_scope \
+                        else ${base}::text end), \
+         'id', type_id) end)"
+    )
+}
+
 fn pg_path(field: &FieldPath) -> (String, String) {
     let segs = &field.0;
     // `scope` is omitted when absent so the object matches what fs exposes; `jsonb_build_object`
     // would otherwise carry an explicit `"scope": null`.
-    const AUTHORITY: &str = "(case when type_id is null or type_id = '' then null::jsonb \
-         when type_scope is null then jsonb_build_object('id', type_id) \
-         else jsonb_build_object('scope', type_scope, 'id', type_id) end)";
     // THE NINE ROOTS, in envelope order (gastownhall/bdp#468, 2026-11-28): the filterable
     // roots are EXACTLY the closed `rep<T>` envelope. Only `body` and `metadata` are jsonb columns;
     // the other seven are scalar columns, a derived pair, or computed from `op`, so each is lifted
@@ -842,7 +901,7 @@ fn pg_path(field: &FieldPath) -> (String, String) {
     // `resource_from_row`, which leaves both `None`.
     let provenance = format!(
         "jsonb_strip_nulls(jsonb_build_object('principals', '[]'::jsonb, 'inception', \
-         (case when op = 'create' then 'create' else 'unknown' end), 'committedAt', {committed}, \
+         (case when op in ('create', 'revive') then op else 'unknown' end), 'committedAt', {committed}, \
          'previousRevision', prev_rev))"
     );
     let (expr, rest): (String, &[String]) = match segs.first().map(String::as_str) {
@@ -852,22 +911,18 @@ fn pg_path(field: &FieldPath) -> (String, String) {
         Some("id") => (id_obj.to_string(), &segs[1..]),
         Some("authority") => (AUTHORITY.to_string(), &segs[1..]),
         Some("type") => ("to_jsonb(kind)".to_string(), &segs[1..]),
-        // SQL NULL (absence) rather than json `null`, which is what the READ returns for a
-        // tombstone's body. The difference is unobservable here and the reason is worth stating
-        // rather than leaving to be rediscovered: both filter sites select `where op <> 'delete'`,
-        // so no tombstone row ever reaches a condition. Absence is the choice that matches inmem's
-        // observable behaviour (its `text_of` maps json null to None, so `missing` matches) if a
-        // future caller ever does reach one.
+        // A tombstone's body is JSON `null`, so any member under it is absent. Only a write's
+        // precondition ever tests a tombstone.
         Some("body") => (
-            "(case when op = 'delete' then null::jsonb else properties end)".to_string(),
+            "(case when op = 'delete' then 'null'::jsonb else properties end)".to_string(),
             &segs[1..],
         ),
         Some("metadata") => ("metadata".to_string(), &segs[1..]),
         Some("provenance") => (provenance, &segs[1..]),
         Some("createdAt") => (format!("to_jsonb({created})"), &segs[1..]),
         Some("storageClass") => ("'\"durable\"'::jsonb".to_string(), &segs[1..]),
-        // Json `null` (⇒ `#>>` yields SQL NULL ⇒ absent) on a live revision rather than `false`,
-        // matching `retired?: bool` on the wire: `missing ["retired"]` selects the live resources.
+        // SQL NULL (absent) on a live revision rather than `false`, matching `retired?: bool` on
+        // the wire: `missing ["retired"]` selects the live resources.
         Some("retired") => (
             "(case when op = 'delete' then 'true'::jsonb else null::jsonb end)".to_string(),
             &segs[1..],
@@ -909,17 +964,51 @@ fn list_condition_sql(cond: &ListCondition, params: &mut Vec<String>) -> Result<
     Ok(match cond {
         ListCondition::Compare { field, op, value } => {
             let (col, path) = pg_path(field);
+            let operand: serde_json::Value =
+                serde_json::from_slice(&value.0).map_err(|e| BdpError::InvalidParameter {
+                    param: "where".into(),
+                    detail: format!("the comparison value is not JSON: {e}"),
+                })?;
             let sqlop = match op {
-                CompareOp::Eq => "=",
-                CompareOp::Ne => "<>",
+                // By JSON value, which is what jsonb equality is: `1` is not `"1"`, and `1` is
+                // `1.0`. An absent member is SQL NULL, so none of the three matches it.
+                CompareOp::Eq | CompareOp::Ne | CompareOp::In => {
+                    if *op == CompareOp::In && !operand.is_array() {
+                        return Ok("false".to_string());
+                    }
+                    let n = push(String::from_utf8_lossy(&value.0).into_owned());
+                    let found = format!("({col} #> '{path}')");
+                    return Ok(match op {
+                        CompareOp::Eq => format!("{found} = ${n}::text::jsonb"),
+                        CompareOp::Ne => format!("{found} <> ${n}::text::jsonb"),
+                        _ => format!("{found} in (select jsonb_array_elements(${n}::text::jsonb))"),
+                    });
+                }
                 CompareOp::Lt => "<",
                 CompareOp::Le => "<=",
                 CompareOp::Gt => ">",
                 CompareOp::Ge => ">=",
-                CompareOp::In => return Err(BdpError::Unprocessable("list: `in` not wired".into())),
+            };
+            // An ordering operator matches only a value of the operand's JSON type (bdp#766).
+            // `case` keeps the cast from running on any other type; `collate "C"` is code point
+            // order.
+            let (kind, lhs, cast) = match &operand {
+                serde_json::Value::Number(_) => {
+                    ("number", format!("({col} #>> '{path}')::numeric"), "::text::numeric")
+                }
+                serde_json::Value::String(_) => {
+                    ("string", format!("({col} #>> '{path}') collate \"C\""), "")
+                }
+                serde_json::Value::Bool(_) => {
+                    ("boolean", format!("({col} #>> '{path}')::boolean"), "::text::boolean")
+                }
+                _ => return Ok("false".to_string()),
             };
             let n = push(json_scalar_text(value));
-            format!("({col} #>> '{path}') {sqlop} ${n}")
+            format!(
+                "case when jsonb_typeof({col} #> '{path}') = '{kind}' \
+                 then {lhs} {sqlop} ${n}{cast} else false end"
+            )
         }
         ListCondition::Matches { field, pattern, using } => {
             let (col, path) = pg_path(field);
@@ -935,26 +1024,57 @@ fn list_condition_sql(cond: &ListCondition, params: &mut Vec<String>) -> Result<
                 MatchKind::Glob => return Err(BdpError::Unprocessable("list: glob match not wired".into())),
             }
         }
+        // `#>` is SQL NULL only for an absent member, so one holding `null` or `""` is present.
         ListCondition::Has { field } => {
             let (col, path) = pg_path(field);
-            format!("({col} #> '{path}') is not null and ({col} #>> '{path}') <> ''")
+            format!("({col} #> '{path}') is not null")
         }
         ListCondition::Missing { field } => {
             let (col, path) = pg_path(field);
             format!("({col} #> '{path}') is null")
         }
-        ListCondition::IsType { r#type, exact } => {
-            let t = r#type.0.clone();
-            if *exact {
-                let n = push(t);
-                format!("kind = ${n}")
-            } else {
-                // Subtype test (exact:false) = the kind-PATH prefix: the type itself or any
-                // descendant `type/...`. An indexed range scan via resources_kind
-                // (text_pattern_ops) — no closure table, exactly the prefix-subtype model.
-                let n = push(t.clone());
-                let m = push(format!("{t}/%"));
-                format!("(kind = ${n} or kind like ${m})")
+        // An absent member makes the inner SQL NULL, which is a no-match, so `not` must match it.
+        ListCondition::Not { condition } => {
+            format!("not coalesce(({}), false)", list_condition_sql(condition, params)?)
+        }
+        ListCondition::ServedFrom { base, condition } => {
+            let n = push(base.clone());
+            list_condition_sql(condition, params)?.replace(AUTHORITY, &served_authority_sql(n))
+        }
+        ListCondition::IsType { r#type, r#match } => {
+            let t = r#type.r#type.0.clone();
+            let by_path = match r#match {
+                TypeMatch::Exact => {
+                    let n = push(t);
+                    format!("kind = ${n}")
+                }
+                TypeMatch::IsA => {
+                    // The type itself or any descendant `type/...`: an indexed range scan via
+                    // resources_kind (text_pattern_ops).
+                    let n = push(t.clone());
+                    let m = push(format!("{t}/%"));
+                    let by_path = format!("(kind = ${n} or kind like ${m})");
+                    if ad_hoc_can_be_a(&t) {
+                        by_path
+                    } else {
+                        format!("({by_path} and coalesce(type_id, '') <> '')")
+                    }
+                }
+            };
+            match &r#type.authority {
+                None => by_path,
+                Some(want) => {
+                    let (scope, id) = ref_parts(want);
+                    let n = push(id.unwrap_or_default());
+                    let scope = match scope {
+                        Some(scope) => {
+                            let m = push(scope);
+                            format!("type_scope = ${m}")
+                        }
+                        None => "type_scope is null".to_string(),
+                    };
+                    format!("({by_path} and type_id = ${n} and {scope})")
+                }
             }
         }
         // An advertised `list` op given a condition KIND beyond its advertised set
@@ -983,6 +1103,15 @@ fn list_condition_sql(cond: &ListCondition, params: &mut Vec<String>) -> Result<
             ),
         }),
     })
+}
+
+/// The stored `op` → `provenance.inception`.
+fn inception_of(op: &str) -> Inception {
+    match op {
+        "create" => Inception::Create,
+        "revive" => Inception::Revive,
+        _ => Inception::Unknown,
+    }
 }
 
 fn prov_json(inception: &str, prev: Option<&str>) -> String {
@@ -1120,6 +1249,7 @@ impl BdpScope for PgScope {
                 if_match: true,
                 if_none_match: true,
                 precondition: true,
+                revive: true,
             }),
             PrimitiveCapabilities::Patch(PatchCaps {
                 if_match: true,
@@ -1145,6 +1275,7 @@ impl BdpScope for PgScope {
                     ConditionKind::Has,
                     ConditionKind::Missing,
                     ConditionKind::IsType,
+                    ConditionKind::Not,
                 ],
                 selector: false,
                 sort: false,
@@ -1286,6 +1417,7 @@ impl BdpScope for PgScope {
     /// without a second round trip.
     async fn revisions(&self, resource: &ResourceId, selector: Option<&Selector>, page: Page)
         -> Result<BdpResult<Vec<Resource>>, BdpError> {
+        resource.require_unpinned("resource")?;
         // `from` is pull-only (#470): a snapshot read refuses it rather than resuming by it.
         page.reject_from("revisions")?;
         // A SELECTOR IS REFUSED, NOT IGNORED (bdp-rs#5). `RevisionsCaps` is empty, so no
@@ -1405,14 +1537,15 @@ impl BdpScope for PgScope {
         // name an addressable root. Faults `invalid-parameter` rather than silently
         // no-matching or falling through to the body.
         filter.validate_roots()?;
-        let partial = export_projection(filter, selector, revisions)?;
+        let (filtered, projected) = export_projection(filter, selector, revisions)?;
         // THEN the capability: a selector is REFUSED, not ignored. This scope advertises
-        // `selector: false`, and an ignored `select` would make the `partial` label above assert a
+        // `selector: false`, and an ignored `select` would make the `projected` label above assert a
         // projection that never happened. Mirrors what `changes` already does.
         reject_unsupported_selector(SelectorSite::Export, selector, &self.capabilities())?;
         let mut out = vec![ExportRecord::Begin(ExportBegin {
             cursor: Cursor(Bytes::from(cur_ord.to_string().into_bytes())),
-            partial,
+            filtered,
+            projected,
         })];
         // An unfiltered history export enumerates every id the log has ever held, not just live
         // ones -- see inmem for why: `list` cannot see a retired id, so `--revisions` was losing
@@ -1489,9 +1622,8 @@ impl BdpScope for PgScope {
     /// when resume lands.
     async fn import(&self, records: &[ExportRecord], strategy: ImportStrategy)
         -> Result<BdpResult<ImportAck>, BdpError> {
-        // By ruling (2026-11-26): a labelled (`partial`) export is not a restore source. The shared
-        // rule, so the three backends cannot drift.
-        reject_partial_restore(records)?;
+        // A projected stream is refused before anything is applied.
+        reject_projected_restore(records)?;
         if strategy.id_root.is_some() {
             // `idRoot` is a caller field this scope does not offer. No smaller stream succeeds —
             // the caller drops `idRoot` — so 400 `invalid-parameter`, not 422 (ea2495c6 + ae703386, PR #460).
@@ -1541,8 +1673,18 @@ impl BdpScope for PgScope {
             let ExportRecord::Record(res) = rec else { continue };
             ordinal += 1;
             let ord = Ordinal(ordinal);
+            let id = res.id.id.0.to_string();
+            // A live record over a retired id is rejected on its own, and the load goes on.
+            if res.retired != Some(true)
+                && self.head(&self.scope_name, &id).await?.is_some_and(|h| h.op == "delete")
+            {
+                let target = ResourceId::head(scope_du.clone(), res.id.id.clone());
+                let (result, conflict) = ImportConflict::retired(ord, target);
+                results.push(result);
+                tallies.conflicts.push(conflict);
+                continue;
+            }
             if strategy.dedup {
-                let id = res.id.id.0.to_string();
                 let present: i64 = self
                     .client
                     .query_one(
@@ -1813,14 +1955,16 @@ impl BdpScope for PgScope {
 
             let subject = ResourceId::pinned(Scope::Named(ScopeName(scope.clone().into())), Id(id.into()), Rev(rev.into()));
             let op = match op_s.as_str() {
-                "create" => ChangeOp::Create,
+                // A revive is a create to a consumer that dropped the resource on delete;
+                // `inception: revive` tells the two apart.
+                "create" | "revive" => ChangeOp::Create,
                 "delete" => ChangeOp::Delete,
                 _ => ChangeOp::Update,
             };
             let kind_k = Kind(kind.into());
             let prov = Provenance {
                 principals: vec![],
-                inception: if op_s == "create" { Inception::Create } else { Inception::Unknown },
+                inception: inception_of(&op_s),
                 committed_at: Timestamp(rfc3339(committed_at.as_str()).into()),
                 message: None,
                 previous_revision: prev.map(|p| Rev(p.into())),
@@ -1999,6 +2143,275 @@ mod tests {
         // create over the retired id is the same fault — one id-taken handler.
         let c = s.create(Some(RequestedId::Exact(id.clone())), body("Task", "{}")).await;
         assert!(matches!(c, Err(BdpError::IdentityTaken(_))), "got {c:?}");
+    }
+
+    #[tokio::test]
+    async fn put_with_revive_continues_the_deleted_history() {
+        let s = scope().await;
+        let t = || ResourceId::head(Scope::This, Id("rv".into()));
+        let revive = || Guards { revive: true, ..Default::default() };
+        s.put(t(), body("Task", r#"{"n":1}"#), Guards::default()).await.unwrap();
+        let tombstone = s.delete(t(), Guards::default()).await.unwrap().value.unwrap();
+        let claiming = Guards { if_absent: true, ..revive() };
+        let got = s.put(t(), body("Task", r#"{"n":2}"#), claiming).await;
+        assert!(matches!(got, Err(BdpError::IdentityTaken(_))), "got {got:?}");
+
+        s.put(t(), body("Task", r#"{"n":2}"#), revive()).await.unwrap();
+        let read = s.get(&t(), None).await.unwrap().value.unwrap();
+        let prov = read.provenance.unwrap();
+        assert_eq!(prov.inception, Inception::Revive);
+        assert_eq!(prov.previous_revision, tombstone.rev);
+
+        // The filter path renders `inception` the way a read does.
+        let by_inception = Filter(vec![ListCondition::Compare {
+            field: FieldPath(vec!["provenance".into(), "inception".into()]),
+            op: CompareOp::Eq,
+            value: RawJson(Bytes::from_static(br#""revive""#)),
+        }]);
+        let hits = s.list(&by_inception, None, Page::default()).await.unwrap().value.unwrap();
+        assert_eq!(hits.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_revive_is_created_and_its_precondition_reads_the_tombstone() {
+        let s = scope().await;
+        let t = || ResourceId::head(Scope::This, Id("rv".into()));
+        s.put(t(), body("Task", r#"{"n":1}"#), Guards::default()).await.unwrap();
+        s.delete(t(), Guards::default()).await.unwrap();
+        let n = || FieldPath(vec!["body".into(), "n".into()]);
+        let revive_if = |c: ListCondition| Guards {
+            revive: true,
+            precondition: Some(Filter(vec![c])),
+            ..Default::default()
+        };
+        let got = s.put(t(), body("Task", "{}"), revive_if(ListCondition::Has { field: n() })).await;
+        assert!(matches!(got, Err(BdpError::PreconditionFailed { .. })), "got {got:?}");
+        s.put(t(), body("Task", "{}"), revive_if(ListCondition::Missing { field: n() })).await.unwrap();
+
+        let feed = s.changes(Page::default(), None, None).await.unwrap().value.unwrap();
+        let ops: Vec<ChangeOp> = feed.iter().map(|e| e.op).collect();
+        assert_eq!(ops, vec![ChangeOp::Create, ChangeOp::Delete, ChangeOp::Create]);
+    }
+
+    #[tokio::test]
+    async fn an_authority_filter_compares_the_served_form() {
+        let s = scope().await;
+        for (id, scope, authority) in [
+            ("local", Scope::This, "defs/issue"),
+            ("foreign", Scope::Named(ScopeName("https://types.example/scope".into())), "defs/issue"),
+            ("urn", Scope::Web, "urn:example:issue"),
+        ] {
+            let mut b = body("t", "{}");
+            b.authority = Some(ResourceId::head(scope, Id(authority.into())));
+            s.put(ResourceId::head(Scope::This, Id(id.into())), b, Guards::default()).await.unwrap();
+        }
+        for (value, want) in [
+            (r#""http://here.example""#, "local"),
+            (r#""uri""#, "urn"),
+            (r#""https://types.example/scope""#, "foreign"),
+        ] {
+            let f = Filter(vec![ListCondition::ServedFrom {
+                base: "http://here.example".into(),
+                condition: Box::new(ListCondition::Compare {
+                    field: FieldPath(vec!["authority".into(), "scope".into()]),
+                    op: CompareOp::Eq,
+                    value: RawJson(Bytes::from(value.to_string())),
+                }),
+            }]);
+            let hits = s.list(&f, None, Page::default()).await.unwrap().value.unwrap();
+            let got: Vec<&str> = hits.iter().map(|r| r.id.id.0.as_ref()).collect();
+            assert_eq!(got, [want], "{value}");
+        }
+    }
+
+    /// `not` over an absent member matches: the inner SQL is NULL there, not false.
+    #[tokio::test]
+    async fn not_matches_where_the_inner_condition_does_not() {
+        let s = scope().await;
+        for (id, b) in [("yes", r#"{"pinned":true}"#), ("no", r#"{"pinned":false}"#), ("unset", "{}")] {
+            s.put(ResourceId::head(Scope::This, Id(id.into())), body("Task", b), Guards::default()).await.unwrap();
+        }
+        let not_pinned = Filter(vec![ListCondition::Not {
+            condition: Box::new(ListCondition::Compare {
+                field: FieldPath(vec!["body".into(), "pinned".into()]),
+                op: CompareOp::Eq,
+                value: RawJson(Bytes::from_static(b"true")),
+            }),
+        }]);
+        let hits = s.list(&not_pinned, None, Page::default()).await.unwrap().value.unwrap();
+        let mut ids: Vec<&str> = hits.iter().map(|r| r.id.id.0.as_ref()).collect();
+        ids.sort();
+        assert_eq!(ids, ["no", "unset"]);
+
+        let guard = Guards { precondition: Some(not_pinned), ..Default::default() };
+        let yes = ResourceId::head(Scope::This, Id("yes".into()));
+        let got = s.put(yes, body("Task", r#"{"n":1}"#), guard).await;
+        assert!(matches!(got, Err(BdpError::PreconditionFailed { .. })), "got {got:?}");
+    }
+
+    #[tokio::test]
+    async fn an_inexact_number_is_refused() {
+        let s = scope().await;
+        let t = ResourceId::head(Scope::This, Id("n".into()));
+        let got = s.put(t, body("Task", r#"{"n":18446744073709551616}"#), Guards::default()).await;
+        assert!(matches!(got, Err(BdpError::Conflict(ConstraintViolation::Fidelity { .. }))), "got {got:?}");
+    }
+
+    #[tokio::test]
+    async fn ordering_operators_match_only_the_operands_json_type() {
+        let s = scope().await;
+        for (id, v) in [
+            ("s19", r#""2019""#), ("s21", r#""2021""#), ("n9", "9"), ("n10", "10"),
+            ("yes", "true"), ("nul", "null"), ("obj", "{}"), ("arr", "[1]"),
+        ] {
+            let b = format!(r#"{{"v":{v}}}"#);
+            s.put(ResourceId::head(Scope::This, Id(id.into())), body("Task", &b), Guards::default()).await.unwrap();
+        }
+        for (op, value, want) in [
+            (CompareOp::Lt, r#""2020""#, vec!["s19"]),
+            (CompareOp::Ge, r#""2020""#, vec!["s21"]),
+            (CompareOp::Lt, "10", vec!["n9"]),
+            (CompareOp::Ge, "9", vec!["n10", "n9"]),
+            (CompareOp::Gt, "false", vec!["yes"]),
+            (CompareOp::Lt, "null", vec![]),
+        ] {
+            let filter = Filter(vec![ListCondition::Compare {
+                field: FieldPath(vec!["body".into(), "v".into()]),
+                op,
+                value: RawJson(Bytes::from(value.to_string())),
+            }]);
+            let hits = s.list(&filter, None, Page::default()).await.unwrap().value.unwrap();
+            let mut ids: Vec<&str> = hits.iter().map(|r| r.id.id.0.as_ref()).collect();
+            ids.sort();
+            assert_eq!(ids, want, "{op:?} {value}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_write_equal_as_a_json_value_mints_nothing() {
+        let s = scope().await;
+        let t = || ResourceId::head(Scope::This, Id("eq".into()));
+        let first = s.put(t(), body("Task", r#"{"n":1,"l":[100]}"#), Guards::default()).await.unwrap();
+        let first = first.value.unwrap();
+        let again = s.put(t(), body("Task", r#"{"l":[1e2],"n":1.0}"#), Guards::default()).await.unwrap();
+        assert_eq!(again.value.unwrap().rev, first.rev);
+        let patch = JsonPatch(RawJson(Bytes::from_static(br#"[{"op":"replace","path":"/body/n","value":1}]"#)));
+        let patched = s.patch(t(), patch, Guards::default()).await.unwrap();
+        assert_eq!(patched.value.unwrap().rev, first.rev);
+        let events = s.changes(Page::default(), None, None).await.unwrap().value.unwrap();
+        assert_eq!(events.len(), 1);
+
+        let real = s.put(t(), body("Task", r#"{"n":2,"l":[100]}"#), Guards::default()).await.unwrap();
+        assert_ne!(real.value.unwrap().rev, first.rev);
+    }
+
+    #[tokio::test]
+    async fn an_ad_hoc_type_is_never_a_subtype_of_a_core_type() {
+        let s = scope().await;
+        let adhoc = CreateBody { authority: None, ..body("channel/custom", "{}") };
+        s.put(ResourceId::head(Scope::This, Id("adhoc".into())), adhoc, Guards::default()).await.unwrap();
+        s.put(ResourceId::head(Scope::This, Id("declared".into())), body("channel/custom", "{}"), Guards::default()).await.unwrap();
+        let is_a = Filter(vec![ListCondition::IsType { r#type: TypeRef::bare("channel"), r#match: TypeMatch::IsA }]);
+        let hits = s.list(&is_a, None, Page::default()).await.unwrap().value.unwrap();
+        let ids: Vec<&str> = hits.iter().map(|r| r.id.id.0.as_ref()).collect();
+        assert_eq!(ids, ["declared"]);
+    }
+
+    #[tokio::test]
+    async fn equality_is_by_json_value_not_by_text() {
+        let s = scope().await;
+        for (id, b) in [("num", r#"{"v":1}"#), ("str", r#"{"v":"1"}"#), ("none", "{}")] {
+            s.put(ResourceId::head(Scope::This, Id(id.into())), body("t", b), Guards::default()).await.unwrap();
+        }
+        for (op, value, ids) in [
+            (CompareOp::Eq, "1", vec!["num"]),
+            (CompareOp::Eq, "1.0", vec!["num"]),
+            (CompareOp::Eq, r#""1""#, vec!["str"]),
+            (CompareOp::Ne, "1", vec!["str"]),
+            (CompareOp::In, r#"[1,2]"#, vec!["num"]),
+            (CompareOp::In, "[]", vec![]),
+        ] {
+            let f = Filter(vec![ListCondition::Compare {
+                field: FieldPath(vec!["body".into(), "v".into()]),
+                op,
+                value: RawJson(Bytes::from(value.to_string())),
+            }]);
+            let hits = s.list(&f, None, Page::default()).await.unwrap().value.unwrap();
+            let got: Vec<&str> = hits.iter().map(|r| r.id.id.0.as_ref()).collect();
+            assert_eq!(got, ids, "{op:?} {value}");
+        }
+    }
+
+    /// `in` matches any element by JSON value; bd's `--metadata-field` depends on it.
+    #[tokio::test]
+    async fn in_with_a_mixed_array_matches_each_element_by_json_value() {
+        let s = scope().await;
+        for (id, v) in [
+            ("num", "1"),
+            ("num_text", r#""1""#),
+            ("flag", "true"),
+            ("flag_text", r#""true""#),
+            ("nil", "null"),
+            ("nil_text", r#""null""#),
+            ("other", "2"),
+        ] {
+            let mut b = body("t", "{}");
+            b.metadata = Some(RawJson(Bytes::from(format!(r#"{{"n":{v}}}"#))));
+            s.put(ResourceId::head(Scope::This, Id(id.into())), b, Guards::default()).await.unwrap();
+        }
+        for (value, ids) in [
+            (r#"["1",1]"#, ["num", "num_text"]),
+            (r#"["true",true]"#, ["flag", "flag_text"]),
+            (r#"["null",null]"#, ["nil", "nil_text"]),
+        ] {
+            let f = Filter(vec![ListCondition::Compare {
+                field: FieldPath(vec!["metadata".into(), "n".into()]),
+                op: CompareOp::In,
+                value: RawJson(Bytes::from(value.to_string())),
+            }]);
+            let hits = s.list(&f, None, Page::default()).await.unwrap().value.unwrap();
+            let mut got: Vec<&str> = hits.iter().map(|r| r.id.id.0.as_ref()).collect();
+            got.sort();
+            assert_eq!(got, ids, "{value}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_null_member_is_present() {
+        let s = scope().await;
+        for (id, b) in [("nil", r#"{"v":null}"#), ("empty", r#"{"v":""}"#), ("none", "{}")] {
+            s.put(ResourceId::head(Scope::This, Id(id.into())), body("t", b), Guards::default()).await.unwrap();
+        }
+        let field = || FieldPath(vec!["body".into(), "v".into()]);
+        for (cond, ids) in [
+            (ListCondition::Has { field: field() }, vec!["empty", "nil"]),
+            (ListCondition::Missing { field: field() }, vec!["none"]),
+        ] {
+            let hits = s.list(&Filter(vec![cond.clone()]), None, Page::default()).await.unwrap().value.unwrap();
+            let mut got: Vec<&str> = hits.iter().map(|r| r.id.id.0.as_ref()).collect();
+            got.sort();
+            assert_eq!(got, ids, "{cond:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn importing_over_a_retired_id_conflicts_that_record_and_loads_the_rest() {
+        let s = scope().await;
+        let t = |id: &str| ResourceId::head(Scope::This, Id(id.into()));
+        for id in ["r1", "r2", "r3"] {
+            s.put(t(id), body("issue", r#"{"v":"saved"}"#), Guards::default()).await.unwrap();
+        }
+        let export = s.export(&Filter::default(), None, false, Page::default()).await.unwrap().value.unwrap();
+        s.delete(t("r2"), Guards::default()).await.unwrap();
+        s.put(t("r3"), body("issue", r#"{"v":"later"}"#), Guards::default()).await.unwrap();
+
+        let ack = s.import(&export, ImportStrategy::default()).await.unwrap().value.unwrap();
+        assert!(matches!(ack.results[1], ImportResult::Conflicted { .. }), "{:?}", ack.results);
+        assert_eq!(ack.accepted_through, Ordinal(3));
+        assert_eq!((ack.tallies.imported, ack.tallies.conflicts.len()), (2, 1));
+        assert!(matches!(s.get(&t("r2"), None).await, Err(BdpError::Erased { .. })));
+        let r3 = s.get(&t("r3"), None).await.unwrap().value.unwrap();
+        assert!(String::from_utf8_lossy(&r3.body.0).contains("saved"));
     }
 
     /// 0.2.3 guard: `ifAbsent` (`If-None-Match: *`) is create-if-absent, faulting with the SAME code
@@ -2378,16 +2791,16 @@ mod tests {
         s.apply(&writes).await.unwrap();
 
         // isType(bead/issue, exact:false) = the kind-path PREFIX → every bead/issue/* (indexed range scan)
-        let sub = Filter(vec![ListCondition::IsType { r#type: RelativeId("bead/issue".into()), exact: false }]);
+        let sub = Filter(vec![ListCondition::IsType { r#type: TypeRef::bare("bead/issue"), r#match: TypeMatch::IsA }]);
         let t = std::time::Instant::now();
         let got = s.list(&sub, None, Page::default()).await.unwrap().value.unwrap();
         let dt = t.elapsed();
         assert_eq!(got.len(), n / 2, "subtype prefix matched every bead/issue/* and no bead/task");
 
         // exact:true on the leaf matches the leaves; exact:true on the interior path matches nothing stored
-        let leaf = Filter(vec![ListCondition::IsType { r#type: RelativeId("bead/issue/bug".into()), exact: true }]);
+        let leaf = Filter(vec![ListCondition::IsType { r#type: TypeRef::bare("bead/issue/bug"), r#match: TypeMatch::Exact }]);
         assert_eq!(s.list(&leaf, None, Page::default()).await.unwrap().value.unwrap().len(), n / 2, "exact leaf");
-        let interior = Filter(vec![ListCondition::IsType { r#type: RelativeId("bead/issue".into()), exact: true }]);
+        let interior = Filter(vec![ListCondition::IsType { r#type: TypeRef::bare("bead/issue"), r#match: TypeMatch::Exact }]);
         assert_eq!(s.list(&interior, None, Page::default()).await.unwrap().value.unwrap().len(), 0, "exact interior matches no stored bead");
 
         println!("isType subtype-prefix over {n} beads: {dt:?}");
@@ -2508,7 +2921,7 @@ mod tests {
         assert_eq!(ids(s.list(&has, None, Page::default()).await.unwrap().value.unwrap()), vec!["x".to_string()]);
         let missing = Filter(vec![ListCondition::Missing { field: FieldPath(vec!["body".into(), "assignee".into()]) }]);
         assert_eq!(ids(s.list(&missing, None, Page::default()).await.unwrap().value.unwrap()), vec!["y".to_string()]);
-        let is_bug = Filter(vec![ListCondition::IsType { r#type: RelativeId("Bug".into()), exact: false }]);
+        let is_bug = Filter(vec![ListCondition::IsType { r#type: TypeRef::bare("Bug"), r#match: TypeMatch::IsA }]);
         assert_eq!(ids(s.list(&is_bug, None, Page::default()).await.unwrap().value.unwrap()), vec!["y".to_string()]);
         let limited = s.list(&Filter::default(), None, Page { limit: Some(1), ..Default::default() }).await.unwrap().value.unwrap();
         assert_eq!(limited.len(), 1);

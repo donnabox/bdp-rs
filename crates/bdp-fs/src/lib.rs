@@ -88,7 +88,7 @@ impl BdpScope for FsScope {
             PrimitiveCapabilities::Resolve(ResolveCaps { selector: false, max_batch: None }),
             PrimitiveCapabilities::List(ListCaps {
                 // Matches supports Substring + Glob (not Regex); IsType is kind-equality only.
-                conditions: vec![Compare, Matches, Has, Missing, Contains, ContainsAny, Excludes, IsType],
+                conditions: vec![Compare, Matches, Has, Missing, Contains, ContainsAny, Excludes, IsType, Not],
                 selector: false,
                 sort: false,
                 max_limit: None,
@@ -103,6 +103,8 @@ impl BdpScope for FsScope {
                 if_match: false,
                 if_none_match: true,
                 precondition: true,
+                // No tombstones are kept (ids are reusable), so there is nothing to revive.
+                revive: false,
             }),
             PrimitiveCapabilities::Patch(PatchCaps { if_match: false, precondition: true }),
             PrimitiveCapabilities::Delete(DeleteCaps { if_match: false, precondition: true }),
@@ -344,14 +346,15 @@ impl BdpScope for FsScope {
         // name an addressable root. Faults `invalid-parameter` rather than silently
         // no-matching or falling through to the body.
         filter.validate_roots()?;
-        let partial = export_projection(filter, selector, revisions)?;
+        let (filtered, projected) = export_projection(filter, selector, revisions)?;
         // THEN the capability: a selector is REFUSED, not ignored. This scope advertises
-        // `selector: false`, and an ignored `select` would make the `partial` label above assert a
+        // `selector: false`, and an ignored `select` would make the `projected` label above assert a
         // projection that never happened. Mirrors what `changes` already does.
         reject_unsupported_selector(SelectorSite::Export, selector, &self.capabilities())?;
         let mut out = vec![ExportRecord::Begin(ExportBegin {
             cursor: cut.unwrap_or_else(|| Cursor(bytes::Bytes::new())),
-            partial,
+            filtered,
+            projected,
         })];
         let mut count = 0u64;
         for rid in &ids {
@@ -380,9 +383,8 @@ impl BdpScope for FsScope {
         records: &[ExportRecord],
         strategy: ImportStrategy,
     ) -> Result<BdpResult<ImportAck>, BdpError> {
-        // By ruling: a labelled (`partial`) export is not a restore source. The shared
-        // rule, so the three backends cannot drift.
-        reject_partial_restore(records)?;
+        // A projected stream is refused before anything is applied.
+        reject_projected_restore(records)?;
         if strategy.id_root.is_some() {
             // `idRoot` is a caller field this scope does not offer. No smaller stream succeeds —
             // the caller drops `idRoot` — so 400 `invalid-parameter`, not 422 (ea2495c6 + ae703386, PR #460).

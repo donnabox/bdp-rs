@@ -21,9 +21,9 @@
 //! selector / filter / patch names `/body/status`, `/type`, `/metadata/…` literally. A client MAY
 //! sugar the `/body` prefix away; this layer does not.
 //!
-//! Deletion is TERMINAL (0.2.3): a retired id is never reused and never revived — `create`/`put`
-//! over one faults `IdentityTaken`, and an unpinned read of a tombstone faults `Erased` (410),
-//! distinct from `NotFound` (404). `Inception::Revive` is gone with the resurrection vestige.
+//! A retired id is never reused for a different resource. `create` over one faults
+//! `IdentityTaken`; a `put` faults `Erased` (410) unless it asks to `revive` the resource; an
+//! unpinned read of a tombstone faults `Erased`, distinct from `NotFound` (404).
 
 #![allow(async_fn_in_trait)]
 
@@ -151,6 +151,18 @@ impl ResourceId {
     }
     pub fn pinned(scope: Scope, id: Id, rev: Rev) -> Self {
         Self { scope, id, rev: Some(rev) }
+    }
+    /// For a position that takes an unpinned ref (bdp#639): a `rev` is declined, never ignored.
+    /// Those are the `resource` of put, patch, delete and revisions, and the `channel` of pull and
+    /// push.
+    pub fn require_unpinned(&self, param: &str) -> Result<(), BdpError> {
+        match self.rev {
+            None => Ok(()),
+            Some(_) => Err(BdpError::InvalidParameter {
+                param: param.into(),
+                detail: format!("`{param}` takes an unpinned reference; re-send without `rev`"),
+            }),
+        }
     }
 }
 
@@ -289,11 +301,12 @@ pub struct Provenance {
 pub struct Principal(pub RawJson); // opaque at this layer.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-/// How the resource's present period began. 0.2.3 DROPPED the `Revive` basis: a deleted identity
-/// is terminal and never revived, so there is no resurrection basis to record.
+/// How the resource's present period began.
 pub enum Inception {
     Create,
     Import,
+    /// Brought back from deletion by a `put` with `revive`.
+    Revive,
     Unknown,
 }
 
@@ -456,23 +469,8 @@ impl Filter {
     /// scope-wide reading that makes `ListCaps.conditions` the single Filter advertisement.
     pub fn validate_roots(&self) -> Result<(), BdpError> {
         for cond in &self.0 {
-            let field = match cond {
-                ListCondition::Compare { field, .. }
-                | ListCondition::Matches { field, .. }
-                | ListCondition::Has { field }
-                | ListCondition::Missing { field }
-                | ListCondition::Contains { field, .. }
-                | ListCondition::ContainsAny { field, .. }
-                | ListCondition::Excludes { field, .. } => field,
-                // `IsType` names a TYPE, not a field path, so it has no root to validate.
-                //
-                // Enumerated rather than caught with `_`: a catch-all here would silently skip
-                // validation for any condition kind added later, which is the same shape as the
-                // silent options this ruling exists to remove. The compiler found three variants
-                // I had not accounted for (`Contains`/`ContainsAny`/`Excludes`) precisely because
-                // the match is exhaustive — keep it that way.
-                ListCondition::IsType { .. } => continue,
-            };
+            // `is-type` names a TYPE, not a field path, so it has no root to validate.
+            let Some(field) = cond.field() else { continue };
             match field.0.first() {
                 Some(seg) if ADDRESSABLE_ROOTS.contains(&seg.as_str()) => {}
                 Some(seg) => {
@@ -510,11 +508,112 @@ pub enum ListCondition {
     Contains { field: FieldPath, value: RawJson },
     ContainsAny { field: FieldPath, values: Vec<RawJson> },
     Excludes { field: FieldPath, value: RawJson },
-    IsType { r#type: RelativeId, exact: bool },
+    IsType { r#type: TypeRef, r#match: TypeMatch },
+    /// Matches exactly when `condition` does not, so `not` over an absent member matches.
+    Not { condition: Box<ListCondition> },
+    /// `condition` reads `authority` as the scope at `base` SERVES it (see [`served_scope`]).
+    /// A server adds this around a filter it received; it has no wire form of its own.
+    ServedFrom { base: String, condition: Box<ListCondition> },
+}
+
+impl ListCondition {
+    /// The condition inside any `not` and `served-from` wrappers.
+    pub fn innermost(&self) -> &ListCondition {
+        match self {
+            ListCondition::Not { condition } | ListCondition::ServedFrom { condition, .. } => {
+                condition.innermost()
+            }
+            other => other,
+        }
+    }
+
+    /// The field this condition reads. `is-type` names a type instead.
+    pub fn field(&self) -> Option<&FieldPath> {
+        match self.innermost() {
+            ListCondition::Compare { field, .. }
+            | ListCondition::Matches { field, .. }
+            | ListCondition::Has { field }
+            | ListCondition::Missing { field }
+            | ListCondition::Contains { field, .. }
+            | ListCondition::ContainsAny { field, .. }
+            | ListCondition::Excludes { field, .. } => Some(field),
+            ListCondition::IsType { .. }
+            | ListCondition::Not { .. }
+            | ListCondition::ServedFrom { .. } => None,
+        }
+    }
+}
+
+/// Whether a string is an absolute URI: it starts with a scheme (`https:`, `urn:`, `tag:`, ...).
+pub fn is_absolute_uri(s: &str) -> bool {
+    s.split_once(':').is_some_and(|(scheme, _)| {
+        scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+            && scheme.chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
+    })
+}
+
+/// The `scope` an authority is served with by the scope at `base`, given its STORED scope. No scope,
+/// or a bare scope id, is this scope. An absolute one is served exactly as written.
+pub fn served_scope<'a>(stored: Option<&'a str>, base: &'a str) -> &'a str {
+    match stored {
+        // How the stores spell the `"uri"` arm.
+        Some("WEB") => "uri",
+        Some("uri") => "uri",
+        Some(s) if is_absolute_uri(s) => s,
+        _ => base,
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RelativeId(pub String);
+
+/// A type: a path, in the namespace of the authority that defines it (core.lumen#TypeRef).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TypeRef {
+    /// `None` names the path under any authority.
+    pub authority: Option<ResourceId>,
+    pub r#type: RelativeId,
+}
+
+impl TypeRef {
+    /// A reference by path alone.
+    pub fn bare(path: impl Into<String>) -> Self {
+        Self { authority: None, r#type: RelativeId(path.into()) }
+    }
+
+    /// Whether a resource's type PATH satisfies this reference. Comparing the authority is each
+    /// backend's job, in its stored form.
+    pub fn matches_path(&self, path: &str, ad_hoc: bool, mode: TypeMatch) -> bool {
+        let want = self.r#type.0.as_str();
+        match mode {
+            TypeMatch::Exact => path == want,
+            TypeMatch::IsA => {
+                (!ad_hoc || ad_hoc_can_be_a(want))
+                    && path.strip_prefix(want).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+            }
+        }
+    }
+}
+
+/// How `is-type` matches: that type exactly, or it and its subtypes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TypeMatch {
+    Exact,
+    #[default]
+    IsA,
+}
+
+/// The type paths the core authority defines (core.lumen, "FIXED CORE TYPE PATHS").
+pub const CORE_TYPES: [&str; 8] = [
+    "rel", "beadtype", "beadtype/relationship-type", "operation", "channel", "alias",
+    "capabilities", "content",
+];
+
+/// Whether a resource with no authority can be `is-a` the type at `want` by its path. Never for a
+/// Core type: a bare `channel/custom` does not refine `channel` (bdp#795).
+pub fn ad_hoc_can_be_a(want: &str) -> bool {
+    !CORE_TYPES.contains(&want)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CompareOp { Eq, Ne, Lt, Le, Gt, Ge, In }
@@ -583,6 +682,9 @@ pub struct Guards {
     /// current resource satisfies the Filter, else faults `PreconditionFailed` (412). Same flat-AND
     /// grammar `list` uses.
     pub precondition: Option<Filter>,
+    /// `revive` → `?revive=true`. `put` only: bring a deleted resource back. On a live or unused
+    /// id it changes nothing. A scope advertising `PutCaps.revive: false` refuses it (400).
+    pub revive: bool,
 }
 
 impl Guards {
@@ -613,6 +715,30 @@ pub enum Write {
     Patch { target: ResourceId, patch: JsonPatch, guards: Guards },
     /// bDelete — tombstone.
     Delete { target: ResourceId, guards: Guards },
+}
+
+impl Write {
+    /// The checks every backend runs before applying a write: an unpinned target, and numbers
+    /// that can be kept exactly ([`reject_inexact_numbers`]).
+    pub fn validate(&self) -> Result<(), BdpError> {
+        match self {
+            Write::Put { target, .. } | Write::Patch { target, .. } | Write::Delete { target, .. } => {
+                target.require_unpinned("resource")?
+            }
+            Write::Create { .. } => {}
+        }
+        match self {
+            Write::Create { body, .. } | Write::Put { body, .. } => {
+                reject_inexact_numbers("body", &body.body.0)?;
+                match &body.metadata {
+                    Some(m) => reject_inexact_numbers("metadata", &m.0),
+                    None => Ok(()),
+                }
+            }
+            Write::Patch { patch, .. } => reject_inexact_numbers("patch", &patch.0 .0),
+            Write::Delete { .. } => Ok(()),
+        }
+    }
 }
 
 /// Write ops return the **pinned ref**: the written `ResourceId` whose `rev` is the minted
@@ -769,29 +895,15 @@ pub enum ExportRecord {
     End(ExportEnd),
 }
 
-/// The other half of the projection ruling: **import refuses a labelled stream as a restore
-/// source** (2026-11-26).
+/// `import` refuses a PROJECTED stream (400): a cut-down record would overwrite the whole resource.
+/// A `filtered` stream is accepted, since each of its records is a whole resource.
 ///
-/// A `partial` export is a projection, and what it omits is invisible from inside it — a reader
-/// cannot tell a scope that held three resources from a projection of a scope that held three
-/// thousand. Importing one would therefore produce a scope that looks complete and is not, which
-/// is the failure the label exists to prevent. So the refusal is on the IMPORT side, where the
-/// damage would be done, rather than on export, where the stream is legitimately useful.
-///
-/// Scans every record rather than only the first: a resumed import re-offers a tail with no
-/// `Begin`, so there is nothing to find there, and a stream carrying a `Begin` anywhere must not
-/// slip the check by not leading with it.
-///
-/// 400, which `import` declares. D.8's 400 row already covers a body that cannot serve the
-/// operation ("a truncated export"), and a labelled projection is that case rather than a limit
-/// (422) or an identity clash (409). NOT 409: whether `import` has a 409 of its own is still
-/// unresolved, and answering under a status that is not yet settled is deliberately avoided here.
-pub fn reject_partial_restore(records: &[ExportRecord]) -> Result<(), BdpError> {
-    if records.iter().any(|r| matches!(r, ExportRecord::Begin(b) if b.partial)) {
+/// Every backend calls this before applying anything.
+pub fn reject_projected_restore(records: &[ExportRecord]) -> Result<(), BdpError> {
+    if records.iter().any(|r| matches!(r, ExportRecord::Begin(b) if b.projected)) {
         return Err(BdpError::Unprocessable(
-            "import: this stream is labelled `partial` — a projected export is not a restore \
-             source, because what it omits cannot be seen from inside it. Re-export without \
-             `where`/`select` to restore."
+            "import: this stream is labelled `projected` — a record cut down by `select` would \
+             overwrite the whole resource. Re-export without `select`."
                 .into(),
         ));
     }
@@ -909,57 +1021,35 @@ pub fn reject_unsupported_selector(
     })
 }
 
-/// The export-projection ruling (2026-11-26, option B) in ONE place.
+/// The labelling rule for `export`, in one place for every backend.
 ///
-/// Returns the `partial` label for the stream's [`ExportBegin`], or the refusal when the request
-/// combines a history export with a projection.
-///
-/// - **history + projection → refused.** A narrowed history is not a slice of a backup, it is a
-///   backup missing revisions with nothing in it to say which. Refusing is honest where labelling
-///   would imply the result is usable with care. 400, matching rc2's own treatment of the request
-///   envelope's `filter`/`select`/`from` on export.
-/// - **current-state + projection → `partial: true`.** Still a useful stream (seed a cache, feed an
-///   analysis) and not a restore source, because what it omits is invisible from inside it.
-/// - **no projection → `partial: false`**, for either kind.
-///
-/// IN ONE FUNCTION ON PURPOSE. Three backends implement `export`, and the same rule written three
-/// times is three chances to drift plus three comments that read like three confirmations of one
-/// decision. Here a divergence is a compile error rather than a behaviour difference.
+/// Returns `(filtered, projected)` for the stream's [`ExportBegin`]: `where` narrows the set,
+/// `select` cuts down the records. A history export refuses both (400).
 pub fn export_projection(
     filter: &Filter,
     selector: Option<&Selector>,
     revisions: bool,
-) -> Result<bool, BdpError> {
-    let projected = !filter.0.is_empty() || selector.is_some();
-    if revisions && projected {
+) -> Result<(bool, bool), BdpError> {
+    let filtered = !filter.0.is_empty();
+    let projected = selector.is_some();
+    if revisions && (filtered || projected) {
         return Err(BdpError::Unprocessable(
             "export: a history export (`--revisions`) refuses `where`/`select` — a narrowed \
-             history cannot say which revisions it omitted, so it is neither a backup nor a \
-             labelled projection. Export the history whole, or project the current state."
+             history cannot say which revisions it omitted. Export the history whole, or narrow \
+             the current state."
                 .into(),
         ));
     }
-    Ok(projected)
+    Ok((filtered, projected))
 }
 
 #[derive(Clone, Debug)]
 pub struct ExportBegin {
     pub cursor: Cursor,
-    /// SELF-LABEL: this stream is a PROJECTION, not a faithful snapshot (2026-11-26,
-    /// projection option B).
-    ///
-    /// `true` when a current-state export was narrowed by the op's own `where`/`select`. Such a
-    /// stream is useful — a slice to seed a cache, feed an analysis, hand to another tool — and it
-    /// is NOT a restore source, because what it omits is invisible from inside it: a reader cannot
-    /// tell a scope that held three resources from a projection of a scope that held three
-    /// thousand. The label is the only thing that can carry that, so it rides the stream rather
-    /// than the request that produced it, and [`BdpScope::import`] refuses a labelled stream.
-    ///
-    /// A HISTORY export is never partial: `where`/`select` are refused outright there rather than
-    /// labelled, because a narrowed history is not a slice of a backup, it is a backup missing
-    /// revisions with nothing to say which. Refusing is the honest answer where labelling would
-    /// imply the result is usable with care.
-    pub partial: bool,
+    /// `where` narrowed the resource set; every record is still a whole resource.
+    pub filtered: bool,
+    /// `select` cut the records down; [`BdpScope::import`] refuses such a stream.
+    pub projected: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -1203,6 +1293,18 @@ pub struct ImportConflict {
     pub reason: String,
 }
 
+impl ImportConflict {
+    /// A live record whose id is retired: `import` never revives, so the record is rejected and
+    /// the load goes on (core.lumen#import). Returns its result and its tally entry.
+    pub fn retired(ordinal: Ordinal, id: ResourceId) -> (ImportResult, ImportConflict) {
+        let reason = "the id is retired, and import does not revive a deleted resource".to_string();
+        (
+            ImportResult::Conflicted { ordinal: ordinal.clone(), id: Some(id.clone()), revision: None, reason: reason.clone() },
+            ImportConflict { ordinal, id: Some(id), revision: None, reason },
+        )
+    }
+}
+
 /// What rc1's `import` returns: the push-style acknowledgement for a resumable, backpressured bulk
 /// load.
 ///
@@ -1391,7 +1493,7 @@ pub struct ListCaps {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ConditionKind { Compare, Matches, Has, Missing, Contains, ContainsAny, Excludes, IsType }
+pub enum ConditionKind { Compare, Matches, Has, Missing, Contains, ContainsAny, Excludes, IsType, Not }
 
 #[derive(Clone, Debug, Default)]
 pub struct ChangesCaps { pub sse: bool, pub jsonl: bool, pub filter: bool, pub selector: bool }
@@ -1458,6 +1560,7 @@ pub struct PutCaps {
     pub if_match: bool,
     pub if_none_match: bool,
     pub precondition: bool,
+    pub revive: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -1718,6 +1821,74 @@ pub enum ConstraintViolation {
     Uniqueness { fromprop: String, to: ResourceId },
     Cycle { family: String, from: ResourceId, to: ResourceId },
     Cardinality { fromprop: String, detail: String },
+    /// A value inside the write that the scope cannot keep exactly.
+    Fidelity { property: String, detail: String },
+}
+
+/// Refuse a number that would not read back unchanged (bdp#793). Numbers are carried as `i64`,
+/// `u64` or `f64`, so anything outside those would be silently rounded.
+pub fn reject_inexact_numbers(property: &str, json: &[u8]) -> Result<(), BdpError> {
+    let mut i = 0;
+    while i < json.len() {
+        match json[i] {
+            // Skip strings whole: digits inside one are text.
+            b'"' => {
+                i += 1;
+                while i < json.len() && json[i] != b'"' {
+                    i += if json[i] == b'\\' { 2 } else { 1 };
+                }
+                i += 1;
+            }
+            b'-' | b'0'..=b'9' => {
+                let start = i;
+                while i < json.len() && matches!(json[i], b'0'..=b'9' | b'-' | b'+' | b'.' | b'e' | b'E') {
+                    i += 1;
+                }
+                let number = String::from_utf8_lossy(&json[start..i]);
+                if !is_exact_number(&number) {
+                    return Err(BdpError::Conflict(ConstraintViolation::Fidelity {
+                        property: property.into(),
+                        detail: format!("this scope cannot store the number {number} exactly"),
+                    }));
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    Ok(())
+}
+
+fn is_exact_number(literal: &str) -> bool {
+    if !literal.contains(['.', 'e', 'E']) {
+        return literal.parse::<i64>().is_ok() || literal.parse::<u64>().is_ok();
+    }
+    match literal.parse::<f64>() {
+        // `{:e}` prints the shortest digits that round-trip, which is what a read would send back.
+        Ok(f) if f.is_finite() => decimal(literal) == decimal(&format!("{f:e}")),
+        _ => false,
+    }
+}
+
+/// A number literal as (negative, significant digits, power of ten), so that two spellings of one
+/// value compare equal.
+fn decimal(literal: &str) -> Option<(bool, String, i64)> {
+    let (negative, rest) = match literal.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, literal),
+    };
+    let (mantissa, exponent) = match rest.split_once(['e', 'E']) {
+        Some((m, e)) => (m, e.parse::<i64>().ok()?),
+        None => (rest, 0),
+    };
+    let (int, frac) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let all = format!("{int}{frac}");
+    let all = all.trim_start_matches('0');
+    let digits = all.trim_end_matches('0');
+    if digits.is_empty() {
+        return Some((false, String::new(), 0));
+    }
+    let power = exponent.checked_sub(frac.len() as i64)? + (all.len() - digits.len()) as i64;
+    Some((negative, digits.to_string(), power))
 }
 
 // =============================================================================
@@ -1999,7 +2170,7 @@ mod tests {
     use super::*;
 
     fn begin() -> ExportRecord {
-        ExportRecord::Begin(ExportBegin { cursor: Cursor(Bytes::from_static(b"cut-1")), partial: false })
+        ExportRecord::Begin(ExportBegin { cursor: Cursor(Bytes::from_static(b"cut-1")), filtered: false, projected: false })
     }
 
     fn end(count: u64) -> ExportRecord {
@@ -2138,85 +2309,59 @@ mod tests {
         assert!(!ack.complete, "ExportEnd was not consumed on this call");
     }
 
-    /// `export_projection` CARRIES A RULING AND HAD NO DIRECT TEST — three callers, pinned
-    /// through ONE of them.
-    ///
-    /// THE FIRST VERSION OF THIS COMMENT SAID "zero coverage", AND THAT WAS WRONG. The ruling's
-    /// BEHAVIOUR is covered end to end, in `bdp-inmem`'s own tests: a filtered current-state export
-    /// is asserted `partial`, a history export refuses both narrowings, an unnarrowed export is
-    /// asserted NOT labelled, and `import` is shown refusing the labelled stream. What was missing
-    /// is narrower and still worth closing — the shared FUNCTION had no test of its own, so pg's
-    /// and fs's use of it rested entirely on inmem's behavioural arms. The whole point of putting
-    /// the rule in one function is that a divergence becomes a compile error rather than a
-    /// behaviour difference; a helper pinned through only one of its three callers gives that up
-    /// halfway.
-    ///
-    /// Found by measuring reachability rather than reading the call site. Every backend here
-    /// advertises `ExportCaps { selector: false }` and runs `reject_unsupported_selector` right
-    /// after this function, so the SELECTOR argument is refused before it can reach anything
-    /// downstream: `self.get(rid, selector)` in all three exports is a provably-`None` argument
-    /// today. That made me call this function's `partial` arm unreachable — and it is not, because
-    /// `projected` is `filter OR selector` and a non-empty FILTER reaches it with nothing refusing
-    /// it. The dead half is the selector; the live half is the filter.
-    ///
-    /// WHICH ALSO SETTLES WHAT `partial` MEANS, and it is not what I first assumed. A filtered
-    /// current-state export emits FULL records and is still `partial: true` — because the flag
-    /// describes the STREAM's completeness (it omits resources, so it is not a restore source),
-    /// not the records' shape. "A complete payload labelled partial" is therefore not a defect
-    /// here; it is the flag working.
-    ///
-    /// The ruling, 2026-11-26 (option B), is what the first arm enforces: history + any
-    /// narrowing is REFUSED rather than labelled, because a narrowed history cannot say which
-    /// revisions it omitted. Both narrowings must refuse, which is the pairing a test over one of
-    /// them would miss.
+    /// A history export refuses either narrowing; a current-state export labels each one
+    /// separately.
     #[test]
-    fn the_export_projection_ruling_refuses_a_narrowed_history_and_labels_a_narrowed_snapshot() {
+    fn export_labels_filtered_and_projected_separately_and_refuses_a_narrowed_history() {
         let sel = Selector(RawJson(Bytes::from_static(b"[]")));
         let none = Filter::default();
         let some = Filter(vec![ListCondition::Has { field: FieldPath(vec!["body".into()]) }]);
 
-        // ---- history (`revisions: true`): every narrowing refuses, by EITHER route ----
-        match export_projection(&some, None, true) {
-            Err(BdpError::Unprocessable(_)) => {}
-            other => panic!("history + filter must refuse; got {other:?}"),
+        for (f, s) in [(&some, None), (&none, Some(&sel)), (&some, Some(&sel))] {
+            match export_projection(f, s, true) {
+                Err(BdpError::Unprocessable(_)) => {}
+                other => panic!("a narrowed history must refuse; got {other:?}"),
+            }
         }
-        match export_projection(&none, Some(&sel), true) {
-            Err(BdpError::Unprocessable(_)) => {}
-            other => panic!("history + selector must refuse; got {other:?}"),
-        }
-        // BOTH AT ONCE still refuses — not an arm anyone would write, but the `||` makes the two
-        // routes indistinguishable here and a reader should not have to work out whether the pair
-        // short-circuits into something else.
-        match export_projection(&some, Some(&sel), true) {
-            Err(BdpError::Unprocessable(_)) => {}
-            other => panic!("history + both must refuse; got {other:?}"),
-        }
-        // A WHOLE history is the point of the op and must NOT refuse. Without this arm the three
-        // above are satisfied by a function that refuses every history export.
-        assert_eq!(
-            export_projection(&none, None, true).expect("a whole history export is the backup case"),
-            false,
-            "an unnarrowed history is not partial"
-        );
+        assert_eq!(export_projection(&none, None, true).unwrap(), (false, false));
 
-        // ---- current state: narrowing is LABELLED, not refused ----
-        assert_eq!(
-            export_projection(&some, None, false).expect("a filtered snapshot is allowed"),
-            true,
-            "a filtered current-state export omits RESOURCES, so the stream is partial"
-        );
-        assert_eq!(
-            export_projection(&none, Some(&sel), false).expect("a projected snapshot is allowed"),
-            true,
-            "a projected current-state export omits FIELDS, so the stream is partial"
-        );
-        // The control, and it is what stops every assertion above passing on a function that
-        // returns `true` unconditionally.
-        assert_eq!(
-            export_projection(&none, None, false).expect("an unnarrowed snapshot is allowed"),
-            false,
-            "a whole current-state export is not partial"
-        );
+        assert_eq!(export_projection(&some, None, false).unwrap(), (true, false));
+        assert_eq!(export_projection(&none, Some(&sel), false).unwrap(), (false, true));
+        assert_eq!(export_projection(&some, Some(&sel), false).unwrap(), (true, true));
+        assert_eq!(export_projection(&none, None, false).unwrap(), (false, false));
+    }
+
+    #[test]
+    fn only_numbers_that_read_back_unchanged_are_accepted() {
+        for ok in [
+            "0", "-0", "-0.0", "1", "1.0", "1.50", "100e-2", "1E+3", "0.1", "-2.5e-10",
+            "9007199254740993", "-9223372036854775808", "18446744073709551615", "1.7976931348623157e308",
+            r#"{"s":"123456789012345678901234567890","t":"\\\"1e999"}"#,
+        ] {
+            assert!(reject_inexact_numbers("body", ok.as_bytes()).is_ok(), "{ok}");
+        }
+        for bad in [
+            "18446744073709551616", "-9223372036854775809", "123456789012345678901234567890",
+            "0.1000000000000000000001", "3.141592653589793238", "1e400", "1e-400",
+            "12345678901234567890.0", r#"{"a":[1,{"b":18446744073709551616}]}"#,
+        ] {
+            assert!(reject_inexact_numbers("body", bad.as_bytes()).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn restore_refuses_a_projected_stream_and_accepts_a_filtered_one() {
+        let begin = |filtered, projected| {
+            vec![ExportRecord::Begin(ExportBegin {
+                cursor: Cursor(Bytes::from_static(b"cut-1")),
+                filtered,
+                projected,
+            })]
+        };
+        assert!(reject_projected_restore(&begin(false, false)).is_ok());
+        assert!(reject_projected_restore(&begin(true, false)).is_ok());
+        assert!(reject_projected_restore(&begin(false, true)).is_err());
+        assert!(reject_projected_restore(&begin(true, true)).is_err());
     }
 
     /// THE REFUSAL FOLLOWS THE ADVERTISEMENT, which is the whole point of #461 giving `ExportCaps`

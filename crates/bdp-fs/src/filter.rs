@@ -8,8 +8,11 @@
 use std::cmp::Ordering;
 
 use bdp_primitives::{
-    CompareOp, FieldPath, ListCondition, Filter, MatchKind, RelativeId,
+    served_scope,
+    CompareOp, FieldPath, ListCondition, Filter, MatchKind, Scope, TypeMatch, TypeRef,
 };
+use crate::util::scope_key;
+use bdp_jsonpatch::json_equal;
 use serde_json::Value;
 
 /// `true` iff every condition holds (empty filter => everything matches). `Err` for a condition we
@@ -34,7 +37,7 @@ pub fn matches(doc: &Value, filter: &Filter) -> Result<bool, String> {
 /// depend on whether any stored resource happens to match the field.
 pub fn unsupported_condition(filter: &Filter) -> Option<String> {
     for cond in &filter.0 {
-        if let ListCondition::Matches { using: MatchKind::Regex, .. } = cond {
+        if let ListCondition::Matches { using: MatchKind::Regex, .. } = cond.innermost() {
             return Some(
                 "list condition `Matches` uses the Regex matcher, which is not in the advertised \
                  set (fs advertises Substring + Glob)"
@@ -60,8 +63,9 @@ fn eval(doc: &Value, cond: &ListCondition) -> Result<bool, String> {
                 MatchKind::Regex => Err("regex matching is not supported by the fs backend".into()),
             }
         }
-        ListCondition::Has { field } => Ok(matches!(lookup(doc, field), Some(v) if !v.is_null())),
-        ListCondition::Missing { field } => Ok(matches!(lookup(doc, field), None | Some(Value::Null))),
+        // A member holding `null` is present.
+        ListCondition::Has { field } => Ok(lookup(doc, field).is_some()),
+        ListCondition::Missing { field } => Ok(lookup(doc, field).is_none()),
         ListCondition::Contains { field, value } => {
             let needle = parse_raw(value)?;
             Ok(contains(lookup(doc, field), &needle))
@@ -75,11 +79,21 @@ fn eval(doc: &Value, cond: &ListCondition) -> Result<bool, String> {
             }
             Ok(false)
         }
+        // An absent member excludes nothing: only `missing` matches absence.
         ListCondition::Excludes { field, value } => {
             let needle = parse_raw(value)?;
-            Ok(!contains(lookup(doc, field), &needle))
+            Ok(lookup(doc, field).is_some_and(|found| !contains(Some(found), &needle)))
         }
-        ListCondition::IsType { r#type, exact } => Ok(is_type(doc, r#type, *exact)),
+        ListCondition::IsType { r#type, r#match } => Ok(is_type(doc, r#type, *r#match)),
+        ListCondition::Not { condition } => Ok(!eval(doc, condition)?),
+        ListCondition::ServedFrom { base, condition } => {
+            let mut served = doc.clone();
+            if let Some(a) = served.get_mut("authority").and_then(Value::as_object_mut) {
+                let scope = served_scope(a.get("scope").and_then(Value::as_str), base).to_string();
+                a.insert("scope".into(), Value::String(scope));
+            }
+            eval(&served, condition)
+        }
     }
 }
 
@@ -105,10 +119,10 @@ fn parse_raw(raw: &bdp_primitives::RawJson) -> Result<Value, String> {
 
 fn compare(lhs: Option<&Value>, op: CompareOp, rhs: &Value) -> bool {
     match op {
-        CompareOp::Eq => lhs == Some(rhs),
-        CompareOp::Ne => lhs != Some(rhs),
+        CompareOp::Eq => lhs.is_some_and(|l| json_equal(l, rhs)),
+        CompareOp::Ne => lhs.is_some_and(|l| !json_equal(l, rhs)),
         CompareOp::In => match rhs {
-            Value::Array(items) => lhs.map_or(false, |l| items.iter().any(|i| i == l)),
+            Value::Array(items) => lhs.is_some_and(|l| items.iter().any(|i| json_equal(i, l))),
             _ => false,
         },
         CompareOp::Lt | CompareOp::Le | CompareOp::Gt | CompareOp::Ge => {
@@ -129,7 +143,16 @@ fn compare(lhs: Option<&Value>, op: CompareOp, rhs: &Value) -> bool {
 /// bools false<true. Mixed/!comparable => `None` (predicate is then false).
 fn json_cmp(a: &Value, b: &Value) -> Option<Ordering> {
     match (a, b) {
-        (Value::Number(x), Value::Number(y)) => x.as_f64()?.partial_cmp(&y.as_f64()?),
+        (Value::Number(x), Value::Number(y)) => {
+            // Integers compare exactly; going through f64 would merge neighbours past 2^53.
+            let int = |n: &serde_json::Number| {
+                n.as_i64().map(i128::from).or_else(|| n.as_u64().map(i128::from))
+            };
+            match (int(x), int(y)) {
+                (Some(x), Some(y)) => Some(x.cmp(&y)),
+                _ => x.as_f64()?.partial_cmp(&y.as_f64()?),
+            }
+        }
         (Value::String(x), Value::String(y)) => Some(x.cmp(y)),
         (Value::Bool(x), Value::Bool(y)) => Some(x.cmp(y)),
         _ => None,
@@ -139,23 +162,28 @@ fn json_cmp(a: &Value, b: &Value) -> Option<Ordering> {
 /// `contains`: array membership (deep-eq), or substring when both field and needle are strings.
 fn contains(field: Option<&Value>, needle: &Value) -> bool {
     match field {
-        Some(Value::Array(items)) => items.iter().any(|i| i == needle),
+        Some(Value::Array(items)) => items.iter().any(|i| json_equal(i, needle)),
         Some(Value::String(s)) => needle.as_str().map_or(false, |n| s.contains(n)),
         _ => false,
     }
 }
 
-/// Match the resource's type PATH against a relative type id. The path IS the meaning (`issue/task`
-/// is a task, which is an issue), so a non-exact test is a path-PREFIX test and `exact` is equality.
-/// Mirrors pg's and inmem's lowering so the three backends cannot diverge.
-fn is_type(doc: &Value, want: &RelativeId, exact: bool) -> bool {
+/// Match the resource's type against a `TypeRef`: its authority when the reference names one, then
+/// its type path. Mirrors pg and inmem so the three backends cannot diverge.
+fn is_type(doc: &Value, want: &TypeRef, mode: TypeMatch) -> bool {
     let Some(path) = doc.get("type").and_then(Value::as_str) else { return false };
-    let want = want.0.as_str();
-    if exact {
-        path == want
-    } else {
-        path == want || path.starts_with(&format!("{want}/"))
-    }
+    let authority = doc.get("authority").filter(|a| !a.is_null());
+    let same_authority = want.authority.as_ref().map_or(true, |w| {
+        let scope = match &w.scope {
+            Scope::This => None,
+            other => Some(scope_key(other)),
+        };
+        authority.is_some_and(|a| {
+            a.get("id").and_then(Value::as_str) == Some(w.id.0.as_ref())
+                && a.get("scope").and_then(Value::as_str) == scope.as_deref()
+        })
+    });
+    same_authority && want.matches_path(path, authority.is_none(), mode)
 }
 
 /// A minimal glob: `*` = any run, `?` = any one char. No character classes.
@@ -209,6 +237,6 @@ mod tests {
         let doc = json!({"type":"issue","body":{"a":1}});
         assert!(matches(&doc, &Filter(vec![ListCondition::Has { field: fp(&["body","a"]) }])).unwrap());
         assert!(matches(&doc, &Filter(vec![ListCondition::Missing { field: fp(&["body","z"]) }])).unwrap());
-        assert!(matches(&doc, &Filter(vec![ListCondition::IsType { r#type: RelativeId("issue".into()), exact: true }])).unwrap());
+        assert!(matches(&doc, &Filter(vec![ListCondition::IsType { r#type: TypeRef::bare("issue"), r#match: TypeMatch::Exact }])).unwrap());
     }
 }

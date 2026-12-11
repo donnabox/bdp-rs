@@ -80,8 +80,7 @@ pub struct StoredRef {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct StoredProvenance {
     pub principals: Vec<Value>,
-    /// 0.2.3 dropped the `"revive"` basis with the resurrection vestige: `"create" | "import" |
-    /// "unknown"`. An older file carrying `"revive"` reads back as `"unknown"`.
+    /// `"create" | "import" | "revive" | "unknown"`. This store never writes `"revive"`.
     pub inception: String,
     #[serde(rename = "committedAt")]
     pub committed_at: String,
@@ -461,6 +460,7 @@ impl Inner {
         now: &str,
         staged: &HashMap<String, Option<StoredRep>>,
     ) -> Result<Planned, BdpError> {
+        w.validate()?;
         match w {
             Write::Create { requested, body } => {
                 // THIS STORE MINTS FROM A COUNTER, NOT A UUID, so a prefix mint genuinely can
@@ -495,6 +495,14 @@ impl Inner {
             }
             Write::Put { target, body, guards } => {
                 self.require_scope(target)?;
+                if guards.revive {
+                    return Err(BdpError::InvalidParameter {
+                        param: "revive".into(),
+                        detail: "this scope advertises `revive: false`: it keeps no tombstones, so \
+                                 a deleted id is simply free. Re-send without `revive`."
+                            .into(),
+                    });
+                }
                 let id = target.id.0.to_string();
                 let existing = self.effective(staged, &id);
                 self.check_guards("put", target, existing, guards)?;
@@ -503,6 +511,9 @@ impl Inner {
                 let inception = if created { "create" } else { "unknown" };
                 let rep = self.make_rep(&id, body, &birth, now, inception)?;
                 let result = CommittedWrite::minted(&rep, &self.scope);
+                if existing.is_some_and(|cur| state_unchanged(cur, &rep)) {
+                    return Ok(Planned::Noop { result });
+                }
                 Ok(Planned::Upsert { rep, result })
             }
             Write::Patch { target, patch, guards } => {
@@ -564,6 +575,9 @@ impl Inner {
                     },
                 };
                 let result = CommittedWrite::minted(&rep, &self.scope);
+                if state_unchanged(&cur, &rep) {
+                    return Ok(Planned::Noop { result });
+                }
                 Ok(Planned::Upsert { rep, result })
             }
             Write::Delete { target, guards } => {
@@ -1096,6 +1110,16 @@ impl CommittedWrite {
 // Free helpers
 // =============================================================================
 
+/// Whether `new` carries the same state as `cur`, in which case nothing is written: no new
+/// timestamp, no git commit, no event (core.lumen#Rev, bdp#816).
+fn state_unchanged(cur: &StoredRep, new: &StoredRep) -> bool {
+    let authority = |r: &StoredRep| serde_json::to_value(&r.authority).ok();
+    cur.type_path == new.type_path
+        && authority(cur) == authority(new)
+        && bdp_jsonpatch::json_text_equal(cur.body.get(), new.body.get())
+        && bdp_jsonpatch::json_text_equal(cur.metadata.get(), new.metadata.get())
+}
+
 fn stored_ref(r: &ResourceId) -> StoredRef {
     StoredRef {
         scope: match &r.scope {
@@ -1134,6 +1158,7 @@ fn resource_of(rep: &StoredRep, scope: &Scope) -> Resource {
             inception: match rep.provenance.inception.as_str() {
                 "create" => Inception::Create,
                 "import" => Inception::Import,
+                "revive" => Inception::Revive,
                 // 0.2.3 dropped `"revive"`; an older file carrying it reads back as Unknown.
                 _ => Inception::Unknown,
             },
@@ -1172,9 +1197,8 @@ fn resource_of(rep: &StoredRep, scope: &Scope) -> Resource {
 ///     no retired state for either a read or a filter to find. `missing ["retired"]` therefore
 ///     selects every resource here, which is the truth about this backend.
 fn query_doc(rep: &StoredRep) -> Value {
-    serde_json::json!({
+    let mut doc = serde_json::json!({
         "id": { "id": rep.id },
-        "authority": rep.authority.as_ref().and_then(|a| serde_json::to_value(a).ok()),
         "type": rep.type_path,
         "body": raw_to_value(&rep.body),
         "metadata": raw_to_value(&rep.metadata),
@@ -1183,7 +1207,12 @@ fn query_doc(rep: &StoredRep) -> Value {
         // fs persists every record it holds and has no ephemeral or intrinsic tier — the same
         // unconditional stamp `resource_of` makes.
         "storageClass": "durable",
-    })
+    });
+    // Left out, not set to `null`: a `null` member counts as present.
+    if let Some(a) = rep.authority.as_ref().and_then(|a| serde_json::to_value(a).ok()) {
+        doc["authority"] = a;
+    }
+    doc
 }
 
 /// Derive edge rows from a record's `body`.

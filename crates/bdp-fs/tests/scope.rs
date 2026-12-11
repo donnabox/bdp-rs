@@ -650,11 +650,11 @@ fn is_type_filter_tests_the_type_path_by_prefix() {
         v.sort();
         v
     };
-    let sub = Filter(vec![ListCondition::IsType { r#type: RelativeId("issue".into()), exact: false }]);
+    let sub = Filter(vec![ListCondition::IsType { r#type: TypeRef::bare("issue"), r#match: TypeMatch::IsA }]);
     assert_eq!(ids(sub), vec!["k-bug"], "a subtype matches its supertype prefix");
-    let interior = Filter(vec![ListCondition::IsType { r#type: RelativeId("issue".into()), exact: true }]);
+    let interior = Filter(vec![ListCondition::IsType { r#type: TypeRef::bare("issue"), r#match: TypeMatch::Exact }]);
     assert!(ids(interior).is_empty(), "exact does not widen to subtypes");
-    let leaf = Filter(vec![ListCondition::IsType { r#type: RelativeId("issue/bug".into()), exact: true }]);
+    let leaf = Filter(vec![ListCondition::IsType { r#type: TypeRef::bare("issue/bug"), r#match: TypeMatch::Exact }]);
     assert_eq!(ids(leaf), vec!["k-bug"]);
 }
 
@@ -939,7 +939,7 @@ fn import_refuses_a_truncated_stream_before_writing_anything() {
     // the half a status-only assertion would miss.
     let rep2 = rep.clone();
     let truncated = vec![
-        ExportRecord::Begin(ExportBegin { cursor: Cursor(Bytes::from_static(b"cut")), partial: false }),
+        ExportRecord::Begin(ExportBegin { cursor: Cursor(Bytes::from_static(b"cut")), filtered: false, projected: false }),
         ExportRecord::Record(rep),
     ];
     match block_on(s.import(&truncated, ImportStrategy::default())) {
@@ -1049,3 +1049,197 @@ fn fs_advertises_no_acyclicity_and_therefore_accepts_a_cycle() {
         "the accepted write must be observable, else Ok proved nothing"
     );
 }
+
+/// This scope keeps no tombstones, so it advertises `revive: false` and refuses the option.
+#[test]
+fn revive_is_advertised_false_and_refused() {
+    let dir = tmp();
+    let s = scope(&dir);
+    let advertised = s.capabilities().into_iter().find_map(|c| match c {
+        PrimitiveCapabilities::Put(p) => Some(p.revive),
+        _ => None,
+    });
+    assert_eq!(advertised, Some(false));
+    let revive = Guards { revive: true, ..Default::default() };
+    let got = block_on(s.put(rid("a"), body("note", json!({}), json!({})), revive));
+    assert!(
+        matches!(got, Err(BdpError::InvalidParameter { ref param, .. }) if param == "revive"),
+        "got {got:?}"
+    );
+}
+
+#[test]
+fn not_matches_where_the_inner_condition_does_not() {
+    let dir = tmp();
+    let s = scope(&dir);
+    for (id, b) in [("yes", json!({"pinned": true})), ("no", json!({"pinned": false})), ("unset", json!({}))] {
+        block_on(s.put(rid(id), body("note", b, json!({})), Guards::default())).unwrap();
+    }
+    let not_pinned = Filter(vec![ListCondition::Not {
+        condition: Box::new(ListCondition::Compare {
+            field: FieldPath(vec!["body".into(), "pinned".into()]),
+            op: CompareOp::Eq,
+            value: RawJson(Bytes::from_static(b"true")),
+        }),
+    }]);
+    let hits = block_on(s.list(&not_pinned, None, Page::default())).unwrap().value.unwrap();
+    let mut ids: Vec<&str> = hits.iter().map(|r| r.id.id.0.as_ref()).collect();
+    ids.sort();
+    assert_eq!(ids, ["no", "unset"]);
+}
+
+#[test]
+fn an_inexact_number_is_refused() {
+    let dir = tmp();
+    let s = scope(&dir);
+    let mut b = body("note", json!({}), json!({}));
+    b.body = RawJson(Bytes::from_static(br#"{"n":18446744073709551616}"#));
+    let got = block_on(s.put(rid("a"), b, Guards::default()));
+    assert!(matches!(got, Err(BdpError::Conflict(ConstraintViolation::Fidelity { .. }))), "got {got:?}");
+}
+
+/// No change means no rewrite: the timestamps stay put and the feed gains nothing.
+#[test]
+fn a_write_equal_as_a_json_value_writes_nothing() {
+    let dir = tmp();
+    let s = scope(&dir);
+    let write = |b: &str| {
+        let mut cb = body("note", json!({}), json!({}));
+        cb.body = RawJson(Bytes::from(b.to_string()));
+        block_on(s.put(rid("eq"), cb, Guards::default())).unwrap();
+    };
+    write(r#"{"n":1,"l":[100]}"#);
+    let events = || block_on(s.changes(Page::default(), None, None)).unwrap().value.unwrap().len();
+    let read = || block_on(s.get(&rid("eq"), None)).unwrap().value.unwrap();
+    let (before, first) = (events(), read());
+    write(r#"{ "l": [1e2], "n": 1.0 }"#);
+    let patch = JsonPatch(RawJson(Bytes::from_static(br#"[{"op":"replace","path":"/body/n","value":1}]"#)));
+    block_on(s.patch(rid("eq"), patch, Guards::default())).unwrap();
+    assert_eq!(events(), before);
+    assert_eq!(read().body.0, first.body.0, "the stored text was not rewritten");
+    write(r#"{"n":2}"#);
+    assert_eq!(events(), before + 1);
+}
+
+#[test]
+fn an_ad_hoc_type_is_never_a_subtype_of_a_core_type() {
+    let dir = tmp();
+    let s = scope(&dir);
+    let mut adhoc = body("channel/custom", json!({}), json!({}));
+    adhoc.authority = None;
+    block_on(s.put(rid("adhoc"), adhoc, Guards::default())).unwrap();
+    let is_a = Filter(vec![ListCondition::IsType { r#type: TypeRef::bare("channel"), r#match: TypeMatch::IsA }]);
+    let hits = block_on(s.list(&is_a, None, Page::default())).unwrap().value.unwrap();
+    assert!(hits.is_empty(), "{hits:?}");
+}
+
+#[test]
+fn equality_is_by_json_value_not_by_text() {
+    let dir = tmp();
+    let s = scope(&dir);
+    for (id, v) in [("num", json!(1)), ("str", json!("1"))] {
+        block_on(s.put(rid(id), body("t", json!({ "v": v }), json!({})), Guards::default())).unwrap();
+    }
+    for value in ["1", "1.0"] {
+        let f = Filter(vec![ListCondition::Compare {
+            field: FieldPath(vec!["body".into(), "v".into()]),
+            op: CompareOp::Eq,
+            value: RawJson(Bytes::from(value.to_string())),
+        }]);
+        let hits = block_on(s.list(&f, None, Page::default())).unwrap().value.unwrap();
+        let got: Vec<&str> = hits.iter().map(|r| r.id.id.0.as_ref()).collect();
+        assert_eq!(got, ["num"], "{value}");
+    }
+}
+
+/// A `null` member is present, and only `missing` matches an absent one.
+#[test]
+fn a_null_member_is_present_and_absence_matches_only_missing() {
+    let dir = tmp();
+    let s = scope(&dir);
+    for (id, b) in [("nil", json!({ "v": null })), ("none", json!({}))] {
+        let mut cb = body("t", b, json!({}));
+        cb.authority = None;
+        block_on(s.put(rid(id), cb, Guards::default())).unwrap();
+    }
+    let field = || FieldPath(vec!["body".into(), "v".into()]);
+    let one = || RawJson(Bytes::from_static(b"1"));
+    for (cond, ids) in [
+        (ListCondition::Has { field: field() }, vec!["nil"]),
+        (ListCondition::Missing { field: field() }, vec!["none"]),
+        (ListCondition::Compare { field: field(), op: CompareOp::Ne, value: one() }, vec!["nil"]),
+        (ListCondition::Excludes { field: field(), value: one() }, vec!["nil"]),
+        (ListCondition::Has { field: FieldPath(vec!["authority".into()]) }, vec![]),
+    ] {
+        let hits = block_on(s.list(&Filter(vec![cond.clone()]), None, Page::default())).unwrap().value.unwrap();
+        let got: Vec<&str> = hits.iter().map(|r| r.id.id.0.as_ref()).collect();
+        assert_eq!(got, ids, "{cond:?}");
+    }
+}
+
+/// `in` matches any element by JSON value, so a caller who wants a value as text or as a literal
+/// sends both. bd's `--metadata-field` depends on it.
+#[test]
+fn in_with_a_mixed_array_matches_each_element_by_json_value() {
+    let dir = tmp();
+    let s = scope(&dir);
+    for (id, v) in [
+        ("num", json!(1)),
+        ("num_text", json!("1")),
+        ("flag", json!(true)),
+        ("flag_text", json!("true")),
+        ("nil", json!(null)),
+        ("nil_text", json!("null")),
+        ("other", json!(2)),
+    ] {
+        block_on(s.put(rid(id), body("t", json!({}), json!({ "n": v })), Guards::default())).unwrap();
+    }
+    for (value, ids) in [
+        (r#"["1",1]"#, ["num", "num_text"]),
+        (r#"["true",true]"#, ["flag", "flag_text"]),
+        (r#"["null",null]"#, ["nil", "nil_text"]),
+    ] {
+        let f = Filter(vec![ListCondition::Compare {
+            field: FieldPath(vec!["metadata".into(), "n".into()]),
+            op: CompareOp::In,
+            value: RawJson(Bytes::from(value.to_string())),
+        }]);
+        let hits = block_on(s.list(&f, None, Page::default())).unwrap().value.unwrap();
+        let mut got: Vec<&str> = hits.iter().map(|r| r.id.id.0.as_ref()).collect();
+        got.sort();
+        assert_eq!(got, ids, "{value}");
+    }
+}
+
+#[test]
+fn an_authority_filter_compares_the_served_form() {
+    let dir = tmp();
+    let s = scope(&dir);
+    for (id, scope, authority) in [
+        ("local", Scope::This, "defs/issue"),
+        ("foreign", Scope::Named(bdp_primitives::ScopeName("https://types.example/scope".into())), "defs/issue"),
+        ("urn", Scope::Web, "urn:example:issue"),
+    ] {
+        let mut b = body("t", json!({}), json!({}));
+        b.authority = Some(ResourceId::head(scope, bdp_primitives::Id(authority.into())));
+        block_on(s.put(rid(id), b, Guards::default())).unwrap();
+    }
+    for (value, want) in [
+        (r#""http://here.example""#, "local"),
+        (r#""uri""#, "urn"),
+        (r#""https://types.example/scope""#, "foreign"),
+    ] {
+        let f = Filter(vec![ListCondition::ServedFrom {
+            base: "http://here.example".into(),
+            condition: Box::new(ListCondition::Compare {
+                field: FieldPath(vec!["authority".into(), "scope".into()]),
+                op: CompareOp::Eq,
+                value: RawJson(Bytes::from(value.to_string())),
+            }),
+        }]);
+        let hits = block_on(s.list(&f, None, Page::default())).unwrap().value.unwrap();
+        let got: Vec<&str> = hits.iter().map(|r| r.id.id.0.as_ref()).collect();
+        assert_eq!(got, [want], "{value}");
+    }
+}
+

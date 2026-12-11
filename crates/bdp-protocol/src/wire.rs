@@ -115,6 +115,16 @@ impl WireResourceId {
             rev: r.rev.as_ref().map(|rv| rv.0.to_string()),
         }
     }
+    /// An `authority`, which unlike a resource's own id may name ANOTHER scope: its URL is kept.
+    pub fn from_authority(r: &p::ResourceId) -> Self {
+        let mut wire = Self::from_trait(r);
+        if let p::Scope::Named(n) = &r.scope {
+            if p::is_absolute_uri(&n.0) {
+                wire.scope = Some(n.0.to_string());
+            }
+        }
+        wire
+    }
     pub fn to_trait(&self) -> p::ResourceId {
         p::ResourceId {
             scope: match self.scope.as_deref() {
@@ -151,6 +161,7 @@ impl WireProvenance {
             inception: match pr.inception {
                 p::Inception::Create => "create",
                 p::Inception::Import => "import",
+                p::Inception::Revive => "revive",
                 p::Inception::Unknown => "unknown",
             }
             .to_string(),
@@ -165,6 +176,7 @@ impl WireProvenance {
             inception: match self.inception.as_str() {
                 "create" => p::Inception::Create,
                 "import" => p::Inception::Import,
+                "revive" => p::Inception::Revive,
                 // An older peer may still send `"revive"`; it reads back as Unknown.
                 _ => p::Inception::Unknown,
             },
@@ -276,10 +288,21 @@ fn storage_class_from(s: &str) -> Option<p::StorageClass> {
 }
 
 impl WireRep {
+    /// A served `authority` is absolute (core.lumen#TypeRef, bdp#794). One that names no scope
+    /// belongs to the serving scope, whose URL is `base`.
+    pub fn served_from(mut self, base: &str) -> Self {
+        if let Some(a) = self.authority.as_mut() {
+            if a.scope.is_none() && !base.is_empty() {
+                a.scope = Some(base.to_string());
+            }
+        }
+        self
+    }
+
     pub fn from_trait(r: &p::Resource) -> Self {
         Self {
             id: WireResourceId::from_trait(&r.id),
-            authority: r.authority.as_ref().map(WireResourceId::from_trait),
+            authority: r.authority.as_ref().map(WireResourceId::from_authority),
             r#type: r.r#type.0.to_string(),
             body: raw_to_value(&r.body),
             metadata: opt_raw_to_value(&r.metadata),
@@ -409,7 +432,7 @@ impl WireCreateBody {
             storage_class: None,
             provenance: None,
             created_at: None,
-            authority: b.authority.as_ref().map(WireResourceId::from_trait),
+            authority: b.authority.as_ref().map(WireResourceId::from_authority),
             r#type: b.r#type.0.to_string(),
             body: raw_to_value(&b.body),
             metadata: opt_raw_to_value(&b.metadata),
@@ -508,8 +531,18 @@ pub const REL_CHANGES: &str = "tag:bdp.dev,2026:rel/changes";
 // to `Filter` for exactly this reason), so one lowering serves both: URL-encoded JSON in a query
 // parameter. Encoding it once here is what keeps the read filter and the state guard from drifting.
 
+/// `core.lumen#TypeRef`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "kind")]
+#[serde(deny_unknown_fields)]
+pub struct WireTypeRef {
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub authority: Option<WireResourceId>,
+    pub r#type: String,
+}
+
+// An unknown member is refused: dropping one could widen the filter.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", deny_unknown_fields)]
 pub enum WireCondition {
     #[serde(rename = "compare")]
     Compare { field: Vec<String>, op: String, value: serde_json::Value },
@@ -521,12 +554,19 @@ pub enum WireCondition {
     Missing { field: Vec<String> },
     #[serde(rename = "contains")]
     Contains { field: Vec<String>, value: serde_json::Value },
-    #[serde(rename = "containsAny")]
+    #[serde(rename = "contains-any")]
     ContainsAny { field: Vec<String>, values: Vec<serde_json::Value> },
     #[serde(rename = "excludes")]
     Excludes { field: Vec<String>, value: serde_json::Value },
-    #[serde(rename = "isType")]
-    IsType { r#type: String, exact: bool },
+    #[serde(rename = "is-type")]
+    IsType {
+        r#type: WireTypeRef,
+        /// `"exact"` or `"is-a"`; absent means `"is-a"`.
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        r#match: Option<String>,
+    },
+    #[serde(rename = "not")]
+    Not { condition: Box<WireCondition> },
 }
 
 fn op_str(op: p::CompareOp) -> &'static str {
@@ -598,9 +638,24 @@ impl WireCondition {
             C::Excludes { field, value } => {
                 WireCondition::Excludes { field: f(field), value: raw_to_json(value) }
             }
-            C::IsType { r#type, exact } => {
-                WireCondition::IsType { r#type: r#type.0.clone(), exact: *exact }
+            C::IsType { r#type, r#match } => WireCondition::IsType {
+                r#type: WireTypeRef {
+                    authority: r#type.authority.as_ref().map(WireResourceId::from_authority),
+                    r#type: r#type.r#type.0.clone(),
+                },
+                r#match: Some(
+                    match r#match {
+                        p::TypeMatch::Exact => "exact",
+                        p::TypeMatch::IsA => "is-a",
+                    }
+                    .to_string(),
+                ),
+            },
+            C::Not { condition } => {
+                WireCondition::Not { condition: Box::new(WireCondition::from_trait(condition)) }
             }
+            // No wire form: whoever receives the condition resolves it against their own URL.
+            C::ServedFrom { condition, .. } => WireCondition::from_trait(condition),
         }
     }
 
@@ -610,11 +665,14 @@ impl WireCondition {
         use p::ListCondition as C;
         let fp = p::FieldPath;
         Some(match self {
-            WireCondition::Compare { field, op, value } => C::Compare {
-                field: fp(field),
-                op: op_from(&op)?,
-                value: json_to_raw(&value),
-            },
+            WireCondition::Compare { field, op, value } => {
+                let op = op_from(&op)?;
+                // `in` tests membership of a set, so its value is an array.
+                if op == p::CompareOp::In && !value.is_array() {
+                    return None;
+                }
+                C::Compare { field: fp(field), op, value: json_to_raw(&value) }
+            }
             WireCondition::Matches { field, pattern, using } => C::Matches {
                 field: fp(field),
                 pattern,
@@ -632,8 +690,19 @@ impl WireCondition {
             WireCondition::Excludes { field, value } => {
                 C::Excludes { field: fp(field), value: json_to_raw(&value) }
             }
-            WireCondition::IsType { r#type, exact } => {
-                C::IsType { r#type: p::RelativeId(r#type), exact }
+            WireCondition::IsType { r#type, r#match } => C::IsType {
+                r#type: p::TypeRef {
+                    authority: r#type.authority.as_ref().map(WireResourceId::to_trait),
+                    r#type: p::RelativeId(r#type.r#type),
+                },
+                r#match: match r#match.as_deref() {
+                    None | Some("is-a") => p::TypeMatch::IsA,
+                    Some("exact") => p::TypeMatch::Exact,
+                    Some(_) => return None,
+                },
+            },
+            WireCondition::Not { condition } => {
+                C::Not { condition: Box::new(condition.into_trait()?) }
             }
         })
     }
@@ -889,6 +958,11 @@ impl WireProblem {
                         out.property = Some(fromprop.clone());
                         format!("{fromprop}: {detail}")
                     }
+                    p::ConstraintViolation::Fidelity { property, detail } => {
+                        out.constraint = Some("fidelity".to_string());
+                        out.property = Some(property.clone());
+                        format!("{property}: {detail}")
+                    }
                 };
                 out.detail = Some(msg);
                 // THE HTTP STATUS AND THE PROBLEM'S OWN `status` MEMBER ARE SET IN TWO PLACES and
@@ -1039,6 +1113,8 @@ pub enum WireCapability {
         #[serde(rename = "ifRevision", default)] if_match: bool,
         #[serde(rename = "ifAbsent", default)] if_none_match: bool,
         #[serde(default)] precondition: bool,
+        // Required by the spec and always served; defaulted so an older peer still parses.
+        #[serde(default)] revive: bool,
     },
     #[serde(rename = "patch")]
     Patch {
@@ -1093,9 +1169,10 @@ fn condition_to_str(c: &p::ConditionKind) -> &'static str {
         K::Has => "has",
         K::Missing => "missing",
         K::Contains => "contains",
-        K::ContainsAny => "containsAny",
+        K::ContainsAny => "contains-any",
         K::Excludes => "excludes",
-        K::IsType => "isType",
+        K::IsType => "is-type",
+        K::Not => "not",
     }
 }
 
@@ -1107,9 +1184,10 @@ fn condition_from_str(s: &str) -> Option<p::ConditionKind> {
         "has" => K::Has,
         "missing" => K::Missing,
         "contains" => K::Contains,
-        "containsAny" => K::ContainsAny,
+        "contains-any" => K::ContainsAny,
         "excludes" => K::Excludes,
-        "isType" => K::IsType,
+        "is-type" => K::IsType,
+        "not" => K::Not,
         _ => return None, // an unknown condition kind: drop it rather than invent one
     })
 }
@@ -1152,6 +1230,7 @@ impl WireCapability {
                 if_match: x.if_match,
                 if_none_match: x.if_none_match,
                 precondition: x.precondition,
+                revive: x.revive,
             },
             C::Patch(x) => WireCapability::Patch {
                 if_match: x.if_match,
@@ -1192,8 +1271,8 @@ impl WireCapability {
             WireCapability::Create { server_allocates_id, client_proposed_id, idempotency_key } => {
                 PrimitiveCapabilities::Create(CreateCaps { server_allocates_id, client_proposed_id, idempotency_key })
             }
-            WireCapability::Put { if_match, if_none_match, precondition } => {
-                PrimitiveCapabilities::Put(PutCaps { if_match, if_none_match, precondition })
+            WireCapability::Put { if_match, if_none_match, precondition, revive } => {
+                PrimitiveCapabilities::Put(PutCaps { if_match, if_none_match, precondition, revive })
             }
             WireCapability::Patch { if_match, precondition } => {
                 PrimitiveCapabilities::Patch(PatchCaps { if_match, precondition })
@@ -1270,11 +1349,31 @@ pub struct WireCapabilitiesRep {
     pub id: WireResourceId,
     #[serde(rename = "type")]
     pub r#type: String,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub authority: Option<WireResourceId>,
     pub body: WireCapabilitiesDoc,
 }
 
-/// The `type` every capabilities representation carries, matching what deployed services emit.
-pub const CAPABILITIES_TYPE: &str = "core/capabilities";
+/// The literal Core type path of the capabilities resource. The authority carries the "core" role,
+/// so there is no `core/` prefix.
+pub const CAPABILITIES_TYPE: &str = "capabilities";
+
+/// The commit of the spec text this binding is built against (`scripts/spec-pin`).
+pub const SPEC_REVISION: &str = "b4124d24f7da1191c80918e85a41fbdc15ce3202";
+
+/// The `id` of the core authority: the generated core document (bdp#768).
+pub const CORE_AUTHORITY_URL: &str =
+    "https://github.com/gastownhall/bdp/blob/main/specs/generated/core.md";
+
+/// The core authority, pinned to the spec revision `GET /` reports. A scope writes it wherever it
+/// serves a Core type absolutely.
+pub fn core_authority() -> WireResourceId {
+    WireResourceId {
+        scope: Some("uri".to_string()),
+        id: CORE_AUTHORITY_URL.to_string(),
+        rev: Some(SPEC_REVISION.to_string()),
+    }
+}
 
 /// The well-known id of the discovery resource, relative to the scope.
 pub const CAPABILITIES_ID: &str = "sys/capabilities";
@@ -1492,6 +1591,14 @@ fn op_from_str(s: &str) -> p::ChangeOp {
 }
 
 impl WireChangeEvent {
+    /// See [`WireRep::served_from`].
+    pub fn served_from(mut self, base: &str) -> Self {
+        if let Some(content) = self.content.as_mut() {
+            content.representation = content.representation.take().map(|r| r.served_from(base));
+        }
+        self
+    }
+
     pub fn from_trait(e: &p::ChangeEvent) -> Self {
         Self {
             ordinal: e.ordinal.0,
@@ -2074,10 +2181,12 @@ pub struct WireExportBegin {
     pub scope: String,
     /// The cut, base64url as every `Cursor` is on this wire.
     pub cursor: String,
-    /// `true` iff this stream is a projection and therefore not a restore source (ruled
-    /// 2026-11-26). Omitted when false so an unlabelled stream stays byte-identical to rc2's.
+    /// `where` narrowed the set. Omitted when false.
     #[serde(skip_serializing_if = "std::ops::Not::not", default)]
-    pub partial: bool,
+    pub filtered: bool,
+    /// `select` cut the records down; not importable. Omitted when false.
+    #[serde(skip_serializing_if = "std::ops::Not::not", default)]
+    pub projected: bool,
 }
 
 /// The closing line — `core.lumen#ExportEnd`.
@@ -2164,9 +2273,12 @@ impl WireExportRecord {
                 kind: BeginKind::ExportBegin,
                 scope: scope_base.to_string(),
                 cursor: crate::http::b64url_encode(&b.cursor.0),
-                partial: b.partial,
+                filtered: b.filtered,
+                projected: b.projected,
             }),
-            p::ExportRecord::Record(res) => Self::Record(WireRep::from_trait(res)),
+            p::ExportRecord::Record(res) => {
+                Self::Record(WireRep::from_trait(res).served_from(scope_base))
+            }
             p::ExportRecord::End(e) => {
                 Self::End(WireExportEnd { kind: EndKind::ExportEnd, count: e.count })
             }
@@ -2182,7 +2294,8 @@ impl WireExportRecord {
                 cursor: p::Cursor(Bytes::from(
                     crate::http::b64url_decode(&b.cursor).unwrap_or_default(),
                 )),
-                partial: b.partial,
+                filtered: b.filtered,
+                projected: b.projected,
             }),
             Self::Record(rep) => p::ExportRecord::Record(rep.to_trait()),
             Self::End(e) => p::ExportRecord::End(p::ExportEnd { count: e.count }),
@@ -2235,12 +2348,12 @@ pub fn export_from_jsonl(body: &[u8]) -> Result<Vec<p::ExportRecord>, String> {
 /// `mod tests` below. Do not add a code here without reading that.
 // PUBLIC and not test-only since the v0 bridge: `core_code` below resolves a RECEIVED code against
 // it at runtime (`RemoteScope::call`), and a backend's fault table can be checked against it.
-pub const CORE_D9: [&str; 17] = [
+pub const CORE_D9: [&str; 19] = [
     "malformed-request", "invalid-parameter", "unauthenticated", "forbidden",
     "resource-not-found", "resource-erased", "revision-mismatch",
-    "precondition-failed", "identity-taken", "validation-failed",
-    "cursor-expired", "request-too-large", "limit-exceeded", "rate-limited",
-    "capability-not-supported",
+    "precondition-failed", "identity-taken", "referential-integrity", "validation-failed",
+    "cursor-expired", "request-too-large", "unsupported-media-type", "limit-exceeded",
+    "rate-limited", "capability-not-supported",
     "channel-not-pullable", "channel-not-pushable",
 ];
 
@@ -2255,8 +2368,9 @@ pub(crate) const PACK_CODES: [&str; 5] = [
     "callable-not-found", "callable-unavailable", "mode-not-supported", "mode-refused",
 ];
 
-/// `temporarily-unavailable` — the blessed 503 convention shape, which #473 removed from the
-/// register entirely. Conformant in the 5xx band and nowhere else.
+/// `temporarily-unavailable` — a Core `ProblemCode` (#615) that is only sent in the 5xx band,
+/// which stays off-surface. Kept apart so the censuses can hold it to that.
+/// `CORE_D9` plus this is the whole closed `ProblemCode` set.
 pub const OFF_SURFACE_5XX: [&str; 1] = ["temporarily-unavailable"];
 
 /// A code RECEIVED off the wire, as the `&'static str` [`p::BdpError::Upstream`] requires — or
@@ -2275,6 +2389,24 @@ pub fn core_code(code: &str, status: u16) -> Option<&'static str> {
 mod tests {
     use super::*;
     use crate::http::HttpResponse;
+
+    /// The registers against `ProblemCode` in core.lumen at d6acaefb, transcribed.
+    #[test]
+    fn the_registers_cover_exactly_the_specs_problem_codes() {
+        let spec = [
+            "malformed-request", "invalid-parameter", "unauthenticated", "forbidden",
+            "resource-not-found", "resource-erased", "revision-mismatch", "precondition-failed",
+            "identity-taken", "referential-integrity", "validation-failed", "cursor-expired",
+            "request-too-large", "unsupported-media-type", "limit-exceeded", "rate-limited",
+            "capability-not-supported", "channel-not-pullable", "channel-not-pushable",
+            "temporarily-unavailable",
+        ];
+        let mut ours: Vec<&str> = CORE_D9.iter().chain(OFF_SURFACE_5XX.iter()).copied().collect();
+        ours.sort_unstable();
+        let mut want = spec.to_vec();
+        want.sort_unstable();
+        assert_eq!(ours, want);
+    }
 
     fn raw(s: &str) -> p::RawJson {
         p::RawJson(Bytes::from(s.as_bytes().to_vec()))
@@ -2534,6 +2666,10 @@ mod tests {
                 fromprop: "owner".into(),
                 detail: "too many".into(),
             }),
+            p::BdpError::Conflict(p::ConstraintViolation::Fidelity {
+                property: "body".into(),
+                detail: "inexact".into(),
+            }),
             p::BdpError::InvalidParameter { param: "where".into(), detail: "bad root".into() },
             p::BdpError::Unprocessable("bad".into()),
             p::BdpError::LimitExceeded {
@@ -2719,23 +2855,14 @@ mod tests {
         // spec sentence, not an independent instrument.
         assert_eq!(
             CORE_D9.len() + PACK_CODES.len() + OFF_SURFACE_5XX.len(),
-            23,
+            25,
             "the three registers must still account for every code the single pre-#473 array held, \
              so a code cannot be dropped from Core without landing in one of the other two. WHAT \
              THIS CATCHES: a member lost in the split. WHAT IT CANNOT: a member moved to the WRONG \
              register, which preserves the total — the per-register counts below are what pin that, \
              and only reading merged core.lumen pins those"
         );
-        assert_eq!(
-            CORE_D9.len(),
-            17,
-            "D.9's Core register is 17 codes on spec main 50f8c084, after #473 (12232597) moved 5 \
-             out and dropped `temporarily-unavailable` from the register. Hand-transcribed, because \
-             the register is a comment block this test cannot parse. I recorded this as 18 before \
-             measuring it — the error was subtracting the pack codes from the old total instead of \
-             counting the merged register, so pin the COUNT OF WHAT IS THERE, never the arithmetic \
-             that should have produced it"
-        );
+        assert_eq!(CORE_D9.len(), 19);
         // EACH OF THE THREE ARMS BELOW WAS RUN TO FAILURE, 2026-11-29, because a green suite says
         // only that the split compiles. Breaks applied to BOTH `expected_fault` and `from_error`
         // together — changing the census alone fires the earlier `prob.code` equality and never
@@ -2882,6 +3009,7 @@ mod tests {
         let want_shapes: Vec<(Option<String>, bool, bool)> = vec![
             (Some("cardinality".to_string()), true, false),
             (Some("cycle".to_string()), false, false),
+            (Some("fidelity".to_string()), true, false),
             (Some("uniqueness".to_string()), true, true),
         ];
         assert_eq!(
@@ -3067,6 +3195,7 @@ mod tests {
         let rep = WireCapabilitiesRep {
             id: WireResourceId::well_known(CAPABILITIES_ID),
             r#type: CAPABILITIES_TYPE.to_string(),
+            authority: None,
             body: WireCapabilitiesDoc {
                 core: caps_to_wire(&core),
                 scope: WireScopeCapabilities::from_trait(&scope),
@@ -3075,7 +3204,7 @@ mod tests {
         };
         let json = serde_json::to_string(&rep).unwrap();
         assert!(json.contains(r#""id":{"id":"sys/capabilities"}"#), "{json}");
-        assert!(json.contains(r#""type":"core/capabilities""#), "{json}");
+        assert!(json.contains(r#""type":"capabilities""#), "{json}");
         assert!(json.contains(r#""body":{"#), "the advertisement rides in `body`: {json}");
         assert!(!json.contains("packs"), "absent packs is absent, not empty: {json}");
 
@@ -3108,7 +3237,7 @@ mod tests {
         use p::*;
         let core = vec![
             PrimitiveCapabilities::Get(GetCaps { selector: true }),
-            PrimitiveCapabilities::Put(PutCaps { if_match: true, if_none_match: true, precondition: true }),
+            PrimitiveCapabilities::Put(PutCaps { if_match: true, if_none_match: true, precondition: true, revive: true }),
             PrimitiveCapabilities::Delete(DeleteCaps { if_match: false, precondition: true }),
         ];
         let scope = ScopeCapabilities {
@@ -3163,7 +3292,7 @@ mod tests {
                 op: p::CompareOp::Eq,
                 value: raw(r#""open""#),
             },
-            p::ListCondition::IsType { r#type: p::RelativeId("issue".into()), exact: false },
+            p::ListCondition::IsType { r#type: p::TypeRef::bare("issue"), r#match: p::TypeMatch::IsA },
             p::ListCondition::Has { field: p::FieldPath(vec!["metadata".into(), "src".into()]) },
         ]);
         let encoded = filter_to_json(&f);
@@ -3177,14 +3306,34 @@ mod tests {
             other => panic!("expected Compare, got {other:?}"),
         }
         match &back.0[1] {
-            p::ListCondition::IsType { r#type, exact } => {
-                assert_eq!(r#type.0, "issue");
-                assert!(!exact);
+            p::ListCondition::IsType { r#type, r#match } => {
+                assert_eq!(*r#type, p::TypeRef::bare("issue"));
+                assert_eq!(*r#match, p::TypeMatch::IsA);
             }
             other => panic!("expected IsType, got {other:?}"),
         }
         // A filter this peer cannot represent FAILS rather than silently widening.
         assert!(filter_from_json(r#"[{"kind":"compare","field":["a"],"op":"nonesuch","value":1}]"#).is_err());
+    }
+
+    #[test]
+    fn conditions_are_spelled_as_the_spec_spells_them() {
+        let spec = r#"[{"kind":"contains-any","field":["body","tags"],"values":["a"]},
+            {"kind":"is-type","type":{"type":"issue"}},
+            {"kind":"is-type","type":{"authority":{"scope":"uri","id":"https://example.test/t"},"type":"issue"},"match":"exact"}]"#;
+        let f = filter_from_json(spec).expect("the spec's shapes decode");
+        let encoded = filter_to_json(&f);
+        assert!(encoded.contains(r#""kind":"contains-any""#), "{encoded}");
+        assert!(encoded.contains(r#"{"kind":"is-type","type":{"type":"issue"},"match":"is-a"}"#), "{encoded}");
+        for old in [
+            r#"[{"kind":"containsAny","field":["body","tags"],"values":["a"]}]"#,
+            r#"[{"kind":"isType","type":"issue","exact":false}]"#,
+            r#"[{"kind":"is-type","type":"issue"}]"#,
+            r#"[{"kind":"is-type","type":{"type":"issue"},"exact":true}]"#,
+            r#"[{"kind":"is-type","type":{"type":"issue"},"match":"prefix"}]"#,
+        ] {
+            assert!(filter_from_json(old).is_err(), "{old}");
+        }
     }
 
     #[test]
@@ -3255,7 +3404,7 @@ mod tests {
     fn export_stream() -> Vec<p::ExportRecord> {
         vec![
             p::ExportRecord::Begin(p::ExportBegin {
-                cursor: p::Cursor(Bytes::from_static(b"cut-7")), partial: false }),
+                cursor: p::Cursor(Bytes::from_static(b"cut-7")), filtered: false, projected: false }),
             p::ExportRecord::Record(sample()),
             p::ExportRecord::End(p::ExportEnd { count: 1 }),
         ]

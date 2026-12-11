@@ -310,6 +310,7 @@ fn journal_touch(store: &Store, journal: &mut Vec<Undo>, key: &(String, String))
 /// Apply one write to the store in place (mutating real state so later writes in the same set see
 /// it — pg's in-transaction visibility). Any `Err` leaves `commit` to roll the whole set back.
 fn apply_one(store: &mut Store, scope_name: &str, w: &Write, txn: &str, journal: &mut Vec<Undo>) -> Result<ResourceId, BdpError> {
+    w.validate()?;
     match w {
         Write::Create { requested, body } => {
             let scope = scope_name.to_string();
@@ -375,8 +376,7 @@ fn apply_one(store: &mut Store, scope_name: &str, w: &Write, txn: &str, journal:
             //     or retired — is `IdentityTaken` (409), the same code as a `create` collision, which
             //     keeps one id-taken handler for the whole claiming path;
             //   * a BARE `put` TARGETS the resource, so a retired target is `Erased` (410) — the
-            //     same answer `get` gives, which is the distinction the write side previously could
-            //     not express at all (it collapsed into 409 and lost it).
+            //     same answer `get` gives — unless it carries `revive`, which brings it back.
             // Order matters: the guard is tested first, because under `ifAbsent` a tombstone is a
             // taken name rather than a gone resource.
             if guards.if_absent {
@@ -384,19 +384,15 @@ fn apply_one(store: &mut Store, scope_name: &str, w: &Write, txn: &str, journal:
                     return Err(BdpError::IdentityTaken(target.clone()));
                 }
             } else if let Some(h) = &head {
-                if h.op == "delete" {
-                    // Terminal deletion: a bare put over a retired id does not resurrect it. The
-                    // pre-0.2.3 code classified a tombstone head as a fresh "create" and revived the
-                    // identity; that was the resurrection vestige, and this is its replacement.
+                if h.op == "delete" && !guards.revive {
                     return Err(BdpError::Erased { id: target.clone(), at: Rev(h.rev.clone().into()) });
                 }
             }
             check_guards(&head, target, guards)?;
             // Rev requirement (Core main 6344d67d): a PUT whose result equals the current state
             // mints no revision and no event — return the current rev. Only reachable in the update
-            // case (a live head): `if_absent` with a head already returned 409 above, and a bare PUT
-            // over a tombstone returned 410, so a `Some(h)` here is a live resource.
-            if let Some(h) = &head {
+            // case (a live head): reviving a tombstone always mints.
+            if let Some(h) = head.as_ref().filter(|h| h.op != "delete") {
                 let (ts, ti) = authority_parts(body.authority.as_ref());
                 let new_kind = body.r#type.0.to_string();
                 if state_unchanged(
@@ -416,7 +412,10 @@ fn apply_one(store: &mut Store, scope_name: &str, w: &Write, txn: &str, journal:
             }
             let (op, prev, created_at) = match &head {
                 None => ("create", None, now_rfc3339()),
-                Some(h) => ("update", Some(h.rev.clone()), h.created_at.clone()),
+                Some(h) => {
+                    let op = if h.op == "delete" { "revive" } else { "update" };
+                    (op, Some(h.rev.clone()), h.created_at.clone())
+                }
             };
             journal_touch(store, journal, &(scope.clone(), id_s.clone()));
             let rev = Uuid::new_v4().to_string();
@@ -650,9 +649,7 @@ fn metadata_str(m: Option<&RawJson>) -> String {
 /// changes; a write that would leave the state unchanged mints no new revision (and produces no
 /// event)." STATE is everything the resource carries — type, authority, body AND metadata — not the
 /// body alone (a PUT that changes only metadata is a real change). Body and metadata are compared
-/// SEMANTICALLY as parsed JSON, which is order-insensitive here (no `preserve_order`), so a re-PUT
-/// of a representation re-serialized in a different key order is still unchanged; type and authority
-/// are the stored scalars. A caller that reaches this with `true` returns the CURRENT rev and
+/// as JSON values ([`bdp_jsonpatch::json_equal`]); type and authority are the stored scalars. A caller that reaches this with `true` returns the CURRENT rev and
 /// appends no row — so no changefeed event is minted either (E.9: a change record per resource per
 /// commit, "none for a no-change request"). This is the no-op side of the same rule that already
 /// makes a no-change delete mint nothing.
@@ -667,9 +664,8 @@ fn state_unchanged(
     if head.kind != new_kind || head.type_scope != *new_ts || head.type_id != *new_ti {
         return false;
     }
-    let as_val = |s: &str| serde_json::from_str::<serde_json::Value>(s).ok();
-    as_val(head.properties.as_deref().unwrap_or("{}")) == as_val(new_props)
-        && as_val(head.metadata.as_deref().unwrap_or("{}")) == as_val(new_meta)
+    bdp_jsonpatch::json_text_equal(head.properties.as_deref().unwrap_or("{}"), new_props)
+        && bdp_jsonpatch::json_text_equal(head.metadata.as_deref().unwrap_or("{}"), new_meta)
 }
 
 /// The 0.2.3 write guards, evaluated against the CURRENT head. Guards are preconditions: a failing
@@ -778,7 +774,11 @@ fn resource_from_row(scope: &Scope, id: &Id, row: &Row) -> Resource {
 fn provenance_of(row: &Row) -> Provenance {
     Provenance {
         principals: vec![],
-        inception: if row.op == "create" { Inception::Create } else { Inception::Unknown },
+        inception: match row.op.as_str() {
+            "create" => Inception::Create,
+            "revive" => Inception::Revive,
+            _ => Inception::Unknown,
+        },
         committed_at: Timestamp(row.committed_at.clone().into()),
         message: None,
         previous_revision: row.prev_rev.clone().map(|p| Rev(p.into())),
@@ -866,6 +866,9 @@ fn field_value(
         Some("id") => (&id_v, &segs[1..]),
         Some("authority") => {
             let a = authority_value(row);
+            if a.is_null() {
+                return None;
+            }
             return navigate(&a, &segs[1..]);
         }
         Some("type") => (&type_v, &segs[1..]),
@@ -888,8 +891,10 @@ fn field_value(
         // Absent (not `false`) on a live revision, matching `retired?: bool` on the wire — so
         // `missing ["retired"]` selects the live resources and `has` selects the tombstones.
         Some("retired") => {
-            let r = if tombstone { serde_json::Value::Bool(true) } else { serde_json::Value::Null };
-            return navigate(&r, &segs[1..]);
+            if !tombstone {
+                return None;
+            }
+            return navigate(&serde_json::Value::Bool(true), &segs[1..]);
         }
         // UNREACHABLE: every entry point calls `Filter::validate_roots` first, which faults 400 on
         // a non-member first segment. The arm returns `None` rather than falling back to
@@ -932,7 +937,14 @@ fn provenance_value(row: &Row) -> serde_json::Value {
     m.insert("principals".into(), serde_json::Value::Array(vec![]));
     m.insert(
         "inception".into(),
-        serde_json::Value::String(if row.op == "create" { "create" } else { "unknown" }.to_string()),
+        serde_json::Value::String(
+            match row.op.as_str() {
+                "create" => "create",
+                "revive" => "revive",
+                _ => "unknown",
+            }
+            .to_string(),
+        ),
     );
     m.insert("committedAt".into(), serde_json::Value::String(row.committed_at.clone()));
     if let Some(prev) = &row.prev_rev {
@@ -951,25 +963,37 @@ fn text_of(v: &serde_json::Value) -> Option<String> {
     }
 }
 
-/// The RHS text of a `Compare`/condition value (mirrors pg `json_scalar_text`).
-fn rhs_text(v: &RawJson) -> String {
-    match serde_json::from_slice::<serde_json::Value>(&v.0) {
-        Ok(serde_json::Value::String(s)) => s,
-        Ok(serde_json::Value::Null) => String::new(),
-        Ok(other) => other.to_string(),
-        Err(_) => String::from_utf8_lossy(&v.0).to_string(),
-    }
-}
-
-/// Does `row` satisfy one `ListCondition`? Mirrors pg's lowering: Compare/Matches use `#>>` text
-/// comparison; Has/Missing test presence; IsType is the kind-path prefix. An unadvertised kind is
-/// `InvalidParameter` (400, ea2495c6 + ae703386); an unwired sub-option (Glob/In) is `Unprocessable` —
+/// Does `row` satisfy one `ListCondition`? Mirrors pg's lowering: Compare is by JSON value, Matches
+/// reads text, Has/Missing test presence, IsType reads the type. An unadvertised kind is
+/// `InvalidParameter` (400, ea2495c6 + ae703386); an unwired sub-option (Glob) is `Unprocessable` —
 /// exactly as pg emits.
 /// One `ListCondition` against one row. Takes the ROW rather than loose pieces: seven of the nine
 /// addressable roots (#468) are not json docs at all, so a predicate that only ever saw
 /// `props`/`meta`/`kind`/`authority` could not reach `id`, `provenance`, `createdAt`,
 /// `storageClass` or `retired`. `props`/`meta` stay as parsed arguments so a multi-condition filter
 /// parses each row's json once rather than once per condition.
+/// How `lt`/`le`/`gt`/`ge` order two values: only within one JSON type (bdp#766). `None` is a
+/// no-match, which covers differing types, `null`, objects and arrays.
+fn same_type_order(a: &serde_json::Value, b: &serde_json::Value) -> Option<std::cmp::Ordering> {
+    use serde_json::Value as V;
+    match (a, b) {
+        (V::Number(x), V::Number(y)) => {
+            // Integers compare exactly; going through f64 would merge neighbours past 2^53.
+            let int = |n: &serde_json::Number| {
+                n.as_i64().map(i128::from).or_else(|| n.as_u64().map(i128::from))
+            };
+            match (int(x), int(y)) {
+                (Some(x), Some(y)) => Some(x.cmp(&y)),
+                _ => x.as_f64()?.partial_cmp(&y.as_f64()?),
+            }
+        }
+        // Byte order of UTF-8 is code point order.
+        (V::String(x), V::String(y)) => Some(x.cmp(y)),
+        (V::Bool(x), V::Bool(y)) => Some(x.cmp(y)),
+        _ => None,
+    }
+}
+
 fn matches_condition(
     row: &Row,
     props: &serde_json::Value,
@@ -978,20 +1002,24 @@ fn matches_condition(
 ) -> Result<bool, BdpError> {
     Ok(match cond {
         ListCondition::Compare { field, op, value } => {
-            let lhs = field_value(row, props, meta, field).and_then(|v| text_of(&v));
-            let lhs = match lhs {
-                Some(t) => t,
-                None => return Ok(false), // null LHS → SQL null → not matched
-            };
-            let rhs = rhs_text(value);
+            let operand: serde_json::Value = serde_json::from_slice(&value.0).map_err(|e| {
+                BdpError::InvalidParameter {
+                    param: "where".into(),
+                    detail: format!("the comparison value is not JSON: {e}"),
+                }
+            })?;
+            let Some(found) = field_value(row, props, meta, field) else { return Ok(false) };
+            let equals = |v: &serde_json::Value| bdp_jsonpatch::json_equal(&found, v);
+            let order = || same_type_order(&found, &operand);
+            // `eq`, `ne` and `in` compare by JSON value: `1` is not `"1"`, and `1` is `1.0`.
             match op {
-                CompareOp::Eq => lhs == rhs,
-                CompareOp::Ne => lhs != rhs,
-                CompareOp::Lt => lhs < rhs,
-                CompareOp::Le => lhs <= rhs,
-                CompareOp::Gt => lhs > rhs,
-                CompareOp::Ge => lhs >= rhs,
-                CompareOp::In => return Err(BdpError::Unprocessable("list: `in` not wired".into())),
+                CompareOp::Eq => equals(&operand),
+                CompareOp::Ne => !equals(&operand),
+                CompareOp::In => operand.as_array().is_some_and(|set| set.iter().any(equals)),
+                CompareOp::Lt => order().is_some_and(|o| o.is_lt()),
+                CompareOp::Le => order().is_some_and(|o| o.is_le()),
+                CompareOp::Gt => order().is_some_and(|o| o.is_gt()),
+                CompareOp::Ge => order().is_some_and(|o| o.is_ge()),
             }
         }
         ListCondition::Matches { field, pattern, using } => {
@@ -1005,17 +1033,23 @@ fn matches_condition(
                 MatchKind::Glob => return Err(BdpError::Unprocessable("list: glob match not wired".into())),
             }
         }
-        ListCondition::Has { field } => {
-            matches!(field_value(row, props, meta, field).and_then(|v| text_of(&v)), Some(t) if !t.is_empty())
-        }
-        ListCondition::Missing { field } => field_value(row, props, meta, field).and_then(|v| text_of(&v)).is_none(),
-        ListCondition::IsType { r#type, exact } => {
-            let t = &r#type.0;
-            if *exact {
-                row.kind == *t
-            } else {
-                row.kind == *t || row.kind.starts_with(&format!("{t}/"))
+        // A member holding `null` or `""` is present.
+        ListCondition::Has { field } => field_value(row, props, meta, field).is_some(),
+        ListCondition::Missing { field } => field_value(row, props, meta, field).is_none(),
+        ListCondition::Not { condition } => !matches_condition(row, props, meta, condition)?,
+        ListCondition::ServedFrom { base, condition } => {
+            let mut served = row.clone();
+            if served.type_id.as_deref().is_some_and(|id| !id.is_empty()) {
+                served.type_scope = Some(served_scope(row.type_scope.as_deref(), base).to_string());
             }
+            matches_condition(&served, props, meta, condition)?
+        }
+        ListCondition::IsType { r#type, r#match } => {
+            let ad_hoc = row.type_id.as_deref().unwrap_or("").is_empty();
+            let same_authority = r#type.authority.as_ref().map_or(true, |want| {
+                !ad_hoc && (row.type_scope.clone(), row.type_id.clone()) == ref_parts(want)
+            });
+            same_authority && r#type.matches_path(&row.kind, ad_hoc, *r#match)
         }
         // a condition KIND beyond the advertised set (Compare/Matches/Has/Missing/IsType) is
         // OUT OF VOCABULARY, not over a bound — 400 `invalid-parameter` (ea2495c6 + ae703386), not
@@ -1343,6 +1377,7 @@ impl BdpScope for InMemScope {
                 if_match: true,
                 if_none_match: true,
                 precondition: true,
+                revive: true,
             }),
             PrimitiveCapabilities::Patch(PatchCaps {
                 if_match: true,
@@ -1369,6 +1404,7 @@ impl BdpScope for InMemScope {
                     ConditionKind::Has,
                     ConditionKind::Missing,
                     ConditionKind::IsType,
+                    ConditionKind::Not,
                 ],
                 selector: false,
                 sort: false,
@@ -1667,7 +1703,9 @@ impl BdpScope for InMemScope {
             let subject = ResourceId::pinned(scope_du.clone(), Id(row.id.clone().into()), Rev(row.rev.clone().into()));
             let kind_k = Kind(row.kind.clone().into());
             let op = match row.op.as_str() {
-                "create" => ChangeOp::Create,
+                // A revive is a create to a consumer that dropped the resource on delete;
+                // `inception: revive` tells the two apart.
+                "create" | "revive" => ChangeOp::Create,
                 "delete" => ChangeOp::Delete,
                 _ => ChangeOp::Update,
             };
@@ -1729,6 +1767,7 @@ impl BdpScope for InMemScope {
     /// not that a caller could ask for the next.
     async fn revisions(&self, resource: &ResourceId, selector: Option<&Selector>, page: Page)
         -> Result<BdpResult<Vec<Resource>>, BdpError> {
+        resource.require_unpinned("resource")?;
         // `from` is pull-only (#470): a snapshot read refuses it rather than resuming by it.
         page.reject_from("revisions")?;
         // A SELECTOR IS REFUSED, NOT IGNORED (bdp-rs#5). `RevisionsCaps` is empty, so no
@@ -1834,14 +1873,15 @@ impl BdpScope for InMemScope {
         // name an addressable root. Faults `invalid-parameter` rather than silently
         // no-matching or falling through to the body.
         filter.validate_roots()?;
-        let partial = export_projection(filter, selector, revisions)?;
+        let (filtered, projected) = export_projection(filter, selector, revisions)?;
         // THEN the capability: a selector is REFUSED, not ignored. This scope advertises
-        // `selector: false`, and an ignored `select` would make the `partial` label above assert a
+        // `selector: false`, and an ignored `select` would make the `projected` label above assert a
         // projection that never happened. Mirrors what `changes` already does.
         reject_unsupported_selector(SelectorSite::Export, selector, &self.capabilities())?;
         let mut out = vec![ExportRecord::Begin(ExportBegin {
             cursor: Cursor(Bytes::from(cur_ord.to_string().into_bytes())),
-            partial,
+            filtered,
+            projected,
         })];
         // AN UNFILTERED HISTORY EXPORT ENUMERATES FROM THE LOG, not from `list`, and that is the
         // difference between a backup and a backup of the survivors. `list` returns LIVE
@@ -1949,9 +1989,8 @@ impl BdpScope for InMemScope {
     ///     invention, so this declines until the semantics are specified.
     async fn import(&self, records: &[ExportRecord], strategy: ImportStrategy)
         -> Result<BdpResult<ImportAck>, BdpError> {
-        // By ruling: a labelled (`partial`) export is not a restore source. The shared
-        // rule, so the three backends cannot drift.
-        reject_partial_restore(records)?;
+        // A projected stream is refused before anything is applied.
+        reject_projected_restore(records)?;
         if strategy.id_root.is_some() {
             // `idRoot` is a caller field this scope does not offer. No smaller stream succeeds —
             // the caller drops `idRoot` — so 400 `invalid-parameter`, not 422 (ea2495c6 + ae703386, PR #460).
@@ -2011,6 +2050,17 @@ impl BdpScope for InMemScope {
             let ExportRecord::Record(res) = rec else { continue };
             ordinal += 1;
             let ord = Ordinal(ordinal);
+            let id = res.id.id.0.to_string();
+            // A live record over a retired id is rejected on its own, and the load goes on.
+            if res.retired != Some(true)
+                && self.store.read().unwrap().head(&self.scope_name, &id).is_some_and(|h| h.op == "delete")
+            {
+                let target = ResourceId::head(scope_du.clone(), res.id.id.clone());
+                let (result, conflict) = ImportConflict::retired(ord, target);
+                results.push(result);
+                tallies.conflicts.push(conflict);
+                continue;
+            }
             if strategy.dedup {
                 let present = {
                     let store = self.store.read().unwrap();

@@ -336,7 +336,7 @@ fn target_for(id: &p::Id, rev: Option<&p::Rev>) -> String {
     }
 }
 
-/// Render the guards onto the request line: two headers and a query parameter, never the body.
+/// Render the guards onto the request line: headers and query parameters, never the body.
 /// Returns `(extra headers, query suffix)`.
 fn guards_onto_request(guards: &p::Guards) -> (Vec<(String, String)>, String) {
     let mut headers = Vec::new();
@@ -347,10 +347,14 @@ fn guards_onto_request(guards: &p::Guards) -> (Vec<(String, String)>, String) {
     if guards.if_absent {
         headers.push(("if-none-match".into(), "*".into()));
     }
-    let query = match &guards.precondition {
-        Some(f) => format!("?precondition={}", pct_encode(&crate::wire::filter_to_json(f))),
-        None => String::new(),
-    };
+    let mut params = Vec::new();
+    if let Some(f) = &guards.precondition {
+        params.push(format!("precondition={}", pct_encode(&crate::wire::filter_to_json(f))));
+    }
+    if guards.revive {
+        params.push("revive=true".to_string());
+    }
+    let query = if params.is_empty() { String::new() } else { format!("?{}", params.join("&")) };
     (headers, query)
 }
 
@@ -458,6 +462,10 @@ fn error_from(status: u16, body: &[u8], rid: &p::ResourceId) -> p::BdpError {
                     family: String::new(),
                     from: rid.clone(),
                     to: rid.clone(),
+                }),
+                Some("fidelity") => p::BdpError::Conflict(p::ConstraintViolation::Fidelity {
+                    property: pb.property.clone().unwrap_or_default(),
+                    detail,
                 }),
                 other => p::BdpError::Conflict(p::ConstraintViolation::Cardinality {
                     fromprop: pb.property.clone().unwrap_or_default(),
@@ -674,6 +682,8 @@ impl BdpScope for RemoteScope {
         filter: Option<&p::Filter>,
         selector: Option<&p::Selector>,
     ) -> Result<p::BdpResult<Vec<p::RawJson>>, p::BdpError> {
+        // The URL cannot carry a `rev`, so it is refused here rather than dropped.
+        channel.require_unpinned("channel")?;
         // NO LOCAL REFUSAL. This scope advertises `pull`, so answering `not_implemented` for a
         // channel it does not hold would contradict its own capability record (core.lumen:1611 —
         // a primitive is supported iff its capability is present). The channel is a resource, so
@@ -731,6 +741,7 @@ impl BdpScope for RemoteScope {
         selector: Option<&p::Selector>,
         page: p::Page,
     ) -> Result<p::BdpResult<Vec<p::Resource>>, p::BdpError> {
+        resource.require_unpinned("resource")?;
         if selector.is_some() {
             // Matches the server's answer for the same request (ea2495c6 + ae703386; core.lumen:1457) so a
             // RemoteScope and a local scope refuse identically — the symmetry this crate exists
@@ -907,6 +918,7 @@ impl BdpScope for RemoteScope {
         body: p::CreateBody,
         guards: p::Guards,
     ) -> Result<p::BdpResult<p::ResourceId>, p::BdpError> {
+        target.require_unpinned("resource")?;
         let payload = serde_json::to_vec(&WireCreateBody::from_trait(&body)).unwrap();
         let (mut headers, query) = guards_onto_request(&guards);
         headers.push(("content-type".into(), "application/json".into()));
@@ -927,6 +939,7 @@ impl BdpScope for RemoteScope {
         patch: p::JsonPatch,
         guards: p::Guards,
     ) -> Result<p::BdpResult<p::ResourceId>, p::BdpError> {
+        target.require_unpinned("resource")?;
         let (mut headers, query) = guards_onto_request(&guards);
         // REQUIRED for a direct patch: a different media type is a 415, never a silent merge-patch.
         headers.push(("content-type".into(), JSON_PATCH_MEDIA_TYPE.into()));
@@ -946,6 +959,7 @@ impl BdpScope for RemoteScope {
         target: p::ResourceId,
         guards: p::Guards,
     ) -> Result<p::BdpResult<p::ResourceId>, p::BdpError> {
+        target.require_unpinned("resource")?;
         let (headers, query) = guards_onto_request(&guards);
         let t = format!("{}{query}", id_target(&target.id.0));
         let resp = self.request("DELETE", &t, headers, vec![]).await?;
@@ -1134,6 +1148,18 @@ mod tests {
 
     fn rid() -> p::ResourceId {
         p::ResourceId::head(p::Scope::This, p::Id(Arc::from("x")))
+    }
+
+    /// A 5xx from a proxy or gateway need not be a `Problem` (bdp#615). It must read as a
+    /// transport failure, never as a protocol outcome.
+    #[test]
+    fn a_5xx_that_is_not_a_problem_is_a_backend_failure() {
+        for status in [500, 502, 503, 504] {
+            for body in [&b"<html>Bad Gateway</html>"[..], b"", br#"{"error":"upstream"}"#] {
+                let got = error_from(status, body, &rid());
+                assert!(matches!(got, p::BdpError::Backend(_)), "{status}: {got:?}");
+            }
+        }
     }
 
     /// Serialize through the REAL producer. A hand-built problem body drifts from `WireProblem`'s

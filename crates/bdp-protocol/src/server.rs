@@ -203,7 +203,7 @@ impl<S: BdpScope> Server<S> {
         match crate::route::parse(&req.method, &req.raw_path) {
             // ---- the discovery floor ----
             Route::ServiceDescriptor => self.do_descriptor(),
-            Route::Capabilities => self.do_capabilities(),
+            Route::Capabilities => self.do_capabilities(&req),
             Route::OpenApi => self.do_openapi(),
 
             // ---- the id space ----
@@ -220,7 +220,7 @@ impl<S: BdpScope> Server<S> {
             Route::Import => self.do_import(&req).await,
 
             // ---- the changefeed channel ----
-            Route::ChangefeedDescriptor => self.do_changefeed_descriptor(),
+            Route::ChangefeedDescriptor => self.do_changefeed_descriptor(&req),
             Route::Pull(channel) => self.do_pull(&req, &channel).await,
             Route::Push => not_offered("push is not offered by this binding"),
 
@@ -409,9 +409,7 @@ impl<S: BdpScope> Server<S> {
         // verified against the text here.
         let desc = WireServiceDescriptor {
             version: BDP_VERSION.to_string(),
-            // No build provenance to report: this binding is not stamped with a spec commit. The
-            // field exists so provenance need never be smuggled into `version`.
-            revision: None,
+            revision: Some(crate::wire::SPEC_REVISION.to_string()),
             scope: None,
             base: self.public_base.clone(),
             links: crate::wire::WireServiceLinks {
@@ -440,10 +438,18 @@ impl<S: BdpScope> Server<S> {
         HttpResponse::json(200, body).header("link", &link)
     }
 
+    /// A `Filter` from the query string, if the request carries one under `name`.
+    fn filter_param(&self, req: &HttpRequest, name: &str) -> Result<Option<p::Filter>, HttpResponse> {
+        let Some(s) = req.query.get(name) else { return Ok(None) };
+        let mut filter = crate::wire::filter_from_json(s).map_err(|e| bad_param(name, &e))?;
+        localize_filter(&mut filter, &self.scope_base(req));
+        Ok(Some(filter))
+    }
+
     /// `GET /sys/capabilities` — the scope's live capabilities, as a `get` on a bead would read
     /// them. Advertising the wrapped scope's REAL set is what makes advertised⟹implemented
     /// checkable, and what lets a `RemoteScope` proxy instead of guess.
-    fn do_capabilities(&self) -> HttpResponse {
+    fn do_capabilities(&self, req: &HttpRequest) -> HttpResponse {
         // TWO LEVELS, per core.lumen#Capabilities: the per-primitive set under `core`, and the
         // scope-wide traits under `scope`. The scope half is what tells a client whether to expect
         // pinned refs and whether a retired id is 410 or 404 — facts it must read EVERY answer
@@ -486,9 +492,10 @@ impl<S: BdpScope> Server<S> {
         let rep = crate::wire::WireCapabilitiesRep {
             id: crate::wire::WireResourceId::well_known(crate::wire::CAPABILITIES_ID),
             r#type: crate::wire::CAPABILITIES_TYPE.to_string(),
+            authority: Some(crate::wire::core_authority()),
             body: doc,
         };
-        HttpResponse::json(200, serde_json::to_vec(&rep).unwrap())
+        intrinsic_show(req, serde_json::to_value(&rep).unwrap())
     }
 
     /// `GET /sys/changes` — a `get` of the changefeed's DESCRIPTOR, the `rep<Channel>` the spec
@@ -501,27 +508,28 @@ impl<S: BdpScope> Server<S> {
     /// without one has no channel there, so 404, the same answer `/sys/changes/-/pull` would give.
     ///
     /// READINGS (each recorded in the PR, none settled by the spec):
-    /// * `memberName` is `sys/changes`, the channel's path in the scope's namespace; there is no
-    ///   `packageAuthority` (the core authority has no URL this binding could cite). The envelope
-    ///   omits `authority` for the same reason, as `/sys/capabilities` does.
+    /// * `memberName` is `sys/changes`, the channel's path in the scope's namespace. Both
+    ///   `packageAuthority` and the envelope `authority` are the core authority (bdp#768).
     /// * `pullSchema` names core's `ChangeEvent` through the `JsonType` escape by URL (core.schema.json
     ///   pinned at the bdp commit this binding implements), because a structural `BeadSchema` for
     ///   ChangeEvent would be invented here and `Ref` is `ref<T>`, not a type citation.
     /// * `retention` is `forever`: no store here trims its feed (their `cursor-expired` is an
     ///   unknown cursor, not a floor). `cardinality` is `broadcast`: every reader sees every event.
-    fn do_changefeed_descriptor(&self) -> HttpResponse {
-        let offers_feed = self
-            .scope
-            .capabilities()
-            .iter()
-            .any(|c| matches!(c, p::PrimitiveCapabilities::Pull(_) | p::PrimitiveCapabilities::Changes(_)));
-        if !offers_feed {
+    fn do_changefeed_descriptor(&self, req: &HttpRequest) -> HttpResponse {
+        if !self.offers_feed() {
             return problem_response(&p::BdpError::NotFound(p::ResourceId::head(
                 p::Scope::This,
                 p::Id(p::CHANGEFEED_ID.into()),
             )));
         }
-        HttpResponse::json(200, serde_json::to_vec(&changefeed_descriptor()).unwrap())
+        intrinsic_show(req, changefeed_descriptor())
+    }
+
+    fn offers_feed(&self) -> bool {
+        self.scope
+            .capabilities()
+            .iter()
+            .any(|c| matches!(c, p::PrimitiveCapabilities::Pull(_) | p::PrimitiveCapabilities::Changes(_)))
     }
 
     /// `GET /bdp/openapi` — the static contract. This binding does not ship the generated document
@@ -575,6 +583,9 @@ impl<S: BdpScope> Server<S> {
     // ---- reads ------------------------------------------------------------------
 
     async fn do_get(&self, req: &HttpRequest, id: &str) -> HttpResponse {
+        if let Some(refused) = refuse_selector(req, "show") {
+            return refused;
+        }
         let rid = resource_id_from(id, req.query.get("revision").map(|s| s.as_str()));
         match self.scope.get(&rid, None).await {
             Ok(res) if res.not_implemented => not_offered("get is not implemented by this scope"),
@@ -582,7 +593,7 @@ impl<S: BdpScope> Server<S> {
                 let protocol = res.protocol.clone();
                 match res.value {
                     Some(rep) => {
-                        let wire = WireRep::from_trait(&rep);
+                        let wire = WireRep::from_trait(&rep).served_from(&self.scope_base(req));
                         let body = serde_json::to_vec(&wire).unwrap();
                         let mut r = attach(HttpResponse::json(200, body), &protocol);
                         // The representation carries its own rev; surface it as the read's
@@ -610,14 +621,8 @@ impl<S: BdpScope> Server<S> {
     /// REFUSED rather than dropped, and so is a resume point, which `enumerate` does not take:
     /// ignoring `after` would answer page one again with a 200.
     async fn do_list(&self, req: &HttpRequest) -> HttpResponse {
-        for k in ["select", "include", "omit", "expand"] {
-            if req.query.contains_key(k) {
-                return bad_param(
-                    k,
-                    "this scope advertises no selector on `enumerate`, so it refuses a projection \
-                     rather than returning unprojected bodies as if none had been asked for",
-                );
-            }
+        if let Some(refused) = refuse_selector(req, "enumerate") {
+            return refused;
         }
         if req.query.contains_key("sort") {
             return bad_param(
@@ -635,12 +640,9 @@ impl<S: BdpScope> Server<S> {
                 );
             }
         }
-        let filter = match req.query.get("where") {
-            Some(s) => match crate::wire::filter_from_json(s) {
-                Ok(f) => f,
-                Err(e) => return bad_param("where", &e),
-            },
-            None => p::Filter::default(),
+        let filter = match self.filter_param(req, "where") {
+            Ok(f) => f.unwrap_or_default(),
+            Err(resp) => return resp,
         };
         let limit = match page_from_query(req) {
             Ok(pg) => pg.limit,
@@ -663,7 +665,8 @@ impl<S: BdpScope> Server<S> {
                 Ok(res) => {
                     let reps = res.value.unwrap_or_default();
                     let empty = reps.is_empty();
-                    values.extend(reps.iter().map(wire_value));
+                    let base = self.scope_base(req);
+                    values.extend(reps.iter().map(|r| wire_value(r, &base)));
                     match res.protocol.cursor {
                         // An empty window that still carries a cursor would loop for ever.
                         Some(c) if !empty && res.protocol.head != Some(true) => after = Some(c),
@@ -723,7 +726,7 @@ impl<S: BdpScope> Server<S> {
     fn pull_opened(&self, req: &HttpRequest, channel: &str) -> Option<HttpResponse> {
         let table = self.channels.lock().unwrap();
         let (serial, values) = table.by_id.get(channel)?;
-        for k in ["from", "where", "select"] {
+        for k in ["from", "where", "select", "include", "omit", "expand"] {
             if req.query.contains_key(k) {
                 return Some(bad_param(
                     k,
@@ -793,24 +796,12 @@ impl<S: BdpScope> Server<S> {
     /// store ignored a selector it was handed, and the binding ignored one it was never going to
     /// hand on. `export` and `revisions` already refuse here; this makes the three consistent.
     async fn do_changes(&self, req: &HttpRequest) -> HttpResponse {
-        if req.query.contains_key("select") {
-            // Class 1, advertised-false: `ChangesCaps.selector` exists and every backend here
-            // advertises it `false`, so 400 `invalid-parameter` (ea2495c6 + ae703386). The defect
-            // is that this is HARDCODED rather than read from that field — see the trait sites.
-            // `changes` is also not one of core.lumen's 13 operationIds, and `ChangesCaps` mirrors
-            // `PullCaps` field-for-field while no backend advertises `Pull`; that naming question
-            // is for the spec and does not change the status.
-            return bad_param(
-                "select",
-                "this changefeed does not support `select`; re-send without it",
-            );
+        if let Some(refused) = refuse_selector(req, "pull") {
+            return refused;
         }
-        let filter = match req.query.get("where") {
-            Some(s) => match crate::wire::filter_from_json(s) {
-                Ok(f) => Some(f),
-                Err(e) => return bad_param("where", &e),
-            },
-            None => None,
+        let filter = match self.filter_param(req, "where") {
+            Ok(f) => f,
+            Err(resp) => return resp,
         };
         let page = match page_from_query(req) {
             Ok(pg) => pg,
@@ -854,7 +845,11 @@ impl<S: BdpScope> Server<S> {
             Ok(res) if res.not_implemented => not_offered("the changefeed is not implemented by this scope"),
             Ok(res) => {
                 let evs = res.value.unwrap_or_default();
-                let wire: Vec<WireChangeEvent> = evs.iter().map(WireChangeEvent::from_trait).collect();
+                let base = self.scope_base(req);
+                let wire: Vec<WireChangeEvent> = evs
+                    .iter()
+                    .map(|e| WireChangeEvent::from_trait(e).served_from(&base))
+                    .collect();
                 changefeed_page(wire, &res.protocol)
             }
             Err(e) => problem_response(&e),
@@ -886,7 +881,7 @@ impl<S: BdpScope> Server<S> {
                     415,
                     WireProblem::of(
                         415,
-                        "invalid-parameter",
+                        "unsupported-media-type",
                         "Unsupported media type for import",
                         Some(format!(
                             "the import body is the export stream and rc2 fixes its type as {}; got {}",
@@ -935,10 +930,16 @@ impl<S: BdpScope> Server<S> {
             Ok(st) => st,
             Err(e) => return bad_param("strategy", &e),
         };
-        let records = match crate::wire::export_from_jsonl(&req.body) {
+        let mut records = match crate::wire::export_from_jsonl(&req.body) {
             Ok(r) => r,
             Err(e) => return malformed(&format!("bad import stream: {e}")),
         };
+        let base = self.scope_base(req);
+        for record in &mut records {
+            if let p::ExportRecord::Record(res) = record {
+                localize_authority(&mut res.authority, &base);
+            }
+        }
         match self.scope.import(&records, strategy).await {
             Ok(res) if res.not_implemented => {
                 not_offered("import of this stream is not implemented by this scope")
@@ -989,11 +990,12 @@ impl<S: BdpScope> Server<S> {
     /// absent; a peer measured the signature and called it declared. Both readings were right about
     /// their own artefact, which is why neither of us caught it alone.
     async fn do_revisions(&self, req: &HttpRequest, id: &str) -> HttpResponse {
-        if req.query.contains_key("select") {
-            // `RevisionsCaps.selector` is `false` (not advertised), so a selector is refused: 400
-            // `invalid-parameter` (ea2495c6 + ae703386, PR #460; core.lumen:1457). `revisions` declares
-            // [400,404] and never 422, so the old code answered an undeclared status.
-            return bad_param("select", "this scope does not advertise a selector on revisions");
+        // An intrinsic resource keeps no history (bdp#695).
+        if id == crate::wire::CAPABILITIES_ID || (id == p::CHANGEFEED_ID && self.offers_feed()) {
+            return bad_param("resource", "an intrinsic resource keeps no revisions");
+        }
+        if let Some(refused) = refuse_selector(req, "revisions") {
+            return refused;
         }
         for k in ["after", "from"] {
             if req.query.contains_key(k) {
@@ -1022,7 +1024,8 @@ impl<S: BdpScope> Server<S> {
                 Ok(res) => {
                     let reps = res.value.unwrap_or_default();
                     let empty = reps.is_empty();
-                    values.extend(reps.iter().map(wire_value));
+                    let base = self.scope_base(req);
+                    values.extend(reps.iter().map(|r| wire_value(r, &base)));
                     match res.protocol.cursor {
                         Some(c) if !empty && res.protocol.head != Some(true) => after = Some(c),
                         _ => break,
@@ -1050,21 +1053,12 @@ impl<S: BdpScope> Server<S> {
     /// `reject_unsupported_selector` already answered 400, so the two layers disagreed on the
     /// same request.
     async fn do_export(&self, req: &HttpRequest) -> HttpResponse {
-        let filter = match req.query.get("where") {
-            Some(s) => match crate::wire::filter_from_json(s) {
-                Ok(f) => f,
-                Err(e) => return bad_param("where", &e),
-            },
-            None => p::Filter::default(),
+        let filter = match self.filter_param(req, "where") {
+            Ok(f) => f.unwrap_or_default(),
+            Err(resp) => return resp,
         };
-        if req.query.contains_key("select") {
-            // #461 set export's selector refusal at 400 `invalid-parameter` in
-            // `reject_unsupported_selector`; this binding still answered 422, so the two layers
-            // disagreed on the same request. core.lumen:1457 is normative for it.
-            return bad_param(
-                "select",
-                "this scope does not advertise a selector on export; re-send without `select`",
-            );
+        if let Some(refused) = refuse_selector(req, "export") {
+            return refused;
         }
         let revisions = match req.query.get("revisions").map(|s| s.as_str()) {
             None => false,
@@ -1388,7 +1382,9 @@ impl<S: BdpScope> Server<S> {
                 return resp;
             }
         }
-        match self.scope.create(proposed, body.into_trait()).await {
+        let mut body = body.into_trait();
+        localize_authority(&mut body.authority, &self.scope_base(req));
+        match self.scope.create(proposed, body).await {
             Ok(res) if res.not_implemented => not_offered("create is not implemented by this scope"),
             Ok(res) => match res.value.as_ref() {
                 Some(reference) => {
@@ -1456,12 +1452,14 @@ impl<S: BdpScope> Server<S> {
                 ));
             }
         }
-        let guards = match guards_from(req, true) {
+        let guards = match guards_from(req, true, &self.scope_base(req)) {
             Ok(g) => g,
             Err(resp) => return resp,
         };
         let target = resource_id_from(id, None);
-        match self.scope.put(target, body.into_trait(), guards).await {
+        let mut body = body.into_trait();
+        localize_authority(&mut body.authority, &self.scope_base(req));
+        match self.scope.put(target, body, guards).await {
             Ok(res) if res.not_implemented => not_offered("put is not implemented by this scope"),
             Ok(res) => write_ok(&res),
             Err(e) => problem_response(&e),
@@ -1484,7 +1482,7 @@ impl<S: BdpScope> Server<S> {
                     415,
                     WireProblem::of(
                         415,
-                        "invalid-parameter",
+                        "unsupported-media-type",
                         "Unsupported media type for patch",
                         Some(format!(
                             "a direct patch body must be {JSON_PATCH_MEDIA_TYPE}, got {}",
@@ -1494,7 +1492,7 @@ impl<S: BdpScope> Server<S> {
                 )
             }
         }
-        let guards = match guards_from(req, false) {
+        let guards = match guards_from(req, false, &self.scope_base(req)) {
             Ok(g) => g,
             Err(resp) => return resp,
         };
@@ -1521,7 +1519,7 @@ impl<S: BdpScope> Server<S> {
         {
             return resp;
         }
-        let guards = match guards_from(req, false) {
+        let guards = match guards_from(req, false, &self.scope_base(req)) {
             Ok(g) => g,
             Err(resp) => return resp,
         };
@@ -1620,9 +1618,121 @@ fn vary_on_transport(resp: HttpResponse) -> HttpResponse {
     resp.header("Vary", "transport, Accept")
 }
 
+/// An authority naming this scope, by its own URL or by a bare scope id, is stored in the relative
+/// form, so that writing back what a read served changes nothing.
+fn localize_authority(authority: &mut Option<p::ResourceId>, base: &str) {
+    if let Some(a) = authority {
+        let ours = matches!(&a.scope, p::Scope::Named(n) if !base.is_empty()
+            && (!p::is_absolute_uri(&n.0)
+                || n.0.trim_end_matches('/') == base.trim_end_matches('/')));
+        if ours {
+            a.scope = p::Scope::This;
+        }
+    }
+}
+
+/// Makes a filter that arrived over the wire mean what the client meant, whatever form the store
+/// keeps an authority in (bdp#794). A condition on the `authority` member compares what a read
+/// serves; an `is-type` authority is matched in the stored form.
+fn localize_filter(filter: &mut p::Filter, base: &str) {
+    filter.0 = std::mem::take(&mut filter.0)
+        .into_iter()
+        .map(|mut condition| {
+            let on_authority =
+                condition.field().and_then(|f| f.0.first()).is_some_and(|root| root == "authority");
+            if on_authority && !base.is_empty() {
+                resolve_authority_operand(&mut condition, base);
+                return p::ListCondition::ServedFrom {
+                    base: base.to_string(),
+                    condition: Box::new(condition),
+                };
+            }
+            localize_is_type(&mut condition, base);
+            condition
+        })
+        .collect();
+}
+
+fn localize_is_type(condition: &mut p::ListCondition, base: &str) {
+    match condition {
+        p::ListCondition::Not { condition } => localize_is_type(condition, base),
+        p::ListCondition::IsType { r#type, .. } => localize_authority(&mut r#type.authority, base),
+        _ => {}
+    }
+}
+
+/// Resolves a value compared with `authority`, or with `authority.scope`, against this scope: one
+/// with no scope, or a bare scope id, names this scope. An absolute one is left exactly as written.
+fn resolve_authority_operand(condition: &mut p::ListCondition, base: &str) {
+    use serde_json::Value;
+    match condition {
+        p::ListCondition::Not { condition } => resolve_authority_operand(condition, base),
+        p::ListCondition::Compare { field, op, value }
+            if matches!(op, p::CompareOp::Eq | p::CompareOp::Ne | p::CompareOp::In) =>
+        {
+            let Ok(mut operand) = serde_json::from_slice::<Value>(&value.0) else { return };
+            let member = field.0.get(1).map(String::as_str);
+            let resolve = |v: &mut Value| match (member, v) {
+                (None, Value::Object(a)) if a.contains_key("id") => {
+                    let scope = p::served_scope(a.get("scope").and_then(Value::as_str), base);
+                    let scope = scope.to_string();
+                    a.insert("scope".into(), scope.into());
+                }
+                (Some("scope"), Value::String(s)) => *s = p::served_scope(Some(s), base).to_string(),
+                _ => {}
+            };
+            match (*op, &mut operand) {
+                (p::CompareOp::In, Value::Array(set)) => set.iter_mut().for_each(resolve),
+                (_, one) => resolve(one),
+            }
+            *value = p::RawJson(operand.to_string().into_bytes().into());
+        }
+        _ => {}
+    }
+}
+
+/// Refuses every selector parameter: no read here advertises a selector, and a projection is never
+/// ignored (bdp#743). So no `expand` name is accepted, known or unknown (bdp#767).
+fn refuse_selector(req: &HttpRequest, op: &str) -> Option<HttpResponse> {
+    let k = ["select", "include", "omit", "expand"]
+        .into_iter()
+        .find(|k| req.query.contains_key(*k))?;
+    Some(bad_param(k, &format!("this scope advertises no selector on `{op}`; re-send without `{k}`")))
+}
+
+/// `show` of an intrinsic resource (core.lumen#StorageClass, bdp#695). Its `id.rev` is a validator
+/// derived from its content, for conditional reads. It is not a revision, so it cannot be pinned.
+fn intrinsic_show(req: &HttpRequest, mut rep: serde_json::Value) -> HttpResponse {
+    if let Some(refused) = refuse_selector(req, "show") {
+        return refused;
+    }
+    if req.query.contains_key("revision") {
+        return bad_param("revision", "an intrinsic resource keeps no revisions; read it unpinned");
+    }
+    let rev = content_validator(&serde_json::to_vec(&rep).unwrap());
+    let tag = format!("\"{rev}\"");
+    let unchanged = req
+        .header("if-none-match")
+        .is_some_and(|v| v.split(',').any(|t| t.trim() == tag));
+    if unchanged {
+        return HttpResponse::new(304).header("ETag", &tag);
+    }
+    rep["id"]["rev"] = rev.into();
+    HttpResponse::json(200, serde_json::to_vec(&rep).unwrap()).header("ETag", &tag)
+}
+
+/// FNV-1a, 64-bit: the same content gives the same validator across restarts.
+fn content_validator(bytes: &[u8]) -> String {
+    let hash = bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
+        (h ^ u64::from(*b)).wrapping_mul(0x0000_0100_0000_01b3)
+    });
+    format!("{hash:016x}")
+}
+
 /// A resource in its wire form, as a value an opened channel can hold.
-fn wire_value(rep: &p::Resource) -> serde_json::Value {
-    serde_json::to_value(WireRep::from_trait(rep)).expect("a representation serializes")
+fn wire_value(rep: &p::Resource, base: &str) -> serde_json::Value {
+    serde_json::to_value(WireRep::from_trait(rep).served_from(base))
+        .expect("a representation serializes")
 }
 
 /// An opened channel's cursor: its serial and a position, base64url as every cursor is. The serial
@@ -1690,7 +1800,7 @@ fn resource_id_from(id: &str, revision: Option<&str>) -> p::ResourceId {
 
 /// Lift the three write guards off the request line. `ifAbsent` is `put`-only, so this refuses it
 /// elsewhere rather than passing it down to be ignored.
-fn guards_from(req: &HttpRequest, is_put: bool) -> Result<p::Guards, HttpResponse> {
+fn guards_from(req: &HttpRequest, is_put: bool, base: &str) -> Result<p::Guards, HttpResponse> {
     let mut g = p::Guards::default();
 
     // `If-Match: "<Rev>"` — a double-quoted STRONG entity-tag (RFC 9110 §8.8.3).
@@ -1725,10 +1835,22 @@ fn guards_from(req: &HttpRequest, is_put: bool) -> Result<p::Guards, HttpRespons
         g.if_absent = true;
     }
 
+    // `?revive=true` is a `put` parameter. Strict, so a misspelling is not read as false.
+    if is_put {
+        match req.query.get("revive").map(String::as_str) {
+            None | Some("false") => {}
+            Some("true") => g.revive = true,
+            Some(_) => return Err(bad_param("revive", "`revive` is `true` or `false`")),
+        }
+    }
+
     // `?precondition=<Filter>` — the state guard, in the same grammar `list.where` uses.
     if let Some(s) = req.query.get("precondition") {
         match crate::wire::filter_from_json(s) {
-            Ok(f) => g.precondition = Some(f),
+            Ok(mut f) => {
+                localize_filter(&mut f, base);
+                g.precondition = Some(f);
+            }
             Err(e) => return Err(bad_param("precondition", &e)),
         }
     }
@@ -2263,15 +2385,17 @@ mod tests {
 
 /// The bdp commit whose core.schema.json the changefeed descriptor's `pullSchema` cites.
 pub const CORE_SCHEMA_URL: &str =
-    "https://raw.githubusercontent.com/gastownhall/bdp/893a9ed63bab6a050cbb28f0b148769e12a7788c/specs/generated/schema/core.schema.json";
+    "https://raw.githubusercontent.com/gastownhall/bdp/b4124d24f7da1191c80918e85a41fbdc15ce3202/specs/generated/schema/core.schema.json";
 
 /// The changefeed's `rep<Channel>` (see [`Server::do_changefeed_descriptor`] for the readings).
 pub fn changefeed_descriptor() -> serde_json::Value {
     serde_json::json!({
         "id": crate::wire::WireResourceId::well_known(p::CHANGEFEED_ID),
         "type": "channel",
+        "authority": crate::wire::core_authority(),
         "storageClass": "intrinsic",
         "body": {
+            "packageAuthority": crate::wire::core_authority(),
             "memberName": p::CHANGEFEED_ID,
             "pullSchema": {
                 "kind": "json-type",

@@ -20,7 +20,7 @@ create table if not exists resources (
     body_text    text,
     body_bin     bytea,
     -- lifecycle / provenance
-    op           text        not null,            -- 'create' | 'update' | 'delete'
+    op           text        not null,            -- 'create' | 'update' | 'delete' | 'revive'
     provenance   jsonb       not null,
     prev_rev     text,                            -- provenance.previousRevision (before-image)
     transaction  text        not null,
