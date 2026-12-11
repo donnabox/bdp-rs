@@ -8,8 +8,9 @@
 use std::cmp::Ordering;
 
 use bdp_primitives::{
-    ad_hoc_can_be_a, CompareOp, FieldPath, ListCondition, Filter, MatchKind, RelativeId,
+    CompareOp, FieldPath, ListCondition, Filter, MatchKind, Scope, TypeMatch, TypeRef,
 };
+use crate::util::scope_key;
 use serde_json::Value;
 
 /// `true` iff every condition holds (empty filter => everything matches). `Err` for a condition we
@@ -82,7 +83,7 @@ fn eval(doc: &Value, cond: &ListCondition) -> Result<bool, String> {
             let needle = parse_raw(value)?;
             Ok(!contains(lookup(doc, field), &needle))
         }
-        ListCondition::IsType { r#type, exact } => Ok(is_type(doc, r#type, *exact)),
+        ListCondition::IsType { r#type, r#match } => Ok(is_type(doc, r#type, *r#match)),
         ListCondition::Not { condition } => Ok(!eval(doc, condition)?),
     }
 }
@@ -158,19 +159,22 @@ fn contains(field: Option<&Value>, needle: &Value) -> bool {
     }
 }
 
-/// Match the resource's type PATH against a relative type id. The path IS the meaning (`issue/task`
-/// is a task, which is an issue), so a non-exact test is a path-PREFIX test and `exact` is equality.
-/// Mirrors pg's and inmem's lowering so the three backends cannot diverge.
-fn is_type(doc: &Value, want: &RelativeId, exact: bool) -> bool {
+/// Match the resource's type against a `TypeRef`: its authority when the reference names one, then
+/// its type path. Mirrors pg and inmem so the three backends cannot diverge.
+fn is_type(doc: &Value, want: &TypeRef, mode: TypeMatch) -> bool {
     let Some(path) = doc.get("type").and_then(Value::as_str) else { return false };
-    let want = want.0.as_str();
-    if exact {
-        path == want
-    } else {
-        let ad_hoc = doc.get("authority").map_or(true, Value::is_null);
-        (!ad_hoc || ad_hoc_can_be_a(want))
-            && (path == want || path.starts_with(&format!("{want}/")))
-    }
+    let authority = doc.get("authority").filter(|a| !a.is_null());
+    let same_authority = want.authority.as_ref().map_or(true, |w| {
+        let scope = match &w.scope {
+            Scope::This => None,
+            other => Some(scope_key(other)),
+        };
+        authority.is_some_and(|a| {
+            a.get("id").and_then(Value::as_str) == Some(w.id.0.as_ref())
+                && a.get("scope").and_then(Value::as_str) == scope.as_deref()
+        })
+    });
+    same_authority && want.matches_path(path, authority.is_none(), mode)
 }
 
 /// A minimal glob: `*` = any run, `?` = any one char. No character classes.
@@ -224,6 +228,6 @@ mod tests {
         let doc = json!({"type":"issue","body":{"a":1}});
         assert!(matches(&doc, &Filter(vec![ListCondition::Has { field: fp(&["body","a"]) }])).unwrap());
         assert!(matches(&doc, &Filter(vec![ListCondition::Missing { field: fp(&["body","z"]) }])).unwrap());
-        assert!(matches(&doc, &Filter(vec![ListCondition::IsType { r#type: RelativeId("issue".into()), exact: true }])).unwrap());
+        assert!(matches(&doc, &Filter(vec![ListCondition::IsType { r#type: TypeRef::bare("issue"), r#match: TypeMatch::Exact }])).unwrap());
     }
 }

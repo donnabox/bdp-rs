@@ -1019,22 +1019,39 @@ fn list_condition_sql(cond: &ListCondition, params: &mut Vec<String>) -> Result<
         ListCondition::Not { condition } => {
             format!("not coalesce(({}), false)", list_condition_sql(condition, params)?)
         }
-        ListCondition::IsType { r#type, exact } => {
-            let t = r#type.0.clone();
-            if *exact {
-                let n = push(t);
-                format!("kind = ${n}")
-            } else {
-                // Subtype test (exact:false) = the kind-PATH prefix: the type itself or any
-                // descendant `type/...`. An indexed range scan via resources_kind
-                // (text_pattern_ops) — no closure table, exactly the prefix-subtype model.
-                let n = push(t.clone());
-                let m = push(format!("{t}/%"));
-                let by_path = format!("(kind = ${n} or kind like ${m})");
-                if ad_hoc_can_be_a(&t) {
-                    by_path
-                } else {
-                    format!("({by_path} and coalesce(type_id, '') <> '')")
+        ListCondition::IsType { r#type, r#match } => {
+            let t = r#type.r#type.0.clone();
+            let by_path = match r#match {
+                TypeMatch::Exact => {
+                    let n = push(t);
+                    format!("kind = ${n}")
+                }
+                TypeMatch::IsA => {
+                    // The type itself or any descendant `type/...`: an indexed range scan via
+                    // resources_kind (text_pattern_ops).
+                    let n = push(t.clone());
+                    let m = push(format!("{t}/%"));
+                    let by_path = format!("(kind = ${n} or kind like ${m})");
+                    if ad_hoc_can_be_a(&t) {
+                        by_path
+                    } else {
+                        format!("({by_path} and coalesce(type_id, '') <> '')")
+                    }
+                }
+            };
+            match &r#type.authority {
+                None => by_path,
+                Some(want) => {
+                    let (scope, id) = ref_parts(want);
+                    let n = push(id.unwrap_or_default());
+                    let scope = match scope {
+                        Some(scope) => {
+                            let m = push(scope);
+                            format!("type_scope = ${m}")
+                        }
+                        None => "type_scope is null".to_string(),
+                    };
+                    format!("({by_path} and type_id = ${n} and {scope})")
                 }
             }
         }
@@ -2208,7 +2225,7 @@ mod tests {
         let adhoc = CreateBody { authority: None, ..body("channel/custom", "{}") };
         s.put(ResourceId::head(Scope::This, Id("adhoc".into())), adhoc, Guards::default()).await.unwrap();
         s.put(ResourceId::head(Scope::This, Id("declared".into())), body("channel/custom", "{}"), Guards::default()).await.unwrap();
-        let is_a = Filter(vec![ListCondition::IsType { r#type: RelativeId("channel".into()), exact: false }]);
+        let is_a = Filter(vec![ListCondition::IsType { r#type: TypeRef::bare("channel"), r#match: TypeMatch::IsA }]);
         let hits = s.list(&is_a, None, Page::default()).await.unwrap().value.unwrap();
         let ids: Vec<&str> = hits.iter().map(|r| r.id.id.0.as_ref()).collect();
         assert_eq!(ids, ["declared"]);
@@ -2591,16 +2608,16 @@ mod tests {
         s.apply(&writes).await.unwrap();
 
         // isType(bead/issue, exact:false) = the kind-path PREFIX → every bead/issue/* (indexed range scan)
-        let sub = Filter(vec![ListCondition::IsType { r#type: RelativeId("bead/issue".into()), exact: false }]);
+        let sub = Filter(vec![ListCondition::IsType { r#type: TypeRef::bare("bead/issue"), r#match: TypeMatch::IsA }]);
         let t = std::time::Instant::now();
         let got = s.list(&sub, None, Page::default()).await.unwrap().value.unwrap();
         let dt = t.elapsed();
         assert_eq!(got.len(), n / 2, "subtype prefix matched every bead/issue/* and no bead/task");
 
         // exact:true on the leaf matches the leaves; exact:true on the interior path matches nothing stored
-        let leaf = Filter(vec![ListCondition::IsType { r#type: RelativeId("bead/issue/bug".into()), exact: true }]);
+        let leaf = Filter(vec![ListCondition::IsType { r#type: TypeRef::bare("bead/issue/bug"), r#match: TypeMatch::Exact }]);
         assert_eq!(s.list(&leaf, None, Page::default()).await.unwrap().value.unwrap().len(), n / 2, "exact leaf");
-        let interior = Filter(vec![ListCondition::IsType { r#type: RelativeId("bead/issue".into()), exact: true }]);
+        let interior = Filter(vec![ListCondition::IsType { r#type: TypeRef::bare("bead/issue"), r#match: TypeMatch::Exact }]);
         assert_eq!(s.list(&interior, None, Page::default()).await.unwrap().value.unwrap().len(), 0, "exact interior matches no stored bead");
 
         println!("isType subtype-prefix over {n} beads: {dt:?}");
@@ -2721,7 +2738,7 @@ mod tests {
         assert_eq!(ids(s.list(&has, None, Page::default()).await.unwrap().value.unwrap()), vec!["x".to_string()]);
         let missing = Filter(vec![ListCondition::Missing { field: FieldPath(vec!["body".into(), "assignee".into()]) }]);
         assert_eq!(ids(s.list(&missing, None, Page::default()).await.unwrap().value.unwrap()), vec!["y".to_string()]);
-        let is_bug = Filter(vec![ListCondition::IsType { r#type: RelativeId("Bug".into()), exact: false }]);
+        let is_bug = Filter(vec![ListCondition::IsType { r#type: TypeRef::bare("Bug"), r#match: TypeMatch::IsA }]);
         assert_eq!(ids(s.list(&is_bug, None, Page::default()).await.unwrap().value.unwrap()), vec!["y".to_string()]);
         let limited = s.list(&Filter::default(), None, Page { limit: Some(1), ..Default::default() }).await.unwrap().value.unwrap();
         assert_eq!(limited.len(), 1);

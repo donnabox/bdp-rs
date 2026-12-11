@@ -447,7 +447,7 @@ async fn list_has_missing_matches_type_limit() {
     assert_eq!(rep_ids(s.list(&has, None, Page::default()).await.unwrap().value.unwrap()), vec!["x".to_string()]);
     let missing = Filter(vec![ListCondition::Missing { field: FieldPath(vec!["body".into(), "assignee".into()]) }]);
     assert_eq!(rep_ids(s.list(&missing, None, Page::default()).await.unwrap().value.unwrap()), vec!["y".to_string()]);
-    let is_bug = Filter(vec![ListCondition::IsType { r#type: RelativeId("Bug".into()), exact: false }]);
+    let is_bug = Filter(vec![ListCondition::IsType { r#type: TypeRef::bare("Bug"), r#match: TypeMatch::IsA }]);
     assert_eq!(rep_ids(s.list(&is_bug, None, Page::default()).await.unwrap().value.unwrap()), vec!["y".to_string()]);
     // case-insensitive substring match
     let m = Filter(vec![ListCondition::Matches {
@@ -470,11 +470,11 @@ async fn istype_subtype_prefix() {
         writes.push(Write::Put { target: ResourceId::head(Scope::This, Id(format!("k{i}").into())), body: body(kind, "{}"), guards: Guards::default() });
     }
     s.apply(&writes).await.unwrap();
-    let sub = Filter(vec![ListCondition::IsType { r#type: RelativeId("bead/issue".into()), exact: false }]);
+    let sub = Filter(vec![ListCondition::IsType { r#type: TypeRef::bare("bead/issue"), r#match: TypeMatch::IsA }]);
     assert_eq!(s.list(&sub, None, Page::default()).await.unwrap().value.unwrap().len(), n / 2, "subtype prefix matched every bead/issue/*");
-    let leaf = Filter(vec![ListCondition::IsType { r#type: RelativeId("bead/issue/bug".into()), exact: true }]);
+    let leaf = Filter(vec![ListCondition::IsType { r#type: TypeRef::bare("bead/issue/bug"), r#match: TypeMatch::Exact }]);
     assert_eq!(s.list(&leaf, None, Page::default()).await.unwrap().value.unwrap().len(), n / 2, "exact leaf");
-    let interior = Filter(vec![ListCondition::IsType { r#type: RelativeId("bead/issue".into()), exact: true }]);
+    let interior = Filter(vec![ListCondition::IsType { r#type: TypeRef::bare("bead/issue"), r#match: TypeMatch::Exact }]);
     assert_eq!(s.list(&interior, None, Page::default()).await.unwrap().value.unwrap().len(), 0, "exact interior matches no stored bead");
 }
 
@@ -1239,7 +1239,7 @@ async fn istype_is_root_exempt_without_exempting_the_rest_of_the_filter() {
     s.put(ResourceId::head(Scope::This, Id("t1".into())),
           body("bead/issue/bug", r#"{"status":"open"}"#), Guards::default()).await.unwrap();
 
-    let istype = || ListCondition::IsType { r#type: RelativeId("bead/issue".into()), exact: false };
+    let istype = || ListCondition::IsType { r#type: TypeRef::bare("bead/issue"), r#match: TypeMatch::IsA };
     let rooted = || ListCondition::Compare {
         field: FieldPath(vec!["body".into(), "status".into()]),
         op: CompareOp::Eq,

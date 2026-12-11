@@ -650,11 +650,11 @@ fn is_type_filter_tests_the_type_path_by_prefix() {
         v.sort();
         v
     };
-    let sub = Filter(vec![ListCondition::IsType { r#type: RelativeId("issue".into()), exact: false }]);
+    let sub = Filter(vec![ListCondition::IsType { r#type: TypeRef::bare("issue"), r#match: TypeMatch::IsA }]);
     assert_eq!(ids(sub), vec!["k-bug"], "a subtype matches its supertype prefix");
-    let interior = Filter(vec![ListCondition::IsType { r#type: RelativeId("issue".into()), exact: true }]);
+    let interior = Filter(vec![ListCondition::IsType { r#type: TypeRef::bare("issue"), r#match: TypeMatch::Exact }]);
     assert!(ids(interior).is_empty(), "exact does not widen to subtypes");
-    let leaf = Filter(vec![ListCondition::IsType { r#type: RelativeId("issue/bug".into()), exact: true }]);
+    let leaf = Filter(vec![ListCondition::IsType { r#type: TypeRef::bare("issue/bug"), r#match: TypeMatch::Exact }]);
     assert_eq!(ids(leaf), vec!["k-bug"]);
 }
 
@@ -1128,7 +1128,7 @@ fn an_ad_hoc_type_is_never_a_subtype_of_a_core_type() {
     let mut adhoc = body("channel/custom", json!({}), json!({}));
     adhoc.authority = None;
     block_on(s.put(rid("adhoc"), adhoc, Guards::default())).unwrap();
-    let is_a = Filter(vec![ListCondition::IsType { r#type: RelativeId("channel".into()), exact: false }]);
+    let is_a = Filter(vec![ListCondition::IsType { r#type: TypeRef::bare("channel"), r#match: TypeMatch::IsA }]);
     let hits = block_on(s.list(&is_a, None, Page::default())).unwrap().value.unwrap();
     assert!(hits.is_empty(), "{hits:?}");
 }

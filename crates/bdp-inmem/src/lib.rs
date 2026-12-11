@@ -1070,15 +1070,12 @@ fn matches_condition(
         }
         ListCondition::Missing { field } => field_value(row, props, meta, field).and_then(|v| text_of(&v)).is_none(),
         ListCondition::Not { condition } => !matches_condition(row, props, meta, condition)?,
-        ListCondition::IsType { r#type, exact } => {
-            let t = &r#type.0;
-            if *exact {
-                row.kind == *t
-            } else {
-                let ad_hoc = row.type_id.as_deref().unwrap_or("").is_empty();
-                (!ad_hoc || ad_hoc_can_be_a(t))
-                    && (row.kind == *t || row.kind.starts_with(&format!("{t}/")))
-            }
+        ListCondition::IsType { r#type, r#match } => {
+            let ad_hoc = row.type_id.as_deref().unwrap_or("").is_empty();
+            let same_authority = r#type.authority.as_ref().map_or(true, |want| {
+                !ad_hoc && (row.type_scope.clone(), row.type_id.clone()) == ref_parts(want)
+            });
+            same_authority && r#type.matches_path(&row.kind, ad_hoc, *r#match)
         }
         // a condition KIND beyond the advertised set (Compare/Matches/Has/Missing/IsType) is
         // OUT OF VOCABULARY, not over a bound — 400 `invalid-parameter` (ea2495c6 + ae703386), not

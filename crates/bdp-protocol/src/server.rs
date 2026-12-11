@@ -438,6 +438,14 @@ impl<S: BdpScope> Server<S> {
         HttpResponse::json(200, body).header("link", &link)
     }
 
+    /// A `Filter` from the query string, if the request carries one under `name`.
+    fn filter_param(&self, req: &HttpRequest, name: &str) -> Result<Option<p::Filter>, HttpResponse> {
+        let Some(s) = req.query.get(name) else { return Ok(None) };
+        let mut filter = crate::wire::filter_from_json(s).map_err(|e| bad_param(name, &e))?;
+        localize_filter(&mut filter, &self.scope_base(req));
+        Ok(Some(filter))
+    }
+
     /// `GET /sys/capabilities` — the scope's live capabilities, as a `get` on a bead would read
     /// them. Advertising the wrapped scope's REAL set is what makes advertised⟹implemented
     /// checkable, and what lets a `RemoteScope` proxy instead of guess.
@@ -632,12 +640,9 @@ impl<S: BdpScope> Server<S> {
                 );
             }
         }
-        let filter = match req.query.get("where") {
-            Some(s) => match crate::wire::filter_from_json(s) {
-                Ok(f) => f,
-                Err(e) => return bad_param("where", &e),
-            },
-            None => p::Filter::default(),
+        let filter = match self.filter_param(req, "where") {
+            Ok(f) => f.unwrap_or_default(),
+            Err(resp) => return resp,
         };
         let limit = match page_from_query(req) {
             Ok(pg) => pg.limit,
@@ -794,12 +799,9 @@ impl<S: BdpScope> Server<S> {
         if let Some(refused) = refuse_selector(req, "pull") {
             return refused;
         }
-        let filter = match req.query.get("where") {
-            Some(s) => match crate::wire::filter_from_json(s) {
-                Ok(f) => Some(f),
-                Err(e) => return bad_param("where", &e),
-            },
-            None => None,
+        let filter = match self.filter_param(req, "where") {
+            Ok(f) => f,
+            Err(resp) => return resp,
         };
         let page = match page_from_query(req) {
             Ok(pg) => pg,
@@ -1051,12 +1053,9 @@ impl<S: BdpScope> Server<S> {
     /// `reject_unsupported_selector` already answered 400, so the two layers disagreed on the
     /// same request.
     async fn do_export(&self, req: &HttpRequest) -> HttpResponse {
-        let filter = match req.query.get("where") {
-            Some(s) => match crate::wire::filter_from_json(s) {
-                Ok(f) => f,
-                Err(e) => return bad_param("where", &e),
-            },
-            None => p::Filter::default(),
+        let filter = match self.filter_param(req, "where") {
+            Ok(f) => f.unwrap_or_default(),
+            Err(resp) => return resp,
         };
         if let Some(refused) = refuse_selector(req, "export") {
             return refused;
@@ -1453,7 +1452,7 @@ impl<S: BdpScope> Server<S> {
                 ));
             }
         }
-        let guards = match guards_from(req, true) {
+        let guards = match guards_from(req, true, &self.scope_base(req)) {
             Ok(g) => g,
             Err(resp) => return resp,
         };
@@ -1493,7 +1492,7 @@ impl<S: BdpScope> Server<S> {
                 )
             }
         }
-        let guards = match guards_from(req, false) {
+        let guards = match guards_from(req, false, &self.scope_base(req)) {
             Ok(g) => g,
             Err(resp) => return resp,
         };
@@ -1520,7 +1519,7 @@ impl<S: BdpScope> Server<S> {
         {
             return resp;
         }
-        let guards = match guards_from(req, false) {
+        let guards = match guards_from(req, false, &self.scope_base(req)) {
             Ok(g) => g,
             Err(resp) => return resp,
         };
@@ -1628,6 +1627,19 @@ fn localize_authority(authority: &mut Option<p::ResourceId>, base: &str) {
             if !base.is_empty() && n.0.trim_end_matches('/') == base.trim_end_matches('/'));
         if ours {
             a.scope = p::Scope::This;
+        }
+    }
+}
+
+/// [`localize_authority`] for the authority an `is-type` condition names, so the authority a read
+/// served matches.
+fn localize_filter(filter: &mut p::Filter, base: &str) {
+    for mut condition in &mut filter.0 {
+        while let p::ListCondition::Not { condition: inner } = condition {
+            condition = inner;
+        }
+        if let p::ListCondition::IsType { r#type, .. } = condition {
+            localize_authority(&mut r#type.authority, base);
         }
     }
 }
@@ -1740,7 +1752,7 @@ fn resource_id_from(id: &str, revision: Option<&str>) -> p::ResourceId {
 
 /// Lift the three write guards off the request line. `ifAbsent` is `put`-only, so this refuses it
 /// elsewhere rather than passing it down to be ignored.
-fn guards_from(req: &HttpRequest, is_put: bool) -> Result<p::Guards, HttpResponse> {
+fn guards_from(req: &HttpRequest, is_put: bool, base: &str) -> Result<p::Guards, HttpResponse> {
     let mut g = p::Guards::default();
 
     // `If-Match: "<Rev>"` — a double-quoted STRONG entity-tag (RFC 9110 §8.8.3).
@@ -1787,7 +1799,10 @@ fn guards_from(req: &HttpRequest, is_put: bool) -> Result<p::Guards, HttpRespons
     // `?precondition=<Filter>` — the state guard, in the same grammar `list.where` uses.
     if let Some(s) = req.query.get("precondition") {
         match crate::wire::filter_from_json(s) {
-            Ok(f) => g.precondition = Some(f),
+            Ok(mut f) => {
+                localize_filter(&mut f, base);
+                g.precondition = Some(f);
+            }
             Err(e) => return Err(bad_param("precondition", &e)),
         }
     }

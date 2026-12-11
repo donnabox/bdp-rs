@@ -283,7 +283,7 @@ enum Cmd {
     },
     /// list — current resources in the scope, optionally filtered.
     List {
-        /// A Filter as JSON, e.g. `[{"kind":"isType","type":"issue","exact":false}]`.
+        /// A Filter as JSON, e.g. `[{"kind":"is-type","type":{"type":"issue"},"match":"is-a"}]`.
         #[arg(long)]
         r#where: Option<String>,
         /// Cap the window. Spelled `-n` as well, matching `bd`'s `-n, --limit`.

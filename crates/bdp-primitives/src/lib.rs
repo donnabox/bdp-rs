@@ -528,13 +528,49 @@ pub enum ListCondition {
     Contains { field: FieldPath, value: RawJson },
     ContainsAny { field: FieldPath, values: Vec<RawJson> },
     Excludes { field: FieldPath, value: RawJson },
-    IsType { r#type: RelativeId, exact: bool },
+    IsType { r#type: TypeRef, r#match: TypeMatch },
     /// Matches exactly when `condition` does not, so `not` over an absent member matches.
     Not { condition: Box<ListCondition> },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RelativeId(pub String);
+
+/// A type: a path, in the namespace of the authority that defines it (core.lumen#TypeRef).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TypeRef {
+    /// `None` names the path under any authority.
+    pub authority: Option<ResourceId>,
+    pub r#type: RelativeId,
+}
+
+impl TypeRef {
+    /// A reference by path alone.
+    pub fn bare(path: impl Into<String>) -> Self {
+        Self { authority: None, r#type: RelativeId(path.into()) }
+    }
+
+    /// Whether a resource's type PATH satisfies this reference. Comparing the authority is each
+    /// backend's job, in its stored form.
+    pub fn matches_path(&self, path: &str, ad_hoc: bool, mode: TypeMatch) -> bool {
+        let want = self.r#type.0.as_str();
+        match mode {
+            TypeMatch::Exact => path == want,
+            TypeMatch::IsA => {
+                (!ad_hoc || ad_hoc_can_be_a(want))
+                    && path.strip_prefix(want).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+            }
+        }
+    }
+}
+
+/// How `is-type` matches: that type exactly, or it and its subtypes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TypeMatch {
+    Exact,
+    #[default]
+    IsA,
+}
 
 /// The type paths the core authority defines (core.lumen, "FIXED CORE TYPE PATHS").
 pub const CORE_TYPES: [&str; 8] = [

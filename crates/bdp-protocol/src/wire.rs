@@ -531,8 +531,18 @@ pub const REL_CHANGES: &str = "tag:bdp.dev,2026:rel/changes";
 // to `Filter` for exactly this reason), so one lowering serves both: URL-encoded JSON in a query
 // parameter. Encoding it once here is what keeps the read filter and the state guard from drifting.
 
+/// `core.lumen#TypeRef`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "kind")]
+#[serde(deny_unknown_fields)]
+pub struct WireTypeRef {
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub authority: Option<WireResourceId>,
+    pub r#type: String,
+}
+
+// An unknown member is refused: dropping one could widen the filter.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", deny_unknown_fields)]
 pub enum WireCondition {
     #[serde(rename = "compare")]
     Compare { field: Vec<String>, op: String, value: serde_json::Value },
@@ -544,12 +554,17 @@ pub enum WireCondition {
     Missing { field: Vec<String> },
     #[serde(rename = "contains")]
     Contains { field: Vec<String>, value: serde_json::Value },
-    #[serde(rename = "containsAny")]
+    #[serde(rename = "contains-any")]
     ContainsAny { field: Vec<String>, values: Vec<serde_json::Value> },
     #[serde(rename = "excludes")]
     Excludes { field: Vec<String>, value: serde_json::Value },
-    #[serde(rename = "isType")]
-    IsType { r#type: String, exact: bool },
+    #[serde(rename = "is-type")]
+    IsType {
+        r#type: WireTypeRef,
+        /// `"exact"` or `"is-a"`; absent means `"is-a"`.
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        r#match: Option<String>,
+    },
     #[serde(rename = "not")]
     Not { condition: Box<WireCondition> },
 }
@@ -623,9 +638,19 @@ impl WireCondition {
             C::Excludes { field, value } => {
                 WireCondition::Excludes { field: f(field), value: raw_to_json(value) }
             }
-            C::IsType { r#type, exact } => {
-                WireCondition::IsType { r#type: r#type.0.clone(), exact: *exact }
-            }
+            C::IsType { r#type, r#match } => WireCondition::IsType {
+                r#type: WireTypeRef {
+                    authority: r#type.authority.as_ref().map(WireResourceId::from_authority),
+                    r#type: r#type.r#type.0.clone(),
+                },
+                r#match: Some(
+                    match r#match {
+                        p::TypeMatch::Exact => "exact",
+                        p::TypeMatch::IsA => "is-a",
+                    }
+                    .to_string(),
+                ),
+            },
             C::Not { condition } => {
                 WireCondition::Not { condition: Box::new(WireCondition::from_trait(condition)) }
             }
@@ -660,9 +685,17 @@ impl WireCondition {
             WireCondition::Excludes { field, value } => {
                 C::Excludes { field: fp(field), value: json_to_raw(&value) }
             }
-            WireCondition::IsType { r#type, exact } => {
-                C::IsType { r#type: p::RelativeId(r#type), exact }
-            }
+            WireCondition::IsType { r#type, r#match } => C::IsType {
+                r#type: p::TypeRef {
+                    authority: r#type.authority.as_ref().map(WireResourceId::to_trait),
+                    r#type: p::RelativeId(r#type.r#type),
+                },
+                r#match: match r#match.as_deref() {
+                    None | Some("is-a") => p::TypeMatch::IsA,
+                    Some("exact") => p::TypeMatch::Exact,
+                    Some(_) => return None,
+                },
+            },
             WireCondition::Not { condition } => {
                 C::Not { condition: Box::new(condition.into_trait()?) }
             }
@@ -1131,9 +1164,9 @@ fn condition_to_str(c: &p::ConditionKind) -> &'static str {
         K::Has => "has",
         K::Missing => "missing",
         K::Contains => "contains",
-        K::ContainsAny => "containsAny",
+        K::ContainsAny => "contains-any",
         K::Excludes => "excludes",
-        K::IsType => "isType",
+        K::IsType => "is-type",
         K::Not => "not",
     }
 }
@@ -1146,9 +1179,9 @@ fn condition_from_str(s: &str) -> Option<p::ConditionKind> {
         "has" => K::Has,
         "missing" => K::Missing,
         "contains" => K::Contains,
-        "containsAny" => K::ContainsAny,
+        "contains-any" => K::ContainsAny,
         "excludes" => K::Excludes,
-        "isType" => K::IsType,
+        "is-type" => K::IsType,
         "not" => K::Not,
         _ => return None, // an unknown condition kind: drop it rather than invent one
     })
@@ -3254,7 +3287,7 @@ mod tests {
                 op: p::CompareOp::Eq,
                 value: raw(r#""open""#),
             },
-            p::ListCondition::IsType { r#type: p::RelativeId("issue".into()), exact: false },
+            p::ListCondition::IsType { r#type: p::TypeRef::bare("issue"), r#match: p::TypeMatch::IsA },
             p::ListCondition::Has { field: p::FieldPath(vec!["metadata".into(), "src".into()]) },
         ]);
         let encoded = filter_to_json(&f);
@@ -3268,14 +3301,34 @@ mod tests {
             other => panic!("expected Compare, got {other:?}"),
         }
         match &back.0[1] {
-            p::ListCondition::IsType { r#type, exact } => {
-                assert_eq!(r#type.0, "issue");
-                assert!(!exact);
+            p::ListCondition::IsType { r#type, r#match } => {
+                assert_eq!(*r#type, p::TypeRef::bare("issue"));
+                assert_eq!(*r#match, p::TypeMatch::IsA);
             }
             other => panic!("expected IsType, got {other:?}"),
         }
         // A filter this peer cannot represent FAILS rather than silently widening.
         assert!(filter_from_json(r#"[{"kind":"compare","field":["a"],"op":"nonesuch","value":1}]"#).is_err());
+    }
+
+    #[test]
+    fn conditions_are_spelled_as_the_spec_spells_them() {
+        let spec = r#"[{"kind":"contains-any","field":["body","tags"],"values":["a"]},
+            {"kind":"is-type","type":{"type":"issue"}},
+            {"kind":"is-type","type":{"authority":{"scope":"uri","id":"https://example.test/t"},"type":"issue"},"match":"exact"}]"#;
+        let f = filter_from_json(spec).expect("the spec's shapes decode");
+        let encoded = filter_to_json(&f);
+        assert!(encoded.contains(r#""kind":"contains-any""#), "{encoded}");
+        assert!(encoded.contains(r#"{"kind":"is-type","type":{"type":"issue"},"match":"is-a"}"#), "{encoded}");
+        for old in [
+            r#"[{"kind":"containsAny","field":["body","tags"],"values":["a"]}]"#,
+            r#"[{"kind":"isType","type":"issue","exact":false}]"#,
+            r#"[{"kind":"is-type","type":"issue"}]"#,
+            r#"[{"kind":"is-type","type":{"type":"issue"},"exact":true}]"#,
+            r#"[{"kind":"is-type","type":{"type":"issue"},"match":"prefix"}]"#,
+        ] {
+            assert!(filter_from_json(old).is_err(), "{old}");
+        }
     }
 
     #[test]

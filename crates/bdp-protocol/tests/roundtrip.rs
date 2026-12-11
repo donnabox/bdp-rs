@@ -325,8 +325,8 @@ async fn list_and_the_changefeed_cross_the_wire() {
         // A filter is projected onto the query string and reconstructed server-side; the SAME
         // grammar carries the precondition guard, so a drift here would desynchronize both.
         let f = p::Filter(vec![p::ListCondition::IsType {
-            r#type: p::RelativeId("issue".into()),
-            exact: true,
+            r#type: p::TypeRef::bare("issue"),
+            r#match: p::TypeMatch::Exact,
         }]);
         let items = remote.list(&f, None, p::Page::default()).await.unwrap().value.unwrap();
         let names: Vec<String> = items.iter().map(|r| r.id.id.0.to_string()).collect();
@@ -1262,7 +1262,7 @@ async fn an_ad_hoc_type_is_never_a_subtype_of_a_core_type() {
             ("issue", vec!["mine"]),
         ] {
             let filter = bdp_protocol::http::pct_encode(&format!(
-                r#"[{{"kind":"isType","type":"{want}","exact":false}}]"#
+                r#"[{{"kind":"is-type","type":{{"type":"{want}"}}}}]"#
             ));
             let r = raw(&host, "GET", &format!("/-/enumerate?where={filter}"), None, "").await;
             let got: Vec<String> = r.json()["items"]
@@ -1319,6 +1319,82 @@ async fn a_selector_is_refused_on_every_read() {
                 assert_eq!((r.status, r.code().as_str()), (400, "invalid-parameter"), "{path}?{q}");
             }
         }
+    })
+    .await;
+}
+
+/// #747: `is-type` takes a `TypeRef`, and the path-prefix reading holds only within its authority.
+#[tokio::test]
+async fn is_type_takes_a_type_ref_and_stays_within_its_authority() {
+    with_raw(|host| async move {
+        for (id, rep) in [
+            ("a1", r#"{"type":"issue","authority":{"id":"defs/a"},"body":{}}"#),
+            ("a2", r#"{"type":"issue/bug","authority":{"id":"defs/a"},"body":{}}"#),
+            ("b1", r#"{"type":"issue/bug","authority":{"id":"defs/b"},"body":{}}"#),
+            ("c1", r#"{"type":"issue/bug","body":{}}"#),
+        ] {
+            assert_eq!(create_proposing(&host, id, rep).await.status, 201);
+        }
+        let matching = |filter: serde_json::Value| {
+            let host = host.clone();
+            async move {
+                let q = bdp_protocol::http::pct_encode(&filter.to_string());
+                let r = raw(&host, "GET", &format!("/-/enumerate?where={q}"), None, "").await;
+                assert_eq!(r.status, 200, "{:?}", r.json());
+                r.json()["items"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|i| i["id"]["id"].as_str().unwrap().to_string())
+                    .collect::<Vec<_>>()
+            }
+        };
+        let is_type = |t: serde_json::Value, m: &str| serde_json::json!([{"kind":"is-type","type":t,"match":m}]);
+
+        // The bytes a deployed client sends, verbatim.
+        let wire = r#"[{"kind":"is-type","type":{"type":"issue"},"match":"is-a"}]"#;
+        let q = bdp_protocol::http::pct_encode(wire);
+        let r = raw(&host, "GET", &format!("/-/enumerate?where={q}"), None, "").await;
+        assert_eq!(r.status, 200, "{:?}", r.json());
+        assert_eq!(r.json()["items"].as_array().unwrap().len(), 4);
+
+        // No authority: the path, under any.
+        assert_eq!(matching(is_type(serde_json::json!({"type":"issue"}), "is-a")).await, ["a1", "a2", "b1", "c1"]);
+        let a = serde_json::json!({"authority":{"id":"defs/a"},"type":"issue"});
+        assert_eq!(matching(is_type(a.clone(), "is-a")).await, ["a1", "a2"]);
+        assert_eq!(matching(is_type(a.clone(), "exact")).await, ["a1"]);
+
+        // The authority exactly as a read serves it, with this scope's URL.
+        let served = raw(&host, "GET", "/a1", None, "").await.json()["authority"].clone();
+        assert!(served["scope"].as_str().is_some_and(|s| s.contains("://")), "{served}");
+        let t = serde_json::json!({"authority":served,"type":"issue"});
+        assert_eq!(matching(is_type(t.clone(), "is-a")).await, ["a1", "a2"]);
+        let not = serde_json::json!([{"kind":"not","condition":{"kind":"is-type","type":t}}]);
+        assert_eq!(matching(not).await, ["b1", "c1"]);
+
+        // The same grammar guards a write.
+        for (id, status) in [("a2", 200), ("b1", 412)] {
+            let q = bdp_protocol::http::pct_encode(&is_type(t.clone(), "is-a").to_string());
+            let r = raw(&host, "PUT", &format!("/{id}?precondition={q}"), Some("application/json"),
+                r#"{"type":"issue/bug","authority":{"id":"defs/a"},"body":{"n":1}}"#).await;
+            assert_eq!(r.status, status, "{id}: {:?}", r.json());
+        }
+
+        // Hard cutover.
+        for old in [
+            r#"[{"kind":"isType","type":"issue","exact":false}]"#,
+            r#"[{"kind":"is-type","type":"issue"}]"#,
+            r#"[{"kind":"is-type","type":{"type":"issue"},"exact":true}]"#,
+            r#"[{"kind":"containsAny","field":["body","l"],"values":[1]}]"#,
+        ] {
+            let q = bdp_protocol::http::pct_encode(old);
+            let r = raw(&host, "GET", &format!("/-/enumerate?where={q}"), None, "").await;
+            assert_eq!((r.status, r.code().as_str()), (400, "invalid-parameter"), "{old}");
+        }
+        let caps = raw(&host, "GET", "/sys/capabilities", None, "").await.json();
+        let kinds = advertisement(&caps)["core"]["enumerate"]["conditions"].as_array().unwrap().clone();
+        assert!(kinds.contains(&"is-type".into()), "{kinds:?}");
+        assert!(!kinds.contains(&"isType".into()), "{kinds:?}");
     })
     .await;
 }
