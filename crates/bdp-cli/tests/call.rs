@@ -177,3 +177,25 @@ fn bdp_call_reflect_lists_operations_for_any_scope() {
     assert!(o.stdout.is_empty(), "a bare Problem prints no outcome");
     assert!(String::from_utf8_lossy(&o.stderr).contains("invalid-parameter"), "{}", String::from_utf8_lossy(&o.stderr));
 }
+
+/// `bdp pull --transport`: `page` is the default and the floor; a scope that advertises neither
+/// `jsonl` nor `sse` refuses them, as a 400 does (exit 4), before anything is read.
+#[test]
+fn bdp_pull_takes_a_transport_and_a_scope_refuses_one_it_does_not_offer() {
+    let h = connected("pull-transport", &serve(InMemScope::new("t")));
+    for args in [&["pull"][..], &["pull", "--transport", "page"]] {
+        let o = bdp(&h, args);
+        assert_eq!(o.status.code(), Some(0), "{args:?}: {}", String::from_utf8_lossy(&o.stderr));
+    }
+    for name in ["jsonl", "sse"] {
+        let o = bdp(&h, &["pull", "--transport", name]);
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert_eq!(o.status.code(), Some(4), "{name}: {err}");
+        assert!(err.contains("page` only"), "{name}: {err}");
+        assert!(o.stdout.is_empty(), "{name}: nothing is read");
+    }
+    let o = bdp(&h, &["pull", "--transport", "carrier-pigeon"]);
+    assert_ne!(o.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("possible values"), "{}", String::from_utf8_lossy(&o.stderr));
+}
+
