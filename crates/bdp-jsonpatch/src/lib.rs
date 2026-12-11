@@ -13,7 +13,43 @@
 //! conformance suite flags. Keep this the only copy; backends depend on it rather than reimplement.
 //! Change semantics here deliberately, since every backend inherits the change at once.
 
-use serde_json::Value;
+use serde_json::{Number, Value};
+
+/// Whether two documents are equal AS JSON VALUES, which decides whether a write changed anything
+/// (core.lumen#Rev, bdp#816): member order and whitespace do not count, numbers compare by numeric
+/// value, strings by their characters.
+pub fn json_equal(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Number(a), Value::Number(b)) => numbers_equal(a, b),
+        (Value::Array(a), Value::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| json_equal(a, b))
+        }
+        (Value::Object(a), Value::Object(b)) => {
+            a.len() == b.len() && a.iter().all(|(k, v)| b.get(k).is_some_and(|w| json_equal(v, w)))
+        }
+        _ => a == b,
+    }
+}
+
+/// [`json_equal`] over JSON text. Text that does not parse equals nothing.
+pub fn json_text_equal(a: &str, b: &str) -> bool {
+    match (serde_json::from_str::<Value>(a), serde_json::from_str::<Value>(b)) {
+        (Ok(a), Ok(b)) => json_equal(&a, &b),
+        _ => false,
+    }
+}
+
+/// `1`, `1.0` and `1e0` are one number. `serde_json`'s own equality says otherwise.
+fn numbers_equal(a: &Number, b: &Number) -> bool {
+    let int = |n: &Number| n.as_i64().map(i128::from).or_else(|| n.as_u64().map(i128::from));
+    let float_is = |n: &Number, i: i128| n.as_f64().is_some_and(|f| f.fract() == 0.0 && f as i128 == i);
+    match (int(a), int(b)) {
+        (Some(a), Some(b)) => a == b,
+        (Some(i), None) => float_is(b, i),
+        (None, Some(i)) => float_is(a, i),
+        (None, None) => a.as_f64() == b.as_f64(),
+    }
+}
 
 /// The four roots of a 0.2.3 BDP resource representation that a `patch` may address. Everything
 /// else about a resource — the immutable envelope `/id`, `/provenance`, `/createdAt`, the computed
@@ -341,5 +377,20 @@ mod tests {
         .expect_err("the envelope op must sink the whole patch");
         assert!(err.starts_with("patch op 1:"), "names the offending op: {err}");
         assert_eq!(doc, rep(), "the legal op must not have landed");
+    }
+}
+
+#[cfg(test)]
+mod equality_tests {
+    use super::json_text_equal;
+
+    #[test]
+    fn equality_is_by_json_value() {
+        assert!(json_text_equal(r#"{"a":1,"b":[100,"x"]}"#, r#"{ "b": [1e2, "\u0078"], "a": 1.0 }"#));
+        assert!(!json_text_equal("1", "1.5"));
+        assert!(!json_text_equal("1", r#""1""#));
+        assert!(!json_text_equal("9007199254740993", "9007199254740992.0"));
+        assert!(!json_text_equal(r#"{"a":null}"#, "{}"));
+        assert!(!json_text_equal("[1,2]", "[2,1]"));
     }
 }

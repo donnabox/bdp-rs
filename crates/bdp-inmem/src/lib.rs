@@ -658,9 +658,7 @@ fn metadata_str(m: Option<&RawJson>) -> String {
 /// changes; a write that would leave the state unchanged mints no new revision (and produces no
 /// event)." STATE is everything the resource carries — type, authority, body AND metadata — not the
 /// body alone (a PUT that changes only metadata is a real change). Body and metadata are compared
-/// SEMANTICALLY as parsed JSON, which is order-insensitive here (no `preserve_order`), so a re-PUT
-/// of a representation re-serialized in a different key order is still unchanged; type and authority
-/// are the stored scalars. A caller that reaches this with `true` returns the CURRENT rev and
+/// as JSON values ([`bdp_jsonpatch::json_equal`]); type and authority are the stored scalars. A caller that reaches this with `true` returns the CURRENT rev and
 /// appends no row — so no changefeed event is minted either (E.9: a change record per resource per
 /// commit, "none for a no-change request"). This is the no-op side of the same rule that already
 /// makes a no-change delete mint nothing.
@@ -675,9 +673,8 @@ fn state_unchanged(
     if head.kind != new_kind || head.type_scope != *new_ts || head.type_id != *new_ti {
         return false;
     }
-    let as_val = |s: &str| serde_json::from_str::<serde_json::Value>(s).ok();
-    as_val(head.properties.as_deref().unwrap_or("{}")) == as_val(new_props)
-        && as_val(head.metadata.as_deref().unwrap_or("{}")) == as_val(new_meta)
+    bdp_jsonpatch::json_text_equal(head.properties.as_deref().unwrap_or("{}"), new_props)
+        && bdp_jsonpatch::json_text_equal(head.metadata.as_deref().unwrap_or("{}"), new_meta)
 }
 
 /// The 0.2.3 write guards, evaluated against the CURRENT head. Guards are preconditions: a failing

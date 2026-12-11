@@ -1219,6 +1219,32 @@ async fn an_intrinsic_resource_is_conditional_but_never_pinned() {
     .await;
 }
 
+/// #816: a write equal as a JSON value mints no revision and no event.
+#[tokio::test]
+async fn a_write_equal_as_a_json_value_changes_nothing() {
+    with_raw(|host| async move {
+        let put = |rep: &'static str| {
+            let host = host.clone();
+            async move { raw(&host, "PUT", "/eq", Some("application/json"), rep).await }
+        };
+        assert_eq!(put(r#"{"type":"issue","body":{"n":1,"l":[100],"s":"x"}}"#).await.status, 200);
+        let first = raw(&host, "GET", "/eq", None, "").await.json();
+
+        // Reordered, respaced, numbers and a string respelled.
+        let r = put(r#"{ "body": { "s": "\u0078", "l": [1e2], "n": 1.0 }, "type": "issue" }"#).await;
+        assert_eq!(r.status, 200);
+        assert_eq!(r.header("bdp-transaction"), None);
+        let r = raw(&host, "PATCH", "/eq", Some("application/json-patch+json"),
+            r#"[{"op":"replace","path":"/body/n","value":1.0}]"#).await;
+        assert_eq!(r.status, 200, "{:?}", r.json());
+
+        assert_eq!(raw(&host, "GET", "/eq", None, "").await.json()["id"], first["id"]);
+        let feed = raw(&host, "GET", "/sys/changes/-/pull", None, "").await.json();
+        assert_eq!(feed["items"].as_array().unwrap().len(), 1, "{feed}");
+    })
+    .await;
+}
+
 /// `/sys/capabilities`, unwrapped to the ADVERTISEMENT BODY — and the envelope asserted on the way.
 ///
 /// The route is a `get`, so its 200 is a `Resource` and the two advertisement levels (`core`,

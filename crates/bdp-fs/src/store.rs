@@ -511,6 +511,9 @@ impl Inner {
                 let inception = if created { "create" } else { "unknown" };
                 let rep = self.make_rep(&id, body, &birth, now, inception)?;
                 let result = CommittedWrite::minted(&rep, &self.scope);
+                if existing.is_some_and(|cur| state_unchanged(cur, &rep)) {
+                    return Ok(Planned::Noop { result });
+                }
                 Ok(Planned::Upsert { rep, result })
             }
             Write::Patch { target, patch, guards } => {
@@ -572,6 +575,9 @@ impl Inner {
                     },
                 };
                 let result = CommittedWrite::minted(&rep, &self.scope);
+                if state_unchanged(&cur, &rep) {
+                    return Ok(Planned::Noop { result });
+                }
                 Ok(Planned::Upsert { rep, result })
             }
             Write::Delete { target, guards } => {
@@ -1103,6 +1109,16 @@ impl CommittedWrite {
 // =============================================================================
 // Free helpers
 // =============================================================================
+
+/// Whether `new` carries the same state as `cur`, in which case nothing is written: no new
+/// timestamp, no git commit, no event (core.lumen#Rev, bdp#816).
+fn state_unchanged(cur: &StoredRep, new: &StoredRep) -> bool {
+    let authority = |r: &StoredRep| serde_json::to_value(&r.authority).ok();
+    cur.type_path == new.type_path
+        && authority(cur) == authority(new)
+        && bdp_jsonpatch::json_text_equal(cur.body.get(), new.body.get())
+        && bdp_jsonpatch::json_text_equal(cur.metadata.get(), new.metadata.get())
+}
 
 fn stored_ref(r: &ResourceId) -> StoredRef {
     StoredRef {

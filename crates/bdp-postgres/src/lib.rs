@@ -104,6 +104,37 @@ impl PgScope {
         Ok(row.map(|r| Head { rev: r.get(0), op: r.get(1), created_at: r.get(2), kind: r.get(3) }))
     }
 
+    /// Whether writing this state over the current revision would change nothing. A write that
+    /// changes nothing mints no revision and no event (core.lumen#Rev, bdp#816).
+    async fn state_unchanged(
+        &self,
+        scope: &str,
+        id: &str,
+        kind: &str,
+        authority: (Option<&str>, Option<&str>),
+        body: &str,
+        metadata: &str,
+    ) -> Result<bool, BdpError> {
+        let row = self
+            .client
+            .query_one(
+                "select kind, type_scope, type_id, properties::text, metadata::text from resources \
+                 where scope=$1 and id=$2 order by ordinal desc limit 1",
+                &[&scope, &id],
+            )
+            .await
+            .map_err(be)?;
+        let cur_kind: String = row.get(0);
+        let cur_scope: Option<String> = row.get(1);
+        let cur_id: Option<String> = row.get(2);
+        let cur_body: Option<String> = row.get(3);
+        let cur_meta: Option<String> = row.get(4);
+        Ok(cur_kind == kind
+            && (cur_scope.as_deref(), cur_id.as_deref()) == authority
+            && bdp_jsonpatch::json_text_equal(cur_body.as_deref().unwrap_or("{}"), body)
+            && bdp_jsonpatch::json_text_equal(cur_meta.as_deref().unwrap_or("{}"), metadata))
+    }
+
     /// Re-derive the holder's edge rows in the SAME transaction as its revision append (model §5),
     /// then run the family-scoped acyclicity reachability check (model §6). Delete-then-insert =
     /// the "current" projection. A uniqueness clash -> `Conflict(Uniqueness)`; a cycle ->
@@ -479,6 +510,15 @@ impl PgScope {
                     }
                 }
                 self.check_guards(&scope, &id_s, target, head.as_ref().map(|h| h.rev.as_str()), guards).await?;
+                let (ts, ti) = authority_parts(body.authority.as_ref());
+                let (props, meta) = (json_str(&body.body), metadata_str(body.metadata.as_ref()));
+                if let Some(h) = head.as_ref().filter(|h| h.op != "delete") {
+                    let authority = (ts.as_deref(), ti.as_deref());
+                    if self.state_unchanged(&scope, &id_s, body.r#type.0.as_ref(), authority, &props, &meta).await? {
+                        let rev = Rev(h.rev.clone().into());
+                        return Ok(ResourceId::pinned(target.scope.clone(), target.id.clone(), rev));
+                    }
+                }
                 let (op, prev, created_at) = match &head {
                     None => ("create", None, None),
                     Some(h) => {
@@ -487,9 +527,7 @@ impl PgScope {
                     }
                 };
                 let rev = Uuid::new_v4().to_string();
-                let (ts, ti) = authority_parts(body.authority.as_ref());
                 let prov = prov_json(op, prev.as_deref());
-                let (props, meta) = (json_str(&body.body), metadata_str(body.metadata.as_ref()));
                 self.insert(&scope, &id_s, &rev, body.r#type.0.as_ref(), ts.as_deref(), ti.as_deref(),
                     Some(&props), Some(&meta), op, &prov, prev.as_deref(), txn, created_at.as_deref()).await?;
                 self.rederive_edges(&scope, &id_s, body.r#type.0.as_ref(), &body.body, &rev).await?;
@@ -632,6 +670,11 @@ impl PgScope {
                     ),
                     _ => (None, None),
                 };
+
+                let authority = (ts2.as_deref(), ti2.as_deref());
+                if self.state_unchanged(&scope, &id_s, &type_s, authority, &body_s, &meta_s).await? {
+                    return Ok(ResourceId::pinned(target.scope.clone(), target.id.clone(), Rev(cur_rev.into())));
+                }
 
                 let rev = Uuid::new_v4().to_string();
                 let prov = prov_json("update", Some(&cur_rev));
@@ -2134,6 +2177,24 @@ mod tests {
             ids.sort();
             assert_eq!(ids, want, "{op:?} {value}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_write_equal_as_a_json_value_mints_nothing() {
+        let s = scope().await;
+        let t = || ResourceId::head(Scope::This, Id("eq".into()));
+        let first = s.put(t(), body("Task", r#"{"n":1,"l":[100]}"#), Guards::default()).await.unwrap();
+        let first = first.value.unwrap();
+        let again = s.put(t(), body("Task", r#"{"l":[1e2],"n":1.0}"#), Guards::default()).await.unwrap();
+        assert_eq!(again.value.unwrap().rev, first.rev);
+        let patch = JsonPatch(RawJson(Bytes::from_static(br#"[{"op":"replace","path":"/body/n","value":1}]"#)));
+        let patched = s.patch(t(), patch, Guards::default()).await.unwrap();
+        assert_eq!(patched.value.unwrap().rev, first.rev);
+        let events = s.changes(Page::default(), None, None).await.unwrap().value.unwrap();
+        assert_eq!(events.len(), 1);
+
+        let real = s.put(t(), body("Task", r#"{"n":2,"l":[100]}"#), Guards::default()).await.unwrap();
+        assert_ne!(real.value.unwrap().rev, first.rev);
     }
 
     /// 0.2.3 guard: `ifAbsent` (`If-None-Match: *`) is create-if-absent, faulting with the SAME code

@@ -1097,3 +1097,26 @@ fn an_inexact_number_is_refused() {
     let got = block_on(s.put(rid("a"), b, Guards::default()));
     assert!(matches!(got, Err(BdpError::Conflict(ConstraintViolation::Fidelity { .. }))), "got {got:?}");
 }
+
+/// No change means no rewrite: the timestamps stay put and the feed gains nothing.
+#[test]
+fn a_write_equal_as_a_json_value_writes_nothing() {
+    let dir = tmp();
+    let s = scope(&dir);
+    let write = |b: &str| {
+        let mut cb = body("note", json!({}), json!({}));
+        cb.body = RawJson(Bytes::from(b.to_string()));
+        block_on(s.put(rid("eq"), cb, Guards::default())).unwrap();
+    };
+    write(r#"{"n":1,"l":[100]}"#);
+    let events = || block_on(s.changes(Page::default(), None, None)).unwrap().value.unwrap().len();
+    let read = || block_on(s.get(&rid("eq"), None)).unwrap().value.unwrap();
+    let (before, first) = (events(), read());
+    write(r#"{ "l": [1e2], "n": 1.0 }"#);
+    let patch = JsonPatch(RawJson(Bytes::from_static(br#"[{"op":"replace","path":"/body/n","value":1}]"#)));
+    block_on(s.patch(rid("eq"), patch, Guards::default())).unwrap();
+    assert_eq!(events(), before);
+    assert_eq!(read().body.0, first.body.0, "the stored text was not rewritten");
+    write(r#"{"n":2}"#);
+    assert_eq!(events(), before + 1);
+}
