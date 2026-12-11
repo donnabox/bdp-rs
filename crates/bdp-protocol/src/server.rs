@@ -575,6 +575,9 @@ impl<S: BdpScope> Server<S> {
     // ---- reads ------------------------------------------------------------------
 
     async fn do_get(&self, req: &HttpRequest, id: &str) -> HttpResponse {
+        if let Some(refused) = refuse_selector(req, "show") {
+            return refused;
+        }
         let rid = resource_id_from(id, req.query.get("revision").map(|s| s.as_str()));
         match self.scope.get(&rid, None).await {
             Ok(res) if res.not_implemented => not_offered("get is not implemented by this scope"),
@@ -610,14 +613,8 @@ impl<S: BdpScope> Server<S> {
     /// REFUSED rather than dropped, and so is a resume point, which `enumerate` does not take:
     /// ignoring `after` would answer page one again with a 200.
     async fn do_list(&self, req: &HttpRequest) -> HttpResponse {
-        for k in ["select", "include", "omit", "expand"] {
-            if req.query.contains_key(k) {
-                return bad_param(
-                    k,
-                    "this scope advertises no selector on `enumerate`, so it refuses a projection \
-                     rather than returning unprojected bodies as if none had been asked for",
-                );
-            }
+        if let Some(refused) = refuse_selector(req, "enumerate") {
+            return refused;
         }
         if req.query.contains_key("sort") {
             return bad_param(
@@ -724,7 +721,7 @@ impl<S: BdpScope> Server<S> {
     fn pull_opened(&self, req: &HttpRequest, channel: &str) -> Option<HttpResponse> {
         let table = self.channels.lock().unwrap();
         let (serial, values) = table.by_id.get(channel)?;
-        for k in ["from", "where", "select"] {
+        for k in ["from", "where", "select", "include", "omit", "expand"] {
             if req.query.contains_key(k) {
                 return Some(bad_param(
                     k,
@@ -794,17 +791,8 @@ impl<S: BdpScope> Server<S> {
     /// store ignored a selector it was handed, and the binding ignored one it was never going to
     /// hand on. `export` and `revisions` already refuse here; this makes the three consistent.
     async fn do_changes(&self, req: &HttpRequest) -> HttpResponse {
-        if req.query.contains_key("select") {
-            // Class 1, advertised-false: `ChangesCaps.selector` exists and every backend here
-            // advertises it `false`, so 400 `invalid-parameter` (ea2495c6 + ae703386). The defect
-            // is that this is HARDCODED rather than read from that field — see the trait sites.
-            // `changes` is also not one of core.lumen's 13 operationIds, and `ChangesCaps` mirrors
-            // `PullCaps` field-for-field while no backend advertises `Pull`; that naming question
-            // is for the spec and does not change the status.
-            return bad_param(
-                "select",
-                "this changefeed does not support `select`; re-send without it",
-            );
+        if let Some(refused) = refuse_selector(req, "pull") {
+            return refused;
         }
         let filter = match req.query.get("where") {
             Some(s) => match crate::wire::filter_from_json(s) {
@@ -1004,11 +992,8 @@ impl<S: BdpScope> Server<S> {
         if id == crate::wire::CAPABILITIES_ID || (id == p::CHANGEFEED_ID && self.offers_feed()) {
             return bad_param("resource", "an intrinsic resource keeps no revisions");
         }
-        if req.query.contains_key("select") {
-            // `RevisionsCaps.selector` is `false` (not advertised), so a selector is refused: 400
-            // `invalid-parameter` (ea2495c6 + ae703386, PR #460; core.lumen:1457). `revisions` declares
-            // [400,404] and never 422, so the old code answered an undeclared status.
-            return bad_param("select", "this scope does not advertise a selector on revisions");
+        if let Some(refused) = refuse_selector(req, "revisions") {
+            return refused;
         }
         for k in ["after", "from"] {
             if req.query.contains_key(k) {
@@ -1073,14 +1058,8 @@ impl<S: BdpScope> Server<S> {
             },
             None => p::Filter::default(),
         };
-        if req.query.contains_key("select") {
-            // #461 set export's selector refusal at 400 `invalid-parameter` in
-            // `reject_unsupported_selector`; this binding still answered 422, so the two layers
-            // disagreed on the same request. core.lumen:1457 is normative for it.
-            return bad_param(
-                "select",
-                "this scope does not advertise a selector on export; re-send without `select`",
-            );
+        if let Some(refused) = refuse_selector(req, "export") {
+            return refused;
         }
         let revisions = match req.query.get("revisions").map(|s| s.as_str()) {
             None => false,
@@ -1653,9 +1632,21 @@ fn localize_authority(authority: &mut Option<p::ResourceId>, base: &str) {
     }
 }
 
+/// Refuses every selector parameter: no read here advertises a selector, and a projection is never
+/// ignored (bdp#743). So no `expand` name is accepted, known or unknown (bdp#767).
+fn refuse_selector(req: &HttpRequest, op: &str) -> Option<HttpResponse> {
+    let k = ["select", "include", "omit", "expand"]
+        .into_iter()
+        .find(|k| req.query.contains_key(*k))?;
+    Some(bad_param(k, &format!("this scope advertises no selector on `{op}`; re-send without `{k}`")))
+}
+
 /// `show` of an intrinsic resource (core.lumen#StorageClass, bdp#695). Its `id.rev` is a validator
 /// derived from its content, for conditional reads. It is not a revision, so it cannot be pinned.
 fn intrinsic_show(req: &HttpRequest, mut rep: serde_json::Value) -> HttpResponse {
+    if let Some(refused) = refuse_selector(req, "show") {
+        return refused;
+    }
     if req.query.contains_key("revision") {
         return bad_param("revision", "an intrinsic resource keeps no revisions; read it unpinned");
     }

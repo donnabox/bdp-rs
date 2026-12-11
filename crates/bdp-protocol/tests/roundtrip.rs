@@ -1300,6 +1300,29 @@ async fn core_types_are_served_under_the_core_authority() {
     .await;
 }
 
+/// #743 and #767: no read here has a selector, so each refuses one and none ignores it.
+#[tokio::test]
+async fn a_selector_is_refused_on_every_read() {
+    with_raw(|host| async move {
+        assert_eq!(create_proposing(&host, "sel", r#"{"type":"issue","body":{}}"#).await.status, 201);
+        for path in [
+            "/sel",
+            "/sys/capabilities",
+            "/sys/changes",
+            "/-/enumerate",
+            "/sel/-/revisions",
+            "/-/export",
+            "/sys/changes/-/pull",
+        ] {
+            for q in ["select=%7B%7D", "include=body", "omit=body", "expand=nosuch", "expand=authority"] {
+                let r = raw(&host, "GET", &format!("{path}?{q}"), None, "").await;
+                assert_eq!((r.status, r.code().as_str()), (400, "invalid-parameter"), "{path}?{q}");
+            }
+        }
+    })
+    .await;
+}
+
 /// `/sys/capabilities`, unwrapped to the ADVERTISEMENT BODY — and the envelope asserted on the way.
 ///
 /// The route is a `get`, so its 200 is a `Resource` and the two advertisement levels (`core`,
