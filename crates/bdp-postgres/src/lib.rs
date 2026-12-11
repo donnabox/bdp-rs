@@ -463,16 +463,14 @@ impl PgScope {
                 // does is whether the caller asserted the id was free. Under `ifAbsent` the put
                 // CLAIMS the name, so a spent id — live or retired — is `IdentityTaken` (409), the
                 // same code as a `create` collision. A BARE put TARGETS the resource, so a retired
-                // target is `Erased` (410), the same answer `get` gives. The guard is tested FIRST,
+                // target is `Erased` (410) unless it carries `revive`. The guard is tested FIRST,
                 // because under `ifAbsent` a tombstone is a taken name rather than a gone resource.
                 if guards.if_absent {
                     if head.is_some() {
                         return Err(BdpError::IdentityTaken(target.clone()));
                     }
                 } else if let Some(h) = &head {
-                    if h.op == "delete" {
-                        // Terminal deletion: a bare put does not resurrect. Replaces the
-                        // pre-0.2.3 vestige that classified a tombstone head as a fresh create.
+                    if h.op == "delete" && !guards.revive {
                         return Err(BdpError::Erased {
                             id: target.clone(),
                             at: Rev(h.rev.clone().into()),
@@ -482,7 +480,10 @@ impl PgScope {
                 self.check_guards(&scope, &id_s, target, head.as_ref().map(|h| h.rev.as_str()), guards).await?;
                 let (op, prev, created_at) = match &head {
                     None => ("create", None, None),
-                    Some(h) => ("update", Some(h.rev.clone()), Some(h.created_at.clone())),
+                    Some(h) => {
+                        let op = if h.op == "delete" { "revive" } else { "update" };
+                        (op, Some(h.rev.clone()), Some(h.created_at.clone()))
+                    }
                 };
                 let rev = Uuid::new_v4().to_string();
                 let (ts, ti) = authority_parts(body.authority.as_ref());
@@ -722,7 +723,7 @@ fn resource_from_row(scope: &Scope, id: &Id, row: &tokio_postgres::Row) -> Resou
             .map(|m| RawJson(Bytes::from(m.into_bytes()))),
         provenance: Some(Provenance {
             principals: vec![],
-            inception: if op == "create" { Inception::Create } else { Inception::Unknown },
+            inception: inception_of(&op),
             committed_at: Timestamp(rfc3339(committed_at.as_str()).into()),
             message: None,
             previous_revision: prev.map(|p| Rev(p.into())),
@@ -842,7 +843,7 @@ fn pg_path(field: &FieldPath) -> (String, String) {
     // `resource_from_row`, which leaves both `None`.
     let provenance = format!(
         "jsonb_strip_nulls(jsonb_build_object('principals', '[]'::jsonb, 'inception', \
-         (case when op = 'create' then 'create' else 'unknown' end), 'committedAt', {committed}, \
+         (case when op in ('create', 'revive') then op else 'unknown' end), 'committedAt', {committed}, \
          'previousRevision', prev_rev))"
     );
     let (expr, rest): (String, &[String]) = match segs.first().map(String::as_str) {
@@ -985,6 +986,15 @@ fn list_condition_sql(cond: &ListCondition, params: &mut Vec<String>) -> Result<
     })
 }
 
+/// The stored `op` → `provenance.inception`.
+fn inception_of(op: &str) -> Inception {
+    match op {
+        "create" => Inception::Create,
+        "revive" => Inception::Revive,
+        _ => Inception::Unknown,
+    }
+}
+
 fn prov_json(inception: &str, prev: Option<&str>) -> String {
     serde_json::json!({ "principals": [], "inception": inception, "previousRevision": prev }).to_string()
 }
@@ -1120,6 +1130,7 @@ impl BdpScope for PgScope {
                 if_match: true,
                 if_none_match: true,
                 precondition: true,
+                revive: true,
             }),
             PrimitiveCapabilities::Patch(PatchCaps {
                 if_match: true,
@@ -1820,7 +1831,7 @@ impl BdpScope for PgScope {
             let kind_k = Kind(kind.into());
             let prov = Provenance {
                 principals: vec![],
-                inception: if op_s == "create" { Inception::Create } else { Inception::Unknown },
+                inception: inception_of(&op_s),
                 committed_at: Timestamp(rfc3339(committed_at.as_str()).into()),
                 message: None,
                 previous_revision: prev.map(|p| Rev(p.into())),
@@ -1999,6 +2010,33 @@ mod tests {
         // create over the retired id is the same fault — one id-taken handler.
         let c = s.create(Some(RequestedId::Exact(id.clone())), body("Task", "{}")).await;
         assert!(matches!(c, Err(BdpError::IdentityTaken(_))), "got {c:?}");
+    }
+
+    #[tokio::test]
+    async fn put_with_revive_continues_the_deleted_history() {
+        let s = scope().await;
+        let t = || ResourceId::head(Scope::This, Id("rv".into()));
+        let revive = || Guards { revive: true, ..Default::default() };
+        s.put(t(), body("Task", r#"{"n":1}"#), Guards::default()).await.unwrap();
+        let tombstone = s.delete(t(), Guards::default()).await.unwrap().value.unwrap();
+        let claiming = Guards { if_absent: true, ..revive() };
+        let got = s.put(t(), body("Task", r#"{"n":2}"#), claiming).await;
+        assert!(matches!(got, Err(BdpError::IdentityTaken(_))), "got {got:?}");
+
+        s.put(t(), body("Task", r#"{"n":2}"#), revive()).await.unwrap();
+        let read = s.get(&t(), None).await.unwrap().value.unwrap();
+        let prov = read.provenance.unwrap();
+        assert_eq!(prov.inception, Inception::Revive);
+        assert_eq!(prov.previous_revision, tombstone.rev);
+
+        // The filter path renders `inception` the way a read does.
+        let by_inception = Filter(vec![ListCondition::Compare {
+            field: FieldPath(vec!["provenance".into(), "inception".into()]),
+            op: CompareOp::Eq,
+            value: RawJson(Bytes::from_static(br#""revive""#)),
+        }]);
+        let hits = s.list(&by_inception, None, Page::default()).await.unwrap().value.unwrap();
+        assert_eq!(hits.len(), 1);
     }
 
     /// 0.2.3 guard: `ifAbsent` (`If-None-Match: *`) is create-if-absent, faulting with the SAME code

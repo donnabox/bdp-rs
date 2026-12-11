@@ -336,7 +336,7 @@ fn target_for(id: &p::Id, rev: Option<&p::Rev>) -> String {
     }
 }
 
-/// Render the guards onto the request line: two headers and a query parameter, never the body.
+/// Render the guards onto the request line: headers and query parameters, never the body.
 /// Returns `(extra headers, query suffix)`.
 fn guards_onto_request(guards: &p::Guards) -> (Vec<(String, String)>, String) {
     let mut headers = Vec::new();
@@ -347,10 +347,14 @@ fn guards_onto_request(guards: &p::Guards) -> (Vec<(String, String)>, String) {
     if guards.if_absent {
         headers.push(("if-none-match".into(), "*".into()));
     }
-    let query = match &guards.precondition {
-        Some(f) => format!("?precondition={}", pct_encode(&crate::wire::filter_to_json(f))),
-        None => String::new(),
-    };
+    let mut params = Vec::new();
+    if let Some(f) = &guards.precondition {
+        params.push(format!("precondition={}", pct_encode(&crate::wire::filter_to_json(f))));
+    }
+    if guards.revive {
+        params.push("revive=true".to_string());
+    }
+    let query = if params.is_empty() { String::new() } else { format!("?{}", params.join("&")) };
     (headers, query)
 }
 

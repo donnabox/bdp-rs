@@ -1189,6 +1189,7 @@ async fn a_filter_matches_the_value_the_read_returned() {
         ("provenance.inception", vec!["provenance", "inception"], match rep.provenance.as_ref().unwrap().inception {
             bdp_primitives::Inception::Create => "create",
             bdp_primitives::Inception::Import => "import",
+            bdp_primitives::Inception::Revive => "revive",
             bdp_primitives::Inception::Unknown => "unknown",
         }.to_string()),
         ("storageClass", vec!["storageClass"], "durable".to_string()),

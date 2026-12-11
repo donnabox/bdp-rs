@@ -64,6 +64,7 @@ impl BdpScope for NullScope {
                 if_match: true,
                 if_none_match: true,
                 precondition: true,
+                revive: true,
             }),
             PrimitiveCapabilities::Patch(PatchCaps { if_match: true, precondition: true }),
             PrimitiveCapabilities::Delete(DeleteCaps { if_match: true, precondition: true }),

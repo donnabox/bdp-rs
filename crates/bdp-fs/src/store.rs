@@ -80,8 +80,7 @@ pub struct StoredRef {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct StoredProvenance {
     pub principals: Vec<Value>,
-    /// 0.2.3 dropped the `"revive"` basis with the resurrection vestige: `"create" | "import" |
-    /// "unknown"`. An older file carrying `"revive"` reads back as `"unknown"`.
+    /// `"create" | "import" | "revive" | "unknown"`. This store never writes `"revive"`.
     pub inception: String,
     #[serde(rename = "committedAt")]
     pub committed_at: String,
@@ -495,6 +494,14 @@ impl Inner {
             }
             Write::Put { target, body, guards } => {
                 self.require_scope(target)?;
+                if guards.revive {
+                    return Err(BdpError::InvalidParameter {
+                        param: "revive".into(),
+                        detail: "this scope advertises `revive: false`: it keeps no tombstones, so \
+                                 a deleted id is simply free. Re-send without `revive`."
+                            .into(),
+                    });
+                }
                 let id = target.id.0.to_string();
                 let existing = self.effective(staged, &id);
                 self.check_guards("put", target, existing, guards)?;
@@ -1134,6 +1141,7 @@ fn resource_of(rep: &StoredRep, scope: &Scope) -> Resource {
             inception: match rep.provenance.inception.as_str() {
                 "create" => Inception::Create,
                 "import" => Inception::Import,
+                "revive" => Inception::Revive,
                 // 0.2.3 dropped `"revive"`; an older file carrying it reads back as Unknown.
                 _ => Inception::Unknown,
             },

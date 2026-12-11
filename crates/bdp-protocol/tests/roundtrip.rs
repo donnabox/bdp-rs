@@ -921,6 +921,74 @@ async fn export_labels_filtered_and_import_refuses_only_a_projected_stream() {
     .await;
 }
 
+/// #811: `?revive=true` brings a deleted resource back, continuing its history.
+#[tokio::test]
+async fn put_revive_brings_a_deleted_resource_back() {
+    with_raw(|host| async move {
+        let put = |target: &'static str, headers: Vec<(&'static str, &'static str)>| {
+            let host = host.clone();
+            async move {
+                let mut h = vec![("content-type", "application/json")];
+                h.extend(headers);
+                raw_h(&host, "PUT", target, h, r#"{"type":"issue","body":{"n":1}}"#).await
+            }
+        };
+
+        let caps = raw(&host, "GET", "/sys/capabilities", None, "").await.json();
+        assert_eq!(advertisement(&caps)["core"]["put"]["revive"], true);
+
+        assert_eq!(put("/r1", vec![]).await.status, 200);
+        let deleted = raw(&host, "DELETE", "/r1", None, "").await;
+        assert_eq!(deleted.status, 200);
+        let tombstone = deleted.json()["rev"].as_str().expect("tombstone rev").to_string();
+
+        // Nothing revives by accident, and the other claiming paths are unchanged.
+        let r = put("/r1", vec![]).await;
+        assert_eq!((r.status, r.code().as_str()), (410, "resource-erased"));
+        assert_eq!(put("/r1?revive=false", vec![]).await.status, 410);
+        let r = put("/r1?revive=true", vec![("if-none-match", "*")]).await;
+        assert_eq!((r.status, r.code().as_str()), (409, "identity-taken"));
+        let r = create_proposing(&host, "r1", r#"{"type":"issue","body":{}}"#).await;
+        assert_eq!((r.status, r.code().as_str()), (409, "identity-taken"));
+        let r = raw(&host, "PATCH", "/r1?revive=true", Some("application/json-patch+json"), "[]").await;
+        assert_eq!(r.status, 410, "patch cannot revive");
+        let r = put("/r1?revive=yes", vec![]).await;
+        assert_eq!((r.status, r.code().as_str()), (400, "invalid-parameter"));
+
+        let r = put("/r1?revive=true", vec![]).await;
+        assert_eq!(r.status, 200, "{:?}", r.json());
+        let read = raw(&host, "GET", "/r1", None, "").await;
+        assert_eq!(read.status, 200);
+        let prov = read.json()["provenance"].clone();
+        assert_eq!(prov["inception"], "revive", "{prov}");
+        assert_eq!(prov["previousRevision"], tombstone.as_str(), "{prov}");
+
+        // On a never-used id and on a live one it is an ordinary put.
+        assert_eq!(put("/r2?revive=true", vec![]).await.status, 200);
+        let first = raw(&host, "GET", "/r2", None, "").await.json();
+        assert_eq!(first["provenance"]["inception"], "create");
+        assert_eq!(put("/r2?revive=true", vec![]).await.status, 200);
+        let again = raw(&host, "GET", "/r2", None, "").await.json();
+        assert_eq!(again["id"], first["id"], "an unchanged live put mints nothing");
+    })
+    .await;
+}
+
+/// The client sends `revive` alongside `precondition`.
+#[tokio::test]
+async fn the_remote_client_carries_revive() {
+    with_remote(|remote| async move {
+        let t = rid("rv");
+        remote.put(t.clone(), body("issue", "{}"), p::Guards::default()).await.unwrap();
+        remote.delete(t.clone(), p::Guards::default()).await.unwrap();
+        let revive = p::Guards { revive: true, ..Default::default() };
+        remote.put(t.clone(), body("issue", "{}"), revive).await.unwrap();
+        let read = remote.get(&t, None).await.unwrap().value.unwrap();
+        assert_eq!(read.provenance.unwrap().inception, p::Inception::Revive);
+    })
+    .await;
+}
+
 /// `/sys/capabilities`, unwrapped to the ADVERTISEMENT BODY — and the envelope asserted on the way.
 ///
 /// The route is a `get`, so its 200 is a `Resource` and the two advertisement levels (`core`,

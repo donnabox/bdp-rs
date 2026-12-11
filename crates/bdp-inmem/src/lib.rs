@@ -375,8 +375,7 @@ fn apply_one(store: &mut Store, scope_name: &str, w: &Write, txn: &str, journal:
             //     or retired — is `IdentityTaken` (409), the same code as a `create` collision, which
             //     keeps one id-taken handler for the whole claiming path;
             //   * a BARE `put` TARGETS the resource, so a retired target is `Erased` (410) — the
-            //     same answer `get` gives, which is the distinction the write side previously could
-            //     not express at all (it collapsed into 409 and lost it).
+            //     same answer `get` gives — unless it carries `revive`, which brings it back.
             // Order matters: the guard is tested first, because under `ifAbsent` a tombstone is a
             // taken name rather than a gone resource.
             if guards.if_absent {
@@ -385,18 +384,23 @@ fn apply_one(store: &mut Store, scope_name: &str, w: &Write, txn: &str, journal:
                 }
             } else if let Some(h) = &head {
                 if h.op == "delete" {
-                    // Terminal deletion: a bare put over a retired id does not resurrect it. The
-                    // pre-0.2.3 code classified a tombstone head as a fresh "create" and revived the
-                    // identity; that was the resurrection vestige, and this is its replacement.
-                    return Err(BdpError::Erased { id: target.clone(), at: Rev(h.rev.clone().into()) });
+                    if !guards.revive {
+                        return Err(BdpError::Erased { id: target.clone(), at: Rev(h.rev.clone().into()) });
+                    }
+                    // A deleted resource has no current state for a state guard to match.
+                    if guards.precondition.is_some() {
+                        return Err(BdpError::PreconditionFailed {
+                            id: target.clone(),
+                            detail: "precondition: the resource is deleted".into(),
+                        });
+                    }
                 }
             }
             check_guards(&head, target, guards)?;
             // Rev requirement (Core main 6344d67d): a PUT whose result equals the current state
             // mints no revision and no event — return the current rev. Only reachable in the update
-            // case (a live head): `if_absent` with a head already returned 409 above, and a bare PUT
-            // over a tombstone returned 410, so a `Some(h)` here is a live resource.
-            if let Some(h) = &head {
+            // case (a live head): reviving a tombstone always mints.
+            if let Some(h) = head.as_ref().filter(|h| h.op != "delete") {
                 let (ts, ti) = authority_parts(body.authority.as_ref());
                 let new_kind = body.r#type.0.to_string();
                 if state_unchanged(
@@ -416,7 +420,10 @@ fn apply_one(store: &mut Store, scope_name: &str, w: &Write, txn: &str, journal:
             }
             let (op, prev, created_at) = match &head {
                 None => ("create", None, now_rfc3339()),
-                Some(h) => ("update", Some(h.rev.clone()), h.created_at.clone()),
+                Some(h) => {
+                    let op = if h.op == "delete" { "revive" } else { "update" };
+                    (op, Some(h.rev.clone()), h.created_at.clone())
+                }
             };
             journal_touch(store, journal, &(scope.clone(), id_s.clone()));
             let rev = Uuid::new_v4().to_string();
@@ -778,7 +785,11 @@ fn resource_from_row(scope: &Scope, id: &Id, row: &Row) -> Resource {
 fn provenance_of(row: &Row) -> Provenance {
     Provenance {
         principals: vec![],
-        inception: if row.op == "create" { Inception::Create } else { Inception::Unknown },
+        inception: match row.op.as_str() {
+            "create" => Inception::Create,
+            "revive" => Inception::Revive,
+            _ => Inception::Unknown,
+        },
         committed_at: Timestamp(row.committed_at.clone().into()),
         message: None,
         previous_revision: row.prev_rev.clone().map(|p| Rev(p.into())),
@@ -932,7 +943,14 @@ fn provenance_value(row: &Row) -> serde_json::Value {
     m.insert("principals".into(), serde_json::Value::Array(vec![]));
     m.insert(
         "inception".into(),
-        serde_json::Value::String(if row.op == "create" { "create" } else { "unknown" }.to_string()),
+        serde_json::Value::String(
+            match row.op.as_str() {
+                "create" => "create",
+                "revive" => "revive",
+                _ => "unknown",
+            }
+            .to_string(),
+        ),
     );
     m.insert("committedAt".into(), serde_json::Value::String(row.committed_at.clone()));
     if let Some(prev) = &row.prev_rev {
@@ -1343,6 +1361,7 @@ impl BdpScope for InMemScope {
                 if_match: true,
                 if_none_match: true,
                 precondition: true,
+                revive: true,
             }),
             PrimitiveCapabilities::Patch(PatchCaps {
                 if_match: true,

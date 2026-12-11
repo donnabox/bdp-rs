@@ -229,6 +229,7 @@ impl GuardArgs {
                 Some(s) => Some(parse_filter(s).context("`--precondition`")?),
                 None => None,
             },
+            revive: false,
         })
     }
 }
@@ -333,6 +334,9 @@ enum Cmd {
         body: String,
         #[arg(long)]
         metadata: Option<String>,
+        /// revive → `?revive=true`. Bring a deleted resource back.
+        #[arg(long)]
+        revive: bool,
         #[command(flatten)]
         guards: GuardArgs,
     },
@@ -742,9 +746,10 @@ async fn run_cmd<S: BdpScope>(scope: &S, cmd: Cmd, store: &str) -> Result<()> {
                 "create",
             )
         }
-        Cmd::Put { id, type_, authority, body, metadata, guards } => {
+        Cmd::Put { id, type_, authority, body, metadata, revive, guards } => {
             let cb = create_body(&type_, authority.as_deref(), &body, metadata.as_deref())?;
-            write_out(scope.put(rid_of(&id, None), cb, guards.to_guards()?).await, "put")
+            let guards = p::Guards { revive, ..guards.to_guards()? };
+            write_out(scope.put(rid_of(&id, None), cb, guards).await, "put")
         }
         Cmd::Update { id, mods, expect, guards } => {
             mods.check(Verb::Update)?;

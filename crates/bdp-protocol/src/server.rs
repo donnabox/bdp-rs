@@ -1725,6 +1725,15 @@ fn guards_from(req: &HttpRequest, is_put: bool) -> Result<p::Guards, HttpRespons
         g.if_absent = true;
     }
 
+    // `?revive=true` is a `put` parameter. Strict, so a misspelling is not read as false.
+    if is_put {
+        match req.query.get("revive").map(String::as_str) {
+            None | Some("false") => {}
+            Some("true") => g.revive = true,
+            Some(_) => return Err(bad_param("revive", "`revive` is `true` or `false`")),
+        }
+    }
+
     // `?precondition=<Filter>` — the state guard, in the same grammar `list.where` uses.
     if let Some(s) = req.query.get("precondition") {
         match crate::wire::filter_from_json(s) {

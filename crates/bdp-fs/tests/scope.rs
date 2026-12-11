@@ -1049,3 +1049,21 @@ fn fs_advertises_no_acyclicity_and_therefore_accepts_a_cycle() {
         "the accepted write must be observable, else Ok proved nothing"
     );
 }
+
+/// This scope keeps no tombstones, so it advertises `revive: false` and refuses the option.
+#[test]
+fn revive_is_advertised_false_and_refused() {
+    let dir = tmp();
+    let s = scope(&dir);
+    let advertised = s.capabilities().into_iter().find_map(|c| match c {
+        PrimitiveCapabilities::Put(p) => Some(p.revive),
+        _ => None,
+    });
+    assert_eq!(advertised, Some(false));
+    let revive = Guards { revive: true, ..Default::default() };
+    let got = block_on(s.put(rid("a"), body("note", json!({}), json!({})), revive));
+    assert!(
+        matches!(got, Err(BdpError::InvalidParameter { ref param, .. }) if param == "revive"),
+        "got {got:?}"
+    );
+}

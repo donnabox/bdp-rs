@@ -151,6 +151,7 @@ impl WireProvenance {
             inception: match pr.inception {
                 p::Inception::Create => "create",
                 p::Inception::Import => "import",
+                p::Inception::Revive => "revive",
                 p::Inception::Unknown => "unknown",
             }
             .to_string(),
@@ -165,6 +166,7 @@ impl WireProvenance {
             inception: match self.inception.as_str() {
                 "create" => p::Inception::Create,
                 "import" => p::Inception::Import,
+                "revive" => p::Inception::Revive,
                 // An older peer may still send `"revive"`; it reads back as Unknown.
                 _ => p::Inception::Unknown,
             },
@@ -1039,6 +1041,8 @@ pub enum WireCapability {
         #[serde(rename = "ifRevision", default)] if_match: bool,
         #[serde(rename = "ifAbsent", default)] if_none_match: bool,
         #[serde(default)] precondition: bool,
+        // Required by the spec and always served; defaulted so an older peer still parses.
+        #[serde(default)] revive: bool,
     },
     #[serde(rename = "patch")]
     Patch {
@@ -1152,6 +1156,7 @@ impl WireCapability {
                 if_match: x.if_match,
                 if_none_match: x.if_none_match,
                 precondition: x.precondition,
+                revive: x.revive,
             },
             C::Patch(x) => WireCapability::Patch {
                 if_match: x.if_match,
@@ -1192,8 +1197,8 @@ impl WireCapability {
             WireCapability::Create { server_allocates_id, client_proposed_id, idempotency_key } => {
                 PrimitiveCapabilities::Create(CreateCaps { server_allocates_id, client_proposed_id, idempotency_key })
             }
-            WireCapability::Put { if_match, if_none_match, precondition } => {
-                PrimitiveCapabilities::Put(PutCaps { if_match, if_none_match, precondition })
+            WireCapability::Put { if_match, if_none_match, precondition, revive } => {
+                PrimitiveCapabilities::Put(PutCaps { if_match, if_none_match, precondition, revive })
             }
             WireCapability::Patch { if_match, precondition } => {
                 PrimitiveCapabilities::Patch(PatchCaps { if_match, precondition })
@@ -3112,7 +3117,7 @@ mod tests {
         use p::*;
         let core = vec![
             PrimitiveCapabilities::Get(GetCaps { selector: true }),
-            PrimitiveCapabilities::Put(PutCaps { if_match: true, if_none_match: true, precondition: true }),
+            PrimitiveCapabilities::Put(PutCaps { if_match: true, if_none_match: true, precondition: true, revive: true }),
             PrimitiveCapabilities::Delete(DeleteCaps { if_match: false, precondition: true }),
         ];
         let scope = ScopeCapabilities {

@@ -103,6 +103,8 @@ impl BdpScope for FsScope {
                 if_match: false,
                 if_none_match: true,
                 precondition: true,
+                // No tombstones are kept (ids are reusable), so there is nothing to revive.
+                revive: false,
             }),
             PrimitiveCapabilities::Patch(PatchCaps { if_match: false, precondition: true }),
             PrimitiveCapabilities::Delete(DeleteCaps { if_match: false, precondition: true }),

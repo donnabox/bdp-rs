@@ -21,9 +21,9 @@
 //! selector / filter / patch names `/body/status`, `/type`, `/metadata/…` literally. A client MAY
 //! sugar the `/body` prefix away; this layer does not.
 //!
-//! Deletion is TERMINAL (0.2.3): a retired id is never reused and never revived — `create`/`put`
-//! over one faults `IdentityTaken`, and an unpinned read of a tombstone faults `Erased` (410),
-//! distinct from `NotFound` (404). `Inception::Revive` is gone with the resurrection vestige.
+//! A retired id is never reused for a different resource. `create` over one faults
+//! `IdentityTaken`; a `put` faults `Erased` (410) unless it asks to `revive` the resource; an
+//! unpinned read of a tombstone faults `Erased`, distinct from `NotFound` (404).
 
 #![allow(async_fn_in_trait)]
 
@@ -289,11 +289,12 @@ pub struct Provenance {
 pub struct Principal(pub RawJson); // opaque at this layer.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-/// How the resource's present period began. 0.2.3 DROPPED the `Revive` basis: a deleted identity
-/// is terminal and never revived, so there is no resurrection basis to record.
+/// How the resource's present period began.
 pub enum Inception {
     Create,
     Import,
+    /// Brought back from deletion by a `put` with `revive`.
+    Revive,
     Unknown,
 }
 
@@ -583,6 +584,9 @@ pub struct Guards {
     /// current resource satisfies the Filter, else faults `PreconditionFailed` (412). Same flat-AND
     /// grammar `list` uses.
     pub precondition: Option<Filter>,
+    /// `revive` → `?revive=true`. `put` only: bring a deleted resource back. On a live or unused
+    /// id it changes nothing. A scope advertising `PutCaps.revive: false` refuses it (400).
+    pub revive: bool,
 }
 
 impl Guards {
@@ -1422,6 +1426,7 @@ pub struct PutCaps {
     pub if_match: bool,
     pub if_none_match: bool,
     pub precondition: bool,
+    pub revive: bool,
 }
 
 #[derive(Clone, Debug, Default)]
