@@ -1042,10 +1042,9 @@ fn matches_condition(
                 MatchKind::Glob => return Err(BdpError::Unprocessable("list: glob match not wired".into())),
             }
         }
-        ListCondition::Has { field } => {
-            matches!(field_value(row, props, meta, field).and_then(|v| text_of(&v)), Some(t) if !t.is_empty())
-        }
-        ListCondition::Missing { field } => field_value(row, props, meta, field).and_then(|v| text_of(&v)).is_none(),
+        // A member holding `null` or `""` is present.
+        ListCondition::Has { field } => field_value(row, props, meta, field).is_some(),
+        ListCondition::Missing { field } => field_value(row, props, meta, field).is_none(),
         ListCondition::Not { condition } => !matches_condition(row, props, meta, condition)?,
         ListCondition::IsType { r#type, r#match } => {
             let ad_hoc = row.type_id.as_deref().unwrap_or("").is_empty();

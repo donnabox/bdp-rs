@@ -65,8 +65,9 @@ fn eval(doc: &Value, cond: &ListCondition) -> Result<bool, String> {
                 MatchKind::Regex => Err("regex matching is not supported by the fs backend".into()),
             }
         }
-        ListCondition::Has { field } => Ok(matches!(lookup(doc, field), Some(v) if !v.is_null())),
-        ListCondition::Missing { field } => Ok(matches!(lookup(doc, field), None | Some(Value::Null))),
+        // A member holding `null` is present.
+        ListCondition::Has { field } => Ok(lookup(doc, field).is_some()),
+        ListCondition::Missing { field } => Ok(lookup(doc, field).is_none()),
         ListCondition::Contains { field, value } => {
             let needle = parse_raw(value)?;
             Ok(contains(lookup(doc, field), &needle))
@@ -80,9 +81,10 @@ fn eval(doc: &Value, cond: &ListCondition) -> Result<bool, String> {
             }
             Ok(false)
         }
+        // An absent member excludes nothing: only `missing` matches absence.
         ListCondition::Excludes { field, value } => {
             let needle = parse_raw(value)?;
-            Ok(!contains(lookup(doc, field), &needle))
+            Ok(lookup(doc, field).is_some_and(|found| !contains(Some(found), &needle)))
         }
         ListCondition::IsType { r#type, r#match } => Ok(is_type(doc, r#type, *r#match)),
         ListCondition::Not { condition } => Ok(!eval(doc, condition)?),
@@ -112,7 +114,7 @@ fn parse_raw(raw: &bdp_primitives::RawJson) -> Result<Value, String> {
 fn compare(lhs: Option<&Value>, op: CompareOp, rhs: &Value) -> bool {
     match op {
         CompareOp::Eq => lhs.is_some_and(|l| json_equal(l, rhs)),
-        CompareOp::Ne => !lhs.is_some_and(|l| json_equal(l, rhs)),
+        CompareOp::Ne => lhs.is_some_and(|l| !json_equal(l, rhs)),
         CompareOp::In => match rhs {
             Value::Array(items) => lhs.is_some_and(|l| items.iter().any(|i| json_equal(i, l))),
             _ => false,

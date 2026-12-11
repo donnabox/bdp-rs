@@ -1197,9 +1197,8 @@ fn resource_of(rep: &StoredRep, scope: &Scope) -> Resource {
 ///     no retired state for either a read or a filter to find. `missing ["retired"]` therefore
 ///     selects every resource here, which is the truth about this backend.
 fn query_doc(rep: &StoredRep) -> Value {
-    serde_json::json!({
+    let mut doc = serde_json::json!({
         "id": { "id": rep.id },
-        "authority": rep.authority.as_ref().and_then(|a| serde_json::to_value(a).ok()),
         "type": rep.type_path,
         "body": raw_to_value(&rep.body),
         "metadata": raw_to_value(&rep.metadata),
@@ -1208,7 +1207,12 @@ fn query_doc(rep: &StoredRep) -> Value {
         // fs persists every record it holds and has no ephemeral or intrinsic tier — the same
         // unconditional stamp `resource_of` makes.
         "storageClass": "durable",
-    })
+    });
+    // Left out, not set to `null`: a `null` member counts as present.
+    if let Some(a) = rep.authority.as_ref().and_then(|a| serde_json::to_value(a).ok()) {
+        doc["authority"] = a;
+    }
+    doc
 }
 
 /// Derive edge rows from a record's `body`.

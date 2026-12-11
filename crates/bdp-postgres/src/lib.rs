@@ -897,12 +897,8 @@ fn pg_path(field: &FieldPath) -> (String, String) {
         Some("id") => (id_obj.to_string(), &segs[1..]),
         Some("authority") => (AUTHORITY.to_string(), &segs[1..]),
         Some("type") => ("to_jsonb(kind)".to_string(), &segs[1..]),
-        // SQL NULL (absence) rather than json `null`, which is what the READ returns for a
-        // tombstone's body. The difference is unobservable here and the reason is worth stating
-        // rather than leaving to be rediscovered: both filter sites select `where op <> 'delete'`,
-        // so no tombstone row ever reaches a condition. Absence is the choice that matches inmem's
-        // observable behaviour (its `text_of` maps json null to None, so `missing` matches) if a
-        // future caller ever does reach one.
+        // SQL NULL (absence) for a tombstone. Unobservable here: both filter sites select
+        // `where op <> 'delete'`, so no tombstone row reaches a condition.
         Some("body") => (
             "(case when op = 'delete' then null::jsonb else properties end)".to_string(),
             &segs[1..],
@@ -911,8 +907,8 @@ fn pg_path(field: &FieldPath) -> (String, String) {
         Some("provenance") => (provenance, &segs[1..]),
         Some("createdAt") => (format!("to_jsonb({created})"), &segs[1..]),
         Some("storageClass") => ("'\"durable\"'::jsonb".to_string(), &segs[1..]),
-        // Json `null` (⇒ `#>>` yields SQL NULL ⇒ absent) on a live revision rather than `false`,
-        // matching `retired?: bool` on the wire: `missing ["retired"]` selects the live resources.
+        // SQL NULL (absent) on a live revision rather than `false`, matching `retired?: bool` on
+        // the wire: `missing ["retired"]` selects the live resources.
         Some("retired") => (
             "(case when op = 'delete' then 'true'::jsonb else null::jsonb end)".to_string(),
             &segs[1..],
@@ -1014,9 +1010,10 @@ fn list_condition_sql(cond: &ListCondition, params: &mut Vec<String>) -> Result<
                 MatchKind::Glob => return Err(BdpError::Unprocessable("list: glob match not wired".into())),
             }
         }
+        // `#>` is SQL NULL only for an absent member, so one holding `null` or `""` is present.
         ListCondition::Has { field } => {
             let (col, path) = pg_path(field);
-            format!("({col} #> '{path}') is not null and ({col} #>> '{path}') <> ''")
+            format!("({col} #> '{path}') is not null")
         }
         ListCondition::Missing { field } => {
             let (col, path) = pg_path(field);
@@ -2260,6 +2257,24 @@ mod tests {
             let hits = s.list(&f, None, Page::default()).await.unwrap().value.unwrap();
             let got: Vec<&str> = hits.iter().map(|r| r.id.id.0.as_ref()).collect();
             assert_eq!(got, ids, "{op:?} {value}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_null_member_is_present() {
+        let s = scope().await;
+        for (id, b) in [("nil", r#"{"v":null}"#), ("empty", r#"{"v":""}"#), ("none", "{}")] {
+            s.put(ResourceId::head(Scope::This, Id(id.into())), body("t", b), Guards::default()).await.unwrap();
+        }
+        let field = || FieldPath(vec!["body".into(), "v".into()]);
+        for (cond, ids) in [
+            (ListCondition::Has { field: field() }, vec!["empty", "nil"]),
+            (ListCondition::Missing { field: field() }, vec!["none"]),
+        ] {
+            let hits = s.list(&Filter(vec![cond.clone()]), None, Page::default()).await.unwrap().value.unwrap();
+            let mut got: Vec<&str> = hits.iter().map(|r| r.id.id.0.as_ref()).collect();
+            got.sort();
+            assert_eq!(got, ids, "{cond:?}");
         }
     }
 

@@ -1445,6 +1445,51 @@ async fn equality_is_by_json_value_not_by_text() {
     .await;
 }
 
+/// A member holding `null` is present; only `missing` matches an absent one.
+#[tokio::test]
+async fn a_null_member_is_present() {
+    with_raw(|host| async move {
+        for (id, rep) in [
+            ("nil", r#"{"type":"t","body":{"v":null}}"#),
+            ("empty", r#"{"type":"t","body":{"v":""}}"#),
+            ("word", r#"{"type":"t","body":{"v":"x"}}"#),
+            ("none", r#"{"type":"t","body":{}}"#),
+        ] {
+            assert_eq!(create_proposing(&host, id, rep).await.status, 201);
+        }
+        let v = r#""field":["body","v"]"#;
+        for (cond, ids) in [
+            (format!(r#""kind":"has",{v}"#), vec!["empty", "nil", "word"]),
+            (format!(r#""kind":"missing",{v}"#), vec!["none"]),
+            (format!(r#""kind":"compare",{v},"op":"eq","value":null"#), vec!["nil"]),
+            (format!(r#""kind":"compare",{v},"op":"ne","value":"x""#), vec!["empty", "nil"]),
+            // These resources have no authority at all.
+            (r#""kind":"has","field":["authority"]"#.to_string(), vec![]),
+            (r#""kind":"missing","field":["authority"]"#.to_string(), vec!["empty", "nil", "none", "word"]),
+        ] {
+            let q = bdp_protocol::http::pct_encode(&format!("[{{{cond}}}]"));
+            let r = raw(&host, "GET", &format!("/-/enumerate?where={q}"), None, "").await;
+            assert_eq!(r.status, 200, "{cond}: {:?}", r.json());
+            let mut got: Vec<String> = r.json()["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|i| i["id"]["id"].as_str().unwrap().to_string())
+                .collect();
+            got.sort();
+            assert_eq!(got, ids, "{cond}");
+        }
+        // The same table governs a precondition.
+        for (id, status) in [("none", 412), ("nil", 200)] {
+            let q = bdp_protocol::http::pct_encode(&format!(r#"[{{"kind":"has",{v}}}]"#));
+            let r = raw(&host, "PUT", &format!("/{id}?precondition={q}"), Some("application/json"),
+                r#"{"type":"t","body":{"v":1}}"#).await;
+            assert_eq!(r.status, status, "{id}: {:?}", r.json());
+        }
+    })
+    .await;
+}
+
 /// `/sys/capabilities`, unwrapped to the ADVERTISEMENT BODY — and the envelope asserted on the way.
 ///
 /// The route is a `get`, so its 200 is a `Resource` and the two advertisement levels (`core`,

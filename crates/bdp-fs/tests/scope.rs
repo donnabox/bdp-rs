@@ -1151,3 +1151,28 @@ fn equality_is_by_json_value_not_by_text() {
         assert_eq!(got, ["num"], "{value}");
     }
 }
+
+/// A `null` member is present, and only `missing` matches an absent one.
+#[test]
+fn a_null_member_is_present_and_absence_matches_only_missing() {
+    let dir = tmp();
+    let s = scope(&dir);
+    for (id, b) in [("nil", json!({ "v": null })), ("none", json!({}))] {
+        let mut cb = body("t", b, json!({}));
+        cb.authority = None;
+        block_on(s.put(rid(id), cb, Guards::default())).unwrap();
+    }
+    let field = || FieldPath(vec!["body".into(), "v".into()]);
+    let one = || RawJson(Bytes::from_static(b"1"));
+    for (cond, ids) in [
+        (ListCondition::Has { field: field() }, vec!["nil"]),
+        (ListCondition::Missing { field: field() }, vec!["none"]),
+        (ListCondition::Compare { field: field(), op: CompareOp::Ne, value: one() }, vec!["nil"]),
+        (ListCondition::Excludes { field: field(), value: one() }, vec!["nil"]),
+        (ListCondition::Has { field: FieldPath(vec!["authority".into()]) }, vec![]),
+    ] {
+        let hits = block_on(s.list(&Filter(vec![cond.clone()]), None, Page::default())).unwrap().value.unwrap();
+        let got: Vec<&str> = hits.iter().map(|r| r.id.id.0.as_ref()).collect();
+        assert_eq!(got, ids, "{cond:?}");
+    }
+}
