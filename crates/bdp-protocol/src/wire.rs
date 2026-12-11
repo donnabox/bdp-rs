@@ -2244,12 +2244,12 @@ pub fn export_from_jsonl(body: &[u8]) -> Result<Vec<p::ExportRecord>, String> {
 /// `mod tests` below. Do not add a code here without reading that.
 // PUBLIC and not test-only since the v0 bridge: `core_code` below resolves a RECEIVED code against
 // it at runtime (`RemoteScope::call`), and a backend's fault table can be checked against it.
-pub const CORE_D9: [&str; 17] = [
+pub const CORE_D9: [&str; 18] = [
     "malformed-request", "invalid-parameter", "unauthenticated", "forbidden",
     "resource-not-found", "resource-erased", "revision-mismatch",
     "precondition-failed", "identity-taken", "validation-failed",
-    "cursor-expired", "request-too-large", "limit-exceeded", "rate-limited",
-    "capability-not-supported",
+    "cursor-expired", "request-too-large", "unsupported-media-type", "limit-exceeded",
+    "rate-limited", "capability-not-supported",
     "channel-not-pullable", "channel-not-pushable",
 ];
 
@@ -2728,7 +2728,7 @@ mod tests {
         // spec sentence, not an independent instrument.
         assert_eq!(
             CORE_D9.len() + PACK_CODES.len() + OFF_SURFACE_5XX.len(),
-            23,
+            24,
             "the three registers must still account for every code the single pre-#473 array held, \
              so a code cannot be dropped from Core without landing in one of the other two. WHAT \
              THIS CATCHES: a member lost in the split. WHAT IT CANNOT: a member moved to the WRONG \
@@ -2737,13 +2737,9 @@ mod tests {
         );
         assert_eq!(
             CORE_D9.len(),
-            17,
-            "D.9's Core register is 17 codes on spec main 50f8c084, after #473 (12232597) moved 5 \
-             out and dropped `temporarily-unavailable` from the register. Hand-transcribed, because \
-             the register is a comment block this test cannot parse. I recorded this as 18 before \
-             measuring it — the error was subtracting the pack codes from the old total instead of \
-             counting the merged register, so pin the COUNT OF WHAT IS THERE, never the arithmetic \
-             that should have produced it"
+            18,
+            "Core's register, hand-transcribed from `ProblemCode`; #759 added \
+             `unsupported-media-type`"
         );
         // EACH OF THE THREE ARMS BELOW WAS RUN TO FAILURE, 2026-11-29, because a green suite says
         // only that the split compiles. Breaks applied to BOTH `expected_fault` and `from_error`

@@ -1484,7 +1484,7 @@ impl<S: BdpScope> Server<S> {
                     415,
                     WireProblem::of(
                         415,
-                        "invalid-parameter",
+                        "unsupported-media-type",
                         "Unsupported media type for patch",
                         Some(format!(
                             "a direct patch body must be {JSON_PATCH_MEDIA_TYPE}, got {}",
@@ -2233,9 +2233,9 @@ mod tests {
         pairs.dedup();
         assert_eq!(
             pairs.len(),
-            5,
-            "expected 5 distinct (status, code) pairs, found {}: {pairs:?}. Pinned SEPARATELY from \
-             the site count because the two move independently — eight sites answering five \
+            6,
+            "expected 6 distinct (status, code) pairs, found {}: {pairs:?}. Pinned SEPARATELY from \
+             the site count because the two move independently — eight sites answering six \
              distinct ways today, and a helper refactor changes the first without touching the \
              second",
             pairs.len()

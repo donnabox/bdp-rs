@@ -595,7 +595,9 @@ async fn the_status_and_problem_codes_are_the_d8_d9_vocabulary() {
             r#"[{"op":"replace","path":"/body/status","value":"x"}]"#,
         )
         .await;
-        assert_eq!(wrong_ct.status, 415, "{:?}", wrong_ct.json());
+        assert_eq!((wrong_ct.status, wrong_ct.code().as_str()), (415, "unsupported-media-type"));
+        let no_ct = raw(&host, "PATCH", "/s1", None, "[]").await;
+        assert_eq!((no_ct.status, no_ct.code().as_str()), (415, "unsupported-media-type"));
         // The same patch with the right media type succeeds.
         let ok_ct = raw(
             &host,
