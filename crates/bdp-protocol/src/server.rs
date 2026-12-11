@@ -203,7 +203,7 @@ impl<S: BdpScope> Server<S> {
         match crate::route::parse(&req.method, &req.raw_path) {
             // ---- the discovery floor ----
             Route::ServiceDescriptor => self.do_descriptor(),
-            Route::Capabilities => self.do_capabilities(),
+            Route::Capabilities => self.do_capabilities(&req),
             Route::OpenApi => self.do_openapi(),
 
             // ---- the id space ----
@@ -220,7 +220,7 @@ impl<S: BdpScope> Server<S> {
             Route::Import => self.do_import(&req).await,
 
             // ---- the changefeed channel ----
-            Route::ChangefeedDescriptor => self.do_changefeed_descriptor(),
+            Route::ChangefeedDescriptor => self.do_changefeed_descriptor(&req),
             Route::Pull(channel) => self.do_pull(&req, &channel).await,
             Route::Push => not_offered("push is not offered by this binding"),
 
@@ -443,7 +443,7 @@ impl<S: BdpScope> Server<S> {
     /// `GET /sys/capabilities` — the scope's live capabilities, as a `get` on a bead would read
     /// them. Advertising the wrapped scope's REAL set is what makes advertised⟹implemented
     /// checkable, and what lets a `RemoteScope` proxy instead of guess.
-    fn do_capabilities(&self) -> HttpResponse {
+    fn do_capabilities(&self, req: &HttpRequest) -> HttpResponse {
         // TWO LEVELS, per core.lumen#Capabilities: the per-primitive set under `core`, and the
         // scope-wide traits under `scope`. The scope half is what tells a client whether to expect
         // pinned refs and whether a retired id is 410 or 404 — facts it must read EVERY answer
@@ -488,7 +488,7 @@ impl<S: BdpScope> Server<S> {
             r#type: crate::wire::CAPABILITIES_TYPE.to_string(),
             body: doc,
         };
-        HttpResponse::json(200, serde_json::to_vec(&rep).unwrap())
+        intrinsic_show(req, serde_json::to_value(&rep).unwrap())
     }
 
     /// `GET /sys/changes` — a `get` of the changefeed's DESCRIPTOR, the `rep<Channel>` the spec
@@ -509,19 +509,21 @@ impl<S: BdpScope> Server<S> {
     ///   ChangeEvent would be invented here and `Ref` is `ref<T>`, not a type citation.
     /// * `retention` is `forever`: no store here trims its feed (their `cursor-expired` is an
     ///   unknown cursor, not a floor). `cardinality` is `broadcast`: every reader sees every event.
-    fn do_changefeed_descriptor(&self) -> HttpResponse {
-        let offers_feed = self
-            .scope
-            .capabilities()
-            .iter()
-            .any(|c| matches!(c, p::PrimitiveCapabilities::Pull(_) | p::PrimitiveCapabilities::Changes(_)));
-        if !offers_feed {
+    fn do_changefeed_descriptor(&self, req: &HttpRequest) -> HttpResponse {
+        if !self.offers_feed() {
             return problem_response(&p::BdpError::NotFound(p::ResourceId::head(
                 p::Scope::This,
                 p::Id(p::CHANGEFEED_ID.into()),
             )));
         }
-        HttpResponse::json(200, serde_json::to_vec(&changefeed_descriptor()).unwrap())
+        intrinsic_show(req, changefeed_descriptor())
+    }
+
+    fn offers_feed(&self) -> bool {
+        self.scope
+            .capabilities()
+            .iter()
+            .any(|c| matches!(c, p::PrimitiveCapabilities::Pull(_) | p::PrimitiveCapabilities::Changes(_)))
     }
 
     /// `GET /bdp/openapi` — the static contract. This binding does not ship the generated document
@@ -1000,6 +1002,10 @@ impl<S: BdpScope> Server<S> {
     /// absent; a peer measured the signature and called it declared. Both readings were right about
     /// their own artefact, which is why neither of us caught it alone.
     async fn do_revisions(&self, req: &HttpRequest, id: &str) -> HttpResponse {
+        // An intrinsic resource keeps no history (bdp#695).
+        if id == crate::wire::CAPABILITIES_ID || (id == p::CHANGEFEED_ID && self.offers_feed()) {
+            return bad_param("resource", "an intrinsic resource keeps no revisions");
+        }
         if req.query.contains_key("select") {
             // `RevisionsCaps.selector` is `false` (not advertised), so a selector is refused: 400
             // `invalid-parameter` (ea2495c6 + ae703386, PR #460; core.lumen:1457). `revisions` declares
@@ -1647,6 +1653,32 @@ fn localize_authority(authority: &mut Option<p::ResourceId>, base: &str) {
             a.scope = p::Scope::This;
         }
     }
+}
+
+/// `show` of an intrinsic resource (core.lumen#StorageClass, bdp#695). Its `id.rev` is a validator
+/// derived from its content, for conditional reads. It is not a revision, so it cannot be pinned.
+fn intrinsic_show(req: &HttpRequest, mut rep: serde_json::Value) -> HttpResponse {
+    if req.query.contains_key("revision") {
+        return bad_param("revision", "an intrinsic resource keeps no revisions; read it unpinned");
+    }
+    let rev = content_validator(&serde_json::to_vec(&rep).unwrap());
+    let tag = format!("\"{rev}\"");
+    let unchanged = req
+        .header("if-none-match")
+        .is_some_and(|v| v.split(',').any(|t| t.trim() == tag));
+    if unchanged {
+        return HttpResponse::new(304).header("ETag", &tag);
+    }
+    rep["id"]["rev"] = rev.into();
+    HttpResponse::json(200, serde_json::to_vec(&rep).unwrap()).header("ETag", &tag)
+}
+
+/// FNV-1a, 64-bit: the same content gives the same validator across restarts.
+fn content_validator(bytes: &[u8]) -> String {
+    let hash = bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
+        (h ^ u64::from(*b)).wrapping_mul(0x0000_0100_0000_01b3)
+    });
+    format!("{hash:016x}")
 }
 
 fn wire_value(rep: &p::Resource, base: &str) -> serde_json::Value {

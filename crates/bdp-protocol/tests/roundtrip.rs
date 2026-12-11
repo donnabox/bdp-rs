@@ -1190,6 +1190,35 @@ async fn the_remote_client_refuses_a_pinned_ref_where_unpinned_is_expected() {
     .await;
 }
 
+/// #695: an intrinsic resource has a validator but no revisions.
+#[tokio::test]
+async fn an_intrinsic_resource_is_conditional_but_never_pinned() {
+    with_raw(|host| async move {
+        for target in ["/sys/capabilities", "/sys/changes"] {
+            let r = raw(&host, "GET", target, None, "").await;
+            assert_eq!(r.status, 200);
+            let rev = r.json()["id"]["rev"].as_str().expect("validator rev").to_string();
+            let tag = format!("\"{rev}\"");
+            assert_eq!(r.header("etag"), Some(tag.as_str()));
+
+            let same = raw_h(&host, "GET", target, vec![("if-none-match", &tag)], "").await;
+            assert_eq!(same.status, 304, "{target}");
+            assert!(same.body.is_empty());
+            let stale = raw_h(&host, "GET", target, vec![("if-none-match", "\"old\"")], "").await;
+            assert_eq!(stale.status, 200, "{target}");
+
+            // Pinned at any rev, the current one included.
+            for pin in [rev.as_str(), "old"] {
+                let r = raw(&host, "GET", &format!("{target}?revision={pin}"), None, "").await;
+                assert_eq!((r.status, r.code().as_str()), (400, "invalid-parameter"), "{target}");
+            }
+            let r = raw(&host, "GET", &format!("{target}/-/revisions"), None, "").await;
+            assert_eq!((r.status, r.code().as_str()), (400, "invalid-parameter"), "{target}");
+        }
+    })
+    .await;
+}
+
 /// `/sys/capabilities`, unwrapped to the ADVERTISEMENT BODY — and the envelope asserted on the way.
 ///
 /// The route is a `get`, so its 200 is a `Resource` and the two advertisement levels (`core`,
