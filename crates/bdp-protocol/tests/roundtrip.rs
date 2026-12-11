@@ -1245,6 +1245,38 @@ async fn a_write_equal_as_a_json_value_changes_nothing() {
     .await;
 }
 
+/// #795: an ad-hoc type is never `is-a` a Core type, whatever its path.
+#[tokio::test]
+async fn an_ad_hoc_type_is_never_a_subtype_of_a_core_type() {
+    with_raw(|host| async move {
+        for (id, rep) in [
+            ("adhoc", r#"{"type":"channel/custom","body":{}}"#),
+            ("declared", r#"{"type":"channel/custom","authority":{"id":"defs/c"},"body":{}}"#),
+            ("mine", r#"{"type":"issue/bug","body":{}}"#),
+        ] {
+            assert_eq!(create_proposing(&host, id, rep).await.status, 201);
+        }
+        for (want, ids) in [
+            ("channel", vec!["declared"]),
+            // Not a Core type, so the path reading still holds for ad-hoc types.
+            ("issue", vec!["mine"]),
+        ] {
+            let filter = bdp_protocol::http::pct_encode(&format!(
+                r#"[{{"kind":"isType","type":"{want}","exact":false}}]"#
+            ));
+            let r = raw(&host, "GET", &format!("/-/enumerate?where={filter}"), None, "").await;
+            let got: Vec<String> = r.json()["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|i| i["id"]["id"].as_str().unwrap().to_string())
+                .collect();
+            assert_eq!(got, ids, "is-a {want}");
+        }
+    })
+    .await;
+}
+
 /// `/sys/capabilities`, unwrapped to the ADVERTISEMENT BODY — and the envelope asserted on the way.
 ///
 /// The route is a `get`, so its 200 is a `Resource` and the two advertisement levels (`core`,

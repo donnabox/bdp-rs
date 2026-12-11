@@ -536,6 +536,18 @@ pub enum ListCondition {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RelativeId(pub String);
 
+/// The type paths the core authority defines (core.lumen, "FIXED CORE TYPE PATHS").
+pub const CORE_TYPES: [&str; 8] = [
+    "rel", "beadtype", "beadtype/relationship-type", "operation", "channel", "alias",
+    "capabilities", "content",
+];
+
+/// Whether a resource with no authority can be `is-a` the type at `want` by its path. Never for a
+/// Core type: a bare `channel/custom` does not refine `channel` (bdp#795).
+pub fn ad_hoc_can_be_a(want: &str) -> bool {
+    !CORE_TYPES.contains(&want)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CompareOp { Eq, Ne, Lt, Le, Gt, Ge, In }
 

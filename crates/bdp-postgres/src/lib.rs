@@ -1030,7 +1030,12 @@ fn list_condition_sql(cond: &ListCondition, params: &mut Vec<String>) -> Result<
                 // (text_pattern_ops) — no closure table, exactly the prefix-subtype model.
                 let n = push(t.clone());
                 let m = push(format!("{t}/%"));
-                format!("(kind = ${n} or kind like ${m})")
+                let by_path = format!("(kind = ${n} or kind like ${m})");
+                if ad_hoc_can_be_a(&t) {
+                    by_path
+                } else {
+                    format!("({by_path} and coalesce(type_id, '') <> '')")
+                }
             }
         }
         // An advertised `list` op given a condition KIND beyond its advertised set
@@ -2195,6 +2200,18 @@ mod tests {
 
         let real = s.put(t(), body("Task", r#"{"n":2,"l":[100]}"#), Guards::default()).await.unwrap();
         assert_ne!(real.value.unwrap().rev, first.rev);
+    }
+
+    #[tokio::test]
+    async fn an_ad_hoc_type_is_never_a_subtype_of_a_core_type() {
+        let s = scope().await;
+        let adhoc = CreateBody { authority: None, ..body("channel/custom", "{}") };
+        s.put(ResourceId::head(Scope::This, Id("adhoc".into())), adhoc, Guards::default()).await.unwrap();
+        s.put(ResourceId::head(Scope::This, Id("declared".into())), body("channel/custom", "{}"), Guards::default()).await.unwrap();
+        let is_a = Filter(vec![ListCondition::IsType { r#type: RelativeId("channel".into()), exact: false }]);
+        let hits = s.list(&is_a, None, Page::default()).await.unwrap().value.unwrap();
+        let ids: Vec<&str> = hits.iter().map(|r| r.id.id.0.as_ref()).collect();
+        assert_eq!(ids, ["declared"]);
     }
 
     /// 0.2.3 guard: `ifAbsent` (`If-None-Match: *`) is create-if-absent, faulting with the SAME code

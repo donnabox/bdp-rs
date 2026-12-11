@@ -8,7 +8,7 @@
 use std::cmp::Ordering;
 
 use bdp_primitives::{
-    CompareOp, FieldPath, ListCondition, Filter, MatchKind, RelativeId,
+    ad_hoc_can_be_a, CompareOp, FieldPath, ListCondition, Filter, MatchKind, RelativeId,
 };
 use serde_json::Value;
 
@@ -167,7 +167,9 @@ fn is_type(doc: &Value, want: &RelativeId, exact: bool) -> bool {
     if exact {
         path == want
     } else {
-        path == want || path.starts_with(&format!("{want}/"))
+        let ad_hoc = doc.get("authority").map_or(true, Value::is_null);
+        (!ad_hoc || ad_hoc_can_be_a(want))
+            && (path == want || path.starts_with(&format!("{want}/")))
     }
 }
 

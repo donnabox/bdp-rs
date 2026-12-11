@@ -1120,3 +1120,15 @@ fn a_write_equal_as_a_json_value_writes_nothing() {
     write(r#"{"n":2}"#);
     assert_eq!(events(), before + 1);
 }
+
+#[test]
+fn an_ad_hoc_type_is_never_a_subtype_of_a_core_type() {
+    let dir = tmp();
+    let s = scope(&dir);
+    let mut adhoc = body("channel/custom", json!({}), json!({}));
+    adhoc.authority = None;
+    block_on(s.put(rid("adhoc"), adhoc, Guards::default())).unwrap();
+    let is_a = Filter(vec![ListCondition::IsType { r#type: RelativeId("channel".into()), exact: false }]);
+    let hits = block_on(s.list(&is_a, None, Page::default())).unwrap().value.unwrap();
+    assert!(hits.is_empty(), "{hits:?}");
+}

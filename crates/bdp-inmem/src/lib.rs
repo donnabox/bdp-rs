@@ -1075,7 +1075,9 @@ fn matches_condition(
             if *exact {
                 row.kind == *t
             } else {
-                row.kind == *t || row.kind.starts_with(&format!("{t}/"))
+                let ad_hoc = row.type_id.as_deref().unwrap_or("").is_empty();
+                (!ad_hoc || ad_hoc_can_be_a(t))
+                    && (row.kind == *t || row.kind.starts_with(&format!("{t}/")))
             }
         }
         // a condition KIND beyond the advertised set (Compare/Matches/Has/Missing/IsType) is
