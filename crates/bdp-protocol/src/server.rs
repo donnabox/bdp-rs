@@ -226,7 +226,6 @@ impl<S: BdpScope> Server<S> {
 
             // ---- operations ----
             Route::Call(op) => self.do_call(&req, &op).await,
-            Route::Cancel(_) => not_offered("cancel is not offered by this binding"),
 
             // ---- the OPTIONAL body-form spill ----
             // This scope does not advertise `bodyFormSpill`, and the spec is explicit about what
@@ -272,8 +271,6 @@ impl<S: BdpScope> Server<S> {
     /// WHAT THIS BINDING DOES NOT DO, each filed `bdpbridge` rather than guessed:
     ///   * 201 for an operation that `creates` — the binding cannot see the Operation's
     ///     declaration, so success is always 200 (gastownhall/bdp#679).
-    ///   * async (`?mode=async` → 202 + `AsyncResult`) — no scope here offers it, and a scope that
-    ///     returns `CallValue::Async` anyway gets a 503 rather than an invented 202 body.
     ///   * idempotency replay — `idempotencyKey` is required and passed to the scope inside the
     ///     `Request`; collapsing a retry onto its first effect is not done here (gastownhall/bdp#681).
     ///   * `canceled` has no aligned status in core for a SYNC reply; it is answered 200
@@ -282,24 +279,10 @@ impl<S: BdpScope> Server<S> {
     ///     proxy forwards an upstream's); a scope that tracks none still has `callId`/`cause` minted
     ///     here and emits no `transaction` (gastownhall/bdp#682).
     async fn do_call(&self, req: &HttpRequest, op: &str) -> HttpResponse {
-        let advertised = self.scope.capabilities().into_iter().find_map(|c| match c {
-            p::PrimitiveCapabilities::Call(cc) => Some(cc),
-            _ => None,
-        });
-        // `/sys/packages/stdlib/reflect` (gastownhall/bdp#653) is the BINDING's operation, answered for every scope it serves —
-        // so `call` is advertised even over a scope that offers none of its own (see
-        // `do_capabilities`), and reflect is the one op path such a scope answers
-        // (liberties on gastownhall/bdp#687, `crate::reflect`).
+        // `/sys/packages/stdlib/reflect` (gastownhall/bdp#653) is the BINDING's operation, answered
+        // for every scope it serves, so `call` is advertised even over a scope that offers none of
+        // its own (see `do_capabilities`). Any other op on such a scope faults 404 in `scope_call`.
         let is_reflect = op.trim_matches('/') == crate::reflect::REFLECT_OP;
-        let call_caps = match advertised {
-            Some(cc) => cc,
-            // `call` is ALWAYS advertised by this binding — it answers `/sys/packages/stdlib/reflect` for every
-            // scope it serves (see `do_capabilities`), so it is never un-offered and 405
-            // `capability-not-supported` would contradict the catalogue. Over a scope with no
-            // `call` of its own, reflect is the one op that resolves; any other op falls through
-            // to `scope_call` and faults there as an unresolvable operation (404), not 405.
-            None => p::CallCaps { async_supported: false },
-        };
 
         // ---- the Request, checked against core.lumen#Request's REQUIRED members ----
         let body: serde_json::Value = match serde_json::from_slice(&req.body) {
@@ -315,32 +298,20 @@ impl<S: BdpScope> Server<S> {
         if !obj.get("idempotencyKey").is_some_and(|k| k.is_string()) {
             return malformed("`Request.idempotencyKey` is required and must be a string");
         }
-        let wants_async = req.query.get("mode").map(String::as_str) == Some("async")
-            || obj.get("async").and_then(serde_json::Value::as_bool) == Some(true);
-        if let Some(mode) = req.query.get("mode") {
-            if mode != "sync" && mode != "async" {
-                return problem_response(&p::BdpError::InvalidParameter {
-                    param: "mode".into(),
-                    detail: format!("`mode` is `sync` or `async`, not `{mode}`"),
-                });
-            }
-        }
-        if wants_async && !call_caps.async_supported {
+        // Core has no asynchronous call. One asked for anyway is refused: running it
+        // synchronously would hand the caller something it did not ask for. `async: false` is
+        // what older clients send, and means what happens.
+        if obj.get("async").and_then(serde_json::Value::as_bool) == Some(true)
+            || req.query.get("mode").is_some_and(|m| m != "sync")
+        {
             return problem_response(&p::BdpError::InvalidParameter {
                 param: "mode".into(),
-                detail: "this scope advertises `call.async: false`; it is sync-only".into(),
+                detail: "this service has no asynchronous call".into(),
             });
         }
         let caused_by = obj.get("causedBy").and_then(serde_json::Value::as_str).map(str::to_string);
 
         let reply = if is_reflect {
-            // Reflect's signature is `async: "no"`, whatever the scope offers for its own ops.
-            if wants_async {
-                return problem_response(&p::BdpError::InvalidParameter {
-                    param: "mode".into(),
-                    detail: format!("`{}` is sync-only (`async: \"no\"`)", crate::reflect::REFLECT_OP),
-                });
-            }
             match crate::reflect::answer(&self.scope.operations(), &req.body) {
                 // Reflect carries no correlation of its own; this binding mints `callId`/`cause`.
                 Ok(o) => p::CallReply::bare(o),
@@ -398,11 +369,6 @@ impl<S: BdpScope> Server<S> {
         let (status, wire_outcome) = match outcome {
             p::Outcome::Ok(p::CallValue::Reply(p::Reply(v))) => {
                 (200, serde_json::json!({ "kind": "success", "value": raw(&v) }))
-            }
-            p::Outcome::Ok(p::CallValue::Async(_)) => {
-                return problem_response(&p::BdpError::Backend(
-                    "the scope settled a sync call as async; this binding does not serve async".into(),
-                ))
             }
             p::Outcome::Refused(p::Refusal(e)) => {
                 (409, serde_json::json!({ "kind": "failure", "error": raw(&e) }))
@@ -501,7 +467,7 @@ impl<S: BdpScope> Server<S> {
         // op path that does not answer 405 — and it lists only itself, so the advertisement and
         // the catalogue agree.
         if !advertised.iter().any(|c| matches!(c, p::PrimitiveCapabilities::Call(_))) {
-            advertised.push(p::PrimitiveCapabilities::Call(p::CallCaps { async_supported: false }));
+            advertised.push(p::PrimitiveCapabilities::Call(p::CallCaps {}));
         }
         let doc = crate::wire::WireCapabilitiesDoc {
             core: crate::wire::caps_to_wire(&advertised),

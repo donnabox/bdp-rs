@@ -1127,7 +1127,6 @@ fn unoffered_primitives_exit_three_rather_than_pretending() {
     for args in [
         vec!["pull"],
         vec!["call", "op/x", "--arg", "a=1"],
-        vec!["cancel", "ar/1"],
     ] {
         let o = bdp(&store, &args);
         assert_eq!(
@@ -1139,19 +1138,6 @@ fn unoffered_primitives_exit_three_rather_than_pretending() {
             err_of(&o)
         );
     }
-}
-
-/// `--mode` takes only the two the wire names, and says so rather than silently going synchronous.
-#[test]
-fn call_mode_refuses_a_value_that_is_not_sync_or_async() {
-    let store = store_dir("callmode");
-    let o = bdp(&store, &["call", "op/x", "--mode", "eventually"]);
-    assert!(!o.status.success(), "a bad --mode must fail: {}", out_of(&o));
-    assert!(
-        err_of(&o).contains("sync") && err_of(&o).contains("async"),
-        "the error should name the two legal values: {}",
-        err_of(&o)
-    );
 }
 
 /// Every `alias` subcommand refuses on a scope that advertises no `aliases` capability.

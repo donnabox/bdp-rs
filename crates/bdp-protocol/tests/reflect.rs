@@ -87,7 +87,7 @@ async fn reflect_over_v0_lists_every_callable_v0_operation_after_itself() {
             "{get_issue}"
         );
         assert_eq!(get_issue["safe"], true, "a GET is safe: {get_issue}");
-        assert_eq!(get_issue["signature"]["async"], "no");
+        assert!(get_issue["signature"].get("async").is_none(), "Signature has no `async` member");
         let id_param = get_issue["signature"]["parameters"]
             .as_array()
             .unwrap()

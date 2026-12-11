@@ -153,14 +153,14 @@ async fn a_pre_dispatch_failure_is_a_bare_problem_with_no_outcome() {
 async fn discovery_always_advertises_call_and_an_unresolvable_op_faults_not_found() {
     with_server(EchoScope, |h| async move {
         let caps = get_json(&h, "/sys/capabilities").await;
-        assert_eq!(caps["body"]["core"]["call"], json!({"async": false}), "{caps}");
+        assert_eq!(caps["body"]["core"]["call"], json!({}), "{caps}");
     })
     .await;
     with_server(InMemScope::new("t"), |h| async move {
         // CHANGED with `/sys/packages/stdlib/reflect` (gastownhall/bdp#687): the binding answers reflect for
         // every scope, so `call` is advertised even over inmem, which has no `call` of its own.
         let caps = get_json(&h, "/sys/capabilities").await;
-        assert_eq!(caps["body"]["core"]["call"], json!({"async": false}), "{caps}");
+        assert_eq!(caps["body"]["core"]["call"], json!({}), "{caps}");
         // ...so `call` IS offered, and an op that resolves to nothing is an UNRESOLVABLE OPERATION
         // — a pre-dispatch 404 `resource-not-found` (core.lumen#call dispatch rule: 404 unresolvable
         // operation), NOT 405 `capability-not-supported`, which the spec reserves for a primitive a
@@ -315,7 +315,7 @@ async fn remote_scope_does_not_rebuild_a_non_core_code_as_upstream() {
     let peer = stub_bd(404, r#"{"type":"x","title":"t","status":404,"code":"callable-not-found","retry":"never"}"#).await;
     let remote = RemoteScope::with_capabilities(
         peer,
-        vec![p::PrimitiveCapabilities::Call(p::CallCaps { async_supported: false })],
+        vec![p::PrimitiveCapabilities::Call(p::CallCaps {})],
         EchoScope.scope_capabilities(),
     );
     match remote.call(&op("x"), request(json!({"arguments":[],"idempotencyKey":"k"}))).await {

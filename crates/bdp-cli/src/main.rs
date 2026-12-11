@@ -458,9 +458,6 @@ enum Cmd {
         /// One argument of any other type, `name=JSON`: `n=1`, `dry=true`, `tags=["a","b"]`.
         #[arg(long = "arg-json")]
         json_args: Vec<String>,
-        /// `sync` (default) or `async` — the wire's `?mode=`.
-        #[arg(long, default_value = "sync")]
-        mode: String,
         /// The acting principal's identity URI, carried in `Request.provenance.principals`.
         ///
         /// `call`-ONLY, and that is not an omission. core.lumen#Request declares `provenance` as
@@ -479,9 +476,6 @@ enum Cmd {
         #[arg(long)]
         idempotency_key: Option<String>,
     },
-    /// cancel — settle a running `AsyncResult` as canceled. Runs NO compensation: effects the
-    /// operation already produced are not undone.
-    Cancel { reference: String },
     /// alias — a human-friendly second name for a resource.
     ///
     /// NOT a new primitive. core.lumen is explicit that "no alias-specific operation exists": an
@@ -1028,19 +1022,13 @@ async fn run_cmd<S: BdpScope>(scope: &S, cmd: Cmd, store: &str) -> Result<()> {
                 Err(e) => Err(be(e)),
             }
         }
-        Cmd::Call { operation, args, json_args, mode, principal, idempotency_key } => {
-            let is_async = match mode.as_str() {
-                "sync" => false,
-                "async" => true,
-                other => return Err(anyhow!("`--mode` is `sync` or `async`, not `{other}`")),
-            };
+        Cmd::Call { operation, args, json_args, principal, idempotency_key } => {
             let arguments = call_arguments(&args, &json_args)?;
             let key = idempotency_key.unwrap_or_else(new_idempotency_key);
             // Shaped from core.lumen#Request's declared members, and exercised end-to-end by the
             // `EchoScope`, which echoes the exact `Request` the binding delivered (tests/call.rs).
             let mut req = serde_json::json!({
                 "arguments": arguments,
-                "async": is_async,
                 "idempotencyKey": key,
             });
             if let Some(who) = &principal {
@@ -1055,21 +1043,6 @@ async fn run_cmd<S: BdpScope>(scope: &S, cmd: Cmd, store: &str) -> Result<()> {
                 Ok(res) if res.not_implemented => unimpl("call"),
                 Ok(res) => match res.value {
                     Some(reply) => render_outcome(reply),
-                    None => ok_null(),
-                },
-                Err(e) => Err(be(e)),
-            }
-        }
-        Cmd::Cancel { reference } => {
-            match scope.cancel(&rid_of(&reference, None)).await {
-                Ok(res) if res.not_implemented => unimpl("cancel"),
-                Ok(res) => match res.value {
-                    Some(id) => {
-                        // Pinned at the revision the cancellation minted, which is the point of
-                        // returning an id here rather than a bare acknowledgement.
-                        println!("{}", serde_json::to_string_pretty(&render_rid(&id))?);
-                        Ok(())
-                    }
                     None => ok_null(),
                 },
                 Err(e) => Err(be(e)),
@@ -1589,13 +1562,6 @@ fn render_outcome(reply: p::CallReply) -> Result<()> {
             let rendered = match v {
                 p::CallValue::Reply(r) => {
                     serde_json::json!({ "kind": "success", "value": body_of(&r.0) })
-                }
-                // The async acceptance: the caller asked for `?mode=async` and the scope took it,
-                // handing back the `AsyncResult` bead's ref. That ref is what `cancel` takes. Not a
-                // Core `Outcome` arm — the async wire is a 202 + `AsyncResult`, distinct from the
-                // sync `Reply` — so it keeps its own `asyncResult` member under `success`.
-                p::CallValue::Async(id) => {
-                    serde_json::json!({ "kind": "success", "asyncResult": render_rid(&id) })
                 }
             };
             println!("{}", serde_json::to_string_pretty(&envelope(rendered))?);

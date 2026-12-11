@@ -100,7 +100,6 @@ pub fn reflect_decl() -> p::OperationDecl {
         safe: Some(true),
         idempotent: None,
         atomic: None,
-        async_mode: Some("no"),
     }
 }
 
@@ -118,10 +117,7 @@ pub fn decl_to_wire(d: &p::OperationDecl) -> serde_json::Value {
             o
         })
         .collect();
-    let mut signature = serde_json::json!({ "parameters": params });
-    if let Some(a) = d.async_mode {
-        signature["async"] = a.into();
-    }
+    let signature = serde_json::json!({ "parameters": params });
     let mut body = serde_json::Map::new();
     if let Some(a) = &d.package_authority {
         body.insert(
@@ -262,7 +258,6 @@ mod tests {
                 safe: None,
                 idempotent: None,
                 atomic: None,
-                async_mode: None,
             },
             p::OperationDecl {
                 package_authority: uri("https://example.test/b", Some("r2")),
@@ -276,7 +271,6 @@ mod tests {
                 safe: Some(false),
                 idempotent: None,
                 atomic: Some(true),
-                async_mode: Some("optional"),
             },
         ]
     }
@@ -301,8 +295,7 @@ mod tests {
                             {"kind": "literal", "value": "operation"},
                             {"kind": "literal", "value": "channel"}
                         ]}, "required": false }
-                    ],
-                    "async": "no"
+                    ]
                 },
                 "pure": true,
                 "safe": true
@@ -328,8 +321,7 @@ mod tests {
                 "packageAuthority": {"scope": "uri", "id": "https://example.test/b", "rev": "r2"},
                 "memberName": "two",
                 "signature": {
-                    "parameters": [{"name": "x", "type": {"kind": "scalar", "of": "string"}}],
-                    "async": "optional"
+                    "parameters": [{"name": "x", "type": {"kind": "scalar", "of": "string"}}]
                 },
                 "safe": false,
                 "atomic": true

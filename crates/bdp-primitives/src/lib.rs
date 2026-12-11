@@ -727,12 +727,10 @@ pub enum Outcome<T, E> {
 #[derive(Clone, Debug)]
 pub struct Refusal(pub RawJson);
 
-/// What a successful `call` settles WITH: a synchronous `Reply`, or an `AsyncResult` bead's ref
-/// when the caller asked for async (`?mode=async`) and the scope accepted it.
+/// What a successful `call` settles WITH.
 #[derive(Clone, Debug)]
 pub enum CallValue {
     Reply(Reply),
-    Async(ResourceId),
 }
 
 #[derive(Clone, Debug)]
@@ -1376,33 +1374,6 @@ pub enum PrimitiveCapabilities {
     Revisions(RevisionsCaps),
     /// See [`PushCaps`].
     Push(PushCaps),
-    // THERE IS NO `Cancel` VARIANT, AND THAT IS NOT AN OMISSION. rc1's `CoreCapabilities` has
-    // eleven fields — get, list, pull, create, put, patch, delete, revisions, export, import,
-    // push — and `cancel` is not among them, for the reason §3.3 gives in one line: "Call / cancel
-    // (operations) and the stdlib packs (apply = batch, eval = query) advertise under their own
-    // packages, not core."
-    //
-    // THE PRECISE GROUND, because the short version misled a peer into nearly reverting good work:
-    // `cancel` is a CORE PRIMITIVE whose CAPABILITY RECORD is packaged. It is not non-core. rc1 has
-    // three statuses and they are easy to collapse into two:
-    //
-    //   1. core primitive with a core capability record — the eleven above;
-    //   2. core primitive whose capability record is PACKAGED — `call` and `cancel`, both in the
-    //      §3.3 index, both carrying `kind = "primitive"`, both with normative text at their own
-    //      §2.3 anchors. These complete the thirteen;
-    //   3. not a primitive at all — `apply` (the deferred `batch`), `resolve` (designed out by the
-    //      `sys/aliases` prefix), `evaluate` (the deferred `eval = query` pack). Core defines
-    //      nothing about these.
-    //
-    // So the reason there is no `Cancel` here is (2) — its record lives in a package — NOT that
-    // core is silent about it. Said as "cancel isn't a core capability", the claim is true and
-    // travels as "cancel is non-core", which licenses dropping conformance coverage of behaviour
-    // core defines normatively. `Resolve`, `Apply` and `Evaluate` in this enum ARE status 3 and are
-    // the reason 39 conformance rows measure things core does not define; `Call` is status 2 and
-    // sits here for historical reasons rather than by that argument — a stand-in until a package
-    // capability surface exists, which is worth deciding deliberately rather than inheriting.
-    //
-    // `BdpScope::cancel` stays either way; only its advertisement waits.
 }
 
 #[derive(Clone, Debug, Default)]
@@ -1551,7 +1522,7 @@ pub struct EvaluateCaps {
 }
 
 #[derive(Clone, Debug, Default)]
-pub struct CallCaps { pub async_supported: bool }
+pub struct CallCaps {}
 
 /// One operation a scope offers to `call`, as a core.lumen#Operation member bead states it.
 ///
@@ -1576,8 +1547,6 @@ pub struct OperationDecl {
     pub safe: Option<bool>,
     pub idempotent: Option<bool>,
     pub atomic: Option<bool>,
-    /// core.lumen#Signature `async`: `"no"` · `"optional"` · `"required"`; `None` = unstated.
-    pub async_mode: Option<&'static str>,
 }
 
 /// core.lumen#ParameterDeclaration. `ty` is the BeadSchema WIRE form (internally tagged by `kind`),
@@ -1971,18 +1940,6 @@ pub trait BdpScope: Send + Sync {
     /// answered from what the scope already holds — reflect never contacts an upstream service.
     fn operations(&self) -> Vec<OperationDecl> {
         Vec::new()
-    }
-
-    /// cancel — kill -9 on a running `AsyncResult` (core.lumen#cancel): settle it as `canceled` and
-    /// run NO compensation. The graceful path is the scheduler's, not this.
-    ///
-    /// The normative half worth keeping in view: effects the operation ALREADY produced are not
-    /// undone and stay findable via `causedBy`. So this is not a rollback and must not be
-    /// implemented as one — a `cancel` that tidied up would be a different primitive with the same
-    /// name. Returns the async result PINNED at the revision the cancellation minted.
-    async fn cancel(&self, _async_result: &ResourceId)
-        -> Result<BdpResult<ResourceId>, BdpError> {
-        Ok(BdpResult::not_implemented())
     }
 }
 
