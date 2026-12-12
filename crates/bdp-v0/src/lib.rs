@@ -391,12 +391,13 @@ pub fn operation_decls() -> Vec<OperationDecl> {
                         Shape::Array => ANY_ARRAY_SCHEMA.as_bytes(),
                     })),
                     required: (p.loc == Loc::Path).then_some(true),
+                    ..Default::default()
                 })
                 .collect(),
             pure: None,
             safe: (o.method == "GET").then_some(true),
-            idempotent: None,
-            atomic: None,
+            address: Some(format!("{OP_PREFIX}{}", o.operation_id)),
+            ..Default::default()
         })
         .collect()
 }

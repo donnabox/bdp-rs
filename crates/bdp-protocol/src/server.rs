@@ -312,7 +312,7 @@ impl<S: BdpScope> Server<S> {
         let caused_by = obj.get("causedBy").and_then(serde_json::Value::as_str).map(str::to_string);
 
         let reply = if is_reflect {
-            match crate::reflect::answer(&self.scope.operations(), &req.body) {
+            match crate::reflect::answer(&self.scope.operations(), &self.scope.types(), &req.body) {
                 // Reflect carries no correlation of its own; this binding mints `callId`/`cause`.
                 Ok(o) => p::CallReply::bare(o),
                 Err(e) => return problem_response(&e),

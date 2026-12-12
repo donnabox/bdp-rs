@@ -1639,27 +1639,64 @@ pub struct CallCaps {}
 ///
 /// Identity is NOT the call address: a member is called at its `/sys/packages/<binding>/<name>`
 /// address (e.g. `/sys/packages/asbuilt/getIssue` for `memberName` `getIssue`; gastownhall/bdp#727).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct OperationDecl {
     /// core.lumen#PackageMember `packageAuthority`; `None` = relative / in-document.
     pub package_authority: Option<ResourceId>,
     /// core.lumen#PackageMember `memberName` (a PathString).
     pub member_name: String,
+    /// core.lumen#PackageMember `about`: what the operation does, for a reader.
+    pub about: Option<String>,
     pub parameters: Vec<ParameterDecl>,
     pub pure: Option<bool>,
     pub safe: Option<bool>,
     pub idempotent: Option<bool>,
     pub atomic: Option<bool>,
+    /// The operation BEAD's `metadata` (core.lumen#PackageMember: "a scope serves ... every one of
+    /// those bags VERBATIM"). Where bdp-cli §6.1 puts an operation's own `extern.cli` hints.
+    pub metadata: Option<RawJson>,
+    /// Where the member is called, and the id its bead carries. `None` = the reserved local
+    /// binding, `sys/packages/-/<memberName>` (stdlib `[reflect-addressing]`).
+    pub address: Option<String>,
+}
+
+impl OperationDecl {
+    /// The call address: [`OperationDecl::address`], else the local binding's.
+    pub fn call_address(&self) -> String {
+        self.address.clone().unwrap_or_else(|| format!("sys/packages/-/{}", self.member_name))
+    }
+}
+
+/// One type a scope declares, as a core.lumen#BeadType member bead states it — for `reflect`'s
+/// `memberType: "type"`. `body_schema` is the BeadSchema WIRE form, raw like [`ParameterDecl::ty`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct TypeDecl {
+    pub package_authority: Option<ResourceId>,
+    /// The type path a `ref<T>` resolves through, e.g. `issue/Issue`.
+    pub member_name: String,
+    pub about: Option<String>,
+    /// core.lumen#BeadType `refines`, a TypeRef in wire form; `None` = a root type.
+    pub refines: Option<RawJson>,
+    pub is_abstract: Option<bool>,
+    pub body_schema: RawJson,
+    /// The type bead's `metadata` (bdp-cli §6.1's `CliTypeHints` ride here).
+    pub metadata: Option<RawJson>,
+    /// As [`OperationDecl::address`].
+    pub address: Option<String>,
 }
 
 /// core.lumen#ParameterDeclaration. `ty` is the BeadSchema WIRE form (internally tagged by `kind`),
 /// kept as raw JSON so this crate does not grow a BeadSchema model ahead of the types pass.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct ParameterDecl {
     pub name: String,
     pub ty: RawJson,
     /// `None` = not stated (the spec's `required?`).
     pub required: Option<bool>,
+    /// What the parameter means, for a reader.
+    pub about: Option<String>,
+    /// The parameter's own `metadata`, served verbatim (bdp-cli §6.1's `CliParameterHints`).
+    pub metadata: Option<RawJson>,
 }
 
 /// `aliases` resolution — AN OVERLAY ON ID RESOLUTION, NOT AN OPERATION.
@@ -2110,6 +2147,12 @@ pub trait BdpScope: Send + Sync {
     /// implements `call` should list what it answers; the binding adds `reflect` itself. MUST be
     /// answered from what the scope already holds — reflect never contacts an upstream service.
     fn operations(&self) -> Vec<OperationDecl> {
+        Vec::new()
+    }
+
+    /// The types this scope declares, as BeadType member beads, for the same `reflect`. Default:
+    /// none. The same rule as [`BdpScope::operations`]: answered from what the scope holds.
+    fn types(&self) -> Vec<TypeDecl> {
         Vec::new()
     }
 }

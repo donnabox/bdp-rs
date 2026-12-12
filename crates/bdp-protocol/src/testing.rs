@@ -92,15 +92,14 @@ impl p::BdpScope for EchoScope {
         vec![p::OperationDecl {
             package_authority: None,
             member_name: "echo/x".to_string(),
+            address: Some("echo/x".to_string()),
             parameters: vec![p::ParameterDecl {
                 name: "title".to_string(),
                 ty: raw(serde_json::json!({ "kind": "scalar", "of": "string" })),
                 required: Some(false),
+                ..Default::default()
             }],
-            pure: None,
-            safe: None,
-            idempotent: None,
-            atomic: None,
+            ..Default::default()
         }]
     }
 }

@@ -57,9 +57,9 @@ async fn reflect_over_a_scope_without_call_lists_only_itself() {
         assert!(v["callId"].is_string() && v["cause"].is_string(), "a full Reply envelope: {v}");
         let items = v["outcome"]["value"].as_array().unwrap();
         assert_eq!(items.len(), 1, "{v}");
-        assert_eq!(items[0]["memberName"], "reflect");
-        assert_eq!(items[0]["packageAuthority"]["id"], bdp_protocol::reflect::STDLIB_AUTHORITY_URL);
-        assert_eq!(items[0]["pure"], true);
+        assert_eq!(items[0]["body"]["memberName"], "reflect");
+        assert_eq!(items[0]["body"]["packageAuthority"]["id"], bdp_protocol::reflect::STDLIB_AUTHORITY_URL);
+        assert_eq!(items[0]["body"]["pure"], true);
     })
     .await;
 }
@@ -76,19 +76,19 @@ async fn reflect_over_v0_lists_every_callable_v0_operation_after_itself() {
         let (st, v) = post(&h, REFLECT, OPS).await;
         assert_eq!(st, 200, "{v}");
         let items = v["outcome"]["value"].as_array().unwrap();
-        let ids: Vec<&str> = items.iter().map(|i| i["memberName"].as_str().unwrap()).collect();
+        let ids: Vec<&str> = items.iter().map(|i| i["body"]["memberName"].as_str().unwrap()).collect();
         assert_eq!(ids[0], "reflect");
         assert_eq!(ids[1..], want.iter().map(String::as_str).collect::<Vec<_>>()[..]);
 
-        let get_issue = items.iter().find(|i| i["memberName"] == "getIssue").unwrap();
+        let get_issue = items.iter().find(|i| i["body"]["memberName"] == "getIssue").unwrap();
         assert_eq!(
-            get_issue["packageAuthority"],
+            get_issue["body"]["packageAuthority"],
             json!({"scope": "uri", "id": bdp_v0::V0_AUTHORITY_URL, "rev": bdp_v0::V0_AUTHORITY_REV}),
             "{get_issue}"
         );
-        assert_eq!(get_issue["safe"], true, "a GET is safe: {get_issue}");
-        assert!(get_issue["signature"].get("async").is_none(), "Signature has no `async` member");
-        let id_param = get_issue["signature"]["parameters"]
+        assert_eq!(get_issue["body"]["safe"], true, "a GET is safe: {get_issue}");
+        assert!(get_issue["body"]["signature"].get("async").is_none(), "Signature has no `async` member");
+        let id_param = get_issue["body"]["signature"]["parameters"]
             .as_array()
             .unwrap()
             .iter()
@@ -104,21 +104,21 @@ async fn reflect_over_v0_lists_every_callable_v0_operation_after_itself() {
         let any_array = json!({"kind": "array", "element": any.clone()});
         let (mut scalars, mut arrays) = (0, 0);
         for m in &items[1..] {
-            for p in m["signature"]["parameters"].as_array().unwrap() {
+            for p in m["body"]["signature"]["parameters"].as_array().unwrap() {
                 if p["type"] == any {
                     scalars += 1;
                 } else if p["type"] == any_array {
                     arrays += 1;
                 } else {
-                    panic!("{}.{} has a type outside the #653 any-value spellings: {p}", m["memberName"], p["name"]);
+                    panic!("{}.{} has a type outside the #653 any-value spellings: {p}", m["body"]["memberName"], p["name"]);
                 }
             }
         }
         assert!(scalars > 0 && arrays > 0, "both spellings are exercised ({scalars} scalar, {arrays} array)");
         assert!(!v.to_string().contains("json-schema"), "the retired `json-schema` kind must not appear: {v}");
 
-        let create = items.iter().find(|i| i["memberName"] == "createIssue").unwrap();
-        assert!(create.get("safe").is_none(), "a POST's safety is unknown, so absent: {create}");
+        let create = items.iter().find(|i| i["body"]["memberName"] == "createIssue").unwrap();
+        assert!(create["body"].get("safe").is_none(), "a POST's safety is unknown, so absent: {create}");
 
         // The authority filter, as the bare URL a CLI `--arg` sends: the v0 members only.
         let body = json!({"arguments":[{"name":"authority","value":bdp_v0::V0_AUTHORITY_URL}],"idempotencyKey":"k2"});
@@ -169,7 +169,7 @@ async fn reflect_through_remote_scope() {
         match r.value.unwrap().outcome {
             p::Outcome::Ok(p::CallValue::Reply(p::Reply(v))) => {
                 let v: Value = serde_json::from_slice(&v.0).unwrap();
-                assert_eq!(v[0]["memberName"], "reflect", "{v}");
+                assert_eq!(v[0]["body"]["memberName"], "reflect", "{v}");
             }
             other => panic!("expected success, got {other:?}"),
         }
