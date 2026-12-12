@@ -1,0 +1,162 @@
+//! The asdesired corpus, driven through the REFLECTION path (donnabox/bdp-rs#51).
+//!
+//! `fixtures/asdesired/members.json` is the asdesired package (gastownhall/bdp#871) lowered from
+//! its generated catalog to the member beads `stdlib/reflect` answers
+//! (`scripts/asdesired-fixture/gen.py`; `fixtures/asdesired/SOURCE.md` names the commits).
+//! `fixtures/asdesired/cases.jsonl` is the projection corpus from donnabox/beads#392: 87 command
+//! lines, each with the exact call the generated-catalog client (`asdesired-cli/bd`) makes, or its
+//! refusal.
+//!
+//! The test serves the members from a scope, has the real `bdp` fetch them with `bdp call
+//! sys/packages/stdlib/reflect`, projects every case from that answer alone
+//! ([`bdp_cli::project::Catalog`]), then sends each call with `bdp call`, so the scope's echo shows
+//! the arguments that actually arrived. It diffs those against the case.
+//!
+//! Every difference is listed in [`KNOWN`] with its reason and where it is tracked. A difference
+//! not listed fails the test, and so does a listed one that no longer happens.
+
+use std::path::PathBuf;
+use std::process::{Command, Output};
+
+use bdp_cli::project::Catalog;
+use bdp_primitives::BdpScope;
+use bdp_protocol::testing::MembersScope;
+use bdp_protocol::Server;
+use serde_json::{Map, Value};
+
+/// The differences between the two clients, each a decision or a filed gap. `argv` as joined by
+/// spaces; the reason says which client is right, or that the spec has not ruled.
+const KNOWN: &[(&str, &str)] = &[
+    (
+        "list --priority-min P1 --priority-max 3",
+        "`P1` is the generated-catalog client's spelling of asdesired's `Priority`, which it knows \
+         BY NAME. Reflection serves the type structurally (an integer, 0 to 4), so a client that \
+         ships no package knowledge (bdp-cli §6) has nothing that says `P1` means 1. `1` works. \
+         Same class as the `convention` cases: the spec does not say how a client spells a value.",
+    ),
+    (
+        "list --json --long",
+        "bd's printing flags. G3 (`cli-printing-not-here`): a flag that only changes how a client \
+         prints is not a hint and stays in that client; bdp's printing flag is `--output-mode` \
+         (bdp-cli §2), so bdp refuses `--json`. Not a gap.",
+    ),
+];
+
+fn fixture(name: &str) -> String {
+    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/asdesired").join(name);
+    std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
+}
+
+fn serve<S: BdpScope + Send + 'static>(scope: S) -> String {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async move {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            tx.send(format!("http://{}", listener.local_addr().unwrap())).unwrap();
+            let _ = Server::new(scope).serve(listener).await;
+        });
+    });
+    rx.recv().unwrap()
+}
+
+fn bdp(home: &PathBuf, args: &[String]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_bdp"))
+        .env("BDP_HOME", home)
+        .env_remove("BDP_SCOPE")
+        .args(args)
+        .output()
+        .expect("running bdp")
+}
+
+fn ok_json(o: &Output, what: &str) -> Value {
+    assert_eq!(o.status.code(), Some(0), "{what}: stderr {}", String::from_utf8_lossy(&o.stderr));
+    serde_json::from_slice(&o.stdout).unwrap_or_else(|e| panic!("{what}: stdout is not JSON: {e}"))
+}
+
+/// The case's expected arguments, with a placeholder (`"<now + 2 days, RFC 3339>"`) in a
+/// `convention` case matched by any string.
+fn same(expected: &Value, got: &Value) -> bool {
+    match (expected, got) {
+        (Value::String(e), Value::String(_)) if e.starts_with('<') && e.ends_with('>') => true,
+        (Value::Object(a), Value::Object(b)) => a.len() == b.len() && a.iter().all(|(k, v)| b.get(k).is_some_and(|w| same(v, w))),
+        (Value::Array(a), Value::Array(b)) => a.len() == b.len() && a.iter().zip(b).all(|(v, w)| same(v, w)),
+        // 1 and 1.0 are one JSON number.
+        (Value::Number(a), Value::Number(b)) => a.as_f64() == b.as_f64(),
+        (a, b) => a == b,
+    }
+}
+
+#[test]
+fn the_asdesired_corpus_projects_from_reflect_alone() {
+    let members: Value = serde_json::from_str(&fixture("members.json")).unwrap();
+    let url = serve(MembersScope::from_members(&members));
+    let home = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("bdp-project-home-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    ok_json(&bdp(&home, &["connect".into(), url.clone()]), "connect");
+
+    // The catalog comes from reflect, over the wire, and nothing else.
+    let reply = ok_json(&bdp(&home, &["call".into(), "sys/packages/stdlib/reflect".into()]), "reflect");
+    let reflected = reply["outcome"]["value"].clone();
+    let catalog = Catalog::from_members(&reflected).unwrap_or_else(|e| panic!("the reflected package: {e}"));
+
+    let mut diffs: Vec<(String, String)> = Vec::new();
+    let mut report = Vec::new();
+    for line in fixture("cases.jsonl").lines().filter(|l| !l.trim().is_empty()) {
+        let case: Value = serde_json::from_str(line).unwrap();
+        let argv: Vec<String> = case["argv"].as_array().unwrap().iter().map(|a| a.as_str().unwrap().to_string()).collect();
+        let key = argv.join(" ");
+        let wants_refusal = case["refused"] == true;
+        let diff = match catalog.parse(&argv) {
+            Err(e) if wants_refusal => {
+                report.push(format!("ok      {key}  -> refused: {e}"));
+                None
+            }
+            Err(e) => Some(format!("refused ({e}); expected {} {}", case["path"].as_str().unwrap(), case["arguments"])),
+            Ok(call) if wants_refusal => Some(format!("called {} {}; expected a refusal: {}", call.path, Value::Object(call.arguments), case["why"])),
+            Ok(call) => {
+                // Send it, and read what arrived.
+                let mut args = vec!["call".to_string(), call.address.clone()];
+                for (name, v) in &call.arguments {
+                    args.push("--arg-json".into());
+                    args.push(format!("{name}={v}"));
+                }
+                let echo = ok_json(&bdp(&home, &args), &key);
+                let arrived: Map<String, Value> = echo["outcome"]["value"]["request"]["arguments"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|a| (a["name"].as_str().unwrap().to_string(), a["value"].clone()))
+                    .collect();
+                let arrived = Value::Object(arrived);
+                assert_eq!(echo["outcome"]["value"]["operation"], call.address.as_str(), "{key}");
+                if call.path != case["path"].as_str().unwrap() {
+                    Some(format!("called {}; expected {}", call.path, case["path"]))
+                } else if !same(&case["arguments"], &arrived) {
+                    Some(format!("sent {arrived}; expected {}", case["arguments"]))
+                } else {
+                    report.push(format!("ok      {key}  -> {} {arrived}", call.path));
+                    None
+                }
+            }
+        };
+        if let Some(d) = diff {
+            report.push(format!("DIFF    {key}  -> {d}"));
+            diffs.push((key, d));
+        }
+    }
+    let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("asdesired-corpus-report.txt");
+    std::fs::write(&out, report.join("\n") + "\n").unwrap();
+    println!("{}\nreport: {}", report.join("\n"), out.display());
+
+    let unexplained: Vec<&(String, String)> = diffs.iter().filter(|(k, _)| !KNOWN.iter().any(|(kk, _)| kk == k)).collect();
+    let stale: Vec<&str> = KNOWN.iter().map(|(k, _)| *k).filter(|k| !diffs.iter().any(|(d, _)| d == k)).collect();
+    assert!(
+        unexplained.is_empty() && stale.is_empty(),
+        "{} unexplained difference(s):\n{}\n{} KNOWN entr(ies) that no longer differ: {stale:?}",
+        unexplained.len(),
+        unexplained.iter().map(|(k, d)| format!("  {k}  -> {d}")).collect::<Vec<_>>().join("\n"),
+        stale.len()
+    );
+}

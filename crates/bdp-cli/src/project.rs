@@ -1,0 +1,905 @@
+//! Typed commands, projected from reflection (bdp-cli §6, §6.1, §6.2; donnabox/bdp-rs#51).
+//!
+//! The client ships no package knowledge. It reads the member beads `stdlib/reflect` answers —
+//! each operation's signature and `extern.cli` hints, each type's property hints — and renders
+//! commands from them. [`Catalog::from_members`] builds the command table; [`Catalog::parse`]
+//! turns one command line into the call it makes ([`Call`]) or the reason it is refused
+//! ([`Refusal`]). Nothing is sent from here.
+//!
+//! Where the hints are read (bdp-cli §6.1):
+//! * an operation's own hints (`name`, `aliases`, `hidden`, `modeOf`): the operation bead's
+//!   `metadata.extern.cli`;
+//! * a parameter's (`positional`, `flag`, `aliases`, `short`, `default`, `hidden`, `source`,
+//!   `filters`): the parameter's own `metadata.extern.cli`;
+//! * a property's (`filters` and the rest): the property's own `metadata.extern.cli`, in the
+//!   BeadType's `bodySchema`.
+//!
+//! Values are typed by the parameter's BeadSchema: scalars, literal unions, arrays (comma lists,
+//! and a repeated flag appends), refs. A `JsonType` escape takes JSON, except two Core types the
+//! client spells for the user: `FieldPath` (`status` is `["body","status"]`) and `SortKey`
+//! (`priority:desc`). A `date-time` string takes `2026-12-24`, `+2d`, `today`; a `duration` takes
+//! `30m` (`PT30M`). Those spellings are the client's, not the spec's: bdp-cli does not pin them yet.
+//!
+//! The `scope` parameter (type Core `Scope`) is never a flag: the connection supplies it.
+
+use std::collections::{BTreeMap, HashMap};
+
+use serde_json::{json, Map, Value};
+
+/// The call a command line makes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Call {
+    /// The operation's `memberName`, its path (`issue/dep/add`).
+    pub path: String,
+    /// Where it is called: the member bead's `id`.
+    pub address: String,
+    /// The arguments, by parameter name, as the `Request` will carry them.
+    pub arguments: Map<String, Value>,
+    /// What the parse decided that a reader may want to know (a mode, an alias, a default).
+    pub notes: Vec<String>,
+}
+
+/// Why a command line makes no call.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Refusal(pub String);
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Refusal {}
+
+fn refuse<T>(msg: impl Into<String>) -> Result<T, Refusal> {
+    Err(Refusal(msg.into()))
+}
+
+/// The flags every command accepts (bdp-cli §2). They shape the request or the printing, not the
+/// arguments, so the projection consumes them and leaves them to the client.
+const UNIVERSAL: &[(&str, bool)] = &[
+    ("scope", true),
+    ("principal", true),
+    ("select", true),
+    ("include", true),
+    ("omit", true),
+    ("expand", true),
+    ("output-mode", true),
+    ("if-revision", true),
+];
+
+#[derive(Debug, Clone)]
+struct Param {
+    name: String,
+    ty: Value,
+    required: bool,
+    hints: Value,
+}
+
+#[derive(Debug, Clone)]
+struct Op {
+    path: String,
+    address: String,
+    params: Vec<Param>,
+    hints: Value,
+}
+
+#[derive(Debug, Clone)]
+struct Prop {
+    name: String,
+    ty: Value,
+    hints: Value,
+}
+
+/// The commands a scope's reflected members project to.
+#[derive(Debug, Clone, Default)]
+pub struct Catalog {
+    ops: Vec<Op>,
+    /// A command's words, and the operation it runs.
+    commands: BTreeMap<Vec<String>, usize>,
+    /// The commands left out of help listings (`hidden`, and the aliases).
+    unlisted: Vec<Vec<String>>,
+    /// A mode's target path, and each `(flag, operation)` that rides on it.
+    modes: HashMap<String, Vec<(String, usize)>>,
+    /// A type's path, and its record properties.
+    types: HashMap<String, Vec<Prop>>,
+}
+
+fn cli_of(metadata: Option<&Value>) -> Value {
+    metadata.and_then(|m| m.pointer("/extern/cli")).cloned().unwrap_or(Value::Null)
+}
+
+/// bdp-cli §6.2: a camelCase segment lowers to its dashed word (`addWaiter` → `add-waiter`).
+pub fn dashed(segment: &str) -> String {
+    let mut out = String::new();
+    for (i, c) in segment.chars().enumerate() {
+        if c.is_uppercase() && i > 0 {
+            out.push('-');
+        }
+        out.extend(c.to_lowercase());
+    }
+    out
+}
+
+/// bdp-cli §6.2: the command is the path without its package, each segment lowered.
+pub fn derived_words(path: &str) -> Vec<String> {
+    path.split('/').skip(1).filter(|s| !s.is_empty()).map(dashed).collect()
+}
+
+fn is_cited(ty: &Value, name: &str) -> bool {
+    ty["kind"] == "json-type" && ty["id"].as_str().is_some_and(|id| id == format!("#/$defs/{name}"))
+}
+
+fn is_bool(ty: &Value) -> bool {
+    ty["kind"] == "scalar" && ty["of"] == "bool"
+}
+
+fn is_array(ty: &Value) -> bool {
+    ty["kind"] == "array" || ty["kind"] == "set"
+}
+
+impl Catalog {
+    /// Build the table from `reflect`'s answer: an array of whole member beads. Operation and
+    /// BeadType members are read; any other member kind is skipped. Two operations claiming one
+    /// command is the package's error (`cli-command-derived`), refused here as it would fail the
+    /// package's build.
+    pub fn from_members(members: &Value) -> Result<Self, Refusal> {
+        let Some(list) = members.as_array() else {
+            return refuse("reflect did not answer an array of members");
+        };
+        let mut c = Catalog::default();
+        for m in list {
+            let body = &m["body"];
+            let Some(path) = body["memberName"].as_str() else { continue };
+            match m["type"].as_str() {
+                Some("operation") => {
+                    let params = body["signature"]["parameters"]
+                        .as_array()
+                        .map(|ps| {
+                            ps.iter()
+                                .filter_map(|p| {
+                                    Some(Param {
+                                        name: p["name"].as_str()?.to_string(),
+                                        ty: p["type"].clone(),
+                                        required: p["required"].as_bool().unwrap_or(false),
+                                        hints: cli_of(p.get("metadata")),
+                                    })
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let address = m["id"]["id"].as_str().map(str::to_string).unwrap_or_else(|| path.to_string());
+                    c.ops.push(Op { path: path.to_string(), address, params, hints: cli_of(m.get("metadata")) });
+                }
+                Some("beadtype") => {
+                    let props = body["bodySchema"]["properties"]
+                        .as_array()
+                        .map(|ps| {
+                            ps.iter()
+                                .filter_map(|p| {
+                                    Some(Prop {
+                                        name: p["name"].as_str()?.to_string(),
+                                        ty: p["type"].clone(),
+                                        hints: cli_of(p.get("metadata")),
+                                    })
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    c.types.insert(path.to_string(), props);
+                }
+                _ => {}
+            }
+        }
+        for (i, op) in c.ops.iter().enumerate() {
+            if let Some(mode) = op.hints.get("modeOf") {
+                let (Some(of), Some(flag)) = (mode["of"].as_str(), mode["flag"].as_str()) else {
+                    return refuse(format!("{}: `modeOf` needs `of` and `flag`", op.path));
+                };
+                c.modes.entry(of.to_string()).or_default().push((flag.to_string(), i));
+                continue;
+            }
+            let words: Vec<String> = match op.hints["name"].as_str() {
+                Some(n) => n.split_whitespace().map(str::to_string).collect(),
+                None => derived_words(&op.path),
+            };
+            if words.is_empty() {
+                continue; // A package's own root has no command.
+            }
+            if op.hints["hidden"] == true {
+                c.unlisted.push(words.clone());
+            }
+            if let Some(other) = c.commands.insert(words.clone(), i) {
+                return refuse(format!(
+                    "`{}` is the command of both {} and {}",
+                    words.join(" "),
+                    c.ops[other].path,
+                    op.path
+                ));
+            }
+            for alias in op.hints["aliases"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                let aw: Vec<String> = alias.split('/').filter(|s| !s.is_empty()).map(str::to_string).collect();
+                c.unlisted.push(aw.clone());
+                c.commands.entry(aw).or_insert(i);
+            }
+        }
+        Ok(c)
+    }
+
+    /// Every command, as its words, with the path it runs; aliases and hidden ones left out.
+    pub fn listing(&self) -> Vec<(String, &str)> {
+        self.commands
+            .iter()
+            .filter(|(w, _)| !self.unlisted.contains(w))
+            .map(|(w, &i)| (w.join(" "), self.ops[i].path.as_str()))
+            .collect()
+    }
+
+    /// The call `argv` (the words after the client's own name) makes, or why it makes none.
+    pub fn parse(&self, argv: &[String]) -> Result<Call, Refusal> {
+        let (words, op, rest) = self.find(argv)?;
+        let mut notes = Vec::new();
+        self.parse_op(&words, op, rest, &mut notes, true)
+    }
+
+    fn find<'a>(&self, argv: &'a [String]) -> Result<(String, usize, &'a [String]), Refusal> {
+        let Some(first) = argv.first() else {
+            return refuse("no command");
+        };
+        let max = self.commands.keys().map(Vec::len).max().unwrap_or(1);
+        for n in (1..=max.min(argv.len())).rev() {
+            if let Some(&i) = self.commands.get(&argv[..n].to_vec()) {
+                return Ok((argv[..n].join(" "), i, &argv[n..]));
+            }
+        }
+        let group: Vec<String> =
+            self.commands.keys().filter(|w| w.len() > 1 && &w[0] == first).map(|w| format!("`{}`", w.join(" "))).collect();
+        if !group.is_empty() {
+            return refuse(format!("`{first}` needs a subcommand: {}", group.join(", ")));
+        }
+        let firsts: Vec<&str> = self.commands.keys().map(|w| w[0].as_str()).collect();
+        refuse(format!("unknown command `{first}`{}", suggest(first, firsts.into_iter())))
+    }
+
+    fn parse_op(&self, cmd: &str, op_i: usize, argv: &[String], notes: &mut Vec<String>, modes: bool) -> Result<Call, Refusal> {
+        let op = &self.ops[op_i];
+        // A mode flag anywhere switches to the mode's operation, with the other arguments (G1).
+        if modes {
+            for (flag, m) in self.modes.get(&op.path).into_iter().flatten() {
+                if let Some(k) = argv.iter().position(|t| t == &format!("--{flag}")) {
+                    notes.push(format!("--{flag} is a mode: it calls {} instead of {}", self.ops[*m].path, op.path));
+                    let rest: Vec<String> = argv.iter().enumerate().filter(|(j, _)| *j != k).map(|(_, t)| t.clone()).collect();
+                    return self.parse_op(cmd, *m, &rest, notes, false);
+                }
+            }
+        }
+        let spec = self.spec(op_i)?;
+        let mut args: Map<String, Value> = Map::new();
+        let mut positionals: Vec<String> = Vec::new();
+        let mut wheres: Vec<(String, Value)> = Vec::new();
+        let mut k = 0;
+        while k < argv.len() {
+            let tok = &argv[k];
+            if tok == "--" {
+                positionals.extend(argv[k + 1..].iter().cloned());
+                break;
+            }
+            if !(tok.starts_with('-') && tok.len() > 1) {
+                positionals.push(tok.clone());
+                k += 1;
+                continue;
+            }
+            let (name, inline) = if let Some(long) = tok.strip_prefix("--") {
+                match long.split_once('=') {
+                    Some((n, v)) => (n.to_string(), Some(v.to_string())),
+                    None => (long.to_string(), None),
+                }
+            } else {
+                let mut cs = tok[1..].chars();
+                let c = cs.next().expect("a short flag");
+                let rest: String = cs.collect();
+                match (spec.shorts.get(&c), spec.ambiguous.get(&c)) {
+                    (Some(long), _) => (long.clone(), (!rest.is_empty()).then_some(rest)),
+                    (None, Some(both)) => {
+                        let both: Vec<String> = both.iter().map(|f| format!("--{f}")).collect();
+                        return refuse(format!("-{c} is ambiguous for `{cmd}`: the package gives it to {}", both.join(" and ")));
+                    }
+                    (None, None) => return refuse(format!("unknown short flag -{c} for `{cmd}`")),
+                }
+            };
+            let take = |k: &mut usize| -> Result<String, Refusal> {
+                if let Some(v) = &inline {
+                    return Ok(v.clone());
+                }
+                *k += 1;
+                argv.get(*k).cloned().ok_or_else(|| Refusal(format!("--{name} needs a value")))
+            };
+            let Some(kind) = spec.flags.get(&name) else {
+                if let Some((_, valued)) = UNIVERSAL.iter().find(|(u, _)| *u == name) {
+                    if *valued {
+                        take(&mut k)?;
+                    }
+                    notes.push(format!("--{name} is a universal flag (bdp-cli §2); it does not change the arguments"));
+                    k += 1;
+                    continue;
+                }
+                return refuse(format!(
+                    "unknown flag --{name} for `{cmd}`{}",
+                    suggest(&name, spec.flags.keys().map(String::as_str)).replace("did you mean ", "did you mean --")
+                ));
+            };
+            match kind {
+                FlagKind::Param { param, alias_of } => {
+                    let p = &op.params[*param];
+                    let v = if is_bool(&p.ty) {
+                        match &inline {
+                            None => Value::Bool(true),
+                            Some(s) => convert(&p.ty, s, &format!("--{name}"))?,
+                        }
+                    } else {
+                        let raw = take(&mut k)?;
+                        convert(&p.ty, &raw, &format!("--{name}"))?
+                    };
+                    if let Some(a) = alias_of {
+                        notes.push(format!("--{name} is an alias of --{a}"));
+                    }
+                    put(&mut args, &p.name, v);
+                }
+                FlagKind::File { param, stdin } => {
+                    let p = &op.params[*param];
+                    let path = take(&mut k)?;
+                    let text = read_source(&path, *stdin, &name)?;
+                    let v = if p.ty["kind"] == "scalar" && p.ty["of"] == "string" {
+                        Value::String(text)
+                    } else {
+                        serde_json::from_str(&text).map_err(|e| Refusal(format!("--{name}: {path} is not JSON: {e}")))?
+                    };
+                    notes.push(format!("--{name} {path}: `{}` read from {}", p.name, if path == "-" { "standard input" } else { "the file" }));
+                    put(&mut args, &p.name, v);
+                }
+                FlagKind::Filter { param, prop, filter } => {
+                    let cond = filter_condition(prop, filter, &name, &mut || take(&mut k))?;
+                    wheres.push((op.params[*param].name.clone(), json!({ "cond": { "condition": cond } })));
+                }
+            }
+            k += 1;
+        }
+
+        // Positionals by slot; an array in the last slot takes the rest (cli-positional-rest).
+        let mut given: Vec<String> = args.keys().cloned().collect();
+        let mut queue = positionals.into_iter().collect::<std::collections::VecDeque<_>>();
+        for (slot, &pi) in spec.positionals.iter().enumerate() {
+            if queue.is_empty() {
+                break;
+            }
+            let p = &op.params[pi];
+            let last = slot + 1 == spec.positionals.len();
+            let stdin_ok = p.hints.pointer("/source/stdin") == Some(&Value::Bool(true));
+            let v = if is_array(&p.ty) && last {
+                let vals: Vec<String> = queue.drain(..).collect();
+                convert_many(&p.ty, &vals, &format!("<{}>", dashed(&p.name)))?
+            } else {
+                let tok = queue.pop_front().expect("non-empty");
+                if tok == "-" && stdin_ok {
+                    notes.push(format!("`{}` read from standard input", p.name));
+                    Value::String(read_source("-", true, &p.name)?)
+                } else if is_array(&p.ty) {
+                    convert_many(&p.ty, &[tok], &format!("<{}>", dashed(&p.name)))?
+                } else {
+                    convert(&p.ty, &tok, &format!("<{}>", dashed(&p.name)))?
+                }
+            };
+            // A positional array and its flag fill one parameter, positionals first.
+            let v = match (v, args.remove(&p.name)) {
+                (Value::Array(mut a), Some(Value::Array(b))) => {
+                    a.extend(b);
+                    Value::Array(a)
+                }
+                (v, _) => v,
+            };
+            args.insert(p.name.clone(), v);
+            given.push(p.name.clone());
+        }
+        if !queue.is_empty() {
+            let extra: Vec<String> = queue.into_iter().collect();
+            return refuse(format!("too many arguments: {} (usage: {})", extra.join(" "), self.usage(cmd, op_i, &spec)));
+        }
+
+        // Filter flags fold into one `where` per parameter (G2).
+        let mut by_param: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+        for (p, c) in wheres {
+            by_param.entry(p).or_default().push(c);
+        }
+        for (p, mut cs) in by_param {
+            let v = if cs.len() == 1 { cs.remove(0) } else { json!({ "all": { "of": cs } }) };
+            args.insert(p.clone(), v);
+            given.push(p);
+        }
+
+        // Defaults, typed by the parameter's own type; then what is still missing.
+        for p in &op.params {
+            if given.contains(&p.name) {
+                continue;
+            }
+            if let Some(d) = p.hints.get("default") {
+                let v = match d {
+                    Value::String(s) if !(p.ty["kind"] == "scalar" && p.ty["of"] == "string") => {
+                        convert(&p.ty, s, &format!("the default of `{}`", p.name))?
+                    }
+                    other => other.clone(),
+                };
+                notes.push(format!("`{}` = {v}: the CLI default", p.name));
+                args.insert(p.name.clone(), v);
+            }
+        }
+        let missing: Vec<String> = op
+            .params
+            .iter()
+            .filter(|p| p.required && !is_cited(&p.ty, "Scope") && !args.contains_key(&p.name))
+            .map(|p| format!("`{}`", p.name))
+            .collect();
+        if !missing.is_empty() {
+            return refuse(format!("missing {} (usage: {})", missing.join(", "), self.usage(cmd, op_i, &spec)));
+        }
+        Ok(Call { path: op.path.clone(), address: op.address.clone(), arguments: args, notes: std::mem::take(notes) })
+    }
+
+    fn usage(&self, cmd: &str, op_i: usize, spec: &Spec) -> String {
+        let op = &self.ops[op_i];
+        let mut words = vec![cmd.to_string()];
+        for &pi in &spec.positionals {
+            let p = &op.params[pi];
+            let w = format!("<{}>{}", dashed(&p.name), if is_array(&p.ty) { "..." } else { "" });
+            words.push(if p.required { w } else { format!("[{w}]") });
+        }
+        words.push("[flags]".into());
+        words.join(" ")
+    }
+
+    /// One command's positionals and flags (bdp-cli §6.2 `cli-own-flags`).
+    fn spec(&self, op_i: usize) -> Result<Spec, Refusal> {
+        let op = &self.ops[op_i];
+        let mut s = Spec::default();
+        let mut slots: Vec<(i64, usize)> = Vec::new();
+        for (pi, p) in op.params.iter().enumerate() {
+            if is_cited(&p.ty, "Scope") {
+                continue; // The connection supplies it.
+            }
+            let h = &p.hints;
+            if let Some(from) = h.pointer("/filters/from").and_then(Value::as_str) {
+                let props = self.types.get(from).ok_or_else(|| {
+                    Refusal(format!("{}: `{}` takes its filter flags from {from}, which reflect did not serve", op.path, p.name))
+                })?;
+                for prop in props {
+                    for f in prop.hints["filters"].as_array().into_iter().flatten() {
+                        let Some(flag) = f["flag"].as_str() else { continue };
+                        s.add(&op.path, flag, FlagKind::Filter { param: pi, prop: prop.clone(), filter: f.clone() })?;
+                        if let Some(c) = f["short"].as_str().and_then(|c| c.chars().next()) {
+                            s.short(&op.path, c, flag)?;
+                        }
+                    }
+                }
+                if h.get("flag").is_none() {
+                    continue;
+                }
+            }
+            let source = h.get("source");
+            if let Some(file) = source.and_then(|x| x["file"].as_str()) {
+                let stdin = source.is_some_and(|x| x["stdin"] == true);
+                s.add(&op.path, file, FlagKind::File { param: pi, stdin })?;
+            }
+            if let Some(slot) = h["positional"].as_i64() {
+                slots.push((slot, pi));
+            }
+            let has_own = !(h.get("positional").is_some() || source.is_some()) || h.get("flag").is_some();
+            if !has_own {
+                continue;
+            }
+            let flag = h["flag"].as_str().map(str::to_string).unwrap_or_else(|| dashed(&p.name));
+            s.add(&op.path, &flag, FlagKind::Param { param: pi, alias_of: None })?;
+            if let Some(c) = h["short"].as_str().and_then(|c| c.chars().next()) {
+                s.short(&op.path, c, &flag)?;
+            }
+            for a in h["aliases"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                s.add(&op.path, a, FlagKind::Param { param: pi, alias_of: Some(flag.clone()) })?;
+            }
+        }
+        slots.sort();
+        for (n, (slot, _)) in slots.iter().enumerate() {
+            if *slot != n as i64 {
+                return refuse(format!("{}: positional slots are not contiguous from 0", op.path));
+            }
+        }
+        s.positionals = slots.into_iter().map(|(_, pi)| pi).collect();
+        Ok(s)
+    }
+}
+
+#[derive(Debug, Clone)]
+enum FlagKind {
+    Param { param: usize, alias_of: Option<String> },
+    File { param: usize, stdin: bool },
+    Filter { param: usize, prop: Prop, filter: Value },
+}
+
+#[derive(Debug, Default)]
+struct Spec {
+    positionals: Vec<usize>,
+    flags: BTreeMap<String, FlagKind>,
+    shorts: HashMap<char, String>,
+    ambiguous: HashMap<char, Vec<String>>,
+}
+
+impl Spec {
+    /// `cli-flag-clash`: no flag comes from two places on one command.
+    fn add(&mut self, path: &str, flag: &str, kind: FlagKind) -> Result<(), Refusal> {
+        if self.flags.insert(flag.to_string(), kind).is_some() {
+            return refuse(format!("{path}: the package declares --{flag} twice"));
+        }
+        Ok(())
+    }
+
+    /// A short flag two flags claim is AMBIGUOUS: refused when used, naming both, rather than
+    /// failing the whole command or letting one silently win. (`cli-flag-clash` names long flags
+    /// only; asdesired's `issue/ready` gives `-s` to `--sort` and to the `--status` filter.)
+    fn short(&mut self, _path: &str, c: char, flag: &str) -> Result<(), Refusal> {
+        if let Some(both) = self.ambiguous.get_mut(&c) {
+            both.push(flag.to_string());
+            return Ok(());
+        }
+        match self.shorts.insert(c, flag.to_string()) {
+            Some(other) if other != flag => {
+                self.shorts.remove(&c);
+                self.ambiguous.insert(c, vec![other, flag.to_string()]);
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+fn put(args: &mut Map<String, Value>, name: &str, v: Value) {
+    match (args.get_mut(name), v) {
+        (Some(Value::Array(a)), Value::Array(b)) => a.extend(b),
+        (_, v) => {
+            args.insert(name.to_string(), v);
+        }
+    }
+}
+
+fn read_source(path: &str, stdin_ok: bool, flag: &str) -> Result<String, Refusal> {
+    if path == "-" {
+        if !stdin_ok {
+            return refuse(format!("--{flag}: this parameter does not read standard input"));
+        }
+        let mut s = String::new();
+        std::io::Read::read_to_string(&mut std::io::stdin(), &mut s).map_err(|e| Refusal(format!("--{flag}: {e}")))?;
+        return Ok(s);
+    }
+    std::fs::read_to_string(path).map_err(|e| Refusal(format!("--{flag}: cannot read {path}: {e}")))
+}
+
+/// The closest names, for an error.
+fn suggest<'a>(word: &str, candidates: impl Iterator<Item = &'a str>) -> String {
+    let mut near: Vec<(usize, &str)> = candidates
+        .map(|c| (distance(word, c), c))
+        .filter(|(d, c)| *d <= 2.max(word.len() / 3) && *c != word)
+        .collect();
+    near.sort();
+    near.dedup_by(|a, b| a.1 == b.1);
+    let near: Vec<&str> = near.into_iter().take(3).map(|(_, c)| c).collect();
+    if near.is_empty() {
+        String::new()
+    } else {
+        format!("; did you mean {}?", near.join(", "))
+    }
+}
+
+fn distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.chars().enumerate() {
+        let mut prev = row[0];
+        row[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let cur = row[j + 1];
+            row[j + 1] = (prev + usize::from(ca != *cb)).min(row[j] + 1).min(cur + 1);
+            prev = cur;
+        }
+    }
+    row[b.len()]
+}
+
+/// The condition one filter flag adds (bdp-cli §6.1 `CliFilter`, Core `listCondition`).
+fn filter_condition(
+    prop: &Prop,
+    f: &Value,
+    flag: &str,
+    take: &mut dyn FnMut() -> Result<String, Refusal>,
+) -> Result<Value, Refusal> {
+    let field = json!(["body", prop.name]);
+    let arm = f["arm"].as_str().unwrap_or_default();
+    match arm {
+        // `cli-filter-arm`: an arm that takes no value is a bool flag.
+        "has" | "missing" => Ok(json!({ arm: { "field": field } })),
+        "compare" if is_bool(&prop.ty) => {
+            Ok(json!({ "compare": { "field": field, "op": f["op"].as_str().unwrap_or("eq"), "value": true } }))
+        }
+        // Core's `matches` names its matcher; a CliFilter does not, so this client asks for a
+        // substring match, the reading of a `--title-contains`.
+        "matches" => Ok(json!({ "matches": { "field": field, "pattern": take()?, "using": "substring" } })),
+        "compare" => {
+            let op = f["op"].as_str().unwrap_or("eq");
+            let raw = take()?;
+            let value = if op == "in" {
+                Value::Array(
+                    raw.split(',')
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(|s| convert(&prop.ty, s, &format!("--{flag}")))
+                        .collect::<Result<_, _>>()?,
+                )
+            } else {
+                convert(&prop.ty, &raw, &format!("--{flag}"))?
+            };
+            Ok(json!({ "compare": { "field": field, "op": op, "value": value } }))
+        }
+        other => refuse(format!("--{flag}: this client does not build a `{other}` condition")),
+    }
+}
+
+/// Each raw value split on commas, every piece converted to the element type.
+fn convert_many(ty: &Value, raws: &[String], flag: &str) -> Result<Value, Refusal> {
+    let element = &ty["element"];
+    let mut out = Vec::new();
+    for raw in raws {
+        for piece in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+            out.push(convert(element, piece, flag)?);
+        }
+    }
+    Ok(Value::Array(out))
+}
+
+/// One command-line word as a value of the BeadSchema `ty`.
+pub fn convert(ty: &Value, raw: &str, flag: &str) -> Result<Value, Refusal> {
+    match ty["kind"].as_str().unwrap_or_default() {
+        "scalar" => scalar(ty, raw, flag),
+        "literal" => {
+            if ty["value"].as_str() == Some(raw) {
+                Ok(ty["value"].clone())
+            } else {
+                refuse(format!("{flag}: `{raw}` is not {}", ty["value"]))
+            }
+        }
+        "union" => {
+            let options = ty["options"].as_array().cloned().unwrap_or_default();
+            if options.iter().all(|o| o["kind"] == "literal") {
+                if let Some(o) = options.iter().find(|o| o["value"].as_str() == Some(raw)) {
+                    return Ok(o["value"].clone());
+                }
+                let names: Vec<String> =
+                    options.iter().map(|o| o["value"].as_str().map(str::to_string).unwrap_or_else(|| o["value"].to_string())).collect();
+                return refuse(format!("{flag}: `{raw}` is not one of: {}", names.join(", ")));
+            }
+            let mut last = Refusal(format!("{flag}: `{raw}` matches no option"));
+            for o in &options {
+                match convert(o, raw, flag) {
+                    Ok(v) => return Ok(v),
+                    Err(e) => last = e,
+                }
+            }
+            Err(last)
+        }
+        "array" | "set" => convert_many(ty, &[raw.to_string()], flag),
+        "ref" => {
+            if raw.is_empty() {
+                refuse(format!("{flag}: an id is empty"))
+            } else {
+                Ok(Value::String(raw.to_string()))
+            }
+        }
+        "json-type" if is_cited(ty, "FieldPath") => Ok(field_path(raw)),
+        "json-type" if is_cited(ty, "SortKey") => {
+            let (field, dir) = raw.split_once(':').unwrap_or((raw, ""));
+            match dir {
+                "" => Ok(json!({ "field": field_path(field) })),
+                "asc" | "desc" => Ok(json!({ "field": field_path(field), "direction": dir })),
+                _ => refuse(format!("{flag}: `{raw}`: a sort key is `<field>` or `<field>:desc`")),
+            }
+        }
+        _ => serde_json::from_str(raw).map_err(|_| Refusal(format!("{flag}: takes JSON, such as '{{\"key\": \"value\"}}'"))),
+    }
+}
+
+fn field_path(raw: &str) -> Value {
+    let mut v = vec![Value::String("body".into())];
+    v.extend(raw.split(['.', '/']).filter(|s| !s.is_empty()).map(|s| Value::String(s.into())));
+    Value::Array(v)
+}
+
+fn scalar(ty: &Value, raw: &str, flag: &str) -> Result<Value, Refusal> {
+    let c = &ty["constraints"];
+    match ty["of"].as_str().unwrap_or_default() {
+        "bool" => match raw {
+            "true" => Ok(Value::Bool(true)),
+            "false" => Ok(Value::Bool(false)),
+            _ => refuse(format!("{flag}: `{raw}` is not true or false")),
+        },
+        "integer" => {
+            let n: i64 = raw.parse().map_err(|_| Refusal(format!("{flag}: `{raw}` is not an integer{}", range(c))))?;
+            let f = n as f64;
+            if c["minimum"].as_f64().is_some_and(|m| f < m) || c["maximum"].as_f64().is_some_and(|m| f > m) {
+                return refuse(format!("{flag}: `{raw}` is out of range{}", range(c)));
+            }
+            Ok(json!(n))
+        }
+        "number" => {
+            let n: f64 = raw.parse().map_err(|_| Refusal(format!("{flag}: `{raw}` is not a number")))?;
+            Ok(json!(n))
+        }
+        _ => {
+            let s = match c["format"].as_str() {
+                Some("date-time") => timestamp(raw).ok_or_else(|| {
+                    Refusal(format!("{flag}: `{raw}` is not a time: write `2026-12-24`, `+2d`, `tomorrow`, or RFC 3339"))
+                })?,
+                Some("duration") => duration(raw).ok_or_else(|| {
+                    Refusal(format!("{flag}: `{raw}` is not a duration: write `2h`, `30m`, `7d`, or ISO 8601 such as `PT2H`"))
+                })?,
+                _ => raw.to_string(),
+            };
+            let len = s.chars().count() as u64;
+            if c["minLength"].as_u64().is_some_and(|m| len < m) {
+                return refuse(format!("{flag}: `{raw}` is shorter than {}", c["minLength"]));
+            }
+            if c["maxLength"].as_u64().is_some_and(|m| len > m) {
+                return refuse(format!("{flag}: `{raw}` is longer than {}", c["maxLength"]));
+            }
+            Ok(Value::String(s))
+        }
+    }
+}
+
+fn range(c: &Value) -> String {
+    match (c["minimum"].as_f64(), c["maximum"].as_f64()) {
+        (Some(a), Some(b)) => format!(" ({a} to {b})"),
+        (Some(a), None) => format!(" (at least {a})"),
+        (None, Some(b)) => format!(" (at most {b})"),
+        _ => String::new(),
+    }
+}
+
+/// A duration as ISO 8601: `30m` is `PT30M`, `2d` is `P2D`, `1w` is `P7D`; ISO 8601 passes.
+pub fn duration(raw: &str) -> Option<String> {
+    if raw.starts_with('P') {
+        return Some(raw.to_string());
+    }
+    let unit = raw.chars().last()?;
+    let n: u64 = raw[..raw.len() - unit.len_utf8()].trim().parse().ok()?;
+    Some(match unit {
+        's' => format!("PT{n}S"),
+        'm' => format!("PT{n}M"),
+        'h' => format!("PT{n}H"),
+        'd' => format!("P{n}D"),
+        'w' => format!("P{}D", n * 7),
+        _ => return None,
+    })
+}
+
+/// A time as RFC 3339 UTC: `+2d` (from now), `now`, `today`, `tomorrow`, a date, or RFC 3339.
+pub fn timestamp(raw: &str) -> Option<String> {
+    use time::format_description::well_known::Rfc3339;
+    let now = time::OffsetDateTime::now_utc().replace_nanosecond(0).ok()?;
+    let fmt = |t: time::OffsetDateTime| t.format(&Rfc3339).ok();
+    if let Some(rel) = raw.strip_prefix('+') {
+        let unit = rel.chars().last()?;
+        let n: i64 = rel[..rel.len() - 1].parse().ok()?;
+        let d = match unit {
+            'm' => time::Duration::minutes(n),
+            'h' => time::Duration::hours(n),
+            'd' => time::Duration::days(n),
+            'w' => time::Duration::weeks(n),
+            _ => return None,
+        };
+        return fmt(now + d);
+    }
+    let midnight = now.replace_time(time::Time::MIDNIGHT);
+    match raw {
+        "now" => return fmt(now),
+        "today" => return fmt(midnight),
+        "tomorrow" => return fmt(midnight + time::Duration::days(1)),
+        _ => {}
+    }
+    let b = raw.as_bytes();
+    if b.len() == 10 && b[4] == b'-' && b[7] == b'-' && raw.chars().filter(char::is_ascii_digit).count() == 8 {
+        return Some(format!("{raw}T00:00:00Z"));
+    }
+    time::OffsetDateTime::parse(raw, &Rfc3339).ok().map(|_| raw.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn op(path: &str, params: Value, metadata: Value) -> Value {
+        json!({ "id": {"id": path}, "type": "operation", "body": { "memberName": path, "signature": { "parameters": params } }, "metadata": metadata })
+    }
+
+    fn argv(s: &str) -> Vec<String> {
+        s.split_whitespace().map(str::to_string).collect()
+    }
+
+    #[test]
+    fn a_command_is_derived_from_the_path_without_its_package() {
+        assert_eq!(derived_words("issue/gate/addWaiter"), ["gate", "add-waiter"]);
+        assert_eq!(derived_words("stdlib/label/listAll"), ["label", "list-all"]);
+        assert_eq!(dashed("getUrl"), "get-url");
+    }
+
+    #[test]
+    fn name_and_aliases_override_and_modes_have_no_command() {
+        let c = Catalog::from_members(&json!([
+            op("pkg/doThing", json!([]), json!({"extern": {"cli": {"name": "do", "aliases": ["/again/do"]}}})),
+            op("pkg/other", json!([{"name": "r", "type": {"kind": "ref"}, "required": true, "metadata": {"extern": {"cli": {"positional": 0}}}}]),
+               json!({"extern": {"cli": {"modeOf": {"of": "pkg/doThing", "flag": "other"}}}})),
+        ]))
+        .unwrap();
+        assert_eq!(c.listing(), [("do".to_string(), "pkg/doThing")]);
+        assert_eq!(c.parse(&argv("again do")).unwrap().path, "pkg/doThing");
+        let m = c.parse(&argv("do x --other")).unwrap();
+        assert_eq!((m.path.as_str(), &m.arguments), ("pkg/other", &json!({"r": "x"}).as_object().unwrap().clone()));
+        assert!(c.parse(&argv("other x")).is_err(), "a mode has no command of its own");
+    }
+
+    #[test]
+    fn two_operations_on_one_command_fail_the_catalog() {
+        let e = Catalog::from_members(&json!([op("a/x", json!([]), json!(null)), op("b/x", json!([]), json!(null))])).unwrap_err();
+        assert!(e.0.contains("both a/x and b/x"), "{e}");
+    }
+
+    #[test]
+    fn a_flag_from_two_places_is_refused() {
+        let c = Catalog::from_members(&json!([op(
+            "p/x",
+            json!([
+                {"name": "a", "type": {"kind": "scalar", "of": "string"}, "metadata": {"extern": {"cli": {"flag": "same"}}}},
+                {"name": "b", "type": {"kind": "scalar", "of": "string"}, "metadata": {"extern": {"cli": {"aliases": ["same"]}}}}
+            ]),
+            json!(null)
+        )]))
+        .unwrap();
+        assert!(c.parse(&argv("x")).unwrap_err().0.contains("--same twice"));
+    }
+
+    #[test]
+    fn a_short_two_flags_claim_is_refused_only_when_used() {
+        let c = Catalog::from_members(&json!([op(
+            "p/x",
+            json!([
+                {"name": "a", "type": {"kind": "scalar", "of": "string"}, "metadata": {"extern": {"cli": {"short": "s"}}}},
+                {"name": "b", "type": {"kind": "scalar", "of": "string"}, "metadata": {"extern": {"cli": {"short": "s"}}}}
+            ]),
+            json!(null)
+        )]))
+        .unwrap();
+        assert!(c.parse(&argv("x --a 1")).is_ok());
+        let e = c.parse(&argv("x -s 1")).unwrap_err();
+        assert!(e.0.contains("-s is ambiguous") && e.0.contains("--a and --b"), "{e}");
+    }
+
+    #[test]
+    fn values_follow_the_schema() {
+        let int = json!({"kind": "scalar", "of": "integer", "constraints": {"minimum": 0, "maximum": 4}});
+        assert_eq!(convert(&int, "3", "-p").unwrap(), json!(3));
+        assert!(convert(&int, "7", "-p").is_err());
+        assert!(convert(&int, "high", "-p").is_err());
+        let e = json!({"kind": "union", "options": [{"kind": "literal", "value": "a"}, {"kind": "literal", "value": "b"}]});
+        assert_eq!(convert(&e, "b", "-t").unwrap(), json!("b"));
+        assert!(convert(&e, "c", "-t").unwrap_err().0.contains("one of: a, b"));
+        let arr = json!({"kind": "array", "element": {"kind": "scalar", "of": "string"}});
+        assert_eq!(convert(&arr, "x,y", "-l").unwrap(), json!(["x", "y"]));
+        assert_eq!(duration("30m").as_deref(), Some("PT30M"));
+        assert_eq!(timestamp("2026-12-24").as_deref(), Some("2026-12-24T00:00:00Z"));
+        let fp = json!({"kind": "json-type", "jsonSchema": {"kind": "url", "url": "u"}, "id": "#/$defs/FieldPath"});
+        assert_eq!(convert(&fp, "status", "--group-by").unwrap(), json!(["body", "status"]));
+    }
+}

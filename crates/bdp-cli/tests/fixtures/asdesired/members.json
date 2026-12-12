@@ -1,0 +1,6988 @@
+[
+ {
+  "id": {
+   "id": "stdlib/show"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "stdlib/show",
+   "signature": {
+    "parameters": [
+     {
+      "name": "scope",
+      "type": {
+       "kind": "json-type",
+       "jsonSchema": {
+        "kind": "url",
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/e6d59012efaada2e75b766e5b74a938dbd8c8d62/specs/generated/schema/core.schema.json"
+       },
+       "id": "#/$defs/Scope"
+      },
+      "required": true
+     },
+     {
+      "name": "refs",
+      "type": {
+       "kind": "array",
+       "element": {
+        "kind": "ref"
+       }
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "positional": 0,
+         "flag": "id"
+        }
+       }
+      }
+     },
+     {
+      "name": "current",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false
+     },
+     {
+      "name": "asOf",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": false
+     },
+     {
+      "name": "select",
+      "type": {
+       "kind": "json-type",
+       "jsonSchema": {
+        "kind": "url",
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/e6d59012efaada2e75b766e5b74a938dbd8c8d62/specs/generated/schema/core.schema.json"
+       },
+       "id": "#/$defs/selector"
+      },
+      "required": false
+     }
+    ]
+   },
+   "about": "Show issue details",
+   "safe": true,
+   "idempotent": true
+  },
+  "metadata": {
+   "extern": {
+    "cli": {
+     "aliases": [
+      "/view"
+     ]
+    }
+   }
+  }
+ },
+ {
+  "id": {
+   "id": "stdlib/list"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "stdlib/list",
+   "signature": {
+    "parameters": [
+     {
+      "name": "scope",
+      "type": {
+       "kind": "json-type",
+       "jsonSchema": {
+        "kind": "url",
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/e6d59012efaada2e75b766e5b74a938dbd8c8d62/specs/generated/schema/core.schema.json"
+       },
+       "id": "#/$defs/Scope"
+      },
+      "required": true
+     },
+     {
+      "name": "where",
+      "type": {
+       "kind": "json-type",
+       "jsonSchema": {
+        "kind": "url",
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/e6d59012efaada2e75b766e5b74a938dbd8c8d62/specs/generated/schema/stdlib.schema.json"
+       },
+       "id": "#/$defs/QueryExpr"
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "filters": {
+          "from": "issue/Issue"
+         }
+        }
+       }
+      }
+     },
+     {
+      "name": "sort",
+      "type": {
+       "kind": "array",
+       "element": {
+        "kind": "json-type",
+        "jsonSchema": {
+         "kind": "url",
+         "url": "https://raw.githubusercontent.com/gastownhall/bdp/e6d59012efaada2e75b766e5b74a938dbd8c8d62/specs/generated/schema/core.schema.json"
+        },
+        "id": "#/$defs/SortKey"
+       }
+      },
+      "required": false
+     },
+     {
+      "name": "limit",
+      "type": {
+       "kind": "scalar",
+       "of": "integer"
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "short": "n",
+         "default": 50
+        }
+       }
+      }
+     },
+     {
+      "name": "select",
+      "type": {
+       "kind": "json-type",
+       "jsonSchema": {
+        "kind": "url",
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/e6d59012efaada2e75b766e5b74a938dbd8c8d62/specs/generated/schema/core.schema.json"
+       },
+       "id": "#/$defs/selector"
+      },
+      "required": false
+     }
+    ]
+   },
+   "about": "List issues",
+   "safe": true,
+   "idempotent": true
+  }
+ },
+ {
+  "id": {
+   "id": "stdlib/query"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "stdlib/query",
+   "signature": {
+    "parameters": [
+     {
+      "name": "scope",
+      "type": {
+       "kind": "json-type",
+       "jsonSchema": {
+        "kind": "url",
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/e6d59012efaada2e75b766e5b74a938dbd8c8d62/specs/generated/schema/core.schema.json"
+       },
+       "id": "#/$defs/Scope"
+      },
+      "required": true
+     },
+     {
+      "name": "q",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": true,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "positional": 0
+        }
+       }
+      }
+     },
+     {
+      "name": "sort",
+      "type": {
+       "kind": "array",
+       "element": {
+        "kind": "json-type",
+        "jsonSchema": {
+         "kind": "url",
+         "url": "https://raw.githubusercontent.com/gastownhall/bdp/e6d59012efaada2e75b766e5b74a938dbd8c8d62/specs/generated/schema/core.schema.json"
+        },
+        "id": "#/$defs/SortKey"
+       }
+      },
+      "required": false
+     },
+     {
+      "name": "limit",
+      "type": {
+       "kind": "scalar",
+       "of": "integer"
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "short": "n",
+         "default": 50
+        }
+       }
+      }
+     },
+     {
+      "name": "all",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "short": "a"
+        }
+       }
+      }
+     },
+     {
+      "name": "select",
+      "type": {
+       "kind": "json-type",
+       "jsonSchema": {
+        "kind": "url",
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/e6d59012efaada2e75b766e5b74a938dbd8c8d62/specs/generated/schema/core.schema.json"
+       },
+       "id": "#/$defs/selector"
+      },
+      "required": false
+     }
+    ]
+   },
+   "about": "Query issues using a simple query language",
+   "safe": true,
+   "idempotent": true
+  }
+ },
+ {
+  "id": {
+   "id": "stdlib/count"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "stdlib/count",
+   "signature": {
+    "parameters": [
+     {
+      "name": "scope",
+      "type": {
+       "kind": "json-type",
+       "jsonSchema": {
+        "kind": "url",
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/e6d59012efaada2e75b766e5b74a938dbd8c8d62/specs/generated/schema/core.schema.json"
+       },
+       "id": "#/$defs/Scope"
+      },
+      "required": true
+     },
+     {
+      "name": "where",
+      "type": {
+       "kind": "json-type",
+       "jsonSchema": {
+        "kind": "url",
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/e6d59012efaada2e75b766e5b74a938dbd8c8d62/specs/generated/schema/stdlib.schema.json"
+       },
+       "id": "#/$defs/QueryExpr"
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "filters": {
+          "from": "issue/Issue"
+         }
+        }
+       }
+      }
+     },
+     {
+      "name": "groupBy",
+      "type": {
+       "kind": "json-type",
+       "jsonSchema": {
+        "kind": "url",
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/e6d59012efaada2e75b766e5b74a938dbd8c8d62/specs/generated/schema/core.schema.json"
+       },
+       "id": "#/$defs/FieldPath"
+      },
+      "required": false
+     }
+    ]
+   },
+   "about": "Count issues matching filters",
+   "safe": true,
+   "idempotent": true
+  }
+ },
+ {
+  "id": {
+   "id": "stdlib/create"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "stdlib/create",
+   "signature": {
+    "parameters": [
+     {
+      "name": "title",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "positional": 0,
+         "flag": "title"
+        }
+       }
+      }
+     },
+     {
+      "name": "acceptance",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": false
+     },
+     {
+      "name": "allowEmptyDescription",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false
+     },
+     {
+      "name": "appendNotes",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": false
+     },
+     {
+      "name": "assignee",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "short": "a"
+        }
+       }
+      }
+     },
+     {
+      "name": "context",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": false
+     },
+     {
+      "name": "defer",
+      "type": {
+       "kind": "scalar",
+       "of": "string",
+       "constraints": {
+        "format": "date-time"
+       }
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "hidden": true
+        }
+       }
+      }
+     },
+     {
+      "name": "description",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "short": "d",
+         "source": {
+          "file": "body-file",
+          "stdin": true
+         },
+         "flag": "description",
+         "aliases": [
+          "body",
+          "message"
+         ]
+        }
+       }
+      }
+     },
+     {
+      "name": "design",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "source": {
+          "file": "design-file"
+         },
+         "flag": "design"
+        }
+       }
+      }
+     },
+     {
+      "name": "due",
+      "type": {
+       "kind": "scalar",
+       "of": "string",
+       "constraints": {
+        "format": "date-time"
+       }
+      },
+      "required": false
+     },
+     {
+      "name": "ephemeral",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false
+     },
+     {
+      "name": "estimate",
+      "type": {
+       "kind": "scalar",
+       "of": "integer"
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "short": "e"
+        }
+       }
+      }
+     },
+     {
+      "name": "eventActor",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": false
+     },
+     {
+      "name": "eventCategory",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": false
+     },
+     {
+      "name": "eventPayload",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": false
+     },
+     {
+      "name": "eventTarget",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": false
+     },
+     {
+      "name": "externalRef",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": false
+     },
+     {
+      "name": "file",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "short": "f"
+        }
+       }
+      }
+     },
+     {
+      "name": "force",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false
+     },
+     {
+      "name": "labels",
+      "type": {
+       "kind": "array",
+       "element": {
+        "kind": "scalar",
+        "of": "string"
+       }
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "short": "l",
+         "aliases": [
+          "label"
+         ]
+        }
+       }
+      }
+     },
+     {
+      "name": "metadata",
+      "type": {
+       "kind": "json-type",
+       "jsonSchema": {
+        "kind": "url",
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/e6d59012efaada2e75b766e5b74a938dbd8c8d62/specs/generated/schema/core.schema.json"
+       },
+       "id": "#/$defs/Metadata"
+      },
+      "required": false
+     },
+     {
+      "name": "molType",
+      "type": {
+       "kind": "union",
+       "options": [
+        {
+         "kind": "literal",
+         "value": "swarm"
+        },
+        {
+         "kind": "literal",
+         "value": "patrol"
+        },
+        {
+         "kind": "literal",
+         "value": "work"
+        }
+       ]
+      },
+      "required": false
+     },
+     {
+      "name": "noHistory",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false
+     },
+     {
+      "name": "noInheritLabels",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false
+     },
+     {
+      "name": "notes",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": false
+     },
+     {
+      "name": "parent",
+      "type": {
+       "kind": "ref",
+       "to": {
+        "type": "Issue"
+       }
+      },
+      "required": false
+     },
+     {
+      "name": "priority",
+      "type": {
+       "kind": "scalar",
+       "of": "integer",
+       "constraints": {
+        "minimum": 0,
+        "maximum": 4
+       }
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "short": "p",
+         "default": 2
+        }
+       }
+      }
+     },
+     {
+      "name": "repo",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": false
+     },
+     {
+      "name": "silent",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false
+     },
+     {
+      "name": "skills",
+      "type": {
+       "kind": "array",
+       "element": {
+        "kind": "scalar",
+        "of": "string"
+       }
+      },
+      "required": false
+     },
+     {
+      "name": "specId",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": false
+     },
+     {
+      "name": "status",
+      "type": {
+       "kind": "scalar",
+       "of": "string",
+       "constraints": {
+        "minLength": 1
+       }
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "short": "s"
+        }
+       }
+      }
+     },
+     {
+      "name": "stdin",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false
+     },
+     {
+      "name": "storageClass",
+      "type": {
+       "kind": "union",
+       "options": [
+        {
+         "kind": "literal",
+         "value": "versioned"
+        },
+        {
+         "kind": "literal",
+         "value": "unversioned"
+        },
+        {
+         "kind": "literal",
+         "value": "ephemeral"
+        }
+       ]
+      },
+      "required": false
+     },
+     {
+      "name": "type",
+      "type": {
+       "kind": "union",
+       "options": [
+        {
+         "kind": "literal",
+         "value": "bug"
+        },
+        {
+         "kind": "literal",
+         "value": "feature"
+        },
+        {
+         "kind": "literal",
+         "value": "task"
+        },
+        {
+         "kind": "literal",
+         "value": "epic"
+        },
+        {
+         "kind": "literal",
+         "value": "chore"
+        },
+        {
+         "kind": "literal",
+         "value": "decision"
+        },
+        {
+         "kind": "literal",
+         "value": "spike"
+        },
+        {
+         "kind": "literal",
+         "value": "story"
+        },
+        {
+         "kind": "literal",
+         "value": "milestone"
+        },
+        {
+         "kind": "literal",
+         "value": "message"
+        },
+        {
+         "kind": "literal",
+         "value": "molecule"
+        },
+        {
+         "kind": "literal",
+         "value": "gate"
+        },
+        {
+         "kind": "literal",
+         "value": "event"
+        }
+       ]
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "short": "t",
+         "default": "task"
+        }
+       }
+      }
+     },
+     {
+      "name": "validate",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false
+     },
+     {
+      "name": "waitsFor",
+      "type": {
+       "kind": "ref",
+       "to": {
+        "type": "Issue"
+       }
+      },
+      "required": false
+     },
+     {
+      "name": "waitsForGate",
+      "type": {
+       "kind": "union",
+       "options": [
+        {
+         "kind": "literal",
+         "value": "all-children"
+        },
+        {
+         "kind": "literal",
+         "value": "any-children"
+        }
+       ]
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "default": "all-children"
+        }
+       }
+      }
+     },
+     {
+      "name": "wispType",
+      "type": {
+       "kind": "union",
+       "options": [
+        {
+         "kind": "literal",
+         "value": "heartbeat"
+        },
+        {
+         "kind": "literal",
+         "value": "ping"
+        },
+        {
+         "kind": "literal",
+         "value": "patrol"
+        },
+        {
+         "kind": "literal",
+         "value": "gc_report"
+        },
+        {
+         "kind": "literal",
+         "value": "recovery"
+        },
+        {
+         "kind": "literal",
+         "value": "error"
+        },
+        {
+         "kind": "literal",
+         "value": "escalation"
+        }
+       ]
+      },
+      "required": false
+     }
+    ]
+   },
+   "about": "Create a new issue (or batch from markdown/graph JSON)",
+   "safe": false,
+   "idempotent": false
+  },
+  "metadata": {
+   "extern": {
+    "cli": {
+     "aliases": [
+      "/new"
+     ]
+    }
+   }
+  }
+ },
+ {
+  "id": {
+   "id": "stdlib/update"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "stdlib/update",
+   "signature": {
+    "parameters": [
+     {
+      "name": "refs",
+      "type": {
+       "kind": "array",
+       "element": {
+        "kind": "ref"
+       }
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "positional": 0
+        }
+       }
+      }
+     },
+     {
+      "name": "acceptance",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "aliases": [
+          "acceptance-criteria"
+         ]
+        }
+       }
+      }
+     },
+     {
+      "name": "addLabel",
+      "type": {
+       "kind": "array",
+       "element": {
+        "kind": "scalar",
+        "of": "string"
+       }
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "short": "l"
+        }
+       }
+      }
+     },
+     {
+      "name": "allowEmptyDescription",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false
+     },
+     {
+      "name": "appendNotes",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": false
+     },
+     {
+      "name": "assignee",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "short": "a"
+        }
+       }
+      }
+     },
+     {
+      "name": "awaitId",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": false
+     },
+     {
+      "name": "clearNotes",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false
+     },
+     {
+      "name": "defer",
+      "type": {
+       "kind": "scalar",
+       "of": "string",
+       "constraints": {
+        "format": "date-time"
+       }
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "hidden": true
+        }
+       }
+      }
+     },
+     {
+      "name": "description",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "short": "d",
+         "source": {
+          "file": "body-file",
+          "stdin": true
+         },
+         "flag": "description",
+         "aliases": [
+          "body",
+          "message"
+         ]
+        }
+       }
+      }
+     },
+     {
+      "name": "design",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "source": {
+          "file": "design-file"
+         },
+         "flag": "design"
+        }
+       }
+      }
+     },
+     {
+      "name": "due",
+      "type": {
+       "kind": "scalar",
+       "of": "string",
+       "constraints": {
+        "format": "date-time"
+       }
+      },
+      "required": false
+     },
+     {
+      "name": "ephemeral",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false
+     },
+     {
+      "name": "estimate",
+      "type": {
+       "kind": "scalar",
+       "of": "integer"
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "short": "e"
+        }
+       }
+      }
+     },
+     {
+      "name": "externalRef",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": false
+     },
+     {
+      "name": "force",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false
+     },
+     {
+      "name": "history",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false
+     },
+     {
+      "name": "ifAssignee",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": false
+     },
+     {
+      "name": "ifRevision",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": false
+     },
+     {
+      "name": "ifStatus",
+      "type": {
+       "kind": "scalar",
+       "of": "string",
+       "constraints": {
+        "minLength": 1
+       }
+      },
+      "required": false
+     },
+     {
+      "name": "metadata",
+      "type": {
+       "kind": "json-type",
+       "jsonSchema": {
+        "kind": "url",
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/e6d59012efaada2e75b766e5b74a938dbd8c8d62/specs/generated/schema/core.schema.json"
+       },
+       "id": "#/$defs/Metadata"
+      },
+      "required": false
+     },
+     {
+      "name": "noHistory",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false
+     },
+     {
+      "name": "notes",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": false
+     },
+     {
+      "name": "parent",
+      "type": {
+       "kind": "ref",
+       "to": {
+        "type": "Issue"
+       }
+      },
+      "required": false
+     },
+     {
+      "name": "persistent",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false
+     },
+     {
+      "name": "priority",
+      "type": {
+       "kind": "scalar",
+       "of": "integer",
+       "constraints": {
+        "minimum": 0,
+        "maximum": 4
+       }
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "short": "p"
+        }
+       }
+      }
+     },
+     {
+      "name": "removeLabel",
+      "type": {
+       "kind": "array",
+       "element": {
+        "kind": "scalar",
+        "of": "string"
+       }
+      },
+      "required": false
+     },
+     {
+      "name": "session",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": false
+     },
+     {
+      "name": "setLabels",
+      "type": {
+       "kind": "array",
+       "element": {
+        "kind": "scalar",
+        "of": "string"
+       }
+      },
+      "required": false
+     },
+     {
+      "name": "setMetadata",
+      "type": {
+       "kind": "array",
+       "element": {
+        "kind": "scalar",
+        "of": "string"
+       }
+      },
+      "required": false
+     },
+     {
+      "name": "specId",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": false
+     },
+     {
+      "name": "status",
+      "type": {
+       "kind": "scalar",
+       "of": "string",
+       "constraints": {
+        "minLength": 1
+       }
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "short": "s"
+        }
+       }
+      }
+     },
+     {
+      "name": "stdin",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false
+     },
+     {
+      "name": "title",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": false
+     },
+     {
+      "name": "ttl",
+      "type": {
+       "kind": "scalar",
+       "of": "string",
+       "constraints": {
+        "format": "duration"
+       }
+      },
+      "required": false
+     },
+     {
+      "name": "type",
+      "type": {
+       "kind": "union",
+       "options": [
+        {
+         "kind": "literal",
+         "value": "bug"
+        },
+        {
+         "kind": "literal",
+         "value": "feature"
+        },
+        {
+         "kind": "literal",
+         "value": "task"
+        },
+        {
+         "kind": "literal",
+         "value": "epic"
+        },
+        {
+         "kind": "literal",
+         "value": "chore"
+        },
+        {
+         "kind": "literal",
+         "value": "decision"
+        },
+        {
+         "kind": "literal",
+         "value": "spike"
+        },
+        {
+         "kind": "literal",
+         "value": "story"
+        },
+        {
+         "kind": "literal",
+         "value": "milestone"
+        },
+        {
+         "kind": "literal",
+         "value": "message"
+        },
+        {
+         "kind": "literal",
+         "value": "molecule"
+        },
+        {
+         "kind": "literal",
+         "value": "gate"
+        },
+        {
+         "kind": "literal",
+         "value": "event"
+        }
+       ]
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "short": "t"
+        }
+       }
+      }
+     },
+     {
+      "name": "unsetMetadata",
+      "type": {
+       "kind": "array",
+       "element": {
+        "kind": "scalar",
+        "of": "string"
+       }
+      },
+      "required": false
+     }
+    ]
+   },
+   "about": "Update one or more issues",
+   "safe": false,
+   "idempotent": false
+  }
+ },
+ {
+  "id": {
+   "id": "stdlib/delete"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "stdlib/delete",
+   "signature": {
+    "parameters": [
+     {
+      "name": "refs",
+      "type": {
+       "kind": "array",
+       "element": {
+        "kind": "ref"
+       }
+      },
+      "required": true,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "positional": 0,
+         "source": {
+          "file": "from-file"
+         }
+        }
+       }
+      }
+     },
+     {
+      "name": "cascade",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false
+     },
+     {
+      "name": "force",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "short": "f"
+        }
+       }
+      }
+     },
+     {
+      "name": "ifRevision",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": false
+     }
+    ]
+   },
+   "about": "Delete one or more issues and clean up references",
+   "safe": false,
+   "idempotent": false
+  }
+ },
+ {
+  "id": {
+   "id": "stdlib/search"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "stdlib/search",
+   "signature": {
+    "parameters": [
+     {
+      "name": "scope",
+      "type": {
+       "kind": "json-type",
+       "jsonSchema": {
+        "kind": "url",
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/e6d59012efaada2e75b766e5b74a938dbd8c8d62/specs/generated/schema/core.schema.json"
+       },
+       "id": "#/$defs/Scope"
+      },
+      "required": true
+     },
+     {
+      "name": "where",
+      "type": {
+       "kind": "json-type",
+       "jsonSchema": {
+        "kind": "url",
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/e6d59012efaada2e75b766e5b74a938dbd8c8d62/specs/generated/schema/stdlib.schema.json"
+       },
+       "id": "#/$defs/QueryExpr"
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "filters": {
+          "from": "issue/Issue"
+         }
+        }
+       }
+      }
+     },
+     {
+      "name": "text",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "positional": 0,
+         "flag": "query"
+        }
+       }
+      }
+     },
+     {
+      "name": "limit",
+      "type": {
+       "kind": "scalar",
+       "of": "integer"
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "short": "n",
+         "default": 50
+        }
+       }
+      }
+     },
+     {
+      "name": "reverse",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "short": "r"
+        }
+       }
+      }
+     },
+     {
+      "name": "sort",
+      "type": {
+       "kind": "array",
+       "element": {
+        "kind": "json-type",
+        "jsonSchema": {
+         "kind": "url",
+         "url": "https://raw.githubusercontent.com/gastownhall/bdp/e6d59012efaada2e75b766e5b74a938dbd8c8d62/specs/generated/schema/core.schema.json"
+        },
+        "id": "#/$defs/SortKey"
+       }
+      },
+      "required": false
+     }
+    ]
+   },
+   "about": "Search issues by text query",
+   "safe": true,
+   "idempotent": true
+  }
+ },
+ {
+  "id": {
+   "id": "stdlib/stale"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "stdlib/stale",
+   "signature": {
+    "parameters": [
+     {
+      "name": "scope",
+      "type": {
+       "kind": "json-type",
+       "jsonSchema": {
+        "kind": "url",
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/e6d59012efaada2e75b766e5b74a938dbd8c8d62/specs/generated/schema/core.schema.json"
+       },
+       "id": "#/$defs/Scope"
+      },
+      "required": true
+     },
+     {
+      "name": "where",
+      "type": {
+       "kind": "json-type",
+       "jsonSchema": {
+        "kind": "url",
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/e6d59012efaada2e75b766e5b74a938dbd8c8d62/specs/generated/schema/stdlib.schema.json"
+       },
+       "id": "#/$defs/QueryExpr"
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "filters": {
+          "from": "issue/Issue"
+         }
+        }
+       }
+      }
+     },
+     {
+      "name": "days",
+      "type": {
+       "kind": "scalar",
+       "of": "integer"
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "short": "d",
+         "default": 30
+        }
+       }
+      }
+     },
+     {
+      "name": "limit",
+      "type": {
+       "kind": "scalar",
+       "of": "integer"
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "short": "n",
+         "default": 50
+        }
+       }
+      }
+     }
+    ]
+   },
+   "about": "Show stale issues (not updated recently)",
+   "safe": true,
+   "idempotent": true
+  }
+ },
+ {
+  "id": {
+   "id": "stdlib/duplicates"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "stdlib/duplicates",
+   "signature": {
+    "parameters": [
+     {
+      "name": "scope",
+      "type": {
+       "kind": "json-type",
+       "jsonSchema": {
+        "kind": "url",
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/e6d59012efaada2e75b766e5b74a938dbd8c8d62/specs/generated/schema/core.schema.json"
+       },
+       "id": "#/$defs/Scope"
+      },
+      "required": true
+     },
+     {
+      "name": "autoMerge",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false
+     }
+    ]
+   },
+   "about": "Find and optionally merge duplicate issues",
+   "safe": true,
+   "idempotent": true
+  }
+ },
+ {
+  "id": {
+   "id": "stdlib/findDuplicates"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "stdlib/findDuplicates",
+   "signature": {
+    "parameters": [
+     {
+      "name": "scope",
+      "type": {
+       "kind": "json-type",
+       "jsonSchema": {
+        "kind": "url",
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/e6d59012efaada2e75b766e5b74a938dbd8c8d62/specs/generated/schema/core.schema.json"
+       },
+       "id": "#/$defs/Scope"
+      },
+      "required": true
+     },
+     {
+      "name": "where",
+      "type": {
+       "kind": "json-type",
+       "jsonSchema": {
+        "kind": "url",
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/e6d59012efaada2e75b766e5b74a938dbd8c8d62/specs/generated/schema/stdlib.schema.json"
+       },
+       "id": "#/$defs/QueryExpr"
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "filters": {
+          "from": "issue/Issue"
+         }
+        }
+       }
+      }
+     },
+     {
+      "name": "limit",
+      "type": {
+       "kind": "scalar",
+       "of": "integer"
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "short": "n",
+         "default": 50
+        }
+       }
+      }
+     },
+     {
+      "name": "method",
+      "type": {
+       "kind": "union",
+       "options": [
+        {
+         "kind": "literal",
+         "value": "mechanical"
+        },
+        {
+         "kind": "literal",
+         "value": "ai"
+        }
+       ]
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "default": "mechanical"
+        }
+       }
+      }
+     },
+     {
+      "name": "model",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": false
+     },
+     {
+      "name": "threshold",
+      "type": {
+       "kind": "scalar",
+       "of": "number"
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "default": 0.5
+        }
+       }
+      }
+     }
+    ]
+   },
+   "about": "Find semantically similar issues using text analysis or AI",
+   "safe": true,
+   "idempotent": true
+  },
+  "metadata": {
+   "extern": {
+    "cli": {
+     "aliases": [
+      "/find-dups"
+     ]
+    }
+   }
+  }
+ },
+ {
+  "id": {
+   "id": "stdlib/lint"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "stdlib/lint",
+   "signature": {
+    "parameters": [
+     {
+      "name": "scope",
+      "type": {
+       "kind": "json-type",
+       "jsonSchema": {
+        "kind": "url",
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/e6d59012efaada2e75b766e5b74a938dbd8c8d62/specs/generated/schema/core.schema.json"
+       },
+       "id": "#/$defs/Scope"
+      },
+      "required": true
+     },
+     {
+      "name": "where",
+      "type": {
+       "kind": "json-type",
+       "jsonSchema": {
+        "kind": "url",
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/e6d59012efaada2e75b766e5b74a938dbd8c8d62/specs/generated/schema/stdlib.schema.json"
+       },
+       "id": "#/$defs/QueryExpr"
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "filters": {
+          "from": "issue/Issue"
+         }
+        }
+       }
+      }
+     },
+     {
+      "name": "refs",
+      "type": {
+       "kind": "array",
+       "element": {
+        "kind": "ref"
+       }
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "positional": 0
+        }
+       }
+      }
+     }
+    ]
+   },
+   "about": "Check issues for missing template sections",
+   "safe": true,
+   "idempotent": true
+  }
+ },
+ {
+  "id": {
+   "id": "stdlib/graph"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "stdlib/graph",
+   "signature": {
+    "parameters": [
+     {
+      "name": "scope",
+      "type": {
+       "kind": "json-type",
+       "jsonSchema": {
+        "kind": "url",
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/e6d59012efaada2e75b766e5b74a938dbd8c8d62/specs/generated/schema/core.schema.json"
+       },
+       "id": "#/$defs/Scope"
+      },
+      "required": true
+     },
+     {
+      "name": "ref",
+      "type": {
+       "kind": "ref"
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "positional": 0
+        }
+       }
+      }
+     },
+     {
+      "name": "all",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false
+     },
+     {
+      "name": "dot",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false
+     },
+     {
+      "name": "html",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false
+     },
+     {
+      "name": "open",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false
+     }
+    ]
+   },
+   "about": "Display issue dependency graph",
+   "safe": true,
+   "idempotent": true
+  }
+ },
+ {
+  "id": {
+   "id": "stdlib/history"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "stdlib/history",
+   "signature": {
+    "parameters": [
+     {
+      "name": "scope",
+      "type": {
+       "kind": "json-type",
+       "jsonSchema": {
+        "kind": "url",
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/e6d59012efaada2e75b766e5b74a938dbd8c8d62/specs/generated/schema/core.schema.json"
+       },
+       "id": "#/$defs/Scope"
+      },
+      "required": true
+     },
+     {
+      "name": "ref",
+      "type": {
+       "kind": "ref"
+      },
+      "required": true,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "positional": 0
+        }
+       }
+      }
+     },
+     {
+      "name": "events",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false
+     },
+     {
+      "name": "limit",
+      "type": {
+       "kind": "scalar",
+       "of": "integer"
+      },
+      "required": false
+     }
+    ]
+   },
+   "about": "Show version history for an issue",
+   "safe": true,
+   "idempotent": true
+  }
+ },
+ {
+  "id": {
+   "id": "stdlib/versions"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "stdlib/versions",
+   "signature": {
+    "parameters": [
+     {
+      "name": "scope",
+      "type": {
+       "kind": "json-type",
+       "jsonSchema": {
+        "kind": "url",
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/e6d59012efaada2e75b766e5b74a938dbd8c8d62/specs/generated/schema/core.schema.json"
+       },
+       "id": "#/$defs/Scope"
+      },
+      "required": true
+     },
+     {
+      "name": "ref",
+      "type": {
+       "kind": "ref"
+      },
+      "required": true,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "positional": 0
+        }
+       }
+      }
+     }
+    ]
+   },
+   "about": "List the recorded versions of a bead",
+   "safe": true,
+   "idempotent": true
+  }
+ },
+ {
+  "id": {
+   "id": "stdlib/types"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "stdlib/types",
+   "signature": {
+    "parameters": [
+     {
+      "name": "scope",
+      "type": {
+       "kind": "json-type",
+       "jsonSchema": {
+        "kind": "url",
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/e6d59012efaada2e75b766e5b74a938dbd8c8d62/specs/generated/schema/core.schema.json"
+       },
+       "id": "#/$defs/Scope"
+      },
+      "required": true
+     },
+     {
+      "name": "sections",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false
+     }
+    ]
+   },
+   "about": "List valid issue types",
+   "safe": true,
+   "idempotent": true
+  }
+ },
+ {
+  "id": {
+   "id": "stdlib/comment"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "stdlib/comment",
+   "signature": {
+    "parameters": [
+     {
+      "name": "target",
+      "type": {
+       "kind": "ref"
+      },
+      "required": true,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "positional": 0
+        }
+       }
+      }
+     },
+     {
+      "name": "body",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": true,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "positional": 1,
+         "source": {
+          "file": "file",
+          "stdin": true
+         }
+        }
+       }
+      }
+     }
+    ]
+   },
+   "about": "Add a comment to an issue",
+   "safe": false,
+   "idempotent": false
+  },
+  "metadata": {
+   "extern": {
+    "cli": {
+     "aliases": [
+      "/comments/add"
+     ]
+    }
+   }
+  }
+ },
+ {
+  "id": {
+   "id": "stdlib/comments"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "stdlib/comments",
+   "signature": {
+    "parameters": [
+     {
+      "name": "scope",
+      "type": {
+       "kind": "json-type",
+       "jsonSchema": {
+        "kind": "url",
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/e6d59012efaada2e75b766e5b74a938dbd8c8d62/specs/generated/schema/core.schema.json"
+       },
+       "id": "#/$defs/Scope"
+      },
+      "required": true
+     },
+     {
+      "name": "ref",
+      "type": {
+       "kind": "ref"
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "positional": 0
+        }
+       }
+      }
+     }
+    ]
+   },
+   "about": "View or manage comments on an issue",
+   "safe": true,
+   "idempotent": true
+  }
+ },
+ {
+  "id": {
+   "id": "stdlib/tag"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "stdlib/tag",
+   "signature": {
+    "parameters": [
+     {
+      "name": "ref",
+      "type": {
+       "kind": "ref"
+      },
+      "required": true,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "positional": 0
+        }
+       }
+      }
+     },
+     {
+      "name": "label",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": true,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "positional": 1
+        }
+       }
+      }
+     }
+    ]
+   },
+   "about": "Add a label to an issue",
+   "safe": false,
+   "idempotent": false
+  }
+ },
+ {
+  "id": {
+   "id": "stdlib/edit"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "stdlib/edit",
+   "signature": {
+    "parameters": [
+     {
+      "name": "ref",
+      "type": {
+       "kind": "ref"
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "positional": 0
+        }
+       }
+      }
+     },
+     {
+      "name": "acceptance",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false
+     },
+     {
+      "name": "description",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false
+     },
+     {
+      "name": "design",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false
+     },
+     {
+      "name": "notes",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false
+     },
+     {
+      "name": "title",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false
+     }
+    ]
+   },
+   "about": "Edit an issue field in $EDITOR",
+   "safe": false,
+   "idempotent": false
+  }
+ },
+ {
+  "id": {
+   "id": "stdlib/link"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "stdlib/link",
+   "signature": {
+    "parameters": [
+     {
+      "name": "source",
+      "type": {
+       "kind": "ref"
+      },
+      "required": true,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "positional": 0
+        }
+       }
+      }
+     },
+     {
+      "name": "target",
+      "type": {
+       "kind": "ref"
+      },
+      "required": true,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "positional": 1
+        }
+       }
+      }
+     },
+     {
+      "name": "type",
+      "type": {
+       "kind": "union",
+       "options": [
+        {
+         "kind": "literal",
+         "value": "blocks"
+        },
+        {
+         "kind": "literal",
+         "value": "conditional-blocks"
+        },
+        {
+         "kind": "literal",
+         "value": "waits-for"
+        },
+        {
+         "kind": "literal",
+         "value": "parent-child"
+        },
+        {
+         "kind": "literal",
+         "value": "related"
+        },
+        {
+         "kind": "literal",
+         "value": "discovered-from"
+        },
+        {
+         "kind": "literal",
+         "value": "replies-to"
+        },
+        {
+         "kind": "literal",
+         "value": "relates-to"
+        },
+        {
+         "kind": "literal",
+         "value": "duplicates"
+        },
+        {
+         "kind": "literal",
+         "value": "supersedes"
+        },
+        {
+         "kind": "literal",
+         "value": "authored-by"
+        },
+        {
+         "kind": "literal",
+         "value": "assigned-to"
+        },
+        {
+         "kind": "literal",
+         "value": "approved-by"
+        },
+        {
+         "kind": "literal",
+         "value": "attests"
+        },
+        {
+         "kind": "literal",
+         "value": "tracks"
+        },
+        {
+         "kind": "literal",
+         "value": "until"
+        },
+        {
+         "kind": "literal",
+         "value": "caused-by"
+        },
+        {
+         "kind": "literal",
+         "value": "validates"
+        },
+        {
+         "kind": "literal",
+         "value": "delegated-from"
+        }
+       ]
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "short": "t",
+         "default": "blocks"
+        }
+       }
+      }
+     }
+    ]
+   },
+   "about": "Link two issues with a dependency",
+   "safe": false,
+   "idempotent": false
+  }
+ },
+ {
+  "id": {
+   "id": "stdlib/children"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "stdlib/children",
+   "signature": {
+    "parameters": [
+     {
+      "name": "scope",
+      "type": {
+       "kind": "json-type",
+       "jsonSchema": {
+        "kind": "url",
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/e6d59012efaada2e75b766e5b74a938dbd8c8d62/specs/generated/schema/core.schema.json"
+       },
+       "id": "#/$defs/Scope"
+      },
+      "required": true
+     },
+     {
+      "name": "parent",
+      "type": {
+       "kind": "ref"
+      },
+      "required": true,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "positional": 0
+        }
+       }
+      }
+     }
+    ]
+   },
+   "about": "List child beads of a parent",
+   "safe": true,
+   "idempotent": true
+  }
+ },
+ {
+  "id": {
+   "id": "stdlib/orphans"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "stdlib/orphans",
+   "signature": {
+    "parameters": [
+     {
+      "name": "scope",
+      "type": {
+       "kind": "json-type",
+       "jsonSchema": {
+        "kind": "url",
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/e6d59012efaada2e75b766e5b74a938dbd8c8d62/specs/generated/schema/core.schema.json"
+       },
+       "id": "#/$defs/Scope"
+      },
+      "required": true
+     },
+     {
+      "name": "where",
+      "type": {
+       "kind": "json-type",
+       "jsonSchema": {
+        "kind": "url",
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/e6d59012efaada2e75b766e5b74a938dbd8c8d62/specs/generated/schema/stdlib.schema.json"
+       },
+       "id": "#/$defs/QueryExpr"
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "filters": {
+          "from": "issue/Issue"
+         }
+        }
+       }
+      }
+     },
+     {
+      "name": "details",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false
+     },
+     {
+      "name": "fix",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "short": "f"
+        }
+       }
+      }
+     }
+    ]
+   },
+   "about": "Identify orphaned issues (referenced in commits but still open)",
+   "safe": true,
+   "idempotent": true
+  }
+ },
+ {
+  "id": {
+   "id": "stdlib/export"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "stdlib/export",
+   "signature": {
+    "parameters": [
+     {
+      "name": "scope",
+      "type": {
+       "kind": "json-type",
+       "jsonSchema": {
+        "kind": "url",
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/e6d59012efaada2e75b766e5b74a938dbd8c8d62/specs/generated/schema/core.schema.json"
+       },
+       "id": "#/$defs/Scope"
+      },
+      "required": true
+     },
+     {
+      "name": "where",
+      "type": {
+       "kind": "json-type",
+       "jsonSchema": {
+        "kind": "url",
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/e6d59012efaada2e75b766e5b74a938dbd8c8d62/specs/generated/schema/stdlib.schema.json"
+       },
+       "id": "#/$defs/QueryExpr"
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "filters": {
+          "from": "issue/Issue"
+         }
+        }
+       }
+      }
+     },
+     {
+      "name": "excludeOwner",
+      "type": {
+       "kind": "array",
+       "element": {
+        "kind": "scalar",
+        "of": "string"
+       }
+      },
+      "required": false
+     },
+     {
+      "name": "includeMemories",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false
+     },
+     {
+      "name": "limit",
+      "type": {
+       "kind": "scalar",
+       "of": "integer"
+      },
+      "required": false
+     },
+     {
+      "name": "noMemories",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "hidden": true
+        }
+       }
+      }
+     },
+     {
+      "name": "revisions",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false
+     },
+     {
+      "name": "scrub",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false
+     },
+     {
+      "name": "verbose",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false
+     }
+    ]
+   },
+   "about": "Export issues to JSONL format",
+   "safe": true,
+   "idempotent": true
+  }
+ },
+ {
+  "id": {
+   "id": "stdlib/import"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "stdlib/import",
+   "signature": {
+    "parameters": [
+     {
+      "name": "data",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": true,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "source": {
+          "file": "input",
+          "stdin": true
+         }
+        }
+       }
+      }
+     },
+     {
+      "name": "allowStale",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false
+     },
+     {
+      "name": "dedup",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false
+     }
+    ]
+   },
+   "about": "Import issues from a JSONL file or stdin into the database",
+   "safe": false,
+   "idempotent": false
+  }
+ },
+ {
+  "id": {
+   "id": "stdlib/batch"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "stdlib/batch",
+   "signature": {
+    "parameters": [
+     {
+      "name": "items",
+      "type": {
+       "kind": "array",
+       "element": {
+        "kind": "json-type",
+        "jsonSchema": {
+         "kind": "url",
+         "url": "https://raw.githubusercontent.com/gastownhall/bdp/e6d59012efaada2e75b766e5b74a938dbd8c8d62/specs/generated/schema/stdlib.schema.json"
+        },
+        "id": "#/$defs/BatchItem"
+       }
+      },
+      "required": true,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "source": {
+          "file": "file",
+          "stdin": true
+         }
+        }
+       }
+      }
+     },
+     {
+      "name": "message",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "short": "m"
+        }
+       }
+      }
+     }
+    ]
+   },
+   "about": "Run multiple write operations in a single database transaction",
+   "safe": false,
+   "idempotent": false
+  }
+ },
+ {
+  "id": {
+   "id": "stdlib/relationships"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "stdlib/relationships",
+   "signature": {
+    "parameters": [
+     {
+      "name": "refs",
+      "type": {
+       "kind": "array",
+       "element": {
+        "kind": "ref"
+       }
+      },
+      "required": true
+     },
+     {
+      "name": "where",
+      "type": {
+       "kind": "json-type",
+       "jsonSchema": {
+        "kind": "url",
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/e6d59012efaada2e75b766e5b74a938dbd8c8d62/specs/generated/schema/stdlib.schema.json"
+       },
+       "id": "#/$defs/QueryExpr"
+      },
+      "required": false
+     }
+    ]
+   },
+   "about": "The relationships around resources",
+   "safe": true,
+   "idempotent": true
+  },
+  "metadata": {
+   "extern": {
+    "cli": {
+     "hidden": true
+    }
+   }
+  }
+ },
+ {
+  "id": {
+   "id": "stdlib/createGraph"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "stdlib/createGraph",
+   "signature": {
+    "parameters": [
+     {
+      "name": "plan",
+      "type": {
+       "kind": "json-type",
+       "jsonSchema": {
+        "kind": "url",
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/e6d59012efaada2e75b766e5b74a938dbd8c8d62/specs/generated/schema/asdesired.schema.json"
+       },
+       "id": "#/$defs/GraphPlan"
+      },
+      "required": true,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "source": {
+          "file": "graph"
+         }
+        }
+       }
+      }
+     }
+    ]
+   },
+   "about": "Create resources and the relationships between them as one act: `bd create --graph`",
+   "safe": false,
+   "idempotent": false
+  },
+  "metadata": {
+   "extern": {
+    "cli": {
+     "modeOf": {
+      "of": "stdlib/create",
+      "flag": "graph"
+     }
+    }
+   }
+  }
+ },
+ {
+  "id": {
+   "id": "stdlib/label/add"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "stdlib/label/add",
+   "signature": {
+    "parameters": [
+     {
+      "name": "refs",
+      "type": {
+       "kind": "array",
+       "element": {
+        "kind": "ref"
+       }
+      },
+      "required": true,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "positional": 0
+        }
+       }
+      }
+     },
+     {
+      "name": "labels",
+      "type": {
+       "kind": "array",
+       "element": {
+        "kind": "scalar",
+        "of": "string"
+       }
+      },
+      "required": true,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "positional": 1
+        }
+       }
+      }
+     }
+    ]
+   },
+   "about": "Add one or more labels to one or more issues",
+   "safe": false,
+   "idempotent": false
+  }
+ },
+ {
+  "id": {
+   "id": "stdlib/label/remove"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "stdlib/label/remove",
+   "signature": {
+    "parameters": [
+     {
+      "name": "refs",
+      "type": {
+       "kind": "array",
+       "element": {
+        "kind": "ref"
+       }
+      },
+      "required": true,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "positional": 0
+        }
+       }
+      }
+     },
+     {
+      "name": "labels",
+      "type": {
+       "kind": "array",
+       "element": {
+        "kind": "scalar",
+        "of": "string"
+       }
+      },
+      "required": true,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "positional": 1
+        }
+       }
+      }
+     },
+     {
+      "name": "prefix",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": false
+     }
+    ]
+   },
+   "about": "Remove one or more labels from one or more issues",
+   "safe": false,
+   "idempotent": false
+  }
+ },
+ {
+  "id": {
+   "id": "stdlib/label/list"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "stdlib/label/list",
+   "signature": {
+    "parameters": [
+     {
+      "name": "scope",
+      "type": {
+       "kind": "json-type",
+       "jsonSchema": {
+        "kind": "url",
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/e6d59012efaada2e75b766e5b74a938dbd8c8d62/specs/generated/schema/core.schema.json"
+       },
+       "id": "#/$defs/Scope"
+      },
+      "required": true
+     },
+     {
+      "name": "ref",
+      "type": {
+       "kind": "ref"
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "positional": 0
+        }
+       }
+      }
+     }
+    ]
+   },
+   "about": "List labels for an issue",
+   "safe": true,
+   "idempotent": true
+  }
+ },
+ {
+  "id": {
+   "id": "stdlib/label/listAll"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "stdlib/label/listAll",
+   "signature": {
+    "parameters": [
+     {
+      "name": "scope",
+      "type": {
+       "kind": "json-type",
+       "jsonSchema": {
+        "kind": "url",
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/e6d59012efaada2e75b766e5b74a938dbd8c8d62/specs/generated/schema/core.schema.json"
+       },
+       "id": "#/$defs/Scope"
+      },
+      "required": true
+     }
+    ]
+   },
+   "about": "List all unique labels in the database",
+   "safe": true,
+   "idempotent": true
+  }
+ },
+ {
+  "id": {
+   "id": "stdlib/dep/relate"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "stdlib/dep/relate",
+   "signature": {
+    "parameters": [
+     {
+      "name": "a",
+      "type": {
+       "kind": "ref"
+      },
+      "required": true,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "positional": 0
+        }
+       }
+      }
+     },
+     {
+      "name": "b",
+      "type": {
+       "kind": "ref"
+      },
+      "required": true,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "positional": 1
+        }
+       }
+      }
+     }
+    ]
+   },
+   "about": "Create a bidirectional relates_to link between issues",
+   "safe": false,
+   "idempotent": false
+  }
+ },
+ {
+  "id": {
+   "id": "stdlib/dep/unrelate"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "stdlib/dep/unrelate",
+   "signature": {
+    "parameters": [
+     {
+      "name": "a",
+      "type": {
+       "kind": "ref"
+      },
+      "required": true,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "positional": 0
+        }
+       }
+      }
+     },
+     {
+      "name": "b",
+      "type": {
+       "kind": "ref"
+      },
+      "required": true,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "positional": 1
+        }
+       }
+      }
+     }
+    ]
+   },
+   "about": "Remove a relates_to link between issues",
+   "safe": false,
+   "idempotent": false
+  }
+ },
+ {
+  "id": {
+   "id": "stdlib/kv/get"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "stdlib/kv/get",
+   "signature": {
+    "parameters": [
+     {
+      "name": "scope",
+      "type": {
+       "kind": "json-type",
+       "jsonSchema": {
+        "kind": "url",
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/e6d59012efaada2e75b766e5b74a938dbd8c8d62/specs/generated/schema/core.schema.json"
+       },
+       "id": "#/$defs/Scope"
+      },
+      "required": true
+     },
+     {
+      "name": "key",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": true,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "positional": 0
+        }
+       }
+      }
+     }
+    ]
+   },
+   "about": "Get a value by key",
+   "safe": true,
+   "idempotent": true
+  }
+ },
+ {
+  "id": {
+   "id": "stdlib/kv/set"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "stdlib/kv/set",
+   "signature": {
+    "parameters": [
+     {
+      "name": "key",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": true,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "positional": 0
+        }
+       }
+      }
+     },
+     {
+      "name": "value",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": true,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "positional": 1
+        }
+       }
+      }
+     }
+    ]
+   },
+   "about": "Set a key-value pair",
+   "safe": false,
+   "idempotent": false
+  }
+ },
+ {
+  "id": {
+   "id": "stdlib/kv/clear"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "stdlib/kv/clear",
+   "signature": {
+    "parameters": [
+     {
+      "name": "key",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": true,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "positional": 0
+        }
+       }
+      }
+     }
+    ]
+   },
+   "about": "Delete a key-value pair",
+   "safe": false,
+   "idempotent": false
+  }
+ },
+ {
+  "id": {
+   "id": "stdlib/kv/list"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "stdlib/kv/list",
+   "signature": {
+    "parameters": [
+     {
+      "name": "scope",
+      "type": {
+       "kind": "json-type",
+       "jsonSchema": {
+        "kind": "url",
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/e6d59012efaada2e75b766e5b74a938dbd8c8d62/specs/generated/schema/core.schema.json"
+       },
+       "id": "#/$defs/Scope"
+      },
+      "required": true
+     },
+     {
+      "name": "prefix",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": false
+     }
+    ]
+   },
+   "about": "List all key-value pairs",
+   "safe": true,
+   "idempotent": true
+  }
+ },
+ {
+  "id": {
+   "id": "stdlib/events/tail"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "stdlib/events/tail",
+   "signature": {
+    "parameters": [
+     {
+      "name": "scope",
+      "type": {
+       "kind": "json-type",
+       "jsonSchema": {
+        "kind": "url",
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/e6d59012efaada2e75b766e5b74a938dbd8c8d62/specs/generated/schema/core.schema.json"
+       },
+       "id": "#/$defs/Scope"
+      },
+      "required": true
+     },
+     {
+      "name": "exitOnStdinEof",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false
+     },
+     {
+      "name": "follow",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false
+     },
+     {
+      "name": "limit",
+      "type": {
+       "kind": "scalar",
+       "of": "integer"
+      },
+      "required": false
+     },
+     {
+      "name": "since",
+      "type": {
+       "kind": "scalar",
+       "of": "integer"
+      },
+      "required": false
+     }
+    ]
+   },
+   "about": "Print journal records after a sequence number (JSON lines)",
+   "safe": true,
+   "idempotent": true
+  }
+ },
+ {
+  "id": {
+   "id": "stdlib/events/export"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "stdlib/events/export",
+   "signature": {
+    "parameters": [
+     {
+      "name": "scope",
+      "type": {
+       "kind": "json-type",
+       "jsonSchema": {
+        "kind": "url",
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/e6d59012efaada2e75b766e5b74a938dbd8c8d62/specs/generated/schema/core.schema.json"
+       },
+       "id": "#/$defs/Scope"
+      },
+      "required": true
+     },
+     {
+      "name": "limit",
+      "type": {
+       "kind": "scalar",
+       "of": "integer"
+      },
+      "required": false
+     }
+    ]
+   },
+   "about": "Print the entire journal from the beginning (JSON lines)",
+   "safe": true,
+   "idempotent": true
+  }
+ },
+ {
+  "id": {
+   "id": "stdlib/metadata/compareAndSet"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "stdlib/metadata/compareAndSet",
+   "signature": {
+    "parameters": [
+     {
+      "name": "ref",
+      "type": {
+       "kind": "ref"
+      },
+      "required": true
+     },
+     {
+      "name": "key",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": true
+     },
+     {
+      "name": "expected",
+      "type": {
+       "kind": "json-type",
+       "jsonSchema": {
+        "kind": "inline",
+        "text": "{}"
+       }
+      },
+      "required": false
+     },
+     {
+      "name": "value",
+      "type": {
+       "kind": "json-type",
+       "jsonSchema": {
+        "kind": "inline",
+        "text": "{}"
+       }
+      },
+      "required": true
+     }
+    ]
+   },
+   "about": "Set a metadata value only if it still holds the expected one",
+   "safe": false,
+   "idempotent": false
+  },
+  "metadata": {
+   "extern": {
+    "cli": {
+     "hidden": true
+    }
+   }
+  }
+ },
+ {
+  "id": {
+   "id": "issue/ready"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "issue/ready",
+   "signature": {
+    "parameters": [
+     {
+      "name": "where",
+      "type": {
+       "kind": "json-type",
+       "jsonSchema": {
+        "kind": "url",
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/e6d59012efaada2e75b766e5b74a938dbd8c8d62/specs/generated/schema/stdlib.schema.json"
+       },
+       "id": "#/$defs/QueryExpr"
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "filters": {
+          "from": "issue/Issue"
+         }
+        }
+       }
+      }
+     },
+     {
+      "name": "claim",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false
+     },
+     {
+      "name": "explain",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false
+     },
+     {
+      "name": "gated",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false
+     },
+     {
+      "name": "includeDeferred",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false
+     },
+     {
+      "name": "limit",
+      "type": {
+       "kind": "scalar",
+       "of": "integer"
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "short": "n",
+         "default": 100
+        }
+       }
+      }
+     },
+     {
+      "name": "mol",
+      "type": {
+       "kind": "ref",
+       "to": {
+        "type": "Molecule"
+       }
+      },
+      "required": false
+     },
+     {
+      "name": "plain",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false
+     },
+     {
+      "name": "sort",
+      "type": {
+       "kind": "union",
+       "options": [
+        {
+         "kind": "literal",
+         "value": "priority"
+        },
+        {
+         "kind": "literal",
+         "value": "hybrid"
+        },
+        {
+         "kind": "literal",
+         "value": "oldest"
+        }
+       ]
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "short": "s",
+         "default": "priority"
+        }
+       }
+      }
+     },
+     {
+      "name": "ttl",
+      "type": {
+       "kind": "scalar",
+       "of": "string",
+       "constraints": {
+        "format": "duration"
+       }
+      },
+      "required": false
+     },
+     {
+      "name": "select",
+      "type": {
+       "kind": "json-type",
+       "jsonSchema": {
+        "kind": "url",
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/e6d59012efaada2e75b766e5b74a938dbd8c8d62/specs/generated/schema/core.schema.json"
+       },
+       "id": "#/$defs/selector"
+      },
+      "required": false
+     }
+    ]
+   },
+   "about": "Show ready work (open, no active blockers)",
+   "safe": true,
+   "idempotent": true
+  }
+ },
+ {
+  "id": {
+   "id": "issue/blocked"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "issue/blocked",
+   "signature": {
+    "parameters": [
+     {
+      "name": "where",
+      "type": {
+       "kind": "json-type",
+       "jsonSchema": {
+        "kind": "url",
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/e6d59012efaada2e75b766e5b74a938dbd8c8d62/specs/generated/schema/stdlib.schema.json"
+       },
+       "id": "#/$defs/QueryExpr"
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "filters": {
+          "from": "issue/Issue"
+         }
+        }
+       }
+      }
+     },
+     {
+      "name": "flags",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false
+     },
+     {
+      "name": "raw",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false
+     }
+    ]
+   },
+   "about": "Show blocked issues",
+   "safe": true,
+   "idempotent": true
+  }
+ },
+ {
+  "id": {
+   "id": "issue/status"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "issue/status",
+   "signature": {
+    "parameters": [
+     {
+      "name": "where",
+      "type": {
+       "kind": "json-type",
+       "jsonSchema": {
+        "kind": "url",
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/e6d59012efaada2e75b766e5b74a938dbd8c8d62/specs/generated/schema/stdlib.schema.json"
+       },
+       "id": "#/$defs/QueryExpr"
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "filters": {
+          "from": "issue/Issue"
+         }
+        }
+       }
+      }
+     },
+     {
+      "name": "assigned",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false
+     },
+     {
+      "name": "noActivity",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false
+     },
+     {
+      "name": "noBlocked",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false
+     }
+    ]
+   },
+   "about": "Show issue database overview and statistics",
+   "safe": true,
+   "idempotent": true
+  },
+  "metadata": {
+   "extern": {
+    "cli": {
+     "aliases": [
+      "/stats"
+     ]
+    }
+   }
+  }
+ },
+ {
+  "id": {
+   "id": "issue/close"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "issue/close",
+   "signature": {
+    "parameters": [
+     {
+      "name": "refs",
+      "type": {
+       "kind": "array",
+       "element": {
+        "kind": "ref",
+        "to": {
+         "type": "Issue"
+        }
+       }
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "positional": 0
+        }
+       }
+      }
+     },
+     {
+      "name": "claimNext",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false
+     },
+     {
+      "name": "continue",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false
+     },
+     {
+      "name": "force",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "short": "f"
+        }
+       }
+      }
+     },
+     {
+      "name": "ifRevision",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": false
+     },
+     {
+      "name": "noAuto",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false
+     },
+     {
+      "name": "reason",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "short": "r",
+         "source": {
+          "file": "reason-file",
+          "stdin": true
+         },
+         "flag": "reason",
+         "aliases": [
+          "comment",
+          "message",
+          "resolution"
+         ]
+        }
+       }
+      }
+     },
+     {
+      "name": "session",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": false
+     },
+     {
+      "name": "suggestNext",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false
+     }
+    ]
+   },
+   "about": "Close one or more issues",
+   "safe": false,
+   "idempotent": false
+  },
+  "metadata": {
+   "extern": {
+    "cli": {
+     "aliases": [
+      "/done"
+     ]
+    }
+   }
+  }
+ },
+ {
+  "id": {
+   "id": "issue/reopen"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "issue/reopen",
+   "signature": {
+    "parameters": [
+     {
+      "name": "refs",
+      "type": {
+       "kind": "array",
+       "element": {
+        "kind": "ref",
+        "to": {
+         "type": "Issue"
+        }
+       }
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "positional": 0
+        }
+       }
+      }
+     },
+     {
+      "name": "ifRevision",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": false
+     },
+     {
+      "name": "reason",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "short": "r"
+        }
+       }
+      }
+     }
+    ]
+   },
+   "about": "Reopen one or more closed issues",
+   "safe": false,
+   "idempotent": false
+  }
+ },
+ {
+  "id": {
+   "id": "issue/assign"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "issue/assign",
+   "signature": {
+    "parameters": [
+     {
+      "name": "ref",
+      "type": {
+       "kind": "ref",
+       "to": {
+        "type": "Issue"
+       }
+      },
+      "required": true,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "positional": 0
+        }
+       }
+      }
+     },
+     {
+      "name": "assignee",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": true,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "positional": 1
+        }
+       }
+      }
+     },
+     {
+      "name": "force",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false
+     },
+     {
+      "name": "ifRevision",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": false
+     }
+    ]
+   },
+   "about": "Assign an issue to someone",
+   "safe": false,
+   "idempotent": false
+  }
+ },
+ {
+  "id": {
+   "id": "issue/priority"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "issue/priority",
+   "signature": {
+    "parameters": [
+     {
+      "name": "ref",
+      "type": {
+       "kind": "ref",
+       "to": {
+        "type": "Issue"
+       }
+      },
+      "required": true,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "positional": 0
+        }
+       }
+      }
+     },
+     {
+      "name": "priority",
+      "type": {
+       "kind": "scalar",
+       "of": "integer",
+       "constraints": {
+        "minimum": 0,
+        "maximum": 4
+       }
+      },
+      "required": true,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "positional": 1
+        }
+       }
+      }
+     }
+    ]
+   },
+   "about": "Set the priority of an issue",
+   "safe": false,
+   "idempotent": false
+  }
+ },
+ {
+  "id": {
+   "id": "issue/q"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "issue/q",
+   "signature": {
+    "parameters": [
+     {
+      "name": "title",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "positional": 0
+        }
+       }
+      }
+     },
+     {
+      "name": "labels",
+      "type": {
+       "kind": "array",
+       "element": {
+        "kind": "scalar",
+        "of": "string"
+       }
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "short": "l"
+        }
+       }
+      }
+     },
+     {
+      "name": "parent",
+      "type": {
+       "kind": "ref",
+       "to": {
+        "type": "Issue"
+       }
+      },
+      "required": false
+     },
+     {
+      "name": "priority",
+      "type": {
+       "kind": "scalar",
+       "of": "integer",
+       "constraints": {
+        "minimum": 0,
+        "maximum": 4
+       }
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "short": "p",
+         "default": 2
+        }
+       }
+      }
+     },
+     {
+      "name": "type",
+      "type": {
+       "kind": "union",
+       "options": [
+        {
+         "kind": "literal",
+         "value": "bug"
+        },
+        {
+         "kind": "literal",
+         "value": "feature"
+        },
+        {
+         "kind": "literal",
+         "value": "task"
+        },
+        {
+         "kind": "literal",
+         "value": "epic"
+        },
+        {
+         "kind": "literal",
+         "value": "chore"
+        },
+        {
+         "kind": "literal",
+         "value": "decision"
+        },
+        {
+         "kind": "literal",
+         "value": "spike"
+        },
+        {
+         "kind": "literal",
+         "value": "story"
+        },
+        {
+         "kind": "literal",
+         "value": "milestone"
+        },
+        {
+         "kind": "literal",
+         "value": "message"
+        },
+        {
+         "kind": "literal",
+         "value": "molecule"
+        },
+        {
+         "kind": "literal",
+         "value": "gate"
+        },
+        {
+         "kind": "literal",
+         "value": "event"
+        }
+       ]
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "short": "t",
+         "default": "task"
+        }
+       }
+      }
+     }
+    ]
+   },
+   "about": "Quick capture: create issue and output only ID",
+   "safe": false,
+   "idempotent": false
+  }
+ },
+ {
+  "id": {
+   "id": "issue/note"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "issue/note",
+   "signature": {
+    "parameters": [
+     {
+      "name": "ref",
+      "type": {
+       "kind": "ref",
+       "to": {
+        "type": "Issue"
+       }
+      },
+      "required": true,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "positional": 0
+        }
+       }
+      }
+     },
+     {
+      "name": "text",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": true,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "positional": 1,
+         "source": {
+          "file": "file"
+         }
+        }
+       }
+      }
+     },
+     {
+      "name": "stdin",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false
+     }
+    ]
+   },
+   "about": "Append a note to an issue",
+   "safe": false,
+   "idempotent": false
+  }
+ },
+ {
+  "id": {
+   "id": "issue/defer"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "issue/defer",
+   "signature": {
+    "parameters": [
+     {
+      "name": "refs",
+      "type": {
+       "kind": "array",
+       "element": {
+        "kind": "ref",
+        "to": {
+         "type": "Issue"
+        }
+       }
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "positional": 0
+        }
+       }
+      }
+     },
+     {
+      "name": "reason",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": false
+     },
+     {
+      "name": "until",
+      "type": {
+       "kind": "scalar",
+       "of": "string",
+       "constraints": {
+        "format": "date-time"
+       }
+      },
+      "required": false
+     }
+    ]
+   },
+   "about": "Defer one or more issues for later",
+   "safe": false,
+   "idempotent": false
+  }
+ },
+ {
+  "id": {
+   "id": "issue/undefer"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "issue/undefer",
+   "signature": {
+    "parameters": [
+     {
+      "name": "refs",
+      "type": {
+       "kind": "array",
+       "element": {
+        "kind": "ref",
+        "to": {
+         "type": "Issue"
+        }
+       }
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "positional": 0
+        }
+       }
+      }
+     }
+    ]
+   },
+   "about": "Undefer one or more issues (restore to open)",
+   "safe": false,
+   "idempotent": false
+  }
+ },
+ {
+  "id": {
+   "id": "issue/unclaim"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "issue/unclaim",
+   "signature": {
+    "parameters": [
+     {
+      "name": "refs",
+      "type": {
+       "kind": "array",
+       "element": {
+        "kind": "ref",
+        "to": {
+         "type": "Issue"
+        }
+       }
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "positional": 0
+        }
+       }
+      }
+     },
+     {
+      "name": "force",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false
+     },
+     {
+      "name": "ifAssignee",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": false
+     },
+     {
+      "name": "reason",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "short": "r"
+        }
+       }
+      }
+     }
+    ]
+   },
+   "about": "Release a claimed issue",
+   "safe": false,
+   "idempotent": false
+  }
+ },
+ {
+  "id": {
+   "id": "issue/heartbeat"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "issue/heartbeat",
+   "signature": {
+    "parameters": [
+     {
+      "name": "ref",
+      "type": {
+       "kind": "ref",
+       "to": {
+        "type": "Issue"
+       }
+      },
+      "required": true,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "positional": 0
+        }
+       }
+      }
+     },
+     {
+      "name": "ttl",
+      "type": {
+       "kind": "scalar",
+       "of": "string",
+       "constraints": {
+        "format": "duration"
+       }
+      },
+      "required": false
+     }
+    ]
+   },
+   "about": "Refresh the lease on an issue you hold in_progress",
+   "safe": false,
+   "idempotent": false
+  },
+  "metadata": {
+   "extern": {
+    "cli": {
+     "aliases": [
+      "/hb"
+     ]
+    }
+   }
+  }
+ },
+ {
+  "id": {
+   "id": "issue/reclaim"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "issue/reclaim",
+   "signature": {
+    "parameters": [
+     {
+      "name": "where",
+      "type": {
+       "kind": "json-type",
+       "jsonSchema": {
+        "kind": "url",
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/e6d59012efaada2e75b766e5b74a938dbd8c8d62/specs/generated/schema/stdlib.schema.json"
+       },
+       "id": "#/$defs/QueryExpr"
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "filters": {
+          "from": "issue/Issue"
+         }
+        }
+       }
+      }
+     },
+     {
+      "name": "anyReplica",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false
+     },
+     {
+      "name": "olderThan",
+      "type": {
+       "kind": "scalar",
+       "of": "string",
+       "constraints": {
+        "format": "duration"
+       }
+      },
+      "required": false
+     }
+    ]
+   },
+   "about": "Revert stale-lease in_progress issues back to ready (dead-worker recovery)",
+   "safe": false,
+   "idempotent": false
+  }
+ },
+ {
+  "id": {
+   "id": "issue/promote"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "issue/promote",
+   "signature": {
+    "parameters": [
+     {
+      "name": "ref",
+      "type": {
+       "kind": "ref",
+       "to": {
+        "type": "Issue"
+       }
+      },
+      "required": true,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "positional": 0
+        }
+       }
+      }
+     },
+     {
+      "name": "reason",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "short": "r"
+        }
+       }
+      }
+     }
+    ]
+   },
+   "about": "Promote a wisp to a permanent bead",
+   "safe": false,
+   "idempotent": false
+  }
+ },
+ {
+  "id": {
+   "id": "issue/setState"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "issue/setState",
+   "signature": {
+    "parameters": [
+     {
+      "name": "ref",
+      "type": {
+       "kind": "ref",
+       "to": {
+        "type": "Issue"
+       }
+      },
+      "required": true,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "positional": 0
+        }
+       }
+      }
+     },
+     {
+      "name": "assignment",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": true,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "positional": 1
+        }
+       }
+      }
+     },
+     {
+      "name": "reason",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": false
+     }
+    ]
+   },
+   "about": "Set operational state (creates event + updates label)",
+   "safe": false,
+   "idempotent": false
+  }
+ },
+ {
+  "id": {
+   "id": "issue/state"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "issue/state",
+   "signature": {
+    "parameters": [
+     {
+      "name": "ref",
+      "type": {
+       "kind": "ref",
+       "to": {
+        "type": "Issue"
+       }
+      },
+      "required": true,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "positional": 0
+        }
+       }
+      }
+     },
+     {
+      "name": "dimension",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": true,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "positional": 1
+        }
+       }
+      }
+     }
+    ]
+   },
+   "about": "Query the current value of a state dimension",
+   "safe": true,
+   "idempotent": true
+  }
+ },
+ {
+  "id": {
+   "id": "issue/purge"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "issue/purge",
+   "signature": {
+    "parameters": [
+     {
+      "name": "force",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "short": "f"
+        }
+       }
+      }
+     },
+     {
+      "name": "limit",
+      "type": {
+       "kind": "scalar",
+       "of": "integer"
+      },
+      "required": false
+     },
+     {
+      "name": "olderThan",
+      "type": {
+       "kind": "scalar",
+       "of": "string",
+       "constraints": {
+        "format": "duration"
+       }
+      },
+      "required": false
+     },
+     {
+      "name": "pattern",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": false
+     },
+     {
+      "name": "retainIds",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false
+     },
+     {
+      "name": "wispsPlane",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false
+     }
+    ]
+   },
+   "about": "Delete closed ephemeral beads to reclaim space",
+   "safe": false,
+   "idempotent": false
+  }
+ },
+ {
+  "id": {
+   "id": "issue/claim"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "issue/claim",
+   "signature": {
+    "parameters": [
+     {
+      "name": "ref",
+      "type": {
+       "kind": "ref",
+       "to": {
+        "type": "Issue"
+       }
+      },
+      "required": true,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "positional": 0
+        }
+       }
+      }
+     }
+    ]
+   },
+   "about": "Claim an issue for the caller: `bd update --claim`",
+   "safe": false,
+   "idempotent": false
+  },
+  "metadata": {
+   "extern": {
+    "cli": {
+     "modeOf": {
+      "of": "stdlib/update",
+      "flag": "claim"
+     }
+    }
+   }
+  }
+ },
+ {
+  "id": {
+   "id": "issue/readyCount"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "issue/readyCount",
+   "signature": {
+    "parameters": [
+     {
+      "name": "where",
+      "type": {
+       "kind": "json-type",
+       "jsonSchema": {
+        "kind": "url",
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/e6d59012efaada2e75b766e5b74a938dbd8c8d62/specs/generated/schema/stdlib.schema.json"
+       },
+       "id": "#/$defs/QueryExpr"
+      },
+      "required": false
+     }
+    ]
+   },
+   "about": "How many issues are ready",
+   "safe": true,
+   "idempotent": true
+  },
+  "metadata": {
+   "extern": {
+    "cli": {
+     "hidden": true
+    }
+   }
+  }
+ },
+ {
+  "id": {
+   "id": "issue/epic/status"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "issue/epic/status",
+   "signature": {
+    "parameters": [
+     {
+      "name": "eligibleOnly",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false
+     }
+    ]
+   },
+   "about": "Show epic completion status",
+   "safe": true,
+   "idempotent": true
+  }
+ },
+ {
+  "id": {
+   "id": "issue/dep/add"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "issue/dep/add",
+   "signature": {
+    "parameters": [
+     {
+      "name": "source",
+      "type": {
+       "kind": "ref",
+       "to": {
+        "type": "Issue"
+       }
+      },
+      "required": true,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "positional": 0
+        }
+       }
+      }
+     },
+     {
+      "name": "target",
+      "type": {
+       "kind": "ref",
+       "to": {
+        "type": "Issue"
+       }
+      },
+      "required": true,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "positional": 1,
+         "flag": "blocked-by",
+         "aliases": [
+          "depends-on"
+         ]
+        }
+       }
+      }
+     },
+     {
+      "name": "file",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": false
+     },
+     {
+      "name": "noCycleCheck",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false
+     },
+     {
+      "name": "type",
+      "type": {
+       "kind": "union",
+       "options": [
+        {
+         "kind": "literal",
+         "value": "blocks"
+        },
+        {
+         "kind": "literal",
+         "value": "conditional-blocks"
+        },
+        {
+         "kind": "literal",
+         "value": "waits-for"
+        },
+        {
+         "kind": "literal",
+         "value": "parent-child"
+        },
+        {
+         "kind": "literal",
+         "value": "related"
+        },
+        {
+         "kind": "literal",
+         "value": "discovered-from"
+        },
+        {
+         "kind": "literal",
+         "value": "replies-to"
+        },
+        {
+         "kind": "literal",
+         "value": "relates-to"
+        },
+        {
+         "kind": "literal",
+         "value": "duplicates"
+        },
+        {
+         "kind": "literal",
+         "value": "supersedes"
+        },
+        {
+         "kind": "literal",
+         "value": "authored-by"
+        },
+        {
+         "kind": "literal",
+         "value": "assigned-to"
+        },
+        {
+         "kind": "literal",
+         "value": "approved-by"
+        },
+        {
+         "kind": "literal",
+         "value": "attests"
+        },
+        {
+         "kind": "literal",
+         "value": "tracks"
+        },
+        {
+         "kind": "literal",
+         "value": "until"
+        },
+        {
+         "kind": "literal",
+         "value": "caused-by"
+        },
+        {
+         "kind": "literal",
+         "value": "validates"
+        },
+        {
+         "kind": "literal",
+         "value": "delegated-from"
+        }
+       ]
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "short": "t",
+         "default": "blocks"
+        }
+       }
+      }
+     }
+    ]
+   },
+   "about": "Add a dependency",
+   "safe": false,
+   "idempotent": false
+  }
+ },
+ {
+  "id": {
+   "id": "issue/dep/remove"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "issue/dep/remove",
+   "signature": {
+    "parameters": [
+     {
+      "name": "source",
+      "type": {
+       "kind": "ref",
+       "to": {
+        "type": "Issue"
+       }
+      },
+      "required": true,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "positional": 0
+        }
+       }
+      }
+     },
+     {
+      "name": "target",
+      "type": {
+       "kind": "ref",
+       "to": {
+        "type": "Issue"
+       }
+      },
+      "required": true,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "positional": 1
+        }
+       }
+      }
+     }
+    ]
+   },
+   "about": "Remove a dependency",
+   "safe": false,
+   "idempotent": false
+  },
+  "metadata": {
+   "extern": {
+    "cli": {
+     "aliases": [
+      "/dep/rm"
+     ]
+    }
+   }
+  }
+ },
+ {
+  "id": {
+   "id": "issue/dep/list"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "issue/dep/list",
+   "signature": {
+    "parameters": [
+     {
+      "name": "where",
+      "type": {
+       "kind": "json-type",
+       "jsonSchema": {
+        "kind": "url",
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/e6d59012efaada2e75b766e5b74a938dbd8c8d62/specs/generated/schema/stdlib.schema.json"
+       },
+       "id": "#/$defs/QueryExpr"
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "filters": {
+          "from": "issue/Issue"
+         }
+        }
+       }
+      }
+     },
+     {
+      "name": "refs",
+      "type": {
+       "kind": "array",
+       "element": {
+        "kind": "ref",
+        "to": {
+         "type": "Issue"
+        }
+       }
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "positional": 0
+        }
+       }
+      }
+     },
+     {
+      "name": "direction",
+      "type": {
+       "kind": "union",
+       "options": [
+        {
+         "kind": "literal",
+         "value": "down"
+        },
+        {
+         "kind": "literal",
+         "value": "up"
+        },
+        {
+         "kind": "literal",
+         "value": "both"
+        }
+       ]
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "default": "down"
+        }
+       }
+      }
+     }
+    ]
+   },
+   "about": "List dependencies or dependents of one or more issues",
+   "safe": true,
+   "idempotent": true
+  }
+ },
+ {
+  "id": {
+   "id": "issue/dep/tree"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "issue/dep/tree",
+   "signature": {
+    "parameters": [
+     {
+      "name": "ref",
+      "type": {
+       "kind": "ref",
+       "to": {
+        "type": "Issue"
+       }
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "positional": 0
+        }
+       }
+      }
+     },
+     {
+      "name": "direction",
+      "type": {
+       "kind": "union",
+       "options": [
+        {
+         "kind": "literal",
+         "value": "down"
+        },
+        {
+         "kind": "literal",
+         "value": "up"
+        },
+        {
+         "kind": "literal",
+         "value": "both"
+        }
+       ]
+      },
+      "required": false
+     },
+     {
+      "name": "maxDepth",
+      "type": {
+       "kind": "scalar",
+       "of": "integer"
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "short": "d",
+         "default": 50
+        }
+       }
+      }
+     },
+     {
+      "name": "reverse",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false
+     },
+     {
+      "name": "showAllPaths",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false
+     },
+     {
+      "name": "status",
+      "type": {
+       "kind": "scalar",
+       "of": "string",
+       "constraints": {
+        "minLength": 1
+       }
+      },
+      "required": false
+     }
+    ]
+   },
+   "about": "Show dependency tree",
+   "safe": true,
+   "idempotent": true
+  }
+ },
+ {
+  "id": {
+   "id": "issue/dep/cycles"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "issue/dep/cycles",
+   "signature": {
+    "parameters": [
+     {
+      "name": "includeTracks",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "hidden": true
+        }
+       }
+      }
+     },
+     {
+      "name": "limit",
+      "type": {
+       "kind": "scalar",
+       "of": "integer"
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "default": 50
+        }
+       }
+      }
+     }
+    ]
+   },
+   "about": "Detect dependency cycles",
+   "safe": true,
+   "idempotent": true
+  }
+ },
+ {
+  "id": {
+   "id": "issue/dep/count"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "issue/dep/count",
+   "signature": {
+    "parameters": [
+     {
+      "name": "where",
+      "type": {
+       "kind": "json-type",
+       "jsonSchema": {
+        "kind": "url",
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/e6d59012efaada2e75b766e5b74a938dbd8c8d62/specs/generated/schema/stdlib.schema.json"
+       },
+       "id": "#/$defs/QueryExpr"
+      },
+      "required": false
+     }
+    ]
+   },
+   "about": "How many dependency edges match",
+   "safe": true,
+   "idempotent": true
+  },
+  "metadata": {
+   "extern": {
+    "cli": {
+     "hidden": true
+    }
+   }
+  }
+ },
+ {
+  "id": {
+   "id": "issue/gate/create"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "issue/gate/create",
+   "signature": {
+    "parameters": [
+     {
+      "name": "awaitId",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": false
+     },
+     {
+      "name": "blocks",
+      "type": {
+       "kind": "ref",
+       "to": {
+        "type": "Issue"
+       }
+      },
+      "required": false
+     },
+     {
+      "name": "reason",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "short": "r"
+        }
+       }
+      }
+     },
+     {
+      "name": "repo",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": false
+     },
+     {
+      "name": "timeout",
+      "type": {
+       "kind": "scalar",
+       "of": "string",
+       "constraints": {
+        "format": "duration"
+       }
+      },
+      "required": false
+     },
+     {
+      "name": "title",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": false
+     },
+     {
+      "name": "type",
+      "type": {
+       "kind": "union",
+       "options": [
+        {
+         "kind": "literal",
+         "value": "human"
+        },
+        {
+         "kind": "literal",
+         "value": "timer"
+        },
+        {
+         "kind": "literal",
+         "value": "gh:run"
+        },
+        {
+         "kind": "literal",
+         "value": "gh:pr"
+        },
+        {
+         "kind": "literal",
+         "value": "mail"
+        }
+       ]
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "short": "t",
+         "default": "human"
+        }
+       }
+      }
+     }
+    ]
+   },
+   "about": "Create a gate that blocks an issue",
+   "safe": false,
+   "idempotent": false
+  }
+ },
+ {
+  "id": {
+   "id": "issue/gate/list"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "issue/gate/list",
+   "signature": {
+    "parameters": [
+     {
+      "name": "where",
+      "type": {
+       "kind": "json-type",
+       "jsonSchema": {
+        "kind": "url",
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/e6d59012efaada2e75b766e5b74a938dbd8c8d62/specs/generated/schema/stdlib.schema.json"
+       },
+       "id": "#/$defs/QueryExpr"
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "filters": {
+          "from": "issue/Issue"
+         }
+        }
+       }
+      }
+     },
+     {
+      "name": "ref",
+      "type": {
+       "kind": "ref",
+       "to": {
+        "type": "Issue"
+       }
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "positional": 0
+        }
+       }
+      }
+     },
+     {
+      "name": "limit",
+      "type": {
+       "kind": "scalar",
+       "of": "integer"
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "short": "n",
+         "default": 50
+        }
+       }
+      }
+     }
+    ]
+   },
+   "about": "List gate issues",
+   "safe": true,
+   "idempotent": true
+  }
+ },
+ {
+  "id": {
+   "id": "issue/gate/check"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "issue/gate/check",
+   "signature": {
+    "parameters": [
+     {
+      "name": "escalate",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "short": "e"
+        }
+       }
+      }
+     },
+     {
+      "name": "limit",
+      "type": {
+       "kind": "scalar",
+       "of": "integer"
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "short": "l",
+         "default": 100
+        }
+       }
+      }
+     },
+     {
+      "name": "type",
+      "type": {
+       "kind": "union",
+       "options": [
+        {
+         "kind": "literal",
+         "value": "gh"
+        },
+        {
+         "kind": "literal",
+         "value": "gh:run"
+        },
+        {
+         "kind": "literal",
+         "value": "gh:pr"
+        },
+        {
+         "kind": "literal",
+         "value": "timer"
+        },
+        {
+         "kind": "literal",
+         "value": "bead"
+        },
+        {
+         "kind": "literal",
+         "value": "all"
+        }
+       ]
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "short": "t"
+        }
+       }
+      }
+     }
+    ]
+   },
+   "about": "Evaluate gates and close resolved ones",
+   "safe": false,
+   "idempotent": false
+  }
+ },
+ {
+  "id": {
+   "id": "issue/gate/addWaiter"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "issue/gate/addWaiter",
+   "signature": {
+    "parameters": [
+     {
+      "name": "gate",
+      "type": {
+       "kind": "ref",
+       "to": {
+        "type": "Gate"
+       }
+      },
+      "required": true,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "positional": 0
+        }
+       }
+      }
+     },
+     {
+      "name": "waiter",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": true,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "positional": 1
+        }
+       }
+      }
+     }
+    ]
+   },
+   "about": "Add a waiter to a gate",
+   "safe": false,
+   "idempotent": false
+  }
+ },
+ {
+  "id": {
+   "id": "issue/mol/burn"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "issue/mol/burn",
+   "signature": {
+    "parameters": [
+     {
+      "name": "refs",
+      "type": {
+       "kind": "array",
+       "element": {
+        "kind": "ref",
+        "to": {
+         "type": "Molecule"
+        }
+       }
+      },
+      "required": true,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "positional": 0
+        }
+       }
+      }
+     },
+     {
+      "name": "force",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false
+     },
+     {
+      "name": "yes",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "short": "y",
+         "hidden": true
+        }
+       }
+      }
+     }
+    ]
+   },
+   "about": "Delete a molecule without creating a digest",
+   "safe": false,
+   "idempotent": false
+  }
+ },
+ {
+  "id": {
+   "id": "issue/mol/current"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "issue/mol/current",
+   "signature": {
+    "parameters": [
+     {
+      "name": "ref",
+      "type": {
+       "kind": "ref",
+       "to": {
+        "type": "Molecule"
+       }
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "positional": 0
+        }
+       }
+      }
+     },
+     {
+      "name": "for",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": false
+     },
+     {
+      "name": "limit",
+      "type": {
+       "kind": "scalar",
+       "of": "integer"
+      },
+      "required": false
+     }
+    ]
+   },
+   "about": "Show current position in molecule workflow",
+   "safe": true,
+   "idempotent": true
+  }
+ },
+ {
+  "id": {
+   "id": "issue/mol/distill"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "issue/mol/distill",
+   "signature": {
+    "parameters": [
+     {
+      "name": "epic",
+      "type": {
+       "kind": "ref",
+       "to": {
+        "type": "Epic"
+       }
+      },
+      "required": true,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "positional": 0
+        }
+       }
+      }
+     },
+     {
+      "name": "formula",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "positional": 1
+        }
+       }
+      }
+     },
+     {
+      "name": "var",
+      "type": {
+       "kind": "array",
+       "element": {
+        "kind": "scalar",
+        "of": "string"
+       }
+      },
+      "required": false
+     }
+    ]
+   },
+   "about": "Extract a formula from an existing epic",
+   "safe": false,
+   "idempotent": false
+  }
+ },
+ {
+  "id": {
+   "id": "issue/mol/progress"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "issue/mol/progress",
+   "signature": {
+    "parameters": [
+     {
+      "name": "ref",
+      "type": {
+       "kind": "ref",
+       "to": {
+        "type": "Molecule"
+       }
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "positional": 0
+        }
+       }
+      }
+     }
+    ]
+   },
+   "about": "Show molecule progress summary",
+   "safe": true,
+   "idempotent": true
+  }
+ },
+ {
+  "id": {
+   "id": "issue/mol/squash"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "issue/mol/squash",
+   "signature": {
+    "parameters": [
+     {
+      "name": "ref",
+      "type": {
+       "kind": "ref",
+       "to": {
+        "type": "Molecule"
+       }
+      },
+      "required": true,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "positional": 0
+        }
+       }
+      }
+     },
+     {
+      "name": "keepChildren",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false
+     },
+     {
+      "name": "summary",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": false
+     }
+    ]
+   },
+   "about": "Compress molecule execution into a digest",
+   "safe": false,
+   "idempotent": false
+  }
+ },
+ {
+  "id": {
+   "id": "issue/mol/advance"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "issue/mol/advance",
+   "signature": {
+    "parameters": [
+     {
+      "name": "ref",
+      "type": {
+       "kind": "ref",
+       "to": {
+        "type": "Molecule"
+       }
+      },
+      "required": true
+     }
+    ]
+   },
+   "about": "Advance a molecule to its next step",
+   "safe": false,
+   "idempotent": false
+  },
+  "metadata": {
+   "extern": {
+    "cli": {
+     "hidden": true
+    }
+   }
+  }
+ },
+ {
+  "id": {
+   "id": "memory/remember"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "memory/remember",
+   "signature": {
+    "parameters": [
+     {
+      "name": "text",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": true,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "positional": 0
+        }
+       }
+      }
+     },
+     {
+      "name": "force",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false
+     },
+     {
+      "name": "key",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": false
+     }
+    ]
+   },
+   "about": "Store a persistent memory",
+   "safe": false,
+   "idempotent": false
+  }
+ },
+ {
+  "id": {
+   "id": "memory/forget"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "memory/forget",
+   "signature": {
+    "parameters": [
+     {
+      "name": "key",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": true,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "positional": 0
+        }
+       }
+      }
+     }
+    ]
+   },
+   "about": "Remove a persistent memory",
+   "safe": false,
+   "idempotent": false
+  }
+ },
+ {
+  "id": {
+   "id": "memory/memories"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "memory/memories",
+   "signature": {
+    "parameters": [
+     {
+      "name": "search",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "positional": 0
+        }
+       }
+      }
+     }
+    ]
+   },
+   "about": "List or search persistent memories",
+   "safe": true,
+   "idempotent": true
+  }
+ },
+ {
+  "id": {
+   "id": "memory/recall"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "memory/recall",
+   "signature": {
+    "parameters": [
+     {
+      "name": "key",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": true,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "positional": 0
+        }
+       }
+      }
+     }
+    ]
+   },
+   "about": "Retrieve a specific memory",
+   "safe": true,
+   "idempotent": true
+  }
+ },
+ {
+  "id": {
+   "id": "memory/prime"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "memory/prime",
+   "signature": {
+    "parameters": [
+     {
+      "name": "export",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false
+     },
+     {
+      "name": "full",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false
+     },
+     {
+      "name": "hookJson",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false
+     },
+     {
+      "name": "maxMemories",
+      "type": {
+       "kind": "scalar",
+       "of": "integer"
+      },
+      "required": false
+     },
+     {
+      "name": "maxMemoryChars",
+      "type": {
+       "kind": "scalar",
+       "of": "integer"
+      },
+      "required": false
+     },
+     {
+      "name": "mcp",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false
+     },
+     {
+      "name": "memoriesOnly",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false
+     },
+     {
+      "name": "noMemories",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false
+     },
+     {
+      "name": "stealth",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false
+     }
+    ]
+   },
+   "about": "Output AI-optimized workflow context",
+   "safe": true,
+   "idempotent": true
+  }
+ },
+ {
+  "id": {
+   "id": "ops/ping"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "ops/ping",
+   "signature": {
+    "parameters": []
+   },
+   "about": "Check database connectivity",
+   "safe": true,
+   "idempotent": true
+  }
+ },
+ {
+  "id": {
+   "id": "ops/recomputeBlocked"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "ops/recomputeBlocked",
+   "signature": {
+    "parameters": []
+   },
+   "about": "Recompute is_blocked for all issues (repairs stale flags after a pull)",
+   "safe": false,
+   "idempotent": false
+  }
+ },
+ {
+  "id": {
+   "id": "ops/config/list"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "ops/config/list",
+   "signature": {
+    "parameters": []
+   },
+   "about": "List all configuration",
+   "safe": true,
+   "idempotent": true
+  }
+ },
+ {
+  "id": {
+   "id": "ops/config/get"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "ops/config/get",
+   "signature": {
+    "parameters": [
+     {
+      "name": "key",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": true,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "positional": 0
+        }
+       }
+      }
+     }
+    ]
+   },
+   "about": "Get a configuration value",
+   "safe": true,
+   "idempotent": true
+  }
+ },
+ {
+  "id": {
+   "id": "ops/config/set"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "ops/config/set",
+   "signature": {
+    "parameters": [
+     {
+      "name": "key",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": true,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "positional": 0
+        }
+       }
+      }
+     },
+     {
+      "name": "value",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": true,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "positional": 1
+        }
+       }
+      }
+     },
+     {
+      "name": "forceGitTracked",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false
+     }
+    ]
+   },
+   "about": "Set a configuration value",
+   "safe": false,
+   "idempotent": false
+  }
+ },
+ {
+  "id": {
+   "id": "ops/config/unset"
+  },
+  "type": "operation",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "ops/config/unset",
+   "signature": {
+    "parameters": [
+     {
+      "name": "key",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": true,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "positional": 0
+        }
+       }
+      }
+     }
+    ]
+   },
+   "about": "Delete a configuration value",
+   "safe": false,
+   "idempotent": false
+  }
+ },
+ {
+  "id": {
+   "id": "issue/Issue"
+  },
+  "type": "beadtype",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "issue/Issue",
+   "bodySchema": {
+    "kind": "record",
+    "properties": [
+     {
+      "name": "title",
+      "type": {
+       "kind": "scalar",
+       "of": "string",
+       "constraints": {
+        "minLength": 1,
+        "maxLength": 255
+       }
+      },
+      "required": true,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "positional": 0,
+         "filters": [
+          {
+           "flag": "title",
+           "arm": "matches"
+          },
+          {
+           "flag": "title-contains",
+           "arm": "matches"
+          }
+         ]
+        }
+       }
+      }
+     },
+     {
+      "name": "status",
+      "type": {
+       "kind": "scalar",
+       "of": "string",
+       "constraints": {
+        "minLength": 1
+       }
+      },
+      "required": true,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "short": "s",
+         "default": "open",
+         "filters": [
+          {
+           "flag": "status",
+           "short": "s",
+           "arm": "compare",
+           "op": "in"
+          }
+         ]
+        }
+       }
+      }
+     },
+     {
+      "name": "priority",
+      "type": {
+       "kind": "scalar",
+       "of": "integer",
+       "constraints": {
+        "minimum": 0,
+        "maximum": 4
+       }
+      },
+      "required": true,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "short": "p",
+         "default": 2,
+         "filters": [
+          {
+           "flag": "priority",
+           "short": "p",
+           "arm": "compare",
+           "op": "eq"
+          },
+          {
+           "flag": "priority-min",
+           "arm": "compare",
+           "op": "ge"
+          },
+          {
+           "flag": "priority-max",
+           "arm": "compare",
+           "op": "le"
+          }
+         ]
+        }
+       }
+      }
+     },
+     {
+      "name": "description",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "short": "d",
+         "filters": [
+          {
+           "flag": "desc-contains",
+           "arm": "matches"
+          },
+          {
+           "flag": "empty-description",
+           "arm": "missing"
+          }
+         ]
+        }
+       }
+      }
+     },
+     {
+      "name": "acceptanceCriteria",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "flag": "acceptance"
+        }
+       }
+      }
+     },
+     {
+      "name": "design",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": false
+     },
+     {
+      "name": "notes",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "filters": [
+          {
+           "flag": "notes-contains",
+           "arm": "matches"
+          }
+         ]
+        }
+       }
+      }
+     },
+     {
+      "name": "owner",
+      "type": {
+       "kind": "scalar",
+       "of": "string",
+       "constraints": {
+        "maxLength": 255
+       }
+      },
+      "required": false
+     },
+     {
+      "name": "assignee",
+      "type": {
+       "kind": "scalar",
+       "of": "string",
+       "constraints": {
+        "maxLength": 255
+       }
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "short": "a",
+         "filters": [
+          {
+           "flag": "assignee",
+           "short": "a",
+           "arm": "compare",
+           "op": "eq"
+          },
+          {
+           "flag": "no-assignee",
+           "arm": "missing"
+          }
+         ]
+        }
+       }
+      }
+     },
+     {
+      "name": "estimatedMinutes",
+      "type": {
+       "kind": "scalar",
+       "of": "integer",
+       "constraints": {
+        "minimum": 0
+       }
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "short": "e",
+         "flag": "estimate"
+        }
+       }
+      }
+     },
+     {
+      "name": "specId",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "flag": "spec-id",
+         "filters": [
+          {
+           "flag": "spec",
+           "arm": "compare",
+           "op": "eq"
+          }
+         ]
+        }
+       }
+      }
+     },
+     {
+      "name": "externalRef",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "flag": "external-ref",
+         "filters": [
+          {
+           "flag": "external-ref",
+           "arm": "compare",
+           "op": "eq"
+          },
+          {
+           "flag": "external-contains",
+           "arm": "matches"
+          }
+         ]
+        }
+       }
+      }
+     },
+     {
+      "name": "sourceSystem",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": false
+     },
+     {
+      "name": "startedAt",
+      "type": {
+       "kind": "scalar",
+       "of": "string",
+       "constraints": {
+        "format": "date-time"
+       }
+      },
+      "required": false
+     },
+     {
+      "name": "closedAt",
+      "type": {
+       "kind": "scalar",
+       "of": "string",
+       "constraints": {
+        "format": "date-time"
+       }
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "filters": [
+          {
+           "flag": "closed-after",
+           "arm": "compare",
+           "op": "gt"
+          },
+          {
+           "flag": "closed-before",
+           "arm": "compare",
+           "op": "lt"
+          }
+         ]
+        }
+       }
+      }
+     },
+     {
+      "name": "closeReason",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": false
+     },
+     {
+      "name": "deferUntil",
+      "type": {
+       "kind": "scalar",
+       "of": "string",
+       "constraints": {
+        "format": "date-time"
+       }
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "flag": "defer",
+         "filters": [
+          {
+           "flag": "defer-after",
+           "arm": "compare",
+           "op": "gt"
+          },
+          {
+           "flag": "defer-before",
+           "arm": "compare",
+           "op": "lt"
+          },
+          {
+           "flag": "deferred",
+           "arm": "has"
+          }
+         ]
+        }
+       }
+      }
+     },
+     {
+      "name": "dueAt",
+      "type": {
+       "kind": "scalar",
+       "of": "string",
+       "constraints": {
+        "format": "date-time"
+       }
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "flag": "due",
+         "filters": [
+          {
+           "flag": "due-after",
+           "arm": "compare",
+           "op": "gt"
+          },
+          {
+           "flag": "due-before",
+           "arm": "compare",
+           "op": "lt"
+          }
+         ]
+        }
+       }
+      }
+     },
+     {
+      "name": "pinned",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false,
+      "metadata": {
+       "extern": {
+        "cli": {
+         "filters": [
+          {
+           "flag": "pinned",
+           "arm": "compare",
+           "op": "eq"
+          }
+         ]
+        }
+       }
+      }
+     },
+     {
+      "name": "isBlocked",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false
+     },
+     {
+      "name": "blockedByCount",
+      "type": {
+       "kind": "scalar",
+       "of": "integer"
+      },
+      "required": false
+     },
+     {
+      "name": "labels",
+      "type": {
+       "kind": "array",
+       "element": {
+        "kind": "json-type",
+        "jsonSchema": {
+         "kind": "url",
+         "url": "https://raw.githubusercontent.com/gastownhall/bdp/e6d59012efaada2e75b766e5b74a938dbd8c8d62/specs/generated/schema/core.schema.json"
+        },
+        "id": "#/$defs/ResourceId"
+       },
+       "constraints": {
+        "uniqueItems": true
+       }
+      },
+      "required": false
+     },
+     {
+      "name": "comments",
+      "type": {
+       "kind": "array",
+       "element": {
+        "kind": "json-type",
+        "jsonSchema": {
+         "kind": "url",
+         "url": "https://raw.githubusercontent.com/gastownhall/bdp/e6d59012efaada2e75b766e5b74a938dbd8c8d62/specs/generated/schema/core.schema.json"
+        },
+        "id": "#/$defs/ResourceId"
+       }
+      },
+      "required": false
+     },
+     {
+      "name": "dependencies",
+      "type": {
+       "kind": "array",
+       "element": {
+        "kind": "json-type",
+        "jsonSchema": {
+         "kind": "url",
+         "url": "https://raw.githubusercontent.com/gastownhall/bdp/e6d59012efaada2e75b766e5b74a938dbd8c8d62/specs/generated/schema/core.schema.json"
+        },
+        "id": "#/$defs/ResourceId"
+       }
+      },
+      "required": false
+     },
+     {
+      "name": "createdBy",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": false
+     },
+     {
+      "name": "closedBySession",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": false
+     },
+     {
+      "name": "arrivalSeq",
+      "type": {
+       "kind": "scalar",
+       "of": "integer"
+      },
+      "required": false
+     },
+     {
+      "name": "leaseExpiresAt",
+      "type": {
+       "kind": "scalar",
+       "of": "string",
+       "constraints": {
+        "format": "date-time"
+       }
+      },
+      "required": false
+     },
+     {
+      "name": "heartbeatAt",
+      "type": {
+       "kind": "scalar",
+       "of": "string",
+       "constraints": {
+        "format": "date-time"
+       }
+      },
+      "required": false
+     },
+     {
+      "name": "leaseGrantedNode",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": false
+     },
+     {
+      "name": "compactionLevel",
+      "type": {
+       "kind": "scalar",
+       "of": "integer"
+      },
+      "required": false
+     },
+     {
+      "name": "compactedAt",
+      "type": {
+       "kind": "scalar",
+       "of": "string",
+       "constraints": {
+        "format": "date-time"
+       }
+      },
+      "required": false
+     }
+    ],
+    "open": false
+   },
+   "supertypes": []
+  }
+ }
+]

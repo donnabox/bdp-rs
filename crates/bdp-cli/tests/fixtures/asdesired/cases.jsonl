@@ -1,0 +1,87 @@
+{"argv": ["show", "bd-1"], "path": "stdlib/show", "arguments": {"refs": ["bd-1"]}}
+{"argv": ["show", "bd-1", "bd-2", "--id", "bd-3"], "path": "stdlib/show", "arguments": {"refs": ["bd-1", "bd-2", "bd-3"]}}
+{"argv": ["view", "bd-1"], "path": "stdlib/show", "arguments": {"refs": ["bd-1"]}}
+{"argv": ["list"], "path": "stdlib/list", "arguments": {"limit": 50}}
+{"argv": ["list", "--status", "open,in_progress"], "path": "stdlib/list", "arguments": {"where": {"cond": {"condition": {"compare": {"field": ["body", "status"], "op": "in", "value": ["open", "in_progress"]}}}}, "limit": 50}}
+{"argv": ["list", "-s", "open", "-p", "1", "-a", "alice"], "path": "stdlib/list", "arguments": {"where": {"all": {"of": [{"cond": {"condition": {"compare": {"field": ["body", "status"], "op": "in", "value": ["open"]}}}}, {"cond": {"condition": {"compare": {"field": ["body", "priority"], "op": "eq", "value": 1}}}}, {"cond": {"condition": {"compare": {"field": ["body", "assignee"], "op": "eq", "value": "alice"}}}}]}}, "limit": 50}}
+{"argv": ["list", "--priority-min", "P1", "--priority-max", "3"], "path": "stdlib/list", "arguments": {"where": {"all": {"of": [{"cond": {"condition": {"compare": {"field": ["body", "priority"], "op": "ge", "value": 1}}}}, {"cond": {"condition": {"compare": {"field": ["body", "priority"], "op": "le", "value": 3}}}}]}}, "limit": 50}}
+{"argv": ["list", "--no-assignee", "--deferred"], "path": "stdlib/list", "arguments": {"where": {"all": {"of": [{"cond": {"condition": {"missing": {"field": ["body", "assignee"]}}}}, {"cond": {"condition": {"has": {"field": ["body", "deferUntil"]}}}}]}}, "limit": 50}}
+{"argv": ["list", "--title-contains", "login", "--desc-contains", "crash"], "path": "stdlib/list", "arguments": {"where": {"all": {"of": [{"cond": {"condition": {"matches": {"field": ["body", "title"], "pattern": "login", "using": "substring"}}}}, {"cond": {"condition": {"matches": {"field": ["body", "description"], "pattern": "crash", "using": "substring"}}}}]}}, "limit": 50}}
+{"argv": ["list", "--pinned", "-n", "5"], "path": "stdlib/list", "arguments": {"limit": 5, "where": {"cond": {"condition": {"compare": {"field": ["body", "pinned"], "op": "eq", "value": true}}}}}}
+{"argv": ["list", "--sort", "priority:desc"], "path": "stdlib/list", "arguments": {"sort": [{"field": ["body", "priority"], "direction": "desc"}], "limit": 50}}
+{"argv": ["list", "--json", "--long"], "path": "stdlib/list", "arguments": {"limit": 50}}
+{"argv": ["query", "status=open AND priority<2"], "path": "stdlib/query", "arguments": {"q": "status=open AND priority<2", "limit": 50}}
+{"argv": ["count"], "path": "stdlib/count", "arguments": {}}
+{"argv": ["count", "--group-by", "status"], "path": "stdlib/count", "arguments": {"groupBy": ["body", "status"]}}
+{"argv": ["count", "--status", "closed"], "path": "stdlib/count", "arguments": {"where": {"cond": {"condition": {"compare": {"field": ["body", "status"], "op": "in", "value": ["closed"]}}}}}}
+{"argv": ["create", "Fix login"], "path": "stdlib/create", "arguments": {"title": "Fix login", "priority": 2, "type": "task", "waitsForGate": "all-children"}}
+{"argv": ["create", "Fix login", "-t", "bug", "-p", "1", "-l", "auth,urgent"], "path": "stdlib/create", "arguments": {"type": "bug", "priority": 1, "labels": ["auth", "urgent"], "title": "Fix login", "waitsForGate": "all-children"}}
+{"argv": ["create", "--title", "Fix login", "-d", "Users cannot log in", "--assignee", "alice"], "path": "stdlib/create", "arguments": {"title": "Fix login", "description": "Users cannot log in", "assignee": "alice", "priority": 2, "type": "task", "waitsForGate": "all-children"}}
+{"argv": ["create", "Docs", "--body", "via an alias"], "path": "stdlib/create", "arguments": {"description": "via an alias", "title": "Docs", "priority": 2, "type": "task", "waitsForGate": "all-children"}}
+{"argv": ["new", "Spelled new"], "path": "stdlib/create", "arguments": {"title": "Spelled new", "priority": 2, "type": "task", "waitsForGate": "all-children"}}
+{"argv": ["update", "bd-1", "--status", "in_progress"], "path": "stdlib/update", "arguments": {"status": "in_progress", "refs": ["bd-1"]}}
+{"argv": ["update", "bd-1", "bd-2", "-p", "0"], "path": "stdlib/update", "arguments": {"priority": 0, "refs": ["bd-1", "bd-2"]}}
+{"argv": ["update", "bd-1", "--message", "alias of description"], "path": "stdlib/update", "arguments": {"description": "alias of description", "refs": ["bd-1"]}}
+{"argv": ["update", "bd-1", "--claim"], "path": "issue/claim", "arguments": {"ref": "bd-1"}}
+{"argv": ["close", "bd-1"], "path": "issue/close", "arguments": {"refs": ["bd-1"]}}
+{"argv": ["close", "bd-1", "bd-2", "--reason", "done"], "path": "issue/close", "arguments": {"reason": "done", "refs": ["bd-1", "bd-2"]}}
+{"argv": ["close", "bd-1", "--resolution", "fixed"], "path": "issue/close", "arguments": {"reason": "fixed", "refs": ["bd-1"]}}
+{"argv": ["reopen", "bd-1"], "path": "issue/reopen", "arguments": {"refs": ["bd-1"]}}
+{"argv": ["delete", "bd-1", "bd-2"], "path": "stdlib/delete", "arguments": {"refs": ["bd-1", "bd-2"]}}
+{"argv": ["assign", "bd-1", "alice"], "path": "issue/assign", "arguments": {"ref": "bd-1", "assignee": "alice"}}
+{"argv": ["priority", "bd-1", "0"], "path": "issue/priority", "arguments": {"ref": "bd-1", "priority": 0}}
+{"argv": ["dep", "add", "bd-1", "bd-2"], "path": "issue/dep/add", "arguments": {"source": "bd-1", "target": "bd-2", "type": "blocks"}}
+{"argv": ["dep", "add", "bd-1", "bd-2", "-t", "parent-child"], "path": "issue/dep/add", "arguments": {"type": "parent-child", "source": "bd-1", "target": "bd-2"}}
+{"argv": ["dep", "add", "bd-1", "--blocked-by", "bd-3"], "path": "issue/dep/add", "arguments": {"target": "bd-3", "source": "bd-1", "type": "blocks"}}
+{"argv": ["dep", "add", "bd-1", "--depends-on", "bd-3"], "path": "issue/dep/add", "arguments": {"target": "bd-3", "source": "bd-1", "type": "blocks"}}
+{"argv": ["dep", "remove", "bd-1", "bd-2"], "path": "issue/dep/remove", "arguments": {"source": "bd-1", "target": "bd-2"}}
+{"argv": ["dep", "list", "bd-1"], "path": "issue/dep/list", "arguments": {"refs": ["bd-1"], "direction": "down"}}
+{"argv": ["dep", "tree", "bd-1", "--direction", "up"], "path": "issue/dep/tree", "arguments": {"direction": "up", "ref": "bd-1", "maxDepth": 50}}
+{"argv": ["dep", "relate", "bd-1", "bd-2"], "path": "stdlib/dep/relate", "arguments": {"a": "bd-1", "b": "bd-2"}}
+{"argv": ["ready"], "path": "issue/ready", "arguments": {"limit": 100, "sort": "priority"}}
+{"argv": ["ready", "-n", "3", "--sort", "oldest"], "path": "issue/ready", "arguments": {"limit": 3, "sort": "oldest"}}
+{"argv": ["blocked"], "path": "issue/blocked", "arguments": {}}
+{"argv": ["status"], "path": "issue/status", "arguments": {}}
+{"argv": ["label", "add", "bd-1", "bd-2", "auth"], "path": "stdlib/label/add", "arguments": {"refs": ["bd-1"], "labels": ["bd-2", "auth"]}}
+{"argv": ["label", "remove", "bd-1", "auth"], "path": "stdlib/label/remove", "arguments": {"refs": ["bd-1"], "labels": ["auth"]}}
+{"argv": ["label", "list", "bd-1"], "path": "stdlib/label/list", "arguments": {"ref": "bd-1"}}
+{"argv": ["label", "list-all"], "path": "stdlib/label/listAll", "arguments": {}}
+{"argv": ["comment", "bd-1", "looks good"], "path": "stdlib/comment", "arguments": {"target": "bd-1", "body": "looks good"}}
+{"argv": ["comments", "add", "bd-1", "via the group alias"], "path": "stdlib/comment", "arguments": {"target": "bd-1", "body": "via the group alias"}}
+{"argv": ["comments", "bd-1"], "path": "stdlib/comments", "arguments": {"ref": "bd-1"}}
+{"argv": ["kv", "set", "color", "blue"], "path": "stdlib/kv/set", "arguments": {"key": "color", "value": "blue"}}
+{"argv": ["kv", "get", "color"], "path": "stdlib/kv/get", "arguments": {"key": "color"}}
+{"argv": ["kv", "list"], "path": "stdlib/kv/list", "arguments": {}}
+{"argv": ["kv", "clear", "color"], "path": "stdlib/kv/clear", "arguments": {"key": "color"}}
+{"argv": ["gate", "create", "--type", "human", "--blocks", "bd-9"], "path": "issue/gate/create", "arguments": {"type": "human", "blocks": "bd-9"}}
+{"argv": ["gate", "list"], "path": "issue/gate/list", "arguments": {"limit": 50}}
+{"argv": ["gate", "add-waiter", "bd-g1", "alice"], "path": "issue/gate/addWaiter", "arguments": {"gate": "bd-g1", "waiter": "alice"}}
+{"argv": ["mol", "current"], "path": "issue/mol/current", "arguments": {}}
+{"argv": ["mol", "progress", "bd-m1"], "path": "issue/mol/progress", "arguments": {"ref": "bd-m1"}}
+{"argv": ["mol", "burn", "bd-m1", "bd-m2"], "path": "issue/mol/burn", "arguments": {"refs": ["bd-m1", "bd-m2"]}}
+{"argv": ["remember", "the build needs node 24", "--key", "node-version"], "path": "memory/remember", "arguments": {"key": "node-version", "text": "the build needs node 24"}}
+{"argv": ["recall", "node-version"], "path": "memory/recall", "arguments": {"key": "node-version"}}
+{"argv": ["forget", "node-version"], "path": "memory/forget", "arguments": {"key": "node-version"}}
+{"argv": ["memories"], "path": "memory/memories", "arguments": {}}
+{"argv": ["config", "get", "jira.url"], "path": "ops/config/get", "arguments": {"key": "jira.url"}}
+{"argv": ["config", "set", "jira.url", "https://example.test"], "path": "ops/config/set", "arguments": {"key": "jira.url", "value": "https://example.test"}}
+{"argv": ["ping"], "path": "ops/ping", "arguments": {}}
+{"argv": ["dep", "count"], "path": "issue/dep/count", "arguments": {}}
+{"argv": ["ready-count"], "path": "issue/readyCount", "arguments": {}}
+{"argv": ["show"], "path": "stdlib/show", "arguments": {}}
+{"argv": ["list", "-p", "7"], "refused": true, "why": "--priority: `7` is not a priority: 0 (P0, the highest) to 4"}
+{"argv": ["list", "-p", "high"], "refused": true, "why": "--priority: `high` is not a priority: 0 (P0, the highest) to 4"}
+{"argv": ["create", "x", "-t", "banana"], "refused": true, "why": "--type: `banana` is not a valid IssueType; one of: bug, feature, task, epic, chore, decision, spike, story, milestone, message, molecule, gate, event"}
+{"argv": ["dep", "add", "bd-1", "bd-2", "-t", "sideways"], "refused": true, "why": "--type: `sideways` is not a valid DependencyType; one of: blocks, conditional-blocks, waits-for, parent-child, related, discovered-from, replies-to, relates-to, duplicates, supersedes, authored-by, assigned-to, approved-by, attests, tracks, until, caused-by, validates, delegated-from"}
+{"argv": ["list", "--stauts", "open"], "refused": true, "why": "unknown flag --stauts for `bd list`; did you mean --status?"}
+{"argv": ["list", "--label", "bug"], "refused": true, "why": "unknown flag --label: label filters are not in asdesired yet: labels are Label annotations, not an Issue property"}
+{"argv": ["count", "--by-status"], "refused": true, "why": "unknown flag --by-status: group a count with `--group-by status`"}
+{"argv": ["frob"], "refused": true, "why": "unknown command `frob`"}
+{"argv": ["dep"], "refused": true, "why": "`bd dep` needs a subcommand: `dep add`, `dep count`, `dep cycles`, `dep list`, `dep relate`, `dep remove`, `dep rm`, `dep tree`, `dep unrelate`"}
+{"argv": ["assign", "bd-1"], "refused": true, "why": "missing `assignee` (usage: bd assign <ref> <assignee> [flags])"}
+{"argv": ["close"], "path": "issue/close", "arguments": {}}
+{"argv": ["update", "bd-1", "--claim", "--status", "open", "--no-such-flag"], "refused": true, "why": "unknown flag --status for `bd update`"}
+{"argv": ["list", "--due-before", "2026-12-24"], "path": "stdlib/list", "arguments": {"where": {"cond": {"condition": {"compare": {"field": ["body", "dueAt"], "op": "lt", "value": "2026-12-24T00:00:00Z"}}}}, "limit": 50}, "convention": true}
+{"argv": ["heartbeat", "bd-1", "--ttl", "30m"], "path": "issue/heartbeat", "arguments": {"ttl": "PT30M", "ref": "bd-1"}, "convention": true}
+{"argv": ["defer", "bd-1", "--until", "+2d"], "path": "issue/defer", "arguments": {"until": "<now + 2 days, RFC 3339>", "refs": ["bd-1"]}, "convention": true}
+{"argv": ["gate", "create", "--type", "timer", "--timeout", "2h", "--blocks", "bd-9"], "path": "issue/gate/create", "arguments": {"type": "timer", "timeout": "PT2H", "blocks": "bd-9"}, "convention": true}

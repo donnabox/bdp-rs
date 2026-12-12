@@ -103,3 +103,121 @@ impl p::BdpScope for EchoScope {
         }]
     }
 }
+
+/// A scope that hosts a package it was handed as REFLECTION MEMBER BEADS — the JSON `reflect`
+/// answers — and echoes every call to one of its operations, like [`EchoScope`]'s `echo/…` arm:
+/// `success`, value `{"operation": <call address>, "request": <Request as sent>}`.
+///
+/// Added for donnabox/bdp-rs#51: the asdesired package (gastownhall/bdp#871) has no scope that
+/// serves it, so its generated catalog is lowered to member beads
+/// (`scripts/asdesired-fixture/gen.py`) and served from here. A client then projects its commands
+/// from `reflect` alone, and the echo shows the exact call it made.
+///
+/// The beads round-trip through [`p::OperationDecl`] / [`p::TypeDecl`], so `reflect` re-serializes
+/// them with the binding's own code rather than replaying the fixture's bytes.
+#[derive(Clone, Debug, Default)]
+pub struct MembersScope {
+    ops: Vec<p::OperationDecl>,
+    types: Vec<p::TypeDecl>,
+}
+
+fn raw_opt(v: Option<&serde_json::Value>) -> Option<p::RawJson> {
+    v.filter(|v| !v.is_null()).map(|v| raw(v.clone()))
+}
+
+fn str_opt(v: Option<&serde_json::Value>) -> Option<String> {
+    v.and_then(serde_json::Value::as_str).map(str::to_string)
+}
+
+impl MembersScope {
+    /// From an array of member beads (`type` `operation` or `beadtype`). Anything else panics:
+    /// this is test scaffolding, and a fixture it cannot read is a broken fixture.
+    pub fn from_members(members: &serde_json::Value) -> Self {
+        let mut s = Self::default();
+        for m in members.as_array().expect("an array of member beads") {
+            let body = &m["body"];
+            let address = str_opt(m["id"].get("id"));
+            let member_name = str_opt(body.get("memberName")).expect("memberName");
+            match m["type"].as_str() {
+                Some("operation") => s.ops.push(p::OperationDecl {
+                    package_authority: None,
+                    member_name,
+                    about: str_opt(body.get("about")),
+                    parameters: body["signature"]["parameters"]
+                        .as_array()
+                        .map(|ps| {
+                            ps.iter()
+                                .map(|pd| p::ParameterDecl {
+                                    name: str_opt(pd.get("name")).expect("parameter name"),
+                                    ty: raw(pd["type"].clone()),
+                                    required: pd.get("required").and_then(serde_json::Value::as_bool),
+                                    about: str_opt(pd.get("about")),
+                                    metadata: raw_opt(pd.get("metadata")),
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                    pure: body.get("pure").and_then(serde_json::Value::as_bool),
+                    safe: body.get("safe").and_then(serde_json::Value::as_bool),
+                    idempotent: body.get("idempotent").and_then(serde_json::Value::as_bool),
+                    atomic: body.get("atomic").and_then(serde_json::Value::as_bool),
+                    metadata: raw_opt(m.get("metadata")),
+                    address,
+                }),
+                Some("beadtype") => s.types.push(p::TypeDecl {
+                    package_authority: None,
+                    member_name,
+                    about: str_opt(body.get("about")),
+                    refines: raw_opt(body.get("refines")),
+                    is_abstract: body.get("abstract").and_then(serde_json::Value::as_bool),
+                    body_schema: raw(body["bodySchema"].clone()),
+                    metadata: raw_opt(m.get("metadata")),
+                    address,
+                }),
+                other => panic!("not a member bead this scope hosts: {other:?}"),
+            }
+        }
+        s
+    }
+}
+
+impl p::BdpScope for MembersScope {
+    fn capabilities(&self) -> Vec<p::PrimitiveCapabilities> {
+        EchoScope.capabilities()
+    }
+
+    fn scope_capabilities(&self) -> p::ScopeCapabilities {
+        EchoScope.scope_capabilities()
+    }
+
+    async fn get(
+        &self,
+        r: &p::ResourceId,
+        _selector: Option<&p::Selector>,
+    ) -> Result<p::BdpResult<p::Resource>, p::BdpError> {
+        Err(p::BdpError::NotFound(r.clone()))
+    }
+
+    async fn call(
+        &self,
+        operation: &p::ResourceId,
+        request: p::Request,
+    ) -> Result<p::BdpResult<p::CallReply>, p::BdpError> {
+        let op = operation.id.0.trim_matches('/').to_string();
+        if !self.ops.iter().any(|d| d.call_address() == op) {
+            return Err(p::BdpError::NotFound(operation.clone()));
+        }
+        let sent: serde_json::Value = serde_json::from_slice(&request.0 .0).unwrap_or(serde_json::Value::Null);
+        Ok(p::BdpResult::ok(p::CallReply::bare(p::Outcome::Ok(p::CallValue::Reply(p::Reply(raw(
+            serde_json::json!({ "operation": op, "request": sent }),
+        )))))))
+    }
+
+    fn operations(&self) -> Vec<p::OperationDecl> {
+        self.ops.clone()
+    }
+
+    fn types(&self) -> Vec<p::TypeDecl> {
+        self.types.clone()
+    }
+}
