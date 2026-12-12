@@ -248,7 +248,7 @@ impl Catalog {
         };
         let max = self.commands.keys().map(Vec::len).max().unwrap_or(1);
         for n in (1..=max.min(argv.len())).rev() {
-            if let Some(&i) = self.commands.get(&argv[..n].to_vec()) {
+            if let Some(&i) = self.commands.get(&argv[..n]) {
                 return Ok((argv[..n].join(" "), i, &argv[n..]));
             }
         }
@@ -359,7 +359,7 @@ impl Catalog {
                 }
                 FlagKind::Filter { param, prop, filter } => {
                     let cond = filter_condition(prop, filter, &name, &mut || take(&mut k))?;
-                    wheres.push((op.params[*param].name.clone(), json!({ "cond": { "condition": cond } })));
+                    wheres.push((op.params[*param].name.clone(), json!({ "kind": "cond", "condition": cond })));
                 }
             }
             k += 1;
@@ -411,7 +411,7 @@ impl Catalog {
             by_param.entry(p).or_default().push(c);
         }
         for (p, mut cs) in by_param {
-            let v = if cs.len() == 1 { cs.remove(0) } else { json!({ "all": { "of": cs } }) };
+            let v = if cs.len() == 1 { cs.remove(0) } else { json!({ "kind": "all", "of": cs }) };
             args.insert(p.clone(), v);
             given.push(p);
         }
@@ -610,7 +610,8 @@ fn distance(a: &str, b: &str) -> usize {
     row[b.len()]
 }
 
-/// The condition one filter flag adds (bdp-cli §6.1 `CliFilter`, Core `listCondition`).
+/// The condition one filter flag adds (bdp-cli §6.1 `CliFilter`, Core `listCondition`), kind-tagged
+/// like every protocol union (core.lumen "Wire encoding"); the `QueryExpr` around it is too (stdlib).
 fn filter_condition(
     prop: &Prop,
     f: &Value,
@@ -621,13 +622,13 @@ fn filter_condition(
     let arm = f["arm"].as_str().unwrap_or_default();
     match arm {
         // `cli-filter-arm`: an arm that takes no value is a bool flag.
-        "has" | "missing" => Ok(json!({ arm: { "field": field } })),
+        "has" | "missing" => Ok(json!({ "kind": arm, "field": field })),
         "compare" if is_bool(&prop.ty) => {
-            Ok(json!({ "compare": { "field": field, "op": f["op"].as_str().unwrap_or("eq"), "value": true } }))
+            Ok(json!({ "kind": "compare", "field": field, "op": f["op"].as_str().unwrap_or("eq"), "value": true }))
         }
         // Core's `matches` names its matcher; a CliFilter does not, so this client asks for a
         // substring match, the reading of a `--title-contains`.
-        "matches" => Ok(json!({ "matches": { "field": field, "pattern": take()?, "using": "substring" } })),
+        "matches" => Ok(json!({ "kind": "matches", "field": field, "pattern": take()?, "using": "substring" })),
         "compare" => {
             let op = f["op"].as_str().unwrap_or("eq");
             let raw = take()?;
@@ -642,7 +643,7 @@ fn filter_condition(
             } else {
                 convert(&prop.ty, &raw, &format!("--{flag}"))?
             };
-            Ok(json!({ "compare": { "field": field, "op": op, "value": value } }))
+            Ok(json!({ "kind": "compare", "field": field, "op": op, "value": value }))
         }
         other => refuse(format!("--{flag}: this client does not build a `{other}` condition")),
     }

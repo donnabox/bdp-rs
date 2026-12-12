@@ -87,6 +87,42 @@ fn same(expected: &Value, got: &Value) -> bool {
     }
 }
 
+/// The corpus spells `QueryExpr` and `listCondition` externally tagged (`{"cond":{"condition":…}}`),
+/// against the spec: stdlib's `QueryExpr` and Core's wire encoding are kind-tagged
+/// (`{"kind":"cond","condition":…}`). The client sends the spec's form, so the expectation is
+/// re-tagged here, under the corpus's argument names only. Drop this when the corpus is corrected.
+fn kind_tagged(v: &Value) -> Value {
+    // QueryExpr's arms, then the listCondition arms the corpus uses or could.
+    const ARMS: [&str; 10] = ["all", "any", "not", "cond", "via", "compare", "matches", "has", "missing", "is-type"];
+    match v {
+        Value::Object(m) if m.len() == 1 => {
+            let (k, inner) = m.iter().next().unwrap();
+            match inner {
+                Value::Object(fields) if ARMS.contains(&k.as_str()) && !fields.contains_key("kind") => {
+                    let mut out = Map::new();
+                    out.insert("kind".into(), Value::String(k.clone()));
+                    for (f, x) in fields {
+                        out.insert(f.clone(), kind_tagged(x));
+                    }
+                    Value::Object(out)
+                }
+                _ => Value::Object(m.iter().map(|(k, x)| (k.clone(), kind_tagged(x))).collect()),
+            }
+        }
+        Value::Object(m) => Value::Object(m.iter().map(|(k, x)| (k.clone(), kind_tagged(x))).collect()),
+        Value::Array(a) => Value::Array(a.iter().map(kind_tagged).collect()),
+        x => x.clone(),
+    }
+}
+
+/// Each argument's value re-tagged; the argument names themselves are left alone.
+fn expected_arguments(args: &Value) -> Value {
+    match args {
+        Value::Object(m) => Value::Object(m.iter().map(|(k, v)| (k.clone(), kind_tagged(v))).collect()),
+        x => x.clone(),
+    }
+}
+
 #[test]
 fn the_asdesired_corpus_projects_from_reflect_alone() {
     let members: Value = serde_json::from_str(&fixture("members.json")).unwrap();
@@ -133,8 +169,8 @@ fn the_asdesired_corpus_projects_from_reflect_alone() {
                 assert_eq!(echo["outcome"]["value"]["operation"], call.address.as_str(), "{key}");
                 if call.path != case["path"].as_str().unwrap() {
                     Some(format!("called {}; expected {}", call.path, case["path"]))
-                } else if !same(&case["arguments"], &arrived) {
-                    Some(format!("sent {arrived}; expected {}", case["arguments"]))
+                } else if !same(&expected_arguments(&case["arguments"]), &arrived) {
+                    Some(format!("sent {arrived}; expected {}", expected_arguments(&case["arguments"])))
                 } else {
                     report.push(format!("ok      {key}  -> {} {arrived}", call.path));
                     None
