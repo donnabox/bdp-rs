@@ -104,7 +104,9 @@ def lower(t):
     if re.fullmatch(r'"[^"]*"(\s*\|\s*"[^"]*")*', t):
         return {"kind": "union",
                 "options": [{"kind": "literal", "value": v} for v in re.findall(r'"([^"]*)"', t)]}
-    m = re.fullmatch(r"ref<\s*(\w+)\s*>", t)
+    # `unpinned<T>` is `ref<T> { rev?: null }` (core.lumen); a BeadSchema `Ref` has only `to`, so
+    # the forbidden `rev` has no carrier and both lower alike.
+    m = re.fullmatch(r"(?:ref|unpinned)<\s*(\w+)\s*>", t)
     if m:
         return {"kind": "ref"} if m.group(1) == "any" else {"kind": "ref", "to": {"type": m.group(1)}}
     scalar = {"bool": "bool", "string": "string", "text": "string", "markdown": "string",

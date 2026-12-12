@@ -27,7 +27,7 @@
 {"argv": ["close", "bd-1", "bd-2", "--reason", "done"], "path": "issue/close", "arguments": {"reason": "done", "refs": ["bd-1", "bd-2"]}}
 {"argv": ["close", "bd-1", "--resolution", "fixed"], "path": "issue/close", "arguments": {"reason": "fixed", "refs": ["bd-1"]}}
 {"argv": ["reopen", "bd-1"], "path": "issue/reopen", "arguments": {"refs": ["bd-1"]}}
-{"argv": ["delete", "bd-1", "bd-2"], "path": "stdlib/delete", "arguments": {"refs": ["bd-1", "bd-2"]}}
+{"argv": ["delete", "bd-1", "bd-2"], "path": "stdlib/delete", "arguments": {"refs": ["bd-1", "bd-2"], "dryRun": true}}
 {"argv": ["assign", "bd-1", "alice"], "path": "issue/assign", "arguments": {"ref": "bd-1", "assignee": "alice"}}
 {"argv": ["priority", "bd-1", "0"], "path": "issue/priority", "arguments": {"ref": "bd-1", "priority": 0}}
 {"argv": ["dep", "add", "bd-1", "bd-2"], "path": "issue/dep/add", "arguments": {"source": "bd-1", "target": "bd-2", "type": "blocks"}}
