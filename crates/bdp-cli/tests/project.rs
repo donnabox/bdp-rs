@@ -186,6 +186,8 @@ fn type_dispatch_follows_registrations() {
         ("update bd-1 bd-2", json!({"path": "stdlib/update", "arguments": {"refs": ["bd-1", "bd-2"]}})),
         ("update bd-1 --claim -p 1", json!({"path": "issue/update", "arguments": {"refs": ["bd-1"], "claim": true, "priority": 1}})),
         ("update bd-1 --type bug", json!({"path": "issue/update", "arguments": {"refs": ["bd-1"], "type": "issue/bug"}})),
+        // asdesired "Array arguments at the CLI": a CSV comma list per argument; repeats append.
+        ("update bd-1 --add-label \"x,y\",z --add-label w", json!({"path": "issue/update", "arguments": {"refs": ["bd-1"], "addLabel": ["x,y", "z", "w"]}})),
     ] {
         assert_eq!(run(line), want, "{line}");
     }
