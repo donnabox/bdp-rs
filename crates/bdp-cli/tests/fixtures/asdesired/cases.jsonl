@@ -14,15 +14,21 @@
 {"argv": ["count"], "path": "stdlib/count", "arguments": {}}
 {"argv": ["count", "--group-by", "status"], "path": "stdlib/count", "arguments": {"groupBy": ["body", "status"]}}
 {"argv": ["count", "--status", "closed"], "path": "stdlib/count", "arguments": {"where": {"kind": "cond", "condition": {"kind": "compare", "field": ["body", "status"], "op": "in", "value": ["closed"]}}}}
-{"argv": ["create", "Fix login"], "path": "stdlib/create", "arguments": {"title": "Fix login", "priority": 2, "type": "task", "waitsForGate": "all-children"}}
-{"argv": ["create", "Fix login", "-t", "bug", "-p", "1", "-l", "auth,urgent"], "path": "stdlib/create", "arguments": {"type": "bug", "priority": 1, "labels": ["auth", "urgent"], "title": "Fix login", "waitsForGate": "all-children"}}
-{"argv": ["create", "--title", "Fix login", "-d", "Users cannot log in", "--assignee", "alice"], "path": "stdlib/create", "arguments": {"title": "Fix login", "description": "Users cannot log in", "assignee": "alice", "priority": 2, "type": "task", "waitsForGate": "all-children"}}
-{"argv": ["create", "Docs", "--body", "via an alias"], "path": "stdlib/create", "arguments": {"description": "via an alias", "title": "Docs", "priority": 2, "type": "task", "waitsForGate": "all-children"}}
-{"argv": ["new", "Spelled new"], "path": "stdlib/create", "arguments": {"title": "Spelled new", "priority": 2, "type": "task", "waitsForGate": "all-children"}}
-{"argv": ["update", "bd-1", "--status", "in_progress"], "path": "stdlib/update", "arguments": {"status": "in_progress", "refs": ["bd-1"]}}
-{"argv": ["update", "bd-1", "bd-2", "-p", "0"], "path": "stdlib/update", "arguments": {"priority": 0, "refs": ["bd-1", "bd-2"]}}
-{"argv": ["update", "bd-1", "--message", "alias of description"], "path": "stdlib/update", "arguments": {"description": "alias of description", "refs": ["bd-1"]}}
-{"argv": ["update", "bd-1", "--claim"], "path": "issue/claim", "arguments": {"ref": "bd-1"}}
+{"argv": ["create", "Fix login"], "path": "issue/create", "arguments": {"type": "issue/Task", "title": "Fix login", "priority": 2, "waitsForGate": "all-children"}}
+{"argv": ["create", "Fix login", "-t", "bug", "-p", "1", "-l", "auth,urgent"], "path": "issue/create", "arguments": {"type": "issue/Bug", "priority": 1, "labels": ["auth", "urgent"], "title": "Fix login", "waitsForGate": "all-children"}}
+{"argv": ["create", "--title", "Fix login", "-d", "Users cannot log in", "--assignee", "alice"], "path": "issue/create", "arguments": {"title": "Fix login", "description": "Users cannot log in", "assignee": "alice", "type": "issue/Task", "priority": 2, "waitsForGate": "all-children"}}
+{"argv": ["create", "Docs", "--body", "via an alias"], "path": "issue/create", "arguments": {"description": "via an alias", "type": "issue/Task", "title": "Docs", "priority": 2, "waitsForGate": "all-children"}}
+{"argv": ["new", "Spelled new"], "path": "issue/create", "arguments": {"type": "issue/Task", "title": "Spelled new", "priority": 2, "waitsForGate": "all-children"}}
+{"argv": ["update", "bd-1", "--status", "in_progress"], "path": "issue/update", "arguments": {"status": "in_progress", "refs": ["bd-1"]}}
+{"argv": ["update", "bd-1", "bd-2", "-p", "0"], "path": "issue/update", "arguments": {"priority": 0, "refs": ["bd-1", "bd-2"]}}
+{"argv": ["update", "bd-1", "--message", "alias of description"], "path": "issue/update", "arguments": {"description": "alias of description", "refs": ["bd-1"]}}
+{"argv": ["update", "bd-1", "--claim"], "path": "issue/update", "arguments": {"claim": true, "refs": ["bd-1"]}}
+{"argv": ["update", "bd-1", "bd-2", "--claim", "-p", "1"], "path": "issue/update", "arguments": {"claim": true, "priority": 1, "refs": ["bd-1", "bd-2"]}}
+{"argv": ["update", "bd-1", "--type", "bug"], "path": "issue/update", "arguments": {"type": "issue/Bug", "refs": ["bd-1"]}}
+{"argv": ["create", "bug", "Fix login", "-p", "1"], "path": "issue/create", "arguments": {"priority": 1, "type": "issue/Bug", "title": "Fix login", "waitsForGate": "all-children"}}
+{"argv": ["create", "--", "bug"], "path": "issue/create", "arguments": {"type": "issue/Task", "title": "bug", "priority": 2, "waitsForGate": "all-children"}}
+{"argv": ["create", "Fix", "-t", "epic"], "path": "issue/create", "arguments": {"type": "issue/Epic", "title": "Fix", "priority": 2, "waitsForGate": "all-children"}}
+{"argv": ["create", "Typed", "--properties", "{\"priority\":1}"], "path": "issue/create", "arguments": {"body": {"priority": 1}, "type": "issue/Task", "title": "Typed", "waitsForGate": "all-children"}}
 {"argv": ["close", "bd-1"], "path": "issue/close", "arguments": {"refs": ["bd-1"]}}
 {"argv": ["close", "bd-1", "bd-2", "--reason", "done"], "path": "issue/close", "arguments": {"reason": "done", "refs": ["bd-1", "bd-2"]}}
 {"argv": ["close", "bd-1", "--resolution", "fixed"], "path": "issue/close", "arguments": {"reason": "fixed", "refs": ["bd-1"]}}
@@ -71,7 +77,7 @@
 {"argv": ["show"], "path": "stdlib/show", "arguments": {}}
 {"argv": ["list", "-p", "7"], "refused": true, "why": "--priority: `7` is not a priority: 0 (P0, the highest) to 4"}
 {"argv": ["list", "-p", "high"], "refused": true, "why": "--priority: `high` is not a priority: 0 (P0, the highest) to 4"}
-{"argv": ["create", "x", "-t", "banana"], "refused": true, "why": "--type: `banana` is not a valid IssueType; one of: bug, feature, task, epic, chore, decision, spike, story, milestone, message, molecule, gate, event"}
+{"argv": ["create", "x", "-t", "banana"], "refused": true, "why": "--type: `banana` is not a type this scope knows; types: bug, chore, decision, epic, event, feature, gate, message, milestone, molecule, spike, story, task"}
 {"argv": ["dep", "add", "bd-1", "bd-2", "-t", "sideways"], "refused": true, "why": "--type: `sideways` is not a valid DependencyType; one of: blocks, conditional-blocks, waits-for, parent-child, related, discovered-from, replies-to, relates-to, duplicates, supersedes, authored-by, assigned-to, approved-by, attests, tracks, until, caused-by, validates, delegated-from"}
 {"argv": ["list", "--stauts", "open"], "refused": true, "why": "unknown flag --stauts for `bd list`; did you mean --status?"}
 {"argv": ["list", "--label", "bug"], "refused": true, "why": "unknown flag --label: label filters are not in asdesired yet: labels are Label annotations, not an Issue property"}
@@ -80,7 +86,7 @@
 {"argv": ["dep"], "refused": true, "why": "`bd dep` needs a subcommand: `dep add`, `dep count`, `dep cycles`, `dep list`, `dep relate`, `dep remove`, `dep rm`, `dep tree`, `dep unrelate`"}
 {"argv": ["assign", "bd-1"], "refused": true, "why": "missing `assignee` (usage: bd assign <ref> <assignee> [flags])"}
 {"argv": ["close"], "path": "issue/close", "arguments": {}}
-{"argv": ["update", "bd-1", "--claim", "--status", "open", "--no-such-flag"], "refused": true, "why": "unknown flag --status for `bd update`"}
+{"argv": ["update", "bd-1", "--claim", "--status", "open", "--no-such-flag"], "refused": true, "why": "unknown flag --no-such-flag for `bd update`"}
 {"argv": ["list", "--due-before", "2026-12-24"], "path": "stdlib/list", "arguments": {"where": {"kind": "cond", "condition": {"kind": "compare", "field": ["body", "dueAt"], "op": "lt", "value": "2026-12-24T00:00:00Z"}}, "limit": 50}, "convention": true}
 {"argv": ["heartbeat", "bd-1", "--ttl", "30m"], "path": "issue/heartbeat", "arguments": {"ttl": "PT30M", "ref": "bd-1"}, "convention": true}
 {"argv": ["defer", "bd-1", "--until", "+2d"], "path": "issue/defer", "arguments": {"until": "<now + 2 days, RFC 3339>", "refs": ["bd-1"]}, "convention": true}

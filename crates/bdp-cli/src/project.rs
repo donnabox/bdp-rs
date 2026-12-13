@@ -74,6 +74,8 @@ struct Param {
     ty: Value,
     required: bool,
     hints: Value,
+    /// The record property this parameter sets: `metadata.bdp.property`, else its own name.
+    property: String,
 }
 
 #[derive(Debug, Clone)]
@@ -165,8 +167,11 @@ impl Catalog {
                         .map(|ps| {
                             ps.iter()
                                 .filter_map(|p| {
+                                    let name = p["name"].as_str()?.to_string();
+                                    let property = p.pointer("/metadata/bdp/property").and_then(Value::as_str);
                                     Some(Param {
-                                        name: p["name"].as_str()?.to_string(),
+                                        property: property.map_or_else(|| name.clone(), str::to_string),
+                                        name,
                                         ty: p["type"].clone(),
                                         required: p["required"].as_bool().unwrap_or(false),
                                         hints: cli_of(p.get("metadata")),
@@ -548,9 +553,16 @@ impl Catalog {
             given.push(p);
         }
 
-        // Defaults, typed by the parameter's own type; then what is still missing.
+        // Defaults, typed by the parameter's own type; then what is still missing. A typed
+        // parameter's default yields to the same member of the open record (`body` on create, `set`
+        // on update): asdesired "Type-owned writes".
+        let open: Vec<String> = ["body", "set"]
+            .iter()
+            .filter_map(|k| args.get(*k)?.as_object())
+            .flat_map(|o| o.keys().cloned())
+            .collect();
         for p in &op.params {
-            if given.contains(&p.name) {
+            if given.contains(&p.name) || open.contains(&p.property) {
                 continue;
             }
             if let Some(d) = p.hints.get("default") {

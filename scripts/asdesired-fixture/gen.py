@@ -160,8 +160,9 @@ def operation(c):
         if "required" in p:
             d["required"] = p["required"]
         pcli = p.get("metadata", {}).get("extern", {}).get("cli") or phints.get(p["name"])
-        if pcli:
-            d["metadata"] = meta(pcli)
+        pmeta = {k: v for k, v in p.get("metadata", {}).items() if k != "extern"}  # e.g. bdp.property
+        if pcli or pmeta:
+            d["metadata"] = {**pmeta, **(meta(pcli) or {})}
         if p.get("about"):
             d["about"] = p["about"]
         params.append(d)

@@ -3,7 +3,7 @@
 //! `fixtures/asdesired/members.json` is the asdesired package (gastownhall/bdp#871) lowered from
 //! its generated catalog to the member beads `stdlib/reflect` answers
 //! (`scripts/asdesired-fixture/gen.py`; `fixtures/asdesired/SOURCE.md` names the commits).
-//! `fixtures/asdesired/cases.jsonl` is the projection corpus from donnabox/beads#392: 87 command
+//! `fixtures/asdesired/cases.jsonl` is the projection corpus from donnabox/beads#392: 93 command
 //! lines, each with the exact call the generated-catalog client (`asdesired-cli/bd`) makes, or its
 //! refusal.
 //!
@@ -40,50 +40,8 @@ const KNOWN: &[(&str, &str)] = &[
          prints is not a hint and stays in that client; bdp's printing flag is `--output-mode` \
          (bdp-cli §2), so bdp refuses `--json`. Not a gap.",
     ),
-    (
-        "create Fix login",
-        STALE_TYPE_DISPATCH,
-    ),
-    (
-        "create Fix login -t bug -p 1 -l auth,urgent",
-        STALE_TYPE_DISPATCH,
-    ),
-    (
-        "create --title Fix login -d Users cannot log in --assignee alice",
-        STALE_TYPE_DISPATCH,
-    ),
-    (
-        "create Docs --body via an alias",
-        STALE_TYPE_DISPATCH,
-    ),
-    (
-        "new Spelled new",
-        STALE_TYPE_DISPATCH,
-    ),
-    (
-        "update bd-1 --status in_progress",
-        STALE_TYPE_DISPATCH,
-    ),
-    (
-        "update bd-1 bd-2 -p 0",
-        STALE_TYPE_DISPATCH,
-    ),
-    (
-        "update bd-1 --message alias of description",
-        STALE_TYPE_DISPATCH,
-    ),
-    (
-        "update bd-1 --claim",
-        STALE_TYPE_DISPATCH,
-    ),
 ];
 
-/// The corpus's `create`/`update` cases predate type dispatch (gastownhall/bdp#871 at 7c978836,
-/// asdesired "At the CLI: the type is the subcommand"); its open question 5 says they still
-/// describe the pre-12-12 signatures until the G5 hint is spelled. bdp-rs dispatches as the spec
-/// now says (to `issue/create`, `issue/update`); the regenerated corpus on donnabox/beads#392
-/// takes these out.
-const STALE_TYPE_DISPATCH: &str = "corpus predates type dispatch (bdp#871 7c978836, G5 open)";
 
 fn fixture(name: &str) -> String {
     let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/asdesired").join(name);
