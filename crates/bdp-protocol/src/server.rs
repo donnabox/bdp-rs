@@ -311,8 +311,31 @@ impl<S: BdpScope> Server<S> {
         }
         let caused_by = obj.get("causedBy").and_then(serde_json::Value::as_str).map(str::to_string);
 
-        let reply = if is_reflect {
-            match crate::reflect::answer(&self.scope.operations(), &self.scope.types(), &req.body) {
+        let reply = if let Some(member) = crate::stdlib::served(op) {
+            // The scope answers a stdlib operation it implements itself; else the binding does.
+            let rid = resource_id_from(op, None);
+            let request = p::Request(p::RawJson(bytes::Bytes::copy_from_slice(&req.body)));
+            match self.scope.call(&rid, request).await {
+                Ok(res) if !res.not_implemented && res.value.is_some() => res.value.expect("checked"),
+                Ok(_) | Err(p::BdpError::NotFound(_)) => {
+                    let base = self.scope_base(req);
+                    match crate::stdlib::answer(&self.scope, &base, member, &req.body).await {
+                        Ok(o) => p::CallReply::bare(o),
+                        Err(f) => return problem_response(&f.0),
+                    }
+                }
+                Err(e) => return problem_response(&e),
+            }
+        } else if is_reflect {
+            // The scope's operations, then the stdlib operations this binding answers for every
+            // scope (crate::stdlib), each left out where the scope declares one of the same name.
+            let mut ops = self.scope.operations();
+            let stdlib: Vec<p::OperationDecl> = crate::stdlib::members()
+                .into_iter()
+                .filter(|m| !ops.iter().any(|d| d.member_name == m.member_name))
+                .collect();
+            ops.extend(stdlib);
+            match crate::reflect::answer(&ops, &self.scope.types(), &req.body) {
                 // Reflect carries no correlation of its own; this binding mints `callId`/`cause`.
                 Ok(o) => p::CallReply::bare(o),
                 Err(e) => return problem_response(&e),

@@ -74,14 +74,15 @@ fn raw(s: &'static str) -> p::RawJson {
     p::RawJson(Bytes::from_static(s.as_bytes()))
 }
 
+/// The stdlib package's authority, which every binding-served stdlib member carries.
+pub fn stdlib_authority() -> p::ResourceId {
+    p::ResourceId { scope: p::Scope::Web, id: p::Id(STDLIB_AUTHORITY_URL.into()), rev: None }
+}
+
 /// Reflect's own member, listed first in every unfiltered answer.
 pub fn reflect_decl() -> p::OperationDecl {
     p::OperationDecl {
-        package_authority: Some(p::ResourceId {
-            scope: p::Scope::Web,
-            id: p::Id(STDLIB_AUTHORITY_URL.into()),
-            rev: None,
-        }),
+        package_authority: Some(stdlib_authority()),
         member_name: REFLECT_MEMBER.to_string(),
         parameters: vec![
             p::ParameterDecl {

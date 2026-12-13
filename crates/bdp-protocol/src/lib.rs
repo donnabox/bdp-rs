@@ -56,6 +56,7 @@ pub mod http;
 pub mod reflect;
 pub mod route;
 pub mod server;
+pub mod stdlib;
 pub mod wire;
 #[cfg(feature = "testing")]
 pub mod testing;
