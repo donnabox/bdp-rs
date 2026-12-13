@@ -130,6 +130,13 @@ pub fn dashed(segment: &str) -> String {
     out
 }
 
+/// Core §2.1: a type path kebab-cases each segment of the declared name (`issue/Task` is
+/// `issue/task`). Types are keyed, compared and sent in this form, whichever form `reflect` served
+/// or a hint (`filters.from: "issue/Issue"`, a source reference) names.
+pub fn type_path(name: &str) -> String {
+    name.split('/').map(dashed).collect::<Vec<_>>().join("/")
+}
+
 /// bdp-cli §6.2: the command is the path without its package, each segment lowered.
 pub fn derived_words(path: &str) -> Vec<String> {
     path.split('/').skip(1).filter(|s| !s.is_empty()).map(dashed).collect()
@@ -198,19 +205,20 @@ impl Catalog {
                                 .collect()
                         })
                         .unwrap_or_default();
-                    c.types.insert(path.to_string(), props);
+                    let path = type_path(path);
+                    c.types.insert(path.clone(), props);
                     let sup = body["supertypes"].as_array().into_iter().flatten();
-                    let sup = sup.filter_map(|t| t.as_str().or_else(|| t["type"].as_str())).map(str::to_string);
+                    let sup = sup.filter_map(|t| t.as_str().or_else(|| t["type"].as_str())).map(type_path);
                     let mut sup: Vec<String> = sup.collect();
                     // A service that resolves no chain answers `supertypes: []` and keeps the
                     // declared parent; ancestors() then follows `refines` type by type.
                     if sup.is_empty() {
-                        sup.extend(body["refines"]["type"].as_str().or(body["refines"].as_str()).map(str::to_string));
+                        sup.extend(body["refines"]["type"].as_str().or(body["refines"].as_str()).map(type_path));
                     }
-                    c.supertypes.insert(path.to_string(), sup);
+                    c.supertypes.insert(path.clone(), sup);
                     if let Some(reg) = m.pointer("/metadata/bdp").and_then(Value::as_object) {
                         let reg = reg.iter().filter_map(|(verb, op)| Some((verb.clone(), op.as_str()?.to_string())));
-                        c.registrations.insert(path.to_string(), reg.collect());
+                        c.registrations.insert(path, reg.collect());
                     }
                 }
                 _ => {}
@@ -262,7 +270,7 @@ impl Catalog {
 
     /// The scope's default type (bdp-cli §6.2), for a create that names none.
     pub fn with_default_type(mut self, ty: Option<String>) -> Self {
-        self.default_type = ty;
+        self.default_type = ty.as_deref().map(type_path);
         self
     }
 
@@ -289,8 +297,8 @@ impl Catalog {
     /// A type word (`task`, the last segment dashed, bdp-cli §6.2) or path, to the type's path;
     /// `None` when it names no type the scope knows.
     fn resolve_type(&self, word: &str) -> Result<Option<String>, Refusal> {
-        if self.types.contains_key(word) {
-            return Ok(Some(word.to_string()));
+        if word.contains('/') && self.types.contains_key(&type_path(word)) {
+            return Ok(Some(type_path(word)));
         }
         let mut hits: Vec<&String> =
             self.types.keys().filter(|p| p.rsplit('/').next().map(dashed).as_deref() == Some(word)).collect();
@@ -611,7 +619,7 @@ impl Catalog {
             }
             let h = &p.hints;
             if let Some(from) = h.pointer("/filters/from").and_then(Value::as_str) {
-                let props = self.types.get(from).ok_or_else(|| {
+                let props = self.types.get(&type_path(from)).ok_or_else(|| {
                     Refusal(format!("{}: `{}` takes its filter flags from {from}, which reflect did not serve", op.path, p.name))
                 })?;
                 for prop in props {

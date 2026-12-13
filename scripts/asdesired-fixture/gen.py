@@ -219,7 +219,7 @@ for t in ISSUE.get("types", []):
     if reg and not t.get("metadata", {}).get("bdp"):
         GAPS.append(f"issue/{t['type']}: registrations {reg} (bdp.create/bdp.update) not in the catalog")
     members.append(beadtype(ISSUE["pack"], t, [], {"bdp": reg} if reg else None))
-# The issue subtypes, one per `IssueType` word (`bug` is `issue/Bug`); each refines `issue/Issue`.
+# The issue subtypes, one per `IssueType` word (`bug` is declared `issue/Bug`, type path `issue/bug`); each refines `issue/Issue`.
 # The catalog exports only `Issue`, so a client could resolve no type word.
 known = {t["type"] for t in ISSUE.get("types", [])}
 words = issue_type_words()
