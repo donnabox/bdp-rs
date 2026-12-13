@@ -22,7 +22,7 @@ use bdp_cli::project::Catalog;
 use bdp_primitives::BdpScope;
 use bdp_protocol::testing::MembersScope;
 use bdp_protocol::Server;
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 
 /// The differences between the two clients, each a decision or a filed gap. `argv` as joined by
 /// spaces; the reason says which client is right, or that the spec has not ruled.
@@ -40,7 +40,50 @@ const KNOWN: &[(&str, &str)] = &[
          prints is not a hint and stays in that client; bdp's printing flag is `--output-mode` \
          (bdp-cli §2), so bdp refuses `--json`. Not a gap.",
     ),
+    (
+        "create Fix login",
+        STALE_TYPE_DISPATCH,
+    ),
+    (
+        "create Fix login -t bug -p 1 -l auth,urgent",
+        STALE_TYPE_DISPATCH,
+    ),
+    (
+        "create --title Fix login -d Users cannot log in --assignee alice",
+        STALE_TYPE_DISPATCH,
+    ),
+    (
+        "create Docs --body via an alias",
+        STALE_TYPE_DISPATCH,
+    ),
+    (
+        "new Spelled new",
+        STALE_TYPE_DISPATCH,
+    ),
+    (
+        "update bd-1 --status in_progress",
+        STALE_TYPE_DISPATCH,
+    ),
+    (
+        "update bd-1 bd-2 -p 0",
+        STALE_TYPE_DISPATCH,
+    ),
+    (
+        "update bd-1 --message alias of description",
+        STALE_TYPE_DISPATCH,
+    ),
+    (
+        "update bd-1 --claim",
+        STALE_TYPE_DISPATCH,
+    ),
 ];
+
+/// The corpus's `create`/`update` cases predate type dispatch (gastownhall/bdp#871 at 7c978836,
+/// asdesired "At the CLI: the type is the subcommand"); its open question 5 says they still
+/// describe the pre-12-12 signatures until the G5 hint is spelled. bdp-rs dispatches as the spec
+/// now says (to `issue/create`, `issue/update`); the regenerated corpus on donnabox/beads#392
+/// takes these out.
+const STALE_TYPE_DISPATCH: &str = "corpus predates type dispatch (bdp#871 7c978836, G5 open)";
 
 fn fixture(name: &str) -> String {
     let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/asdesired").join(name);
@@ -99,7 +142,10 @@ fn the_asdesired_corpus_projects_from_reflect_alone() {
     // The catalog comes from reflect, over the wire, and nothing else.
     let reply = ok_json(&bdp(&home, &["call".into(), "sys/packages/stdlib/reflect".into()]), "reflect");
     let reflected = reply["outcome"]["value"].clone();
-    let catalog = Catalog::from_members(&reflected).unwrap_or_else(|e| panic!("the reflected package: {e}"));
+    // bd's workspaces set the scope's defaultType to issue/Task (asdesired, bdp-cli §6.2).
+    let catalog = Catalog::from_members(&reflected)
+        .unwrap_or_else(|e| panic!("the reflected package: {e}"))
+        .with_default_type(Some("issue/Task".into()));
 
     let mut diffs: Vec<(String, String)> = Vec::new();
     let mut report = Vec::new();
@@ -159,4 +205,33 @@ fn the_asdesired_corpus_projects_from_reflect_alone() {
         unexplained.iter().map(|(k, d)| format!("  {k}  -> {d}")).collect::<Vec<_>>().join("\n"),
         stale.len()
     );
+}
+
+/// Type dispatch (asdesired "At the CLI: the type is the subcommand"), on the fixture's members
+/// directly: a type word picks its registered create, an issue-only flag picks `issue/update`.
+#[test]
+fn type_dispatch_follows_registrations() {
+    let members: Value = serde_json::from_str(&fixture("members.json")).unwrap();
+    let catalog = Catalog::from_members(&members).unwrap().with_default_type(Some("issue/Task".into()));
+    let run = |line: &str| -> Value {
+        let argv: Vec<String> = line.split(' ').map(str::to_string).collect();
+        match catalog.parse(&argv) {
+            Ok(c) => json!({ "path": c.path, "arguments": c.arguments }),
+            Err(e) => json!({ "refused": e.0 }),
+        }
+    };
+    for (line, want) in [
+        ("create Fix", json!({"path": "issue/create", "arguments": {"title": "Fix", "type": "issue/Task", "priority": 2, "waitsForGate": "all-children"}})),
+        ("create bug Fix -p 1", json!({"path": "issue/create", "arguments": {"title": "Fix", "type": "issue/Bug", "priority": 1, "waitsForGate": "all-children"}})),
+        ("create -- bug", json!({"path": "issue/create", "arguments": {"title": "bug", "type": "issue/Task", "priority": 2, "waitsForGate": "all-children"}})),
+        ("create Fix -t epic", json!({"path": "issue/create", "arguments": {"title": "Fix", "type": "issue/Epic", "priority": 2, "waitsForGate": "all-children"}})),
+        ("update bd-1 bd-2", json!({"path": "stdlib/update", "arguments": {"refs": ["bd-1", "bd-2"]}})),
+        ("update bd-1 --claim -p 1", json!({"path": "issue/update", "arguments": {"refs": ["bd-1"], "claim": true, "priority": 1}})),
+        ("update bd-1 --type bug", json!({"path": "issue/update", "arguments": {"refs": ["bd-1"], "type": "issue/Bug"}})),
+    ] {
+        assert_eq!(run(line), want, "{line}");
+    }
+    let bare = Catalog::from_members(&members).unwrap();
+    let argv: Vec<String> = ["create", "Fix"].map(String::from).to_vec();
+    assert!(bare.parse(&argv).unwrap_err().0.contains("needs a type"), "no defaultType refuses");
 }

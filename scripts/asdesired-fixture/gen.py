@@ -48,6 +48,11 @@ SCHEMA = {
 }
 
 
+def issue_type_words():
+    d = SCHEMA["issue"].get("IssueType") or SCHEMA["asdesired"].get("IssueType") or {}
+    return d.get("enum") or [o.get("const") for o in d.get("oneOf", []) if "const" in o]
+
+
 def json_type(bundle, name):
     return {"kind": "json-type",
             "jsonSchema": {"kind": "url", "url": RAW.format(COMMIT, bundle)},
@@ -142,6 +147,7 @@ def bead(kind, member_id, body, metadata):
 
 def operation(c):
     h = dict(c["metadata"].get("extern", {}).get("cli", {}))
+    # #922: each parameter carries its own hints; the folded op-level map is the older layout.
     phints = h.pop("parameters", {})
     h.pop("mount", None)
     if h.get("name") == words(c["path"]):
@@ -153,12 +159,15 @@ def operation(c):
         d = {"name": p["name"], "type": lower(p["type"])}
         if "required" in p:
             d["required"] = p["required"]
-        if p["name"] in phints:
-            d["metadata"] = meta(phints[p["name"]])
+        pcli = p.get("metadata", {}).get("extern", {}).get("cli") or phints.get(p["name"])
+        if pcli:
+            d["metadata"] = meta(pcli)
+        if p.get("about"):
+            d["about"] = p["about"]
         params.append(d)
     body = {"memberName": c["path"], "signature": {"parameters": params}}
-    if c.get("summary"):
-        body["about"] = c["summary"]
+    if c.get("about") or c.get("summary"):
+        body["about"] = c.get("about") or c["summary"]
     for k in ("pure", "safe", "idempotent", "atomic"):
         if k in c:
             body[k] = c[k]
@@ -166,9 +175,13 @@ def operation(c):
     return bead("operation", c["path"], body, meta(h))
 
 
-def beadtype(pack, t):
-    hints = t["metadata"]["extern"]["cli"].get("properties", {})
-    d = SCHEMA["issue"][t["type"]]
+def beadtype(pack, t, supertypes, metadata):
+    # #922: a type lists its properties, each with its own hints; older catalogs fold them into
+    # the type's `metadata.extern.cli.properties`.
+    hints = {q["name"]: q["metadata"]["extern"]["cli"] for q in t.get("properties", [])
+             if q.get("metadata", {}).get("extern", {}).get("cli")}
+    hints = hints or t.get("metadata", {}).get("extern", {}).get("cli", {}).get("properties", {})
+    d = SCHEMA["issue"].get(t["type"], {"properties": {}})
     required = set(d.get("required", []))
     props = []
     for name, ps in d["properties"].items():
@@ -179,13 +192,47 @@ def beadtype(pack, t):
     path = f"{pack}/{t['type']}"
     body = {"memberName": path, "bodySchema": {"kind": "record", "properties": props, "open": False},
             "supertypes": []}
-    return bead("beadtype", path, body, None)
+    # A declared type names its parent (`refines`); the service computes `supertypes` from it.
+    if supertypes:
+        body["refines"] = {"type": supertypes[0]}
+    return bead("beadtype", path, body, metadata)
+
+
+# GAPS: what a scope's `reflect` would answer that the generated catalog does not carry, filled
+# here from the spec so the client is tested on the real carriers. Each is printed, so a sync run
+# says what the catalog is missing.
+GAPS = []
+
+# asdesired.lumen.md "Type-owned writes": a type's `bdp.create`/`bdp.update` metadata names its
+# registered writes, and `reflect` reports them with the type. The catalog exports no type metadata.
+REGISTRATIONS = {"Issue": {"create": "issue/create", "update": "issue/update"}}
+
+
+def word_type(w):
+    return w[0].upper() + w[1:]
 
 
 members = [operation(c) for c in CATALOG["callables"]]
-members += [beadtype(ISSUE["pack"], t) for t in ISSUE.get("types", [])]
+for t in ISSUE.get("types", []):
+    reg = REGISTRATIONS.get(t["type"])
+    if reg and not t.get("metadata", {}).get("bdp"):
+        GAPS.append(f"issue/{t['type']}: registrations {reg} (bdp.create/bdp.update) not in the catalog")
+    members.append(beadtype(ISSUE["pack"], t, [], {"bdp": reg} if reg else None))
+# The issue subtypes, one per `IssueType` word (`bug` is `issue/Bug`); each refines `issue/Issue`.
+# The catalog exports only `Issue`, so a client could resolve no type word.
+known = {t["type"] for t in ISSUE.get("types", [])}
+words = issue_type_words()
+if not words:
+    sys.exit("no IssueType enum in the issue or asdesired schema bundle")
+missing = [word_type(w) for w in words if word_type(w) not in known]
+if missing:
+    GAPS.append(f"issue subtypes not in the catalog: {', '.join(missing)}")
+for name in missing:
+    members.append(beadtype(ISSUE["pack"], {"type": name, "properties": []}, ["issue/Issue"], None))
 os.makedirs(OUT, exist_ok=True)
 with open(os.path.join(OUT, "members.json"), "w", encoding="utf-8") as f:
     json.dump(members, f, indent=1, ensure_ascii=False)
     f.write("\n")
 print(f"{len(members)} members -> {OUT}/members.json")
+for g in GAPS:
+    print(f"GAP  {g}")

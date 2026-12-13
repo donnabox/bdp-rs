@@ -103,6 +103,13 @@ pub struct Catalog {
     modes: HashMap<String, Vec<(String, usize)>>,
     /// A type's path, and its record properties.
     types: HashMap<String, Vec<Prop>>,
+    /// A type's path, and its ancestors nearest first (BeadType `supertypes`).
+    supertypes: HashMap<String, Vec<String>>,
+    /// A type's path, and the operation it registers for each write verb (`metadata.bdp.create`).
+    registrations: HashMap<String, BTreeMap<String, String>>,
+    /// The scope's `defaultType`, or `$BDP_DEFAULT_TYPE` (bdp-cli §6.2): the type of a create that
+    /// names none. A package never supplies one.
+    default_type: Option<String>,
 }
 
 fn cli_of(metadata: Option<&Value>) -> Value {
@@ -187,6 +194,19 @@ impl Catalog {
                         })
                         .unwrap_or_default();
                     c.types.insert(path.to_string(), props);
+                    let sup = body["supertypes"].as_array().into_iter().flatten();
+                    let sup = sup.filter_map(|t| t.as_str().or_else(|| t["type"].as_str())).map(str::to_string);
+                    let mut sup: Vec<String> = sup.collect();
+                    // A service that resolves no chain answers `supertypes: []` and keeps the
+                    // declared parent; ancestors() then follows `refines` type by type.
+                    if sup.is_empty() {
+                        sup.extend(body["refines"]["type"].as_str().or(body["refines"].as_str()).map(str::to_string));
+                    }
+                    c.supertypes.insert(path.to_string(), sup);
+                    if let Some(reg) = m.pointer("/metadata/bdp").and_then(Value::as_object) {
+                        let reg = reg.iter().filter_map(|(verb, op)| Some((verb.clone(), op.as_str()?.to_string())));
+                        c.registrations.insert(path.to_string(), reg.collect());
+                    }
                 }
                 _ => {}
             }
@@ -235,11 +255,123 @@ impl Catalog {
             .collect()
     }
 
+    /// The scope's default type (bdp-cli §6.2), for a create that names none.
+    pub fn with_default_type(mut self, ty: Option<String>) -> Self {
+        self.default_type = ty;
+        self
+    }
+
     /// The call `argv` (the words after the client's own name) makes, or why it makes none.
     pub fn parse(&self, argv: &[String]) -> Result<Call, Refusal> {
         let (words, op, rest) = self.find(argv)?;
         let mut notes = Vec::new();
-        self.parse_op(&words, op, rest, &mut notes, true)
+        // Type dispatch (asdesired "At the CLI: the type is the subcommand"). Its CLI hint is
+        // unruled (G5), so the generic writes are recognized by path until it is.
+        let mut call = match self.ops[op].path.as_str() {
+            "stdlib/create" => self.dispatch_create(&words, op, rest, &mut notes)?,
+            "stdlib/update" => self.dispatch_update(&words, op, rest, &mut notes)?,
+            _ => self.parse_op(&words, op, rest, &mut notes, true)?,
+        };
+        if let Some(word) = call.arguments.get("type").and_then(Value::as_str) {
+            if let Some(path) = self.resolve_type(word)? {
+                call.arguments.insert("type".into(), Value::String(path));
+            }
+        }
+        call.notes.extend(notes);
+        Ok(call)
+    }
+
+    /// A type word (`task`, the last segment dashed, bdp-cli §6.2) or path, to the type's path;
+    /// `None` when it names no type the scope knows.
+    fn resolve_type(&self, word: &str) -> Result<Option<String>, Refusal> {
+        if self.types.contains_key(word) {
+            return Ok(Some(word.to_string()));
+        }
+        let mut hits: Vec<&String> =
+            self.types.keys().filter(|p| p.rsplit('/').next().map(dashed).as_deref() == Some(word)).collect();
+        hits.sort();
+        match hits.as_slice() {
+            [] => Ok(None),
+            [one] => Ok(Some((*one).clone())),
+            many => {
+                let many: Vec<&str> = many.iter().map(|p| p.as_str()).collect();
+                refuse(format!("type word `{word}` names {}; give a type path", many.join(" and ")))
+            }
+        }
+    }
+
+    /// `ty` and its ancestors, nearest first: each type's `supertypes`, or its `refines` parent
+    /// followed upward. A cycle stops at the first repeat.
+    fn ancestors(&self, ty: &str) -> Vec<String> {
+        let mut out = vec![ty.to_string()];
+        let mut k = 0;
+        while k < out.len() {
+            for t in self.supertypes.get(&out[k]).into_iter().flatten() {
+                if !out.contains(t) {
+                    out.push(t.clone());
+                }
+            }
+            k += 1;
+        }
+        out
+    }
+
+    /// The operation `ty` registers for `verb`: its own, else its nearest supertype's.
+    fn registered(&self, ty: &str, verb: &str) -> Option<usize> {
+        let path = self.ancestors(ty).iter().find_map(|t| self.registrations.get(t)?.get(verb))?;
+        self.ops.iter().position(|o| &o.path == path)
+    }
+
+    /// `create [<type>] …`: a first argument that names a type is the type, else the default type;
+    /// the type's registered create takes the rest, else `stdlib/create` does.
+    fn dispatch_create(&self, cmd: &str, generic: usize, argv: &[String], notes: &mut Vec<String>) -> Result<Call, Refusal> {
+        let named = match argv.first() {
+            Some(w) if !w.starts_with('-') => self.resolve_type(w)?,
+            _ => None,
+        };
+        let flagged = argv.iter().position(|t| t == "--type" || t == "-t").and_then(|k| argv.get(k + 1));
+        let flagged = flagged.cloned().or_else(|| argv.iter().find_map(|t| t.strip_prefix("--type=").map(str::to_string)));
+        let (ty, rest) = match (&named, flagged) {
+            (Some(t), _) => (t.clone(), &argv[1..]),
+            (None, Some(w)) => (self.resolve_type(&w)?.unwrap_or(w), argv),
+            (None, None) => match &self.default_type {
+                Some(t) => {
+                    notes.push(format!("no type named: the scope's default type {t}"));
+                    (t.clone(), argv)
+                }
+                None => return refuse(format!("`{cmd}` needs a type: name one, or set the scope's defaultType")),
+            },
+        };
+        match self.registered(&ty, "create") {
+            Some(reg) => {
+                notes.push(format!("{ty} registers {}", self.ops[reg].path));
+                let mut call = self.parse_op(cmd, reg, rest, notes, true)?;
+                call.arguments.entry("type").or_insert(Value::String(ty));
+                Ok(call)
+            }
+            None => {
+                let mut with_type = vec![ty];
+                with_type.extend(rest.iter().cloned());
+                self.parse_op(cmd, generic, &with_type, notes, true)
+            }
+        }
+    }
+
+    /// `update <ids> …`: with only `stdlib/update`'s flags, the generic update (each ref gets its
+    /// own type's); with a flag only the default type's registered update has, that operation.
+    fn dispatch_update(&self, cmd: &str, generic: usize, argv: &[String], notes: &mut Vec<String>) -> Result<Call, Refusal> {
+        let err = match self.parse_op(cmd, generic, argv, notes, true) {
+            Ok(call) => return Ok(call),
+            Err(e) => e,
+        };
+        let reg = self.default_type.as_deref().and_then(|t| self.registered(t, "update"));
+        match reg {
+            Some(reg) if err.0.starts_with("unknown flag") || err.0.starts_with("unknown short flag") => {
+                notes.push(format!("a flag only {} has: it is called", self.ops[reg].path));
+                self.parse_op(cmd, reg, argv, notes, true)
+            }
+            _ => Err(err),
+        }
     }
 
     fn find<'a>(&self, argv: &'a [String]) -> Result<(String, usize, &'a [String]), Refusal> {
