@@ -100,10 +100,10 @@ fn the_asdesired_corpus_projects_from_reflect_alone() {
     // The catalog comes from reflect, over the wire, and nothing else.
     let reply = ok_json(&bdp(&home, &["call".into(), "sys/packages/stdlib/reflect".into()]), "reflect");
     let reflected = reply["outcome"]["value"].clone();
-    // bd's workspaces set the scope's defaultType to issue/Task (asdesired, bdp-cli §6.2).
+    // bd's workspaces set the scope's defaultType to issue/task (asdesired, bdp-cli §6.2).
     let catalog = Catalog::from_members(&reflected)
         .unwrap_or_else(|e| panic!("the reflected package: {e}"))
-        .with_default_type(Some("issue/Task".into()));
+        .with_default_type(Some("issue/task".into()));
 
     let mut diffs: Vec<(String, String)> = Vec::new();
     let mut report = Vec::new();
@@ -170,7 +170,7 @@ fn the_asdesired_corpus_projects_from_reflect_alone() {
 #[test]
 fn type_dispatch_follows_registrations() {
     let members: Value = serde_json::from_str(&fixture("members.json")).unwrap();
-    let catalog = Catalog::from_members(&members).unwrap().with_default_type(Some("issue/Task".into()));
+    let catalog = Catalog::from_members(&members).unwrap().with_default_type(Some("issue/task".into()));
     let run = |line: &str| -> Value {
         let argv: Vec<String> = line.split(' ').map(str::to_string).collect();
         match catalog.parse(&argv) {
@@ -179,13 +179,13 @@ fn type_dispatch_follows_registrations() {
         }
     };
     for (line, want) in [
-        ("create Fix", json!({"path": "issue/create", "arguments": {"title": "Fix", "type": "issue/Task", "priority": 2, "waitsForGate": "all-children"}})),
-        ("create bug Fix -p 1", json!({"path": "issue/create", "arguments": {"title": "Fix", "type": "issue/Bug", "priority": 1, "waitsForGate": "all-children"}})),
-        ("create -- bug", json!({"path": "issue/create", "arguments": {"title": "bug", "type": "issue/Task", "priority": 2, "waitsForGate": "all-children"}})),
-        ("create Fix -t epic", json!({"path": "issue/create", "arguments": {"title": "Fix", "type": "issue/Epic", "priority": 2, "waitsForGate": "all-children"}})),
+        ("create Fix", json!({"path": "issue/create", "arguments": {"title": "Fix", "type": "issue/task", "priority": 2, "waitsForGate": "all-children"}})),
+        ("create bug Fix -p 1", json!({"path": "issue/create", "arguments": {"title": "Fix", "type": "issue/bug", "priority": 1, "waitsForGate": "all-children"}})),
+        ("create -- bug", json!({"path": "issue/create", "arguments": {"title": "bug", "type": "issue/task", "priority": 2, "waitsForGate": "all-children"}})),
+        ("create Fix -t epic", json!({"path": "issue/create", "arguments": {"title": "Fix", "type": "issue/epic", "priority": 2, "waitsForGate": "all-children"}})),
         ("update bd-1 bd-2", json!({"path": "stdlib/update", "arguments": {"refs": ["bd-1", "bd-2"]}})),
         ("update bd-1 --claim -p 1", json!({"path": "issue/update", "arguments": {"refs": ["bd-1"], "claim": true, "priority": 1}})),
-        ("update bd-1 --type bug", json!({"path": "issue/update", "arguments": {"refs": ["bd-1"], "type": "issue/Bug"}})),
+        ("update bd-1 --type bug", json!({"path": "issue/update", "arguments": {"refs": ["bd-1"], "type": "issue/bug"}})),
     ] {
         assert_eq!(run(line), want, "{line}");
     }

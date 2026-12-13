@@ -14,21 +14,21 @@
 {"argv": ["count"], "path": "stdlib/count", "arguments": {}}
 {"argv": ["count", "--group-by", "status"], "path": "stdlib/count", "arguments": {"groupBy": ["body", "status"]}}
 {"argv": ["count", "--status", "closed"], "path": "stdlib/count", "arguments": {"where": {"kind": "cond", "condition": {"kind": "compare", "field": ["body", "status"], "op": "in", "value": ["closed"]}}}}
-{"argv": ["create", "Fix login"], "path": "issue/create", "arguments": {"type": "issue/Task", "title": "Fix login", "priority": 2, "waitsForGate": "all-children"}}
-{"argv": ["create", "Fix login", "-t", "bug", "-p", "1", "-l", "auth,urgent"], "path": "issue/create", "arguments": {"type": "issue/Bug", "priority": 1, "labels": ["auth", "urgent"], "title": "Fix login", "waitsForGate": "all-children"}}
-{"argv": ["create", "--title", "Fix login", "-d", "Users cannot log in", "--assignee", "alice"], "path": "issue/create", "arguments": {"title": "Fix login", "description": "Users cannot log in", "assignee": "alice", "type": "issue/Task", "priority": 2, "waitsForGate": "all-children"}}
-{"argv": ["create", "Docs", "--body", "via an alias"], "path": "issue/create", "arguments": {"description": "via an alias", "type": "issue/Task", "title": "Docs", "priority": 2, "waitsForGate": "all-children"}}
-{"argv": ["new", "Spelled new"], "path": "issue/create", "arguments": {"type": "issue/Task", "title": "Spelled new", "priority": 2, "waitsForGate": "all-children"}}
+{"argv": ["create", "Fix login"], "path": "issue/create", "arguments": {"type": "issue/task", "title": "Fix login", "priority": 2, "waitsForGate": "all-children"}}
+{"argv": ["create", "Fix login", "-t", "bug", "-p", "1", "-l", "auth,urgent"], "path": "issue/create", "arguments": {"type": "issue/bug", "priority": 1, "labels": ["auth", "urgent"], "title": "Fix login", "waitsForGate": "all-children"}}
+{"argv": ["create", "--title", "Fix login", "-d", "Users cannot log in", "--assignee", "alice"], "path": "issue/create", "arguments": {"title": "Fix login", "description": "Users cannot log in", "assignee": "alice", "type": "issue/task", "priority": 2, "waitsForGate": "all-children"}}
+{"argv": ["create", "Docs", "--body", "via an alias"], "path": "issue/create", "arguments": {"description": "via an alias", "type": "issue/task", "title": "Docs", "priority": 2, "waitsForGate": "all-children"}}
+{"argv": ["new", "Spelled new"], "path": "issue/create", "arguments": {"type": "issue/task", "title": "Spelled new", "priority": 2, "waitsForGate": "all-children"}}
 {"argv": ["update", "bd-1", "--status", "in_progress"], "path": "issue/update", "arguments": {"status": "in_progress", "refs": ["bd-1"]}}
 {"argv": ["update", "bd-1", "bd-2", "-p", "0"], "path": "issue/update", "arguments": {"priority": 0, "refs": ["bd-1", "bd-2"]}}
 {"argv": ["update", "bd-1", "--message", "alias of description"], "path": "issue/update", "arguments": {"description": "alias of description", "refs": ["bd-1"]}}
 {"argv": ["update", "bd-1", "--claim"], "path": "issue/update", "arguments": {"claim": true, "refs": ["bd-1"]}}
 {"argv": ["update", "bd-1", "bd-2", "--claim", "-p", "1"], "path": "issue/update", "arguments": {"claim": true, "priority": 1, "refs": ["bd-1", "bd-2"]}}
-{"argv": ["update", "bd-1", "--type", "bug"], "path": "issue/update", "arguments": {"type": "issue/Bug", "refs": ["bd-1"]}}
-{"argv": ["create", "bug", "Fix login", "-p", "1"], "path": "issue/create", "arguments": {"priority": 1, "type": "issue/Bug", "title": "Fix login", "waitsForGate": "all-children"}}
-{"argv": ["create", "--", "bug"], "path": "issue/create", "arguments": {"type": "issue/Task", "title": "bug", "priority": 2, "waitsForGate": "all-children"}}
-{"argv": ["create", "Fix", "-t", "epic"], "path": "issue/create", "arguments": {"type": "issue/Epic", "title": "Fix", "priority": 2, "waitsForGate": "all-children"}}
-{"argv": ["create", "Typed", "--properties", "{\"priority\":1}"], "path": "issue/create", "arguments": {"body": {"priority": 1}, "type": "issue/Task", "title": "Typed", "waitsForGate": "all-children"}}
+{"argv": ["update", "bd-1", "--type", "bug"], "path": "issue/update", "arguments": {"type": "issue/bug", "refs": ["bd-1"]}}
+{"argv": ["create", "bug", "Fix login", "-p", "1"], "path": "issue/create", "arguments": {"priority": 1, "type": "issue/bug", "title": "Fix login", "waitsForGate": "all-children"}}
+{"argv": ["create", "--", "bug"], "path": "issue/create", "arguments": {"type": "issue/task", "title": "bug", "priority": 2, "waitsForGate": "all-children"}}
+{"argv": ["create", "Fix", "-t", "epic"], "path": "issue/create", "arguments": {"type": "issue/epic", "title": "Fix", "priority": 2, "waitsForGate": "all-children"}}
+{"argv": ["create", "Typed", "--properties", "{\"priority\":1}"], "path": "issue/create", "arguments": {"body": {"priority": 1}, "type": "issue/task", "title": "Typed", "waitsForGate": "all-children"}}
 {"argv": ["close", "bd-1"], "path": "issue/close", "arguments": {"refs": ["bd-1"]}}
 {"argv": ["close", "bd-1", "bd-2", "--reason", "done"], "path": "issue/close", "arguments": {"reason": "done", "refs": ["bd-1", "bd-2"]}}
 {"argv": ["close", "bd-1", "--resolution", "fixed"], "path": "issue/close", "arguments": {"reason": "fixed", "refs": ["bd-1"]}}
