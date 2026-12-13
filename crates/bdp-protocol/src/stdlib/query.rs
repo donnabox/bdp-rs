@@ -6,7 +6,7 @@
 use bdp_primitives as p;
 use serde_json::Value;
 
-use super::cond;
+use super::cond::{self, Hierarchy};
 use super::Fault;
 
 #[derive(Debug, Clone)]
@@ -56,11 +56,11 @@ impl QueryExpr {
         }
     }
 
-    pub fn eval(&self, doc: &Value) -> Result<bool, Fault> {
+    pub fn eval(&self, doc: &Value, types: &Hierarchy) -> Result<bool, Fault> {
         Ok(match self {
             QueryExpr::All(es) => {
                 for e in es {
-                    if !e.eval(doc)? {
+                    if !e.eval(doc, types)? {
                         return Ok(false);
                     }
                 }
@@ -68,30 +68,74 @@ impl QueryExpr {
             }
             QueryExpr::Any(es) => {
                 for e in es {
-                    if e.eval(doc)? {
+                    if e.eval(doc, types)? {
                         return Ok(true);
                     }
                 }
                 false
             }
-            QueryExpr::Not(e) => !e.eval(doc)?,
-            QueryExpr::Cond(c) => cond::eval(doc, c).map_err(Fault::unprocessable)?,
+            QueryExpr::Not(e) => !e.eval(doc, types)?,
+            QueryExpr::Cond(c) => cond::eval(doc, c, types).map_err(Fault::unprocessable)?,
         })
     }
 
-    /// The conditions ANDed at the top, which a Core `Filter` can carry as it is.
+    /// The conditions ANDed at the top, which a Core `Filter` can carry as it is. An `is-type` IS-A
+    /// is kept here: Core reads it through `supertypes`, and a backend that scans type-path
+    /// prefixes instead (bdp-rs's own, today) would drop every subtype before it is evaluated.
     pub fn pushdown(&self) -> p::Filter {
+        let ok = |c: &p::ListCondition| {
+            !matches!(c.innermost(), p::ListCondition::IsType { r#match: p::TypeMatch::IsA, .. })
+        };
         match self {
-            QueryExpr::Cond(c) => p::Filter(vec![c.clone()]),
+            QueryExpr::Cond(c) if ok(c) => p::Filter(vec![c.clone()]),
             QueryExpr::All(es) => p::Filter(
                 es.iter()
                     .filter_map(|e| match e {
-                        QueryExpr::Cond(c) => Some(c.clone()),
+                        QueryExpr::Cond(c) if ok(c) => Some(c.clone()),
                         _ => None,
                     })
                     .collect(),
             ),
             _ => p::Filter::default(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn raw(v: Value) -> p::RawJson {
+        p::RawJson(bytes::Bytes::from(serde_json::to_vec(&v).unwrap()))
+    }
+
+    fn decl(name: &str, refines: Option<&str>) -> p::TypeDecl {
+        p::TypeDecl {
+            package_authority: None,
+            member_name: name.into(),
+            about: None,
+            refines: refines.map(|r| raw(json!({ "type": r }))),
+            is_abstract: None,
+            body_schema: raw(json!({ "kind": "record", "properties": [] })),
+            metadata: None,
+            address: None,
+        }
+    }
+
+    /// core.lumen#listCondition `isType`: IS-A reads `supertypes`, not a type-path prefix.
+    #[test]
+    fn is_a_follows_refines_not_path_prefixes() {
+        let types = Hierarchy::of(&[decl("issue/Issue", None), decl("issue/Task", Some("issue/Issue")), decl("issue/SubTask", Some("issue/Task"))]);
+        assert_eq!(types.supertypes("issue/sub-task"), ["issue/task", "issue/issue"]);
+        let is = |want: &str, m: &str| {
+            QueryExpr::parse(&json!({ "kind": "cond", "condition": { "kind": "is-type", "type": { "type": want }, "match": m } }), "where").unwrap()
+        };
+        let task = json!({ "id": { "id": "a" }, "type": "issue/task", "authority": { "id": "x" }, "body": {} });
+        assert!(is("issue/issue", "is-a").eval(&task, &types).unwrap(), "a task is an issue through refines");
+        assert!(!is("issue/issue", "exact").eval(&task, &types).unwrap());
+        assert!(!is("issue", "is-a").eval(&task, &types).unwrap(), "no path-prefix match");
+        assert!(is("issue/issue", "is-a").pushdown().0.is_empty(), "IS-A is never pushed down");
+        assert_eq!(is("issue/issue", "exact").pushdown().0.len(), 1);
     }
 }

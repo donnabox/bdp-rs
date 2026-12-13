@@ -127,6 +127,22 @@ pub fn arguments(request: &[u8]) -> Result<Map<String, Value>, Fault> {
     Ok(out)
 }
 
+/// A `scope` argument must name the scope the call was sent to (asdesired "How a service answers
+/// stdlib", bdp#871 d7dfb716): absent or `null`, or this service's own scope URL. Another scope is
+/// forwarded where a service can; this binding cannot, so it refuses rather than answer for the
+/// wrong place.
+fn this_scope(v: Option<&Value>, base: &str) -> Result<(), Fault> {
+    let same = |u: &str| u.trim_end_matches('/') == base.trim_end_matches('/');
+    match v {
+        None | Some(Value::Null) => Ok(()),
+        Some(Value::String(u)) if same(u) => Ok(()),
+        Some(other) => Err(Fault::param(
+            "scope",
+            format!("{other} is not the scope this call was sent to ({base}); this service does not forward"),
+        )),
+    }
+}
+
 /// The answer, as a successful `call` outcome.
 pub fn success(v: &Value) -> p::Outcome<p::CallValue, p::Refusal> {
     let bytes = serde_json::to_vec(v).expect("a stdlib answer serializes");
@@ -145,6 +161,7 @@ pub async fn answer<S: p::BdpScope>(
     request: &[u8],
 ) -> Result<p::Outcome<p::CallValue, p::Refusal>, Fault> {
     let a = arguments(request)?;
+    this_scope(a.get("scope"), base)?;
     let ctx = ops::Ctx { scope, base, pager };
     let v = match member {
         "stdlib/show" => ctx.show(args::parse(a)?).await?,

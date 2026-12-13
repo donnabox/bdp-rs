@@ -208,6 +208,12 @@ fn exercise(name: &str, url: &str) {
     let unknown = c.call("stdlib/list", &[("select", json!({ "expand": ["nope"] }))]);
     assert!(unknown.to_string().contains("no reference this scope can expand"), "{name}: {unknown}");
 
+    // `scope` names the scope the call went to, or it is refused, never answered for elsewhere.
+    assert_eq!(c.ok("stdlib/count", &[("scope", json!(url))])["total"], 3, "{name}: its own URL");
+    assert_eq!(c.ok("stdlib/count", &[("scope", json!(null))])["total"], 3, "{name}: null");
+    let elsewhere = c.call("stdlib/count", &[("scope", json!("http://elsewhere.example"))]);
+    assert!(elsewhere.to_string().contains("not the scope this call was sent to"), "{name}: {elsewhere}");
+
     // A parameter the operation does not declare is refused, not dropped.
     let bad = c.call("stdlib/list", &[("wher", json!(null))]);
     assert_ne!(bad["outcome"]["kind"], "success", "{name}: {bad}");

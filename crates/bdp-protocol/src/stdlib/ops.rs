@@ -156,11 +156,12 @@ impl<S: BdpScope> Ctx<'_, S> {
             Some(v) => Some(QueryExpr::parse(v, "where")?),
         };
         let pushdown = expr.as_ref().map(QueryExpr::pushdown).unwrap_or_default();
+        let types = super::cond::Hierarchy::of(&self.scope.types());
         let mut docs = self.scan(&pushdown).await?;
         if let Some(e) = &expr {
             let mut kept = Vec::with_capacity(docs.len());
             for d in docs {
-                if e.eval(&d)? {
+                if e.eval(&d, &types)? {
                     kept.push(d);
                 }
             }
@@ -380,7 +381,7 @@ impl<S: BdpScope> Ctx<'_, S> {
             if dry {
                 let rev_ok = a.if_revision.as_deref().is_none_or(|want| current["id"]["rev"].as_str() == Some(want));
                 let pre_ok = match &precondition {
-                    Some(f) => super::cond::matches(&current, f).map_err(Fault::unprocessable)?,
+                    Some(f) => super::cond::matches(&current, f, &super::cond::Hierarchy::of(&self.scope.types())).map_err(Fault::unprocessable)?,
                     None => true,
                 };
                 out.push(match (rev_ok, pre_ok) {

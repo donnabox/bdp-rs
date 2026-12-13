@@ -7,22 +7,22 @@
 
 use std::cmp::Ordering;
 
-use bdp_primitives::{served_scope, CompareOp, FieldPath, Filter, ListCondition, MatchKind, TypeMatch, TypeRef};
+use bdp_primitives::{ad_hoc_can_be_a, served_scope, CompareOp, FieldPath, Filter, ListCondition, MatchKind, TypeMatch, TypeRef};
 use bdp_jsonpatch::json_equal;
 use serde_json::Value;
 
 /// `true` iff every condition holds (empty filter => everything matches). `Err` for a condition we
 /// recognize but cannot evaluate (e.g. regex, which this backend does not implement).
-pub fn matches(doc: &Value, filter: &Filter) -> Result<bool, String> {
+pub fn matches(doc: &Value, filter: &Filter, types: &Hierarchy) -> Result<bool, String> {
     for cond in &filter.0 {
-        if !eval(doc, cond)? {
+        if !eval(doc, cond, types)? {
             return Ok(false);
         }
     }
     Ok(true)
 }
 
-pub fn eval(doc: &Value, cond: &ListCondition) -> Result<bool, String> {
+pub fn eval(doc: &Value, cond: &ListCondition, types: &Hierarchy) -> Result<bool, String> {
     match cond {
         ListCondition::Compare { field, op, value } => {
             let lhs = lookup(doc, field);
@@ -58,15 +58,15 @@ pub fn eval(doc: &Value, cond: &ListCondition) -> Result<bool, String> {
             let needle = parse_raw(value)?;
             Ok(lookup(doc, field).is_some_and(|found| !contains(Some(found), &needle)))
         }
-        ListCondition::IsType { r#type, r#match } => Ok(is_type(doc, r#type, *r#match)),
-        ListCondition::Not { condition } => Ok(!eval(doc, condition)?),
+        ListCondition::IsType { r#type, r#match } => Ok(is_type(doc, r#type, *r#match, types)),
+        ListCondition::Not { condition } => Ok(!eval(doc, condition, types)?),
         ListCondition::ServedFrom { base, condition } => {
             let mut served = doc.clone();
             if let Some(a) = served.get_mut("authority").and_then(Value::as_object_mut) {
                 let scope = served_scope(a.get("scope").and_then(Value::as_str), base).to_string();
                 a.insert("scope".into(), Value::String(scope));
             }
-            eval(&served, condition)
+            eval(&served, condition, types)
         }
     }
 }
@@ -144,13 +144,84 @@ fn contains(field: Option<&Value>, needle: &Value) -> bool {
 
 /// Match the resource's type against a `TypeRef`: its authority when the reference names one, then
 /// its type path. Mirrors pg and inmem so the three backends cannot diverge.
-fn is_type(doc: &Value, want: &TypeRef, mode: TypeMatch) -> bool {
+/// core.lumen#listCondition `isType`: IS-A reads the resource type's frozen `supertypes` — the
+/// type is the leaf or one of them — NOT a type-path prefix scan. A bare type matches under any
+/// authority, except that an ad-hoc resource never matches a reserved core type path.
+fn is_type(doc: &Value, want: &TypeRef, mode: TypeMatch, types: &Hierarchy) -> bool {
     let Some(path) = doc.get("type").and_then(Value::as_str) else { return false };
     let authority = doc.get("authority").filter(|a| !a.is_null());
     let same_authority = want.authority.as_ref().is_none_or(|w| {
         authority.is_some_and(|a| a.get("id").and_then(Value::as_str) == Some(w.id.0.as_ref()))
     });
-    same_authority && want.matches_path(path, authority.is_none(), mode)
+    let want_path = want.r#type.0.as_str();
+    let ty = match mode {
+        TypeMatch::Exact => path == want_path,
+        TypeMatch::IsA => {
+            (authority.is_some() || ad_hoc_can_be_a(want_path))
+                && (path == want_path || types.supertypes(path).iter().any(|s| s == want_path))
+        }
+    };
+    same_authority && ty
+}
+
+/// Each type path the scope hosts, and its supertypes nearest first — from the scope's declared
+/// types (`BdpScope::types`), each `refines` followed upward. Paths are wire type paths: Core §2.1
+/// kebab-cases each segment of a declared name (`issue/Task` is `issue/task`).
+#[derive(Debug, Default, Clone)]
+pub struct Hierarchy(std::collections::HashMap<String, Vec<String>>);
+
+/// A declared type name as its wire type path: each segment kebab-cased (Core §2.1).
+pub fn wire_path(declared: &str) -> String {
+    declared
+        .split('/')
+        .map(|seg| {
+            let mut out = String::new();
+            for (i, ch) in seg.chars().enumerate() {
+                if ch.is_uppercase() {
+                    if i > 0 && !out.ends_with('-') {
+                        out.push('-');
+                    }
+                    out.extend(ch.to_lowercase());
+                } else {
+                    out.push(ch);
+                }
+            }
+            out
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+impl Hierarchy {
+    pub fn of(types: &[bdp_primitives::TypeDecl]) -> Self {
+        let parent: std::collections::HashMap<String, String> = types
+            .iter()
+            .filter_map(|t| {
+                let r: Value = serde_json::from_slice(&t.refines.as_ref()?.0).ok()?;
+                let to = r.get("type").and_then(Value::as_str).or(r.as_str())?;
+                Some((wire_path(&t.member_name), wire_path(to)))
+            })
+            .collect();
+        let mut out = std::collections::HashMap::new();
+        for t in types {
+            let path = wire_path(&t.member_name);
+            let mut chain = Vec::new();
+            let mut cur = path.clone();
+            while let Some(p) = parent.get(&cur) {
+                if p == &path || chain.contains(p) {
+                    break;
+                }
+                chain.push(p.clone());
+                cur = p.clone();
+            }
+            out.insert(path, chain);
+        }
+        Hierarchy(out)
+    }
+
+    pub fn supertypes(&self, path: &str) -> &[String] {
+        self.0.get(path).map(Vec::as_slice).unwrap_or(&[])
+    }
 }
 
 /// A minimal glob: `*` = any run, `?` = any one char. No character classes.
