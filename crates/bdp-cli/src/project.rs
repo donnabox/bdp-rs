@@ -520,16 +520,18 @@ impl Catalog {
             let p = &op.params[pi];
             let last = slot + 1 == spec.positionals.len();
             let stdin_ok = p.hints.pointer("/source/stdin") == Some(&Value::Bool(true));
+            // A positional value is one element, never a comma list (asdesired "Array arguments at
+            // the CLI", bdp#871 56a64765): `close "a,b"` is the one ref `a,b`. Only flags split.
             let v = if is_array(&p.ty) && last {
                 let vals: Vec<String> = queue.drain(..).collect();
-                convert_many(&p.ty, &vals, &format!("<{}>", dashed(&p.name)))?
+                convert_each(&p.ty, &vals, &format!("<{}>", dashed(&p.name)))?
             } else {
                 let tok = queue.pop_front().expect("non-empty");
                 if tok == "-" && stdin_ok {
                     notes.push(format!("`{}` read from standard input", p.name));
                     Value::String(read_source("-", true, &p.name)?)
                 } else if is_array(&p.ty) {
-                    convert_many(&p.ty, &[tok], &format!("<{}>", dashed(&p.name)))?
+                    convert_each(&p.ty, &[tok], &format!("<{}>", dashed(&p.name)))?
                 } else {
                     convert(&p.ty, &tok, &format!("<{}>", dashed(&p.name)))?
                 }
@@ -813,6 +815,11 @@ fn convert_many(ty: &Value, raws: &[String], flag: &str) -> Result<Value, Refusa
         }
     }
     Ok(Value::Array(out))
+}
+
+/// Each raw value whole, converted to the element type: a positional array's elements.
+fn convert_each(ty: &Value, raws: &[String], flag: &str) -> Result<Value, Refusal> {
+    raws.iter().map(|raw| convert(&ty["element"], raw, flag)).collect::<Result<_, _>>().map(Value::Array)
 }
 
 /// The values one comma list holds, as a CSV record: a field in double quotes may hold commas, and
