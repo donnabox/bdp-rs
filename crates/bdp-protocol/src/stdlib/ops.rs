@@ -11,6 +11,7 @@ use serde_json::{json, Map, Value};
 use super::args;
 use super::cond::{json_cmp, lookup};
 use super::query::{self, QueryExpr};
+use super::select::{self as selector, Selector};
 use super::Fault;
 use crate::wire::{WireCreateBody, WireRep, WireResourceId};
 
@@ -20,6 +21,8 @@ const PAGE: u32 = 500;
 pub struct Ctx<'a, S: BdpScope> {
     pub scope: &'a S,
     pub base: &'a str,
+    /// Cuts a list's first window, opening a Core channel when more remain (see `answer`).
+    pub pager: &'a (dyn Fn(Vec<Value>, Option<u32>) -> Value + Sync),
 }
 
 /// A `ref<any>` argument: a bare id string, or a `ResourceRef` object.
@@ -53,17 +56,55 @@ fn missing_primitive(op: &str) -> Fault {
     Fault::unprocessable(format!("this scope does not offer `{op}`, which this stdlib operation needs"))
 }
 
-/// `select` is Core's selector. Applying one is the scope's own read (advertised per primitive), and
-/// a stdlib answer built from several reads cannot honour it consistently yet, so it is refused
-/// rather than ignored.
-fn refuse_select(select: &Option<Value>) -> Result<(), Fault> {
-    match select {
-        None | Some(Value::Null) => Ok(()),
-        Some(_) => Err(Fault::param("select", "this service's stdlib does not apply a selector yet")),
-    }
-}
-
 impl<S: BdpScope> Ctx<'_, S> {
+    /// `select`, checked against the scope: an `expand` name it cannot expand faults `400`.
+    fn selector(&self, select: &Option<Value>) -> Result<Option<Selector>, Fault> {
+        let Some(sel) = Selector::parse(select)? else { return Ok(None) };
+        if !sel.expand.is_empty() {
+            let schemas: Vec<Value> = self
+                .scope
+                .types()
+                .iter()
+                .map(|t| serde_json::from_slice(&t.body_schema.0).unwrap_or(Value::Null))
+                .collect();
+            let known = selector::expandable(&schemas);
+            if let Some(bad) = sel.expand.iter().find(|n| !known.contains(n)) {
+                return Err(Fault::param("select", format!("`{bad}` is no reference this scope can expand")));
+            }
+        }
+        Ok(Some(sel))
+    }
+
+    /// Each resource projected by `sel`, its expanded references inlined first.
+    async fn project(&self, docs: Vec<Value>, sel: &Option<Selector>) -> Result<Vec<Value>, Fault> {
+        let Some(sel) = sel else { return Ok(docs) };
+        let mut out = Vec::with_capacity(docs.len());
+        for mut d in docs {
+            for name in &sel.expand {
+                let slot = if matches!(name.as_str(), "authority" | "source" | "target") {
+                    d.get_mut(name)
+                } else {
+                    d.get_mut("body").and_then(|b| b.get_mut(name))
+                };
+                if let Some(slot) = slot {
+                    let refs: Vec<&mut Value> = match slot {
+                        Value::Array(a) => a.iter_mut().collect(),
+                        one => vec![one],
+                    };
+                    for r in refs {
+                        if let Ok(id) = rid(r, "select") {
+                            if let Read::Found(rep) = self.read(&id).await? {
+                                *r = self.wire(&rep);
+                            }
+                        }
+                    }
+                }
+            }
+            out.push(sel.project(&d));
+        }
+        Ok(out)
+    }
+
     fn wire(&self, rep: &p::Resource) -> Value {
         serde_json::to_value(WireRep::from_trait(rep).served_from(self.base)).expect("a representation serializes")
     }
@@ -75,7 +116,7 @@ impl<S: BdpScope> Ctx<'_, S> {
             Ok(res) => Ok(res.value.map_or(Read::Missing, |rep| Read::Found(Box::new(rep)))),
             Err(p::BdpError::NotFound(_)) => Ok(Read::Missing),
             Err(p::BdpError::Erased { .. }) => Ok(Read::Retired),
-            Err(e) => Err(Fault(e)),
+            Err(e) => Err(Fault::from(e)),
         }
     }
 
@@ -94,7 +135,7 @@ impl<S: BdpScope> Ctx<'_, S> {
                     filter = p::Filter::default();
                     continue;
                 }
-                Err(e) => return Err(Fault(e)),
+                Err(e) => return Err(Fault::from(e)),
             };
             if res.not_implemented {
                 return Err(missing_primitive("list"));
@@ -129,7 +170,7 @@ impl<S: BdpScope> Ctx<'_, S> {
     }
 
     pub async fn show(&self, a: args::Show) -> Result<Value, Fault> {
-        refuse_select(&a.select)?;
+        let sel = self.selector(&a.select)?;
         // `current` is issue meaning (asdesired, Still open item 7): only a scope that hosts the
         // issue package answers it, and this binding hosts none.
         if a.current == Some(true) {
@@ -143,7 +184,10 @@ impl<S: BdpScope> Ctx<'_, S> {
                 r.rev = Some(p::Rev(rev.as_str().into()));
             }
             match self.read(&r).await? {
-                Read::Found(rep) => found.push(json!({ "ref": given, "resource": self.wire(&rep) })),
+                Read::Found(rep) => {
+                    let resource = self.project(vec![self.wire(&rep)], &sel).await?.remove(0);
+                    found.push(json!({ "ref": given, "resource": resource }))
+                }
                 Read::Missing => missing.push(json!({ "ref": given })),
                 Read::Retired => missing.push(json!({ "ref": given, "retired": true })),
             }
@@ -151,18 +195,16 @@ impl<S: BdpScope> Ctx<'_, S> {
         Ok(json!({ "found": found, "missing": missing }))
     }
 
+    /// A `ResourcePage`: the first `limit` matches, and while more remain the channel holding
+    /// them all and the cursor to resume it with Core `pull` (asdesired "How a service answers
+    /// stdlib": stdlib lists page as Core's do and take no `after` of their own).
     pub async fn list(&self, a: args::List) -> Result<Value, Fault> {
-        refuse_select(&a.select)?;
-        if a.limit.is_some_and(|n| n < 0) {
-            return Err(Fault::param("limit", "a negative limit"));
-        }
+        let sel = self.selector(&a.select)?;
+        let limit = limit(a.limit)?;
         let mut docs = self.select_where(&a.where_).await?;
         sort(&mut docs, a.sort.as_deref().unwrap_or_default())?;
-        // `stdlib/list` takes no cursor, so its answer is one window and carries none.
-        if let Some(n) = a.limit {
-            docs.truncate(n as usize);
-        }
-        Ok(json!({ "items": docs }))
+        let docs = self.project(docs, &sel).await?;
+        Ok((self.pager)(docs, limit))
     }
 
     /// `groupBy` (interim, asdesired at bdp 990b1722): the key is the JSON value at the path, an
@@ -336,7 +378,7 @@ impl<S: BdpScope> Ctx<'_, S> {
                 }
             };
             if dry {
-                let rev_ok = a.if_revision.as_deref().map_or(true, |want| current["id"]["rev"].as_str() == Some(want));
+                let rev_ok = a.if_revision.as_deref().is_none_or(|want| current["id"]["rev"].as_str() == Some(want));
                 let pre_ok = match &precondition {
                     Some(f) => super::cond::matches(&current, f).map_err(Fault::unprocessable)?,
                     None => true,
@@ -389,7 +431,15 @@ impl<S: BdpScope> Ctx<'_, S> {
                 _ => break,
             }
         }
-        Ok(json!({ "items": items }))
+        Ok((self.pager)(items, None))
+    }
+}
+
+fn limit(n: Option<i64>) -> Result<Option<u32>, Fault> {
+    match n {
+        None => Ok(None),
+        Some(n) if n < 0 => Err(Fault::param("limit", "a negative limit")),
+        Some(n) => Ok(Some(u32::try_from(n).unwrap_or(u32::MAX))),
     }
 }
 

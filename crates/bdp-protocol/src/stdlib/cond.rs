@@ -137,7 +137,7 @@ pub fn json_cmp(a: &Value, b: &Value) -> Option<Ordering> {
 fn contains(field: Option<&Value>, needle: &Value) -> bool {
     match field {
         Some(Value::Array(items)) => items.iter().any(|i| json_equal(i, needle)),
-        Some(Value::String(s)) => needle.as_str().map_or(false, |n| s.contains(n)),
+        Some(Value::String(s)) => needle.as_str().is_some_and(|n| s.contains(n)),
         _ => false,
     }
 }
@@ -147,7 +147,7 @@ fn contains(field: Option<&Value>, needle: &Value) -> bool {
 fn is_type(doc: &Value, want: &TypeRef, mode: TypeMatch) -> bool {
     let Some(path) = doc.get("type").and_then(Value::as_str) else { return false };
     let authority = doc.get("authority").filter(|a| !a.is_null());
-    let same_authority = want.authority.as_ref().map_or(true, |w| {
+    let same_authority = want.authority.as_ref().is_none_or(|w| {
         authority.is_some_and(|a| a.get("id").and_then(Value::as_str) == Some(w.id.0.as_ref()))
     });
     same_authority && want.matches_path(path, authority.is_none(), mode)

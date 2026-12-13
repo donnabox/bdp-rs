@@ -311,20 +311,19 @@ impl<S: BdpScope> Server<S> {
         }
         let caused_by = obj.get("causedBy").and_then(serde_json::Value::as_str).map(str::to_string);
 
-        let reply = if let Some(member) = crate::stdlib::served(op) {
-            // The scope answers a stdlib operation it implements itself; else the binding does.
-            let rid = resource_id_from(op, None);
-            let request = p::Request(p::RawJson(bytes::Bytes::copy_from_slice(&req.body)));
-            match self.scope.call(&rid, request).await {
-                Ok(res) if !res.not_implemented && res.value.is_some() => res.value.expect("checked"),
-                Ok(_) | Err(p::BdpError::NotFound(_)) => {
-                    let base = self.scope_base(req);
-                    match crate::stdlib::answer(&self.scope, &base, member, &req.body).await {
-                        Ok(o) => p::CallReply::bare(o),
-                        Err(f) => return problem_response(&f.0),
-                    }
-                }
-                Err(e) => return problem_response(&e),
+        let reply = if let Some(member) =
+            crate::stdlib::served(op).filter(|m| !self.scope.operations().iter().any(|d| d.member_name == *m))
+        {
+            // A stdlib operation the scope does not declare itself is the binding's: composed from
+            // the scope's primitives, so its lists open this binding's channels and `pull` reads
+            // them. A scope that declares the member answers it through its own `call` below.
+            let base = self.scope_base(req);
+            let pager = |values: Vec<serde_json::Value>, limit: Option<u32>| {
+                serde_json::to_value(self.open_page(values, limit, None)).expect("a page serializes")
+            };
+            match crate::stdlib::answer(&self.scope, &base, &pager, member, &req.body).await {
+                Ok(o) => p::CallReply::bare(o),
+                Err(f) => return problem_response(&f.0),
             }
         } else if is_reflect {
             // The scope's operations, then the stdlib operations this binding answers for every
@@ -716,6 +715,18 @@ impl<S: BdpScope> Server<S> {
         limit: Option<u32>,
         max_limit: Option<u32>,
     ) -> HttpResponse {
+        let page = self.open_page(values, limit, max_limit);
+        HttpResponse::json(200, serde_json::to_vec(&page).unwrap()).header("Cache-Control", "no-store")
+    }
+
+    /// The first window of `values`, as [`Self::first_answer`] cuts it, opening a channel when more
+    /// remain. stdlib's lists answer through this too, so their cursors resume through `pull`.
+    pub(crate) fn open_page(
+        &self,
+        values: Vec<serde_json::Value>,
+        limit: Option<u32>,
+        max_limit: Option<u32>,
+    ) -> crate::wire::WirePage<serde_json::Value> {
         let total = values.len();
         let window = match (limit, max_limit) {
             (Some(l), Some(m)) => l.min(m) as usize,
@@ -738,7 +749,7 @@ impl<S: BdpScope> Server<S> {
             }
             page.channel = Some(WireResourceId { scope: None, id, rev: None });
         }
-        HttpResponse::json(200, serde_json::to_vec(&page).unwrap()).header("Cache-Control", "no-store")
+        page
     }
 
     /// `pull` of a channel `enumerate` or `revisions` opened, or `None` when `channel` is not one.

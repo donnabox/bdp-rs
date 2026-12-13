@@ -15,7 +15,7 @@
        "kind": "json-type",
        "jsonSchema": {
         "kind": "url",
-        "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
        },
        "id": "#/$defs/Scope"
       },
@@ -65,7 +65,7 @@
        "kind": "json-type",
        "jsonSchema": {
         "kind": "url",
-        "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
        },
        "id": "#/$defs/selector"
       },
@@ -104,7 +104,7 @@
        "kind": "json-type",
        "jsonSchema": {
         "kind": "url",
-        "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
        },
        "id": "#/$defs/Scope"
       },
@@ -117,7 +117,7 @@
        "kind": "json-type",
        "jsonSchema": {
         "kind": "url",
-        "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/stdlib.schema.json"
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/stdlib.schema.json"
        },
        "id": "#/$defs/QueryExpr"
       },
@@ -141,7 +141,7 @@
         "kind": "json-type",
         "jsonSchema": {
          "kind": "url",
-         "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+         "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
         },
         "id": "#/$defs/SortKey"
        }
@@ -172,7 +172,7 @@
        "kind": "json-type",
        "jsonSchema": {
         "kind": "url",
-        "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
        },
        "id": "#/$defs/selector"
       },
@@ -202,7 +202,7 @@
        "kind": "json-type",
        "jsonSchema": {
         "kind": "url",
-        "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
        },
        "id": "#/$defs/Scope"
       },
@@ -231,7 +231,7 @@
        "kind": "json-type",
        "jsonSchema": {
         "kind": "url",
-        "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/stdlib.schema.json"
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/stdlib.schema.json"
        },
        "id": "#/$defs/QueryExpr"
       },
@@ -246,7 +246,7 @@
         "kind": "json-type",
         "jsonSchema": {
          "kind": "url",
-         "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+         "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
         },
         "id": "#/$defs/SortKey"
        }
@@ -277,7 +277,7 @@
        "kind": "json-type",
        "jsonSchema": {
         "kind": "url",
-        "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
        },
        "id": "#/$defs/selector"
       },
@@ -307,7 +307,7 @@
        "kind": "json-type",
        "jsonSchema": {
         "kind": "url",
-        "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
        },
        "id": "#/$defs/Scope"
       },
@@ -320,7 +320,7 @@
        "kind": "json-type",
        "jsonSchema": {
         "kind": "url",
-        "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/stdlib.schema.json"
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/stdlib.schema.json"
        },
        "id": "#/$defs/QueryExpr"
       },
@@ -342,7 +342,7 @@
        "kind": "json-type",
        "jsonSchema": {
         "kind": "url",
-        "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
        },
        "id": "#/$defs/FieldPath"
       },
@@ -372,7 +372,7 @@
        "kind": "json-type",
        "jsonSchema": {
         "kind": "url",
-        "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
        },
        "id": "#/$defs/Scope"
       },
@@ -401,7 +401,7 @@
        "kind": "json-type",
        "jsonSchema": {
         "kind": "url",
-        "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
        },
        "id": "#/$defs/ResourceId"
       },
@@ -433,7 +433,7 @@
        "kind": "json-type",
        "jsonSchema": {
         "kind": "url",
-        "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
        },
        "id": "#/$defs/RequestedId"
       },
@@ -453,7 +453,7 @@
        "kind": "json-type",
        "jsonSchema": {
         "kind": "url",
-        "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
        },
        "id": "#/$defs/Metadata"
       },
@@ -536,7 +536,7 @@
         "kind": "json-type",
         "jsonSchema": {
          "kind": "url",
-         "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+         "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
         },
         "id": "#/$defs/FieldPath"
        }
@@ -561,7 +561,7 @@
         "kind": "json-type",
         "jsonSchema": {
          "kind": "url",
-         "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+         "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
         },
         "id": "#/$defs/listCondition"
        }
@@ -624,7 +624,7 @@
         "kind": "json-type",
         "jsonSchema": {
          "kind": "url",
-         "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+         "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
         },
         "id": "#/$defs/listCondition"
        }
@@ -680,7 +680,7 @@
        "kind": "json-type",
        "jsonSchema": {
         "kind": "url",
-        "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
        },
        "id": "#/$defs/Scope"
       },
@@ -693,7 +693,7 @@
        "kind": "json-type",
        "jsonSchema": {
         "kind": "url",
-        "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/stdlib.schema.json"
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/stdlib.schema.json"
        },
        "id": "#/$defs/QueryExpr"
       },
@@ -767,7 +767,7 @@
         "kind": "json-type",
         "jsonSchema": {
          "kind": "url",
-         "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+         "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
         },
         "id": "#/$defs/SortKey"
        }
@@ -798,7 +798,7 @@
        "kind": "json-type",
        "jsonSchema": {
         "kind": "url",
-        "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
        },
        "id": "#/$defs/Scope"
       },
@@ -811,7 +811,7 @@
        "kind": "json-type",
        "jsonSchema": {
         "kind": "url",
-        "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/stdlib.schema.json"
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/stdlib.schema.json"
        },
        "id": "#/$defs/QueryExpr"
       },
@@ -884,7 +884,7 @@
        "kind": "json-type",
        "jsonSchema": {
         "kind": "url",
-        "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
        },
        "id": "#/$defs/Scope"
       },
@@ -897,7 +897,7 @@
        "kind": "json-type",
        "jsonSchema": {
         "kind": "url",
-        "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/stdlib.schema.json"
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/stdlib.schema.json"
        },
        "id": "#/$defs/QueryExpr"
       },
@@ -954,7 +954,7 @@
        "kind": "json-type",
        "jsonSchema": {
         "kind": "url",
-        "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
        },
        "id": "#/$defs/Scope"
       },
@@ -1017,7 +1017,7 @@
        "kind": "json-type",
        "jsonSchema": {
         "kind": "url",
-        "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
        },
        "id": "#/$defs/Scope"
       },
@@ -1080,7 +1080,7 @@
        "kind": "json-type",
        "jsonSchema": {
         "kind": "url",
-        "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
        },
        "id": "#/$defs/Scope"
       },
@@ -1125,7 +1125,7 @@
        "kind": "json-type",
        "jsonSchema": {
         "kind": "url",
-        "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
        },
        "id": "#/$defs/Scope"
       },
@@ -1225,7 +1225,7 @@
        "kind": "json-type",
        "jsonSchema": {
         "kind": "url",
-        "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
        },
        "id": "#/$defs/Scope"
       },
@@ -1459,7 +1459,7 @@
        "kind": "json-type",
        "jsonSchema": {
         "kind": "url",
-        "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
        },
        "id": "#/$defs/Scope"
       },
@@ -1487,7 +1487,7 @@
        "kind": "json-type",
        "jsonSchema": {
         "kind": "url",
-        "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/stdlib.schema.json"
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/stdlib.schema.json"
        },
        "id": "#/$defs/QueryExpr"
       },
@@ -1517,7 +1517,7 @@
        "kind": "json-type",
        "jsonSchema": {
         "kind": "url",
-        "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
        },
        "id": "#/$defs/Scope"
       },
@@ -1530,7 +1530,7 @@
        "kind": "json-type",
        "jsonSchema": {
         "kind": "url",
-        "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/stdlib.schema.json"
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/stdlib.schema.json"
        },
        "id": "#/$defs/QueryExpr"
       },
@@ -1698,7 +1698,7 @@
         "kind": "json-type",
         "jsonSchema": {
          "kind": "url",
-         "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/stdlib.schema.json"
+         "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/stdlib.schema.json"
         },
         "id": "#/$defs/BatchItem"
        }
@@ -1782,7 +1782,7 @@
        "kind": "json-type",
        "jsonSchema": {
         "kind": "url",
-        "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/stdlib.schema.json"
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/stdlib.schema.json"
        },
        "id": "#/$defs/QueryExpr"
       },
@@ -1819,7 +1819,7 @@
        "kind": "json-type",
        "jsonSchema": {
         "kind": "url",
-        "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/asdesired.schema.json"
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/asdesired.schema.json"
        },
        "id": "#/$defs/GraphPlan"
       },
@@ -1985,7 +1985,7 @@
        "kind": "json-type",
        "jsonSchema": {
         "kind": "url",
-        "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
        },
        "id": "#/$defs/Scope"
       },
@@ -2030,7 +2030,7 @@
        "kind": "json-type",
        "jsonSchema": {
         "kind": "url",
-        "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
        },
        "id": "#/$defs/Scope"
       },
@@ -2154,7 +2154,7 @@
        "kind": "json-type",
        "jsonSchema": {
         "kind": "url",
-        "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
        },
        "id": "#/$defs/Scope"
       },
@@ -2200,7 +2200,7 @@
        "kind": "json-type",
        "jsonSchema": {
         "kind": "url",
-        "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
        },
        "id": "#/$defs/Scope"
       },
@@ -2262,7 +2262,7 @@
        "kind": "json-type",
        "jsonSchema": {
         "kind": "url",
-        "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
        },
        "id": "#/$defs/Scope"
       },
@@ -2308,7 +2308,7 @@
        "kind": "json-type",
        "jsonSchema": {
         "kind": "url",
-        "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
        },
        "id": "#/$defs/Scope"
       },
@@ -2347,7 +2347,7 @@
        "kind": "json-type",
        "jsonSchema": {
         "kind": "url",
-        "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
        },
        "id": "#/$defs/Scope"
       },
@@ -2413,7 +2413,7 @@
        "kind": "json-type",
        "jsonSchema": {
         "kind": "url",
-        "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
        },
        "id": "#/$defs/Scope"
       },
@@ -2517,7 +2517,7 @@
        "kind": "json-type",
        "jsonSchema": {
         "kind": "url",
-        "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
        },
        "id": "#/$defs/Scope"
       },
@@ -2546,7 +2546,7 @@
        "kind": "json-type",
        "jsonSchema": {
         "kind": "url",
-        "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
        },
        "id": "#/$defs/ResourceId"
       },
@@ -2578,7 +2578,7 @@
        "kind": "json-type",
        "jsonSchema": {
         "kind": "url",
-        "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
        },
        "id": "#/$defs/RequestedId"
       },
@@ -2883,7 +2883,7 @@
        "kind": "json-type",
        "jsonSchema": {
         "kind": "url",
-        "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
        },
        "id": "#/$defs/Metadata"
       },
@@ -3197,7 +3197,7 @@
         "kind": "json-type",
         "jsonSchema": {
          "kind": "url",
-         "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+         "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
         },
         "id": "#/$defs/FieldPath"
        }
@@ -3213,7 +3213,7 @@
         "kind": "json-type",
         "jsonSchema": {
          "kind": "url",
-         "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+         "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
         },
         "id": "#/$defs/listCondition"
        }
@@ -3482,7 +3482,7 @@
        "kind": "json-type",
        "jsonSchema": {
         "kind": "url",
-        "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
        },
        "id": "#/$defs/Metadata"
       },
@@ -3700,7 +3700,7 @@
        "kind": "json-type",
        "jsonSchema": {
         "kind": "url",
-        "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/stdlib.schema.json"
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/stdlib.schema.json"
        },
        "id": "#/$defs/QueryExpr"
       },
@@ -3837,7 +3837,7 @@
        "kind": "json-type",
        "jsonSchema": {
         "kind": "url",
-        "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
        },
        "id": "#/$defs/selector"
       },
@@ -3867,7 +3867,7 @@
        "kind": "json-type",
        "jsonSchema": {
         "kind": "url",
-        "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/stdlib.schema.json"
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/stdlib.schema.json"
        },
        "id": "#/$defs/QueryExpr"
       },
@@ -3947,7 +3947,7 @@
        "kind": "json-type",
        "jsonSchema": {
         "kind": "url",
-        "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/stdlib.schema.json"
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/stdlib.schema.json"
        },
        "id": "#/$defs/QueryExpr"
       },
@@ -4786,7 +4786,7 @@
        "kind": "json-type",
        "jsonSchema": {
         "kind": "url",
-        "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/stdlib.schema.json"
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/stdlib.schema.json"
        },
        "id": "#/$defs/QueryExpr"
       },
@@ -5089,7 +5089,7 @@
        "kind": "json-type",
        "jsonSchema": {
         "kind": "url",
-        "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/stdlib.schema.json"
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/stdlib.schema.json"
        },
        "id": "#/$defs/QueryExpr"
       },
@@ -5383,7 +5383,7 @@
        "kind": "json-type",
        "jsonSchema": {
         "kind": "url",
-        "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/stdlib.schema.json"
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/stdlib.schema.json"
        },
        "id": "#/$defs/QueryExpr"
       },
@@ -5625,7 +5625,7 @@
        "kind": "json-type",
        "jsonSchema": {
         "kind": "url",
-        "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/stdlib.schema.json"
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/stdlib.schema.json"
        },
        "id": "#/$defs/QueryExpr"
       },
@@ -5783,7 +5783,7 @@
        "kind": "json-type",
        "jsonSchema": {
         "kind": "url",
-        "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/stdlib.schema.json"
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/stdlib.schema.json"
        },
        "id": "#/$defs/QueryExpr"
       },
@@ -6328,7 +6328,7 @@
        "kind": "json-type",
        "jsonSchema": {
         "kind": "url",
-        "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
        },
        "id": "#/$defs/Scope"
       },
@@ -6341,7 +6341,7 @@
        "kind": "json-type",
        "jsonSchema": {
         "kind": "url",
-        "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/stdlib.schema.json"
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/stdlib.schema.json"
        },
        "id": "#/$defs/QueryExpr"
       },
@@ -6549,7 +6549,7 @@
        "kind": "json-type",
        "jsonSchema": {
         "kind": "url",
-        "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/stdlib.schema.json"
+        "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/stdlib.schema.json"
        },
        "id": "#/$defs/QueryExpr"
       },
@@ -7451,7 +7451,7 @@
         "kind": "json-type",
         "jsonSchema": {
          "kind": "url",
-         "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+         "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
         },
         "id": "#/$defs/ResourceId"
        },
@@ -7469,7 +7469,7 @@
         "kind": "json-type",
         "jsonSchema": {
          "kind": "url",
-         "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+         "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
         },
         "id": "#/$defs/ResourceId"
        }
@@ -7484,7 +7484,7 @@
         "kind": "json-type",
         "jsonSchema": {
          "kind": "url",
-         "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+         "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
         },
         "id": "#/$defs/ResourceId"
        }
@@ -7806,7 +7806,7 @@
         "kind": "json-type",
         "jsonSchema": {
          "kind": "url",
-         "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+         "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
         },
         "id": "#/$defs/ResourceId"
        },
@@ -7824,7 +7824,7 @@
         "kind": "json-type",
         "jsonSchema": {
          "kind": "url",
-         "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+         "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
         },
         "id": "#/$defs/ResourceId"
        }
@@ -7839,7 +7839,7 @@
         "kind": "json-type",
         "jsonSchema": {
          "kind": "url",
-         "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+         "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
         },
         "id": "#/$defs/ResourceId"
        }
@@ -8158,7 +8158,7 @@
         "kind": "json-type",
         "jsonSchema": {
          "kind": "url",
-         "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+         "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
         },
         "id": "#/$defs/ResourceId"
        },
@@ -8176,7 +8176,7 @@
         "kind": "json-type",
         "jsonSchema": {
          "kind": "url",
-         "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+         "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
         },
         "id": "#/$defs/ResourceId"
        }
@@ -8191,7 +8191,7 @@
         "kind": "json-type",
         "jsonSchema": {
          "kind": "url",
-         "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+         "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
         },
         "id": "#/$defs/ResourceId"
        }
@@ -8510,7 +8510,7 @@
         "kind": "json-type",
         "jsonSchema": {
          "kind": "url",
-         "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+         "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
         },
         "id": "#/$defs/ResourceId"
        },
@@ -8528,7 +8528,7 @@
         "kind": "json-type",
         "jsonSchema": {
          "kind": "url",
-         "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+         "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
         },
         "id": "#/$defs/ResourceId"
        }
@@ -8543,7 +8543,7 @@
         "kind": "json-type",
         "jsonSchema": {
          "kind": "url",
-         "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+         "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
         },
         "id": "#/$defs/ResourceId"
        }
@@ -8862,7 +8862,7 @@
         "kind": "json-type",
         "jsonSchema": {
          "kind": "url",
-         "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+         "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
         },
         "id": "#/$defs/ResourceId"
        },
@@ -8880,7 +8880,7 @@
         "kind": "json-type",
         "jsonSchema": {
          "kind": "url",
-         "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+         "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
         },
         "id": "#/$defs/ResourceId"
        }
@@ -8895,7 +8895,7 @@
         "kind": "json-type",
         "jsonSchema": {
          "kind": "url",
-         "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+         "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
         },
         "id": "#/$defs/ResourceId"
        }
@@ -9238,7 +9238,7 @@
         "kind": "json-type",
         "jsonSchema": {
          "kind": "url",
-         "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+         "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
         },
         "id": "#/$defs/ResourceId"
        },
@@ -9256,7 +9256,7 @@
         "kind": "json-type",
         "jsonSchema": {
          "kind": "url",
-         "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+         "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
         },
         "id": "#/$defs/ResourceId"
        }
@@ -9271,7 +9271,7 @@
         "kind": "json-type",
         "jsonSchema": {
          "kind": "url",
-         "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+         "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
         },
         "id": "#/$defs/ResourceId"
        }
@@ -9590,7 +9590,7 @@
         "kind": "json-type",
         "jsonSchema": {
          "kind": "url",
-         "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+         "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
         },
         "id": "#/$defs/ResourceId"
        },
@@ -9608,7 +9608,7 @@
         "kind": "json-type",
         "jsonSchema": {
          "kind": "url",
-         "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+         "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
         },
         "id": "#/$defs/ResourceId"
        }
@@ -9623,7 +9623,7 @@
         "kind": "json-type",
         "jsonSchema": {
          "kind": "url",
-         "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+         "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
         },
         "id": "#/$defs/ResourceId"
        }
@@ -9942,7 +9942,7 @@
         "kind": "json-type",
         "jsonSchema": {
          "kind": "url",
-         "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+         "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
         },
         "id": "#/$defs/ResourceId"
        },
@@ -9960,7 +9960,7 @@
         "kind": "json-type",
         "jsonSchema": {
          "kind": "url",
-         "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+         "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
         },
         "id": "#/$defs/ResourceId"
        }
@@ -9975,7 +9975,7 @@
         "kind": "json-type",
         "jsonSchema": {
          "kind": "url",
-         "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+         "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
         },
         "id": "#/$defs/ResourceId"
        }
@@ -10294,7 +10294,7 @@
         "kind": "json-type",
         "jsonSchema": {
          "kind": "url",
-         "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+         "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
         },
         "id": "#/$defs/ResourceId"
        },
@@ -10312,7 +10312,7 @@
         "kind": "json-type",
         "jsonSchema": {
          "kind": "url",
-         "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+         "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
         },
         "id": "#/$defs/ResourceId"
        }
@@ -10327,7 +10327,7 @@
         "kind": "json-type",
         "jsonSchema": {
          "kind": "url",
-         "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+         "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
         },
         "id": "#/$defs/ResourceId"
        }
@@ -10646,7 +10646,7 @@
         "kind": "json-type",
         "jsonSchema": {
          "kind": "url",
-         "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+         "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
         },
         "id": "#/$defs/ResourceId"
        },
@@ -10664,7 +10664,7 @@
         "kind": "json-type",
         "jsonSchema": {
          "kind": "url",
-         "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+         "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
         },
         "id": "#/$defs/ResourceId"
        }
@@ -10679,7 +10679,7 @@
         "kind": "json-type",
         "jsonSchema": {
          "kind": "url",
-         "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+         "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
         },
         "id": "#/$defs/ResourceId"
        }
@@ -11006,7 +11006,7 @@
         "kind": "json-type",
         "jsonSchema": {
          "kind": "url",
-         "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+         "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
         },
         "id": "#/$defs/ResourceId"
        },
@@ -11024,7 +11024,7 @@
         "kind": "json-type",
         "jsonSchema": {
          "kind": "url",
-         "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+         "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
         },
         "id": "#/$defs/ResourceId"
        }
@@ -11039,7 +11039,7 @@
         "kind": "json-type",
         "jsonSchema": {
          "kind": "url",
-         "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+         "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
         },
         "id": "#/$defs/ResourceId"
        }
@@ -11366,7 +11366,7 @@
         "kind": "json-type",
         "jsonSchema": {
          "kind": "url",
-         "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+         "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
         },
         "id": "#/$defs/ResourceId"
        },
@@ -11384,7 +11384,7 @@
         "kind": "json-type",
         "jsonSchema": {
          "kind": "url",
-         "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+         "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
         },
         "id": "#/$defs/ResourceId"
        }
@@ -11399,7 +11399,7 @@
         "kind": "json-type",
         "jsonSchema": {
          "kind": "url",
-         "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+         "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
         },
         "id": "#/$defs/ResourceId"
        }
@@ -11544,7 +11544,7 @@
         "kind": "json-type",
         "jsonSchema": {
          "kind": "url",
-         "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+         "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
         },
         "id": "#/$defs/ResourceId"
        }
@@ -11779,7 +11779,7 @@
         "kind": "json-type",
         "jsonSchema": {
          "kind": "url",
-         "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+         "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
         },
         "id": "#/$defs/ResourceId"
        },
@@ -11797,7 +11797,7 @@
         "kind": "json-type",
         "jsonSchema": {
          "kind": "url",
-         "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+         "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
         },
         "id": "#/$defs/ResourceId"
        }
@@ -11812,7 +11812,7 @@
         "kind": "json-type",
         "jsonSchema": {
          "kind": "url",
-         "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+         "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
         },
         "id": "#/$defs/ResourceId"
        }
@@ -12185,7 +12185,7 @@
         "kind": "json-type",
         "jsonSchema": {
          "kind": "url",
-         "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+         "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
         },
         "id": "#/$defs/ResourceId"
        },
@@ -12203,7 +12203,7 @@
         "kind": "json-type",
         "jsonSchema": {
          "kind": "url",
-         "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+         "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
         },
         "id": "#/$defs/ResourceId"
        }
@@ -12218,7 +12218,7 @@
         "kind": "json-type",
         "jsonSchema": {
          "kind": "url",
-         "url": "https://raw.githubusercontent.com/gastownhall/bdp/990b1722/specs/generated/schema/core.schema.json"
+         "url": "https://raw.githubusercontent.com/gastownhall/bdp/ea6b500f1aaca4f3402e92c1433fd04c59c65b2d/specs/generated/schema/core.schema.json"
         },
         "id": "#/$defs/ResourceId"
        }

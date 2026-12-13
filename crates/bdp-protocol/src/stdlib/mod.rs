@@ -3,9 +3,10 @@
 //! Each operation is composed from Core primitives the scope already has (`get`, `list`,
 //! `create`, `patch`, `delete`, `revisions`), so inmem, fs, pg, dolt, terminus, the as-built
 //! bridge, a remote and the GitHub head all answer it the same way. A scope that implements an
-//! operation itself answers it through its own `call`, and the binding defers to that: a remote
-//! forwards to its upstream, and a backend can push a query down to its index. The binding's own
-//! answer is only for a scope whose `call` does not know the operation.
+//! operation itself DECLARES it (`BdpScope::operations`) and answers it through its own `call`, and
+//! the binding defers to that, so a backend can push a query down to its index. A remote declares
+//! nothing, so it is composed here over the upstream's primitives, and its lists open this
+//! binding's channels, which `pull` here reads.
 //!
 //! Where asdesired leaves an operation's meaning open, this module says so at the place it
 //! decides, and the decision is agreed with the bd serve side so the two services answer alike.
@@ -17,6 +18,7 @@ pub mod args;
 pub mod cond;
 mod ops;
 pub mod query;
+pub mod select;
 
 use bdp_primitives as p;
 use serde_json::{Map, Value};
@@ -93,20 +95,20 @@ pub fn members() -> Vec<p::OperationDecl> {
 
 /// Why a stdlib call makes no answer: a fault in the whole request, as a bare Problem.
 #[derive(Debug)]
-pub struct Fault(pub p::BdpError);
+pub struct Fault(pub Box<p::BdpError>);
 
 impl Fault {
     pub fn param(param: &str, detail: impl Into<String>) -> Self {
-        Fault(p::BdpError::InvalidParameter { param: param.into(), detail: detail.into() })
+        Fault(Box::new(p::BdpError::InvalidParameter { param: param.into(), detail: detail.into() }))
     }
     pub fn unprocessable(detail: impl Into<String>) -> Self {
-        Fault(p::BdpError::Unprocessable(detail.into()))
+        Fault(Box::new(p::BdpError::Unprocessable(detail.into())))
     }
 }
 
 impl From<p::BdpError> for Fault {
     fn from(e: p::BdpError) -> Self {
-        Fault(e)
+        Fault(Box::new(e))
     }
 }
 
@@ -132,14 +134,18 @@ pub fn success(v: &Value) -> p::Outcome<p::CallValue, p::Refusal> {
 }
 
 /// Answer `member` over `scope`, every resource in its wire form against `base`.
+///
+/// `pager` cuts a list's first window from every value it holds, opening a Core channel when more
+/// remain, so the answer's `cursor` resumes through `pull` and a first answer carries `channel`.
 pub async fn answer<S: p::BdpScope>(
     scope: &S,
     base: &str,
+    pager: &(dyn Fn(Vec<Value>, Option<u32>) -> Value + Sync),
     member: &str,
     request: &[u8],
 ) -> Result<p::Outcome<p::CallValue, p::Refusal>, Fault> {
     let a = arguments(request)?;
-    let ctx = ops::Ctx { scope, base };
+    let ctx = ops::Ctx { scope, base, pager };
     let v = match member {
         "stdlib/show" => ctx.show(args::parse(a)?).await?,
         "stdlib/list" => ctx.list(args::parse(a)?).await?,
@@ -148,7 +154,7 @@ pub async fn answer<S: p::BdpScope>(
         "stdlib/update" => ctx.update(args::parse(a)?).await?,
         "stdlib/delete" => ctx.delete(args::parse(a)?).await?,
         "stdlib/versions" => ctx.versions(args::parse(a)?).await?,
-        other => return Err(Fault(p::BdpError::NotFound(p::ResourceId::head(p::Scope::This, p::Id(address(other).into()))))),
+        other => return Err(Fault::from(p::BdpError::NotFound(p::ResourceId::head(p::Scope::This, p::Id(address(other).into()))))),
     };
     Ok(success(&v))
 }

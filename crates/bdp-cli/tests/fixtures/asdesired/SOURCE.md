@@ -4,7 +4,7 @@ Inputs to `tests/project.rs` (donnabox/bdp-rs#51). Regenerate rather than edit.
 
 | file | from | how |
 |---|---|---|
-| `members.json` | gastownhall/bdp `990b1722b447276edf1bd89a724dd6beff44511e` (head of gastownhall/bdp#871, open): `specs/generated/callables/{asdesired,issue}.callables.json` and `specs/generated/schema/*.schema.json` | `python3 -I scripts/asdesired-fixture/gen.py <bdp checkout> 990b1722b447276edf1bd89a724dd6beff44511e crates/bdp-cli/tests/fixtures/asdesired` |
+| `members.json` | gastownhall/bdp `ea6b500f1aaca4f3402e92c1433fd04c59c65b2d` (head of gastownhall/bdp#871, open): `specs/generated/callables/{asdesired,issue}.callables.json` and `specs/generated/schema/*.schema.json` | `python3 -I scripts/asdesired-fixture/gen.py <bdp checkout> ea6b500f1aaca4f3402e92c1433fd04c59c65b2d crates/bdp-cli/tests/fixtures/asdesired` |
 | `cases.jsonl` | donnabox/beads `d6013b6bd234ffbe2a6c534fd93591ebd3194fd0` (donnabox/beads#392, regenerated against #871 @ `7c978836`; the wire is unchanged at `990b1722`, 93 cases): `scripts/stage2-audit/asdesired-cli/cases.jsonl` | copied verbatim |
 
 `members.json` is what `stdlib/reflect` would answer for the asdesired package: whole member
