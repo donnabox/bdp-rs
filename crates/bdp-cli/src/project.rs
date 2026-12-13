@@ -786,9 +786,9 @@ fn filter_condition(
             let raw = take()?;
             let value = if op == "in" {
                 Value::Array(
-                    raw.split(',')
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
+                    csv_list(&raw)
+                        .map_err(|e| Refusal(format!("--{flag}: {e}")))?
+                        .iter()
                         .map(|s| convert(&prop.ty, s, &format!("--{flag}")))
                         .collect::<Result<_, _>>()?,
                 )
@@ -801,16 +801,73 @@ fn filter_condition(
     }
 }
 
-/// Each raw value split on commas, every piece converted to the element type.
+/// asdesired "Array arguments at the CLI" (Donna, 2026-12-13): an array flag takes a comma list in
+/// one argument, CSV-quoted where a value holds a comma, and a repeated flag appends. Each raw value
+/// is split that way and every piece converted to the element type.
 fn convert_many(ty: &Value, raws: &[String], flag: &str) -> Result<Value, Refusal> {
     let element = &ty["element"];
     let mut out = Vec::new();
     for raw in raws {
-        for piece in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
-            out.push(convert(element, piece, flag)?);
+        for piece in csv_list(raw).map_err(|e| Refusal(format!("{flag}: {e}")))? {
+            out.push(convert(element, &piece, flag)?);
         }
     }
     Ok(Value::Array(out))
+}
+
+/// The values one comma list holds, as a CSV record: a field in double quotes may hold commas, and
+/// `""` inside it is a quote. An unquoted field is trimmed and dropped when empty (`a,,b` is two).
+pub fn csv_list(raw: &str) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    let mut chars = raw.chars().peekable();
+    loop {
+        while chars.peek().is_some_and(|c| *c == ' ' || *c == '\t') {
+            chars.next();
+        }
+        if chars.peek() == Some(&'"') {
+            chars.next();
+            let mut field = String::new();
+            loop {
+                match chars.next() {
+                    Some('"') if chars.peek() == Some(&'"') => {
+                        chars.next();
+                        field.push('"');
+                    }
+                    Some('"') => break,
+                    Some(c) => field.push(c),
+                    None => return Err(format!("unterminated quote in {raw:?}")),
+                }
+            }
+            while chars.peek().is_some_and(|c| *c == ' ' || *c == '\t') {
+                chars.next();
+            }
+            match chars.next() {
+                None => {
+                    out.push(field);
+                    return Ok(out);
+                }
+                Some(',') => out.push(field),
+                Some(c) => return Err(format!("`{c}` after a quoted value in {raw:?}")),
+            }
+        } else {
+            let mut field = String::new();
+            let ended = loop {
+                match chars.next() {
+                    Some(',') => break false,
+                    None => break true,
+                    Some('"') => return Err(format!("a quote inside an unquoted value in {raw:?}")),
+                    Some(c) => field.push(c),
+                }
+            };
+            let field = field.trim();
+            if !field.is_empty() {
+                out.push(field.to_string());
+            }
+            if ended {
+                return Ok(out);
+            }
+        }
+    }
 }
 
 /// One command-line word as a value of the BeadSchema `ty`.
@@ -1037,6 +1094,20 @@ mod tests {
         assert!(c.parse(&argv("x --a 1")).is_ok());
         let e = c.parse(&argv("x -s 1")).unwrap_err();
         assert!(e.0.contains("-s is ambiguous") && e.0.contains("--a and --b"), "{e}");
+    }
+
+    /// asdesired "Array arguments at the CLI": CSV quoting in one argument.
+    #[test]
+    fn comma_lists_take_csv_quoting() {
+        let ok = |raw: &str| csv_list(raw).unwrap();
+        assert_eq!(ok(r#""x,y",z"#), ["x,y", "z"]);
+        assert_eq!(ok("a, b,,c,"), ["a", "b", "c"]);
+        assert_eq!(ok(r#""say ""hi""",b"#), [r#"say "hi""#, "b"]);
+        assert_eq!(ok(r#""""#), [""]);
+        assert!(ok("").is_empty());
+        assert!(csv_list(r#""open"#).is_err());
+        assert!(csv_list(r#""a"b"#).is_err());
+        assert!(csv_list(r#"a"b"#).is_err());
     }
 
     #[test]
