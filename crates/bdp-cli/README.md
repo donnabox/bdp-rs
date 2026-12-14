@@ -108,6 +108,28 @@ rejects some reflected options, including show selectors and status filters
 on count. The adapter passes those errors through. Use the echo example
 to inspect the projected requests for the wider catalog.
 
+### Load a catalog snapshot
+
+For a build with a separate catalog directory, supply an explicit manifest
+of operation paths. `routes.json` is a JSON array such as
+`["stdlib/show","stdlib/list","issue/summary"]`. Include at most one
+implementation per command. The generator reads the signatures and schema
+bundles from the directory and the issue property hints from the matching
+BDP revision. The adapter checks for command collisions before listening.
+
+```sh
+python3 -I scripts/asdesired-fixture/gen.py "$BDP_REPO" "$BDP_REV" "$out" --catalog "$CATALOG" routes.json
+cargo run --locked -p bdp-cli --example bd-asdesired -- "$out/members.json" 47354 47355
+```
+
+By default, every listed operation is forwarded. To inspect additional
+signatures without calling them, include those paths in `routes.json` and
+append `--live-routes live.json` to the adapter invocation. This second
+array lists only paths implemented by the backend. The adapter marks
+the rest `[Preview only]` in help and `metadata.playground.previewOnly`
+in reflection. A preview returns the request and `executed: false`.
+An error from a live handler always reaches the caller.
+
 ## Build
 
 ```

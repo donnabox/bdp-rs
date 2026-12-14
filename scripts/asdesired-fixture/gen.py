@@ -21,6 +21,7 @@ What moves, catalog -> reflection (each one a place the two layouts differ):
 
 Usage: gen.py <bdp checkout> <bdp commit> <out dir> [<stdlib dir>]
        gen.py <bdp checkout> --bd <out dir> <beads source snapshot>
+       gen.py <bdp checkout> <bdp commit> <out dir> --catalog <directory> <routes.json>
 """
 
 import json
@@ -32,6 +33,11 @@ import sys
 
 BDP, COMMIT, OUT = sys.argv[1], sys.argv[2], sys.argv[3]
 BD = Path(sys.argv[4]) / "internal/httpapi" if COMMIT == "--bd" else None
+snapshot = sys.argv[4:5] == ["--catalog"]
+if snapshot:
+    if len(sys.argv) != 7:
+        sys.exit("expected --catalog <directory> <routes.json>")
+    vendored = Path(sys.argv[5])
 if BD:
     vendored = BD / "bdpcatalog/experimental/asdesired"
     COMMIT = re.search(r"^commit ([0-9a-f]{40})$", (vendored / "PIN").read_text(), re.M)[1]
@@ -41,16 +47,19 @@ RAW = "https://raw.githubusercontent.com/gastownhall/bdp/{}/specs/generated/sche
 def show(path):
     # bd vendors the catalog and schemas. Take the missing Issue property
     # hints from the same BDP revision as those files.
-    if BD and path != "specs/generated/callables/issue.callables.json":
+    if (BD or snapshot) and path != "specs/generated/callables/issue.callables.json":
         return json.loads((vendored / Path(path).name).read_text())
     return json.loads(subprocess.check_output(["git", "-C", BDP, "show", f"{COMMIT}:{path}"]))
 
 
 CATALOG = show("specs/generated/callables/asdesired.callables.json")
 ISSUE = show("specs/generated/callables/issue.callables.json")
+bundles = ["asdesired", "issue", "stdlib", "core"]
+if snapshot:
+    bundles.extend(name for name in ("memory", "ops", "demo") if (vendored / f"{name}.schema.json").exists())
 SCHEMA = {
     name: show(f"specs/generated/schema/{name}.schema.json").get("$defs", {})
-    for name in ("asdesired", "issue", "stdlib", "core")
+    for name in bundles
 }
 
 
@@ -99,6 +108,9 @@ def from_json_schema(d, bundle, stack=()):
         keys = ("minItems", "maxItems", "uniqueItems")
     elif t == "object" and isinstance(d.get("additionalProperties", True), bool):
         return record(d, bundle, stack)
+    elif t == "object" and isinstance(d.get("additionalProperties"), dict):
+        # An open BeadSchema record cannot constrain arbitrary map values.
+        return {"kind": "json-type", "jsonSchema": {"kind": "inline", "text": json.dumps(d)}}
     elif not set(d).difference({"description", "title", "default"}):
         return lower("any")
     else:
@@ -256,6 +268,20 @@ def word_type(w):
 
 
 callables = CATALOG["callables"]
+if snapshot:
+    # The server's route manifest, not a list of command spellings. A catalog
+    # may describe multiple implementations with incompatible CLI names.
+    routes = json.loads(Path(sys.argv[6]).read_text())
+    if not isinstance(routes, list) or not routes or not all(isinstance(r, str) for r in routes):
+        sys.exit("expected a nonempty JSON array of operation paths")
+    served = set(routes)
+    callables = [c for c in callables if c["path"] in served]
+    missing = served - {c["path"] for c in callables}
+    if missing:
+        sys.exit(f"unrecognized routes: {sorted(missing)}")
+    # Demo handlers with their own signatures do not inherit the upstream
+    # fixture's provisional type registrations.
+    REGISTRATIONS = {}
 if BD:
     # Until bd reflects these operations, publish only its actual handler table.
     source = (BD / "bdp_packages.go").read_text()
@@ -296,7 +322,7 @@ def write(path, data):
 
 
 write(os.path.join(OUT, "members.json"), members)
-if not BD and len(sys.argv) > 4:
+if not (BD or snapshot) and len(sys.argv) > 4:
     stdlib = sys.argv[4]
     ops = [b for b in members if b["type"] == "operation" and b["body"]["memberName"].startswith("stdlib/")]
     write(os.path.join(stdlib, "members.json"), ops)
