@@ -109,6 +109,32 @@ impl<S: BdpScope> Ctx<'_, S> {
         serde_json::to_value(WireRep::from_trait(rep).served_from(self.base)).expect("a representation serializes")
     }
 
+    /// Read binding-owned beads using the same representations as Core GET.
+    /// Only ordinary stored resources fall through to the backing scope.
+    fn intrinsic(
+        &self,
+        catalog: &mut Option<crate::reflect::Catalog>,
+        r: &p::ResourceId,
+    ) -> Result<Option<Value>, p::BdpError> {
+        use crate::server::Server;
+        let mut rep = match r.id.0.trim_start_matches('/') {
+            crate::wire::CAPABILITIES_ID => Server::capabilities_rep(self.scope),
+            p::CHANGEFEED_ID if Server::scope_offers_feed(self.scope) => crate::server::changefeed_descriptor(),
+            _ => {
+                let members = catalog.get_or_insert_with(|| crate::reflect::Catalog::of(self.scope));
+                return members.lookup(r).map(|m| m.cloned());
+            }
+        };
+        if r.rev.is_some() {
+            return Err(p::BdpError::InvalidParameter {
+                param: "revision".into(),
+                detail: "an intrinsic resource keeps no revisions; read it unpinned".into(),
+            });
+        }
+        crate::server::stamp_intrinsic(&mut rep);
+        Ok(Some(rep))
+    }
+
     /// `get`, with absence and retirement as values rather than faults.
     async fn read(&self, r: &p::ResourceId) -> Result<Read, Fault> {
         match self.scope.get(r, None).await {
@@ -179,19 +205,33 @@ impl<S: BdpScope> Ctx<'_, S> {
         }
         let mut found = Vec::new();
         let mut missing = Vec::new();
+        let mut catalog = None;
         for given in a.refs.unwrap_or_default() {
             let mut r = rid(&given, "refs")?;
             if let Some(rev) = &a.as_of {
                 r.rev = Some(p::Rev(rev.as_str().into()));
             }
-            match self.read(&r).await? {
-                Read::Found(rep) => {
-                    let resource = self.project(vec![self.wire(&rep)], &sel).await?.remove(0);
-                    found.push(json!({ "ref": given, "resource": resource }))
+            let doc = match self.intrinsic(&mut catalog, &r) {
+                Ok(Some(rep)) => rep,
+                Err(p::BdpError::NotFound(_)) => {
+                    missing.push(json!({ "ref": given }));
+                    continue;
                 }
-                Read::Missing => missing.push(json!({ "ref": given })),
-                Read::Retired => missing.push(json!({ "ref": given, "retired": true })),
-            }
+                Err(e) => return Err(e.into()),
+                Ok(None) => match self.read(&r).await? {
+                    Read::Found(rep) => self.wire(&rep),
+                    Read::Missing => {
+                        missing.push(json!({ "ref": given }));
+                        continue;
+                    }
+                    Read::Retired => {
+                        missing.push(json!({ "ref": given, "retired": true }));
+                        continue;
+                    }
+                },
+            };
+            let resource = self.project(vec![doc], &sel).await?.remove(0);
+            found.push(json!({ "ref": given, "resource": resource }));
         }
         Ok(json!({ "found": found, "missing": missing }))
     }

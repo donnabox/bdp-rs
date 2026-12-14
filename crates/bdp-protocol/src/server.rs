@@ -332,16 +332,7 @@ impl<S: BdpScope> Server<S> {
                 Err(f) => return problem_response(&f.0),
             }
         } else if is_reflect {
-            // The scope's operations, then the stdlib operations this binding answers for every
-            // scope (crate::stdlib), each left out where the scope declares one of the same name.
-            let mut ops = self.scope.operations();
-            let caps = self.scope.capabilities();
-            let stdlib: Vec<p::OperationDecl> = crate::stdlib::members()
-                .into_iter()
-                .filter(|m| crate::stdlib::supported(&m.member_name, &caps))
-                .filter(|m| !ops.iter().any(|d| d.member_name == m.member_name))
-                .collect();
-            ops.extend(stdlib);
+            let ops = crate::reflect::operations(&self.scope);
             match crate::reflect::answer(&ops, &self.scope.types(), &req.body) {
                 // Reflect carries no correlation of its own; this binding mints `callId`/`cause`.
                 Ok(o) => p::CallReply::bare(o),
@@ -480,6 +471,10 @@ impl<S: BdpScope> Server<S> {
     /// them. Advertising the wrapped scope's REAL set is what makes advertised⟹implemented
     /// checkable, and what lets a `RemoteScope` proxy instead of guess.
     fn do_capabilities(&self, req: &HttpRequest) -> HttpResponse {
+        intrinsic_show(req, Self::capabilities_rep(&self.scope))
+    }
+
+    pub(crate) fn capabilities_rep(scope: &S) -> serde_json::Value {
         // TWO LEVELS, per core.lumen#Capabilities: the per-primitive set under `core`, and the
         // scope-wide traits under `scope`. The scope half is what tells a client whether to expect
         // pinned refs and whether a retired id is 410 or 404 — facts it must read EVERY answer
@@ -497,7 +492,7 @@ impl<S: BdpScope> Server<S> {
         // not offering it. Filtering makes the document true today without making that choice look
         // settled.
         let mut advertised: Vec<p::PrimitiveCapabilities> =
-            self.scope.capabilities().into_iter().filter(binding_routes).collect();
+            scope.capabilities().into_iter().filter(binding_routes).collect();
         // `call` is ALWAYS offered: the binding itself answers `/sys/packages/stdlib/reflect` for every
         // scope (gastownhall/bdp#687). Over a scope with no `call` of its own, reflect is the only
         // op path that does not answer 405 — and it lists only itself, so the advertisement and
@@ -507,7 +502,7 @@ impl<S: BdpScope> Server<S> {
         }
         let doc = crate::wire::WireCapabilitiesDoc {
             core: crate::wire::caps_to_wire(&advertised),
-            scope: crate::wire::WireScopeCapabilities::from_trait(&self.scope.scope_capabilities()),
+            scope: crate::wire::WireScopeCapabilities::from_trait(&scope.scope_capabilities()),
             // This binding serves `core` only. An empty `packs` is a claim; ABSENT is the truth.
             packs: None,
         };
@@ -525,7 +520,7 @@ impl<S: BdpScope> Server<S> {
             authority: Some(crate::wire::core_authority()),
             body: doc,
         };
-        intrinsic_show(req, serde_json::to_value(&rep).unwrap())
+        serde_json::to_value(&rep).unwrap()
     }
 
     /// `GET /sys/changes` — a `get` of the changefeed's DESCRIPTOR, the `rep<Channel>` the spec
@@ -556,10 +551,13 @@ impl<S: BdpScope> Server<S> {
     }
 
     fn offers_feed(&self) -> bool {
-        self.scope
-            .capabilities()
-            .iter()
-            .any(|c| matches!(c, p::PrimitiveCapabilities::Pull(_) | p::PrimitiveCapabilities::Changes(_)))
+        Self::scope_offers_feed(&self.scope)
+    }
+
+    pub(crate) fn scope_offers_feed(scope: &S) -> bool {
+        scope.capabilities().iter().any(|c| {
+            matches!(c, p::PrimitiveCapabilities::Pull(_) | p::PrimitiveCapabilities::Changes(_))
+        })
     }
 
     /// `GET /bdp/openapi` — the static contract. This binding does not ship the generated document
@@ -617,6 +615,13 @@ impl<S: BdpScope> Server<S> {
             return refused;
         }
         let rid = resource_id_from(id, req.query.get("revision").map(|s| s.as_str()));
+        if id.starts_with("sys/packages/") {
+            return match crate::reflect::Catalog::of(&self.scope).lookup(&rid) {
+                Ok(Some(member)) => intrinsic_show(req, member.clone()),
+                Ok(None) => problem_response(&p::BdpError::NotFound(rid)),
+                Err(e) => problem_response(&e),
+            };
+        }
         match self.scope.get(&rid, None).await {
             Ok(res) if res.not_implemented => not_offered("get is not implemented by this scope"),
             Ok(res) => {
@@ -1033,7 +1038,10 @@ impl<S: BdpScope> Server<S> {
     /// their own artefact, which is why neither of us caught it alone.
     async fn do_revisions(&self, req: &HttpRequest, id: &str) -> HttpResponse {
         // An intrinsic resource keeps no history (bdp#695).
-        if id == crate::wire::CAPABILITIES_ID || (id == p::CHANGEFEED_ID && self.offers_feed()) {
+        if id == crate::wire::CAPABILITIES_ID
+            || id.starts_with("sys/packages/")
+            || (id == p::CHANGEFEED_ID && self.offers_feed())
+        {
             return bad_param("resource", "an intrinsic resource keeps no revisions");
         }
         if let Some(refused) = refuse_selector(req, "revisions") {
@@ -1751,7 +1759,7 @@ fn intrinsic_show(req: &HttpRequest, mut rep: serde_json::Value) -> HttpResponse
     if req.query.contains_key("revision") {
         return bad_param("revision", "an intrinsic resource keeps no revisions; read it unpinned");
     }
-    let rev = content_validator(&serde_json::to_vec(&rep).unwrap());
+    let rev = stamp_intrinsic(&mut rep);
     let tag = format!("\"{rev}\"");
     let unchanged = req
         .header("if-none-match")
@@ -1759,8 +1767,15 @@ fn intrinsic_show(req: &HttpRequest, mut rep: serde_json::Value) -> HttpResponse
     if unchanged {
         return HttpResponse::new(304).header("ETag", &tag);
     }
-    rep["id"]["rev"] = rev.into();
     HttpResponse::json(200, serde_json::to_vec(&rep).unwrap()).header("ETag", &tag)
+}
+
+/// Compute the validator from the unpinned bead for both reflect and GET.
+pub(crate) fn stamp_intrinsic(rep: &mut serde_json::Value) -> String {
+    rep["id"].as_object_mut().expect("intrinsic id").remove("rev");
+    let rev = content_validator(&serde_json::to_vec(rep).unwrap());
+    rep["id"]["rev"] = rev.clone().into();
+    rev
 }
 
 /// FNV-1a, 64-bit: the same content gives the same validator across restarts.

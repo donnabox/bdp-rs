@@ -268,7 +268,7 @@ fn output_mode_is_global_and_defaults_to_text() {
         assert!(output.status.success(), "{args:?}: {}", String::from_utf8_lossy(&output.stderr));
         String::from_utf8(output.stdout).unwrap()
     };
-    assert!(run(&["reflect"]).contains("Operation  stdlib/count"));
+    assert!(run(&["reflect"]).contains("Operation  sys/packages/stdlib/count"));
     assert_eq!(run(&["count"]), "total: 0\n");
     assert_eq!(run(&["count", "--output-mode=raw"]), "{\"total\":0}\n");
     assert_eq!(run(&["--output-mode", "json", "count"]), run(&["count", "--output-mode", "json"]));

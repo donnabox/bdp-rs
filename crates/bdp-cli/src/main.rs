@@ -1908,9 +1908,9 @@ fn render_text(v: &serde_json::Value) -> String {
             for (kind, label) in [("beadtype", "BeadType"), ("operation", "Operation"), ("channel", "Channel")] {
                 for row in rows.iter().filter(|r| r["type"] == kind) {
                     let body = &row["body"];
-                    let name = body["memberName"].as_str().unwrap();
+                    let name = row["id"]["id"].as_str().unwrap_or_else(|| body["memberName"].as_str().unwrap());
                     let about = body["about"].as_str().unwrap_or_default();
-                    out.push_str(&format!("{label:10} {name:26} {about}\n"));
+                    out.push_str(&format!("{label:10} {name:34} {about}\n"));
                 }
             }
             if !out.is_empty() { return out; }
@@ -2037,6 +2037,13 @@ fn render_properties(v: &serde_json::Value) -> String {
     let width = body.keys().map(|k| k.chars().count()).max().unwrap_or(0);
     out.push('\n');
     for (k, val) in body {
+        if v["storageClass"] == "intrinsic" && (val.is_object() || val.is_array()) {
+            out.push_str(&format!("{k}:\n"));
+            for line in render_text(val).lines() {
+                out.push_str(&format!("  {line}\n"));
+            }
+            continue;
+        }
         let rendered = match val {
             serde_json::Value::String(s) => s.clone(),
             other => other.to_string(),

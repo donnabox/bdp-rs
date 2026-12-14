@@ -126,6 +126,12 @@ impl<S: BdpScope> BdpScope for Tracker<S> {
     }
 
     async fn get(&self, id: &ResourceId, selector: Option<&Selector>) -> Result<BdpResult<Resource>, BdpError> {
+        // The binding serves intrinsic beads. A miss here (including an id
+        // passed to the native lookup operation) must never reach the tracker.
+        let path = id.id.0.trim_start_matches('/');
+        if path == "sys" || path.starts_with("sys/") {
+            return Err(BdpError::NotFound(id.clone()));
+        }
         let mut r = self.inner.get(id, selector).await?;
         if let Some(item) = &mut r.value {
             self.qualify(item);
@@ -181,6 +187,24 @@ mod tests {
             assert!(tracker.argument(&req(good)).is_ok());
             assert!(tracker.argument(&req(bad)).is_err());
             assert!(tracker.argument(&Request(raw(&json!({"arguments":[]})))).is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn system_misses_never_reach_the_source() {
+        struct Offline;
+        impl BdpScope for Offline {
+            fn capabilities(&self) -> Vec<PrimitiveCapabilities> { vec![] }
+            fn scope_capabilities(&self) -> ScopeCapabilities { unreachable!() }
+            async fn get(&self, id: &ResourceId, _: Option<&Selector>) -> Result<BdpResult<Resource>, BdpError> {
+                panic!("forwarded system id {id:?}");
+            }
+        }
+        for tracker in [Tracker::linear(Offline), Tracker::github(Offline)] {
+            for path in ["sys", "sys/unknown", "/sys/unknown", "/sys/packages/unknown/Type"] {
+                let id = ResourceId::head(Scope::This, Id(path.into()));
+                assert!(matches!(tracker.get(&id, None).await, Err(BdpError::NotFound(r)) if r == id));
+            }
         }
     }
 

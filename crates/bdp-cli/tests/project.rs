@@ -233,3 +233,38 @@ fn reconnect_changes_projected_commands_and_dispatches_to_the_declared_address()
     assert!(!help().contains("demo/lookup"));
     assert_eq!(bdp(&home, &["probe".into()]).status.code(), Some(1));
 }
+
+#[test]
+fn reflected_members_round_trip_through_show_and_core_get() {
+    let home = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("member-show-{}", std::process::id()));
+    for provider in ["linear", "github"] {
+        let name = format!("{provider}/Issue");
+        let address = format!("sys/packages/{name}");
+        let members = json!([{
+            "id":{"id":address}, "type":"beadtype",
+            "body":{"memberName":name,"bodySchema":{"kind":"record","properties":[],"open":true}}
+        }, {
+            "id":{"id":format!("sys/packages/{provider}/issue")}, "type":"operation",
+            "body":{"memberName":format!("{provider}/issue"), "signature":{"parameters":[]}}
+        }]);
+        let url = serve(MembersScope::from_members(&members));
+        let run = |args: &[&str]| ok_json(&bdp(&home, &args.iter().map(|s| s.to_string()).collect::<Vec<_>>()), args[0]);
+        run(&["connect", &url]);
+        let catalog = run(&["reflect"]);
+        for member in catalog.as_array().unwrap() {
+            let id = member["id"]["id"].as_str().unwrap();
+            let short = member["body"]["memberName"].as_str().unwrap();
+            let path = format!("/{id}");
+            let shown = run(&["show", short, &path, id]);
+            assert_eq!(shown["missing"], json!([]), "{short}: {shown}");
+            for i in 0..3 {
+                assert_eq!(&shown["found"][i]["resource"], member);
+            }
+            assert_eq!(&run(&["core", "show", id]), member);
+        }
+        let caps = run(&["show", "/sys/capabilities"]);
+        assert_eq!(caps["found"][0]["resource"]["id"]["id"], "sys/capabilities");
+        let absent = run(&["show", "sys/packages/unknown/Issue"]);
+        assert_eq!(absent["missing"][0]["ref"], "sys/packages/unknown/Issue");
+    }
+}
