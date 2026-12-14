@@ -362,6 +362,10 @@ impl Catalog {
     /// Show the immediate children of a package node. A node may also be callable.
     /// Alias paths and hidden operations resolve normally, but never add a row.
     pub fn surface_help(&self, words: &[String]) -> Result<String, Refusal> {
+        self.surface_help_for(words, "bdp asdesired")
+    }
+
+    pub fn surface_help_for(&self, words: &[String], root: &str) -> Result<String, Refusal> {
         let mut children = BTreeMap::new();
         for (path, &idx) in &self.commands {
             if path.len() <= words.len() || !path.starts_with(words) || self.unlisted.contains(path) {
@@ -375,11 +379,11 @@ impl Catalog {
             };
             children.entry(child).or_insert(about);
         }
-        let prefix = if words.is_empty() { "bdp asdesired".into() } else { format!("bdp asdesired {}", words.join(" ")) };
+        let prefix = if words.is_empty() { root.to_string() } else { format!("{root} {}", words.join(" ")) };
         let mut sections = if words.is_empty() || (!children.is_empty() && !self.commands.contains_key(words)) {
             vec![format!("Usage:\n  {prefix} <command> [flags]")]
         } else {
-            self.operation_help(words, "bdp asdesired")?
+            self.operation_help(words, root)?
         };
         if !children.is_empty() {
             let rows = children.into_iter().map(|(name, about)| (name.clone(), about)).collect();
@@ -562,6 +566,8 @@ impl Catalog {
     /// the type's registered create takes the rest, else `stdlib/create` does.
     fn dispatch_create(&self, cmd: &str, generic: usize, argv: &[String], notes: &mut Vec<String>) -> Result<Call, Refusal> {
         let named = match argv.first() {
+            // A scope with no installed types accepts an ad-hoc type path.
+            Some(w) if self.types.is_empty() && !w.starts_with('-') => Some(w.clone()),
             Some(w) if !w.starts_with('-') => self.resolve_type(w)?,
             _ => None,
         };

@@ -113,6 +113,10 @@ async fn help_walks_the_reflected_command_tree_without_invoking_it() {
     let members = serde_json::from_str(include_str!("fixtures/asdesired/members.json")).unwrap();
     let url = serve(members, &calls).await;
     let root = help(&url, "--help");
+    let alias = Command::new(env!("CARGO_BIN_EXE_bdp")).env("BDP_SCOPE", &url)
+        .args(["reflected", "--help"]).output().unwrap();
+    assert!(alias.status.success());
+    assert_eq!(String::from_utf8(alias.stdout).unwrap(), root.replace("bdp asdesired", "bdp reflected"));
     contains(&root, &["bdp asdesired", "dep", "list", "Show resources.", "--scope", "--output-mode"]);
     assert!(!root.contains("create-issue"), "hidden command in\n{root}");
 
@@ -224,4 +228,19 @@ fn every_signature_has_a_help_page_and_every_visible_command_is_reachable() {
         let actual = commands.lines().map(|row| row.split_whitespace().next().unwrap().to_owned()).collect::<BTreeSet<_>>();
         assert_eq!(actual, expected, "{group:?}");
     }
+}
+
+#[test]
+fn create_accepts_an_ad_hoc_positional_type_without_a_type_catalog() {
+    use bdp_cli::project::Catalog;
+    let members = json!([{
+        "id":{"id":"sys/packages/stdlib/create"}, "type":"operation",
+        "body":{"memberName":"create","signature":{"parameters":[
+            {"name":"type","required":true,"type":{"kind":"scalar","of":"string"},
+             "metadata":{"extern":{"cli":{"positional":0}}}}
+        ]}}
+    }]);
+    let catalog = Catalog::from_members(&members).unwrap();
+    let call = catalog.parse(&["create".into(), "note".into()]).unwrap();
+    assert_eq!(call.arguments["type"], "note");
 }

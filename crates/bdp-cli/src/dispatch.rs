@@ -57,13 +57,15 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
     }
     // This is a client namespace only. Its children use the connected scope's
     // current reflection and never fall back to a similarly named built-in.
-    let surface = words.first().is_some_and(|w| w == "asdesired");
+    let reflected = words.first().is_some_and(|w| w == "reflected");
+    let surface = reflected || words.first().is_some_and(|w| w == "asdesired");
     if surface {
         words.remove(0);
     }
     let target = resolve_target(&scope, &store);
     if surface && !target.starts_with("remote:") {
-        return Err(Refusal("asdesired requires an HTTP scope with reflection".into()).into());
+        let namespace = if reflected { "reflected" } else { "asdesired" };
+        return Err(Refusal(format!("{namespace} requires an HTTP scope with reflection")).into());
     }
     if !target.starts_with("remote:") {
         return client(raw);
@@ -99,7 +101,7 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
             help.map(|i| &words[..i])
         };
         if let Some(topic) = topic {
-            let text = catalog.surface_help(topic)?;
+            let text = if reflected { catalog.surface_help_for(topic, "bdp reflected")? } else { catalog.surface_help(topic)? };
             print_help_text(&text)?;
             return Ok(None);
         }
@@ -120,7 +122,7 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
                 println!("  {name}");
             }
         }
-        println!("\nClient commands\n  asdesired <command>    Browse the reflected command tree (bdp asdesired --help)\n  connect  serve  scope  call  pull  push\n  core <command>         Direct primitives (bdp core --help)\n\nUse bdp <command> --help for flags.");
+        println!("\nClient commands\n  reflected <command>    Browse the reflected command tree (bdp reflected --help)\n  asdesired <command>    Browse the reflected command tree (bdp asdesired --help)\n  connect  serve  scope  call  pull  push\n  core <command>         Direct primitives (bdp core --help)\n\nUse bdp <command> --help for flags.");
     } else if words[0] == "help" {
         println!("{}", catalog.help(&words[1..])?);
     } else if let Some(i) = help {
