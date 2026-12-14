@@ -197,3 +197,27 @@ fn type_dispatch_follows_registrations() {
     let argv: Vec<String> = ["create", "Fix"].map(String::from).to_vec();
     assert!(bare.parse(&argv).unwrap_err().0.contains("needs a type"), "no defaultType refuses");
 }
+
+#[test]
+fn reconnect_changes_projected_commands_and_dispatches_to_the_declared_address() {
+    let home = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("bdp-switch-{}", std::process::id()));
+    let members = json!([{
+        "id":{"id":"sys/packages/demo/lookup"}, "type":"operation",
+        "body":{"memberName":"demo/lookup","signature":{"parameters":[{
+            "name":"verbose","type":{"kind":"scalar","of":"bool"}
+        }]}},
+        "metadata":{"extern":{"cli":{"name":"probe"}}}
+    }]);
+    let url = serve(MembersScope::from_members(&members));
+    ok_json(&bdp(&home, &["connect".into(), url]), "connect");
+    let help = || String::from_utf8(bdp(&home, &["--help".into()]).stdout).unwrap();
+    assert!(help().contains("demo/lookup"));
+    let result = ok_json(&bdp(&home, &["probe".into(), "--verbose".into()]), "probe");
+    assert_eq!(result["operation"], "sys/packages/demo/lookup");
+    assert_eq!(result["request"]["arguments"], json!([{"name":"verbose","value":true}]));
+
+    let other = serve(bdp_inmem::InMemScope::new("other"));
+    ok_json(&bdp(&home, &["connect".into(), other]), "reconnect");
+    assert!(!help().contains("demo/lookup"));
+    assert_eq!(bdp(&home, &["probe".into()]).status.code(), Some(1));
+}

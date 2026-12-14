@@ -35,6 +35,22 @@ pub const SERVED: &[&str] = &[
     "stdlib/versions",
 ];
 
+/// Only compose an operation when the provider advertises its underlying primitives.
+/// Native operations are independent of these requirements.
+pub(crate) fn supported(member: &str, caps: &[p::PrimitiveCapabilities]) -> bool {
+    use p::PrimitiveCapabilities::*;
+    let get = caps.iter().any(|c| matches!(c, Get(_)));
+    match member {
+        "stdlib/show" => get,
+        "stdlib/list" | "stdlib/count" => caps.iter().any(|c| matches!(c, List(_))),
+        "stdlib/create" => caps.iter().any(|c| matches!(c, Create(_))),
+        "stdlib/update" => get && caps.iter().any(|c| matches!(c, Patch(_))),
+        "stdlib/delete" => get && caps.iter().any(|c| matches!(c, Delete(_))),
+        "stdlib/versions" => caps.iter().any(|c| matches!(c, Revisions(_))),
+        _ => false,
+    }
+}
+
 /// The call address of a stdlib member (`stdlib/list` is called at `sys/packages/stdlib/list`).
 pub fn address(member: &str) -> String {
     format!("sys/packages/{member}")

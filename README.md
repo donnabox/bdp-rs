@@ -24,13 +24,21 @@ You point the `bdp` CLI at a scope with one flag, `--scope <uri>`, and the schem
 - **a service over HTTP** — `--scope http(s)://host[/prefix]`, or remembered with `bdp connect`
 - **a local backend**, driven in-process — `--scope rust:<backend>`: `rust:fs:<path>` · `rust:pg[:<conn>]` · `rust:inmem:`
 
-Both are the same `BdpScope` trait with a different scheme in front, so every command treats them alike — that one flag *is* the isomorphism. (`--store <spelling>` is a deprecated alias for the local backends, kept for compatibility.) The per-backend URL detail lives in [`crates/bdp-cli/README.md`](crates/bdp-cli/README.md).
+For HTTP scopes the CLI fetches the operation catalog from `sys/packages/stdlib/reflect`
+on each invocation. Run `bdp --help` to discover commands and `bdp list --help` for the
+connected service's flags. Projected commands print the operation result. For example,
+`bdp show ID` returns `found` and `missing` arrays. Use `bdp call` for the full reply envelope
+or `bdp core show ID` to read a single resource directly. In-process stores keep their
+direct primitive commands. See [backend URLs](crates/bdp-cli/README.md).
 
 ```bash
 cargo build -p bdp-cli && alias bdp=./target/debug/bdp
 
 # talk to a service, and remember it as the default
 bdp connect http://127.0.0.1:8787
+bdp --help
+bdp reflect
+bdp count
 bdp list
 bdp list --scope https://bdp.example.com          # override for one command
 

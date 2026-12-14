@@ -1,23 +1,7 @@
-//! `bdp` — a hand-driving CLI facade over the shared `BdpScope` trait, at v0.2.3.
-//!
-//! Sibling to the HTTP facade (`bdp-protocol`): same trait, different front end. A `--store` flag
-//! picks what to drive, and every verb maps to a trait primitive. Output is the JSON wire
-//! representation (reusing `bdp-protocol`'s DTOs), so what the CLI prints is byte-for-byte what the
-//! HTTP facade would return — one less place for the two front ends to drift.
-//!
-//! STORES: `inmem:` | `fs:<path>` | `pg[:<conn>]` | `remote:<host:port>`. The last one is new and is
-//! the point of the binding being real: `remote:` drives a BDP SERVICE over HTTP through
-//! `RemoteScope`, which is itself a `BdpScope`, so every command below works against a remote scope
-//! unchanged. `terminus:` is gone from this list — that backend is still pre-0.2.2; it will come
-//! back when it is ported.
-//!
-//! An op a store does not support surfaces as "not implemented" and exits 3 — distinct from a real
-//! error (exit 1), because "this store doesn't do that" is a different thing for a script to handle
-//! than "that went wrong". Each backend declares its set via `capabilities()`, which `caps` prints.
-//!
-//! NAMING, left alone deliberately: the binary is still `bdp` with the bead CLI under `bdp bd`.
-//! The anointed client is to be `bdp`, but the CLI surface is an in-flight design owned elsewhere,
-//! so renaming it here would pre-empt someone else's question.
+//! Connected HTTP scopes project operation commands from reflection.
+//! `bdp core` and in-process stores use the direct primitive interface.
+
+mod dispatch;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -234,11 +218,7 @@ impl GuardArgs {
     }
 }
 
-/// The universal verbs of `bdp-cli.md` §3, TOP-LEVEL.
-///
-/// These sat under a `bd` subcommand group (`bdp bd show …`), inherited from the pre-v0.2 beads
-/// CLI. The spec has no such group: the primitives are the CLI's own top level. Nothing had
-/// shipped, so no alias is carried — §1 says the same about `--service`.
+/// Client commands and direct primitives. Connect to an HTTP service for projected commands.
 #[derive(Subcommand)]
 enum Cmd {
     /// connect — remember a scope so later commands need no `--scope` flag.
@@ -590,6 +570,7 @@ async fn main() -> std::process::ExitCode {
 /// split is what was missing, and it needs the status to survive the error, which is why [`be`]
 /// now carries it instead of formatting it into a string.
 fn exit_status_for(e: &anyhow::Error) -> u8 {
+    if e.is::<bdp_cli::project::Refusal>() { return 1; }
     match e.downcast_ref::<Faulted>().map(|f| f.status) {
         Some(501) => 3,
         Some(s) if (400..500).contains(&s) => 4,
@@ -615,7 +596,7 @@ impl std::fmt::Display for Faulted {
 impl std::error::Error for Faulted {}
 
 async fn run() -> Result<()> {
-    let cli = Cli::parse();
+    let Some(cli) = dispatch::parse().await? else { return Ok(()) };
     // `connect` must NOT open a store first: it decides what the target IS, and `--show`/`--clear`
     // have to work even when the remembered scope is unreachable.
     if let Cmd::Connect { uri, show, clear } = cli.cmd {

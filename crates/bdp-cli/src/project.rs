@@ -70,6 +70,7 @@ const UNIVERSAL: &[(&str, bool)] = &[
 
 #[derive(Debug, Clone)]
 struct Param {
+    about: String,
     name: String,
     ty: Value,
     required: bool,
@@ -80,6 +81,7 @@ struct Param {
 
 #[derive(Debug, Clone)]
 struct Op {
+    about: String,
     path: String,
     address: String,
     params: Vec<Param>,
@@ -97,6 +99,7 @@ struct Prop {
 #[derive(Debug, Clone, Default)]
 pub struct Catalog {
     ops: Vec<Op>,
+    strict_flags: bool,
     /// A command's words, and the operation it runs.
     commands: BTreeMap<Vec<String>, usize>,
     /// The commands left out of help listings (`hidden`, and the aliases).
@@ -177,6 +180,7 @@ impl Catalog {
                                     let name = p["name"].as_str()?.to_string();
                                     let property = p.pointer("/metadata/bdp/property").and_then(Value::as_str);
                                     Some(Param {
+                                        about: p["about"].as_str().unwrap_or_default().to_owned(),
                                         property: property.map_or_else(|| name.clone(), str::to_string),
                                         name,
                                         ty: p["type"].clone(),
@@ -188,7 +192,8 @@ impl Catalog {
                         })
                         .unwrap_or_default();
                     let address = m["id"]["id"].as_str().map(str::to_string).unwrap_or_else(|| path.to_string());
-                    c.ops.push(Op { path: path.to_string(), address, params, hints: cli_of(m.get("metadata")) });
+                    let about = body["about"].as_str().unwrap_or_default().to_owned();
+                    c.ops.push(Op { about, path: path.to_string(), address, params, hints: cli_of(m.get("metadata")) });
                 }
                 Some("beadtype") => {
                     let props = body["bodySchema"]["properties"]
@@ -266,6 +271,46 @@ impl Catalog {
             .filter(|(w, _)| !self.unlisted.contains(w))
             .map(|(w, &i)| (w.join(" "), self.ops[i].path.as_str()))
             .collect()
+    }
+
+    /// Reject unhandled client options instead of silently dropping them at execution.
+    pub fn for_execution(mut self) -> Self {
+        self.strict_flags = true;
+        self
+    }
+
+    /// Render the same parameter spec used by parse, including aliases and derived flags.
+    pub fn help(&self, argv: &[String]) -> Result<String, Refusal> {
+        let (cmd, i, _) = self.find(argv)?;
+        let op = &self.ops[i];
+        let spec = self.spec(i)?;
+        let mut lines = vec![format!("Usage: bdp {}\nOperation: {}", self.usage(&cmd, i, &spec), op.address)];
+        if !op.about.is_empty() {
+            lines.push(op.about.clone());
+        }
+        for (long, kind) in &spec.flags {
+            let pi = match kind {
+                FlagKind::Param { param, .. } | FlagKind::File { param, .. } | FlagKind::Filter { param, .. } => *param,
+            };
+            let p = &op.params[pi];
+            if p.hints["hidden"] == true {
+                continue;
+            }
+            let short = spec.shorts.iter().find(|(_, name)| *name == long)
+                .map(|(ch, _)| format!("-{ch}, ")).unwrap_or_default();
+            let value = match kind {
+                FlagKind::Param { param, .. } if is_bool(&op.params[*param].ty) => "",
+                FlagKind::File { .. } => " <file>",
+                _ => " <value>",
+            };
+            let default = p.hints.get("default").map(|d| format!(" (default {d})")).unwrap_or_default();
+            let flag = format!("{short}--{long}{value}");
+            lines.push(format!("  {flag:25} {}{default}", p.about));
+        }
+        for (flag, _) in self.modes.get(&op.path).into_iter().flatten() {
+            lines.push(format!("  --{flag}"));
+        }
+        Ok(lines.join("\n"))
     }
 
     /// The scope's default type (bdp-cli §6.2), for a create that names none.
@@ -461,6 +506,9 @@ impl Catalog {
             };
             let Some(kind) = spec.flags.get(&name) else {
                 if let Some((_, valued)) = UNIVERSAL.iter().find(|(u, _)| *u == name) {
+                    if self.strict_flags {
+                        return refuse(format!("--{name} is not supported for this operation; see bdp core --help"));
+                    }
                     if *valued {
                         take(&mut k)?;
                     }
@@ -621,9 +669,9 @@ impl Catalog {
             }
             let h = &p.hints;
             if let Some(from) = h.pointer("/filters/from").and_then(Value::as_str) {
-                let props = self.types.get(&type_path(from)).ok_or_else(|| {
-                    Refusal(format!("{}: `{}` takes its filter flags from {from}, which reflect did not serve", op.path, p.name))
-                })?;
+                // A generic scope can serve list/count without hosting the issue package.
+                // Only synthesize property flags for types actually reflected.
+                let props = self.types.get(&type_path(from)).into_iter().flatten();
                 for prop in props {
                     for f in prop.hints["filters"].as_array().into_iter().flatten() {
                         let Some(flag) = f["flag"].as_str() else { continue };

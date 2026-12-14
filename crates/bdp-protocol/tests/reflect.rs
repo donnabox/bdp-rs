@@ -80,9 +80,7 @@ async fn reflect_over_v0_lists_every_callable_v0_operation_after_itself() {
         let items = v["outcome"]["value"].as_array().unwrap();
         let ids: Vec<&str> = items.iter().map(|i| i["body"]["memberName"].as_str().unwrap()).collect();
         assert_eq!(ids[0], "reflect");
-        let stdlib = bdp_protocol::stdlib::SERVED.len();
-        assert_eq!(ids[1..ids.len() - stdlib], want.iter().map(String::as_str).collect::<Vec<_>>()[..]);
-        assert!(ids[ids.len() - stdlib..].iter().all(|i| i.starts_with("stdlib/")), "then the stdlib: {ids:?}");
+        assert_eq!(ids[1..], want.iter().map(String::as_str).collect::<Vec<_>>()[..]);
 
         let get_issue = items.iter().find(|i| i["body"]["memberName"] == "getIssue").unwrap();
         assert_eq!(
@@ -128,9 +126,9 @@ async fn reflect_over_v0_lists_every_callable_v0_operation_after_itself() {
         let body = json!({"arguments":[{"name":"authority","value":bdp_v0::V0_AUTHORITY_URL}],"idempotencyKey":"k2"});
         let (_, v) = post(&h, REFLECT, &body.to_string()).await;
         assert_eq!(v["outcome"]["value"].as_array().unwrap().len(), 45, "{v}");
-        // No arguments at all = every member type = the same 46, and the stdlib.
+        // No arguments at all = every member type = the same 46 on a call-only scope.
         let (_, v) = post(&h, REFLECT, r#"{"arguments":[],"idempotencyKey":"k3"}"#).await;
-        assert_eq!(v["outcome"]["value"].as_array().unwrap().len(), 46 + bdp_protocol::stdlib::SERVED.len(), "{v}");
+        assert_eq!(v["outcome"]["value"].as_array().unwrap().len(), 46, "{v}");
     })
     .await;
 }
@@ -195,7 +193,7 @@ async fn reflect_over_v0_never_contacts_the_upstream() {
     with_server(scope, |h| async move {
         let (st, v) = post(&h, REFLECT, OPS).await;
         assert_eq!((st, v["outcome"]["kind"].as_str()), (200, Some("success")), "{v}");
-        assert_eq!(v["outcome"]["value"].as_array().unwrap().len(), 46 + bdp_protocol::stdlib::SERVED.len(), "{v}");
+        assert_eq!(v["outcome"]["value"].as_array().unwrap().len(), 46, "{v}");
 
         // The control: anything that DOES reach bd fails on this port.
         let (st, v) = post(&h, "/sys/packages/asbuilt/health/-/call", r#"{"arguments":[],"idempotencyKey":"k2"}"#).await;

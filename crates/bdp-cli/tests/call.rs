@@ -165,11 +165,10 @@ fn bdp_call_reflect_lists_operations_for_any_scope() {
     let h = connected("reflect-v0", &serve(bdp_v0::V0Scope::new("http://127.0.0.1:9").unwrap()));
     let got = names(&bdp(&h, &args));
     assert_eq!(got[0], "reflect");
-    let stdlib = bdp_protocol::stdlib::SERVED.len();
-    assert_eq!(got.len(), 46 + stdlib, "reflect + 45 callable v0 operations + the stdlib: {got:?}");
+    assert_eq!(got.len(), 46, "reflect + 45 callable v0 operations: {got:?}");
     assert!(got.iter().any(|i| i == "getIssue"), "memberName is the bare operationId: {got:?}");
     assert!(!got.iter().any(|i| i.starts_with("v0/") || i.starts_with("sys/")), "no call-address prefix in memberName: {got:?}");
-    assert!(got.iter().any(|i| i == "stdlib/list"), "the stdlib is served over the as-built bridge too: {got:?}");
+    assert!(!got.iter().any(|i| i.starts_with("stdlib/")), "call-only bridge: {got:?}");
 
     // `--arg authority=<url>` arrives as a string and filters to bd's v0 members.
     let auth = format!("authority={}", bdp_v0::V0_AUTHORITY_URL);

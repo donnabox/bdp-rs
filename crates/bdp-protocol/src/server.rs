@@ -144,7 +144,11 @@ impl<S: BdpScope> Server<S> {
             });
             // Errors here are transport-level (a client that hung up, a malformed request line).
             // The old loop dropped those connections silently; so does this.
-            let _ = hyper::server::conn::http1::Builder::new().serve_connection(io, svc).await;
+            // The accept loop is sequential. An idle pooled connection must not hold
+            // the listener while a second client waits to discover or call the scope.
+            let _ = hyper::server::conn::http1::Builder::new()
+                .keep_alive(false)
+                .serve_connection(io, svc).await;
         }
     }
 
@@ -312,7 +316,9 @@ impl<S: BdpScope> Server<S> {
         let caused_by = obj.get("causedBy").and_then(serde_json::Value::as_str).map(str::to_string);
 
         let reply = if let Some(member) =
-            crate::stdlib::served(op).filter(|m| !self.scope.operations().iter().any(|d| d.member_name == *m))
+            crate::stdlib::served(op)
+                .filter(|m| crate::stdlib::supported(m, &self.scope.capabilities()))
+                .filter(|m| !self.scope.operations().iter().any(|d| d.member_name == *m))
         {
             // A stdlib operation the scope does not declare itself is the binding's: composed from
             // the scope's primitives, so its lists open this binding's channels and `pull` reads
@@ -329,8 +335,10 @@ impl<S: BdpScope> Server<S> {
             // The scope's operations, then the stdlib operations this binding answers for every
             // scope (crate::stdlib), each left out where the scope declares one of the same name.
             let mut ops = self.scope.operations();
+            let caps = self.scope.capabilities();
             let stdlib: Vec<p::OperationDecl> = crate::stdlib::members()
                 .into_iter()
+                .filter(|m| crate::stdlib::supported(&m.member_name, &caps))
                 .filter(|m| !ops.iter().any(|d| d.member_name == m.member_name))
                 .collect();
             ops.extend(stdlib);

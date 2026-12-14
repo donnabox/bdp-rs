@@ -60,7 +60,7 @@ impl Client {
     }
 
     fn run(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_bdp")).env("BDP_HOME", &self.home).args(args).output().unwrap()
+        Command::new(env!("CARGO_BIN_EXE_bdp")).env("BDP_HOME", &self.home).env_remove("BDP_SCOPE").args(args).output().unwrap()
     }
 
     /// `bdp call sys/packages/<member>` with each argument as JSON; the whole reply.
@@ -108,9 +108,23 @@ fn exercise(name: &str, url: &str) {
     // reflect advertises what the binding serves.
     let members = c.ok("stdlib/reflect", &[("memberType", json!("operation"))]);
     let names: Vec<&str> = members.as_array().unwrap().iter().filter_map(|m| m["body"]["memberName"].as_str()).collect();
-    for m in ["stdlib/show", "stdlib/list", "stdlib/count", "stdlib/create", "stdlib/update", "stdlib/delete", "stdlib/versions"] {
+    for m in ["stdlib/show", "stdlib/list", "stdlib/count", "stdlib/create", "stdlib/update", "stdlib/delete"] {
         assert!(names.contains(&m), "{name}: reflect lists {m}: {names:?}");
     }
+
+    assert_eq!(names.contains(&"stdlib/versions"), name != "fs");
+
+    // Exercise the installed surface, including an alias and a typed flag, without raw call.
+    let projected = |args: &[&str]| -> Value {
+        let o = c.run(args);
+        assert!(o.status.success(), "{args:?}: {}", String::from_utf8_lossy(&o.stderr));
+        serde_json::from_slice(&o.stdout).unwrap()
+    };
+    let help = c.run(&["--help"]);
+    assert!(String::from_utf8_lossy(&help.stdout).contains("stdlib/count"));
+    let help = c.run(&["list", "--help"]);
+    assert!(String::from_utf8_lossy(&help.stdout).contains("-n, --limit"));
+    assert_eq!(c.run(&["list", "--limit", "oops"]).status.code(), Some(1));
 
     // create
     let mut ids = Vec::new();
@@ -123,6 +137,11 @@ fn exercise(name: &str, url: &str) {
         assert_eq!(rep["body"]["title"], title, "{name}: {rep}");
         ids.push(rep["id"]["id"].as_str().unwrap().to_string());
     }
+
+    assert_eq!(projected(&["count"]), json!({"total":4}));
+    assert_eq!(projected(&["list", "-n", "2"])["items"].as_array().unwrap().len(), 2);
+    assert_eq!(projected(&["view", &ids[0]])["found"][0]["resource"]["body"]["title"], "a");
+    assert_eq!(projected(&["core", "show", &ids[0]])["body"]["title"], "a");
 
     // show: found in request order, the missing one reported, not failed.
     let shown = c.ok("stdlib/show", &[("refs", json!([ids[1], "no-such-id", ids[0]]))]);
