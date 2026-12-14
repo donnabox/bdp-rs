@@ -140,6 +140,36 @@ pub const NAMES: &[(&str, &[&str])] = &[
 mod tests {
     use super::*;
 
+    #[test]
+    fn reflected_read_parameters_expand_until_recursion() {
+        let ops = super::super::members();
+        let schema = |op: &str, param: &str| {
+            let m = ops.iter().find(|m| m.member_name == op).unwrap();
+            let p = m.parameters.iter().find(|p| p.name == param).unwrap();
+            serde_json::from_slice::<Value>(&p.ty.0).unwrap()
+        };
+        let scope = schema("stdlib/show", "scope");
+        assert_eq!(scope["kind"], "union");
+        assert_eq!(scope["options"][1]["constraints"]["format"], "uri");
+        let select = schema("stdlib/list", "select");
+        assert_eq!(select["kind"], "record");
+        assert_eq!(select["open"], false);
+        let sort = schema("stdlib/list", "sort");
+        assert_eq!(sort["element"]["kind"], "record");
+        let field = schema("stdlib/count", "groupBy");
+        assert_eq!(field["kind"], "array");
+        assert_eq!(field["element"]["of"], "string");
+        assert_eq!(sort["element"]["properties"][0]["type"], field);
+        let query = schema("stdlib/list", "where");
+        assert_eq!(query["kind"], "d-u");
+        let arms = query["arms"].as_array().unwrap();
+        let payload = |tag: &str| &arms.iter().find(|a| a["tag"] == tag).unwrap()["payload"];
+        let recursive = &payload("all")["properties"][0]["type"]["element"];
+        assert_eq!(recursive["kind"], "json-type");
+        assert_eq!(recursive["id"], "#/$defs/QueryExpr");
+        assert_eq!(payload("cond")["properties"][0]["type"]["kind"], "d-u");
+    }
+
     /// Each served operation's parameters, as the advertised catalog declares them, are exactly the
     /// names its struct reads, and the struct takes every one of them.
     #[test]

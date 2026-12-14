@@ -65,7 +65,7 @@ pub fn served(op: &str) -> Option<&'static str> {
 
 /// The asdesired catalog's stdlib members this binding serves, as `reflect` declares them. Lowered
 /// from `specs/generated/callables/asdesired.callables.json` by
-/// `scripts/asdesired-fixture/gen.py --stdlib`; `SOURCE.md` beside it names the commit.
+/// `scripts/asdesired-fixture/gen.py`; `SOURCE.md` beside it names the commit.
 const MEMBERS: &str = include_str!("members.json");
 
 pub fn members() -> Vec<p::OperationDecl> {

@@ -87,11 +87,8 @@ pub fn reflect_decl() -> p::OperationDecl {
         parameters: vec![
             p::ParameterDecl {
                 name: ARG_AUTHORITY.to_string(),
-                // `Authority` is a structural alias (= ResourceRef) with no nominal TypeRef to
-                // cite, and a BeadSchema for it would be invented here; the empty JSON Schema,
-                // carried inline through the `JsonType` escape (core.lumen#BeadSchema), claims
-                // nothing false. Not `Ref`: that arm is `ref<T>`, and `authority` is not a ref.
-                ty: raw(ANY_SCHEMA),
+                // Authority aliases ResourceId, including the scope union and optional revision.
+                ty: raw(include_str!("stdlib/authority.json")),
                 required: Some(false),
                 ..Default::default()
             },
@@ -408,6 +405,15 @@ mod tests {
         assert_eq!(got[0]["storageClass"], "intrinsic");
         assert_eq!(got[0]["authority"], serde_json::to_value(crate::wire::core_authority()).unwrap());
         assert_eq!(got[0]["metadata"], serde_json::json!({ "extern": { "cli": { "name": "reflect" } } }));
+        let authority = &got[0]["body"]["signature"]["parameters"][0]["type"];
+        assert_eq!(authority["kind"], "record");
+        assert_eq!(authority["open"], false);
+        let props = authority["properties"].as_array().unwrap();
+        let prop = |name: &str| props.iter().find(|p| p["name"] == name).unwrap();
+        assert_eq!(prop("id")["required"], true);
+        assert_eq!(prop("id")["type"]["of"], "string");
+        assert_eq!(prop("rev")["required"], false);
+        assert_eq!(prop("scope")["type"]["kind"], "union");
         assert_eq!(
             vec![got[0]["body"].clone()],
             vec![serde_json::json!({
@@ -415,7 +421,7 @@ mod tests {
                 "memberName": "reflect",
                 "signature": {
                     "parameters": [
-                        { "name": "authority", "type": {"kind": "json-type", "jsonSchema": {"kind": "inline", "text": "{}"}}, "required": false },
+                        { "name": "authority", "type": authority, "required": false },
                         { "name": "memberType", "type": {"kind": "union", "options": [
                             {"kind": "literal", "value": "type"},
                             {"kind": "literal", "value": "operation"},

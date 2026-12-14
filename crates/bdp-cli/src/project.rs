@@ -15,8 +15,8 @@
 //!   BeadType's `bodySchema`.
 //!
 //! Values are typed by the parameter's BeadSchema: scalars, literal unions, arrays (comma lists,
-//! and a repeated flag appends), refs. A `JsonType` escape takes JSON, except two Core types the
-//! client spells for the user: `FieldPath` (`status` is `["body","status"]`) and `SortKey`
+//! and a repeated flag appends), refs. Core spelling comes from `metadata.lumen.type` or legacy
+//! JSON Schema citations. The client accepts short forms for `FieldPath` (`status` is `["body","status"]`) and `SortKey`
 //! (`priority:desc`). A `date-time` string takes `2026-12-24`, `+2d`, `today`; a `duration` takes
 //! `30m` (`PT30M`). Those spellings are the client's, not the spec's: bdp-cli does not pin them yet.
 //!
@@ -75,8 +75,25 @@ struct Param {
     ty: Value,
     required: bool,
     hints: Value,
+    /// Core aliases that have a CLI spelling of their own.
+    lumen_type: Option<String>,
     /// The record property this parameter sets: `metadata.bdp.property`, else its own name.
     property: String,
+}
+
+impl Param {
+    fn connection_scope(&self) -> bool {
+        self.lumen_type.as_deref() == Some("Scope") || is_cited(&self.ty, "Scope")
+    }
+
+    fn convert(&self, raw: &str, flag: &str) -> Result<Value, Refusal> {
+        match self.lumen_type.as_deref() {
+            Some("FieldPath") => Ok(field_path(raw)),
+            Some("[FieldPath]") => convert_list(raw, flag, |s| Ok(field_path(s))),
+            Some("[SortKey]") => convert_list(raw, flag, |s| sort_key(s, flag)),
+            _ => convert(&self.ty, raw, flag),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -184,6 +201,8 @@ impl Catalog {
                                         property: property.map_or_else(|| name.clone(), str::to_string),
                                         name,
                                         ty: p["type"].clone(),
+                                        lumen_type: p.pointer("/metadata/lumen/type").and_then(Value::as_str)
+                                            .map(|s| s.split_whitespace().collect()),
                                         required: p["required"].as_bool().unwrap_or(false),
                                         hints: cli_of(p.get("metadata")),
                                     })
@@ -527,11 +546,11 @@ impl Catalog {
                     let v = if is_bool(&p.ty) {
                         match &inline {
                             None => Value::Bool(true),
-                            Some(s) => convert(&p.ty, s, &format!("--{name}"))?,
+                            Some(s) => p.convert(s, &format!("--{name}"))?,
                         }
                     } else {
                         let raw = take(&mut k)?;
-                        convert(&p.ty, &raw, &format!("--{name}"))?
+                        p.convert(&raw, &format!("--{name}"))?
                     };
                     if let Some(a) = alias_of {
                         notes.push(format!("--{name} is an alias of --{a}"));
@@ -581,7 +600,7 @@ impl Catalog {
                 } else if is_array(&p.ty) {
                     convert_each(&p.ty, &[tok], &format!("<{}>", dashed(&p.name)))?
                 } else {
-                    convert(&p.ty, &tok, &format!("<{}>", dashed(&p.name)))?
+                    p.convert(&tok, &format!("<{}>", dashed(&p.name)))?
                 }
             };
             // A positional array and its flag fill one parameter, positionals first.
@@ -626,7 +645,7 @@ impl Catalog {
             if let Some(d) = p.hints.get("default") {
                 let v = match d {
                     Value::String(s) if !(p.ty["kind"] == "scalar" && p.ty["of"] == "string") => {
-                        convert(&p.ty, s, &format!("the default of `{}`", p.name))?
+                        p.convert(s, &format!("the default of `{}`", p.name))?
                     }
                     other => other.clone(),
                 };
@@ -637,7 +656,7 @@ impl Catalog {
         let missing: Vec<String> = op
             .params
             .iter()
-            .filter(|p| p.required && !is_cited(&p.ty, "Scope") && !args.contains_key(&p.name))
+            .filter(|p| p.required && !p.connection_scope() && !args.contains_key(&p.name))
             .map(|p| format!("`{}`", p.name))
             .collect();
         if !missing.is_empty() {
@@ -664,7 +683,7 @@ impl Catalog {
         let mut s = Spec::default();
         let mut slots: Vec<(i64, usize)> = Vec::new();
         for (pi, p) in op.params.iter().enumerate() {
-            if is_cited(&p.ty, "Scope") {
+            if p.connection_scope() {
                 continue; // The connection supplies it.
             }
             let h = &p.hints;
@@ -854,15 +873,13 @@ fn filter_condition(
 /// asdesired "Array arguments at the CLI" (Donna, 2026-12-13): an array flag takes a comma list in
 /// one argument, CSV-quoted where a value holds a comma, and a repeated flag appends. Each raw value
 /// is split that way and every piece converted to the element type.
-fn convert_many(ty: &Value, raws: &[String], flag: &str) -> Result<Value, Refusal> {
-    let element = &ty["element"];
-    let mut out = Vec::new();
-    for raw in raws {
-        for piece in csv_list(raw).map_err(|e| Refusal(format!("{flag}: {e}")))? {
-            out.push(convert(element, &piece, flag)?);
-        }
-    }
-    Ok(Value::Array(out))
+fn convert_list(
+    raw: &str,
+    flag: &str,
+    element: impl Fn(&str) -> Result<Value, Refusal>,
+) -> Result<Value, Refusal> {
+    csv_list(raw).map_err(|e| Refusal(format!("{flag}: {e}")))?
+        .iter().map(|s| element(s)).collect::<Result<_, _>>().map(Value::Array)
 }
 
 /// Each raw value whole, converted to the element type: a positional array's elements.
@@ -955,7 +972,7 @@ pub fn convert(ty: &Value, raw: &str, flag: &str) -> Result<Value, Refusal> {
             }
             Err(last)
         }
-        "array" | "set" => convert_many(ty, &[raw.to_string()], flag),
+        "array" | "set" => convert_list(raw, flag, |s| convert(&ty["element"], s, flag)),
         "ref" => {
             if raw.is_empty() {
                 refuse(format!("{flag}: an id is empty"))
@@ -964,15 +981,17 @@ pub fn convert(ty: &Value, raw: &str, flag: &str) -> Result<Value, Refusal> {
             }
         }
         "json-type" if is_cited(ty, "FieldPath") => Ok(field_path(raw)),
-        "json-type" if is_cited(ty, "SortKey") => {
-            let (field, dir) = raw.split_once(':').unwrap_or((raw, ""));
-            match dir {
-                "" => Ok(json!({ "field": field_path(field) })),
-                "asc" | "desc" => Ok(json!({ "field": field_path(field), "direction": dir })),
-                _ => refuse(format!("{flag}: `{raw}`: a sort key is `<field>` or `<field>:desc`")),
-            }
-        }
+        "json-type" if is_cited(ty, "SortKey") => sort_key(raw, flag),
         _ => serde_json::from_str(raw).map_err(|_| Refusal(format!("{flag}: takes JSON, such as '{{\"key\": \"value\"}}'"))),
+    }
+}
+
+fn sort_key(raw: &str, flag: &str) -> Result<Value, Refusal> {
+    let (field, dir) = raw.split_once(':').unwrap_or((raw, ""));
+    match dir {
+        "" => Ok(json!({ "field": field_path(field) })),
+        "asc" | "desc" => Ok(json!({ "field": field_path(field), "direction": dir })),
+        _ => refuse(format!("{flag}: `{raw}`: a sort key is `<field>` or `<field>:desc`")),
     }
 }
 

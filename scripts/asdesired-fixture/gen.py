@@ -18,12 +18,10 @@ What moves, catalog -> reflection (each one a place the two layouts differ):
   members, not packages, so it has no carrier here. Every asdesired operation mounts at `/`, the
   default, so nothing is lost for this corpus.
 - A type's property hints go to each property's own `metadata` in the BeadType's `bodySchema`.
-- A catalog type, written as Lumen source text, is lowered to a BeadSchema value: scalars,
-  arrays, literal unions and refs structurally; a named type from the package's schema bundle by
-  its JSON Schema facets; a Core type the structural subset cannot say (Scope, QueryExpr,
-  SortKey, ...) by the `JsonType` escape, citing its `$defs` entry in the pinned schema bundle.
+- Expand named types structurally. Only recursive edges cite a pinned definition. A
+  parameter's Lumen spelling distinguishes Core CLI conventions from identical array shapes.
 
-Usage: gen.py <bdp checkout> <bdp commit> <out dir>
+Usage: gen.py <bdp checkout> <bdp commit> <out dir> [<stdlib dir>]
 """
 
 import json
@@ -59,45 +57,73 @@ def json_type(bundle, name):
             "id": f"#/$defs/{name}"}
 
 
-def from_json_schema(d, bundle, name):
-    """A schema-bundle definition, by its facets: the structural subset, else the escape."""
-    if "$ref" in d and len(d) <= 2:
+def from_json_schema(d, bundle, stack=()):
+    """Expand structural definitions, cutting only cycles on the current path."""
+    if "$ref" in d:
         file, _, ptr = d["$ref"].partition("#/$defs/")
         target = file.removesuffix(".schema.json") or bundle
-        return lower_named(ptr, target)
+        return lower_named(ptr, target, stack)
+    if "const" in d or d.get("type") == "null":
+        return {"kind": "literal", "value": d.get("const")}
     if "enum" in d:
         return {"kind": "union", "options": [{"kind": "literal", "value": v} for v in d["enum"]]}
+    if "oneOf" in d or "anyOf" in d:
+        choices = d.get("oneOf", d.get("anyOf"))
+        tags = [c.get("properties", {}).get("kind", {}).get("const") for c in choices]
+        if all(isinstance(tag, str) and "kind" in c.get("required", []) for tag, c in zip(tags, choices)):
+            arms = []
+            for tag, c in zip(tags, choices):
+                payload = record(c, bundle, stack, discriminator="kind")
+                arm = {"tag": tag}
+                if payload["properties"] or payload["open"]:
+                    arm["payload"] = payload
+                arms.append(arm)
+            return {"kind": "d-u", "arms": arms}
+        return {"kind": "union", "options": [from_json_schema(c, bundle, stack) for c in choices]}
     t = d.get("type")
-    facets = {k: d[k] for k in ("minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum",
-                                "multipleOf", "minLength", "maxLength", "pattern", "format") if k in d}
     of = {"string": "string", "integer": "integer", "number": "number", "boolean": "bool"}.get(t)
     if of:
         s = {"kind": "scalar", "of": of}
-        if facets:
-            s["constraints"] = facets
-        return s
-    if t == "array" and isinstance(d.get("items"), dict):
-        a = {"kind": "array", "element": from_json_schema(d["items"], bundle, name)}
-        if d.get("uniqueItems"):
-            a["constraints"] = {"uniqueItems": True}
-        return a
-    return json_type(bundle, name)
+        keys = ("minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum",
+                "multipleOf", "minLength", "maxLength", "pattern", "format")
+    elif t == "array":
+        s = {"kind": "array", "element": from_json_schema(d.get("items", {}), bundle, stack)}
+        keys = ("minItems", "maxItems", "uniqueItems")
+    elif t == "object" and isinstance(d.get("additionalProperties", True), bool):
+        return record(d, bundle, stack)
+    elif not set(d).difference({"description", "title", "default"}):
+        return lower("any")
+    else:
+        raise ValueError(f"unsupported schema at {stack}: {d}")
+    facets = {k: d[k] for k in keys if k in d}
+    if facets:
+        s["constraints"] = facets
+    return s
 
 
-def lower_named(name, prefer=None):
-    for bundle in ([prefer] if prefer else []) + ["asdesired", "issue", "stdlib", "core"]:
-        d = SCHEMA.get(bundle, {}).get(name)
+def record(d, bundle, stack, discriminator=None):
+    props = []
+    for name, prop in d.get("properties", {}).items():
+        if name == discriminator:
+            continue
+        p = {"name": name, "type": from_json_schema(prop, bundle, stack),
+             "required": name in d.get("required", [])}
+        if prop.get("description"):
+            p["about"] = prop["description"]
+        props.append(p)
+    return {"kind": "record", "properties": props, "open": d.get("additionalProperties", True)}
+
+
+def lower_named(name, prefer=None, stack=()):
+    for bundle in ([prefer] if prefer else SCHEMA):
+        d = SCHEMA[bundle].get(name)
         if d is not None:
-            # A FieldPath is structurally `[ string ]`, but a client spells it `status`, not
-            # `["body","status"]`, so it must know the type by name: the escape keeps the name.
-            if name in CITED:
+            key = (bundle, name)
+            if key in stack:
+                # A BeadSchema Ref denotes a resource, never a recursive type.
                 return json_type(bundle, name)
-            return from_json_schema(d, bundle, name)
+            return from_json_schema(d, bundle, stack + (key,))
     raise SystemExit(f"no schema for {name}")
-
-
-# Core types a client reads by name (its own spelling of them), so they are cited, not unfolded.
-CITED = {"FieldPath", "SortKey"}
 
 
 def lower(t):
@@ -120,8 +146,6 @@ def lower(t):
         return {"kind": "scalar", "of": scalar[t]}
     if t == "any":
         return {"kind": "json-type", "jsonSchema": {"kind": "inline", "text": "{}"}}
-    if t == "selector":
-        return json_type("core", "selector")
     return lower_named(t)
 
 
@@ -161,6 +185,8 @@ def operation(c):
             d["required"] = p["required"]
         pcli = p.get("metadata", {}).get("extern", {}).get("cli") or phints.get(p["name"])
         pmeta = {k: v for k, v in p.get("metadata", {}).items() if k != "extern"}  # e.g. bdp.property
+        if p["type"] in ("Scope", "FieldPath", "[ FieldPath ]", "[ SortKey ]"):
+            pmeta["lumen"] = {"type": p["type"]}
         if pcli or pmeta:
             d["metadata"] = {**pmeta, **(meta(pcli) or {})}
         if p.get("about"):
@@ -186,7 +212,7 @@ def beadtype(pack, t, supertypes, metadata):
     required = set(d.get("required", []))
     props = []
     for name, ps in d["properties"].items():
-        p = {"name": name, "type": from_json_schema(ps, "issue", name), "required": name in required}
+        p = {"name": name, "type": from_json_schema(ps, "issue"), "required": name in required}
         if name in hints:
             p["metadata"] = meta(hints[name])
         props.append(p)
@@ -231,9 +257,20 @@ if missing:
 for name in missing:
     members.append(beadtype(ISSUE["pack"], {"type": name, "properties": []}, ["issue/Issue"], None))
 os.makedirs(OUT, exist_ok=True)
-with open(os.path.join(OUT, "members.json"), "w", encoding="utf-8") as f:
-    json.dump(members, f, indent=1, ensure_ascii=False)
-    f.write("\n")
-print(f"{len(members)} members -> {OUT}/members.json")
+
+
+def write(path, data):
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=1, ensure_ascii=False)
+        f.write("\n")
+    print(f"Generated {path}")
+
+
+write(os.path.join(OUT, "members.json"), members)
+if len(sys.argv) > 4:
+    stdlib = sys.argv[4]
+    ops = [b for b in members if b["type"] == "operation" and b["body"]["memberName"].startswith("stdlib/")]
+    write(os.path.join(stdlib, "members.json"), ops)
+    write(os.path.join(stdlib, "authority.json"), lower_named("Authority", "core"))
 for g in GAPS:
     print(f"GAP  {g}")
