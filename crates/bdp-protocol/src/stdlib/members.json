@@ -136,7 +136,7 @@
    "extern": {
     "cli": {
      "aliases": [
-      "//view"
+      "/view"
      ]
     }
    }
@@ -2320,7 +2320,7 @@
    "extern": {
     "cli": {
      "aliases": [
-      "//new"
+      "/new"
      ]
     }
    }
@@ -5446,7 +5446,7 @@
    "extern": {
     "cli": {
      "aliases": [
-      "//comments/add"
+      "/comments/add"
      ]
     }
    }

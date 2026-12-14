@@ -88,13 +88,22 @@ fn same(expected: &Value, got: &Value) -> bool {
 
 #[test]
 fn the_asdesired_corpus_projects_from_reflect_alone() {
+    check_corpus("root", &[]);
+}
+
+#[test]
+fn the_same_corpus_runs_under_asdesired() {
+    check_corpus("asdesired", &["asdesired"]);
+}
+
+fn check_corpus(name: &str, prefix: &[&str]) {
     let members: Value = serde_json::from_str(&fixture("members.json")).unwrap();
     let url = serve(MembersScope::from_members(&members));
-    let home = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("bdp-project-home-{}", std::process::id()));
+    let home = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("bdp-project-home-{name}-{}", std::process::id()));
     ok_json(&bdp(&home, &["connect".into(), url]), "connect");
     let run = |args: &[String]| Command::new(env!("CARGO_BIN_EXE_bdp"))
         .env("BDP_HOME", &home).env_remove("BDP_SCOPE").env("BDP_DEFAULT_TYPE", "issue/task")
-        .arg("--output-mode=json").args(args).output().unwrap();
+        .arg("--output-mode=json").args(prefix).args(args).output().unwrap();
 
     let graph = home.join("graph.json");
     std::fs::write(&graph, r#"{"nodes":[],"edges":[]}"#).unwrap();
@@ -163,7 +172,7 @@ fn the_asdesired_corpus_projects_from_reflect_alone() {
         ("create bug --help", "sys/packages/issue/create"),
         ("help create task", "--priority"),
         ("update --help", "--claim"),
-        ("dep --help", "dep add"),
+        ("dep --help", if prefix.is_empty() { "dep add" } else { "Add a dependency." }),
         ("list -h", "--status"),
         ("export --help", "sys/packages/stdlib/export"),
         ("import --help", "sys/packages/stdlib/import"),
@@ -172,7 +181,7 @@ fn the_asdesired_corpus_projects_from_reflect_alone() {
         let help = String::from_utf8_lossy(&result.stdout);
         assert!(result.status.success() && help.contains(expected), "{args}: {help} {}", String::from_utf8_lossy(&result.stderr));
     }
-    let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("asdesired-corpus-report.txt");
+    let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-corpus-report.txt"));
     std::fs::write(&out, report.join("\n") + "\n").unwrap();
     println!("{}\nreport: {}", report.join("\n"), out.display());
 
@@ -220,6 +229,7 @@ fn type_dispatch_follows_registrations() {
     }));
     assert_eq!(run("show a --include /body/title --omit /body/notes --expand comments")["arguments"],
         json!({"refs":[{"id":"a"}], "select":{"include":["/body/title"],"omit":["/body/notes"],"expand":["comments"]}}));
+    assert_eq!(run("create bug Fix -p=1"), run("create bug Fix --priority=1"));
     assert_eq!(run("create -- --type")["arguments"]["title"], "--type");
     assert_eq!(run("create Fix --type=bug")["arguments"]["type"], "issue/bug");
     assert!(run("create bug Fix -t epic")["refused"].is_string());

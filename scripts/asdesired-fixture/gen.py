@@ -14,9 +14,7 @@ What moves, catalog -> reflection (each one a place the two layouts differ):
   declares it.
 - Each parameter's hints, which the catalog folds into the operation's
   `metadata.extern.cli.parameters`, go to that parameter's own `metadata.extern.cli`.
-- `mount` is dropped. bdp-cli §6.1 puts it in the package's front matter, and `reflect` returns
-  members, not packages, so it has no carrier here. Every asdesired operation mounts at `/`, the
-  default, so nothing is lost for this corpus.
+- A non-root package mount is folded into the command name. Aliases are absolute.
 - A type's property hints go to each property's own `metadata` in the BeadType's `bodySchema`.
 - Expand named types structurally. Only recursive edges cite a pinned definition. A
   parameter's Lumen spelling distinguishes Core CLI conventions from identical array shapes.
@@ -165,7 +163,7 @@ def words(path):
 
 
 def command_path(name):
-    return "/" + "/".join(name.split())
+    return "/" + "/".join(name.lstrip("/").split())
 
 
 def meta(cli):
@@ -180,10 +178,12 @@ def bead(kind, member_id, body, metadata):
 
 
 def operation(c):
-    h = dict(c["metadata"].get("extern", {}).get("cli", {}))
+    h = dict(c.get("metadata", {}).get("extern", {}).get("cli", {}))
     # #922: each parameter carries its own hints; the folded op-level map is the older layout.
     phints = h.pop("parameters", {})
-    h.pop("mount", None)
+    mount = h.pop("mount", "/").strip("/")
+    if mount and "modeOf" not in h:
+        h["name"] = " ".join([*mount.split("/"), h.get("name", words(c["path"]))])
     if h.get("name") == words(c["path"]):
         del h["name"]
     if "aliases" in h:

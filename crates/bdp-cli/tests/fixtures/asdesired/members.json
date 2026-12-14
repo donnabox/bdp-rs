@@ -136,7 +136,7 @@
    "extern": {
     "cli": {
      "aliases": [
-      "//view"
+      "/view"
      ]
     }
    }
@@ -2320,7 +2320,7 @@
    "extern": {
     "cli": {
      "aliases": [
-      "//new"
+      "/new"
      ]
     }
    }
@@ -5446,7 +5446,7 @@
    "extern": {
     "cli": {
      "aliases": [
-      "//comments/add"
+      "/comments/add"
      ]
     }
    }
@@ -12118,7 +12118,7 @@
    "extern": {
     "cli": {
      "aliases": [
-      "//stats"
+      "/stats"
      ]
     }
    }
@@ -12261,7 +12261,7 @@
    "extern": {
     "cli": {
      "aliases": [
-      "//done"
+      "/done"
      ]
     }
    }
@@ -12882,7 +12882,7 @@
    "extern": {
     "cli": {
      "aliases": [
-      "//hb"
+      "/hb"
      ]
     }
    }
@@ -14485,7 +14485,7 @@
    "extern": {
     "cli": {
      "aliases": [
-      "//dep/rm"
+      "/dep/rm"
      ]
     }
    }
@@ -17587,7 +17587,7 @@
    "extern": {
     "cli": {
      "aliases": [
-      "//find-dups"
+      "/find-dups"
      ]
     }
    }

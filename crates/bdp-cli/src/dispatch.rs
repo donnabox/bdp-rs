@@ -55,12 +55,21 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
         }
         words.push(s.to_owned());
     }
+    // This is a client namespace only. Its children use the connected scope's
+    // current reflection and never fall back to a similarly named built-in.
+    let surface = words.first().is_some_and(|w| w == "asdesired");
+    if surface {
+        words.remove(0);
+    }
     let target = resolve_target(&scope, &store);
+    if surface && !target.starts_with("remote:") {
+        return Err(Refusal("asdesired requires an HTTP scope with reflection".into()).into());
+    }
     if !target.starts_with("remote:") {
         return client(raw);
     }
     let root = words.is_empty() || matches!(words.as_slice(), [w] if matches!(w.as_str(), "help" | "-h" | "--help"));
-    if root && scope.is_none() && store.is_none() && read_connection().is_none()
+    if !surface && root && scope.is_none() && store.is_none() && read_connection().is_none()
         && std::env::var("BDP_SCOPE").unwrap_or_default().trim().is_empty() {
         return client(raw);
     }
@@ -68,7 +77,7 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
         .map_err(|_| bdp_cli::project::Refusal("--output-mode expects text, json or raw".into()))?;
     let Backend::Remote(remote) = open_store(&target).await? else { unreachable!() };
     let members = invoke(mode, &remote, bdp_protocol::reflect::REFLECT_OP, Vec::new(), None).await?;
-    if words == ["reflect"] {
+    if !surface && words == ["reflect"] {
         print_read(&members, mode)?;
         return Ok(None);
     }
@@ -77,10 +86,24 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
         .for_execution();
     // Import and export are facade operations when advertised. The direct
     // variants remain reachable through core even when the facade owns them.
-    if matches!(words.first().map(String::as_str), Some("import" | "export")) && !catalog.has_command(&words[0]) {
+    if !surface && matches!(words.first().map(String::as_str), Some("import" | "export")) && !catalog.has_command(&words[0]) {
         return client(raw);
     }
     let help = words.iter().take_while(|w| *w != "--").position(|w| w == "-h" || w == "--help");
+    if surface {
+        let topic = if words.first().is_some_and(|w| w == "help") {
+            Some(&words[1..help.unwrap_or(words.len())])
+        } else if root {
+            Some(&words[..0])
+        } else {
+            help.map(|i| &words[..i])
+        };
+        if let Some(topic) = topic {
+            let text = catalog.surface_help(topic)?;
+            print_help_text(&text)?;
+            return Ok(None);
+        }
+    }
     if root {
         println!("Usage: bdp [--scope URI] <command> [arguments]\n\nReflected operations");
         for (name, path) in catalog.listing() {
@@ -97,7 +120,7 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
                 println!("  {name}");
             }
         }
-        println!("\nClient commands\n  connect  serve  scope  call  pull  push\n  core <command>         Direct primitives (bdp core --help)\n\nUse bdp <command> --help for flags.");
+        println!("\nClient commands\n  asdesired <command>    Browse the reflected command tree (bdp asdesired --help)\n  connect  serve  scope  call  pull  push\n  core <command>         Direct primitives (bdp core --help)\n\nUse bdp <command> --help for flags.");
     } else if words[0] == "help" {
         println!("{}", catalog.help(&words[1..])?);
     } else if let Some(i) = help {
@@ -112,6 +135,17 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
         println!("\nGlobal options\n  --scope <URI>\n  --principal <ID>       Acting principal for a projected call\n  --output-mode <text|json|raw>  (default text)");
     }
     Ok(None)
+}
+
+// Help contains service-provided documentation. Keep control sequences out of
+// terminals and allow large help pages to be piped through an early reader.
+fn print_help_text(text: &str) -> Result<()> {
+    use std::io::{ErrorKind, Write};
+    let text = text.replace(|c: char| c.is_control() && c != '\n', " ");
+    match writeln!(std::io::stdout().lock(), "{}", text.trim_end()) {
+        Err(e) if e.kind() == ErrorKind::BrokenPipe => Ok(()),
+        result => Ok(result?),
+    }
 }
 
 /// The projected surface prints the result value. Raw call retains the complete envelope.

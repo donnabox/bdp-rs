@@ -19,8 +19,16 @@ bdp core show ID --output-mode json
 
 ## Try the asdesired command surface
 
-For a scope that advertises asdesired, the command name, parameters, defaults,
-filter flags, aliases and write registrations come from live reflection.
+`bdp asdesired --help` shows the connected scope's reflected command tree.
+Each level lists its immediate children. Use `bdp asdesired dep --help`
+to browse a group and `bdp asdesired help dep add` to inspect a signature.
+Help reads reflection without executing the selected operation.
+
+The command name, parameters, defaults, filter flags, aliases and write
+registrations come from live reflection. The same projected commands are
+available directly under `bdp`. Under `asdesired`, client commands like
+`connect` cannot shadow a provider operation. Changing scopes changes both
+surfaces. No bundled command list fills in missing operations.
 The CLI uses each operation's reflected id as its call address. Use
 `bdp core` for direct primitives, including when `import` or `export`
 also exists as a reflected operation.
@@ -40,12 +48,13 @@ no backing issue store.
 ```sh
 (
   export BDP_SCOPE=http://127.0.0.1:47353 BDP_DEFAULT_TYPE=issue/task
-  bdp --help
-  bdp dep --help
-  bdp create bug --help
-  bdp create bug "Fix login" -p 1
-  bdp list --status open,in_progress --sort priority:desc
-  bdp update demo-1 demo-2 --claim -p 1
+  bdp asdesired --help
+  bdp asdesired dep --help
+  bdp asdesired dep add --help
+  bdp asdesired create bug --help
+  bdp asdesired create bug "Fix login" -p 1
+  bdp asdesired list --status open,in_progress --sort priority:desc
+  bdp asdesired update demo-1 demo-2 --claim -p 1
   bdp core show sys/packages/issue/create --output-mode json
 )
 ```
