@@ -3,7 +3,12 @@
 use bdp_primitives::*;
 use serde_json::{json, Value};
 
+mod issues;
+mod related;
+pub use related::{Detail, Details};
+
 pub struct Tracker<S> {
+    details: Option<related::Fetch<S>>,
     inner: S,
     package: &'static str,
     authority: ResourceId,
@@ -25,7 +30,9 @@ impl<S> Tracker<S> {
 
     fn new(inner: S, package: &'static str, uri: &str, catalog: &str) -> Self {
         Self {
-            inner, package,
+            inner,
+            package,
+            details: None,
             authority: ResourceId::head(Scope::Web, Id(uri.into())),
             catalog: serde_json::from_str(catalog).expect("generated tracker declarations"),
         }
@@ -41,30 +48,17 @@ impl<S> Tracker<S> {
         resource.authority = Some(self.authority.clone());
     }
 
-    fn lookup(&self) -> String {
-        format!("{}/{}", self.package, self.catalog["lookup"].as_str().unwrap())
+    /// Enable nested reads using the same authenticated, bound source.
+    pub fn with_details(mut self) -> Self
+    where
+        S: Details,
+    {
+        self.details = Some(|source, id, detail| Box::pin(source.details(id, detail)));
+        self
     }
 
-    fn argument(&self, request: &Request) -> Result<String, BdpError> {
-        let param = &self.catalog["parameter"];
-        let name = param["name"].as_str().unwrap();
-        let invalid = || BdpError::InvalidParameter {
-            param: name.into(),
-            detail: format!("expected one {} argument named {name}", param["type"]["of"]),
-        };
-        let req: Value = serde_json::from_slice(&request.0.0).map_err(|_| invalid())?;
-        let [arg] = req["arguments"].as_array().ok_or_else(invalid)?.as_slice() else {
-            return Err(invalid());
-        };
-        if arg["name"] != name {
-            return Err(invalid());
-        }
-        let value = &arg["value"];
-        match param["type"]["of"].as_str() {
-            Some("integer") => value.as_u64().filter(|n| *n > 0).map(|n| n.to_string()),
-            Some("string") => value.as_str().filter(|s| !s.trim().is_empty()).map(str::to_owned),
-            _ => None,
-        }.ok_or_else(invalid)
+    fn lookup(&self) -> &str {
+        self.catalog["lookup"].as_str().unwrap()
     }
 }
 
@@ -82,47 +76,37 @@ impl<S: BdpScope> BdpScope for Tracker<S> {
     }
 
     fn types(&self) -> Vec<TypeDecl> {
-        self.catalog["types"].as_object().unwrap().iter().map(|(name, schema)| {
-            let member_name = format!("{}/{name}", self.package);
-            TypeDecl {
-                package_authority: Some(self.authority.clone()),
-                address: Some(format!("sys/packages/{member_name}")),
-                member_name,
-                body_schema: raw(schema),
-                about: Some(match (self.package, name.as_str()) {
-                    ("github", "PullRequest") => "Pull request returned by the repository issues endpoint.",
-                    ("github", _) => "Repository issue identified by number.",
-                    _ => "Team issue identified by UUID.",
-                }.into()),
-                refines: None, is_abstract: None, metadata: None,
-            }
-        }).collect()
+        self.catalog["types"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(name, schema)| {
+                let member_name = format!("{}/{name}", self.package);
+                TypeDecl {
+                    package_authority: Some(self.authority.clone()),
+                    address: Some(format!("sys/packages/{member_name}")),
+                    member_name,
+                    body_schema: raw(schema),
+                    about: Some(
+                        match (self.package, name.as_str()) {
+                            ("github", "PullRequest") => {
+                                "Pull request returned by the repository issues endpoint."
+                            }
+                            ("github", _) => "Repository issue identified by number.",
+                            _ => "Team issue identified by UUID.",
+                        }
+                        .into(),
+                    ),
+                    refines: None,
+                    is_abstract: None,
+                    metadata: None,
+                }
+            })
+            .collect()
     }
 
     fn operations(&self) -> Vec<OperationDecl> {
-        let member_name = self.lookup();
-        let param = &self.catalog["parameter"];
-        let github = self.package == "github";
-        vec![OperationDecl {
-            package_authority: Some(self.authority.clone()),
-            address: Some(format!("sys/packages/{member_name}")),
-            member_name,
-            about: Some(if github {
-                "Read an issue or pull request by repository number."
-            } else {
-                "Read a team issue by UUID or identifier."
-            }.into()),
-            safe: Some(true),
-            idempotent: Some(true),
-            parameters: vec![ParameterDecl {
-                name: param["name"].as_str().unwrap().into(),
-                ty: raw(&param["type"]),
-                required: param["required"].as_bool(),
-                metadata: Some(raw(&json!({"extern":{"cli":{"positional":0}}}))),
-                ..Default::default()
-            }],
-            ..Default::default()
-        }]
+        self.declarations()
     }
 
     async fn get(&self, id: &ResourceId, selector: Option<&Selector>) -> Result<BdpResult<Resource>, BdpError> {
@@ -139,7 +123,12 @@ impl<S: BdpScope> BdpScope for Tracker<S> {
         Ok(r)
     }
 
-    async fn list(&self, f: &Filter, s: Option<&Selector>, page: Page) -> Result<BdpResult<Vec<Resource>>, BdpError> {
+    async fn list(
+        &self,
+        f: &Filter,
+        s: Option<&Selector>,
+        page: Page,
+    ) -> Result<BdpResult<Vec<Resource>>, BdpError> {
         let mut r = self.inner.list(f, s, page).await?;
         for item in r.value.iter_mut().flatten() {
             self.qualify(item);
@@ -148,12 +137,8 @@ impl<S: BdpScope> BdpScope for Tracker<S> {
     }
 
     async fn call(&self, op: &ResourceId, request: Request) -> Result<BdpResult<CallReply>, BdpError> {
-        if op.id.0.trim_matches('/') != format!("sys/packages/{}", self.lookup()) {
-            return Err(BdpError::NotFound(op.clone()));
-        }
-        let id = ResourceId::head(Scope::This, Id(self.argument(&request)?.into()));
-        let resource = self.get(&id, None).await?.value.ok_or(BdpError::NotFound(id))?;
-        let reply = CallValue::Reply(Reply(resource.body));
+        let result = self.invoke(op, request).await?;
+        let reply = CallValue::Reply(Reply(raw(&result)));
         Ok(BdpResult::ok(CallReply::bare(Outcome::Ok(reply))))
     }
 }
@@ -166,15 +151,25 @@ mod tests {
     fn each_package_owns_its_types_and_typed_lookup() {
         for (tracker, names, op, arg, good, bad) in [
             (Tracker::linear(()), vec!["linear/Issue"], "linear/issue", "id", json!("ABC-1"), json!(1)),
-            (Tracker::github(()), vec!["github/Issue", "github/PullRequest"], "github/getIssue", "issue_number", json!(42), json!(-1)),
+            (
+                Tracker::github(()),
+                vec!["github/Issue", "github/PullRequest"],
+                "github/getIssue",
+                "issue_number",
+                json!(42),
+                json!(-1),
+            ),
         ] {
             let tracker = Tracker {
                 inner: bdp_inmem::InMemScope::new("test"),
-                package: tracker.package, authority: tracker.authority, catalog: tracker.catalog,
+                details: None,
+                package: tracker.package,
+                authority: tracker.authority,
+                catalog: tracker.catalog,
             };
             let types = tracker.types();
             assert_eq!(types.iter().map(|t| t.member_name.as_str()).collect::<Vec<_>>(), names);
-            let lookup = &tracker.operations()[0];
+            let lookup = tracker.operations().into_iter().find(|d| d.member_name == op).unwrap();
             assert_eq!(lookup.member_name, op);
             assert_eq!(lookup.parameters[0].name, arg);
             assert_eq!(lookup.call_address(), format!("sys/packages/{op}"));
@@ -184,9 +179,9 @@ mod tests {
                 assert!(schema["properties"].as_array().unwrap().iter().any(|f| f["name"] == "title"));
             }
             let req = |v| Request(raw(&json!({"arguments":[{"name":arg,"value":v}]})));
-            assert!(tracker.argument(&req(good)).is_ok());
-            assert!(tracker.argument(&req(bad)).is_err());
-            assert!(tracker.argument(&Request(raw(&json!({"arguments":[]})))).is_err());
+            assert!(issues::bind(&lookup, &req(good)).is_ok());
+            assert!(issues::bind(&lookup, &req(bad)).is_err());
+            assert!(issues::bind(&lookup, &Request(raw(&json!({"arguments":[]})))).is_err());
         }
     }
 
@@ -194,8 +189,12 @@ mod tests {
     async fn system_misses_never_reach_the_source() {
         struct Offline;
         impl BdpScope for Offline {
-            fn capabilities(&self) -> Vec<PrimitiveCapabilities> { vec![] }
-            fn scope_capabilities(&self) -> ScopeCapabilities { unreachable!() }
+            fn capabilities(&self) -> Vec<PrimitiveCapabilities> {
+                vec![]
+            }
+            fn scope_capabilities(&self) -> ScopeCapabilities {
+                unreachable!()
+            }
             async fn get(&self, id: &ResourceId, _: Option<&Selector>) -> Result<BdpResult<Resource>, BdpError> {
                 panic!("forwarded system id {id:?}");
             }
@@ -213,11 +212,14 @@ mod tests {
         let tracker = Tracker::github(bdp_inmem::InMemScope::new("test"));
         let req = Request(raw(&json!({"arguments":[{"name":"issue_number","value":42}]})));
         let rid = |id: &str| ResourceId::head(Scope::This, Id(id.into()));
-        for (op, expected) in [("sys/packages/github/getIssue","42"), ("other","other")] {
-            match tracker.call(&rid(op),req.clone()).await {
+        for (op, expected) in [("sys/packages/github/getIssue", "42"), ("other", "other")] {
+            match tracker.call(&rid(op), req.clone()).await {
                 Err(BdpError::NotFound(id)) => assert_eq!(id, rid(expected)),
                 other => panic!("unexpected lookup result: {other:?}"),
             }
         }
     }
 }
+
+#[cfg(test)]
+mod issue_tests;

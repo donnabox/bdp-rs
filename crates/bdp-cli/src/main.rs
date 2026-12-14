@@ -1970,7 +1970,8 @@ fn render_table(items: &[serde_json::Value], page: &serde_json::Value) -> String
             // The id lives in the envelope; the rest are body properties. `name` is accepted as
             // the title's other spelling, which §5.1 allows for ("the title/name").
             "id" => item.pointer("/body/identifier").or_else(|| item.pointer("/id/id")).cloned(),
-            "status" => item.pointer("/body/status")
+            "status" => item.pointer("/body/status/name").filter(|value| value.is_string())
+                .or_else(|| item.pointer("/body/status").filter(|value| !value.is_null() && !value.is_object()))
                 .or_else(|| item.pointer("/body/state/name"))
                 .or_else(|| item.pointer("/body/state")).cloned(),
             "title" => item
@@ -2560,6 +2561,18 @@ impl ExpectArgs {
         }
         Ok(out)
     }
+}
+
+#[test]
+fn summary_uses_workflow_names_and_falls_back_to_issue_state() {
+    let rows = serde_json::json!([
+        {"id":{"id":"1"},"body":{"status":{"name":"Backlog","id":2},"state":"open"}},
+        {"id":{"id":"2"},"body":{"status":null,"state":"closed"}},
+        {"id":{"id":"3"},"body":{"state":{"name":"Todo"}}}
+    ]);
+    let text = render_table(rows.as_array().unwrap(), &serde_json::Value::Null);
+    assert!(text.contains("Backlog") && text.contains("closed") && text.contains("Todo"));
+    assert!(!text.contains('{'));
 }
 
 #[test]

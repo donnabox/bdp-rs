@@ -178,12 +178,457 @@
     }
   },
   "lookup": "getIssue",
-  "parameter": {
-    "name": "issue_number",
-    "type": {
-      "kind": "scalar",
-      "of": "integer"
-    },
-    "required": true
+  "operations": {
+    "getIssue": [
+      {
+        "name": "issue_number",
+        "type": {
+          "kind": "scalar",
+          "of": "integer"
+        },
+        "required": true,
+        "metadata": {
+          "extern": {
+            "cli": {
+              "positional": 0
+            }
+          }
+        }
+      }
+    ],
+    "status": [],
+    "state": [
+      {
+        "name": "id",
+        "type": {
+          "kind": "scalar",
+          "of": "string"
+        },
+        "required": true,
+        "metadata": {
+          "extern": {
+            "cli": {
+              "positional": 0
+            }
+          }
+        }
+      },
+      {
+        "name": "dimension",
+        "type": {
+          "kind": "scalar",
+          "of": "string"
+        },
+        "required": false,
+        "metadata": {
+          "extern": {
+            "cli": {
+              "positional": 1
+            }
+          }
+        }
+      }
+    ],
+    "ready": [
+      {
+        "name": "limit",
+        "type": {
+          "kind": "scalar",
+          "of": "integer"
+        },
+        "required": false,
+        "metadata": {
+          "extern": {
+            "cli": {
+              "short": "n",
+              "default": 100
+            }
+          }
+        }
+      },
+      {
+        "name": "label",
+        "type": {
+          "kind": "scalar",
+          "of": "string"
+        },
+        "required": false,
+        "metadata": {
+          "extern": {
+            "cli": {}
+          }
+        }
+      },
+      {
+        "name": "assignee",
+        "type": {
+          "kind": "scalar",
+          "of": "string"
+        },
+        "required": false,
+        "metadata": {
+          "extern": {
+            "cli": {}
+          }
+        }
+      }
+    ],
+    "readyCount": [
+      {
+        "name": "label",
+        "type": {
+          "kind": "scalar",
+          "of": "string"
+        },
+        "required": false,
+        "metadata": {
+          "extern": {
+            "cli": {}
+          }
+        }
+      },
+      {
+        "name": "assignee",
+        "type": {
+          "kind": "scalar",
+          "of": "string"
+        },
+        "required": false,
+        "metadata": {
+          "extern": {
+            "cli": {}
+          }
+        }
+      }
+    ],
+    "blocked": [
+      {
+        "name": "limit",
+        "type": {
+          "kind": "scalar",
+          "of": "integer"
+        },
+        "required": false,
+        "metadata": {
+          "extern": {
+            "cli": {
+              "short": "n",
+              "default": 50
+            }
+          }
+        }
+      },
+      {
+        "name": "label",
+        "type": {
+          "kind": "scalar",
+          "of": "string"
+        },
+        "required": false,
+        "metadata": {
+          "extern": {
+            "cli": {}
+          }
+        }
+      },
+      {
+        "name": "assignee",
+        "type": {
+          "kind": "scalar",
+          "of": "string"
+        },
+        "required": false,
+        "metadata": {
+          "extern": {
+            "cli": {}
+          }
+        }
+      }
+    ],
+    "search": [
+      {
+        "name": "text",
+        "type": {
+          "kind": "scalar",
+          "of": "string"
+        },
+        "required": true,
+        "metadata": {
+          "extern": {
+            "cli": {
+              "positional": 0,
+              "flag": "query"
+            }
+          }
+        }
+      },
+      {
+        "name": "limit",
+        "type": {
+          "kind": "scalar",
+          "of": "integer"
+        },
+        "required": false,
+        "metadata": {
+          "extern": {
+            "cli": {
+              "short": "n",
+              "default": 50
+            }
+          }
+        }
+      },
+      {
+        "name": "label",
+        "type": {
+          "kind": "scalar",
+          "of": "string"
+        },
+        "required": false,
+        "metadata": {
+          "extern": {
+            "cli": {}
+          }
+        }
+      },
+      {
+        "name": "assignee",
+        "type": {
+          "kind": "scalar",
+          "of": "string"
+        },
+        "required": false,
+        "metadata": {
+          "extern": {
+            "cli": {}
+          }
+        }
+      }
+    ],
+    "stale": [
+      {
+        "name": "days",
+        "type": {
+          "kind": "scalar",
+          "of": "integer"
+        },
+        "required": false,
+        "metadata": {
+          "extern": {
+            "cli": {
+              "short": "d",
+              "default": 30
+            }
+          }
+        }
+      },
+      {
+        "name": "limit",
+        "type": {
+          "kind": "scalar",
+          "of": "integer"
+        },
+        "required": false,
+        "metadata": {
+          "extern": {
+            "cli": {
+              "short": "n",
+              "default": 50
+            }
+          }
+        }
+      },
+      {
+        "name": "label",
+        "type": {
+          "kind": "scalar",
+          "of": "string"
+        },
+        "required": false,
+        "metadata": {
+          "extern": {
+            "cli": {}
+          }
+        }
+      },
+      {
+        "name": "assignee",
+        "type": {
+          "kind": "scalar",
+          "of": "string"
+        },
+        "required": false,
+        "metadata": {
+          "extern": {
+            "cli": {}
+          }
+        }
+      }
+    ],
+    "findDuplicates": [],
+    "labelList": [
+      {
+        "name": "id",
+        "type": {
+          "kind": "scalar",
+          "of": "string"
+        },
+        "required": true,
+        "metadata": {
+          "extern": {
+            "cli": {
+              "positional": 0
+            }
+          }
+        }
+      }
+    ],
+    "labelListAll": [],
+    "comments": [
+      {
+        "name": "id",
+        "type": {
+          "kind": "scalar",
+          "of": "string"
+        },
+        "required": true,
+        "metadata": {
+          "extern": {
+            "cli": {
+              "positional": 0
+            }
+          }
+        }
+      }
+    ],
+    "children": [
+      {
+        "name": "parent",
+        "type": {
+          "kind": "scalar",
+          "of": "string"
+        },
+        "required": true,
+        "metadata": {
+          "extern": {
+            "cli": {
+              "positional": 0
+            }
+          }
+        }
+      }
+    ],
+    "depList": [
+      {
+        "name": "id",
+        "type": {
+          "kind": "scalar",
+          "of": "string"
+        },
+        "required": true,
+        "metadata": {
+          "extern": {
+            "cli": {
+              "positional": 0
+            }
+          }
+        }
+      },
+      {
+        "name": "direction",
+        "type": {
+          "kind": "scalar",
+          "of": "string"
+        },
+        "required": false,
+        "metadata": {
+          "extern": {
+            "cli": {
+              "default": "down"
+            }
+          }
+        }
+      }
+    ],
+    "depCount": [
+      {
+        "name": "id",
+        "type": {
+          "kind": "scalar",
+          "of": "string"
+        },
+        "required": true,
+        "metadata": {
+          "extern": {
+            "cli": {
+              "positional": 0
+            }
+          }
+        }
+      },
+      {
+        "name": "direction",
+        "type": {
+          "kind": "scalar",
+          "of": "string"
+        },
+        "required": false,
+        "metadata": {
+          "extern": {
+            "cli": {
+              "default": "down"
+            }
+          }
+        }
+      }
+    ],
+    "depTree": [
+      {
+        "name": "id",
+        "type": {
+          "kind": "scalar",
+          "of": "string"
+        },
+        "required": true,
+        "metadata": {
+          "extern": {
+            "cli": {
+              "positional": 0
+            }
+          }
+        }
+      },
+      {
+        "name": "direction",
+        "type": {
+          "kind": "scalar",
+          "of": "string"
+        },
+        "required": false,
+        "metadata": {
+          "extern": {
+            "cli": {
+              "default": "down"
+            }
+          }
+        }
+      },
+      {
+        "name": "depth",
+        "type": {
+          "kind": "scalar",
+          "of": "integer"
+        },
+        "required": false,
+        "metadata": {
+          "extern": {
+            "cli": {
+              "short": "d",
+              "default": 3
+            }
+          }
+        }
+      }
+    ]
   }
 }

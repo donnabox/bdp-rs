@@ -82,6 +82,8 @@ Postgres and the in-memory store are **event-sourced**: an append-only revision 
 | `bdp-dolt` | Dolt — git-for-data, a versioned SQL database | versioned | research |
 | `bdp-terminus` | TerminusDB layered triple store | versioned | feasibility spike (get/put) |
 
+[bdp-trackers](crates/bdp-trackers/README.md) serves read-only GitHub Issues and Linear scopes with reflected issue operations.
+
 **Front ends** — two facades over the one trait
 
 | crate | what it is |

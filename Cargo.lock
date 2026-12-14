@@ -318,7 +318,10 @@ version = "0.0.0"
 dependencies = [
  "bdp-inmem",
  "bdp-primitives",
+ "bdp-protocol",
+ "reqwest",
  "serde_json",
+ "time",
  "tokio",
 ]
 

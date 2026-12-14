@@ -8,6 +8,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def schema(t):
+    if "ArrayType" in t:
+        return dict(kind="array", element=schema(t["ArrayType"]["element"]))
     if "UnionType" in t:
         return dict(kind="union", options=[schema(o) for o in t["UnionType"]["options"]])
     if "RecordType" in t:
@@ -37,14 +39,32 @@ def package(parser, name):
     for element in module["elements"]:
         if "TypeDeclaration" in element:
             t = element["TypeDeclaration"]
+            # Return records describe derived values, not independently addressable beads.
+            if t["name"] not in ("Issue", "PullRequest"):
+                continue
             record, = t["conformance"]
             types[t["name"]] = schema(record)
         else:
             fn = element["FunctionDeclaration"]
-            arg, = fn["parameters"]
-            operations[fn["name"]] = field(arg)
-    lookup, = operations
-    return dict(types=types, lookup=lookup, parameter=operations[lookup])
+            params = []
+            for index, arg in enumerate(fn["parameters"]):
+                param = field(arg)
+                key = param["name"]
+                hints = {}
+                if param["required"] or key == "dimension":
+                    hints["positional"] = index
+                if key == "text":
+                    hints["flag"] = "query"
+                if key in ("limit", "depth", "days"):
+                    hints["short"] = "n" if key == "limit" else "d"
+                    hints["default"] = {"limit": 100 if fn["name"] == "ready" else 50, "depth": 3, "days": 30}[key]
+                if key == "direction":
+                    hints["default"] = "down"
+                param["metadata"] = {"extern": {"cli": hints}}
+                params.append(param)
+            operations[fn["name"]] = params
+    lookup = {"github": "getIssue", "linear": "issue"}[name]
+    return dict(types=types, lookup=lookup, operations=operations)
 
 
 if __name__ == "__main__":
