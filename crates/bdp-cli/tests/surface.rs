@@ -85,7 +85,7 @@ async fn native_inline_scope_is_supplied_by_the_connection() {
     let args = ["search".into(), "example".into()];
     let catalog = Catalog::from_members(&members).unwrap();
     let call = catalog.parse(&args).unwrap();
-    assert_eq!(Value::Object(call.arguments), json!({"text":"example"}));
+    assert_eq!(Value::Object(call.arguments), json!({"text":"example","scope":null}));
 
     let mut domain = members;
     domain[0]["body"]["signature"]["parameters"][0]["type"]["options"][2]["value"] = json!("other");

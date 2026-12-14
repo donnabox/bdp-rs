@@ -83,13 +83,14 @@ struct Param {
 
 impl Param {
     fn connection_scope(&self) -> bool {
-        if self.lumen_type.as_deref() == Some("Scope") || is_cited(&self.ty, "Scope") {
-            return true;
-        }
+        self.lumen_type.as_deref() == Some("Scope") || is_cited(&self.ty, "Scope") || self.inline_scope()
+    }
+
+    fn inline_scope(&self) -> bool {
         // A native signature may inline Core Scope without a source type name.
         // Match all three alternatives, independent of order. A domain parameter
         // merely named "scope" or another URI union still belongs to the caller.
-        if self.name != "scope" || self.ty["kind"] != "union" {
+        if self.lumen_type.is_some() || self.name != "scope" || self.ty["kind"] != "union" {
             return false;
         }
         let Some(arms) = self.ty["options"].as_array() else { return false };
@@ -892,6 +893,13 @@ impl Catalog {
                 };
                 notes.push(format!("`{}` = {v}: the CLI default", p.name));
                 args.insert(p.name.clone(), v);
+            }
+        }
+        // Native signatures inline Scope. The null arm means the target of this
+        // call. Older catalogs use an implicit connection parameter instead.
+        for p in &op.params {
+            if p.required && p.inline_scope() {
+                args.insert(p.name.clone(), Value::Null);
             }
         }
         let missing: Vec<String> = op
