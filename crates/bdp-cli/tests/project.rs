@@ -102,10 +102,29 @@ fn the_asdesired_corpus_projects_from_reflect_alone() {
     assert_eq!(echo["operation"], "sys/packages/stdlib/createGraph");
     assert_eq!(echo["request"]["arguments"], json!([{"name":"plan","value":{"nodes":[],"edges":[]}}]));
 
+    let signed = ok_json(&run(&["comment".into(), "bd-1".into(), "hello".into(), "--principal".into(), "urn:test".into()]), "comment");
+    assert_eq!(signed["request"]["provenance"], json!({"principals":[{"id":"urn:test"}]}));
+    assert!(echo["request"].get("provenance").is_none());
+
     let mut diffs: Vec<(String, String)> = Vec::new();
     let mut report = Vec::new();
     for line in fixture("cases.jsonl").lines().filter(|l| !l.trim().is_empty()) {
-        let case: Value = serde_json::from_str(line).unwrap();
+        let mut case: Value = serde_json::from_str(line).unwrap();
+        // The corpus spells refs as CLI ids. Only lift fields declared ref<T>
+        // or ref<T>[] in the signature. All other objects compare strictly.
+        if let Some(op) = members.as_array().unwrap().iter().find(|m| m["body"]["memberName"] == case["path"]) {
+            for p in op["body"]["signature"]["parameters"].as_array().unwrap() {
+                let Some(v) = case["arguments"].get_mut(p["name"].as_str().unwrap()) else { continue };
+                let ty = &p["type"];
+                if ty["kind"] == "ref" && v.is_string() {
+                    *v = json!({"id":v});
+                } else if ty["kind"] == "array" && ty["element"]["kind"] == "ref" {
+                    for id in v.as_array_mut().unwrap().iter_mut().filter(|x| x.is_string()) {
+                        *id = json!({"id":id});
+                    }
+                }
+            }
+        }
         let argv: Vec<String> = case["argv"].as_array().unwrap().iter().map(|a| a.as_str().unwrap().to_string()).collect();
         let key = argv.join(" ");
         let wants_refusal = case["refused"] == true;
@@ -186,21 +205,21 @@ fn type_dispatch_follows_registrations() {
         ("create bug Fix -p 1", json!({"path": "issue/create", "arguments": {"title": "Fix", "type": "issue/bug", "priority": 1, "waitsForGate": "all-children"}})),
         ("create -- bug", json!({"path": "issue/create", "arguments": {"title": "bug", "type": "issue/task", "priority": 2, "waitsForGate": "all-children"}})),
         ("create Fix -t epic", json!({"path": "issue/create", "arguments": {"title": "Fix", "type": "issue/epic", "priority": 2, "waitsForGate": "all-children"}})),
-        ("update bd-1 bd-2", json!({"path": "stdlib/update", "arguments": {"refs": ["bd-1", "bd-2"]}})),
-        ("update bd-1 --claim -p 1", json!({"path": "issue/update", "arguments": {"refs": ["bd-1"], "claim": true, "priority": 1}})),
-        ("update bd-1 --type bug", json!({"path": "issue/update", "arguments": {"refs": ["bd-1"], "type": "issue/bug"}})),
+        ("update bd-1 bd-2", json!({"path": "stdlib/update", "arguments": {"refs": [{"id":"bd-1"}, {"id":"bd-2"}]}})),
+        ("update bd-1 --claim -p 1", json!({"path": "issue/update", "arguments": {"refs": [{"id":"bd-1"}], "claim": true, "priority": 1}})),
+        ("update bd-1 --type bug", json!({"path": "issue/update", "arguments": {"refs": [{"id":"bd-1"}], "type": "issue/bug"}})),
         // asdesired "Array arguments at the CLI": a CSV comma list per argument; repeats append.
         // A positional element is whole; only flags take comma lists.
-        ("update bd-1,bd-2 bd-3", json!({"path": "stdlib/update", "arguments": {"refs": ["bd-1,bd-2", "bd-3"]}})),
-        ("update bd-1 --add-label \"x,y\",z --add-label w", json!({"path": "issue/update", "arguments": {"refs": ["bd-1"], "addLabel": ["x,y", "z", "w"]}})),
+        ("update bd-1,bd-2 bd-3", json!({"path": "stdlib/update", "arguments": {"refs": [{"id":"bd-1,bd-2"}, {"id":"bd-3"}]}})),
+        ("update bd-1 --add-label \"x,y\",z --add-label w", json!({"path": "issue/update", "arguments": {"refs": [{"id":"bd-1"}], "addLabel": ["x,y", "z", "w"]}})),
     ] {
         assert_eq!(run(line), want, "{line}");
     }
     assert_eq!(run("update a --due  --defer  --parent ")["arguments"], json!({
-        "refs":["a"], "unset":[["body","dueAt"],["body","deferUntil"],["body","parent"]]
+        "refs":[{"id":"a"}], "unset":[["body","dueAt"],["body","deferUntil"],["body","parent"]]
     }));
     assert_eq!(run("show a --include /body/title --omit /body/notes --expand comments")["arguments"],
-        json!({"refs":["a"], "select":{"include":["/body/title"],"omit":["/body/notes"],"expand":["comments"]}}));
+        json!({"refs":[{"id":"a"}], "select":{"include":["/body/title"],"omit":["/body/notes"],"expand":["comments"]}}));
     assert_eq!(run("create -- --type")["arguments"]["title"], "--type");
     assert_eq!(run("create Fix --type=bug")["arguments"]["type"], "issue/bug");
     assert!(run("create bug Fix -t epic")["refused"].is_string());
@@ -276,7 +295,7 @@ fn reflected_members_round_trip_through_show_and_core_get() {
         let caps = run(&["show", "/sys/capabilities"]);
         assert_eq!(caps["found"][0]["resource"]["id"]["id"], "sys/capabilities");
         let absent = run(&["show", "sys/packages/unknown/Issue"]);
-        assert_eq!(absent["missing"][0]["ref"], "sys/packages/unknown/Issue");
+        assert_eq!(absent["missing"][0]["ref"]["id"], "sys/packages/unknown/Issue");
     }
 }
 

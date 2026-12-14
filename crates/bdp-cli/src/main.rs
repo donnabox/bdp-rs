@@ -1872,18 +1872,23 @@ fn render_json(v: &serde_json::Value, indent: usize, compact: bool) -> String {
 }
 
 /// §5.1 — render by the SHAPE of the response: a `Page` is a table, a single resource a property
-/// view. "`text` is the natural TTY mode; `json` stays the default and the scripting form."
+/// view. Text is the default. A downstream reader such as head may finish early.
 fn print_read(v: &serde_json::Value, mode: OutputMode) -> Result<()> {
-    match mode {
-        OutputMode::Json => println!("{}", render_json(v, 0, false)),
-        OutputMode::Raw => println!("{}", render_json(v, 0, true)),
+    use std::io::{ErrorKind, Write};
+    let mut out = std::io::stdout().lock();
+    let result = match mode {
+        OutputMode::Json => writeln!(out, "{}", render_json(v, 0, false)),
+        OutputMode::Raw => writeln!(out, "{}", render_json(v, 0, true)),
         OutputMode::Text => {
             let text = render_text(v);
             // Keep terminal control sequences out of human-readable remote data.
-            print!("{}", text.replace(|c: char| c.is_control() && c != '\n', " "));
+            write!(out, "{}", text.replace(|c: char| c.is_control() && c != '\n', " "))
         }
+    };
+    match result {
+        Err(e) if e.kind() == ErrorKind::BrokenPipe => Ok(()),
+        other => Ok(other?),
     }
-    Ok(())
 }
 
 fn render_text(v: &serde_json::Value) -> String {
@@ -1895,7 +1900,11 @@ fn render_text(v: &serde_json::Value) -> String {
         let mut rows: Vec<String> = found.iter().map(|row| render_text(&row["resource"])).collect();
         for row in missing {
             let status = if row["retired"] == true { "retired" } else { "missing" };
-            rows.push(format!("{status}: {}\n", display_value(&row["ref"])));
+            let reference = &row["ref"];
+            let value = if reference.as_object().is_some_and(|o| o.len() == 1 && o.contains_key("id")) {
+                &reference["id"]
+            } else { reference };
+            rows.push(format!("{status}: {}\n", display_value(value)));
         }
         return if rows.is_empty() { "(no resources)\n".into() } else { rows.join("\n") };
     }

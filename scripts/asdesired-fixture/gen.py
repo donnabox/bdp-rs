@@ -22,19 +22,29 @@ What moves, catalog -> reflection (each one a place the two layouts differ):
   parameter's Lumen spelling distinguishes Core CLI conventions from identical array shapes.
 
 Usage: gen.py <bdp checkout> <bdp commit> <out dir> [<stdlib dir>]
+       gen.py <bdp checkout> --bd <out dir> <beads source snapshot>
 """
 
 import json
 import os
+from pathlib import Path
 import re
 import subprocess
 import sys
 
 BDP, COMMIT, OUT = sys.argv[1], sys.argv[2], sys.argv[3]
+BD = Path(sys.argv[4]) / "internal/httpapi" if COMMIT == "--bd" else None
+if BD:
+    vendored = BD / "bdpcatalog/experimental/asdesired"
+    COMMIT = re.search(r"^commit ([0-9a-f]{40})$", (vendored / "PIN").read_text(), re.M)[1]
 RAW = "https://raw.githubusercontent.com/gastownhall/bdp/{}/specs/generated/schema/{}.schema.json"
 
 
 def show(path):
+    # bd vendors the catalog and schemas. Take the missing Issue property
+    # hints from the same BDP revision as those files.
+    if BD and path != "specs/generated/callables/issue.callables.json":
+        return json.loads((vendored / Path(path).name).read_text())
     return json.loads(subprocess.check_output(["git", "-C", BDP, "show", f"{COMMIT}:{path}"]))
 
 
@@ -245,9 +255,22 @@ def word_type(w):
     return w[0].upper() + w[1:]
 
 
-members = [operation(c) for c in CATALOG["callables"]]
+callables = CATALOG["callables"]
+if BD:
+    # Until bd reflects these operations, publish only its actual handler table.
+    source = (BD / "bdp_packages.go").read_text()
+    table = re.search(r"var bdpServedOps = map\[string\]bdpPackageOp\{(.*?)^\}", source, re.M | re.S)
+    if not table:
+        sys.exit("cannot identify bd's served operations")
+    served = set(re.findall(r'^\s*"([^"]+)":', table[1], re.M))
+    callables = [c for c in callables if c["path"] in served]
+    if not served or len(callables) != len(served):
+        sys.exit(f"check catalog for unrecognized routes: {served - {c['path'] for c in callables}}")
+    print(f"bd serves {len(served)} operations from {COMMIT}")
+members = [operation(c) for c in callables]
 for t in ISSUE.get("types", []):
-    reg = REGISTRATIONS.get(t["type"])
+    reg = {verb: path for verb, path in REGISTRATIONS.get(t["type"], {}).items()
+           if any(c["path"] == path for c in callables)}
     if reg and not t.get("metadata", {}).get("bdp"):
         GAPS.append(f"issue/{t['type']}: registrations {reg} (bdp.create/bdp.update) not in the catalog")
     members.append(beadtype(ISSUE["pack"], t, [], {"bdp": reg} if reg else None))
@@ -273,7 +296,7 @@ def write(path, data):
 
 
 write(os.path.join(OUT, "members.json"), members)
-if len(sys.argv) > 4:
+if not BD and len(sys.argv) > 4:
     stdlib = sys.argv[4]
     ops = [b for b in members if b["type"] == "operation" and b["body"]["memberName"].startswith("stdlib/")]
     write(os.path.join(stdlib, "members.json"), ops)

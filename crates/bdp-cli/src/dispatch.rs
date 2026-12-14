@@ -23,6 +23,7 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
     let mut scope = None;
     let mut store = None;
     let mut output = None;
+    let mut principal = None;
     let mut words = Vec::new();
     let mut args = raw.iter().enumerate().skip(1);
     while let Some((i, arg)) = args.next() {
@@ -35,10 +36,10 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
             break;
         }
         let (key, inline) = s.split_once('=').map_or((s, None), |(k,v)| (k,Some(v)));
-        if matches!(key, "--scope" | "--store" | "--output-mode") {
+        if matches!(key, "--scope" | "--store" | "--output-mode" | "--principal") {
             let value = inline.or_else(|| args.next()?.1.to_str().filter(|v| !v.starts_with('-')))
                 .filter(|s| !s.is_empty()).ok_or_else(|| Refusal(format!("{key} needs a value")))?;
-            let slot = match key { "--scope" => &mut scope, "--store" => &mut store, _ => &mut output };
+            let slot = match key { "--scope" => &mut scope, "--store" => &mut store, "--principal" => &mut principal, _ => &mut output };
             if slot.replace(value.to_owned()).is_some() { return Err(Refusal(format!("duplicate {key}")).into()); }
             continue;
         }
@@ -66,7 +67,7 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
     let mode = <OutputMode as clap::ValueEnum>::from_str(output.as_deref().unwrap_or("text"), false)
         .map_err(|_| bdp_cli::project::Refusal("--output-mode expects text, json or raw".into()))?;
     let Backend::Remote(remote) = open_store(&target).await? else { unreachable!() };
-    let members = invoke(mode, &remote, bdp_protocol::reflect::REFLECT_OP, Vec::new()).await?;
+    let members = invoke(mode, &remote, bdp_protocol::reflect::REFLECT_OP, Vec::new(), None).await?;
     if words == ["reflect"] {
         print_read(&members, mode)?;
         return Ok(None);
@@ -104,18 +105,21 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
     } else {
         let call = catalog.parse(&words)?;
         let arguments = call.arguments.into_iter().map(|(name,value)| json!({"name":name,"value":value})).collect();
-        let value = invoke(mode, &remote, &call.address, arguments).await?;
+        let value = invoke(mode, &remote, &call.address, arguments, principal.as_deref()).await?;
         print_read(&value, mode)?;
     }
     if root || words[0] == "help" || help.is_some() {
-        println!("\nGlobal options\n  --scope <URI>\n  --output-mode <text|json|raw>  (default text)");
+        println!("\nGlobal options\n  --scope <URI>\n  --principal <ID>       Acting principal for a projected call\n  --output-mode <text|json|raw>  (default text)");
     }
     Ok(None)
 }
 
 /// The projected surface prints the result value. Raw call retains the complete envelope.
-async fn invoke(mode: OutputMode, scope: &impl BdpScope, op: &str, arguments: Vec<Value>) -> Result<Value> {
-    let req = json!({"arguments":arguments,"idempotencyKey":new_idempotency_key()});
+async fn invoke(mode: OutputMode, scope: &impl BdpScope, op: &str, arguments: Vec<Value>, principal: Option<&str>) -> Result<Value> {
+    let mut req = json!({"arguments":arguments,"idempotencyKey":new_idempotency_key()});
+    if let Some(id) = principal {
+        req["provenance"] = json!({"principals": [{"id": id}]});
+    }
     let request = p::Request(p::RawJson(Bytes::from(serde_json::to_vec(&req)?)));
     let result = scope.call(&rid_of(op, None), request).await.map_err(be)?;
     let reply = result.value.context("scope returned no call reply")?;

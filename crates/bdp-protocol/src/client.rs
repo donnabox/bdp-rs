@@ -33,6 +33,7 @@ pub struct RemoteScope {
     /// https endpoint. By decision, 2026-12-01: use well-adopted HTTP/TLS crates rather than hand-roll
     /// them in a reference implementation.
     base: String,
+    mirror_call_provenance: bool,
     /// Built once per scope and cloned per request — `reqwest::Client` is a connection pool, and
     /// constructing one per call throws away keep-alive and re-does the TLS handshake every time.
     http: reqwest::Client,
@@ -69,6 +70,13 @@ fn remote_forwards(cap: &p::PrimitiveCapabilities) -> bool {
 }
 
 impl RemoteScope {
+    /// Opt in only for older services that read caller provenance from a header.
+    /// Ordinary calls carry it exclusively in the Core Request.
+    pub fn with_call_provenance_header(mut self) -> Self {
+        self.mirror_call_provenance = true;
+        self
+    }
+
     /// One later window of a walk: a `pull` of the channel a [`walk_cursor`] names, from its
     /// position. The window's own cursor continues the walk; none means the channel ended.
     async fn pull_walk(
@@ -186,7 +194,7 @@ impl RemoteScope {
         let base = normalize_base(&target.into())?;
         let http = build_http_client()?;
         let (caps, scope) = fetch_capabilities(&http, &base).await?;
-        Ok(Self { base, http, caps, scope })
+        Ok(Self { base, http, caps, scope, mirror_call_provenance: false })
     }
 
     /// Construct with a known advertisement and no discovery round-trip (tests / embedding).
@@ -200,7 +208,7 @@ impl RemoteScope {
         let raw = host.into();
         let base = normalize_base(&raw).unwrap_or(raw);
         let http = build_http_client().unwrap_or_default();
-        Self { base, http, caps, scope }
+        Self { base, http, caps, scope, mirror_call_provenance: false }
     }
 
     async fn request(
@@ -1017,7 +1025,14 @@ impl BdpScope for RemoteScope {
             return not_implemented();
         }
         let target = format!("{}/-/call", id_target(&operation.id.0));
-        let headers = vec![("content-type".into(), "application/json".into())];
+        let mut headers = vec![("content-type".into(), "application/json".into())];
+        if self.mirror_call_provenance {
+            let body: serde_json::Value = serde_json::from_slice(&request.0 .0)
+                .map_err(|e| p::BdpError::Backend(e.to_string()))?;
+            if let Some(provenance) = body.get("provenance").filter(|v| v.is_object()) {
+                headers.push(("BDP-Provenance".into(), provenance.to_string()));
+            }
+        }
         let resp = self.request("POST", &target, headers, request.0 .0.to_vec()).await?;
         if is_unoffered(&resp) {
             return not_implemented();

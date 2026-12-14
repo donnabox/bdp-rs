@@ -1165,7 +1165,8 @@ pub fn convert(ty: &Value, raw: &str, flag: &str) -> Result<Value, Refusal> {
             if raw.is_empty() {
                 refuse(format!("{flag}: an id is empty"))
             } else {
-                Ok(Value::String(raw.to_string()))
+                // A bare CLI id becomes a Core ResourceRef, including in an array.
+                Ok(json!({"id": raw}))
             }
         }
         "json-type" if is_cited(ty, "FieldPath") => Ok(field_path(raw)),
@@ -1318,7 +1319,7 @@ mod tests {
         assert_eq!(c.listing(), [("do".to_string(), "pkg/doThing")]);
         assert_eq!(c.parse(&argv("again do")).unwrap().path, "pkg/doThing");
         let m = c.parse(&argv("do x --other")).unwrap();
-        assert_eq!((m.path.as_str(), &m.arguments), ("pkg/other", &json!({"r": "x"}).as_object().unwrap().clone()));
+        assert_eq!((m.path.as_str(), &m.arguments), ("pkg/other", &json!({"r": {"id":"x"}}).as_object().unwrap().clone()));
         assert!(c.parse(&argv("other x")).is_err(), "a mode has no command of its own");
     }
 

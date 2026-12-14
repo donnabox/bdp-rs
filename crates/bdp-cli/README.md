@@ -57,6 +57,48 @@ For the CLI corpus, run `cargo test --locked -p bdp-cli --test project`.
 Prefer numeric priorities such as `--priority-min 1` and `--output-mode json`
 for machine-readable output.
 
+## Try real calls against a bd snapshot
+
+The bd snapshot at `donnabox/beads@face35fe7` serves 25 package operations
+while its native reflection describes the older commands. The loopback
+adapter below supplies reflection from that snapshot's vendored catalog
+and handler table. It answers intrinsic reads locally and forwards ordinary
+calls to bd. It also mirrors explicit call provenance to the header that
+this bd version reads. There is no default principal in the adapter.
+
+Start that build of `bd serve --protocol bdp --addr 127.0.0.1:47354` in a
+disposable workspace containing an issue named `exam-one`. From the bdp-rs
+root, set `BDP_REPO` to a BDP specification checkout containing the revision
+in the vendored PIN and `BEADS_SRC` to the source used to build bd.
+
+```sh
+out=$(mktemp -d)
+python3 -I scripts/asdesired-fixture/gen.py "$BDP_REPO" --bd "$out" "$BEADS_SRC"
+cargo run --locked -p bdp-cli --example bd-asdesired -- "$out/members.json" 47354 47355
+```
+
+In another shell, these commands read and modify that database.
+
+```sh
+(
+  export BDP_SCOPE=http://127.0.0.1:47355
+  bdp --help
+  bdp reflect
+  bdp show sys/packages/issue/Task
+  bdp show exam-one
+  bdp label add exam-one demo
+  bdp label list exam-one
+  bdp label remove exam-one demo
+  bdp comment exam-one 'Playground check' --principal urn:bdp:test
+  bdp comments exam-one
+)
+```
+
+This snapshot lacks package handlers for create, update and list. It also
+rejects some reflected options, including show selectors and status filters
+on count. The adapter passes those errors through. Use the echo example
+to inspect the projected requests for the wider catalog.
+
 ## Build
 
 ```
