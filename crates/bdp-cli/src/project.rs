@@ -125,6 +125,7 @@ pub struct Catalog {
     modes: HashMap<String, Vec<(String, usize)>>,
     /// A type's path, and its record properties.
     types: HashMap<String, Vec<Prop>>,
+    type_hints: HashMap<String, Value>,
     /// A type's path, and its ancestors nearest first (BeadType `supertypes`).
     supertypes: HashMap<String, Vec<String>>,
     /// A type's path, and the operation it registers for each write verb (`metadata.bdp.create`).
@@ -186,7 +187,12 @@ impl Catalog {
         let mut c = Catalog::default();
         for m in list {
             let body = &m["body"];
-            let Some(path) = body["memberName"].as_str() else { continue };
+            let Some(path) = body["memberName"].as_str() else {
+                if m.get("memberName").is_some() {
+                    return refuse("this service reflects bare member bodies. Typed commands need whole member beads with ids and CLI metadata");
+                }
+                continue;
+            };
             match m["type"].as_str() {
                 Some("operation") => {
                     let params = body["signature"]["parameters"]
@@ -231,6 +237,7 @@ impl Catalog {
                         .unwrap_or_default();
                     let path = type_path(path);
                     c.types.insert(path.clone(), props);
+                    c.type_hints.insert(path.clone(), cli_of(m.get("metadata")));
                     let sup = body["supertypes"].as_array().into_iter().flatten();
                     let sup = sup.filter_map(|t| t.as_str().or_else(|| t["type"].as_str())).map(type_path);
                     let mut sup: Vec<String> = sup.collect();
@@ -276,8 +283,13 @@ impl Catalog {
             }
             for alias in op.hints["aliases"].as_array().into_iter().flatten().filter_map(Value::as_str) {
                 let aw: Vec<String> = alias.split('/').filter(|s| !s.is_empty()).map(str::to_string).collect();
-                c.unlisted.push(aw.clone());
-                c.commands.entry(aw).or_insert(i);
+                if aw.is_empty() { return refuse(format!("{}: empty command alias", op.path)); }
+                if let Some(other) = c.commands.insert(aw.clone(), i) {
+                    if other != i {
+                        return refuse(format!("alias `{alias}` conflicts with {}", c.ops[other].path));
+                    }
+                }
+                if aw != words { c.unlisted.push(aw); }
             }
         }
         Ok(c)
@@ -292,6 +304,16 @@ impl Catalog {
             .collect()
     }
 
+    pub fn has_command(&self, word: &str) -> bool {
+        self.commands.contains_key(&[word.to_owned()][..])
+    }
+
+    pub fn summary(&self, path: &str) -> &str {
+        let Some(op) = self.ops.iter().find(|o| o.path == path) else { return "" };
+        let first = op.about.lines().next().unwrap_or_default();
+        first.find(". ").map_or(first, |i| &first[..=i])
+    }
+
     /// Reject unhandled client options instead of silently dropping them at execution.
     pub fn for_execution(mut self) -> Self {
         self.strict_flags = true;
@@ -300,15 +322,62 @@ impl Catalog {
 
     /// Render the same parameter spec used by parse, including aliases and derived flags.
     pub fn help(&self, argv: &[String]) -> Result<String, Refusal> {
-        let (cmd, i, _) = self.find(argv)?;
+        let children: Vec<_> = self.commands.iter()
+            .filter(|(words, _)| words.len() > argv.len() && words.starts_with(argv) && !self.unlisted.contains(words))
+            .map(|(words, &idx)| format!("  {:24} {}", words.join(" "), self.summary(&self.ops[idx].path)))
+            .collect();
+        if !children.is_empty() && !self.commands.contains_key(argv) {
+            return Ok(format!("Usage: bdp {} <command>\n\nCommands\n{}", argv.join(" "), children.join("\n")));
+        }
+        let (mut cmd, base, rest) = self.find(argv)?;
+        let base_op = &self.ops[base];
+        let mode = self.mode(base_op, rest)?;
+        let mut i = base;
+        if let Some((_, target)) = mode {
+            i = target;
+        } else if base_op.path == "stdlib/create" {
+            let named = rest.first().filter(|w| !w.starts_with('-')).map(|w| self.resolve_type(w)).transpose()?.flatten();
+            if named.is_some() {
+                cmd.push(' ');
+                cmd.push_str(&rest[0]);
+            }
+            if let Some(ty) = named.as_ref().or(self.default_type.as_ref()) {
+                i = self.registered(ty, "create").unwrap_or(base);
+            }
+        } else if base_op.path == "stdlib/update" {
+            i = self.default_type.as_deref().and_then(|t| self.registered(t, "update")).unwrap_or(base);
+        }
         let op = &self.ops[i];
         let spec = self.spec(i)?;
         let mut lines = vec![format!("Usage: bdp {}\nOperation: {}", self.usage(&cmd, i, &spec), op.address)];
         if !op.about.is_empty() {
             lines.push(op.about.clone());
         }
+        if base_op.path == "stdlib/create" && rest.is_empty() && !self.types.is_empty() {
+            let mut types: Vec<_> = self.types.keys().map(String::as_str).collect();
+            types.sort_unstable();
+            lines.push(format!("Types: {}", types.join(", ")));
+            if let Some(ty) = &self.default_type {
+                lines.push(format!("Default type: {ty}"));
+            }
+        }
+        for &pi in &spec.positionals {
+            let p = &op.params[pi];
+            if p.hints["hidden"] != true && !p.about.is_empty() {
+                lines.push(format!("  {:25} {}", format!("<{}>", dashed(&p.name)), p.about));
+            }
+        }
         for (long, kind) in &spec.flags {
             let pi = match kind {
+                FlagKind::Preset { .. } => {
+                    lines.push(format!("  --{long}"));
+                    continue;
+                }
+                FlagKind::Selector => {
+                    let value = if long == "expand" { "name" } else { "pointer" };
+                    lines.push(format!("  --{long} <{value}>"));
+                    continue;
+                }
                 FlagKind::Param { param, .. } | FlagKind::File { param, .. } | FlagKind::Filter { param, .. } => *param,
             };
             let p = &op.params[pi];
@@ -320,14 +389,31 @@ impl Catalog {
             let value = match kind {
                 FlagKind::Param { param, .. } if is_bool(&op.params[*param].ty) => "",
                 FlagKind::File { .. } => " <file>",
+                FlagKind::Filter { prop, filter, .. } if filter["arm"] == "has" || filter["arm"] == "missing"
+                    || (filter["arm"] == "compare" && is_bool(&prop.ty)) => "",
                 _ => " <value>",
             };
             let default = p.hints.get("default").map(|d| format!(" (default {d})")).unwrap_or_default();
             let flag = format!("{short}--{long}{value}");
-            lines.push(format!("  {flag:25} {}{default}", p.about));
+            let about = match kind {
+                FlagKind::Filter { prop, filter, .. } => {
+                    let comparison = filter["op"].as_str().or_else(|| filter["arm"].as_str()).unwrap_or_default();
+                    format!("Filter {} ({comparison}).", prop.name)
+                }
+                FlagKind::Param { alias_of: Some(other), .. } => format!("Alias for --{other}."),
+                _ => p.about.clone(),
+            };
+            lines.push(format!("  {flag:25} {about}{default}"));
         }
-        for (flag, _) in self.modes.get(&op.path).into_iter().flatten() {
-            lines.push(format!("  --{flag}"));
+        for (flag, target) in self.modes.get(&base_op.path).into_iter().flatten() {
+            if !spec.flags.contains_key(flag) {
+                let file = matches!(self.spec(*target)?.flags.get(flag), Some(FlagKind::File { .. }));
+                let value = if file { " <file>" } else { "" };
+                lines.push(format!("  --{flag}{value}"));
+            }
+        }
+        if !children.is_empty() {
+            lines.push(format!("\nCommands\n{}", children.join("\n")));
         }
         Ok(lines.join("\n"))
     }
@@ -345,13 +431,17 @@ impl Catalog {
         // Type dispatch (asdesired "At the CLI: the type is the subcommand"). Its CLI hint is
         // unruled (G5), so the generic writes are recognized by path until it is.
         let mut call = match self.ops[op].path.as_str() {
+            "stdlib/create" if self.mode(&self.ops[op], rest)?.is_some() => self.parse_op(&words, op, rest, &mut notes, true)?,
             "stdlib/create" => self.dispatch_create(&words, op, rest, &mut notes)?,
             "stdlib/update" => self.dispatch_update(&words, op, rest, &mut notes)?,
             _ => self.parse_op(&words, op, rest, &mut notes, true)?,
         };
-        if let Some(word) = call.arguments.get("type").and_then(Value::as_str) {
-            if let Some(path) = self.resolve_type(word)? {
-                call.arguments.insert("type".into(), Value::String(path));
+        // A parameter named "type" on an unrelated operation may be an enum.
+        if self.ops[op].path == "stdlib/update" {
+            if let Some(word) = call.arguments.get("type").and_then(Value::as_str) {
+                if let Some(path) = self.resolve_type(word)? {
+                    call.arguments.insert("type".into(), Value::String(path));
+                }
             }
         }
         call.notes.extend(notes);
@@ -406,15 +496,40 @@ impl Catalog {
             Some(w) if !w.starts_with('-') => self.resolve_type(w)?,
             _ => None,
         };
-        let flagged = argv.iter().position(|t| t == "--type" || t == "-t").and_then(|k| argv.get(k + 1));
-        let flagged = flagged.cloned().or_else(|| argv.iter().find_map(|t| t.strip_prefix("--type=").map(str::to_string)));
-        let (ty, rest) = match (&named, flagged) {
-            (Some(t), _) => (t.clone(), &argv[1..]),
-            (None, Some(w)) => (self.resolve_type(&w)?.unwrap_or(w), argv),
-            (None, None) => match &self.default_type {
+        let mut rest = if named.is_some() { argv[1..].to_vec() } else { argv.to_vec() };
+        let mut flagged = None;
+        let mut i = 0;
+        while i < rest.len() && rest[i] != "--" {
+            let value = match rest[i].as_str() {
+                "--type" | "-t" => {
+                    rest.remove(i);
+                    if i == rest.len() || rest[i].starts_with('-') {
+                        return refuse("--type needs a value");
+                    }
+                    rest.remove(i)
+                }
+                word if word.starts_with("--type=") || word.starts_with("-t") => {
+                    let word = rest.remove(i);
+                    word.strip_prefix("--type=").unwrap_or(&word[2..]).trim_start_matches('=').to_string()
+                }
+                _ => { i += 1; continue; }
+            };
+            if named.is_some() || flagged.is_some() {
+                return refuse("give the create type only once");
+            }
+            if value.is_empty() { return refuse("--type needs a value"); }
+            let resolved = self.resolve_type(&value)?;
+            if resolved.is_none() && !self.types.is_empty() && !value.contains('/') {
+                return refuse(format!("unknown type `{value}`; use a reflected type word or a qualified path"));
+            }
+            flagged = Some(resolved.unwrap_or(value));
+        }
+        let ty = match named.or(flagged) {
+            Some(t) => t,
+            None => match &self.default_type {
                 Some(t) => {
                     notes.push(format!("no type named: the scope's default type {t}"));
-                    (t.clone(), argv)
+                    t.clone()
                 }
                 None => return refuse(format!("`{cmd}` needs a type: name one, or set the scope's defaultType")),
             },
@@ -422,8 +537,8 @@ impl Catalog {
         match self.registered(&ty, "create") {
             Some(reg) => {
                 notes.push(format!("{ty} registers {}", self.ops[reg].path));
-                let mut call = self.parse_op(cmd, reg, rest, notes, true)?;
-                call.arguments.entry("type").or_insert(Value::String(ty));
+                let mut call = self.parse_op(cmd, reg, &rest, notes, true)?;
+                call.arguments.insert("type".into(), Value::String(ty));
                 Ok(call)
             }
             None => {
@@ -470,22 +585,41 @@ impl Catalog {
         refuse(format!("unknown command `{first}`{}", suggest(first, firsts.into_iter())))
     }
 
+    fn mode(&self, op: &Op, argv: &[String]) -> Result<Option<(usize, usize)>, Refusal> {
+        let mut selected = None;
+        for (k, word) in argv.iter().take_while(|w| *w != "--").enumerate() {
+            for (flag, target) in self.modes.get(&op.path).into_iter().flatten() {
+                if word.strip_prefix("--").and_then(|s| s.split('=').next()) == Some(flag.as_str()) {
+                    if selected.is_some() {
+                        return refuse("choose only one operation mode");
+                    }
+                    selected = Some((k, *target));
+                }
+            }
+        }
+        Ok(selected)
+    }
+
     fn parse_op(&self, cmd: &str, op_i: usize, argv: &[String], notes: &mut Vec<String>, modes: bool) -> Result<Call, Refusal> {
         let op = &self.ops[op_i];
-        // A mode flag anywhere switches to the mode's operation, with the other arguments (G1).
         if modes {
-            for (flag, m) in self.modes.get(&op.path).into_iter().flatten() {
-                if let Some(k) = argv.iter().position(|t| t == &format!("--{flag}")) {
-                    notes.push(format!("--{flag} is a mode: it calls {} instead of {}", self.ops[*m].path, op.path));
-                    let rest: Vec<String> = argv.iter().enumerate().filter(|(j, _)| *j != k).map(|(_, t)| t.clone()).collect();
-                    return self.parse_op(cmd, *m, &rest, notes, false);
+            if let Some((k, target)) = self.mode(op, argv)? {
+                notes.push(format!("{} selects {}", argv[k], self.ops[target].path));
+                let mut rest = argv.to_vec();
+                // A mode such as create --graph FILE also supplies the target's input.
+                let flag = rest[k].trim_start_matches('-').split('=').next().unwrap();
+                if !self.spec(target)?.flags.contains_key(flag) {
+                    rest.remove(k);
                 }
+                return self.parse_op(cmd, target, &rest, notes, false);
             }
         }
         let spec = self.spec(op_i)?;
         let mut args: Map<String, Value> = Map::new();
         let mut positionals: Vec<String> = Vec::new();
         let mut wheres: Vec<(String, Value)> = Vec::new();
+        let mut selector = Map::new();
+        let update = self.default_type.as_deref().and_then(|t| self.registered(t, "update")) == Some(op_i);
         let mut k = 0;
         while k < argv.len() {
             let tok = &argv[k];
@@ -550,12 +684,34 @@ impl Catalog {
                         }
                     } else {
                         let raw = take(&mut k)?;
-                        p.convert(&raw, &format!("--{name}"))?
+                        if update && raw.is_empty() && !p.required && p.name != "unset" && p.name != "set"
+                            && op.params.iter().any(|q| q.name == "unset") {
+                            put(&mut args, "unset", json!([["body", p.property]]));
+                            k += 1;
+                            continue;
+                        }
+                        if p.name == "authority" && p.ty["kind"] == "record" && !raw.trim_start().starts_with('{') {
+                            if raw.is_empty() { return refuse("--authority needs a reference"); }
+                            json!({"id": raw})
+                        } else {
+                            p.convert(&raw, &format!("--{name}"))?
+                        }
                     };
                     if let Some(a) = alias_of {
                         notes.push(format!("--{name} is an alias of --{a}"));
                     }
                     put(&mut args, &p.name, v);
+                }
+                FlagKind::Preset { selector: preset } => {
+                    if inline.is_some() { return refuse(format!("--{name} takes no value")); }
+                    for (key, items) in preset.as_object().ok_or_else(|| Refusal(format!("invalid selector for --{name}")))? {
+                        if !items.is_array() { return refuse(format!("invalid selector {key} for --{name}")); }
+                        put(&mut selector, key, items.clone());
+                    }
+                }
+                FlagKind::Selector => {
+                    let value = take(&mut k)?;
+                    put(&mut selector, &name, json!([value]));
                 }
                 FlagKind::File { param, stdin } => {
                     let p = &op.params[*param];
@@ -575,6 +731,17 @@ impl Catalog {
                 }
             }
             k += 1;
+        }
+
+        if !selector.is_empty() {
+            let select = args.entry("select").or_insert_with(|| json!({})).as_object_mut()
+                .ok_or_else(|| Refusal("--select needs a selector object".into()))?;
+            for (key, items) in selector {
+                if select.get(&key).is_some_and(|v| !v.is_array()) {
+                    return refuse(format!("--select {key} needs an array"));
+                }
+                put(select, &key, items);
+            }
         }
 
         // Positionals by slot; an array in the last slot takes the rest (cli-positional-rest).
@@ -625,6 +792,9 @@ impl Catalog {
             by_param.entry(p).or_default().push(c);
         }
         for (p, mut cs) in by_param {
+            if let Some(existing) = args.remove(&p) {
+                cs.insert(0, existing);
+            }
             let v = if cs.len() == 1 { cs.remove(0) } else { json!({ "kind": "all", "of": cs }) };
             args.insert(p.clone(), v);
             given.push(p);
@@ -687,6 +857,22 @@ impl Catalog {
                 continue; // The connection supplies it.
             }
             let h = &p.hints;
+            if p.name == "select" && (p.ty["kind"] == "record" || is_cited(&p.ty, "selector")) {
+                for name in ["include", "omit", "expand"] {
+                    s.add(&op.path, name, FlagKind::Selector)?;
+                }
+                let from = op.params.iter().find_map(|p| p.hints.pointer("/filters/from")?.as_str())
+                    .map(type_path).or_else(|| self.default_type.clone());
+                if let Some(ty) = from {
+                    for ancestor in self.ancestors(&ty) {
+                        let Some(hints) = self.type_hints.get(&ancestor) else { continue };
+                        for preset in hints["selectors"].as_array().into_iter().flatten() {
+                            let Some(flag) = preset["flag"].as_str() else { continue };
+                            s.add(&op.path, flag, FlagKind::Preset { selector: preset["selector"].clone() })?;
+                        }
+                    }
+                }
+            }
             if let Some(from) = h.pointer("/filters/from").and_then(Value::as_str) {
                 // A generic scope can serve list/count without hosting the issue package.
                 // Only synthesize property flags for types actually reflected.
@@ -700,7 +886,7 @@ impl Catalog {
                         }
                     }
                 }
-                if h.get("flag").is_none() {
+                if h.get("flag").is_none() && self.types.contains_key(&type_path(from)) {
                     continue;
                 }
             }
@@ -738,6 +924,8 @@ impl Catalog {
 
 #[derive(Debug, Clone)]
 enum FlagKind {
+    Selector,
+    Preset { selector: Value },
     Param { param: usize, alias_of: Option<String> },
     File { param: usize, stdin: bool },
     Filter { param: usize, prop: Prop, filter: Value },
@@ -1132,6 +1320,26 @@ mod tests {
         let m = c.parse(&argv("do x --other")).unwrap();
         assert_eq!((m.path.as_str(), &m.arguments), ("pkg/other", &json!({"r": "x"}).as_object().unwrap().clone()));
         assert!(c.parse(&argv("other x")).is_err(), "a mode has no command of its own");
+    }
+
+    #[test]
+    fn named_selector_and_explicit_read_flags_share_one_argument() {
+        let members = json!([
+            op("demo/search", json!([
+                {"name":"select","type":{"kind":"record","properties":[],"open":false}},
+                {"name":"where","type":{"kind":"d-u","arms":[]},
+                 "metadata":{"extern":{"cli":{"filters":{"from":"demo/Item"}}}}}
+            ]), Value::Null),
+            {"type":"beadtype","body":{"memberName":"demo/Item"},
+             "metadata":{"extern":{"cli":{"selectors":[
+                 {"flag":"brief","selector":{"omit":["/body/detail"]}}
+             ]}}}}
+        ]);
+        let c = Catalog::from_members(&members).unwrap();
+        assert!(c.help(&argv("search")).unwrap().contains("--brief"));
+        let call = c.parse(&argv("search --brief --omit /body/notes --expand author")).unwrap();
+        assert_eq!(call.arguments["select"], json!({"omit":["/body/detail","/body/notes"],"expand":["author"]}));
+        assert!(c.parse(&argv("search --brief=false")).is_err());
     }
 
     #[test]

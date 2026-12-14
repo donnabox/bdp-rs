@@ -17,6 +17,46 @@ bdp list --output-mode raw
 bdp core show ID --output-mode json
 ```
 
+## Try the asdesired command surface
+
+For a scope that advertises asdesired, the command name, parameters, defaults,
+filter flags, aliases and write registrations come from live reflection.
+The CLI uses each operation's reflected id as its call address. Use
+`bdp core` for direct primitives, including when `import` or `export`
+also exists as a reflected operation.
+
+To inspect the generated requests without modifying a tracker, start the
+loopback echo example from the repository root.
+
+```sh
+cargo run --locked -p bdp-cli --example asdesired
+```
+
+In another shell, try the commands below. The subshell leaves your saved
+connection and default type alone. The example answers discovery and Core
+reads of member beads. Its package operations echo their requests and have
+no backing issue store.
+
+```sh
+(
+  export BDP_SCOPE=http://127.0.0.1:47353 BDP_DEFAULT_TYPE=issue/task
+  bdp --help
+  bdp dep --help
+  bdp create bug --help
+  bdp create bug "Fix login" -p 1
+  bdp list --status open,in_progress --sort priority:desc
+  bdp update demo-1 demo-2 --claim -p 1
+  bdp core show sys/packages/issue/create --output-mode json
+)
+```
+
+The example uses the [pinned asdesired fixture](tests/fixtures/asdesired/SOURCE.md).
+The default type supplies the signature for type-specific update flags and
+untyped creates. Use `--` before a title that matches a type word.
+For the CLI corpus, run `cargo test --locked -p bdp-cli --test project`.
+Prefer numeric priorities such as `--priority-min 1` and `--output-mode json`
+for machine-readable output.
+
 ## Build
 
 ```
@@ -125,17 +165,12 @@ deferred, so this file shape is CLI-local and will change when the spec settles.
 
 ## Capability gating
 
-A primitive a store does not advertise exits `3` with `<op>: not implemented by this store` on
-stderr — distinct from a real fault (exit `1`). That is the CLI counterpart of the HTTP binding
-answering `501`. Today `apply` and `walk`/`evaluate` are unadvertised by every backend here, and
+A command-line usage error exits `1`. An unavailable primitive exits `3`.
+Protocol faults in the 4xx range exit `4`. Other failures exit `5`. Today `apply` and `walk`/`evaluate` are unadvertised by every backend here, and
 `revisions` is advertised by `pg`/`inmem` but not `fs`.
 
 ## Known gaps, so you don't go looking for them
 
-- **No `bd revisions` verb**, though `pg` advertises the primitive and `docs/cli-design/bdp-cli.md`
-  lists the command. Pinned reads work (`show --revision <rev>`); listing a history does not.
-- **No `--select`**, and no backend here advertises a `list`/`get` selector, so a projection is
-  refused `400` rather than silently ignored. A real peer may advertise one.
 - **`storageClass` is read liberally.** core.lumen:312 declares it as a union of three
   payload-less arms without saying how that lowers to JSON; the generated schema says a bare string,
   a live deployment emits `{"kind":"intrinsic"}`. This client emits the string and accepts either,

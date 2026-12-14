@@ -7,10 +7,8 @@
 //! lines, each with the exact call the generated-catalog client (`asdesired-cli/bd`) makes, or its
 //! refusal.
 //!
-//! The test serves the members from a scope, has the real `bdp` fetch them with `bdp call
-//! sys/packages/stdlib/reflect`, projects every case from that answer alone
-//! ([`bdp_cli::project::Catalog`]), then sends each call with `bdp call`, so the scope's echo shows
-//! the arguments that actually arrived. It diffs those against the case.
+//! Each case invokes the installed-style command line against a loopback scope.
+//! The echo records the exact reflected operation address and arguments received.
 //!
 //! Every difference is listed in [`KNOWN`] with its reason and where it is tracked. A difference
 //! not listed fails the test, and so does a listed one that no longer happens.
@@ -93,17 +91,16 @@ fn the_asdesired_corpus_projects_from_reflect_alone() {
     let members: Value = serde_json::from_str(&fixture("members.json")).unwrap();
     let url = serve(MembersScope::from_members(&members));
     let home = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("bdp-project-home-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&home);
-    std::fs::create_dir_all(&home).unwrap();
-    ok_json(&bdp(&home, &["connect".into(), url.clone()]), "connect");
+    ok_json(&bdp(&home, &["connect".into(), url]), "connect");
+    let run = |args: &[String]| Command::new(env!("CARGO_BIN_EXE_bdp"))
+        .env("BDP_HOME", &home).env_remove("BDP_SCOPE").env("BDP_DEFAULT_TYPE", "issue/task")
+        .arg("--output-mode=json").args(args).output().unwrap();
 
-    // The catalog comes from reflect, over the wire, and nothing else.
-    let reply = ok_json(&bdp(&home, &["call".into(), "sys/packages/stdlib/reflect".into()]), "reflect");
-    let reflected = reply["outcome"]["value"].clone();
-    // bd's workspaces set the scope's defaultType to issue/task (asdesired, bdp-cli §6.2).
-    let catalog = Catalog::from_members(&reflected)
-        .unwrap_or_else(|e| panic!("the reflected package: {e}"))
-        .with_default_type(Some("issue/task".into()));
+    let graph = home.join("graph.json");
+    std::fs::write(&graph, r#"{"nodes":[],"edges":[]}"#).unwrap();
+    let echo = ok_json(&run(&["create".into(), "--graph".into(), graph.display().to_string()]), "graph");
+    assert_eq!(echo["operation"], "sys/packages/stdlib/createGraph");
+    assert_eq!(echo["request"]["arguments"], json!([{"name":"plan","value":{"nodes":[],"edges":[]}}]));
 
     let mut diffs: Vec<(String, String)> = Vec::new();
     let mut report = Vec::new();
@@ -112,43 +109,49 @@ fn the_asdesired_corpus_projects_from_reflect_alone() {
         let argv: Vec<String> = case["argv"].as_array().unwrap().iter().map(|a| a.as_str().unwrap().to_string()).collect();
         let key = argv.join(" ");
         let wants_refusal = case["refused"] == true;
-        let diff = match catalog.parse(&argv) {
-            Err(e) if wants_refusal => {
-                report.push(format!("ok      {key}  -> refused: {e}"));
+        let out = run(&argv);
+        let diff = if !out.status.success() {
+            assert_eq!(out.status.code(), Some(1), "{key}: {}", String::from_utf8_lossy(&out.stderr));
+            let error = String::from_utf8_lossy(&out.stderr);
+            if wants_refusal {
+                report.push(format!("ok      {key}  -> refused: {}", error.trim()));
                 None
+            } else {
+                Some(format!("refused ({})", error.trim()))
             }
-            Err(e) => Some(format!("refused ({e}); expected {} {}", case["path"].as_str().unwrap(), case["arguments"])),
-            Ok(call) if wants_refusal => Some(format!("called {} {}; expected a refusal: {}", call.path, Value::Object(call.arguments), case["why"])),
-            Ok(call) => {
-                // Send it, and read what arrived.
-                let mut args = vec!["call".to_string(), call.address.clone()];
-                for (name, v) in &call.arguments {
-                    args.push("--arg-json".into());
-                    args.push(format!("{name}={v}"));
-                }
-                let echo = ok_json(&bdp(&home, &args), &key);
-                let arrived: Map<String, Value> = echo["outcome"]["value"]["request"]["arguments"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|a| (a["name"].as_str().unwrap().to_string(), a["value"].clone()))
-                    .collect();
-                let arrived = Value::Object(arrived);
-                assert_eq!(echo["outcome"]["value"]["operation"], call.address.as_str(), "{key}");
-                if call.path != case["path"].as_str().unwrap() {
-                    Some(format!("called {}; expected {}", call.path, case["path"]))
-                } else if !same(&case["arguments"], &arrived) {
-                    Some(format!("sent {arrived}; expected {}", case["arguments"]))
-                } else {
-                    report.push(format!("ok      {key}  -> {} {arrived}", call.path));
-                    None
-                }
+        } else {
+            let echo = ok_json(&out, &key);
+            let args: Map<String, Value> = echo["request"]["arguments"].as_array().unwrap().iter()
+                .map(|a| (a["name"].as_str().unwrap().to_string(), a["value"].clone())).collect();
+            let arrived = Value::Object(args);
+            if wants_refusal {
+                Some(format!("called {} instead of refusing", echo["operation"]))
+            } else if echo["operation"] != format!("sys/packages/{}", case["path"].as_str().unwrap()) {
+                Some(format!("called {}; expected {}", echo["operation"], case["path"]))
+            } else if !same(&case["arguments"], &arrived) {
+                Some(format!("sent {arrived}; expected {}", case["arguments"]))
+            } else {
+                report.push(format!("ok      {key}  -> {} {arrived}", echo["operation"]));
+                None
             }
         };
         if let Some(d) = diff {
             report.push(format!("DIFF    {key}  -> {d}"));
             diffs.push((key, d));
         }
+    }
+    for (args, expected) in [
+        ("create bug --help", "sys/packages/issue/create"),
+        ("help create task", "--priority"),
+        ("update --help", "--claim"),
+        ("dep --help", "dep add"),
+        ("list -h", "--status"),
+        ("export --help", "sys/packages/stdlib/export"),
+        ("import --help", "sys/packages/stdlib/import"),
+    ] {
+        let result = run(&args.split_whitespace().map(str::to_owned).collect::<Vec<_>>());
+        let help = String::from_utf8_lossy(&result.stdout);
+        assert!(result.status.success() && help.contains(expected), "{args}: {help} {}", String::from_utf8_lossy(&result.stderr));
     }
     let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("asdesired-corpus-report.txt");
     std::fs::write(&out, report.join("\n") + "\n").unwrap();
@@ -193,6 +196,14 @@ fn type_dispatch_follows_registrations() {
     ] {
         assert_eq!(run(line), want, "{line}");
     }
+    assert_eq!(run("update a --due  --defer  --parent ")["arguments"], json!({
+        "refs":["a"], "unset":[["body","dueAt"],["body","deferUntil"],["body","parent"]]
+    }));
+    assert_eq!(run("show a --include /body/title --omit /body/notes --expand comments")["arguments"],
+        json!({"refs":["a"], "select":{"include":["/body/title"],"omit":["/body/notes"],"expand":["comments"]}}));
+    assert_eq!(run("create -- --type")["arguments"]["title"], "--type");
+    assert_eq!(run("create Fix --type=bug")["arguments"]["type"], "issue/bug");
+    assert!(run("create bug Fix -t epic")["refused"].is_string());
     let bare = Catalog::from_members(&members).unwrap();
     let argv: Vec<String> = ["create", "Fix"].map(String::from).to_vec();
     assert!(bare.parse(&argv).unwrap_err().0.contains("needs a type"), "no defaultType refuses");
@@ -266,5 +277,24 @@ fn reflected_members_round_trip_through_show_and_core_get() {
         assert_eq!(caps["found"][0]["resource"]["id"]["id"], "sys/capabilities");
         let absent = run(&["show", "sys/packages/unknown/Issue"]);
         assert_eq!(absent["missing"][0]["ref"], "sys/packages/unknown/Issue");
+    }
+}
+
+
+#[test]
+fn usage_exits_one_for_client_core_and_projected_commands() {
+    let home = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("usage-{}", std::process::id()));
+    let url = serve(bdp_inmem::InMemScope::new("usage"));
+    ok_json(&bdp(&home, &["connect".into(), url]), "connect");
+    for line in [
+        "unknown", "list --unknown", "list --limit nope", "count extra",
+        "core unknown", "core show", "core show a b", "core show --bad",
+        "core revisions a --limit nope", "call", "pull --transport bogus",
+        "list --scope", "list --output-mode invalid",
+    ] {
+        let args: Vec<_> = line.split_whitespace().map(str::to_owned).collect();
+        let out = bdp(&home, &args);
+        assert_eq!(out.status.code(), Some(1), "{line}: {}", String::from_utf8_lossy(&out.stderr));
+        assert!(out.stdout.is_empty() && !out.stderr.is_empty(), "{line}");
     }
 }

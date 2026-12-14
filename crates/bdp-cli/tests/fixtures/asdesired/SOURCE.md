@@ -15,7 +15,11 @@ The catalog at this commit lacks two things `reflect` would answer, which `gen.p
 spec and prints as `GAP`: `issue/Issue`'s registrations (`bdp.create`, `bdp.update`) and the issue
 subtypes (declared `issue/Task`, `issue/Bug`, ...), one per `IssueType` word, each refining
 `issue/Issue`. The client keys and sends types as Core §2.1 type paths, each segment kebab-cased
-(`issue/task`), whichever form is served; the default type is `issue/task`.
+(`issue/task`), whichever form is served. The test sets `BDP_DEFAULT_TYPE=issue/task`.
+The generator also applies the interim parameter-to-property mappings from
+asdesired's “How a service answers stdlib” to the two registered writes.
+The member IDs include `sys/packages/`. The corpus compares member names
+without that prefix to the actual addresses the executable calls.
 
 `scripts/asdesired-fixture/sync.sh <bdp checkout> <commit> [cases.jsonl]` does all of it and prints
 each `GAP` and `DIFF`.

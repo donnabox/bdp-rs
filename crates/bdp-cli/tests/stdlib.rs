@@ -129,10 +129,8 @@ fn exercise(name: &str, url: &str) {
     // create
     let mut ids = Vec::new();
     for (title, status, prio) in [("a", "open", 1), ("b", "open", 2), ("c", "closed", 2), ("d", "in_progress", 3)] {
-        let rep = c.ok("stdlib/create", &[
-            ("type", json!("issue/Task")),
-            ("body", json!({ "title": title, "status": status, "priority": prio })),
-        ]);
+        let body = json!({ "title": title, "status": status, "priority": prio });
+        let rep = projected(&["create", "--type", "issue/Task", "--properties", &body.to_string()]);
         assert_eq!(rep["type"], "issue/Task", "{name}: {rep}");
         assert_eq!(rep["body"]["title"], title, "{name}: {rep}");
         ids.push(rep["id"]["id"].as_str().unwrap().to_string());
@@ -150,7 +148,7 @@ fn exercise(name: &str, url: &str) {
     assert_eq!(shown["missing"], json!([{ "ref": "no-such-id" }]), "{name}: {shown}");
 
     // list: where, sort, limit.
-    let open = c.ok("stdlib/list", &[("where", cond("status", "eq", json!("open")))]);
+    let open = projected(&["list", "--where", &cond("status", "eq", json!("open")).to_string()]);
     assert_eq!(open["items"].as_array().unwrap().len(), 2, "{name}: {open}");
     let sorted = c.ok("stdlib/list", &[
         ("where", json!({ "kind": "not", "expr": cond("status", "eq", json!("closed")) })),

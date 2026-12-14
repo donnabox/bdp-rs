@@ -163,7 +163,7 @@ def meta(cli):
 
 
 def bead(kind, member_id, body, metadata):
-    b = {"id": {"id": member_id}, "type": kind, "storageClass": "intrinsic", "body": body}
+    b = {"id": {"id": f"sys/packages/{member_id}"}, "type": kind, "storageClass": "intrinsic", "body": body}
     if metadata:
         b["metadata"] = metadata
     return b
@@ -185,6 +185,12 @@ def operation(c):
             d["required"] = p["required"]
         pcli = p.get("metadata", {}).get("extern", {}).get("cli") or phints.get(p["name"])
         pmeta = {k: v for k, v in p.get("metadata", {}).items() if k != "extern"}  # e.g. bdp.property
+        # The interim service mappings in asdesired, "How a service answers stdlib".
+        if c["path"] in ("issue/create", "issue/update"):
+            pairs = {"acceptance": "acceptanceCriteria", "estimate": "estimatedMinutes",
+                     "due": "dueAt", "defer": "deferUntil"}
+            if p["name"] in pairs:
+                pmeta.setdefault("bdp", {}).setdefault("property", pairs[p["name"]])
         if p["type"] in ("Scope", "FieldPath", "[ FieldPath ]", "[ SortKey ]"):
             pmeta["lumen"] = {"type": p["type"]}
         if pcli or pmeta:
@@ -198,7 +204,7 @@ def operation(c):
     for k in ("pure", "safe", "idempotent", "atomic"):
         if k in c:
             body[k] = c[k]
-    # The member is called at its path, which is also what the corpus names.
+    # The member name is the corpus path. Its resource id includes the package root.
     return bead("operation", c["path"], body, meta(h))
 
 

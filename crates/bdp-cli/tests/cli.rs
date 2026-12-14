@@ -1197,7 +1197,7 @@ fn principal_is_a_call_flag_because_writes_have_no_carrier_for_it() {
         let o = bdp(&store, &[verb, "x", "--type", "issue", "--principal", "p"]);
         assert_eq!(
             o.status.code(),
-            Some(2),
+            Some(1),
             "`{verb} --principal` must be a usage error, not silently dropped: {} {}",
             out_of(&o),
             err_of(&o)

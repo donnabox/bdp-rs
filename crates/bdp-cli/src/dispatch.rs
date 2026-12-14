@@ -1,7 +1,20 @@
 //! Bootstrap the connection before parsing operation-specific words and flags.
 use super::*;
-use bdp_cli::project::Catalog;
+use bdp_cli::project::{Catalog, Refusal};
 use serde_json::{Value, json};
+
+/// clap normally exits 2 for usage errors. Keep its formatted diagnostics and
+/// success exits for help, with the same usage status as projected commands.
+fn client(args: Vec<std::ffi::OsString>) -> Result<Option<Cli>> {
+    match Cli::try_parse_from(args) {
+        Ok(cli) => Ok(Some(cli)),
+        Err(e) if e.use_stderr() => Err(Refusal(e.to_string().trim_start_matches("error: ").trim_end().to_owned()).into()),
+        Err(e) => {
+            e.print()?;
+            Ok(None)
+        }
+    }
+}
 
 /// Keep the original argv for clap. A remote operation's arguments are opaque until
 /// reflect answers. Only client-owned global options are removed from those words.
@@ -23,44 +36,55 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
         }
         let (key, inline) = s.split_once('=').map_or((s, None), |(k,v)| (k,Some(v)));
         if matches!(key, "--scope" | "--store" | "--output-mode") {
-            let value = inline.or_else(|| args.next()?.1.to_str()).with_context(|| format!("{key} needs a value"))?;
+            let value = inline.or_else(|| args.next()?.1.to_str().filter(|v| !v.starts_with('-')))
+                .filter(|s| !s.is_empty()).ok_or_else(|| Refusal(format!("{key} needs a value")))?;
             let slot = match key { "--scope" => &mut scope, "--store" => &mut store, _ => &mut output };
-            anyhow::ensure!(slot.replace(value.to_owned()).is_none(), "duplicate {key}");
+            if slot.replace(value.to_owned()).is_some() { return Err(Refusal(format!("duplicate {key}")).into()); }
             continue;
         }
         if words.is_empty() {
-            if matches!(s, "connect" | "serve" | "call" | "scope" | "pull" | "push" | "import" | "export") {
-                return Ok(Some(Cli::parse()));
+            if matches!(s, "connect" | "serve" | "call" | "scope" | "pull" | "push") {
+                return client(raw);
             }
             if s == "core" {
                 raw.remove(i);
                 raw[0] = "bdp core".into();
-                return Ok(Some(Cli::parse_from(raw)));
+                return client(raw);
             }
         }
         words.push(s.to_owned());
     }
     let target = resolve_target(&scope, &store);
     if !target.starts_with("remote:") {
-        return Ok(Some(Cli::parse()));
+        return client(raw);
     }
     let root = words.is_empty() || matches!(words.as_slice(), [w] if matches!(w.as_str(), "help" | "-h" | "--help"));
     if root && scope.is_none() && store.is_none() && read_connection().is_none()
         && std::env::var("BDP_SCOPE").unwrap_or_default().trim().is_empty() {
-        return Ok(Some(Cli::parse()));
+        return client(raw);
     }
     let mode = <OutputMode as clap::ValueEnum>::from_str(output.as_deref().unwrap_or("text"), false)
         .map_err(|_| bdp_cli::project::Refusal("--output-mode expects text, json or raw".into()))?;
     let Backend::Remote(remote) = open_store(&target).await? else { unreachable!() };
     let members = invoke(mode, &remote, bdp_protocol::reflect::REFLECT_OP, Vec::new()).await?;
+    if words == ["reflect"] {
+        print_read(&members, mode)?;
+        return Ok(None);
+    }
     let catalog = Catalog::from_members(&members)?
         .with_default_type(std::env::var("BDP_DEFAULT_TYPE").ok())
         .for_execution();
+    // Import and export are facade operations when advertised. The direct
+    // variants remain reachable through core even when the facade owns them.
+    if matches!(words.first().map(String::as_str), Some("import" | "export")) && !catalog.has_command(&words[0]) {
+        return client(raw);
+    }
     let help = words.iter().take_while(|w| *w != "--").position(|w| w == "-h" || w == "--help");
     if root {
         println!("Usage: bdp [--scope URI] <command> [arguments]\n\nReflected operations");
         for (name, path) in catalog.listing() {
-            println!("  {name:22} {path}");
+            let summary = catalog.summary(path);
+            println!("  {name:22} {path:30} {summary}");
         }
         let types: Vec<_> = members.as_array().into_iter().flatten()
             .filter(|m| m["type"] == "beadtype")
@@ -72,7 +96,7 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
                 println!("  {name}");
             }
         }
-        println!("\nClient commands\n  connect  serve  scope  call  pull  push  import  export\n  core <command>         Direct primitives (bdp core --help)\n\nUse bdp <command> --help for flags.");
+        println!("\nClient commands\n  connect  serve  scope  call  pull  push\n  core <command>         Direct primitives (bdp core --help)\n\nUse bdp <command> --help for flags.");
     } else if words[0] == "help" {
         println!("{}", catalog.help(&words[1..])?);
     } else if let Some(i) = help {

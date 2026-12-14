@@ -18,7 +18,7 @@ use bdp_protocol::wire;
 // ---- CLI ------------------------------------------------------------------------
 
 #[derive(Parser)]
-#[command(name = "bdp", about = "Drive a BdpScope backend by hand (CLI facade over the BDP trait)")]
+#[command(name = "bdp", about = "Connect to a BDP scope or run direct primitives")]
 struct Cli {
     /// The target scope, by URI. ONE flag for any scope: an HTTP(S) service by URL
     /// (`http(s)://host[/prefix]`), or a local backend driven in-process by the `rust:` scheme
@@ -564,7 +564,7 @@ async fn main() -> std::process::ExitCode {
     }
 }
 
-/// `bdp-cli.md` §10: `0` ok · `3` capability-not-supported (501) · `4` a 4xx · `5` other.
+/// `bdp-cli.md` §10: `0` ok · `1` usage · `3` capability-not-supported (501) · `4` a 4xx · `5` other.
 ///
 /// Every failure used to exit `1`, so a script could not tell "this scope does not offer that"
 /// from "the resource is gone" from "the JSON you passed was malformed" without parsing stderr.
