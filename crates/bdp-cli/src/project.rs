@@ -83,7 +83,20 @@ struct Param {
 
 impl Param {
     fn connection_scope(&self) -> bool {
-        self.lumen_type.as_deref() == Some("Scope") || is_cited(&self.ty, "Scope")
+        if self.lumen_type.as_deref() == Some("Scope") || is_cited(&self.ty, "Scope") {
+            return true;
+        }
+        // A native signature may inline Core Scope without a source type name.
+        // Match all three alternatives, independent of order. A domain parameter
+        // merely named "scope" or another URI union still belongs to the caller.
+        if self.name != "scope" || self.ty["kind"] != "union" {
+            return false;
+        }
+        let Some(arms) = self.ty["options"].as_array() else { return false };
+        arms.len() == 3
+            && arms.iter().any(|a| a["kind"] == "literal" && a.get("value") == Some(&Value::Null))
+            && arms.iter().any(|a| a["kind"] == "literal" && a["value"] == "uri")
+            && arms.iter().any(|a| a["kind"] == "scalar" && a["of"] == "string" && a["constraints"]["format"] == "uri")
     }
 
     fn convert(&self, raw: &str, flag: &str) -> Result<Value, Refusal> {
@@ -137,6 +150,11 @@ pub struct Catalog {
 
 fn cli_of(metadata: Option<&Value>) -> Value {
     metadata.and_then(|m| m.pointer("/extern/cli")).cloned().unwrap_or(Value::Null)
+}
+
+/// Core's RelationshipType refines BeadType and carries the same body schema.
+pub fn is_bead_type(kind: &str) -> bool {
+    matches!(kind, "beadtype" | "beadtype/relationship-type")
 }
 
 /// bdp-cli §6.2: a camelCase segment lowers to its dashed word (`addWaiter` → `add-waiter`).
@@ -227,7 +245,7 @@ impl Catalog {
                     let about = body["about"].as_str().unwrap_or_default().to_owned();
                     c.ops.push(Op { about, path: path.to_string(), address, params, hints: cli_of(m.get("metadata")) });
                 }
-                Some("beadtype") => {
+                Some(kind) if is_bead_type(kind) => {
                     let props = body["bodySchema"]["properties"]
                         .as_array()
                         .map(|ps| {

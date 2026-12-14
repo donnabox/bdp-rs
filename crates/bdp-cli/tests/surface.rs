@@ -61,6 +61,53 @@ fn contains(page: &str, fields: &[&str]) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn native_inline_scope_is_supplied_by_the_connection() {
+    use bdp_cli::project::Catalog;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let members = json!([{
+        "id":{"id":"sys/packages/sample/search"}, "type":"operation",
+        "body":{"memberName":"search", "signature":{"parameters":[
+            {"name":"scope", "required":true, "type":{"kind":"union","options":[
+                {"kind":"literal","value":null},
+                {"kind":"scalar","of":"string","constraints":{"format":"uri"}},
+                {"kind":"literal","value":"uri"}
+            ]}},
+            {"name":"text", "required":true, "type":{"kind":"scalar","of":"string"},
+             "metadata":{"extern":{"cli":{"positional":0}}}}
+        ]}}
+    }]);
+    let url = serve(members.clone(), &calls).await;
+    let page = help(&url, "search --help");
+    assert_eq!(page.matches("--scope").count(), 1, "{page}");
+    assert!(page.contains("--scope <URI>") && page.contains("search <text>"), "{page}");
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+    let args = ["search".into(), "example".into()];
+    let catalog = Catalog::from_members(&members).unwrap();
+    let call = catalog.parse(&args).unwrap();
+    assert_eq!(Value::Object(call.arguments), json!({"text":"example"}));
+
+    let mut domain = members;
+    domain[0]["body"]["signature"]["parameters"][0]["type"]["options"][2]["value"] = json!("other");
+    let catalog = Catalog::from_members(&domain).unwrap();
+    assert!(catalog.parse(&args).unwrap_err().to_string().contains("scope"));
+}
+
+#[test]
+fn relationship_types_appear_in_generated_type_help() {
+    use bdp_cli::project::Catalog;
+    let members = json!([
+        {"id":{"id":"sys/packages/stdlib/create"}, "type":"operation",
+         "body":{"memberName":"create","signature":{"parameters":[]}}},
+        {"id":{"id":"sys/packages/sample/blocks"}, "type":"beadtype/relationship-type",
+         "body":{"memberName":"blocks","bodySchema":{"kind":"record","properties":[]}}}
+    ]);
+    let catalog = Catalog::from_members(&members).unwrap();
+    let page = catalog.surface_help(&["create".into()]).unwrap();
+    contains(&page, &["Types:", "sample/blocks"]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn help_walks_the_reflected_command_tree_without_invoking_it() {
     let calls = Arc::new(AtomicUsize::new(0));
     let members = serde_json::from_str(include_str!("fixtures/asdesired/members.json")).unwrap();

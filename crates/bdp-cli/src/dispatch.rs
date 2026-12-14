@@ -111,7 +111,7 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
             println!("  {name:22} {path:30} {summary}");
         }
         let types: Vec<_> = members.as_array().into_iter().flatten()
-            .filter(|m| m["type"] == "beadtype")
+            .filter(|m| m["type"].as_str().is_some_and(bdp_cli::project::is_bead_type))
             .filter_map(|m| m["body"]["memberName"].as_str())
             .collect();
         if !types.is_empty() {

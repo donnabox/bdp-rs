@@ -1915,7 +1915,10 @@ fn render_text(v: &serde_json::Value) -> String {
         if rows.iter().all(|r| r["body"]["memberName"].is_string()) {
             let mut out = String::new();
             for (kind, label) in [("beadtype", "BeadType"), ("operation", "Operation"), ("channel", "Channel")] {
-                for row in rows.iter().filter(|r| r["type"] == kind) {
+                for row in rows.iter().filter(|r| match kind {
+                    "beadtype" => r["type"].as_str().is_some_and(bdp_cli::project::is_bead_type),
+                    _ => r["type"] == kind,
+                }) {
                     let body = &row["body"];
                     let name = row["id"]["id"].as_str().unwrap_or_else(|| body["memberName"].as_str().unwrap());
                     let about = body["about"].as_str().unwrap_or_default();
@@ -2557,6 +2560,18 @@ impl ExpectArgs {
         }
         Ok(out)
     }
+}
+
+#[test]
+fn reflection_text_lists_relationship_types_alongside_other_members() {
+    let members = serde_json::json!([
+        {"type":"beadtype/relationship-type", "id":{"id":"sys/packages/sample/blocks"},
+         "body":{"memberName":"blocks"}},
+        {"type":"operation", "body":{"memberName":"search"}}
+    ]);
+    let text = render_text(&members);
+    assert!(text.lines().any(|line| line.starts_with("BeadType") && line.contains("sys/packages/sample/blocks")));
+    assert!(text.lines().any(|line| line.starts_with("Operation") && line.contains("search")));
 }
 
 #[cfg(test)]
