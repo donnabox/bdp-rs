@@ -31,7 +31,7 @@ fn store_dir(name: &str) -> String {
 }
 
 fn bdp(store: &str, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_bdp"))
+    Command::new(env!("CARGO_BIN_EXE_bdp")).args((!args.contains(&"--output-mode")).then_some("--output-mode=json"))
         // ISOLATED FROM THE MACHINE'S REMEMBERED CONNECTION. `--store` is optional now, so a
         // developer who has run `bdp connect` has a file that would otherwise be read by every test
         // here. These tests all pass `--store` explicitly and so are unaffected in behaviour — but
@@ -54,7 +54,7 @@ fn bdp_home() -> PathBuf {
 
 /// `bdp` with NO `--store`, which is what exercises the remembered connection.
 fn bdp_bare(home: &PathBuf, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_bdp"))
+    Command::new(env!("CARGO_BIN_EXE_bdp")).arg("--output-mode=json")
         .env("BDP_HOME", home)
         .args(args)
         .output()
@@ -541,7 +541,7 @@ fn connect_remembers_a_scope_and_clear_undoes_it() {
     // An explicit `--store` still wins over the remembered one.
     let other = store_dir("connect-override");
     put(&other, "z9", r#"{"n":2}"#);
-    let over = Command::new(env!("CARGO_BIN_EXE_bdp"))
+    let over = Command::new(env!("CARGO_BIN_EXE_bdp")).arg("--output-mode=json")
         .env("BDP_HOME", &home)
         .args(["--store", &other, "list"])
         .output()
@@ -662,7 +662,7 @@ fn scope_resolution_prefers_the_flag_then_the_environment() {
     let _ = std::fs::remove_dir_all(&home);
 
     // `--scope` wins over the (absent) remembered scope. Port 1 refuses fast.
-    let flagged = Command::new(env!("CARGO_BIN_EXE_bdp"))
+    let flagged = Command::new(env!("CARGO_BIN_EXE_bdp")).arg("--output-mode=json")
         .env("BDP_HOME", &home)
         .args(["--scope", "http://127.0.0.1:1", "list"])
         .output()
@@ -675,7 +675,7 @@ fn scope_resolution_prefers_the_flag_then_the_environment() {
     );
 
     // With no flag, `$BDP_SCOPE` is next. A DIFFERENT port, so the message distinguishes them.
-    let envd = Command::new(env!("CARGO_BIN_EXE_bdp"))
+    let envd = Command::new(env!("CARGO_BIN_EXE_bdp")).arg("--output-mode=json")
         .env("BDP_HOME", &home)
         .env("BDP_SCOPE", "http://127.0.0.1:2")
         .args(["list"])
@@ -816,7 +816,7 @@ fn raw_output_mode_is_one_line_and_parses_the_same() {
     assert_eq!(raw.trim().lines().count(), 1, "raw is one line: {raw:?}");
 
     let pretty = out_of(&bdp(&store, &["show", "a1"]));
-    assert!(pretty.lines().count() > 1, "json is pretty by default");
+    assert!(pretty.lines().count() > 1, "json mode is pretty");
     let a: serde_json::Value = serde_json::from_str(&raw).expect("raw parses");
     let b: serde_json::Value = serde_json::from_str(&pretty).expect("pretty parses");
     assert_eq!(a, b, "the two modes differ only in whitespace");

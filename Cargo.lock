@@ -313,6 +313,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "bdp-trackers"
+version = "0.0.0"
+dependencies = [
+ "bdp-inmem",
+ "bdp-primitives",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "bdp-v0"
 version = "0.0.0"
 dependencies = [

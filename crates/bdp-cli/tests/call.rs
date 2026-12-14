@@ -41,7 +41,7 @@ fn home(name: &str) -> PathBuf {
 
 /// `bdp` with NO `--scope`: the target is whatever `bdp connect` remembered in this `BDP_HOME`.
 fn bdp(home: &PathBuf, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_bdp"))
+    Command::new(env!("CARGO_BIN_EXE_bdp")).arg("--output-mode=json")
         .env("BDP_HOME", home)
         .env_remove("BDP_SCOPE")
         .args(args)

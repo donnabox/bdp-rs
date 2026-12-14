@@ -62,7 +62,7 @@ fn serve<S: BdpScope + Send + 'static>(scope: S) -> String {
 }
 
 fn bdp(home: &PathBuf, args: &[String]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_bdp"))
+    Command::new(env!("CARGO_BIN_EXE_bdp")).arg("--output-mode=json")
         .env("BDP_HOME", home)
         .env_remove("BDP_SCOPE")
         .args(args)
@@ -207,11 +207,23 @@ fn reconnect_changes_projected_commands_and_dispatches_to_the_declared_address()
             "name":"verbose","type":{"kind":"scalar","of":"bool"}
         }]}},
         "metadata":{"extern":{"cli":{"name":"probe"}}}
+    }, {
+        "id":{"id":"sys/packages/demo/Item"}, "type":"beadtype",
+        "body":{"memberName":"demo/Item","bodySchema":{"kind":"record","properties":[],"open":true}}
     }]);
     let url = serve(MembersScope::from_members(&members));
     ok_json(&bdp(&home, &["connect".into(), url]), "connect");
     let help = || String::from_utf8(bdp(&home, &["--help".into()]).stdout).unwrap();
     assert!(help().contains("demo/lookup"));
+    assert!(help().contains("demo/Item"));
+    let listing = Command::new(env!("CARGO_BIN_EXE_bdp"))
+        .env("BDP_HOME", &home).env_remove("BDP_SCOPE").arg("reflect").output().unwrap();
+    let text = String::from_utf8(listing.stdout).unwrap();
+    assert!(text.lines().any(|s| s.starts_with("BeadType") && s.contains("demo/Item")));
+    assert!(text.lines().any(|s| s.starts_with("Operation") && s.contains("demo/lookup")));
+    let types = ok_json(&bdp(&home, &["reflect".into(), "--member-type".into(), "type".into()]), "types");
+    assert_eq!(types[0]["body"]["bodySchema"]["kind"], "record");
+    assert_eq!(types.as_array().unwrap().len(), 1);
     let result = ok_json(&bdp(&home, &["probe".into(), "--verbose".into()]), "probe");
     assert_eq!(result["operation"], "sys/packages/demo/lookup");
     assert_eq!(result["request"]["arguments"], json!([{"name":"verbose","value":true}]));

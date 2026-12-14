@@ -1,0 +1,189 @@
+{
+  "types": {
+    "Issue": {
+      "kind": "record",
+      "open": true,
+      "properties": [
+        {
+          "name": "id",
+          "type": {
+            "kind": "scalar",
+            "of": "integer"
+          },
+          "required": true
+        },
+        {
+          "name": "number",
+          "type": {
+            "kind": "scalar",
+            "of": "integer"
+          },
+          "required": true
+        },
+        {
+          "name": "title",
+          "type": {
+            "kind": "scalar",
+            "of": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "state",
+          "type": {
+            "kind": "scalar",
+            "of": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "body",
+          "type": {
+            "kind": "union",
+            "options": [
+              {
+                "kind": "scalar",
+                "of": "string"
+              },
+              {
+                "kind": "literal",
+                "value": null
+              }
+            ]
+          },
+          "required": true
+        },
+        {
+          "name": "html_url",
+          "type": {
+            "kind": "scalar",
+            "of": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "created_at",
+          "type": {
+            "kind": "scalar",
+            "of": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "updated_at",
+          "type": {
+            "kind": "scalar",
+            "of": "string"
+          },
+          "required": true
+        }
+      ]
+    },
+    "PullRequest": {
+      "kind": "record",
+      "open": true,
+      "properties": [
+        {
+          "name": "id",
+          "type": {
+            "kind": "scalar",
+            "of": "integer"
+          },
+          "required": true
+        },
+        {
+          "name": "number",
+          "type": {
+            "kind": "scalar",
+            "of": "integer"
+          },
+          "required": true
+        },
+        {
+          "name": "title",
+          "type": {
+            "kind": "scalar",
+            "of": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "state",
+          "type": {
+            "kind": "scalar",
+            "of": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "body",
+          "type": {
+            "kind": "union",
+            "options": [
+              {
+                "kind": "scalar",
+                "of": "string"
+              },
+              {
+                "kind": "literal",
+                "value": null
+              }
+            ]
+          },
+          "required": true
+        },
+        {
+          "name": "html_url",
+          "type": {
+            "kind": "scalar",
+            "of": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "created_at",
+          "type": {
+            "kind": "scalar",
+            "of": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "updated_at",
+          "type": {
+            "kind": "scalar",
+            "of": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "pull_request",
+          "type": {
+            "kind": "record",
+            "open": true,
+            "properties": [
+              {
+                "name": "url",
+                "type": {
+                  "kind": "scalar",
+                  "of": "string"
+                },
+                "required": true
+              }
+            ]
+          },
+          "required": true
+        }
+      ]
+    }
+  },
+  "lookup": "getIssue",
+  "parameter": {
+    "name": "issue_number",
+    "type": {
+      "kind": "scalar",
+      "of": "integer"
+    },
+    "required": true
+  }
+}

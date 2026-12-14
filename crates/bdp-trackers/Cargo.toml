@@ -1,0 +1,13 @@
+[package]
+name = "bdp-trackers"
+edition.workspace = true
+version.workspace = true
+publish = false
+
+[dependencies]
+bdp-primitives = { path = "../bdp-primitives" }
+serde_json = "1"
+
+[dev-dependencies]
+bdp-inmem = { path = "../bdp-inmem" }
+tokio = { version = "1", features = ["macros", "rt"] }

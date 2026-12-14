@@ -9,6 +9,7 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
     let mut raw: Vec<_> = std::env::args_os().collect();
     let mut scope = None;
     let mut store = None;
+    let mut output = None;
     let mut words = Vec::new();
     let mut args = raw.iter().enumerate().skip(1);
     while let Some((i, arg)) = args.next() {
@@ -21,9 +22,9 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
             break;
         }
         let (key, inline) = s.split_once('=').map_or((s, None), |(k,v)| (k,Some(v)));
-        if matches!(key, "--scope" | "--store") {
+        if matches!(key, "--scope" | "--store" | "--output-mode") {
             let value = inline.or_else(|| args.next()?.1.to_str()).with_context(|| format!("{key} needs a value"))?;
-            let slot = if key == "--scope" { &mut scope } else { &mut store };
+            let slot = match key { "--scope" => &mut scope, "--store" => &mut store, _ => &mut output };
             anyhow::ensure!(slot.replace(value.to_owned()).is_none(), "duplicate {key}");
             continue;
         }
@@ -48,32 +49,48 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
         && std::env::var("BDP_SCOPE").unwrap_or_default().trim().is_empty() {
         return Ok(Some(Cli::parse()));
     }
+    let mode = <OutputMode as clap::ValueEnum>::from_str(output.as_deref().unwrap_or("text"), false)
+        .map_err(|_| bdp_cli::project::Refusal("--output-mode expects text, json or raw".into()))?;
     let Backend::Remote(remote) = open_store(&target).await? else { unreachable!() };
-    let members = invoke(&remote, bdp_protocol::reflect::REFLECT_OP, Vec::new()).await?;
+    let members = invoke(mode, &remote, bdp_protocol::reflect::REFLECT_OP, Vec::new()).await?;
     let catalog = Catalog::from_members(&members)?
         .with_default_type(std::env::var("BDP_DEFAULT_TYPE").ok())
         .for_execution();
+    let help = words.iter().take_while(|w| *w != "--").position(|w| w == "-h" || w == "--help");
     if root {
         println!("Usage: bdp [--scope URI] <command> [arguments]\n\nReflected operations");
         for (name, path) in catalog.listing() {
             println!("  {name:22} {path}");
         }
+        let types: Vec<_> = members.as_array().into_iter().flatten()
+            .filter(|m| m["type"] == "beadtype")
+            .filter_map(|m| m["body"]["memberName"].as_str())
+            .collect();
+        if !types.is_empty() {
+            println!("\nReflected BeadTypes");
+            for name in types {
+                println!("  {name}");
+            }
+        }
         println!("\nClient commands\n  connect  serve  scope  call  pull  push  import  export\n  core <command>         Direct primitives (bdp core --help)\n\nUse bdp <command> --help for flags.");
     } else if words[0] == "help" {
         println!("{}", catalog.help(&words[1..])?);
-    } else if let Some(i) = words.iter().take_while(|w| *w != "--").position(|w| w == "-h" || w == "--help") {
+    } else if let Some(i) = help {
         println!("{}", catalog.help(&words[..i])?);
     } else {
         let call = catalog.parse(&words)?;
         let arguments = call.arguments.into_iter().map(|(name,value)| json!({"name":name,"value":value})).collect();
-        let value = invoke(&remote, &call.address, arguments).await?;
-        print_json(&value)?;
+        let value = invoke(mode, &remote, &call.address, arguments).await?;
+        print_read(&value, mode)?;
+    }
+    if root || words[0] == "help" || help.is_some() {
+        println!("\nGlobal options\n  --scope <URI>\n  --output-mode <text|json|raw>  (default text)");
     }
     Ok(None)
 }
 
 /// The projected surface prints the result value. Raw call retains the complete envelope.
-async fn invoke(scope: &impl BdpScope, op: &str, arguments: Vec<Value>) -> Result<Value> {
+async fn invoke(mode: OutputMode, scope: &impl BdpScope, op: &str, arguments: Vec<Value>) -> Result<Value> {
     let req = json!({"arguments":arguments,"idempotencyKey":new_idempotency_key()});
     let request = p::Request(p::RawJson(Bytes::from(serde_json::to_vec(&req)?)));
     let result = scope.call(&rid_of(op, None), request).await.map_err(be)?;
@@ -81,7 +98,7 @@ async fn invoke(scope: &impl BdpScope, op: &str, arguments: Vec<Value>) -> Resul
     match &reply.outcome {
         p::Outcome::Ok(p::CallValue::Reply(r)) => Ok(serde_json::from_slice(&r.0.0)?),
         _ => {
-            render_outcome(reply)?;
+            render_outcome(mode, reply)?;
             anyhow::bail!("operation did not succeed")
         }
     }

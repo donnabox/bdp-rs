@@ -1,0 +1,155 @@
+{
+  "types": {
+    "Issue": {
+      "kind": "record",
+      "open": true,
+      "properties": [
+        {
+          "name": "id",
+          "type": {
+            "kind": "scalar",
+            "of": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "identifier",
+          "type": {
+            "kind": "scalar",
+            "of": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "title",
+          "type": {
+            "kind": "scalar",
+            "of": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "description",
+          "type": {
+            "kind": "union",
+            "options": [
+              {
+                "kind": "scalar",
+                "of": "string"
+              },
+              {
+                "kind": "literal",
+                "value": null
+              }
+            ]
+          },
+          "required": true
+        },
+        {
+          "name": "url",
+          "type": {
+            "kind": "scalar",
+            "of": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "createdAt",
+          "type": {
+            "kind": "scalar",
+            "of": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "updatedAt",
+          "type": {
+            "kind": "scalar",
+            "of": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "priority",
+          "type": {
+            "kind": "scalar",
+            "of": "number"
+          },
+          "required": true
+        },
+        {
+          "name": "state",
+          "type": {
+            "kind": "record",
+            "open": true,
+            "properties": [
+              {
+                "name": "name",
+                "type": {
+                  "kind": "scalar",
+                  "of": "string"
+                },
+                "required": true
+              }
+            ]
+          },
+          "required": true
+        },
+        {
+          "name": "assignee",
+          "type": {
+            "kind": "union",
+            "options": [
+              {
+                "kind": "record",
+                "open": true,
+                "properties": [
+                  {
+                    "name": "name",
+                    "type": {
+                      "kind": "scalar",
+                      "of": "string"
+                    },
+                    "required": true
+                  }
+                ]
+              },
+              {
+                "kind": "literal",
+                "value": null
+              }
+            ]
+          },
+          "required": true
+        },
+        {
+          "name": "team",
+          "type": {
+            "kind": "record",
+            "open": true,
+            "properties": [
+              {
+                "name": "id",
+                "type": {
+                  "kind": "scalar",
+                  "of": "string"
+                },
+                "required": true
+              }
+            ]
+          },
+          "required": true
+        }
+      ]
+    }
+  },
+  "lookup": "issue",
+  "parameter": {
+    "name": "id",
+    "type": {
+      "kind": "scalar",
+      "of": "string"
+    },
+    "required": true
+  }
+}

@@ -33,6 +33,9 @@ struct Cli {
     /// removal once callers and this crate's tests migrate to `--scope`.
     #[arg(long, global = true)]
     store: Option<String>,
+    /// Display results as text, pretty JSON, or compact JSON. Export keeps its JSONL framing.
+    #[arg(long, global = true, value_enum, default_value = "text")]
+    output_mode: OutputMode,
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -129,22 +132,21 @@ fn store_spelling(target: &str) -> String {
     }
 }
 
-async fn run_connect(url: Option<String>, show: bool, clear: bool) -> Result<()> {
+async fn run_connect(mode: OutputMode, url: Option<String>, show: bool, clear: bool) -> Result<()> {
     let path = connection_path()?;
     if clear {
         match std::fs::remove_file(&path) {
-            Ok(()) => println!("cleared; the scope now resolves to {DEFAULT_SCOPE}"),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => println!("no scope was remembered"),
+            Ok(()) => return print_value(mode, &format!("cleared; the scope now resolves to {DEFAULT_SCOPE}")),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return print_value(mode, &"no scope was remembered"),
             Err(e) => return Err(e).with_context(|| format!("removing {}", path.display())),
         }
-        return Ok(());
     }
     if show || url.is_none() {
         match read_connection() {
-            Some(c) => print_json(&serde_json::json!({
+            Some(c) => print_value(mode, &serde_json::json!({
                 "store": c.store, "connectedAt": c.connected_at, "path": path.display().to_string()
             }))?,
-            None => println!("null"),
+            None => return ok_null(),
         }
         return Ok(());
     }
@@ -171,7 +173,7 @@ async fn run_connect(url: Option<String>, show: bool, clear: bool) -> Result<()>
         .with_context(|| format!("writing {}", path.display()))?;
     // To stderr: stdout stays machine-readable for the JSON below.
     eprintln!("connected to {store} ({ops} primitives advertised); remembered in {}", path.display());
-    print_json(&serde_json::json!({
+    print_value(mode, &serde_json::json!({
         "store": store,
         "revisionModel": format!("{:?}", scope.revision_model).to_lowercase(),
         "idModel": format!("{:?}", scope.id_model).to_lowercase(),
@@ -600,7 +602,7 @@ async fn run() -> Result<()> {
     // `connect` must NOT open a store first: it decides what the target IS, and `--show`/`--clear`
     // have to work even when the remembered scope is unreachable.
     if let Cmd::Connect { uri, show, clear } = cli.cmd {
-        return run_connect(uri, show, clear).await;
+        return run_connect(cli.output_mode, uri, show, clear).await;
     }
     let target = resolve_target(&cli.scope, &cli.store);
     let backend = open_store(&target).await?;
@@ -620,11 +622,11 @@ async fn run() -> Result<()> {
     // remote. That a `remote:` target needs no special case here is the whole "drop-in over the
     // same trait" claim, demonstrated rather than asserted.
     match backend {
-        Backend::InMem(s) => run_cmd(&s, cli.cmd, &target).await,
-        Backend::Fs(s) => run_cmd(&s, cli.cmd, &target).await,
-        Backend::Pg(s) => run_cmd(&s, cli.cmd, &target).await,
-        Backend::Remote(s) => run_cmd(&s, cli.cmd, &target).await,
-        Backend::V0(s) => run_cmd(&s, cli.cmd, &target).await,
+        Backend::InMem(s) => run_cmd(&s, cli.cmd, &target, cli.output_mode).await,
+        Backend::Fs(s) => run_cmd(&s, cli.cmd, &target, cli.output_mode).await,
+        Backend::Pg(s) => run_cmd(&s, cli.cmd, &target, cli.output_mode).await,
+        Backend::Remote(s) => run_cmd(&s, cli.cmd, &target, cli.output_mode).await,
+        Backend::V0(s) => run_cmd(&s, cli.cmd, &target, cli.output_mode).await,
     }
 }
 
@@ -651,7 +653,7 @@ async fn serve<S: BdpScope>(scope: S, bind: &str, base_url: Option<&str>) -> Res
 
 /// `store` is the `--store` string, needed only by `export`: `ExportBegin.scope` is an absolute
 /// HTTP URL, and for a `remote:` store that URL is the address being driven.
-async fn run_cmd<S: BdpScope>(scope: &S, cmd: Cmd, store: &str) -> Result<()> {
+async fn run_cmd<S: BdpScope>(scope: &S, cmd: Cmd, store: &str, mode: OutputMode) -> Result<()> {
     match cmd {
         // Both are handled in `main` before a store is opened; named rather than wildcarded so
         // that adding a variant fails to compile instead of falling into a catch-all.
@@ -670,7 +672,7 @@ async fn run_cmd<S: BdpScope>(scope: &S, cmd: Cmd, store: &str) -> Result<()> {
                         if server_side.is_none() {
                             project_rep(&mut v, &pr);
                         }
-                        print_read(&v, read.output_mode)
+                        print_read(&v, mode)
                     }
                     None => ok_null(),
                 },
@@ -707,7 +709,7 @@ async fn run_cmd<S: BdpScope>(scope: &S, cmd: Cmd, store: &str) -> Result<()> {
                     if server_side.is_none() {
                         project_page(&mut v, &pr);
                     }
-                    print_read(&v, read.output_mode)
+                    print_read(&v, mode)
                 }
                 Err(e) => Err(be(e)),
             }
@@ -727,7 +729,7 @@ async fn run_cmd<S: BdpScope>(scope: &S, cmd: Cmd, store: &str) -> Result<()> {
             // this binding refuses. Asked rather than invented; until it is answered the CLI can
             // reach one of the two arms the trait and the HTTP binding both now carry, which is a
             // real gap for a playtest driven from the CLI.
-            write_out(
+            write_out(mode,
                 scope
                     .create(id.map(|i| p::RequestedId::Exact(id_of(i))), cb)
                     .await,
@@ -737,7 +739,7 @@ async fn run_cmd<S: BdpScope>(scope: &S, cmd: Cmd, store: &str) -> Result<()> {
         Cmd::Put { id, type_, authority, body, metadata, revive, guards } => {
             let cb = create_body(&type_, authority.as_deref(), &body, metadata.as_deref())?;
             let guards = p::Guards { revive, ..guards.to_guards()? };
-            write_out(scope.put(rid_of(&id, None), cb, guards).await, "put")
+            write_out(mode, scope.put(rid_of(&id, None), cb, guards).await, "put")
         }
         Cmd::Update { id, mods, expect, guards } => {
             mods.check(Verb::Update)?;
@@ -755,7 +757,7 @@ async fn run_cmd<S: BdpScope>(scope: &S, cmd: Cmd, store: &str) -> Result<()> {
             let jp = p::JsonPatch(p::RawJson(Bytes::from(
                 serde_json::to_vec(&serde_json::Value::Array(ops))?,
             )));
-            write_out(scope.patch(rid_of(&id, None), jp, guards.to_guards()?).await, "update")
+            write_out(mode, scope.patch(rid_of(&id, None), jp, guards.to_guards()?).await, "update")
         }
         Cmd::Delete { id, force, guards } => {
             // THE GATE IS HERE, not in the store. A delete mints a tombstone, and on a `reusable`
@@ -768,14 +770,14 @@ async fn run_cmd<S: BdpScope>(scope: &S, cmd: Cmd, store: &str) -> Result<()> {
                      `--force` if that is what you want."
                 ));
             }
-            write_out(scope.delete(rid_of(&id, None), guards.to_guards()?).await, "delete")
+            write_out(mode, scope.delete(rid_of(&id, None), guards.to_guards()?).await, "delete")
         }
         Cmd::Apply { file } => {
             let text = std::fs::read_to_string(&file).with_context(|| format!("reading {file}"))?;
             let writes = parse_write_set(&text)?;
             match scope.apply(&writes).await {
                 Ok(res) if res.not_implemented => unimpl("apply"),
-                Ok(res) => print_refs(res.value.unwrap_or_default()),
+                Ok(res) => print_refs(mode, res.value.unwrap_or_default()),
                 Err(e) => Err(be(e)),
             }
         }
@@ -839,7 +841,7 @@ async fn run_cmd<S: BdpScope>(scope: &S, cmd: Cmd, store: &str) -> Result<()> {
                                 .map(|r| serde_json::from_slice(&r.0))
                                 .collect::<Result<_, _>>()
                                 .map_err(|e| be(p::BdpError::Backend(format!("bad change event: {e}"))))?;
-                            print_json(&evs)
+                            print_value(mode, &evs)
                         }
                         Err(e) => Err(be(e)),
                     }
@@ -848,7 +850,7 @@ async fn run_cmd<S: BdpScope>(scope: &S, cmd: Cmd, store: &str) -> Result<()> {
                     let evs = res.value.unwrap_or_default();
                     let wire: Vec<wire::WireChangeEvent> =
                         evs.iter().map(wire::WireChangeEvent::from_trait).collect();
-                    print_json(&wire)
+                    print_value(mode, &wire)
                 }
                 Err(e) => Err(be(e)),
             }
@@ -862,7 +864,7 @@ async fn run_cmd<S: BdpScope>(scope: &S, cmd: Cmd, store: &str) -> Result<()> {
         // `Resource`); here there may be no wire at all — a local `fs:`/`pg:` store is asked
         // directly — so an `id`/`type` wrapper would be this command inventing an envelope for a
         // document it did not fetch. `docs/cli-design/bdp-cli.md` asks for the raw resource here.
-        Cmd::Scope => print_json(&wire::WireCapabilitiesDoc {
+        Cmd::Scope => print_value(mode, &wire::WireCapabilitiesDoc {
             core: wire::caps_to_wire(&scope.capabilities()),
             scope: wire::WireScopeCapabilities::from_trait(&scope.scope_capabilities()),
             // This CLI reads no pack capabilities; absent is the truth.
@@ -894,7 +896,7 @@ async fn run_cmd<S: BdpScope>(scope: &S, cmd: Cmd, store: &str) -> Result<()> {
                 Ok(res) => {
                     let mut v = page_value(res.value.unwrap_or_default(), &res.protocol)?;
                     project_page(&mut v, &pr);
-                    print_read(&v, read.output_mode)
+                    print_read(&v, mode)
                 }
                 Err(e) => Err(be(e)),
             }
@@ -960,7 +962,7 @@ async fn run_cmd<S: BdpScope>(scope: &S, cmd: Cmd, store: &str) -> Result<()> {
             } else {
                 serde_json::json!({ "acks": rendered })
             };
-            println!("{}", serde_json::to_string_pretty(&out)?);
+            print_read(&out, mode)?;
             Ok(())
         }
         Cmd::Pull { channel, limit, transport } => {
@@ -976,7 +978,11 @@ async fn run_cmd<S: BdpScope>(scope: &S, cmd: Cmd, store: &str) -> Result<()> {
                     // The channel's element type is opaque here: the producer serialized these and
                     // re-deriving their shape would be a second hand-written copy of it.
                     for item in res.value.unwrap_or_default() {
-                        println!("{}", String::from_utf8_lossy(&item.0));
+                        if mode == OutputMode::Text {
+                            print_read(&serde_json::from_slice(&item.0)?, mode)?;
+                        } else {
+                            println!("{}", String::from_utf8_lossy(&item.0));
+                        }
                     }
                     Ok(())
                 }
@@ -1005,7 +1011,7 @@ async fn run_cmd<S: BdpScope>(scope: &S, cmd: Cmd, store: &str) -> Result<()> {
                 Ok(res) if res.not_implemented => unimpl("push"),
                 Ok(res) => match res.value {
                     Some(ack) => {
-                        println!("{}", serde_json::to_string_pretty(&render_push_ack(&ack))?);
+                        print_read(&render_push_ack(&ack), mode)?;
                         Ok(())
                     }
                     None => ok_null(),
@@ -1033,7 +1039,7 @@ async fn run_cmd<S: BdpScope>(scope: &S, cmd: Cmd, store: &str) -> Result<()> {
             match scope.call(&rid_of(&operation, None), request).await {
                 Ok(res) if res.not_implemented => unimpl("call"),
                 Ok(res) => match res.value {
-                    Some(reply) => render_outcome(reply),
+                    Some(reply) => render_outcome(mode, reply),
                     None => ok_null(),
                 },
                 Err(e) => Err(be(e)),
@@ -1065,7 +1071,7 @@ async fn run_cmd<S: BdpScope>(scope: &S, cmd: Cmd, store: &str) -> Result<()> {
                     let out = scope
                         .put(rid_of(&id_for(&name), None), create, p::Guards::default())
                         .await;
-                    write_out(out, "alias set")
+                    write_out(mode, out, "alias set")
                 }
                 AliasCmd::Unset { name } => {
                     // No `--force` here, unlike `delete`. Unbinding a name destroys no data: core
@@ -1074,7 +1080,7 @@ async fn run_cmd<S: BdpScope>(scope: &S, cmd: Cmd, store: &str) -> Result<()> {
                     let out = scope
                         .delete(rid_of(&id_for(&name), None), p::Guards::default())
                         .await;
-                    write_out(out, "alias unset")
+                    write_out(mode, out, "alias unset")
                 }
                 AliasCmd::Show { name } => {
                     match scope.get(&rid_of(&id_for(&name), None), None).await {
@@ -1082,7 +1088,7 @@ async fn run_cmd<S: BdpScope>(scope: &S, cmd: Cmd, store: &str) -> Result<()> {
                         Ok(res) => match res.value {
                             Some(rep) => {
                                 let v = serde_json::to_value(wire::WireRep::from_trait(&rep))?;
-                                print_read(&v, OutputMode::Json)
+                                print_read(&v, mode)
                             }
                             None => ok_null(),
                         },
@@ -1106,7 +1112,7 @@ async fn run_cmd<S: BdpScope>(scope: &S, cmd: Cmd, store: &str) -> Result<()> {
                     let page = p::Page { after: None, from: None, limit: None };
                     match scope.list(&filter, None, page).await {
                         Ok(res) if res.not_implemented => unimpl("alias list"),
-                        Ok(res) => print_page(res.value.unwrap_or_default(), &res.protocol),
+                        Ok(res) => print_page(mode, res.value.unwrap_or_default(), &res.protocol),
                         Err(e) => Err(be(e)),
                     }
                 }
@@ -1120,7 +1126,7 @@ async fn run_cmd<S: BdpScope>(scope: &S, cmd: Cmd, store: &str) -> Result<()> {
                 Ok(res) if res.not_implemented => unimpl("walk/evaluate (graph capability)"),
                 Ok(res) => match res.value {
                     Some(v) => {
-                        println!("{}", String::from_utf8_lossy(&v.0 .0));
+                        print_read(&serde_json::from_slice(&v.0 .0)?, mode)?;
                         Ok(())
                     }
                     None => ok_null(),
@@ -1251,7 +1257,7 @@ fn parse_write_set(text: &str) -> Result<Vec<p::Write>> {
 }
 
 /// Common write-op output: the pinned ref, with the minted rev folded in.
-fn write_out(r: Result<p::BdpResult<p::ResourceId>, p::BdpError>, op: &str) -> Result<()> {
+fn write_out(mode: OutputMode, r: Result<p::BdpResult<p::ResourceId>, p::BdpError>, op: &str) -> Result<()> {
     match r {
         Ok(res) if res.not_implemented => unimpl(op),
         Ok(res) => match res.value {
@@ -1262,7 +1268,7 @@ fn write_out(r: Result<p::BdpResult<p::ResourceId>, p::BdpError>, op: &str) -> R
                         w.rev = Some(rev.0.to_string());
                     }
                 }
-                print_json(&w)
+                print_value(mode, &w)
             }
             None => ok_null(),
         },
@@ -1294,9 +1300,9 @@ fn default_scope_base(store: &str) -> String {
 }
 
 /// `apply`'s output — a write-set really does return pinned refs.
-fn print_refs(refs: Vec<p::ResourceId>) -> Result<()> {
+fn print_refs(mode: OutputMode, refs: Vec<p::ResourceId>) -> Result<()> {
     let w: Vec<wire::WireResourceId> = refs.iter().map(wire::WireResourceId::from_trait).collect();
-    print_json(&w)
+    print_value(mode, &w)
 }
 
 /// `list`'s output — `Page {items, cursor, head}`, which is what both the CLI design doc and the
@@ -1309,7 +1315,7 @@ fn print_refs(refs: Vec<p::ResourceId>) -> Result<()> {
 ///
 /// This builds the SAME `WirePage` the HTTP binding serializes, rather than a struct of its own,
 /// so the local and remote backends cannot print different shapes for one command.
-fn print_page(reps: Vec<p::Resource>, meta: &p::ProtocolMeta) -> Result<()> {
+fn print_page(mode: OutputMode, reps: Vec<p::Resource>, meta: &p::ProtocolMeta) -> Result<()> {
     let page = wire::WirePage {
         items: reps.iter().map(wire::WireRep::from_trait).collect::<Vec<_>>(),
         cursor: meta
@@ -1321,12 +1327,11 @@ fn print_page(reps: Vec<p::Resource>, meta: &p::ProtocolMeta) -> Result<()> {
         // nothing to resume from and the window is the whole answer.
         head: Some(meta.head.unwrap_or(true)),
     };
-    print_json(&page)
+    print_value(mode, &page)
 }
 
-fn print_json<T: serde::Serialize>(v: &T) -> Result<()> {
-    println!("{}", serde_json::to_string_pretty(v)?);
-    Ok(())
+fn print_value<T: serde::Serialize>(mode: OutputMode, v: &T) -> Result<()> {
+    print_read(&serde_json::to_value(v)?, mode)
 }
 
 fn ok_null() -> Result<()> {
@@ -1527,7 +1532,7 @@ fn call_arguments(text: &[String], json: &[String]) -> Result<Vec<serde_json::Va
 /// that section already routes to `4`, and `canceled` is a SETTLED fate rather than a fault, so it
 /// exits `0`. A canceled call that exited non-zero would make cancellation look like breakage, and
 /// cancellation is a thing the caller asked for.
-fn render_outcome(reply: p::CallReply) -> Result<()> {
+fn render_outcome(mode: OutputMode, reply: p::CallReply) -> Result<()> {
     fn body_of(raw: &p::RawJson) -> serde_json::Value {
         serde_json::from_slice(&raw.0)
             .unwrap_or_else(|_| serde_json::Value::String(String::from_utf8_lossy(&raw.0).into()))
@@ -1555,12 +1560,12 @@ fn render_outcome(reply: p::CallReply) -> Result<()> {
                     serde_json::json!({ "kind": "success", "value": body_of(&r.0) })
                 }
             };
-            println!("{}", serde_json::to_string_pretty(&envelope(rendered))?);
+            print_read(&envelope(rendered), mode)?;
             Ok(())
         }
         p::Outcome::Refused(r) => {
             let rendered = envelope(serde_json::json!({ "kind": "failure", "error": body_of(&r.0) }));
-            println!("{}", serde_json::to_string_pretty(&rendered)?);
+            print_read(&rendered, mode)?;
             std::process::exit(4);
         }
         p::Outcome::Fault(e) => {
@@ -1576,7 +1581,7 @@ fn render_outcome(reply: p::CallReply) -> Result<()> {
         }
         p::Outcome::Canceled => {
             let rendered = envelope(serde_json::json!({ "kind": "canceled" }));
-            println!("{}", serde_json::to_string_pretty(&rendered)?);
+            print_read(&rendered, mode)?;
             Ok(())
         }
     }
@@ -1608,16 +1613,14 @@ struct ReadArgs {
     /// for a pointer that contains a literal comma".
     #[arg(long)]
     select: Option<String>,
-    /// `json` (pretty, default) · `raw` (compact) · `text` (shape-aware — §5.1).
-    #[arg(long = "output-mode", default_value = "json")]
-    output_mode: OutputMode,
+
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
 enum OutputMode {
-    #[default]
     Json,
     Raw,
+    #[default]
     Text,
 }
 
@@ -1874,19 +1877,69 @@ fn print_read(v: &serde_json::Value, mode: OutputMode) -> Result<()> {
     match mode {
         OutputMode::Json => println!("{}", render_json(v, 0, false)),
         OutputMode::Raw => println!("{}", render_json(v, 0, true)),
-        OutputMode::Text => print!("{}", render_text(v)),
+        OutputMode::Text => {
+            let text = render_text(v);
+            // Keep terminal control sequences out of human-readable remote data.
+            print!("{}", text.replace(|c: char| c.is_control() && c != '\n', " "));
+        }
     }
     Ok(())
 }
 
 fn render_text(v: &serde_json::Value) -> String {
-    // A page is recognised by its OWN shape, not by which command produced it — that is what
-    // "renders by the shape of the response" means, and it is why `show` and `list` need no
-    // separate text paths.
-    match v.get("items").and_then(|i| i.as_array()) {
-        Some(items) => render_table(items, v),
-        None => render_properties(v),
+    use serde_json::Value;
+    if let Some(items) = v.get("items").and_then(Value::as_array) {
+        return render_table(items, v);
     }
+    if let (Some(found), Some(missing)) = (v["found"].as_array(), v["missing"].as_array()) {
+        let mut rows: Vec<String> = found.iter().map(|row| render_text(&row["resource"])).collect();
+        for row in missing {
+            let status = if row["retired"] == true { "retired" } else { "missing" };
+            rows.push(format!("{status}: {}\n", display_value(&row["ref"])));
+        }
+        return if rows.is_empty() { "(no resources)\n".into() } else { rows.join("\n") };
+    }
+    if let Some(rows) = v.as_array() {
+        if rows.is_empty() {
+            return "(none)\n".into();
+        }
+        if rows.iter().all(|r| r["body"]["memberName"].is_string()) {
+            let mut out = String::new();
+            for (kind, label) in [("beadtype", "BeadType"), ("operation", "Operation"), ("channel", "Channel")] {
+                for row in rows.iter().filter(|r| r["type"] == kind) {
+                    let body = &row["body"];
+                    let name = body["memberName"].as_str().unwrap();
+                    let about = body["about"].as_str().unwrap_or_default();
+                    out.push_str(&format!("{label:10} {name:26} {about}\n"));
+                }
+            }
+            if !out.is_empty() { return out; }
+        }
+        return rows.iter().map(render_text).collect::<Vec<_>>().join("\n");
+    }
+    if v.pointer("/id/id").is_some() && v["body"].is_object() {
+        return render_properties(v);
+    }
+    if let Some(obj) = v.as_object() {
+        let mut out = String::new();
+        for key in key_order(obj) {
+            let item = &obj[&key];
+            if item.is_object() || item.is_array() {
+                out.push_str(&format!("{key}:\n"));
+                for line in render_text(item).lines() {
+                    out.push_str(&format!("  {line}\n"));
+                }
+            } else {
+                out.push_str(&format!("{key}: {}\n", display_value(item)));
+            }
+        }
+        return if out.is_empty() { "(empty)\n".into() } else { out };
+    }
+    format!("{}\n", display_value(v))
+}
+
+fn display_value(v: &serde_json::Value) -> String {
+    v.as_str().map(str::to_owned).unwrap_or_else(|| v.to_string())
 }
 
 /// §5.1: "one row per item; columns are the type's summary properties (default: `id`, the
@@ -1904,7 +1957,10 @@ fn render_table(items: &[serde_json::Value], page: &serde_json::Value) -> String
         let raw = match col {
             // The id lives in the envelope; the rest are body properties. `name` is accepted as
             // the title's other spelling, which §5.1 allows for ("the title/name").
-            "id" => item.pointer("/id/id").cloned(),
+            "id" => item.pointer("/body/identifier").or_else(|| item.pointer("/id/id")).cloned(),
+            "status" => item.pointer("/body/status")
+                .or_else(|| item.pointer("/body/state/name"))
+                .or_else(|| item.pointer("/body/state")).cloned(),
             "title" => item
                 .pointer("/body/title")
                 .or_else(|| item.pointer("/body/name"))

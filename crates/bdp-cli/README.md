@@ -1,11 +1,21 @@
 # bdp-cli — the `bdp` CLI
 
-The Rust reference client for BDP, over the shared `BdpScope` trait: one command set, any backend,
-local or remote. Sibling to the HTTP binding in `bdp-protocol` — same trait, different front end —
-so what `bdp serve` serves and what `bdp <verb>` prints locally are the same answers.
+The Rust client reads the connected service's catalog on every invocation.
+Use `bdp --help` to see its commands and BeadTypes. `bdp reflect` lists the
+BeadType and Operation beads together. For the complete schemas, run
+`bdp reflect --member-type type --output-mode json`.
 
-Output is JSON, and it is the wire shape (it reuses `bdp-protocol`'s wire DTOs), so a local read and
-a remote read of the same resource diff clean.
+Output defaults to text. The global `--output-mode` flag accepts `text`,
+`json` (pretty), or `raw` (compact JSON), before or after the command.
+Backup exports keep their JSON Lines framing. Scripts that read JSON should
+select a machine-readable mode explicitly.
+
+```sh
+bdp reflect
+bdp --output-mode json reflect --member-type operation
+bdp list --output-mode raw
+bdp core show ID --output-mode json
+```
 
 ## Build
 
@@ -65,7 +75,11 @@ per-deployment (core.lumen:1655), so capabilities are re-read on each command; c
 mean enforcing yesterday's guarantees. The record lives at `$BDP_HOME/connection.json`, else
 `$XDG_CONFIG_HOME/bdp/`, else `~/.config/bdp/`. An explicit `--scope` always wins.
 
-## Commands — `bdp <verb>`, each 1:1 with a BdpScope primitive (`bdp-cli.md` §3)
+## Direct primitives
+
+The examples below use the in-process spelling. With an HTTP scope, use
+`bdp core <verb>` for direct primitive access. Projected commands such as
+`bdp show` use the service's operation signatures and result shapes.
 
 ```
 bdp scope

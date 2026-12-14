@@ -60,7 +60,7 @@ impl Client {
     }
 
     fn run(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_bdp")).env("BDP_HOME", &self.home).env_remove("BDP_SCOPE").args(args).output().unwrap()
+        Command::new(env!("CARGO_BIN_EXE_bdp")).arg("--output-mode=json").env("BDP_HOME", &self.home).env_remove("BDP_SCOPE").args(args).output().unwrap()
     }
 
     /// `bdp call sys/packages/<member>` with each argument as JSON; the whole reply.
@@ -256,4 +256,31 @@ fn stdlib_over_fs() {
 fn stdlib_over_a_remote() {
     let upstream = serve(|| bdp_inmem::InMemScope::new("bdp"));
     exercise("remote", &serve_remote(upstream));
+}
+
+#[test]
+fn output_mode_is_global_and_defaults_to_text() {
+    let url = serve(|| bdp_inmem::InMemScope::new("mode"));
+    let client = Client::connect("output-mode", &url);
+    let run = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_bdp"))
+            .env("BDP_HOME", &client.home).env_remove("BDP_SCOPE").args(args).output().unwrap();
+        assert!(output.status.success(), "{args:?}: {}", String::from_utf8_lossy(&output.stderr));
+        String::from_utf8(output.stdout).unwrap()
+    };
+    assert!(run(&["reflect"]).contains("Operation  stdlib/count"));
+    assert_eq!(run(&["count"]), "total: 0\n");
+    assert_eq!(run(&["count", "--output-mode=raw"]), "{\"total\":0}\n");
+    assert_eq!(run(&["--output-mode", "json", "count"]), run(&["count", "--output-mode", "json"]));
+    assert!(run(&["count", "--help"]).contains("--output-mode"));
+    for command in [&["core", "list"][..], &["connect", "--show"], &["scope"], &["call","sys/packages/stdlib/reflect"]] {
+        let raw = run(&[command, &["--output-mode", "raw"]].concat());
+        let pretty = run(&[&["--output-mode=json"][..], command].concat());
+        assert_eq!(raw.lines().count(), 1);
+        let parsed: Value = serde_json::from_str(&raw).unwrap();
+        let pretty: Value = serde_json::from_str(&pretty).unwrap();
+        if command[0] != "call" { assert_eq!(parsed, pretty); }
+        else { assert_eq!(parsed["outcome"], pretty["outcome"]); }
+        assert!(!run(command).trim().is_empty());
+    }
 }
