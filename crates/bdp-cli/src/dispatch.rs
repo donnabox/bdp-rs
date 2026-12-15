@@ -129,6 +129,10 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
         println!("{}", catalog.help(&words[..i])?);
     } else {
         let call = catalog.parse(&words)?;
+        if call.json_output && output.is_some() && mode != OutputMode::Json {
+            return Err(Refusal("--json conflicts with the selected --output-mode".into()).into());
+        }
+        let mode = if call.json_output || (call.long_output && output.is_none()) { OutputMode::Json } else { mode };
         let arguments = call.arguments;
         let value = invoke(mode, &remote, &call.address, arguments, principal.as_deref()).await?;
         print_read(&value, mode)?;

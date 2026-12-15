@@ -35,6 +35,9 @@ pub struct Call {
     pub address: String,
     /// The arguments, by parameter name, as the `Request` will carry them.
     pub arguments: Map<String, Value>,
+    /// Local output switches are consumed only when the operation leaves them free.
+    pub json_output: bool,
+    pub long_output: bool,
     /// What the parse decided that a reader may want to know (a mode, an alias, a default).
     pub notes: Vec<String>,
 }
@@ -73,12 +76,22 @@ struct Param {
     about: String,
     name: String,
     ty: Value,
+    integer_prefix: Option<String>,
     required: bool,
     hints: Value,
     /// Core aliases that have a CLI spelling of their own.
     lumen_type: Option<String>,
     /// The record property this parameter sets: `metadata.bdp.property`, else its own name.
     property: String,
+}
+
+fn unprefix<'a>(raw: &'a str, ty: &Value, prefix: Option<&str>) -> &'a str {
+    if ty["kind"] == "scalar" && ty["of"] == "integer" {
+        if let Some(digits) = prefix.and_then(|p| raw.strip_prefix(p)) {
+            if digits.bytes().all(|c| c.is_ascii_digit()) { return digits; }
+        }
+    }
+    raw
 }
 
 impl Param {
@@ -101,6 +114,7 @@ impl Param {
     }
 
     fn convert(&self, raw: &str, flag: &str) -> Result<Value, Refusal> {
+        let raw = unprefix(raw, &self.ty, self.integer_prefix.as_deref());
         match self.lumen_type.as_deref() {
             Some("FieldPath") => Ok(field_path(raw)),
             Some("[FieldPath]") => convert_list(raw, flag, |s| Ok(field_path(s))),
@@ -123,6 +137,7 @@ struct Op {
 struct Prop {
     name: String,
     ty: Value,
+    integer_prefix: Option<String>,
     hints: Value,
 }
 
@@ -233,6 +248,7 @@ impl Catalog {
                                         property: property.map_or_else(|| name.clone(), str::to_string),
                                         name,
                                         ty: p["type"].clone(),
+                                        integer_prefix: p.pointer("/metadata/bdp/integerPrefix").and_then(Value::as_str).map(str::to_owned),
                                         lumen_type: p.pointer("/metadata/lumen/type").and_then(Value::as_str)
                                             .map(|s| s.split_whitespace().collect()),
                                         required: p["required"].as_bool().unwrap_or(false),
@@ -255,6 +271,7 @@ impl Catalog {
                                     Some(Prop {
                                         name: p["name"].as_str()?.to_string(),
                                         ty: p["type"].clone(),
+                                        integer_prefix: p.pointer("/metadata/bdp/integerPrefix").and_then(Value::as_str).map(str::to_owned),
                                         hints: cli_of(p.get("metadata")),
                                     })
                                 })
@@ -692,6 +709,7 @@ impl Catalog {
         let spec = self.spec(op_i)?;
         let mut args: Map<String, Value> = Map::new();
         let mut positionals: Vec<String> = Vec::new();
+        let (mut json_output, mut long_output) = (false, false);
         let mut wheres: Vec<(String, Value)> = Vec::new();
         let mut selector = Map::new();
         let update = self.default_type.as_deref().and_then(|t| self.registered(t, "update")) == Some(op_i);
@@ -736,6 +754,11 @@ impl Catalog {
                 argv.get(*k).cloned().ok_or_else(|| Refusal(format!("--{name} needs a value")))
             };
             let Some(kind) = spec.flags.get(&name) else {
+                if inline.is_none() && matches!(name.as_str(), "json" | "long") {
+                    if name == "json" { json_output = true; } else { long_output = true; }
+                    k += 1;
+                    continue;
+                }
                 if let Some((_, valued)) = UNIVERSAL.iter().find(|(u, _)| *u == name) {
                     if self.strict_flags {
                         return refuse(format!("--{name} is not supported for this operation; see bdp core --help"));
@@ -917,7 +940,7 @@ impl Catalog {
         if !missing.is_empty() {
             return refuse(format!("missing {} (usage: {})", missing.join(", "), self.usage(cmd, op_i, &spec)));
         }
-        Ok(Call { path: op.path.clone(), address: op.address.clone(), arguments: args, notes: std::mem::take(notes) })
+        Ok(Call { path: op.path.clone(), address: op.address.clone(), arguments: args, json_output, long_output, notes: std::mem::take(notes) })
     }
 
     fn usage(&self, cmd: &str, op_i: usize, spec: &Spec) -> String {
@@ -1224,11 +1247,11 @@ fn filter_condition(
                     csv_list(&raw)
                         .map_err(|e| Refusal(format!("--{flag}: {e}")))?
                         .iter()
-                        .map(|s| convert(&prop.ty, s, &format!("--{flag}")))
+                        .map(|s| convert(&prop.ty, unprefix(s, &prop.ty, prop.integer_prefix.as_deref()), &format!("--{flag}")))
                         .collect::<Result<_, _>>()?,
                 )
             } else {
-                convert(&prop.ty, &raw, &format!("--{flag}"))?
+                convert(&prop.ty, unprefix(&raw, &prop.ty, prop.integer_prefix.as_deref()), &format!("--{flag}"))?
             };
             Ok(json!({ "kind": "compare", "field": field, "op": op, "value": value }))
         }

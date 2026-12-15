@@ -24,21 +24,7 @@ use serde_json::{json, Map, Value};
 
 /// The differences between the two clients, each a decision or a filed gap. `argv` as joined by
 /// spaces; the reason says which client is right, or that the spec has not ruled.
-const KNOWN: &[(&str, &str)] = &[
-    (
-        "list --priority-min P1 --priority-max 3",
-        "`P1` is the generated-catalog client's spelling of asdesired's `Priority`, which it knows \
-         BY NAME. Reflection serves the type structurally (an integer, 0 to 4), so a client that \
-         ships no package knowledge (bdp-cli §6) has nothing that says `P1` means 1. `1` works. \
-         Same class as the `convention` cases: the spec does not say how a client spells a value.",
-    ),
-    (
-        "list --json --long",
-        "bd's printing flags. G3 (`cli-printing-not-here`): a flag that only changes how a client \
-         prints is not a hint and stays in that client; bdp's printing flag is `--output-mode` \
-         (bdp-cli §2), so bdp refuses `--json`. Not a gap.",
-    ),
-];
+const KNOWN: &[(&str, &str)] = &[];
 
 
 fn fixture(name: &str) -> String {
