@@ -21,8 +21,6 @@ const PAGE: u32 = 500;
 pub struct Ctx<'a, S: BdpScope> {
     pub scope: &'a S,
     pub base: &'a str,
-    /// Cuts a list's first window, opening a Core channel when more remain (see `answer`).
-    pub pager: &'a (dyn Fn(Vec<Value>, Option<u32>) -> Value + Sync),
 }
 
 /// A `ref<any>` argument: a bare id string, or a `ResourceRef` object.
@@ -119,7 +117,6 @@ impl<S: BdpScope> Ctx<'_, S> {
         use crate::server::Server;
         let mut rep = match r.id.0.trim_start_matches('/') {
             crate::wire::CAPABILITIES_ID => Server::capabilities_rep(self.scope),
-            p::CHANGEFEED_ID if Server::scope_offers_feed(self.scope) => crate::server::changefeed_descriptor(),
             _ => {
                 let members = catalog.get_or_insert_with(|| crate::reflect::Catalog::of(self.scope));
                 return members.lookup(r).map(|m| m.cloned());
@@ -236,16 +233,13 @@ impl<S: BdpScope> Ctx<'_, S> {
         Ok(json!({ "found": found, "missing": missing }))
     }
 
-    /// A `ResourcePage`: the first `limit` matches, and while more remain the channel holding
-    /// them all and the cursor to resume it with Core `pull` (asdesired "How a service answers
-    /// stdlib": stdlib lists page as Core's do and take no `after` of their own).
     pub async fn list(&self, a: args::List) -> Result<Value, Fault> {
         let sel = self.selector(&a.select)?;
         let limit = limit(a.limit)?;
         let mut docs = self.select_where(&a.where_).await?;
         sort(&mut docs, a.sort.as_deref().unwrap_or_default())?;
-        let docs = self.project(docs, &sel).await?;
-        Ok((self.pager)(docs, limit))
+        if let Some(n) = limit { docs.truncate(n as usize); }
+        Ok(Value::Array(self.project(docs, &sel).await?))
     }
 
     /// `groupBy` (interim, asdesired at bdp 990b1722): the key is the JSON value at the path, an
@@ -472,7 +466,7 @@ impl<S: BdpScope> Ctx<'_, S> {
                 _ => break,
             }
         }
-        Ok((self.pager)(items, None))
+        Ok(Value::Array(items))
     }
 }
 

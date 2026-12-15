@@ -85,18 +85,6 @@ impl Client {
     }
 }
 
-/// `GET path` against `url`, the 200 body as text.
-fn http_get(url: &str, path: &str) -> String {
-    use std::io::{Read, Write};
-    let host = url.trim_start_matches("http://");
-    let mut s = std::net::TcpStream::connect(host).unwrap();
-    write!(s, "GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n").unwrap();
-    let mut out = String::new();
-    s.read_to_string(&mut out).unwrap();
-    assert!(out.starts_with("HTTP/1.1 200"), "GET {path}: {out}");
-    out
-}
-
 fn cond(field: &str, op: &str, value: Value) -> Value {
     json!({ "kind": "cond", "condition": { "kind": "compare", "field": ["body", field], "op": op, "value": value } })
 }
@@ -137,7 +125,7 @@ fn exercise(name: &str, url: &str) {
     }
 
     assert_eq!(projected(&["count"]), json!({"total":4}));
-    assert_eq!(projected(&["list", "-n", "2"])["items"].as_array().unwrap().len(), 2);
+    assert_eq!(projected(&["list", "-n", "2"]).as_array().unwrap().len(), 2);
     assert_eq!(projected(&["view", &ids[0]])["found"][0]["resource"]["body"]["title"], "a");
     assert_eq!(projected(&["core", "show", &ids[0]])["body"]["title"], "a");
 
@@ -149,19 +137,19 @@ fn exercise(name: &str, url: &str) {
 
     // list: where, sort, limit.
     let open = projected(&["list", "--where", &cond("status", "eq", json!("open")).to_string()]);
-    assert_eq!(open["items"].as_array().unwrap().len(), 2, "{name}: {open}");
+    assert_eq!(open.as_array().unwrap().len(), 2, "{name}: {open}");
     let sorted = c.ok("stdlib/list", &[
         ("where", json!({ "kind": "not", "expr": cond("status", "eq", json!("closed")) })),
         ("sort", json!([{ "field": ["body", "priority"], "direction": "desc" }])),
         ("limit", json!(2)),
     ]);
-    let titles: Vec<&str> = sorted["items"].as_array().unwrap().iter().map(|i| i["body"]["title"].as_str().unwrap()).collect();
+    let titles: Vec<&str> = sorted.as_array().unwrap().iter().map(|i| i["body"]["title"].as_str().unwrap()).collect();
     assert_eq!(titles, ["d", "b"], "{name}: {sorted}");
     let any = c.ok("stdlib/list", &[(
         "where",
         json!({ "kind": "any", "of": [cond("title", "eq", json!("a")), cond("title", "eq", json!("c"))] }),
     )]);
-    assert_eq!(any["items"].as_array().unwrap().len(), 2, "{name}: {any}");
+    assert_eq!(any.as_array().unwrap().len(), 2, "{name}: {any}");
 
     // count, plain and grouped (count descending, then key).
     assert_eq!(c.ok("stdlib/count", &[]), json!({ "total": 4 }), "{name}");
@@ -200,19 +188,12 @@ fn exercise(name: &str, url: &str) {
     assert_eq!(del[1]["status"], "not-found", "{name}: {del}");
     assert_eq!(c.ok("stdlib/count", &[])["total"], 3, "{name}");
 
-    // Paging is Core's: a first window, then the channel holding every match, resumed by `pull`.
     let page = c.ok("stdlib/list", &[("limit", json!(1)), ("sort", json!([{ "field": ["body", "title"] }]))]);
-    assert_eq!(page["items"].as_array().unwrap().len(), 1, "{name}: {page}");
-    assert_eq!(page["items"][0]["body"]["title"], "a", "{name}: {page}");
-    assert!(page["cursor"].is_string(), "{name}: more remain, so a cursor: {page}");
-    let channel = page["channel"]["id"].as_str().unwrap_or_else(|| panic!("{name}: a first answer names its channel: {page}"));
-    // Over HTTP: the `bdp pull` client reads only the changefeed's event shape today.
-    let pulled = http_get(url, &format!("/{channel}/-/pull"));
-    for t in ["\"a\"", "\"b\"", "\"d\""] {
-        assert!(pulled.contains(t), "{name}: the channel holds every match, {t} among them: {pulled}");
-    }
+    assert_eq!(page.as_array().unwrap().len(), 1, "{name}: {page}");
+    assert_eq!(page[0]["body"]["title"], "a", "{name}: {page}");
+    assert!(page.get("channel").is_none());
     let all = c.ok("stdlib/list", &[]);
-    assert!(all.get("cursor").is_none() && all.get("channel").is_none(), "{name}: everything fits, so neither: {all}");
+    assert_eq!(all.as_array().unwrap().len(), 3);
 
     // select: applied by the service; `id` and `type` stay.
     let shown = c.ok("stdlib/show", &[("refs", json!([ids[1]])), ("select", json!({ "include": ["/body/title"] }))]);
@@ -221,7 +202,7 @@ fn exercise(name: &str, url: &str) {
     assert!(r["id"].is_object() && r["type"] == "issue/Task", "{name}: {shown}");
     assert!(r.get("metadata").is_none() && r.get("createdAt").is_none(), "{name}: only the included subtree: {shown}");
     let omitted = c.ok("stdlib/list", &[("select", json!({ "omit": ["/body"] }))]);
-    assert!(omitted["items"].as_array().unwrap().iter().all(|i| i.get("body").is_none()), "{name}: {omitted}");
+    assert!(omitted.as_array().unwrap().iter().all(|i| i.get("body").is_none()), "{name}: {omitted}");
     let unknown = c.call("stdlib/list", &[("select", json!({ "expand": ["nope"] }))]);
     assert!(unknown.to_string().contains("no reference this scope can expand"), "{name}: {unknown}");
 

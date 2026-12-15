@@ -44,7 +44,7 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
             continue;
         }
         if words.is_empty() {
-            if matches!(s, "connect" | "serve" | "call" | "scope" | "pull" | "push") {
+            if matches!(s, "connect" | "serve" | "call" | "scope" | "changes") {
                 return client(raw);
             }
             if s == "core" {
@@ -122,7 +122,7 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
                 println!("  {name}");
             }
         }
-        println!("\nClient commands\n  reflected <command>    Browse the reflected command tree (bdp reflected --help)\n  asdesired <command>    Browse the reflected command tree (bdp asdesired --help)\n  connect  serve  scope  call  pull  push\n  core <command>         Direct primitives (bdp core --help)\n\nUse bdp <command> --help for flags.");
+        println!("\nClient commands\n  reflected <command>    Browse the reflected command tree (bdp reflected --help)\n  asdesired <command>    Browse the reflected command tree (bdp asdesired --help)\n  connect  serve  scope  call  changes\n  core <command>         Direct primitives (bdp core --help)\n\nUse bdp <command> --help for flags.");
     } else if words[0] == "help" {
         println!("{}", catalog.help(&words[1..])?);
     } else if let Some(i) = help {

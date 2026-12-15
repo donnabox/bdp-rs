@@ -6,7 +6,7 @@
 //! `specs/src/packs/stdlib/stdlib.lumen` §3.6:
 //!
 //! ```text
-//! fn reflect(authority?: Authority, memberType?: "type" | "operation" | "channel") -> [ PackageMember ]
+//! fn reflect(authority?: Authority, memberType?: "type" | "operation") -> [ PackageMember ]
 //! ```
 //!
 //! The readings of its ambiguities are listed below; they were first recorded on
@@ -15,9 +15,7 @@
 //! THE SHAPE (through the ordinary `call` route `POST /sys/packages/stdlib/reflect/-/call`):
 //!
 //! * Request: core.lumen#Request with two OPTIONAL arguments, by their spec names.
-//!   - `memberType`: `"type"` | `"operation"` | `"channel"`; absent ⇒ all three. This binding hosts
-//!     Operation and BeadType members ([`p::BdpScope::types`]); `"channel"` answers an EMPTY list,
-//!     not an error.
+//!   - `memberType`: "type" or "operation". Omission selects both.
 //!   - `authority`: an `Authority` (= `ResourceRef`), matched against each member's
 //!     `packageAuthority`. Accepted as the ResourceRef object (`{"scope":"uri","id":<url>,"rev"?}`)
 //!     or — leniently, since the design calls it "a URL" and a CLI `--arg` sends a string — as the
@@ -26,7 +24,7 @@
 //!     of another JSON kind) is a PRE-dispatch `400 invalid-parameter`.
 //! * Reply: `outcome.kind = "success"`, `outcome.value` = a JSON ARRAY of WHOLE `PackageMember`
 //!   BEADS (stdlib `[reflect-result]`), each `{ id, type, authority, storageClass, body,
-//!   metadata? }` like the changefeed's `rep<Channel>`. Until donnabox/bdp-rs#51 this answered
+//!   metadata? }`. Until donnabox/bdp-rs#51 this answered
 //!   bare bodies (the `-> [ PackageMember ]` reading recorded on #687); a bare body has no carrier
 //!   for the operation bead's `metadata`, where bdp-cli §6.1 puts an operation's `extern.cli`
 //!   hints, so the result is the bead. An Operation's `body` is `{ packageAuthority, memberName,
@@ -95,7 +93,7 @@ pub fn reflect_decl() -> p::OperationDecl {
             p::ParameterDecl {
                 name: ARG_MEMBER_TYPE.to_string(),
                 ty: raw(
-                    r#"{"kind":"union","options":[{"kind":"literal","value":"type"},{"kind":"literal","value":"operation"},{"kind":"literal","value":"channel"}]}"#,
+                    r#"{"kind":"union","options":[{"kind":"literal","value":"type"},{"kind":"literal","value":"operation"}]}"#,
                 ),
                 required: Some(false),
                 ..Default::default()
@@ -116,7 +114,7 @@ fn json_of(r: &p::RawJson) -> serde_json::Value {
 }
 
 /// A member as a WHOLE BEAD (stdlib `[reflect-result]`: "Results are whole member beads"), shaped
-/// like the changefeed's `rep<Channel>`: `id` (its call address), `type`, the core `authority`,
+///: `id` (its call address), `type`, the core `authority`,
 /// `storageClass` `intrinsic`, the PackageMember `body`, and the bead's `metadata` when it has one.
 /// The bead's `metadata` is the only carrier for an operation's own `extern.cli` hints (bdp-cli
 /// §6.1), which is why a bare body is not enough.
@@ -244,8 +242,7 @@ fn members(
     member_type: Option<&str>,
     authority: Option<(String, Option<String>)>,
 ) -> Vec<serde_json::Value> {
-    // Operations first (reflect leading), then types. No Channel members are hosted here: the
-    // changefeed's descriptor is served at `/sys/changes`, not listed (a reading kept from #687).
+    // Operations first, with reflect leading, then types.
     let wanted = |kind: &str| member_type.map_or(true, |t| t == kind);
     let mut items: Vec<serde_json::Value> = Vec::new();
     if wanted("operation") {
@@ -324,11 +321,11 @@ pub fn answer(
         seen.push(name.to_string());
         match name {
             ARG_MEMBER_TYPE => match value.as_str() {
-                Some(t @ ("type" | "operation" | "channel")) => member_type = Some(t.to_string()),
+                Some(t @ ("type" | "operation")) => member_type = Some(t.to_string()),
                 _ => {
                     return Err(bad(
                         ARG_MEMBER_TYPE,
-                        format!("`memberType` is \"type\", \"operation\" or \"channel\", not {value}"),
+                        format!("expected type or operation, got {value}"),
                     ))
                 }
             },
@@ -424,8 +421,7 @@ mod tests {
                         { "name": "authority", "type": authority, "required": false },
                         { "name": "memberType", "type": {"kind": "union", "options": [
                             {"kind": "literal", "value": "type"},
-                            {"kind": "literal", "value": "operation"},
-                            {"kind": "literal", "value": "channel"}
+                            {"kind": "literal", "value": "operation"}
                         ]}, "required": false }
                     ]
                 },
@@ -527,8 +523,8 @@ mod tests {
     }
 
     #[test]
-    fn channel_is_empty_and_type_is_empty_without_types() {
-        for t in ["type", "channel"] {
+    fn type_is_empty_without_types() {
+        for t in ["type"] {
             let got = items(answer(&stub(), &[], &req(serde_json::json!([{"name": "memberType", "value": t}]))).unwrap());
             assert!(got.is_empty(), "{t}: {got:?}");
         }

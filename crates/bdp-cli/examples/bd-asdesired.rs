@@ -64,7 +64,7 @@ impl BdpScope for Packages {
             });
             if local {
                 let outcome = bdp_protocol::stdlib::answer(
-                    self, &self.base, &|_, _| unreachable!("show never pages"), "stdlib/show", &request.0 .0,
+                    self, &self.base, "stdlib/show", &request.0 .0,
                 ).await.map_err(|e| *e.0)?;
                 return Ok(BdpResult::ok(CallReply::bare(outcome)));
             }

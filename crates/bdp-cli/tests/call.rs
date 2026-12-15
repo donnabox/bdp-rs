@@ -183,24 +183,13 @@ fn bdp_call_reflect_lists_operations_for_any_scope() {
     assert!(String::from_utf8_lossy(&o.stderr).contains("invalid-parameter"), "{}", String::from_utf8_lossy(&o.stderr));
 }
 
-/// `bdp pull --transport`: `page` is the default and the floor; a scope that advertises neither
-/// `jsonl` nor `sse` refuses them, as a 400 does (exit 4), before anything is read.
 #[test]
-fn bdp_pull_takes_a_transport_and_a_scope_refuses_one_it_does_not_offer() {
-    let h = connected("pull-transport", &serve(InMemScope::new("t")));
-    for args in [&["pull"][..], &["pull", "--transport", "page"]] {
-        let o = bdp(&h, args);
-        assert_eq!(o.status.code(), Some(0), "{args:?}: {}", String::from_utf8_lossy(&o.stderr));
+fn changes_accepts_an_exclusive_ordinal_and_refuses_zero_limits() {
+    let h = connected("changes", &serve(InMemScope::new("t")));
+    let out = bdp(&h, &["changes", "--after", "0", "--limit", "2"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(!bdp(&h, &["changes", "--limit", "0"]).status.success());
+    for op in ["pull", "push"] {
+        assert!(!bdp(&h, &[op]).status.success());
     }
-    for name in ["jsonl", "sse"] {
-        let o = bdp(&h, &["pull", "--transport", name]);
-        let err = String::from_utf8_lossy(&o.stderr);
-        assert_eq!(o.status.code(), Some(4), "{name}: {err}");
-        assert!(err.contains("page` only"), "{name}: {err}");
-        assert!(o.stdout.is_empty(), "{name}: nothing is read");
-    }
-    let o = bdp(&h, &["pull", "--transport", "carrier-pigeon"]);
-    assert_ne!(o.status.code(), Some(0));
-    assert!(String::from_utf8_lossy(&o.stderr).contains("possible values"), "{}", String::from_utf8_lossy(&o.stderr));
 }
-

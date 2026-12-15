@@ -19,10 +19,11 @@ use bdp_inmem::InMemScope;
 mod common;
 
 const PG_CONN: &str = "host=localhost port=5433 dbname=bdp user=postgres password=bdp";
+fn pg_conn() -> String { std::env::var("BDP_PG").unwrap_or_else(|_| PG_CONN.into()) }
 const PG_MIGRATION: &str = include_str!("../../bdp-postgres/migrations/0001_init.sql");
 
 async fn pg_available() -> bool {
-    let (client, connection) = match tokio_postgres::connect(PG_CONN, tokio_postgres::NoTls).await {
+    let (client, connection) = match tokio_postgres::connect(&pg_conn(), tokio_postgres::NoTls).await {
         Ok(c) => c,
         Err(_) => return false,
     };
@@ -47,8 +48,8 @@ async fn conformance_inmem_pg_direct() {
         // database. Both minted `conf-pg-direct-{pid}` before, so a row left behind named
         // neither the harness that wrote it nor the run -- which is most of why one bad
         // grid had to be reconstructed from timestamps. See `tests/common/mod.rs`.
-        let scope_name = common::fresh_pg_scope(PG_CONN, "conf-pg-direct-solo").await;
-        let pg = bdp_postgres::PgScope::connect(PG_CONN, scope_name).await.unwrap();
+        let scope_name = common::fresh_pg_scope(&pg_conn(), "conf-pg-direct-solo").await;
+        let pg = bdp_postgres::PgScope::connect(&pg_conn(), scope_name).await.unwrap();
         report.subjects.push(run_direct("postgres · direct", &pg as &dyn Subject, &suite).await);
     } else {
         report.unavailable.push("postgres: not reachable on localhost:5433 (docker down?)".into());

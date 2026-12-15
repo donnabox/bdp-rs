@@ -134,15 +134,15 @@ async fn reflect_over_v0_lists_every_callable_v0_operation_after_itself() {
 }
 
 #[tokio::test]
-async fn reflect_type_and_channel_are_empty_and_bad_input_is_refused_pre_dispatch() {
+async fn reflect_type_is_empty_and_bad_input_is_refused_pre_dispatch() {
     with_server(v0(), |h| async move {
-        for t in ["type", "channel"] {
+        for t in ["type"] {
             let body = format!(r#"{{"arguments":[{{"name":"memberType","value":"{t}"}}],"idempotencyKey":"k1"}}"#);
             let (st, v) = post(&h, REFLECT, &body).await;
             assert_eq!((st, &v["outcome"]["value"]), (200, &json!([])), "{t}: {v}");
         }
         for body in [
-            r#"{"arguments":[{"name":"memberType","value":"bogus"}],"idempotencyKey":"k1"}"#,
+            r#"{"arguments":[{"name":"memberType","value":"channel"}],"idempotencyKey":"k1"}"#,
             r#"{"arguments":[{"name":"member-type","value":"operation"}],"idempotencyKey":"k1"}"#,
             r#"{"arguments":[{"name":"authority","value":7}],"idempotencyKey":"k1"}"#,
         ] {

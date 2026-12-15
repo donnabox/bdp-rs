@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Build the reflection fixture that `crates/bdp-cli/tests/project.rs` serves.
 
-The asdesired package (gastownhall/bdp#871) has no scope that serves it yet, so this lowers its
-GENERATED CATALOG into what `stdlib/reflect` would answer for it: whole PackageMember beads, with
+Lower the proposed catalog or a vendored asdesired snapshot into the shape
+returned by `stdlib/reflect`, including whole PackageMember beads, with
 every `extern.cli` hint in the metadata bag bdp-cli §6.1 puts it in. The test then serves these
 members from a scope, and the client projects its commands from `reflect` alone.
 
@@ -52,9 +52,15 @@ def show(path):
     return json.loads(subprocess.check_output(["git", "-C", BDP, "show", f"{COMMIT}:{path}"]))
 
 
-CATALOG = show("specs/generated/callables/asdesired.callables.json")
+if BD or snapshot:
+    package = "proposed" if (vendored / "proposed.callables.json").exists() else "asdesired"
+else:
+    COMMIT = subprocess.check_output(["git", "-C", BDP, "rev-parse", f"{COMMIT}^{{commit}}"], text=True).strip()
+    names = subprocess.check_output(["git", "-C", BDP, "ls-tree", "--name-only", f"{COMMIT}:specs/generated/callables"], text=True)
+    package = "proposed" if "proposed.callables.json" in names.splitlines() else "asdesired"
+CATALOG = show(f"specs/generated/callables/{package}.callables.json")
 ISSUE = show("specs/generated/callables/issue.callables.json")
-bundles = ["asdesired", "issue", "stdlib", "core"]
+bundles = [package, "issue", "stdlib", "core"]
 if snapshot:
     bundles.extend(name for name in ("memory", "ops", "demo") if (vendored / f"{name}.schema.json").exists())
 SCHEMA = {
@@ -64,7 +70,7 @@ SCHEMA = {
 
 
 def issue_type_words():
-    d = SCHEMA["issue"].get("IssueType") or SCHEMA["asdesired"].get("IssueType") or {}
+    d = SCHEMA["issue"].get("IssueType") or SCHEMA[package].get("IssueType") or {}
     return d.get("enum") or [o.get("const") for o in d.get("oneOf", []) if "const" in o]
 
 
@@ -299,7 +305,9 @@ for t in ISSUE.get("types", []):
            if any(c["path"] == path for c in callables)}
     if reg and not t.get("metadata", {}).get("bdp"):
         GAPS.append(f"issue/{t['type']}: registrations {reg} (bdp.create/bdp.update) not in the catalog")
-    members.append(beadtype(ISSUE["pack"], t, [], {"bdp": reg} if reg else None))
+    parent = t.get("refines")
+    parents = [f"{ISSUE['pack']}/{parent}"] if parent and parent != "Bead" else []
+    members.append(beadtype(ISSUE["pack"], t, parents, {"bdp": reg} if reg else None))
 # The issue subtypes, one per `IssueType` word (`bug` is declared `issue/Bug`, type path `issue/bug`); each refines `issue/Issue`.
 # The catalog exports only `Issue`, so a client could resolve no type word.
 known = {t["type"] for t in ISSUE.get("types", [])}

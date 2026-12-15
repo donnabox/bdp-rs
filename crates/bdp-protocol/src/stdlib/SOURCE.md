@@ -1,8 +1,8 @@
 # Generated BeadSchema declarations
 
-The asdesired package's `stdlib/*` operations (gastownhall/bdp#871 at
-`56a6476572974e484da15b367708825099918485`), lowered from
-`specs/generated/callables/asdesired.callables.json` to the member beads `stdlib/reflect` answers,
+The proposed package's `stdlib/*` operations (gastownhall/bdp at
+`91789a66d6733bd6d9cd85dac7bff139205b062e`), lowered from
+`specs/generated/callables/proposed.callables.json` to the member beads `stdlib/reflect` answers,
 by `scripts/asdesired-fixture/gen.py`. `scripts/asdesired-fixture/sync.sh <bdp checkout> <commit>`
 regenerates `members.json` and `authority.json` alongside the CLI fixtures.
 The latter expands Core’s `Authority` alias for the binding’s own `reflect` operation.

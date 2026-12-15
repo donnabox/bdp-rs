@@ -809,7 +809,7 @@ impl Inner {
                     _ => ChangeOp::Update, // M/T/R/C: the new path's content is an update
                 };
                 let Some((id, is_md)) = id_from_path(path) else { continue };
-                let ord = all.len() as u64;
+                let ord = all.len() as u64 + 1;
                 all.push(self.build_event(sha, at, path, &id, op, is_md, ord)?);
             }
         }
@@ -817,38 +817,26 @@ impl Inner {
         let total = all.len();
         let start = match (&page.after, &page.from) {
             (Some(c), _) => {
-                let sha = std::str::from_utf8(&c.0).map_err(|_| BdpError::CursorExpired(c.clone()))?;
-                let pos = commits
-                    .iter()
-                    .position(|(s, _)| s == sha)
-                    .ok_or_else(|| BdpError::CursorExpired(c.clone()))?;
-                match commits.get(pos + 1) {
-                    Some((next_sha, _)) => commit_start
-                        .iter()
-                        .find(|(s, _)| s == next_sha)
-                        .map(|(_, o)| *o)
-                        .unwrap_or(total),
-                    None => total,
+                let token = std::str::from_utf8(&c.0).map_err(|_| BdpError::CursorExpired(c.clone()))?;
+                if let Ok(ordinal) = token.parse::<u64>() {
+                    ordinal.min(total as u64) as usize
+                } else {
+                    // Older local export cuts used a commit SHA.
+                    let pos = commit_start.iter().position(|(sha, _)| sha == token)
+                        .ok_or_else(|| BdpError::CursorExpired(c.clone()))?;
+                    commit_start.get(pos + 1).map_or(total, |(_, n)| *n)
                 }
             }
-            (None, Some(o)) => (o.0 as usize).min(total),
+            (None, Some(o)) => (o.0.saturating_sub(1) as usize).min(total),
             (None, None) => 0,
         };
-
         let limit = page.limit.unwrap_or(100) as usize;
-        let mut end = start.saturating_add(limit).min(total);
-        // Never split a transaction across a page: extend to the end of the last commit included.
-        if end > start && end < total {
-            let boundary = all[end - 1].transaction.0.clone();
-            while end < total && all[end].transaction.0 == boundary {
-                end += 1;
-            }
-        }
+        let end = start.saturating_add(limit).min(total);
 
         let window: Vec<ChangeEvent> = all[start..end].to_vec();
         let cursor = window
             .last()
-            .map(|e| Cursor(Bytes::from(e.transaction.0.as_bytes().to_vec())))
+            .map(|e| Cursor(Bytes::from(e.ordinal.0.to_string())))
             .or_else(|| page.after.clone());
         let head = end >= total;
         Ok((window, cursor, head))

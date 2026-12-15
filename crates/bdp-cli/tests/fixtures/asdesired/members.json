@@ -200,7 +200,7 @@
               "kind": "json-type",
               "jsonSchema": {
                "kind": "url",
-               "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/stdlib.schema.json"
+               "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/stdlib.schema.json"
               },
               "id": "#/$defs/QueryExpr"
              }
@@ -224,7 +224,7 @@
               "kind": "json-type",
               "jsonSchema": {
                "kind": "url",
-               "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/stdlib.schema.json"
+               "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/stdlib.schema.json"
               },
               "id": "#/$defs/QueryExpr"
              }
@@ -246,7 +246,7 @@
              "kind": "json-type",
              "jsonSchema": {
               "kind": "url",
-              "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/stdlib.schema.json"
+              "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/stdlib.schema.json"
              },
              "id": "#/$defs/QueryExpr"
             },
@@ -629,7 +629,7 @@
                    "kind": "json-type",
                    "jsonSchema": {
                     "kind": "url",
-                    "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/core.schema.json"
+                    "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/core.schema.json"
                    },
                    "id": "#/$defs/listCondition"
                   },
@@ -683,7 +683,7 @@
              "kind": "json-type",
              "jsonSchema": {
               "kind": "url",
-              "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/stdlib.schema.json"
+              "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/stdlib.schema.json"
              },
              "id": "#/$defs/QueryExpr"
             },
@@ -904,7 +904,7 @@
               "kind": "json-type",
               "jsonSchema": {
                "kind": "url",
-               "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/stdlib.schema.json"
+               "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/stdlib.schema.json"
               },
               "id": "#/$defs/QueryExpr"
              }
@@ -928,7 +928,7 @@
               "kind": "json-type",
               "jsonSchema": {
                "kind": "url",
-               "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/stdlib.schema.json"
+               "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/stdlib.schema.json"
               },
               "id": "#/$defs/QueryExpr"
              }
@@ -950,7 +950,7 @@
              "kind": "json-type",
              "jsonSchema": {
               "kind": "url",
-              "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/stdlib.schema.json"
+              "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/stdlib.schema.json"
              },
              "id": "#/$defs/QueryExpr"
             },
@@ -1333,7 +1333,7 @@
                    "kind": "json-type",
                    "jsonSchema": {
                     "kind": "url",
-                    "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/core.schema.json"
+                    "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/core.schema.json"
                    },
                    "id": "#/$defs/listCondition"
                   },
@@ -1387,7 +1387,7 @@
              "kind": "json-type",
              "jsonSchema": {
               "kind": "url",
-              "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/stdlib.schema.json"
+              "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/stdlib.schema.json"
              },
              "id": "#/$defs/QueryExpr"
             },
@@ -1583,7 +1583,7 @@
               "kind": "json-type",
               "jsonSchema": {
                "kind": "url",
-               "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/stdlib.schema.json"
+               "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/stdlib.schema.json"
               },
               "id": "#/$defs/QueryExpr"
              }
@@ -1607,7 +1607,7 @@
               "kind": "json-type",
               "jsonSchema": {
                "kind": "url",
-               "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/stdlib.schema.json"
+               "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/stdlib.schema.json"
               },
               "id": "#/$defs/QueryExpr"
              }
@@ -1629,7 +1629,7 @@
              "kind": "json-type",
              "jsonSchema": {
               "kind": "url",
-              "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/stdlib.schema.json"
+              "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/stdlib.schema.json"
              },
              "id": "#/$defs/QueryExpr"
             },
@@ -2012,7 +2012,7 @@
                    "kind": "json-type",
                    "jsonSchema": {
                     "kind": "url",
-                    "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/core.schema.json"
+                    "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/core.schema.json"
                    },
                    "id": "#/$defs/listCondition"
                   },
@@ -2066,7 +2066,7 @@
              "kind": "json-type",
              "jsonSchema": {
               "kind": "url",
-              "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/stdlib.schema.json"
+              "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/stdlib.schema.json"
              },
              "id": "#/$defs/QueryExpr"
             },
@@ -2765,7 +2765,7 @@
               "kind": "json-type",
               "jsonSchema": {
                "kind": "url",
-               "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/core.schema.json"
+               "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/core.schema.json"
               },
               "id": "#/$defs/listCondition"
              },
@@ -3198,7 +3198,7 @@
               "kind": "json-type",
               "jsonSchema": {
                "kind": "url",
-               "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/core.schema.json"
+               "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/core.schema.json"
               },
               "id": "#/$defs/listCondition"
              },
@@ -3304,7 +3304,7 @@
               "kind": "json-type",
               "jsonSchema": {
                "kind": "url",
-               "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/stdlib.schema.json"
+               "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/stdlib.schema.json"
               },
               "id": "#/$defs/QueryExpr"
              }
@@ -3328,7 +3328,7 @@
               "kind": "json-type",
               "jsonSchema": {
                "kind": "url",
-               "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/stdlib.schema.json"
+               "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/stdlib.schema.json"
               },
               "id": "#/$defs/QueryExpr"
              }
@@ -3350,7 +3350,7 @@
              "kind": "json-type",
              "jsonSchema": {
               "kind": "url",
-              "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/stdlib.schema.json"
+              "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/stdlib.schema.json"
              },
              "id": "#/$defs/QueryExpr"
             },
@@ -3733,7 +3733,7 @@
                    "kind": "json-type",
                    "jsonSchema": {
                     "kind": "url",
-                    "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/core.schema.json"
+                    "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/core.schema.json"
                    },
                    "id": "#/$defs/listCondition"
                   },
@@ -3787,7 +3787,7 @@
              "kind": "json-type",
              "jsonSchema": {
               "kind": "url",
-              "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/stdlib.schema.json"
+              "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/stdlib.schema.json"
              },
              "id": "#/$defs/QueryExpr"
             },
@@ -3975,7 +3975,7 @@
               "kind": "json-type",
               "jsonSchema": {
                "kind": "url",
-               "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/stdlib.schema.json"
+               "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/stdlib.schema.json"
               },
               "id": "#/$defs/QueryExpr"
              }
@@ -3999,7 +3999,7 @@
               "kind": "json-type",
               "jsonSchema": {
                "kind": "url",
-               "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/stdlib.schema.json"
+               "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/stdlib.schema.json"
               },
               "id": "#/$defs/QueryExpr"
              }
@@ -4021,7 +4021,7 @@
              "kind": "json-type",
              "jsonSchema": {
               "kind": "url",
-              "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/stdlib.schema.json"
+              "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/stdlib.schema.json"
              },
              "id": "#/$defs/QueryExpr"
             },
@@ -4404,7 +4404,7 @@
                    "kind": "json-type",
                    "jsonSchema": {
                     "kind": "url",
-                    "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/core.schema.json"
+                    "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/core.schema.json"
                    },
                    "id": "#/$defs/listCondition"
                   },
@@ -4458,7 +4458,7 @@
              "kind": "json-type",
              "jsonSchema": {
               "kind": "url",
-              "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/stdlib.schema.json"
+              "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/stdlib.schema.json"
              },
              "id": "#/$defs/QueryExpr"
             },
@@ -4581,7 +4581,7 @@
               "kind": "json-type",
               "jsonSchema": {
                "kind": "url",
-               "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/stdlib.schema.json"
+               "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/stdlib.schema.json"
               },
               "id": "#/$defs/QueryExpr"
              }
@@ -4605,7 +4605,7 @@
               "kind": "json-type",
               "jsonSchema": {
                "kind": "url",
-               "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/stdlib.schema.json"
+               "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/stdlib.schema.json"
               },
               "id": "#/$defs/QueryExpr"
              }
@@ -4627,7 +4627,7 @@
              "kind": "json-type",
              "jsonSchema": {
               "kind": "url",
-              "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/stdlib.schema.json"
+              "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/stdlib.schema.json"
              },
              "id": "#/$defs/QueryExpr"
             },
@@ -5010,7 +5010,7 @@
                    "kind": "json-type",
                    "jsonSchema": {
                     "kind": "url",
-                    "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/core.schema.json"
+                    "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/core.schema.json"
                    },
                    "id": "#/$defs/listCondition"
                   },
@@ -5064,7 +5064,7 @@
              "kind": "json-type",
              "jsonSchema": {
               "kind": "url",
-              "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/stdlib.schema.json"
+              "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/stdlib.schema.json"
              },
              "id": "#/$defs/QueryExpr"
             },
@@ -5776,7 +5776,7 @@
               "kind": "json-type",
               "jsonSchema": {
                "kind": "url",
-               "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/stdlib.schema.json"
+               "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/stdlib.schema.json"
               },
               "id": "#/$defs/QueryExpr"
              }
@@ -5800,7 +5800,7 @@
               "kind": "json-type",
               "jsonSchema": {
                "kind": "url",
-               "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/stdlib.schema.json"
+               "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/stdlib.schema.json"
               },
               "id": "#/$defs/QueryExpr"
              }
@@ -5822,7 +5822,7 @@
              "kind": "json-type",
              "jsonSchema": {
               "kind": "url",
-              "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/stdlib.schema.json"
+              "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/stdlib.schema.json"
              },
              "id": "#/$defs/QueryExpr"
             },
@@ -6205,7 +6205,7 @@
                    "kind": "json-type",
                    "jsonSchema": {
                     "kind": "url",
-                    "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/core.schema.json"
+                    "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/core.schema.json"
                    },
                    "id": "#/$defs/listCondition"
                   },
@@ -6259,7 +6259,7 @@
              "kind": "json-type",
              "jsonSchema": {
               "kind": "url",
-              "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/stdlib.schema.json"
+              "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/stdlib.schema.json"
              },
              "id": "#/$defs/QueryExpr"
             },
@@ -6339,7 +6339,7 @@
               "kind": "json-type",
               "jsonSchema": {
                "kind": "url",
-               "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/stdlib.schema.json"
+               "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/stdlib.schema.json"
               },
               "id": "#/$defs/QueryExpr"
              }
@@ -6363,7 +6363,7 @@
               "kind": "json-type",
               "jsonSchema": {
                "kind": "url",
-               "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/stdlib.schema.json"
+               "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/stdlib.schema.json"
               },
               "id": "#/$defs/QueryExpr"
              }
@@ -6385,7 +6385,7 @@
              "kind": "json-type",
              "jsonSchema": {
               "kind": "url",
-              "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/stdlib.schema.json"
+              "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/stdlib.schema.json"
              },
              "id": "#/$defs/QueryExpr"
             },
@@ -6768,7 +6768,7 @@
                    "kind": "json-type",
                    "jsonSchema": {
                     "kind": "url",
-                    "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/core.schema.json"
+                    "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/core.schema.json"
                    },
                    "id": "#/$defs/listCondition"
                   },
@@ -6822,7 +6822,7 @@
              "kind": "json-type",
              "jsonSchema": {
               "kind": "url",
-              "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/stdlib.schema.json"
+              "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/stdlib.schema.json"
              },
              "id": "#/$defs/QueryExpr"
             },
@@ -7143,7 +7143,7 @@
               "kind": "json-type",
               "jsonSchema": {
                "kind": "url",
-               "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/stdlib.schema.json"
+               "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/stdlib.schema.json"
               },
               "id": "#/$defs/QueryExpr"
              }
@@ -7167,7 +7167,7 @@
               "kind": "json-type",
               "jsonSchema": {
                "kind": "url",
-               "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/stdlib.schema.json"
+               "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/stdlib.schema.json"
               },
               "id": "#/$defs/QueryExpr"
              }
@@ -7189,7 +7189,7 @@
              "kind": "json-type",
              "jsonSchema": {
               "kind": "url",
-              "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/stdlib.schema.json"
+              "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/stdlib.schema.json"
              },
              "id": "#/$defs/QueryExpr"
             },
@@ -7572,7 +7572,7 @@
                    "kind": "json-type",
                    "jsonSchema": {
                     "kind": "url",
-                    "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/core.schema.json"
+                    "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/core.schema.json"
                    },
                    "id": "#/$defs/listCondition"
                   },
@@ -7626,7 +7626,7 @@
              "kind": "json-type",
              "jsonSchema": {
               "kind": "url",
-              "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/stdlib.schema.json"
+              "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/stdlib.schema.json"
              },
              "id": "#/$defs/QueryExpr"
             },
@@ -9766,7 +9766,7 @@
               "kind": "json-type",
               "jsonSchema": {
                "kind": "url",
-               "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/core.schema.json"
+               "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/core.schema.json"
               },
               "id": "#/$defs/listCondition"
              },
@@ -10284,7 +10284,7 @@
               "kind": "json-type",
               "jsonSchema": {
                "kind": "url",
-               "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/stdlib.schema.json"
+               "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/stdlib.schema.json"
               },
               "id": "#/$defs/QueryExpr"
              }
@@ -10308,7 +10308,7 @@
               "kind": "json-type",
               "jsonSchema": {
                "kind": "url",
-               "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/stdlib.schema.json"
+               "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/stdlib.schema.json"
               },
               "id": "#/$defs/QueryExpr"
              }
@@ -10330,7 +10330,7 @@
              "kind": "json-type",
              "jsonSchema": {
               "kind": "url",
-              "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/stdlib.schema.json"
+              "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/stdlib.schema.json"
              },
              "id": "#/$defs/QueryExpr"
             },
@@ -10713,7 +10713,7 @@
                    "kind": "json-type",
                    "jsonSchema": {
                     "kind": "url",
-                    "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/core.schema.json"
+                    "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/core.schema.json"
                    },
                    "id": "#/$defs/listCondition"
                   },
@@ -10767,7 +10767,7 @@
              "kind": "json-type",
              "jsonSchema": {
               "kind": "url",
-              "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/stdlib.schema.json"
+              "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/stdlib.schema.json"
              },
              "id": "#/$defs/QueryExpr"
             },
@@ -10887,7 +10887,6 @@
       "metadata": {
        "extern": {
         "cli": {
-         "short": "s",
          "default": "priority"
         }
        }
@@ -10991,7 +10990,7 @@
               "kind": "json-type",
               "jsonSchema": {
                "kind": "url",
-               "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/stdlib.schema.json"
+               "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/stdlib.schema.json"
               },
               "id": "#/$defs/QueryExpr"
              }
@@ -11015,7 +11014,7 @@
               "kind": "json-type",
               "jsonSchema": {
                "kind": "url",
-               "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/stdlib.schema.json"
+               "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/stdlib.schema.json"
               },
               "id": "#/$defs/QueryExpr"
              }
@@ -11037,7 +11036,7 @@
              "kind": "json-type",
              "jsonSchema": {
               "kind": "url",
-              "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/stdlib.schema.json"
+              "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/stdlib.schema.json"
              },
              "id": "#/$defs/QueryExpr"
             },
@@ -11420,7 +11419,7 @@
                    "kind": "json-type",
                    "jsonSchema": {
                     "kind": "url",
-                    "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/core.schema.json"
+                    "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/core.schema.json"
                    },
                    "id": "#/$defs/listCondition"
                   },
@@ -11474,7 +11473,7 @@
              "kind": "json-type",
              "jsonSchema": {
               "kind": "url",
-              "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/stdlib.schema.json"
+              "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/stdlib.schema.json"
              },
              "id": "#/$defs/QueryExpr"
             },
@@ -11574,7 +11573,7 @@
               "kind": "json-type",
               "jsonSchema": {
                "kind": "url",
-               "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/stdlib.schema.json"
+               "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/stdlib.schema.json"
               },
               "id": "#/$defs/QueryExpr"
              }
@@ -11598,7 +11597,7 @@
               "kind": "json-type",
               "jsonSchema": {
                "kind": "url",
-               "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/stdlib.schema.json"
+               "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/stdlib.schema.json"
               },
               "id": "#/$defs/QueryExpr"
              }
@@ -11620,7 +11619,7 @@
              "kind": "json-type",
              "jsonSchema": {
               "kind": "url",
-              "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/stdlib.schema.json"
+              "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/stdlib.schema.json"
              },
              "id": "#/$defs/QueryExpr"
             },
@@ -12003,7 +12002,7 @@
                    "kind": "json-type",
                    "jsonSchema": {
                     "kind": "url",
-                    "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/core.schema.json"
+                    "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/core.schema.json"
                    },
                    "id": "#/$defs/listCondition"
                   },
@@ -12057,7 +12056,7 @@
              "kind": "json-type",
              "jsonSchema": {
               "kind": "url",
-              "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/stdlib.schema.json"
+              "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/stdlib.schema.json"
              },
              "id": "#/$defs/QueryExpr"
             },
@@ -12916,7 +12915,7 @@
               "kind": "json-type",
               "jsonSchema": {
                "kind": "url",
-               "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/stdlib.schema.json"
+               "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/stdlib.schema.json"
               },
               "id": "#/$defs/QueryExpr"
              }
@@ -12940,7 +12939,7 @@
               "kind": "json-type",
               "jsonSchema": {
                "kind": "url",
-               "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/stdlib.schema.json"
+               "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/stdlib.schema.json"
               },
               "id": "#/$defs/QueryExpr"
              }
@@ -12962,7 +12961,7 @@
              "kind": "json-type",
              "jsonSchema": {
               "kind": "url",
-              "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/stdlib.schema.json"
+              "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/stdlib.schema.json"
              },
              "id": "#/$defs/QueryExpr"
             },
@@ -13345,7 +13344,7 @@
                    "kind": "json-type",
                    "jsonSchema": {
                     "kind": "url",
-                    "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/core.schema.json"
+                    "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/core.schema.json"
                    },
                    "id": "#/$defs/listCondition"
                   },
@@ -13399,7 +13398,7 @@
              "kind": "json-type",
              "jsonSchema": {
               "kind": "url",
-              "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/stdlib.schema.json"
+              "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/stdlib.schema.json"
              },
              "id": "#/$defs/QueryExpr"
             },
@@ -13722,7 +13721,7 @@
               "kind": "json-type",
               "jsonSchema": {
                "kind": "url",
-               "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/stdlib.schema.json"
+               "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/stdlib.schema.json"
               },
               "id": "#/$defs/QueryExpr"
              }
@@ -13746,7 +13745,7 @@
               "kind": "json-type",
               "jsonSchema": {
                "kind": "url",
-               "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/stdlib.schema.json"
+               "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/stdlib.schema.json"
               },
               "id": "#/$defs/QueryExpr"
              }
@@ -13768,7 +13767,7 @@
              "kind": "json-type",
              "jsonSchema": {
               "kind": "url",
-              "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/stdlib.schema.json"
+              "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/stdlib.schema.json"
              },
              "id": "#/$defs/QueryExpr"
             },
@@ -14151,7 +14150,7 @@
                    "kind": "json-type",
                    "jsonSchema": {
                     "kind": "url",
-                    "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/core.schema.json"
+                    "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/core.schema.json"
                    },
                    "id": "#/$defs/listCondition"
                   },
@@ -14205,7 +14204,7 @@
              "kind": "json-type",
              "jsonSchema": {
               "kind": "url",
-              "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/stdlib.schema.json"
+              "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/stdlib.schema.json"
              },
              "id": "#/$defs/QueryExpr"
             },
@@ -14519,7 +14518,7 @@
               "kind": "json-type",
               "jsonSchema": {
                "kind": "url",
-               "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/stdlib.schema.json"
+               "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/stdlib.schema.json"
               },
               "id": "#/$defs/QueryExpr"
              }
@@ -14543,7 +14542,7 @@
               "kind": "json-type",
               "jsonSchema": {
                "kind": "url",
-               "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/stdlib.schema.json"
+               "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/stdlib.schema.json"
               },
               "id": "#/$defs/QueryExpr"
              }
@@ -14565,7 +14564,7 @@
              "kind": "json-type",
              "jsonSchema": {
               "kind": "url",
-              "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/stdlib.schema.json"
+              "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/stdlib.schema.json"
              },
              "id": "#/$defs/QueryExpr"
             },
@@ -14948,7 +14947,7 @@
                    "kind": "json-type",
                    "jsonSchema": {
                     "kind": "url",
-                    "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/core.schema.json"
+                    "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/core.schema.json"
                    },
                    "id": "#/$defs/listCondition"
                   },
@@ -15002,7 +15001,7 @@
              "kind": "json-type",
              "jsonSchema": {
               "kind": "url",
-              "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/stdlib.schema.json"
+              "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/stdlib.schema.json"
              },
              "id": "#/$defs/QueryExpr"
             },
@@ -15264,7 +15263,7 @@
               "kind": "json-type",
               "jsonSchema": {
                "kind": "url",
-               "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/stdlib.schema.json"
+               "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/stdlib.schema.json"
               },
               "id": "#/$defs/QueryExpr"
              }
@@ -15288,7 +15287,7 @@
               "kind": "json-type",
               "jsonSchema": {
                "kind": "url",
-               "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/stdlib.schema.json"
+               "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/stdlib.schema.json"
               },
               "id": "#/$defs/QueryExpr"
              }
@@ -15310,7 +15309,7 @@
              "kind": "json-type",
              "jsonSchema": {
               "kind": "url",
-              "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/stdlib.schema.json"
+              "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/stdlib.schema.json"
              },
              "id": "#/$defs/QueryExpr"
             },
@@ -15693,7 +15692,7 @@
                    "kind": "json-type",
                    "jsonSchema": {
                     "kind": "url",
-                    "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/core.schema.json"
+                    "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/core.schema.json"
                    },
                    "id": "#/$defs/listCondition"
                   },
@@ -15747,7 +15746,7 @@
              "kind": "json-type",
              "jsonSchema": {
               "kind": "url",
-              "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/stdlib.schema.json"
+              "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/stdlib.schema.json"
              },
              "id": "#/$defs/QueryExpr"
             },
@@ -15925,7 +15924,7 @@
               "kind": "json-type",
               "jsonSchema": {
                "kind": "url",
-               "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/stdlib.schema.json"
+               "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/stdlib.schema.json"
               },
               "id": "#/$defs/QueryExpr"
              }
@@ -15949,7 +15948,7 @@
               "kind": "json-type",
               "jsonSchema": {
                "kind": "url",
-               "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/stdlib.schema.json"
+               "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/stdlib.schema.json"
               },
               "id": "#/$defs/QueryExpr"
              }
@@ -15971,7 +15970,7 @@
              "kind": "json-type",
              "jsonSchema": {
               "kind": "url",
-              "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/stdlib.schema.json"
+              "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/stdlib.schema.json"
              },
              "id": "#/$defs/QueryExpr"
             },
@@ -16354,7 +16353,7 @@
                    "kind": "json-type",
                    "jsonSchema": {
                     "kind": "url",
-                    "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/core.schema.json"
+                    "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/core.schema.json"
                    },
                    "id": "#/$defs/listCondition"
                   },
@@ -16408,7 +16407,7 @@
              "kind": "json-type",
              "jsonSchema": {
               "kind": "url",
-              "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/stdlib.schema.json"
+              "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/stdlib.schema.json"
              },
              "id": "#/$defs/QueryExpr"
             },
@@ -17003,7 +17002,7 @@
               "kind": "json-type",
               "jsonSchema": {
                "kind": "url",
-               "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/stdlib.schema.json"
+               "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/stdlib.schema.json"
               },
               "id": "#/$defs/QueryExpr"
              }
@@ -17027,7 +17026,7 @@
               "kind": "json-type",
               "jsonSchema": {
                "kind": "url",
-               "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/stdlib.schema.json"
+               "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/stdlib.schema.json"
               },
               "id": "#/$defs/QueryExpr"
              }
@@ -17049,7 +17048,7 @@
              "kind": "json-type",
              "jsonSchema": {
               "kind": "url",
-              "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/stdlib.schema.json"
+              "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/stdlib.schema.json"
              },
              "id": "#/$defs/QueryExpr"
             },
@@ -17432,7 +17431,7 @@
                    "kind": "json-type",
                    "jsonSchema": {
                     "kind": "url",
-                    "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/core.schema.json"
+                    "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/core.schema.json"
                    },
                    "id": "#/$defs/listCondition"
                   },
@@ -17486,7 +17485,7 @@
              "kind": "json-type",
              "jsonSchema": {
               "kind": "url",
-              "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/stdlib.schema.json"
+              "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/stdlib.schema.json"
              },
              "id": "#/$defs/QueryExpr"
             },
@@ -17681,7 +17680,7 @@
    "signature": {
     "parameters": []
    },
-   "about": "Recompute is_blocked for all issues (repairs stale flags after a pull).",
+   "about": "Recompute is_blocked for all issues (repairs stale flags after a Git pull).",
    "safe": false,
    "idempotent": false
   }
@@ -17714,7 +17713,7 @@
               "kind": "json-type",
               "jsonSchema": {
                "kind": "url",
-               "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/stdlib.schema.json"
+               "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/stdlib.schema.json"
               },
               "id": "#/$defs/QueryExpr"
              }
@@ -17738,7 +17737,7 @@
               "kind": "json-type",
               "jsonSchema": {
                "kind": "url",
-               "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/stdlib.schema.json"
+               "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/stdlib.schema.json"
               },
               "id": "#/$defs/QueryExpr"
              }
@@ -17760,7 +17759,7 @@
              "kind": "json-type",
              "jsonSchema": {
               "kind": "url",
-              "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/stdlib.schema.json"
+              "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/stdlib.schema.json"
              },
              "id": "#/$defs/QueryExpr"
             },
@@ -18143,7 +18142,7 @@
                    "kind": "json-type",
                    "jsonSchema": {
                     "kind": "url",
-                    "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/core.schema.json"
+                    "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/core.schema.json"
                    },
                    "id": "#/$defs/listCondition"
                   },
@@ -18197,7 +18196,7 @@
              "kind": "json-type",
              "jsonSchema": {
               "kind": "url",
-              "url": "https://raw.githubusercontent.com/gastownhall/bdp/56a6476572974e484da15b367708825099918485/specs/generated/schema/stdlib.schema.json"
+              "url": "https://raw.githubusercontent.com/gastownhall/bdp/91789a66d6733bd6d9cd85dac7bff139205b062e/specs/generated/schema/stdlib.schema.json"
              },
              "id": "#/$defs/QueryExpr"
             },
@@ -20793,505 +20792,6 @@
  },
  {
   "id": {
-   "id": "sys/packages/issue/Epic"
-  },
-  "type": "beadtype",
-  "storageClass": "intrinsic",
-  "body": {
-   "memberName": "issue/Epic",
-   "bodySchema": {
-    "kind": "record",
-    "properties": [
-     {
-      "name": "title",
-      "type": {
-       "kind": "scalar",
-       "of": "string",
-       "constraints": {
-        "minLength": 1,
-        "maxLength": 255
-       }
-      },
-      "required": true
-     },
-     {
-      "name": "status",
-      "type": {
-       "kind": "scalar",
-       "of": "string",
-       "constraints": {
-        "minLength": 1
-       }
-      },
-      "required": true
-     },
-     {
-      "name": "priority",
-      "type": {
-       "kind": "scalar",
-       "of": "integer",
-       "constraints": {
-        "minimum": 0,
-        "maximum": 4
-       }
-      },
-      "required": true
-     },
-     {
-      "name": "description",
-      "type": {
-       "kind": "scalar",
-       "of": "string"
-      },
-      "required": false
-     },
-     {
-      "name": "acceptanceCriteria",
-      "type": {
-       "kind": "scalar",
-       "of": "string"
-      },
-      "required": false
-     },
-     {
-      "name": "design",
-      "type": {
-       "kind": "scalar",
-       "of": "string"
-      },
-      "required": false
-     },
-     {
-      "name": "notes",
-      "type": {
-       "kind": "scalar",
-       "of": "string"
-      },
-      "required": false
-     },
-     {
-      "name": "owner",
-      "type": {
-       "kind": "scalar",
-       "of": "string",
-       "constraints": {
-        "maxLength": 255
-       }
-      },
-      "required": false
-     },
-     {
-      "name": "assignee",
-      "type": {
-       "kind": "scalar",
-       "of": "string",
-       "constraints": {
-        "maxLength": 255
-       }
-      },
-      "required": false
-     },
-     {
-      "name": "estimatedMinutes",
-      "type": {
-       "kind": "scalar",
-       "of": "integer",
-       "constraints": {
-        "minimum": 0
-       }
-      },
-      "required": false
-     },
-     {
-      "name": "specId",
-      "type": {
-       "kind": "scalar",
-       "of": "string"
-      },
-      "required": false
-     },
-     {
-      "name": "externalRef",
-      "type": {
-       "kind": "scalar",
-       "of": "string"
-      },
-      "required": false
-     },
-     {
-      "name": "sourceSystem",
-      "type": {
-       "kind": "scalar",
-       "of": "string"
-      },
-      "required": false
-     },
-     {
-      "name": "startedAt",
-      "type": {
-       "kind": "scalar",
-       "of": "string",
-       "constraints": {
-        "format": "date-time"
-       }
-      },
-      "required": false
-     },
-     {
-      "name": "closedAt",
-      "type": {
-       "kind": "scalar",
-       "of": "string",
-       "constraints": {
-        "format": "date-time"
-       }
-      },
-      "required": false
-     },
-     {
-      "name": "closeReason",
-      "type": {
-       "kind": "scalar",
-       "of": "string"
-      },
-      "required": false
-     },
-     {
-      "name": "deferUntil",
-      "type": {
-       "kind": "scalar",
-       "of": "string",
-       "constraints": {
-        "format": "date-time"
-       }
-      },
-      "required": false
-     },
-     {
-      "name": "dueAt",
-      "type": {
-       "kind": "scalar",
-       "of": "string",
-       "constraints": {
-        "format": "date-time"
-       }
-      },
-      "required": false
-     },
-     {
-      "name": "pinned",
-      "type": {
-       "kind": "scalar",
-       "of": "bool"
-      },
-      "required": false
-     },
-     {
-      "name": "isBlocked",
-      "type": {
-       "kind": "scalar",
-       "of": "bool"
-      },
-      "required": false
-     },
-     {
-      "name": "blockedByCount",
-      "type": {
-       "kind": "scalar",
-       "of": "integer"
-      },
-      "required": false
-     },
-     {
-      "name": "labels",
-      "type": {
-       "kind": "array",
-       "element": {
-        "kind": "record",
-        "properties": [
-         {
-          "name": "scope",
-          "type": {
-           "kind": "union",
-           "options": [
-            {
-             "kind": "literal",
-             "value": null
-            },
-            {
-             "kind": "scalar",
-             "of": "string",
-             "constraints": {
-              "format": "uri"
-             }
-            },
-            {
-             "kind": "literal",
-             "value": "uri"
-            }
-           ]
-          },
-          "required": false,
-          "about": "How to read the `id` — see [[core.lumen#Scope]], the decoder ring. Absent on the wire ≡ the `null` arm (local)."
-         },
-         {
-          "name": "id",
-          "type": {
-           "kind": "scalar",
-           "of": "string"
-          },
-          "required": true,
-          "about": "The id, relative to `scope` (or the absolute URI when `scope` is `\"uri\"`)."
-         },
-         {
-          "name": "rev",
-          "type": {
-           "kind": "scalar",
-           "of": "string"
-          },
-          "required": false,
-          "about": "The specific revision; absent ⇒ the current one."
-         }
-        ],
-        "open": false
-       },
-       "constraints": {
-        "uniqueItems": true
-       }
-      },
-      "required": false
-     },
-     {
-      "name": "comments",
-      "type": {
-       "kind": "array",
-       "element": {
-        "kind": "record",
-        "properties": [
-         {
-          "name": "scope",
-          "type": {
-           "kind": "union",
-           "options": [
-            {
-             "kind": "literal",
-             "value": null
-            },
-            {
-             "kind": "scalar",
-             "of": "string",
-             "constraints": {
-              "format": "uri"
-             }
-            },
-            {
-             "kind": "literal",
-             "value": "uri"
-            }
-           ]
-          },
-          "required": false,
-          "about": "How to read the `id` — see [[core.lumen#Scope]], the decoder ring. Absent on the wire ≡ the `null` arm (local)."
-         },
-         {
-          "name": "id",
-          "type": {
-           "kind": "scalar",
-           "of": "string"
-          },
-          "required": true,
-          "about": "The id, relative to `scope` (or the absolute URI when `scope` is `\"uri\"`)."
-         },
-         {
-          "name": "rev",
-          "type": {
-           "kind": "scalar",
-           "of": "string"
-          },
-          "required": false,
-          "about": "The specific revision; absent ⇒ the current one."
-         }
-        ],
-        "open": false
-       }
-      },
-      "required": false
-     },
-     {
-      "name": "dependencies",
-      "type": {
-       "kind": "array",
-       "element": {
-        "kind": "record",
-        "properties": [
-         {
-          "name": "scope",
-          "type": {
-           "kind": "union",
-           "options": [
-            {
-             "kind": "literal",
-             "value": null
-            },
-            {
-             "kind": "scalar",
-             "of": "string",
-             "constraints": {
-              "format": "uri"
-             }
-            },
-            {
-             "kind": "literal",
-             "value": "uri"
-            }
-           ]
-          },
-          "required": false,
-          "about": "How to read the `id` — see [[core.lumen#Scope]], the decoder ring. Absent on the wire ≡ the `null` arm (local)."
-         },
-         {
-          "name": "id",
-          "type": {
-           "kind": "scalar",
-           "of": "string"
-          },
-          "required": true,
-          "about": "The id, relative to `scope` (or the absolute URI when `scope` is `\"uri\"`)."
-         },
-         {
-          "name": "rev",
-          "type": {
-           "kind": "scalar",
-           "of": "string"
-          },
-          "required": false,
-          "about": "The specific revision; absent ⇒ the current one."
-         }
-        ],
-        "open": false
-       }
-      },
-      "required": false
-     },
-     {
-      "name": "createdBy",
-      "type": {
-       "kind": "scalar",
-       "of": "string"
-      },
-      "required": false
-     },
-     {
-      "name": "updatedAt",
-      "type": {
-       "kind": "scalar",
-       "of": "string",
-       "constraints": {
-        "format": "date-time"
-       }
-      },
-      "required": false
-     },
-     {
-      "name": "closedBySession",
-      "type": {
-       "kind": "scalar",
-       "of": "string"
-      },
-      "required": false
-     },
-     {
-      "name": "arrivalSeq",
-      "type": {
-       "kind": "scalar",
-       "of": "integer"
-      },
-      "required": false
-     },
-     {
-      "name": "leaseExpiresAt",
-      "type": {
-       "kind": "scalar",
-       "of": "string",
-       "constraints": {
-        "format": "date-time"
-       }
-      },
-      "required": false
-     },
-     {
-      "name": "heartbeatAt",
-      "type": {
-       "kind": "scalar",
-       "of": "string",
-       "constraints": {
-        "format": "date-time"
-       }
-      },
-      "required": false
-     },
-     {
-      "name": "leaseGrantedNode",
-      "type": {
-       "kind": "scalar",
-       "of": "string"
-      },
-      "required": false
-     },
-     {
-      "name": "compactionLevel",
-      "type": {
-       "kind": "scalar",
-       "of": "integer"
-      },
-      "required": false
-     },
-     {
-      "name": "compactedAt",
-      "type": {
-       "kind": "scalar",
-       "of": "string",
-       "constraints": {
-        "format": "date-time"
-       }
-      },
-      "required": false
-     },
-     {
-      "name": "totalChildren",
-      "type": {
-       "kind": "scalar",
-       "of": "integer"
-      },
-      "required": false
-     },
-     {
-      "name": "closedChildren",
-      "type": {
-       "kind": "scalar",
-       "of": "integer"
-      },
-      "required": false
-     },
-     {
-      "name": "closeable",
-      "type": {
-       "kind": "scalar",
-       "of": "bool"
-      },
-      "required": false
-     }
-    ],
-    "open": false
-   },
-   "supertypes": [],
-   "refines": {
-    "type": "issue/Issue"
-   }
-  }
- },
- {
-  "id": {
    "id": "sys/packages/issue/Chore"
   },
   "type": "beadtype",
@@ -23178,6 +22678,505 @@
        "constraints": {
         "format": "date-time"
        }
+      },
+      "required": false
+     }
+    ],
+    "open": false
+   },
+   "supertypes": [],
+   "refines": {
+    "type": "issue/Issue"
+   }
+  }
+ },
+ {
+  "id": {
+   "id": "sys/packages/issue/Epic"
+  },
+  "type": "beadtype",
+  "storageClass": "intrinsic",
+  "body": {
+   "memberName": "issue/Epic",
+   "bodySchema": {
+    "kind": "record",
+    "properties": [
+     {
+      "name": "title",
+      "type": {
+       "kind": "scalar",
+       "of": "string",
+       "constraints": {
+        "minLength": 1,
+        "maxLength": 255
+       }
+      },
+      "required": true
+     },
+     {
+      "name": "status",
+      "type": {
+       "kind": "scalar",
+       "of": "string",
+       "constraints": {
+        "minLength": 1
+       }
+      },
+      "required": true
+     },
+     {
+      "name": "priority",
+      "type": {
+       "kind": "scalar",
+       "of": "integer",
+       "constraints": {
+        "minimum": 0,
+        "maximum": 4
+       }
+      },
+      "required": true
+     },
+     {
+      "name": "description",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": false
+     },
+     {
+      "name": "acceptanceCriteria",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": false
+     },
+     {
+      "name": "design",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": false
+     },
+     {
+      "name": "notes",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": false
+     },
+     {
+      "name": "owner",
+      "type": {
+       "kind": "scalar",
+       "of": "string",
+       "constraints": {
+        "maxLength": 255
+       }
+      },
+      "required": false
+     },
+     {
+      "name": "assignee",
+      "type": {
+       "kind": "scalar",
+       "of": "string",
+       "constraints": {
+        "maxLength": 255
+       }
+      },
+      "required": false
+     },
+     {
+      "name": "estimatedMinutes",
+      "type": {
+       "kind": "scalar",
+       "of": "integer",
+       "constraints": {
+        "minimum": 0
+       }
+      },
+      "required": false
+     },
+     {
+      "name": "specId",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": false
+     },
+     {
+      "name": "externalRef",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": false
+     },
+     {
+      "name": "sourceSystem",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": false
+     },
+     {
+      "name": "startedAt",
+      "type": {
+       "kind": "scalar",
+       "of": "string",
+       "constraints": {
+        "format": "date-time"
+       }
+      },
+      "required": false
+     },
+     {
+      "name": "closedAt",
+      "type": {
+       "kind": "scalar",
+       "of": "string",
+       "constraints": {
+        "format": "date-time"
+       }
+      },
+      "required": false
+     },
+     {
+      "name": "closeReason",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": false
+     },
+     {
+      "name": "deferUntil",
+      "type": {
+       "kind": "scalar",
+       "of": "string",
+       "constraints": {
+        "format": "date-time"
+       }
+      },
+      "required": false
+     },
+     {
+      "name": "dueAt",
+      "type": {
+       "kind": "scalar",
+       "of": "string",
+       "constraints": {
+        "format": "date-time"
+       }
+      },
+      "required": false
+     },
+     {
+      "name": "pinned",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false
+     },
+     {
+      "name": "isBlocked",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
+      },
+      "required": false
+     },
+     {
+      "name": "blockedByCount",
+      "type": {
+       "kind": "scalar",
+       "of": "integer"
+      },
+      "required": false
+     },
+     {
+      "name": "labels",
+      "type": {
+       "kind": "array",
+       "element": {
+        "kind": "record",
+        "properties": [
+         {
+          "name": "scope",
+          "type": {
+           "kind": "union",
+           "options": [
+            {
+             "kind": "literal",
+             "value": null
+            },
+            {
+             "kind": "scalar",
+             "of": "string",
+             "constraints": {
+              "format": "uri"
+             }
+            },
+            {
+             "kind": "literal",
+             "value": "uri"
+            }
+           ]
+          },
+          "required": false,
+          "about": "How to read the `id` — see [[core.lumen#Scope]], the decoder ring. Absent on the wire ≡ the `null` arm (local)."
+         },
+         {
+          "name": "id",
+          "type": {
+           "kind": "scalar",
+           "of": "string"
+          },
+          "required": true,
+          "about": "The id, relative to `scope` (or the absolute URI when `scope` is `\"uri\"`)."
+         },
+         {
+          "name": "rev",
+          "type": {
+           "kind": "scalar",
+           "of": "string"
+          },
+          "required": false,
+          "about": "The specific revision; absent ⇒ the current one."
+         }
+        ],
+        "open": false
+       },
+       "constraints": {
+        "uniqueItems": true
+       }
+      },
+      "required": false
+     },
+     {
+      "name": "comments",
+      "type": {
+       "kind": "array",
+       "element": {
+        "kind": "record",
+        "properties": [
+         {
+          "name": "scope",
+          "type": {
+           "kind": "union",
+           "options": [
+            {
+             "kind": "literal",
+             "value": null
+            },
+            {
+             "kind": "scalar",
+             "of": "string",
+             "constraints": {
+              "format": "uri"
+             }
+            },
+            {
+             "kind": "literal",
+             "value": "uri"
+            }
+           ]
+          },
+          "required": false,
+          "about": "How to read the `id` — see [[core.lumen#Scope]], the decoder ring. Absent on the wire ≡ the `null` arm (local)."
+         },
+         {
+          "name": "id",
+          "type": {
+           "kind": "scalar",
+           "of": "string"
+          },
+          "required": true,
+          "about": "The id, relative to `scope` (or the absolute URI when `scope` is `\"uri\"`)."
+         },
+         {
+          "name": "rev",
+          "type": {
+           "kind": "scalar",
+           "of": "string"
+          },
+          "required": false,
+          "about": "The specific revision; absent ⇒ the current one."
+         }
+        ],
+        "open": false
+       }
+      },
+      "required": false
+     },
+     {
+      "name": "dependencies",
+      "type": {
+       "kind": "array",
+       "element": {
+        "kind": "record",
+        "properties": [
+         {
+          "name": "scope",
+          "type": {
+           "kind": "union",
+           "options": [
+            {
+             "kind": "literal",
+             "value": null
+            },
+            {
+             "kind": "scalar",
+             "of": "string",
+             "constraints": {
+              "format": "uri"
+             }
+            },
+            {
+             "kind": "literal",
+             "value": "uri"
+            }
+           ]
+          },
+          "required": false,
+          "about": "How to read the `id` — see [[core.lumen#Scope]], the decoder ring. Absent on the wire ≡ the `null` arm (local)."
+         },
+         {
+          "name": "id",
+          "type": {
+           "kind": "scalar",
+           "of": "string"
+          },
+          "required": true,
+          "about": "The id, relative to `scope` (or the absolute URI when `scope` is `\"uri\"`)."
+         },
+         {
+          "name": "rev",
+          "type": {
+           "kind": "scalar",
+           "of": "string"
+          },
+          "required": false,
+          "about": "The specific revision; absent ⇒ the current one."
+         }
+        ],
+        "open": false
+       }
+      },
+      "required": false
+     },
+     {
+      "name": "createdBy",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": false
+     },
+     {
+      "name": "updatedAt",
+      "type": {
+       "kind": "scalar",
+       "of": "string",
+       "constraints": {
+        "format": "date-time"
+       }
+      },
+      "required": false
+     },
+     {
+      "name": "closedBySession",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": false
+     },
+     {
+      "name": "arrivalSeq",
+      "type": {
+       "kind": "scalar",
+       "of": "integer"
+      },
+      "required": false
+     },
+     {
+      "name": "leaseExpiresAt",
+      "type": {
+       "kind": "scalar",
+       "of": "string",
+       "constraints": {
+        "format": "date-time"
+       }
+      },
+      "required": false
+     },
+     {
+      "name": "heartbeatAt",
+      "type": {
+       "kind": "scalar",
+       "of": "string",
+       "constraints": {
+        "format": "date-time"
+       }
+      },
+      "required": false
+     },
+     {
+      "name": "leaseGrantedNode",
+      "type": {
+       "kind": "scalar",
+       "of": "string"
+      },
+      "required": false
+     },
+     {
+      "name": "compactionLevel",
+      "type": {
+       "kind": "scalar",
+       "of": "integer"
+      },
+      "required": false
+     },
+     {
+      "name": "compactedAt",
+      "type": {
+       "kind": "scalar",
+       "of": "string",
+       "constraints": {
+        "format": "date-time"
+       }
+      },
+      "required": false
+     },
+     {
+      "name": "totalChildren",
+      "type": {
+       "kind": "scalar",
+       "of": "integer"
+      },
+      "required": false
+     },
+     {
+      "name": "closedChildren",
+      "type": {
+       "kind": "scalar",
+       "of": "integer"
+      },
+      "required": false
+     },
+     {
+      "name": "closeable",
+      "type": {
+       "kind": "scalar",
+       "of": "bool"
       },
       "required": false
      }

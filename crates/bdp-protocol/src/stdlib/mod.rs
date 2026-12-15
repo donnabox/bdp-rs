@@ -1,18 +1,6 @@
-//! asdesired's `stdlib/*` operations (gastownhall/bdp#871), served by this binding for EVERY scope.
-//!
-//! Each operation is composed from Core primitives the scope already has (`get`, `list`,
-//! `create`, `patch`, `delete`, `revisions`), so inmem, fs, pg, dolt, terminus, the as-built
-//! bridge, a remote and the GitHub head all answer it the same way. A scope that implements an
-//! operation itself DECLARES it (`BdpScope::operations`) and answers it through its own `call`, and
-//! the binding defers to that, so a backend can push a query down to its index. A remote declares
-//! nothing, so it is composed here over the upstream's primitives, and its lists open this
-//! binding's channels, which `pull` here reads.
-//!
-//! Where asdesired leaves an operation's meaning open, this module says so at the place it
-//! decides, and the decision is agreed with the bd serve side so the two services answer alike.
-//!
-//! The typed surface is [`args`]: one struct per operation, read from the `Request` with unknown
-//! arguments refused, so a parameter the spec renames fails a test here rather than being dropped.
+//! Operations from the proposed package, composed from advertised Core primitives.
+//! A native declaration takes precedence. List and versions return arrays.
+//! Core enumerate and revisions handle cursor-based paging separately.
 
 pub mod args;
 pub mod cond;
@@ -166,19 +154,15 @@ pub fn success(v: &Value) -> p::Outcome<p::CallValue, p::Refusal> {
 }
 
 /// Answer `member` over `scope`, every resource in its wire form against `base`.
-///
-/// `pager` cuts a list's first window from every value it holds, opening a Core channel when more
-/// remain, so the answer's `cursor` resumes through `pull` and a first answer carries `channel`.
 pub async fn answer<S: p::BdpScope>(
     scope: &S,
     base: &str,
-    pager: &(dyn Fn(Vec<Value>, Option<u32>) -> Value + Sync),
     member: &str,
     request: &[u8],
 ) -> Result<p::Outcome<p::CallValue, p::Refusal>, Fault> {
     let a = arguments(request)?;
     this_scope(a.get("scope"), base)?;
-    let ctx = ops::Ctx { scope, base, pager };
+    let ctx = ops::Ctx { scope, base };
     let v = match member {
         "stdlib/show" => ctx.show(args::parse(a)?).await?,
         "stdlib/list" => ctx.list(args::parse(a)?).await?,

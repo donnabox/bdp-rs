@@ -189,8 +189,9 @@ fn changefeed_paging_resumes_after_cursor() {
     assert_eq!(e1.iter().map(|e| sid(&e.subject)).collect::<Vec<_>>(), vec!["r0"]);
     assert_eq!(p1.protocol.head, Some(false));
 
-    // Page 2: resume after the sha cursor -> the remaining events, then head=true.
+    // Page 2: resume after the event ordinal -> the remaining events, then head=true.
     let cursor = p1.protocol.cursor.clone().expect("cursor");
+    assert_eq!(cursor.0.as_ref(), b"1");
     let p2 = block_on(s.changes(Page { after: Some(cursor), from: None, limit: Some(100) }, None, None)).unwrap();
     let e2 = p2.value.unwrap();
     assert_eq!(e2.iter().map(|e| sid(&e.subject)).collect::<Vec<_>>(), vec!["r1", "r2"]);

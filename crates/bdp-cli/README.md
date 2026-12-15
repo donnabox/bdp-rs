@@ -204,7 +204,7 @@ bdp put <id> --type issue/task [--body '{}'] [--metadata '{}'] [guards]
 bdp update <id> --patch '[{"op":"replace","path":"/body/status","value":"done"}]' [guards]
 bdp delete <id> --force [guards]
 bdp export [--where <filter-json>] [--revisions] [--limit N] [--scope-url <url>]
-bdp changes [--limit N]
+bdp changes [--after ORDINAL] [--limit N]
 bdp apply --file writes.json
 bdp walk <ref>
 bdp serve [--bind 127.0.0.1:8080] [--base-url <url>]
@@ -222,16 +222,24 @@ bdp list --where '[{"kind":"compare","field":["body","status"],"op":"eq","value"
 The first path segment names a root envelope member, so `["status"]` and `["body","status"]` are
 different paths and only one of them addresses the body.
 
-### `list` returns a page, not an array
+### Resource pages and change ordinals
+
+`bdp core list` and `bdp core revisions` return a resource page. In JSON mode
+a page with more results looks like this.
 
 ```json
-{ "items": [ { "id": {"id": "t1"}, "type": "issue/task", "body": {…} } ],
-  "cursor": "dDE", "head": false }
+{ "items": [ { "id": {"id": "t1"}, "type": "issue/task", "body": {} } ],
+  "cursor": "dDE" }
 ```
 
-`items` are full representations (`ResourcePage`, bdp#487). `head` is true only on the final page;
-`cursor` is what `--cursor` resumes after. To walk a scope: `--limit N`, then re-issue with
-`--cursor` until `head` is true.
+Repeat the same read with `--cursor dDE` or `--after dDE`. A missing cursor
+marks the final page. Keep the same selection. The page size may change.
+The projected `stdlib/list` and `stdlib/versions` operations return arrays.
+
+`bdp changes --after 42 --limit 20` reads up to 20 events with ordinals
+greater than 42. Resume from the last complete event's ordinal. The HTTP
+binding serves JSON Lines at `GET /-/changes` when advertised. It offers
+JSON replies for calls and does not advertise SSE.
 
 `apply`'s `--file` is a JSON array of wire Writes. It is **not** a protocol operation — `batch` is
 deferred, so this file shape is CLI-local and will change when the spec settles.

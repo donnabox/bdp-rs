@@ -170,7 +170,7 @@ fn matrix() -> Vec<Probe> {
 
         // The rows that must stay GREEN are as much the point as the refusals: a guard that broke
         // discovery or ordinary writes would trade one defect for a worse one.
-        p("GET", "/sys/changes", 200, None, "a READ under the reserved root is untouched"),
+        p("GET", "/-/changes", 200, None, "a READ under the reserved root is untouched"),
         pb("PUT", "/system/x", Some("application/json"), r#"{"type":"issue","body":{}}"#,
            200, None,
            "SEGMENT-BOUNDED, not a naive string prefix: `system/x` merely starts with the letters \

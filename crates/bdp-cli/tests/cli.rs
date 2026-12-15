@@ -348,7 +348,7 @@ fn list_where_takes_a_root_addressed_field_path() {
         Some(2),
         "both resources should list: {all:#}"
     );
-    assert!(all["head"].as_bool().unwrap_or(false), "an unlimited list is at the head: {all:#}");
+    assert!(all.get("head").is_none() && all.get("cursor").is_none());
     // ABSENT, not null. bdp#492 made `cursor?` optional with `required = ["items"]` and the
     // description "ABSENT once `head` is reached"; `Cursor` is still `type: "string"` with no null
     // member, so a present-but-null cursor does not validate. This asserted `is_null()` while the
@@ -405,11 +405,7 @@ fn list_pages_with_limit_and_cursor() {
         seen.push(items[0]["id"]["id"].as_str().expect("an id").to_string());
 
         let last = step == 2;
-        assert_eq!(
-            page["head"].as_bool(),
-            Some(last),
-            "step {step}: `head` marks only the final page: {page:#}"
-        );
+        assert_eq!(page.get("cursor").is_none(), last);
         cursor = page["cursor"].as_str().map(str::to_string);
         if !last {
             assert!(cursor.is_some(), "step {step}: a non-final page must hand back a cursor");
@@ -744,7 +740,7 @@ fn include_and_omit_project_client_side_and_id_type_survive() {
     // able to strip the cursor a caller needs to resume.
     let page = ok_json(&bdp(&store, &["list", "--omit", "/body/secret"]));
     assert!(page["items"][0]["body"].get("secret").is_none(), "per-item: {page:#}");
-    assert!(page.get("head").is_some(), "the page envelope survives: {page:#}");
+    assert!(page.get("head").is_none());
 }
 
 /// §5: `--select` is "shorthand that lowers to the above", so it must agree with the long flags.
@@ -1125,7 +1121,6 @@ fn an_unterminated_import_stream_is_refused_and_writes_nothing() {
 fn unoffered_primitives_exit_three_rather_than_pretending() {
     let store = store_dir("unoffered");
     for args in [
-        vec!["pull"],
         vec!["call", "op/x", "--arg", "a=1"],
     ] {
         let o = bdp(&store, &args);

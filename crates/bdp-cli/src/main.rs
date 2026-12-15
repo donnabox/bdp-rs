@@ -277,7 +277,7 @@ enum Cmd {
         /// resumes after it". This flag did not exist and `after` was hardcoded `None`, so a
         /// `--limit`ed walk could read page one and had no way to ask for page two — the stores
         /// have emitted a usable cursor since the `after` fix, and nothing on this side spent it.
-        #[arg(long)]
+        #[arg(long, alias = "after")]
         cursor: Option<String>,
         #[command(flatten)]
         read: ReadArgs,
@@ -375,7 +375,11 @@ enum Cmd {
         scope_url: Option<String>,
     },
     /// changes — the scope changefeed.
-    Changes { #[arg(long, short = 'n')] limit: Option<u32> },
+    Changes {
+        #[arg(long, short = 'n')] limit: Option<u32>,
+        /// Exclusive change ordinal.
+        #[arg(long)] after: Option<u64>,
+    },
     /// scope — the discovery document: the per-primitive set under `core` and the scope-wide
     /// traits (`revisionModel`, `idModel`) under `scope`. Worth reading first: it says whether a
     /// guard, a pinned read, or a 410-on-retired will be honored.
@@ -392,7 +396,7 @@ enum Cmd {
         #[arg(long, short = 'n')]
         limit: Option<u32>,
         /// Resume AFTER this cursor, as `list` does.
-        #[arg(long)]
+        #[arg(long, alias = "after")]
         cursor: Option<String>,
         #[command(flatten)]
         read: ReadArgs,
@@ -419,24 +423,6 @@ enum Cmd {
         /// Remap incoming ids under this id-root prefix.
         #[arg(long)]
         id_root: Option<String>,
-    },
-    /// pull — read one channel. With no argument this is the changefeed.
-    Pull {
-        /// The channel's resource id; defaults to the well-known changefeed.
-        channel: Option<String>,
-        #[arg(long, short = 'n')]
-        limit: Option<u32>,
-        /// How the channel is read: `page` (every scope offers it), `jsonl` or `sse`. A scope
-        /// that does not advertise the one asked for refuses it.
-        #[arg(long, value_enum, default_value = "page")]
-        transport: PullTransport,
-    },
-    /// push — append events to a sink channel.
-    Push {
-        channel: String,
-        /// The JSONL file of events to append (`-` reads stdin).
-        #[arg(long)]
-        file: String,
     },
     /// call — invoke an Operation bead.
     Call {
@@ -817,39 +803,15 @@ async fn run_cmd<S: BdpScope>(scope: &S, cmd: Cmd, store: &str, mode: OutputMode
                 Err(e) => Err(be(e)),
             }
         }
-        Cmd::Changes { limit } => {
-            let page = p::Page { after: None, from: None, limit };
-            match scope.changes(page.clone(), None, None).await {
-                // THE CHANGEFEED MOVED CAPABILITY NAMES, SO THE CLIENT NEGOTIATES INSTEAD OF
-                // ASSUMING. A scope that advertises `pull` rather than `changes` — every remote
-                // scope now does, since the wire has no `changes` key — answers `not_implemented`
-                // here, and the feed is reached through `pull` on the well-known channel. Without
-                // this arm `bd changes --store remote:` would have regressed into "unimplemented"
-                // against a peer whose changefeed works perfectly.
-                Ok(res) if res.not_implemented => {
-                    let channel = p::ResourceId::head(p::Scope::This, p::Id(p::CHANGEFEED_ID.into()));
-                    match scope.pull(&channel, page, None, None).await {
-                        Ok(res) if res.not_implemented => unimpl("changes/pull (changefeed)"),
-                        Ok(res) => {
-                            // `pull` hands back the channel's own element type as opaque bytes, so
-                            // these are re-parsed rather than re-encoded: the producer already
-                            // serialized them, and re-deriving the shape here would be a second
-                            // hand-written copy of it.
-                            let items = res.value.unwrap_or_default();
-                            let evs: Vec<serde_json::Value> = items
-                                .iter()
-                                .map(|r| serde_json::from_slice(&r.0))
-                                .collect::<Result<_, _>>()
-                                .map_err(|e| be(p::BdpError::Backend(format!("bad change event: {e}"))))?;
-                            print_value(mode, &evs)
-                        }
-                        Err(e) => Err(be(e)),
-                    }
-                }
+        Cmd::Changes { limit, after } => {
+            if limit == Some(0) { return Err(anyhow!("limit must be positive")); }
+            let after = after.map(|n| p::Cursor(n.to_string().into_bytes().into()));
+            let page = p::Page { after, from: None, limit };
+            match scope.change_log(page).await {
+                Ok(res) if res.not_implemented => unimpl("changes"),
                 Ok(res) => {
                     let evs = res.value.unwrap_or_default();
-                    let wire: Vec<wire::WireChangeEvent> =
-                        evs.iter().map(wire::WireChangeEvent::from_trait).collect();
+                    let wire: Vec<_> = evs.iter().map(|e| wire::change_value(e, None)).collect();
                     print_value(mode, &wire)
                 }
                 Err(e) => Err(be(e)),
@@ -964,60 +926,6 @@ async fn run_cmd<S: BdpScope>(scope: &S, cmd: Cmd, store: &str, mode: OutputMode
             };
             print_read(&out, mode)?;
             Ok(())
-        }
-        Cmd::Pull { channel, limit, transport } => {
-            check_pull_transport(scope, transport)?;
-            let channel = match channel {
-                Some(c) => rid_of(&c, None),
-                None => p::ResourceId::head(p::Scope::This, p::Id(p::CHANGEFEED_ID.into())),
-            };
-            let page = p::Page { after: None, from: None, limit };
-            match scope.pull(&channel, page, None, None).await {
-                Ok(res) if res.not_implemented => unimpl("pull"),
-                Ok(res) => {
-                    // The channel's element type is opaque here: the producer serialized these and
-                    // re-deriving their shape would be a second hand-written copy of it.
-                    for item in res.value.unwrap_or_default() {
-                        if mode == OutputMode::Text {
-                            print_read(&serde_json::from_slice(&item.0)?, mode)?;
-                        } else {
-                            println!("{}", String::from_utf8_lossy(&item.0));
-                        }
-                    }
-                    Ok(())
-                }
-                Err(e) => Err(be(e)),
-            }
-        }
-        Cmd::Push { channel, file } => {
-            let bytes = read_input(&file)?;
-            let mut events: Vec<p::PushEvent> = Vec::new();
-            for (i, line) in String::from_utf8_lossy(&bytes).lines().enumerate() {
-                let line = line.trim();
-                if line.is_empty() {
-                    continue;
-                }
-                serde_json::from_str::<serde_json::Value>(line)
-                    .map_err(|e| anyhow!("line {}: not JSON: {e}", i + 1))?;
-                events.push(p::PushEvent {
-                    body: p::RawJson(Bytes::from(line.as_bytes().to_vec())),
-                    ordinal: None,
-                });
-            }
-            if events.is_empty() {
-                return Err(anyhow!("`--file` held no events"));
-            }
-            match scope.push(&rid_of(&channel, None), &events).await {
-                Ok(res) if res.not_implemented => unimpl("push"),
-                Ok(res) => match res.value {
-                    Some(ack) => {
-                        print_read(&render_push_ack(&ack), mode)?;
-                        Ok(())
-                    }
-                    None => ok_null(),
-                },
-                Err(e) => Err(be(e)),
-            }
         }
         Cmd::Call { operation, args, json_args, principal, idempotency_key } => {
             let arguments = call_arguments(&args, &json_args)?;
@@ -1305,16 +1213,7 @@ fn print_refs(mode: OutputMode, refs: Vec<p::ResourceId>) -> Result<()> {
     print_value(mode, &w)
 }
 
-/// `list`'s output — `Page {items, cursor, head}`, which is what both the CLI design doc and the
-/// wire say a list read returns.
-///
-/// IT PRINTED A BARE ARRAY, and that dropped the two fields a caller needs to page: the cursor it
-/// must send back and the `head` that tells it to stop. The stores were computing both and the
-/// binding was serializing both; only this path threw them away, so `bd list --limit 2` looked
-/// like a complete answer and a script had nothing to loop on.
-///
-/// This builds the SAME `WirePage` the HTTP binding serializes, rather than a struct of its own,
-/// so the local and remote backends cannot print different shapes for one command.
+/// Render a ResourcePage the same way for direct and remote scopes.
 fn print_page(mode: OutputMode, reps: Vec<p::Resource>, meta: &p::ProtocolMeta) -> Result<()> {
     let page = wire::WirePage {
         items: reps.iter().map(wire::WireRep::from_trait).collect::<Vec<_>>(),
@@ -1322,10 +1221,6 @@ fn print_page(mode: OutputMode, reps: Vec<p::Resource>, meta: &p::ProtocolMeta) 
             .cursor
             .as_ref()
             .map(|c| bdp_protocol::http::b64url_encode(&c.0)),
-        channel: None,
-        // Absent ⇒ `true`: a scope that supplies no `head` emitted no cursor either, so there is
-        // nothing to resume from and the window is the whole answer.
-        head: Some(meta.head.unwrap_or(true)),
     };
     print_value(mode, &page)
 }
@@ -1423,32 +1318,6 @@ fn render_rid(r: &p::ResourceId) -> serde_json::Value {
 
 fn render_ordinal(o: &p::Ordinal) -> serde_json::Value {
     serde_json::json!(o.0)
-}
-
-fn render_push_result(r: &p::PushResult) -> serde_json::Value {
-    match r {
-        p::PushResult::Accepted { ordinal } => {
-            serde_json::json!({ "kind": "accepted", "ordinal": render_ordinal(ordinal) })
-        }
-        p::PushResult::Deduped { ordinal } => {
-            serde_json::json!({ "kind": "deduped", "ordinal": render_ordinal(ordinal) })
-        }
-        p::PushResult::Deferred => serde_json::json!({ "kind": "deferred" }),
-    }
-}
-
-fn render_push_ack(a: &p::PushAck) -> serde_json::Value {
-    let mut o = serde_json::Map::new();
-    o.insert("acceptedThrough".into(), render_ordinal(&a.accepted_through));
-    o.insert("credit".into(), serde_json::json!(a.credit));
-    if let Some(ra) = a.retry_after {
-        o.insert("retryAfter".into(), serde_json::json!(ra));
-    }
-    o.insert(
-        "results".into(),
-        serde_json::Value::Array(a.results.iter().map(render_push_result).collect()),
-    );
-    serde_json::Value::Object(o)
 }
 
 fn render_import_result(r: &p::ImportResult) -> serde_json::Value {
@@ -1684,30 +1553,6 @@ impl Projection {
 }
 
 /// Does this scope honour a selector on this read? §5: server-side iff advertised.
-/// `pull`'s `transport` (core.lumen#Transport). `page` is the floor. Another is refused here, as
-/// the scope itself would refuse it, when the scope does not advertise it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
-enum PullTransport {
-    Page,
-    Jsonl,
-    Sse,
-}
-
-fn check_pull_transport<S: BdpScope>(scope: &S, transport: PullTransport) -> Result<()> {
-    let (name, flag): (&str, fn(&p::PullCaps) -> bool) = match transport {
-        PullTransport::Page => return Ok(()),
-        PullTransport::Jsonl => ("jsonl", |c| c.jsonl),
-        PullTransport::Sse => ("sse", |c| c.sse),
-    };
-    let offered = scope.capabilities().iter().any(|c| matches!(c, p::PrimitiveCapabilities::Pull(x) if flag(x)));
-    if !offered {
-        return Err(be(p::BdpError::InvalidParameter {
-            param: "transport".into(),
-            detail: format!("this scope offers `pull` as `page` only: it does not advertise `{name}`"),
-        }));
-    }
-    Err(anyhow!("this scope offers `{name}`, but `bdp pull` reads `page` only so far"))
-}
 
 fn advertises_selector<S: BdpScope>(scope: &S, site: p::SelectorSite) -> bool {
     scope.capabilities().iter().any(|c| match (site, c) {
@@ -1805,14 +1650,14 @@ fn prune(target: &mut serde_json::Value, path: &str) {
 /// client ("The default output shaping below is always client-side").
 ///
 /// The order is chosen per object by its SHAPE, which is the same rule §5.1 renders by: a page is
-/// `items`/`cursor`/`head`, a representation is `id`/`type`/`body`/envelope, and anything else is
+/// `items`/`cursor`, a representation is `id`/`type`/`body`/envelope, and anything else is
 /// alphabetical so output stays deterministic. A body's internal order is the author's and is left
 /// alone.
 const REP_ORDER: &[&str] =
     &["id", "type", "body", "authority", "metadata", "provenance", "createdAt", "storageClass", "retired"];
 
 /// A page's own members, in reading order — the window first, then how to get more.
-const PAGE_ORDER: &[&str] = &["items", "cursor", "head"];
+const PAGE_ORDER: &[&str] = &["items", "cursor"];
 
 fn key_order(obj: &serde_json::Map<String, serde_json::Value>) -> Vec<String> {
     let preferred: &[&str] = if obj.contains_key("items") {
@@ -1914,7 +1759,7 @@ fn render_text(v: &serde_json::Value) -> String {
         }
         if rows.iter().all(|r| r["body"]["memberName"].is_string()) {
             let mut out = String::new();
-            for (kind, label) in [("beadtype", "BeadType"), ("operation", "Operation"), ("channel", "Channel")] {
+            for (kind, label) in [("beadtype", "BeadType"), ("operation", "Operation")] {
                 for row in rows.iter().filter(|r| match kind {
                     "beadtype" => r["type"].as_str().is_some_and(bdp_cli::project::is_bead_type),
                     _ => r["type"] == kind,
@@ -2019,14 +1864,8 @@ fn render_table(items: &[serde_json::Value], page: &serde_json::Value) -> String
         out.push_str(&line(row));
         out.push('\n');
     }
-    // The paging state, because a table that silently shows one window of many is a lie by
-    // omission — and `--cursor` is how the reader asks for the rest.
-    let head = page.get("head").and_then(|h| h.as_bool()).unwrap_or(true);
-    if !head {
-        match page.get("cursor").and_then(|c| c.as_str()) {
-            Some(c) => out.push_str(&format!("\n({} shown; more remain — --cursor {c})\n", rows.len())),
-            None => out.push_str(&format!("\n({} shown; more remain)\n", rows.len())),
-        }
+    if let Some(c) = page.get("cursor").and_then(|c| c.as_str()) {
+        out.push_str(&format!("\n({} shown, more remain — --cursor {c})\n", rows.len()));
     }
     out
 }
@@ -2110,15 +1949,13 @@ fn page_value(reps: Vec<p::Resource>, meta: &p::ProtocolMeta) -> Result<serde_js
     let page = wire::WirePage {
         items: reps.iter().map(wire::WireRep::from_trait).collect::<Vec<_>>(),
         cursor: meta.cursor.as_ref().map(|c| bdp_protocol::http::b64url_encode(&c.0)),
-        channel: None,
-        head: Some(meta.head.unwrap_or(true)),
     };
     Ok(serde_json::to_value(page)?)
 }
 
 /// Apply a client-side projection to every item of a page, leaving the envelope alone.
 ///
-/// `items`/`cursor`/`head` are the PAGE's members, not the resources' — §5 projects "the `rep`
+/// `items`/`cursor` are the PAGE's members, not the resources' — §5 projects "the `rep`
 /// before it is returned", so an `--omit /cursor` must not strip the caller's way of resuming.
 fn project_page(v: &mut serde_json::Value, pr: &Projection) {
     if pr.include.is_empty() && pr.omit.is_empty() {
