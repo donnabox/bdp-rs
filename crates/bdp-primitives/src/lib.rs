@@ -2467,3 +2467,37 @@ mod tests {
         );
     }
 }
+
+/// RC6 Request.arguments. Decode before a generic JSON map can discard repeated keys.
+pub fn named_arguments(bytes: &[u8]) -> Result<serde_json::Map<String, serde_json::Value>, BdpError> {
+    use serde::{de, Deserialize};
+    type Args = serde_json::Map<String, serde_json::Value>;
+    struct Names;
+    impl<'de> de::Visitor<'de> for Names {
+        type Value = Args;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a named argument object")
+        }
+        fn visit_map<A: de::MapAccess<'de>>(self, mut input: A) -> Result<Args, A::Error> {
+            let mut args = Args::new();
+            while let Some(key) = input.next_key::<String>()? {
+                if args.contains_key(&key) {
+                    return Err(de::Error::custom("duplicate argument name"));
+                }
+                args.insert(key, input.next_value()?);
+            }
+            Ok(args)
+        }
+    }
+    fn decode<'de, D: de::Deserializer<'de>>(d: D) -> Result<Args, D::Error> {
+        d.deserialize_map(Names)
+    }
+    #[derive(Deserialize)]
+    struct Envelope {
+        #[serde(deserialize_with = "decode")]
+        arguments: Args,
+    }
+    serde_json::from_slice::<Envelope>(bytes)
+        .map(|v| v.arguments)
+        .map_err(|e| BdpError::Unprocessable(e.to_string()))
+}

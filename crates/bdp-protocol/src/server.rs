@@ -259,9 +259,7 @@ impl<S: BdpScope> Server<S> {
         let Some(obj) = body.as_object() else {
             return malformed("call body must be a `Request` object");
         };
-        if !obj.get("arguments").is_some_and(|a| a.is_array()) {
-            return malformed("`Request.arguments` is required and must be an array");
-        }
+        if let Err(e) = p::named_arguments(&req.body) { return problem_response(&e); }
         if !obj.get("idempotencyKey").is_some_and(|k| k.is_string()) {
             return malformed("`Request.idempotencyKey` is required and must be a string");
         }
@@ -294,9 +292,7 @@ impl<S: BdpScope> Server<S> {
                 if self.scope.forwards_calls() {
                     // Let the upstream log its own dispatch. The scope was resolved above.
                     let mut forwarded = body.clone();
-                    for arg in forwarded["arguments"].as_array_mut().unwrap() {
-                        if arg["name"] == "scope" { arg["value"] = serde_json::Value::Null; }
-                    }
+                    forwarded["arguments"].as_object_mut().unwrap().remove("scope");
                     let bytes = serde_json::to_vec(&forwarded).unwrap();
                     return match self.scope_call(&crate::stdlib::address(member), &bytes).await {
                         Ok(reply) => self.reply(reply, caused_by),

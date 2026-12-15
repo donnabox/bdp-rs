@@ -10,21 +10,18 @@ pub(super) fn bad(param: &str, detail: &str) -> BdpError {
 
 // Validate the wire call against the very same declaration used for reflection.
 pub(super) fn bind(op: &OperationDecl, request: &Request) -> Result<Args, BdpError> {
-    let req: Value = serde_json::from_slice(&request.0 .0).map_err(|_| bad("arguments", "invalid JSON"))?;
-    let mut args = Args::new();
-    for arg in req["arguments"].as_array().ok_or_else(|| bad("arguments", "expected an array"))? {
-        let name = arg["name"].as_str().ok_or_else(|| bad("arguments", "missing name"))?;
+    let args = bdp_primitives::named_arguments(&request.0 .0)?;
+    for (key, value) in &args {
+        let name = key.as_str();
         let p = op.parameters.iter().find(|p| p.name == name).ok_or_else(|| bad(name, "unknown argument"))?;
         let ty: Value = serde_json::from_slice(&p.ty.0).expect("generated type");
-        let value = &arg["value"];
+
         match ty["of"].as_str() {
             Some("integer") if value.as_u64().is_some_and(|n| n > 0 || matches!(name, "days" | "limit")) => {}
             Some("string") if value.as_str().is_some_and(|s| !s.trim().is_empty()) => {}
             _ => return Err(bad(name, "invalid argument value or type")),
         }
-        if args.insert(name.into(), value.clone()).is_some() {
-            return Err(bad(name, "repeated argument"));
-        }
+
     }
     for p in &op.parameters {
         if p.required == Some(true) && !args.contains_key(&p.name) {

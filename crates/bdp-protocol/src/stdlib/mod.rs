@@ -116,19 +116,9 @@ impl From<p::BdpError> for Fault {
     }
 }
 
-/// A `Request`'s `arguments` (`[{ name, value }]`) as one object, each name at most once.
+/// Decode before binding to the member's signature.
 pub fn arguments(request: &[u8]) -> Result<Map<String, Value>, Fault> {
-    let body: Value =
-        serde_json::from_slice(request).map_err(|e| Fault::param("arguments", format!("not JSON: {e}")))?;
-    let mut out = Map::new();
-    for a in body.get("arguments").and_then(Value::as_array).into_iter().flatten() {
-        let name = a.get("name").and_then(Value::as_str).ok_or_else(|| Fault::param("arguments", "an argument has no `name`"))?;
-        let value = a.get("value").cloned().unwrap_or(Value::Null);
-        if out.insert(name.to_string(), value).is_some() {
-            return Err(Fault::param(name, "given more than once"));
-        }
-    }
-    Ok(out)
+    p::named_arguments(request).map_err(|e| Fault(Box::new(e)))
 }
 
 /// A `scope` argument must name the scope the call was sent to (asdesired "How a service answers

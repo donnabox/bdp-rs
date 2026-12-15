@@ -1,7 +1,7 @@
 # Generated BeadSchema declarations
 
 The proposed package's `stdlib/*` operations (gastownhall/bdp at
-`91789a66d6733bd6d9cd85dac7bff139205b062e`), lowered from
+`334454a4fbece71f7b3c6ec14532acecd91de4b7`), lowered from
 `specs/generated/callables/proposed.callables.json` to the member beads `stdlib/reflect` answers,
 by `scripts/asdesired-fixture/gen.py`. `scripts/asdesired-fixture/sync.sh <bdp checkout> <commit>`
 regenerates `members.json` and `authority.json` alongside the CLI fixtures.

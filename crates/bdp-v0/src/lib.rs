@@ -151,7 +151,7 @@ fn json_kind(v: &serde_json::Value) -> &'static str {
 }
 
 /// S2. Build the v0 request for `op` from `call` arguments (core.lumen#Request's
-/// `[ { name, value } ]`).
+/// `named arguments object`).
 ///
 /// Every failure here is a PRE-dispatch `invalid-parameter`: the request never reaches bd.
 /// * a name the operation does not declare (bd's bodies are `additionalProperties: false`, and an
@@ -239,20 +239,7 @@ pub fn parse_request(request: &Request) -> Result<Vec<(String, serde_json::Value
     if v.get("async").and_then(serde_json::Value::as_bool) == Some(true) {
         return Err(bad("async", "this service has no asynchronous call"));
     }
-    let args = match v.get("arguments") {
-        None | Some(serde_json::Value::Null) => return Ok(Vec::new()),
-        Some(serde_json::Value::Array(a)) => a,
-        Some(_) => return Err(BdpError::Unprocessable("Request.arguments is not an array".into())),
-    };
-    args.iter()
-        .map(|a| {
-            let name = a
-                .get("name")
-                .and_then(serde_json::Value::as_str)
-                .ok_or_else(|| BdpError::Unprocessable("an argument has no string `name`".into()))?;
-            Ok((name.to_string(), a.get("value").cloned().unwrap_or(serde_json::Value::Null)))
-        })
-        .collect()
+    Ok(bdp_primitives::named_arguments(&request.0 .0)?.into_iter().collect())
 }
 
 // ---- S3: HTTP → Outcome --------------------------------------------------------------------

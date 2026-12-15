@@ -52,7 +52,7 @@ async fn get_json(host: &str, target: &str) -> Value {
     serde_json::from_slice(&resp.body).unwrap()
 }
 
-const REQ: &str = r#"{"arguments":[{"name":"a","value":1}],"idempotencyKey":"k1"}"#;
+const REQ: &str = r#"{"arguments":{"a":1},"idempotencyKey":"k1"}"#;
 
 fn request(v: Value) -> p::Request {
     p::Request(p::RawJson(Bytes::from(serde_json::to_vec(&v).unwrap())))
@@ -110,7 +110,7 @@ async fn the_wire_answers_each_outcome_arm_at_cores_aligned_status() {
         let (_, v) = post(
             &h,
             "/echo/x/-/call",
-            r#"{"arguments":[],"idempotencyKey":"k2","causedBy":"cause-from-caller"}"#,
+            r#"{"arguments":{},"idempotencyKey":"k2","causedBy":"cause-from-caller"}"#,
         )
         .await;
         assert_eq!(v["cause"], "cause-from-caller");
@@ -126,7 +126,7 @@ async fn the_wire_answers_each_outcome_arm_at_cores_aligned_status() {
 #[tokio::test]
 async fn a_pre_dispatch_failure_is_a_bare_problem_with_no_outcome() {
     with_server(EchoScope, |h| async move {
-        let cases: [(&str, &str, u16, &str); 6] = [
+        let cases: [(&str, &str, u16, &str); 9] = [
             // the scope's own Err — an operation it does not have
             ("/nope/x/-/call", REQ, 404, "resource-not-found"),
             // not JSON / not an object
@@ -134,9 +134,12 @@ async fn a_pre_dispatch_failure_is_a_bare_problem_with_no_outcome() {
             ("/echo/x/-/call", "[]", 400, "malformed-request"),
             // core.lumen#Request: `arguments` and `idempotencyKey` are REQUIRED
             ("/echo/x/-/call", r#"{"idempotencyKey":"k"}"#, 400, "malformed-request"),
-            ("/echo/x/-/call", r#"{"arguments":[]}"#, 400, "malformed-request"),
+            ("/echo/x/-/call", r#"{"arguments":{}}"#, 400, "malformed-request"),
+            ("/echo/x/-/call", r#"{"arguments":[],"idempotencyKey":"k"}"#, 400, "malformed-request"),
+            ("/echo/x/-/call", r#"{"arguments":{"id":1,"\u0069d":2},"idempotencyKey":"k"}"#, 400, "malformed-request"),
+            ("/echo/x/-/call", r#"{"arguments":{},"arguments":{},"idempotencyKey":"k"}"#, 400, "malformed-request"),
             // core.lumen#CallCaps: async asked of a scope advertising `async: false`
-            ("/echo/x/-/call", r#"{"arguments":[],"idempotencyKey":"k","async":true}"#, 400, "invalid-parameter"),
+            ("/echo/x/-/call", r#"{"arguments":{},"idempotencyKey":"k","async":true}"#, 400, "invalid-parameter"),
         ];
         for (target, body, want_st, want_code) in cases {
             let (st, v) = post(&h, target, body).await;
@@ -182,7 +185,7 @@ async fn remote_scope_round_trips_every_arm() {
             remote.capabilities().iter().any(|c| matches!(c, p::PrimitiveCapabilities::Call(_))),
             "RemoteScope re-advertises the call it forwards"
         );
-        let sent = json!({"arguments":[{"name":"a","value":1}],"idempotencyKey":"k1"});
+        let sent = json!({"arguments":{"a":1},"idempotencyKey":"k1"});
 
         let r = remote.call(&op("echo/x"), request(sent.clone())).await.unwrap();
         let reply = r.value.unwrap();
@@ -221,7 +224,7 @@ async fn remote_scope_round_trips_every_arm() {
             Err(p::BdpError::Upstream { status: 404, code: "resource-not-found", .. }) => {}
             other => panic!("expected a bare 404 Problem, got {other:?}"),
         }
-        match remote.call(&op("echo/x"), request(json!({"arguments":[]}))).await {
+        match remote.call(&op("echo/x"), request(json!({"arguments":{}}))).await {
             Err(p::BdpError::Upstream { status: 400, code: "malformed-request", .. }) => {}
             other => panic!("expected a bare 400 Problem, got {other:?}"),
         }
@@ -239,7 +242,7 @@ async fn remote_scope_maps_an_unresolvable_call_op_to_not_found() {
         // `BdpError::Upstream`, preserving the status and Core code verbatim — an answer, not the
         // not-implemented signal (core.lumen#call dispatch rule).
         let remote = RemoteScope::connect(h).await.expect("connect");
-        let r = remote.call(&op("echo/x"), request(json!({"arguments":[],"idempotencyKey":"k"}))).await;
+        let r = remote.call(&op("echo/x"), request(json!({"arguments":{},"idempotencyKey":"k"}))).await;
         assert!(
             matches!(r, Err(p::BdpError::Upstream { status: 404, code: "resource-not-found", .. })),
             "unresolvable call op must fault 404 resource-not-found, got {r:?}"
@@ -282,7 +285,7 @@ async fn a_v0_fault_keeps_its_v0_member_through_serve_and_remote_scope() {
     let scope = bdp_v0::V0Scope::new(&bd).expect("V0Scope");
     with_server(scope, |h| async move {
         // On the wire: the Reply's fault carries `v0` verbatim.
-        let body = r#"{"arguments":[{"name":"id","value":"bd-zzz"}],"idempotencyKey":"k"}"#;
+        let body = r#"{"arguments":{"id":"bd-zzz"},"idempotencyKey":"k"}"#;
         let (st, v) = post(&h, "/sys/packages/asbuilt/getIssue/-/call", body).await;
         assert_eq!(st, 404, "{v}");
         assert_eq!(v["outcome"]["kind"], "fault", "{v}");
@@ -293,7 +296,7 @@ async fn a_v0_fault_keeps_its_v0_member_through_serve_and_remote_scope() {
         // Through RemoteScope: still there.
         let remote = RemoteScope::connect(h).await.expect("connect");
         let r = remote
-            .call(&op("sys/packages/asbuilt/getIssue"), request(json!({"arguments":[{"name":"id","value":"bd-zzz"}],"idempotencyKey":"k"})))
+            .call(&op("sys/packages/asbuilt/getIssue"), request(json!({"arguments":{"id":"bd-zzz"},"idempotencyKey":"k"})))
             .await
             .expect("dispatched");
         match r.value.unwrap().outcome {
@@ -318,7 +321,7 @@ async fn remote_scope_does_not_rebuild_a_non_core_code_as_upstream() {
         vec![p::PrimitiveCapabilities::Call(p::CallCaps {})],
         EchoScope.scope_capabilities(),
     );
-    match remote.call(&op("x"), request(json!({"arguments":[],"idempotencyKey":"k"}))).await {
+    match remote.call(&op("x"), request(json!({"arguments":{},"idempotencyKey":"k"}))).await {
         Err(p::BdpError::Backend(m)) => assert!(m.contains("callable-not-found"), "{m}"),
         other => panic!("expected Backend, got {other:?}"),
     }

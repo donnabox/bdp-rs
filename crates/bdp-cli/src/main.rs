@@ -1370,20 +1370,20 @@ fn render_import_ack(a: &p::ImportAck) -> serde_json::Value {
 
 /// A call's arguments. The flag says the type, so nothing is guessed from how a value looks
 /// (gastownhall/bdp#677) and the call is one request: `--arg` is a string, `--arg-json` is JSON.
-fn call_arguments(text: &[String], json: &[String]) -> Result<Vec<serde_json::Value>> {
+fn call_arguments(text: &[String], json: &[String]) -> Result<serde_json::Map<String, serde_json::Value>> {
     fn split<'a>(flag: &str, a: &'a str) -> Result<(&'a str, &'a str)> {
         a.split_once('=').ok_or_else(|| anyhow!("`{flag}` takes `name=value`, got `{a}`"))
     }
-    let mut arguments = Vec::new();
+    let mut arguments = serde_json::Map::new();
     for a in text {
         let (name, value) = split("--arg", a)?;
-        arguments.push(serde_json::json!({ "name": name, "value": value }));
+        if arguments.insert(name.into(), serde_json::Value::from(value)).is_some() { anyhow::bail!("duplicate argument {name}"); }
     }
     for a in json {
         let (name, raw) = split("--arg-json", a)?;
         let value: serde_json::Value = serde_json::from_str(raw)
             .map_err(|e| anyhow!("`--arg-json {name}`: `{raw}` is not JSON ({e})"))?;
-        arguments.push(serde_json::json!({ "name": name, "value": value }));
+        if arguments.insert(name.into(), serde_json::Value::from(value)).is_some() { anyhow::bail!("duplicate argument {name}"); }
     }
     Ok(arguments)
 }

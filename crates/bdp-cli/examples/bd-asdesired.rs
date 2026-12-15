@@ -142,7 +142,7 @@ mod tests {
         assert_eq!(members[1]["metadata"]["playground"]["previewOnly"], true);
         let scope = Packages { declarations: MembersScope::from_members(&members), upstream, base, previews };
         let id = |path: &str| ResourceId::head(Scope::This, Id(path.into()));
-        let request = || Request(RawJson(bytes::Bytes::from_static(br#"{"arguments":[],"idempotencyKey":"test"}"#)));
+        let request = || Request(RawJson(bytes::Bytes::from_static(br#"{"arguments":{},"idempotencyKey":"test"}"#)));
         let reply = scope.call(&id("sys/packages/p/b"), request()).await.unwrap().value.unwrap();
         let Outcome::Ok(CallValue::Reply(Reply(raw))) = reply.outcome else { panic!("missing preview") };
         let result: serde_json::Value = serde_json::from_slice(&raw.0).unwrap();

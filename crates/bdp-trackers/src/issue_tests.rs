@@ -71,11 +71,10 @@ impl Details for Source {
 
 impl Tracker<Source> {
     async fn run(&self, name: &str, args: Value) -> Value {
-        let parameters: Vec<Value> =
-            args.as_object().unwrap().iter().map(|(k, v)| json!({"name":k,"value":v})).collect();
+
         self.invoke(
             &local(&format!("sys/packages/{}/{name}", self.package)),
-            Request(raw(&json!({"arguments":parameters}))),
+            Request(raw(&json!({"arguments":args}))),
         )
         .await
         .unwrap()
@@ -131,11 +130,11 @@ async fn linear_distinguishes_backlog_started_snoozed_and_done() {
 async fn malformed_calls_are_refused_before_source_access() {
     let tracker = Tracker::github(Source(vec![]));
     for args in [
-        json!([]),
-        json!([{"name":"unknown","value":1}]),
-        json!([{"name":"text","value":true}]),
-        json!([{"name":"text","value":"x"},{"name":"text","value":"y"}]),
-        json!([{"name":"text","value":"x"},{"name":"limit","value":-2}]),
+        json!({}),
+        json!({"unknown":1}),
+        json!({"text":true}),
+        json!({"text":null}),
+        json!({"text":"x","limit":-2}),
     ] {
         let result =
             tracker.invoke(&local("sys/packages/github/search"), Request(raw(&json!({"arguments":args})))).await;

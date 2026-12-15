@@ -277,6 +277,8 @@ name = "bdp-primitives"
 version = "0.0.0"
 dependencies = [
  "bytes",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -109,7 +109,7 @@ fn check_corpus(name: &str, prefix: &[&str]) {
     std::fs::write(&graph, r#"{"nodes":[],"edges":[]}"#).unwrap();
     let echo = ok_json(&run(&["create".into(), "--graph".into(), graph.display().to_string()]), "graph");
     assert_eq!(echo["operation"], "sys/packages/stdlib/createGraph");
-    assert_eq!(echo["request"]["arguments"], json!([{"name":"plan","value":{"nodes":[],"edges":[]}}]));
+    assert_eq!(echo["request"]["arguments"], json!({"plan":{"nodes":[],"edges":[]}}));
 
     let signed = ok_json(&run(&["comment".into(), "bd-1".into(), "hello".into(), "--principal".into(), "urn:test".into()]), "comment");
     assert_eq!(signed["request"]["provenance"], json!({"principals":[{"id":"urn:test"}]}));
@@ -149,8 +149,7 @@ fn check_corpus(name: &str, prefix: &[&str]) {
             }
         } else {
             let echo = ok_json(&out, &key);
-            let args: Map<String, Value> = echo["request"]["arguments"].as_array().unwrap().iter()
-                .map(|a| (a["name"].as_str().unwrap().to_string(), a["value"].clone())).collect();
+            let args: Map<String, Value> = echo["request"]["arguments"].as_object().unwrap().clone();
             let arrived = Value::Object(args);
             if wants_refusal {
                 Some(format!("called {} instead of refusing", echo["operation"]))
@@ -266,7 +265,7 @@ fn reconnect_changes_projected_commands_and_dispatches_to_the_declared_address()
     assert_eq!(types.as_array().unwrap().len(), 1);
     let result = ok_json(&bdp(&home, &["probe".into(), "--verbose".into()]), "probe");
     assert_eq!(result["operation"], "sys/packages/demo/lookup");
-    assert_eq!(result["request"]["arguments"], json!([{"name":"verbose","value":true}]));
+    assert_eq!(result["request"]["arguments"], json!({"verbose":true}));
 
     let other = serve(bdp_inmem::InMemScope::new("other"));
     ok_json(&bdp(&home, &["connect".into(), other]), "reconnect");

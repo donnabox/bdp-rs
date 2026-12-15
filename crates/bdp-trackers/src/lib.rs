@@ -178,10 +178,10 @@ mod tests {
                 let schema: Value = serde_json::from_slice(&t.body_schema.0).unwrap();
                 assert!(schema["properties"].as_array().unwrap().iter().any(|f| f["name"] == "title"));
             }
-            let req = |v| Request(raw(&json!({"arguments":[{"name":arg,"value":v}]})));
+            let req = |v| Request(raw(&json!({"arguments":{arg:v}})));
             assert!(issues::bind(&lookup, &req(good)).is_ok());
             assert!(issues::bind(&lookup, &req(bad)).is_err());
-            assert!(issues::bind(&lookup, &Request(raw(&json!({"arguments":[]})))).is_err());
+            assert!(issues::bind(&lookup, &Request(raw(&json!({"arguments":{}})))).is_err());
         }
     }
 
@@ -210,7 +210,7 @@ mod tests {
     #[tokio::test]
     async fn native_lookup_uses_the_bound_scope_and_refuses_unrelated_operations() {
         let tracker = Tracker::github(bdp_inmem::InMemScope::new("test"));
-        let req = Request(raw(&json!({"arguments":[{"name":"issue_number","value":42}]})));
+        let req = Request(raw(&json!({"arguments":{"issue_number":42}})));
         let rid = |id: &str| ResourceId::head(Scope::This, Id(id.into()));
         for (op, expected) in [("sys/packages/github/getIssue", "42"), ("other", "other")] {
             match tracker.call(&rid(op), req.clone()).await {
