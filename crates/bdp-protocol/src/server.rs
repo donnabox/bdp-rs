@@ -166,7 +166,15 @@ impl<S: BdpScope> Server<S> {
     /// Route one request and encode the outcome. Routing goes through `route::parse` on the RAW
     /// path, because the action fence is matched pre-decode.
     pub async fn handle(&self, req: HttpRequest) -> HttpResponse {
-        match crate::route::parse(&req.method, &req.raw_path) {
+        let route = crate::route::parse(&req.method, &req.raw_path);
+        if matches!(route, Route::Create | Route::Put(_) | Route::Patch(_) | Route::Delete(_)) {
+            if let Some(header) = req.header("bdp-provenance") {
+                if !serde_json::from_str(header).is_ok_and(|v| caller_provenance(&v)) {
+                    return bad_param("BDP-Provenance", "expected caller provenance");
+                }
+            }
+        }
+        match route {
             // ---- the discovery floor ----
             Route::ServiceDescriptor => self.do_descriptor(&req),
             Route::Capabilities => self.do_capabilities(&req),
@@ -263,16 +271,19 @@ impl<S: BdpScope> Server<S> {
         if !obj.get("idempotencyKey").is_some_and(|k| k.is_string()) {
             return malformed("`Request.idempotencyKey` is required and must be a string");
         }
-        // Core has no asynchronous call. One asked for anyway is refused: running it
-        // synchronously would hand the caller something it did not ask for. `async: false` is
-        // what older clients send, and means what happens.
-        if obj.get("async").and_then(serde_json::Value::as_bool) == Some(true)
-            || req.query.get("mode").is_some_and(|m| m != "sync")
-        {
-            return problem_response(&p::BdpError::InvalidParameter {
-                param: "mode".into(),
-                detail: "this service has no asynchronous call".into(),
-            });
+        for (field, value) in obj {
+            let valid = match field.as_str() {
+                "arguments" => true, // already checked with duplicate detection
+                "idempotencyKey" => value.as_str().is_some_and(valid_key),
+                "causedBy" | "calledBy" => value.is_string(),
+                "metadata" => value.is_object(),
+                "provenance" => caller_provenance(value),
+                _ => false,
+            };
+            if !valid { return bad_param(field, "invalid or unknown Request field"); }
+        }
+        if req.query.get("mode").is_some_and(|m| m != "sync") {
+            return bad_param("mode", "this service has no asynchronous call");
         }
         let caused_by = obj.get("causedBy").and_then(serde_json::Value::as_str).map(str::to_string);
 
@@ -1930,6 +1941,28 @@ fn reject_undefined_envelope_members(raw: &[u8]) -> Option<HttpResponse> {
         }
     }
     None
+}
+
+fn caller_provenance(value: &serde_json::Value) -> bool {
+    let Some(obj) = value.as_object() else { return false };
+    obj.iter().all(|(name, v)| match name.as_str() {
+        "metadata" => v.is_object(),
+        "message" => v.is_string(),
+        "principals" => v.as_array().is_some_and(|items| items.iter().all(|item| {
+            let Some(fields) = item.as_object() else { return false };
+            fields.contains_key("id") && fields.iter().all(|(key, val)| match key.as_str() {
+                "id" => val.as_str().is_some_and(|s| !s.chars().any(char::is_whitespace) && url::Url::parse(s).is_ok()),
+                "displayName" => val.is_string(),
+                "roles" => val.as_array().is_some_and(|a| a.iter().all(|r| r.is_string())),
+                _ => false,
+            })
+        })),
+        _ => false,
+    })
+}
+
+fn valid_key(key: &str) -> bool {
+    (1..=256).contains(&key.len()) && key.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
 }
 
 fn bad_param(name: &str, detail: &str) -> HttpResponse {

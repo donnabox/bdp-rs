@@ -326,3 +326,28 @@ async fn remote_scope_does_not_rebuild_a_non_core_code_as_upstream() {
         other => panic!("expected Backend, got {other:?}"),
     }
 }
+
+#[tokio::test]
+async fn caller_cannot_supply_service_provenance_or_malformed_correlation() {
+    with_server(EchoScope, |h| async move {
+        let path = "/sys/packages/stdlib/reflect/-/call";
+        for invalid in [
+            json!({"provenance":{"committedAt":"2020-03-01T00:00:00Z"}}),
+            json!({"provenance":{"principals":[{"id":"urn:test","basis":"writer-supplied"}]}}),
+            json!({"provenance":{"principals":[{"id":"urn:test","authority":"urn:service"}]}}),
+            json!({"provenance":{"principals":[{"id":"relative"}]}}),
+            json!({"provenance":{"principals":[{"id":"urn:test","roles":[42]}]}}),
+            json!({"idempotencyKey":""}), json!({"idempotencyKey":"a".repeat(257)}),
+            json!({"idempotencyKey":"a.b"}), json!({"calledBy":42}), json!({"causedBy":null}),
+            json!({"metadata":[]}), json!({"extra":true}),
+        ] {
+            let mut body = json!({"arguments":{},"idempotencyKey":"t"});
+            body.as_object_mut().unwrap().extend(invalid.as_object().unwrap().clone());
+            let (status, v) = post(&h, path, &body.to_string()).await;
+            assert_eq!((status, v["code"].as_str()), (400, Some("invalid-parameter")), "{body}: {v}");
+        }
+        let valid = json!({"arguments":{},"idempotencyKey":"k_1-2","metadata":{"extra":true},
+            "provenance":{"principals":[{"id":"urn:test","roles":["initiator"]}],"message":"test"}});
+        assert_eq!(post(&h, path, &valid.to_string()).await.0, 200);
+    }).await;
+}
