@@ -1,9 +1,5 @@
-//! asdesired's `stdlib/*` (gastownhall/bdp#871), answered by the binding over every provider that
-//! runs in-process here: inmem, fs, and a remote whose upstream is inmem. Each is served, the real
-//! `bdp` connects to it, and every case runs through `bdp call`, so this is the wire a client sees.
-//!
-//! pg, dolt, terminus and the as-built bridge need a running service and are not driven here; the
-//! binding answers them the same way, from the same primitives.
+//! Exercise the proposed stdlib through the real client and HTTP service.
+//! Set BDP_PG to include a fresh PostgreSQL scope in this test.
 
 use std::path::PathBuf;
 use std::process::{Command, Output};
@@ -125,6 +121,22 @@ fn exercise(name: &str, url: &str) {
     }
 
     assert_eq!(projected(&["count"]), json!({"total":4}));
+    let log = c.run(&["changes"]);
+    assert!(log.status.success(), "{}", String::from_utf8_lossy(&log.stderr));
+    let records: Vec<Value> = serde_json::from_slice(&log.stdout).unwrap();
+    assert_eq!(records.len(), 12, "{name}: four framed creates, no read frames");
+    for (i, triple) in records.chunks_exact(3).enumerate() {
+        assert_eq!(triple[0]["kind"], "call-enter");
+        assert_eq!(triple[0]["operation"]["id"], "sys/packages/stdlib/create");
+        assert_eq!(triple[1]["kind"], "created");
+        assert_eq!(triple[2]["kind"], "call-leave");
+        assert_eq!(triple[2]["outcome"]["value"]["id"]["id"], ids[i]);
+        assert_eq!(triple[2]["callId"], triple[0]["callId"]);
+    }
+    let first = records[0]["ordinal"].to_string();
+    let resume = c.run(&["changes", "--after", &first, "--limit", "2"]);
+    let rest: Vec<Value> = serde_json::from_slice(&resume.stdout).unwrap();
+    assert_eq!(rest, records[1..3]);
     assert_eq!(projected(&["list", "-n", "2"]).as_array().unwrap().len(), 2);
     assert_eq!(projected(&["view", &ids[0]])["found"][0]["resource"]["body"]["title"], "a");
     assert_eq!(projected(&["core", "show", &ids[0]])["body"]["title"], "a");
@@ -187,11 +199,20 @@ fn exercise(name: &str, url: &str) {
     assert_eq!(del[0]["status"], "deleted", "{name}: {del}");
     assert_eq!(del[1]["status"], "not-found", "{name}: {del}");
     assert_eq!(c.ok("stdlib/count", &[])["total"], 3, "{name}");
+    let history = c.run(&["changes", "--after", &records[11]["ordinal"].to_string()]);
+    let entries: Vec<Value> = serde_json::from_slice(&history.stdout).unwrap();
+    let kinds: Vec<_> = entries.iter().map(|e| e["kind"].as_str().unwrap()).collect();
+    assert_eq!(kinds, [
+        "call-enter", "updated", "call-leave",
+        "call-enter", "call-leave", // blocked update
+        "call-enter", "call-leave", // dry run
+        "call-enter", "deleted", "call-leave",
+    ]);
 
     let page = c.ok("stdlib/list", &[("limit", json!(1)), ("sort", json!([{ "field": ["body", "title"] }]))]);
     assert_eq!(page.as_array().unwrap().len(), 1, "{name}: {page}");
     assert_eq!(page[0]["body"]["title"], "a", "{name}: {page}");
-    assert!(page.get("channel").is_none());
+
     let all = c.ok("stdlib/list", &[]);
     assert_eq!(all.as_array().unwrap().len(), 3);
 
@@ -218,6 +239,23 @@ fn exercise(name: &str, url: &str) {
     // `current` needs the issue package, which no provider here hosts.
     let cur = c.call("stdlib/show", &[("current", json!(true))]);
     assert!(cur.to_string().contains("needs the issue package"), "{name}: {cur}");
+}
+
+#[test]
+fn stdlib_over_postgres() {
+    let Ok(conn) = std::env::var("BDP_PG") else { return };
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async move {
+            let name = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+            let pg = bdp_postgres::PgScope::connect(&conn, format!("stdlib-{name}")).await.unwrap();
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            tx.send(format!("http://{}", listener.local_addr().unwrap())).unwrap();
+            let _ = Server::new(pg).serve(listener).await;
+        });
+    });
+    exercise("pg", &rx.recv().unwrap());
 }
 
 #[test]

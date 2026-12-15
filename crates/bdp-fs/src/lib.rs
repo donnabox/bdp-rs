@@ -520,6 +520,15 @@ impl BdpScope for FsScope {
                 detail: "this changefeed does not support `where`; re-send without it".into(),
             });
         }
+        Ok(self.change_log(page).await?.resource_events())
+    }
+
+    async fn append_call_frame(&self, fields: RawJson) -> Result<(), BdpError> {
+        self.lock().append_frame(&fields)
+    }
+
+    async fn change_log(&self, page: Page) -> Result<BdpResult<Vec<ChangeRecord>>, BdpError> {
+        page.positive_limit()?;
         let (events, cursor, head) = self.lock().changes(&page)?;
         let mut out = BdpResult::ok(events);
         out.protocol.cursor = cursor;

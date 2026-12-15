@@ -256,6 +256,12 @@ async fn main() -> ExitCode {
     println!("advertised: {}", advertised.join(" "));
     println!();
 
+    if advertised.iter().any(|a| a == "call") {
+        if let Err(e) = check_catalog(&http, &base, &schema, &mut report).await {
+            report.failed.push(("reflect".into(), vec![e]));
+        }
+    }
+
     // 2. `enumerate`, both a windowed page and a complete one — the two differ in exactly the member
     //    this instrument is most likely to find a problem in.
     let mut first_id: Option<String> = None;
@@ -416,6 +422,37 @@ async fn fetch(http: &reqwest::Client, url: &str) -> Result<(u16, Value), String
     Ok((status, v))
 }
 
+// Reflect exercises the call envelope and the actual installed member declarations.
+// This probe is read-only and deliberately independent of the Rust protocol DTOs.
+async fn check_catalog(http: &reqwest::Client, base: &str, schema: &Value, report: &mut Report) -> Result<(), String> {
+    let response = http.post(format!("{base}/sys/packages/stdlib/reflect/-/call"))
+        .header("content-type", "application/json")
+        .header("accept", "application/json")
+        .body(r#"{"arguments":[],"idempotencyKey":"crosscheck-reflect"}"#)
+        .send().await.map_err(|e| e.to_string())?;
+    if response.status().as_u16() == 404 {
+        report.skipped.push(("call".into(), "stdlib/reflect unavailable".into()));
+        return Ok(());
+    }
+    let bytes = response.error_for_status().map_err(|e| e.to_string())?.bytes().await.map_err(|e| e.to_string())?;
+    let reply: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    validate(schema, "Reply", &reply, "reflect", report);
+    let members = reply["outcome"]["value"].as_array().ok_or("expected a reflected member array")?;
+    if members.is_empty() { return Err("reflect omitted its own operation".into()); }
+    for m in members {
+        let name = m["id"]["id"].as_str().ok_or("missing member id")?;
+        validate(schema, "Resource", m, name, report);
+        let definition = match m["type"].as_str() {
+            Some("operation") => "Operation",
+            Some("beadtype") => "BeadType",
+            Some("beadtype/relationship-type") => "RelationshipType",
+            _ => return Err(format!("unexpected member type on {name}")),
+        };
+        validate(schema, definition, &m["body"], name, report);
+    }
+    Ok(())
+}
+
 async fn probe_changes(http: &reqwest::Client, method: &str, url: &str, schema: &Value, report: &mut Report) -> Result<u16, String> {
     if method != "GET" { return Err(format!("unexpected change log method {method}")); }
     let resp = http.get(format!("{url}?limit=16")).send().await.map_err(|e| e.to_string())?;
@@ -571,7 +608,7 @@ fn print_report(r: &Report, advertised: &[String], openapi: Option<&Value>) {
             // body, a cleanup, and a decision about mutating someone else's scope. When the
             // pinned set jumped from 4 to 10 (bdp#492 et al.), "10 of 13 pin a schema" started
             // reading like "10 checked", which it is not. So the two numbers are reported apart.
-            let probed = ["show", "enumerate", "revisions", "changes"];
+            let probed = ["show", "enumerate", "revisions", "changes", "call"];
             let pinned_unprobed: Vec<&String> = pinned
                 .iter()
                 .filter(|o| !probed.contains(&o.as_str()))

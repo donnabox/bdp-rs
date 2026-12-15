@@ -153,6 +153,18 @@ pub fn success(v: &Value) -> p::Outcome<p::CallValue, p::Refusal> {
     p::Outcome::Ok(p::CallValue::Reply(p::Reply(p::RawJson(bytes::Bytes::from(bytes)))))
 }
 
+/// Refuse invalid arguments before opening a write frame. Reads never open one.
+pub(crate) fn validate_write(member: &str, base: &str, request: &[u8]) -> Result<(), Fault> {
+    let a = arguments(request)?;
+    this_scope(a.get("scope"), base)?;
+    match member {
+        "stdlib/create" => args::parse::<args::Create>(a).map(drop),
+        "stdlib/update" => args::parse::<args::Update>(a).map(drop),
+        "stdlib/delete" => args::parse::<args::Delete>(a).map(drop),
+        _ => Err(Fault::param("member", "unknown write")),
+    }
+}
+
 /// Answer `member` over `scope`, every resource in its wire form against `base`.
 pub async fn answer<S: p::BdpScope>(
     scope: &S,

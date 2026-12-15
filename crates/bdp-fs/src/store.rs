@@ -722,20 +722,33 @@ impl Inner {
         Ok(())
     }
 
-    /// The changefeed, read straight from `git log` over this scope's `resources/`. One commit = one
-    /// transaction; each file changed in a commit = one `ChangeEvent`, its op from the file's git
-    /// status (A=create, M=update, D=delete). The create/update post-image is the file's content AT
-    /// THAT COMMIT (git gives us historical post-images for free); a delete carries top-level
-    /// provenance, no body. Unversioned, so the cursor IS the commit sha (commit-aligned paging) and
-    /// subject refs stay unpinned.
-    /// The cut an `export` was taken at — the store path's current git commit, in the SAME encoding
-    /// `changes()` uses for its cursor (the transaction id's bytes), so a consumer can hand this
-    /// straight to the changefeed and resume from it.
-    ///
-    /// `None` when the store is not git-backed. That is honest rather than convenient: without git
-    /// this store has no transaction identity at all, so there is no cut to name and an importer
-    /// cannot resume a changefeed from the export. Fabricating a cursor here would promise a
-    /// resumption point that resolves to nothing.
+    // The frame file is a sibling of resources. Each boundary has a distinct Git
+    // revision, so reopening a store restores the same event order.
+    fn frame_path(&self) -> String {
+        format!("{}/call-frame.json", self.rel.trim_end_matches("/resources"))
+    }
+
+    pub fn append_frame(&self, fields: &RawJson) -> Result<(), BdpError> {
+        if !self.git { return Ok(()); }
+        let rel = self.frame_path();
+        let path = self.root.join(&rel);
+        // Never overwrite a pre-existing user file or an uncommitted edit.
+        if path.try_exists().map_err(io("inspect frame file"))? {
+            let owned = git_capture(&self.root, &["log", "-1", "--format=%s", "--", &rel])?;
+            if owned != b"BDP call boundary\n" || !git_succeeds(&self.root, &["diff", "--quiet", "HEAD", "--", &rel]) {
+                return Err(BdpError::Backend("reserved frame path is occupied or modified".into()));
+            }
+        }
+        atomic_write(&path, &fields.0)?;
+        git_capture(&self.root, &["add", "--", &rel])?;
+        git_capture(&self.root, &[
+            "-c", "user.email=bdp@localhost", "-c", "user.name=BDP fs store",
+            "-c", "commit.gpgsign=false", "commit", "-q", "-m", "BDP call boundary", "--", &rel,
+        ])?;
+        Ok(())
+    }
+
+    /// An export cut names the Git commit at which it was taken.
     pub fn export_cut(&self) -> Option<Cursor> {
         if !self.git {
             return None;
@@ -748,7 +761,7 @@ impl Inner {
         Some(Cursor(Bytes::from(hash.into_bytes())))
     }
 
-    pub fn changes(&self, page: &Page) -> Result<(Vec<ChangeEvent>, Option<Cursor>, bool), BdpError> {
+    pub fn changes(&self, page: &Page) -> Result<(Vec<ChangeRecord>, Option<Cursor>, bool), BdpError> {
         if !self.git {
             return Err(BdpError::Backend(
                 "changes() needs a git-backed store, but git is unavailable here".into(),
@@ -766,8 +779,9 @@ impl Inner {
         // `changes`, because an advertised op is only asked whether it answers `not_implemented`,
         // and a `Backend` error is not that. It surfaced the moment a throwaway remap made the
         // changefeed unadvertised and the probe started asking the other question.
+        let frame = self.frame_path();
         let log = if git_succeeds(&self.root, &["rev-parse", "--verify", "--quiet", "HEAD"]) {
-            git_capture(&self.root, &["log", "--reverse", "--format=%H%x1f%cI", "--", rel])?
+            git_capture(&self.root, &["log", "--reverse", "--format=%H%x1f%cI", "--", rel, &frame])?
         } else {
             Vec::new()
         };
@@ -786,11 +800,11 @@ impl Inner {
 
         // Full chronological event list with running ordinals; remember each commit's first ordinal
         // so a sha cursor can resume at a commit boundary.
-        let mut all: Vec<ChangeEvent> = Vec::new();
+        let mut all: Vec<ChangeRecord> = Vec::new();
         let mut commit_start: Vec<(String, usize)> = Vec::new();
         for (sha, at) in &commits {
             commit_start.push((sha.clone(), all.len()));
-            let ns = git_capture(&self.root, &["show", "--name-status", "--format=", sha, "--", rel])?;
+            let ns = git_capture(&self.root, &["show", "--name-status", "--format=", sha, "--", rel, &frame])?;
             let ns = String::from_utf8_lossy(&ns);
             for line in ns.lines() {
                 let line = line.trim_end();
@@ -803,6 +817,18 @@ impl Inner {
                     Some(p) => p,
                     None => continue,
                 };
+                if path == frame {
+                    let bytes = git_capture(&self.root, &["show", &format!("{sha}:{frame}")])?;
+                    let fields: Value = serde_json::from_slice(&bytes).map_err(|e| BdpError::Backend(e.to_string()))?;
+                    if !matches!(fields["kind"].as_str(), Some("call-enter" | "call-leave")) {
+                        return Err(BdpError::Backend(format!("invalid frame at {sha}")));
+                    }
+                    all.push(ChangeRecord::CallFrame {
+                        ordinal: all.len() as u64 + 1, at: at.clone(),
+                        transaction: sha.clone(), fields: RawJson(Bytes::from(bytes)),
+                    });
+                    continue;
+                }
                 let op = match status.chars().next() {
                     Some('A') => ChangeOp::Create,
                     Some('D') => ChangeOp::Delete,
@@ -810,7 +836,7 @@ impl Inner {
                 };
                 let Some((id, is_md)) = id_from_path(path) else { continue };
                 let ord = all.len() as u64 + 1;
-                all.push(self.build_event(sha, at, path, &id, op, is_md, ord)?);
+                all.push(ChangeRecord::Resource(self.build_event(sha, at, path, &id, op, is_md, ord)?));
             }
         }
 
@@ -833,10 +859,10 @@ impl Inner {
         let limit = page.limit.unwrap_or(100) as usize;
         let end = start.saturating_add(limit).min(total);
 
-        let window: Vec<ChangeEvent> = all[start..end].to_vec();
+        let window: Vec<ChangeRecord> = all[start..end].to_vec();
         let cursor = window
             .last()
-            .map(|e| Cursor(Bytes::from(e.ordinal.0.to_string())))
+            .map(|e| Cursor(Bytes::from(e.ordinal().to_string())))
             .or_else(|| page.after.clone());
         let head = end >= total;
         Ok((window, cursor, head))

@@ -1544,9 +1544,13 @@ pub fn decode_change(line: &[u8]) -> Result<(u64, p::ChangeRecord), p::BdpError>
     let v: serde_json::Value = serde_json::from_slice(line).map_err(|_| bad())?;
     let ordinal = v["ordinal"].as_u64().filter(|n| *n > 0).ok_or_else(bad)?;
     if !v["transaction"].is_string() || !v["at"].is_string() { return Err(bad()); }
+    let frame = || p::ChangeRecord::CallFrame {
+        ordinal, at: v["at"].as_str().unwrap().into(),
+        transaction: v["transaction"].as_str().unwrap().into(), fields: json_to_raw(&v),
+    };
     let record = match v["kind"].as_str() {
-        Some("call-enter") if v["operation"].is_object() => p::ChangeRecord::CallFrame(json_to_raw(&v)),
-        Some("call-leave") if v["outcome"].is_object() => p::ChangeRecord::CallFrame(json_to_raw(&v)),
+        Some("call-enter") if v["operation"].is_object() => frame(),
+        Some("call-leave") if v["outcome"].is_object() => frame(),
         Some("created" | "updated" | "deleted") => {
             let event: WireChangeEvent = serde_json::from_slice(line).map_err(|_| bad())?;
             let valid = match event.op.as_str() {
@@ -1574,7 +1578,13 @@ pub fn change_value(record: &p::ChangeRecord, base: Option<&str>) -> serde_json:
             if let Some(base) = base { wire = wire.served_from(base); }
             serde_json::to_value(wire).expect("resource change serializes")
         }
-        p::ChangeRecord::CallFrame(raw) => raw_to_json(raw),
+        p::ChangeRecord::CallFrame { ordinal, at, transaction, fields } => {
+            let mut v = raw_to_json(fields);
+            v["ordinal"] = (*ordinal).into();
+            v["at"] = at.clone().into();
+            v["transaction"] = transaction.clone().into();
+            v
+        }
     }
 }
 

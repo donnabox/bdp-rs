@@ -241,6 +241,14 @@ greater than 42. Resume from the last complete event's ordinal. The HTTP
 binding serves JSON Lines at `GET /-/changes` when advertised. It offers
 JSON replies for calls and does not advertise SSE.
 
+On stores with a change log, the standard-library write operations record
+`call-enter` and `call-leave` with a shared `callId`. Resource events appear
+between them. A blocked write or dry run can have an empty frame. The
+filesystem store commits boundaries under the scope's `call-frame.json`.
+PostgreSQL creates `bdp_call_frames` on connection and shares the existing
+resource ordinal sequence. The boundary records and resource writes commit
+separately. A crash can leave an open frame.
+
 `apply`'s `--file` is a JSON array of wire Writes. It is **not** a protocol operation — `batch` is
 deferred, so this file shape is CLI-local and will change when the spec settles.
 
@@ -256,7 +264,7 @@ Protocol faults in the 4xx range exit `4`. Other failures exit `5`. Today `apply
   payload-less arms without saying how that lowers to JSON; the generated schema says a bare string,
   a live deployment emits `{"kind":"intrinsic"}`. This client emits the string and accepts either,
   pending a ruling.
-- **A final page's `cursor` is `null`**, which no reading of the generated schema admits (`cursor`
-  is required and `Cursor` is a string). Open with the spec; the wire here is unchanged until ruled.
-- The **server** side is still a hand-rolled HTTP/1.1 transport over `tokio::net`; the client uses
-  `reqwest`/rustls. Migrating the server is a separate step.
+- The CLI accepts integer priority bounds such as `--priority-min 1`. The
+  reflected integer schema supplies no alias for `P1`.
+- Use `--output-mode json` for JSON output. The `bd` printing options
+  `--json --long` are outside the reflected signature.

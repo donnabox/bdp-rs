@@ -781,7 +781,26 @@ pub struct ChangeEvent {
 #[derive(Clone, Debug)]
 pub enum ChangeRecord {
     Resource(ChangeEvent),
-    CallFrame(RawJson),
+    CallFrame { ordinal: u64, at: String, transaction: String, fields: RawJson },
+}
+
+impl ChangeRecord {
+    pub fn ordinal(&self) -> u64 {
+        match self {
+            Self::Resource(e) => e.ordinal.0,
+            Self::CallFrame { ordinal, .. } => *ordinal,
+        }
+    }
+}
+
+impl BdpResult<Vec<ChangeRecord>> {
+    pub fn resource_events(self) -> BdpResult<Vec<ChangeEvent>> {
+        let value = self.value.map(|records| records.into_iter().filter_map(|record| match record {
+            ChangeRecord::Resource(event) => Some(event),
+            ChangeRecord::CallFrame { .. } => None,
+        }).collect());
+        BdpResult { value, not_implemented: self.not_implemented, protocol: self.protocol, scope: self.scope }
+    }
 }
 
 /// The change payload for an `Updated` event — the encoding axis (orthogonal to lifecycle).
@@ -2006,6 +2025,13 @@ pub trait BdpScope: Send + Sync {
     // method is invisible to every number we report. The suite could not have told us it was
     // vestigial, because a method nobody implements and nobody probes looks exactly like a method
     // that is merely unadvertised.
+
+    /// Bindings append the boundaries of dispatched unsafe operations here.
+    /// Scopes without a change log have no frame storage.
+    async fn append_call_frame(&self, _fields: RawJson) -> Result<(), BdpError> { Ok(()) }
+
+    /// A proxy delegates unsafe calls to the service that owns the change log.
+    fn forwards_calls(&self) -> bool { false }
 
     /// Read the complete log. Resource-only stores use their typed changes implementation.
     async fn change_log(&self, page: Page) -> Result<BdpResult<Vec<ChangeRecord>>, BdpError> {

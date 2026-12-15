@@ -77,6 +77,7 @@ impl PgScope {
         for sql in [
             include_str!("../migrations/0001_init.sql"),
             include_str!("../migrations/0002_rel_as_resource.sql"),
+            include_str!("../migrations/0003_call_frames.sql"),
         ] {
             self.client.batch_execute(sql).await.map_err(be)?;
         }
@@ -1879,6 +1880,20 @@ impl BdpScope for PgScope {
                 detail: "this changefeed does not support `where`; re-send without it".into(),
             });
         }
+        Ok(self.change_log(page).await?.resource_events())
+    }
+
+    async fn append_call_frame(&self, fields: RawJson) -> Result<(), BdpError> {
+        let json = std::str::from_utf8(&fields.0).map_err(|e| BdpError::Backend(e.to_string()))?;
+        self.client.execute(
+            "insert into bdp_call_frames(scope, transaction_id, fields) values ($1, $2, $3::text::jsonb)",
+            &[&self.scope_name, &Uuid::new_v4().to_string(), &json],
+        ).await.map_err(be)?;
+        Ok(())
+    }
+
+    async fn change_log(&self, page: Page) -> Result<BdpResult<Vec<ChangeRecord>>, BdpError> {
+        page.positive_limit()?;
         let scope = self.scope_name.clone();
         let after: i64 = match (&page.after, &page.from) {
             (Some(c), _) => std::str::from_utf8(&c.0)
@@ -1893,8 +1908,13 @@ impl BdpScope for PgScope {
             .client
             .query(
                 "select ordinal, id, rev, op, kind, type_scope, type_id, properties::text, metadata::text, \
-                        created_at::text, committed_at::text, prev_rev, transaction \
-                 from resources where scope = $1 and ordinal > $2 order by ordinal limit $3",
+                        created_at::text, committed_at::text, prev_rev, transaction, null::text as frame
+                 from resources where scope = $1 and ordinal > $2
+                 union all
+                 select ordinal, null, null, null, null, null, null, null, null,
+                        null, committed_at::text, null, transaction_id, fields::text
+                 from bdp_call_frames where scope = $1 and ordinal > $2
+                 order by ordinal limit $3",
                 &[&scope, &after, &limit],
             )
             .await
@@ -1904,6 +1924,13 @@ impl BdpScope for PgScope {
         for row in &rows {
             let ordinal: i64 = row.get(0);
             last_ordinal = ordinal;
+            if let Some(fields) = row.get::<_, Option<String>>(13) {
+                events.push(ChangeRecord::CallFrame {
+                    ordinal: ordinal as u64, at: rfc3339(&row.get::<_, String>(10)),
+                    transaction: row.get(12), fields: RawJson(Bytes::from(fields)),
+                });
+                continue;
+            }
             let id: String = row.get(1);
             let rev: String = row.get(2);
             let op_s: String = row.get(3);
@@ -1955,7 +1982,7 @@ impl BdpScope for PgScope {
                 };
                 (Some(ChangeContent::Full { representation: rep }), None)
             };
-            events.push(ChangeEvent {
+            events.push(ChangeRecord::Resource(ChangeEvent {
                 ordinal: Ordinal(ordinal as u64),
                 at: Timestamp(rfc3339(committed_at.as_str()).into()),
                 subject,
@@ -1966,7 +1993,7 @@ impl BdpScope for PgScope {
                 cause: None,
                 caused_by: None,
                 provenance: top_prov,
-            });
+            }));
         }
         let head = (rows.len() as i64) < limit;
         let cursor = Cursor(Bytes::from(last_ordinal.to_string()));

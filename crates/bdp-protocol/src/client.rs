@@ -542,12 +542,11 @@ impl BdpScope for RemoteScope {
                 detail: "changes accepts only after and a positive limit".into(),
             });
         }
-        let p::BdpResult { value, not_implemented, protocol, scope } = self.change_log(page).await?;
-        let value = value.map(|records| records.into_iter().filter_map(|record| match record {
-            p::ChangeRecord::Resource(event) => Some(event),
-            p::ChangeRecord::CallFrame(_) => None,
-        }).collect());
-        Ok(p::BdpResult { value, not_implemented, protocol, scope })
+        Ok(self.change_log(page).await?.resource_events())
+    }
+
+    fn forwards_calls(&self) -> bool {
+        self.caps.iter().any(|c| matches!(c, p::PrimitiveCapabilities::Call(_)))
     }
 
     async fn change_log(&self, page: p::Page) -> Result<p::BdpResult<Vec<p::ChangeRecord>>, p::BdpError> {

@@ -34,7 +34,6 @@ pub struct Server<S: BdpScope> {
     cut_exports: std::sync::Mutex<Vec<std::sync::Arc<CutExport>>>,
 }
 
-
 struct ReadCut {
     id: String,
     target: String,
@@ -286,6 +285,26 @@ impl<S: BdpScope> Server<S> {
         {
             // Compose stdlib operations from this scope's primitives.
             let base = self.scope_base(req);
+            if self.offers_feed() && crate::stdlib::members().iter()
+                .any(|m| m.member_name == member && m.safe != Some(true))
+            {
+                if let Err(fault) = crate::stdlib::validate_write(member, &base, &req.body) {
+                    return problem_response(&fault.0);
+                }
+                if self.scope.forwards_calls() {
+                    // Let the upstream log its own dispatch. The scope was resolved above.
+                    let mut forwarded = body.clone();
+                    for arg in forwarded["arguments"].as_array_mut().unwrap() {
+                        if arg["name"] == "scope" { arg["value"] = serde_json::Value::Null; }
+                    }
+                    let bytes = serde_json::to_vec(&forwarded).unwrap();
+                    return match self.scope_call(&crate::stdlib::address(member), &bytes).await {
+                        Ok(reply) => self.reply(reply, caused_by),
+                        Err(resp) => resp,
+                    };
+                }
+                return self.framed_write(member, &base, &req.body, caused_by).await;
+            }
             match crate::stdlib::answer(&self.scope, &base, member, &req.body).await {
                 Ok(o) => p::CallReply::bare(o),
                 Err(f) => return problem_response(&f.0),
@@ -304,6 +323,36 @@ impl<S: BdpScope> Server<S> {
             }
         };
         self.reply(reply, caused_by)
+    }
+
+    // Append on either side of execution, even if a write changes no resources.
+    // The store assigns each boundary a durable position alongside resource events.
+    async fn framed_write(&self, member: &str, base: &str, body: &[u8], caused_by: Option<String>) -> HttpResponse {
+        let id = mint_call_id();
+        let cause = caused_by.as_deref().unwrap_or(&id);
+        let frame = |kind: &str, key: &str, value: serde_json::Value| {
+            let mut fields = serde_json::json!({
+                "kind": kind, "callId": id, "cause": cause, (key): value,
+            });
+            if let Some(parent) = &caused_by { fields["causedBy"] = parent.clone().into(); }
+            p::RawJson(serde_json::to_vec(&fields).unwrap().into())
+        };
+        let operation = serde_json::json!({"id":crate::stdlib::address(member)});
+        if let Err(e) = self.scope.append_call_frame(frame("call-enter", "operation", operation)).await {
+            return problem_response(&e);
+        }
+        let outcome = match crate::stdlib::answer(&self.scope, base, member, body).await {
+            Ok(outcome) => outcome,
+            Err(fault) => p::Outcome::Fault(*fault.0),
+        };
+        let mut reply = p::CallReply::bare(outcome);
+        reply.call_id = Some(p::CallId(id.clone().into()));
+        let (status, envelope) = self.reply_envelope(reply, caused_by.clone());
+        let leave = frame("call-leave", "outcome", envelope["outcome"].clone());
+        if let Err(e) = self.scope.append_call_frame(leave).await {
+            return problem_response(&e);
+        }
+        HttpResponse::json(status, serde_json::to_vec(&envelope).unwrap())
     }
 
     /// The scope's own `call`, pre-dispatch failures already shaped as the bare Problem response.
@@ -342,6 +391,11 @@ impl<S: BdpScope> Server<S> {
     /// upstream's correlation, gastownhall/bdp#682); otherwise this binding mints `callId`/`cause`
     /// as before and emits no `transaction`.
     fn reply(&self, reply: p::CallReply, caused_by: Option<String>) -> HttpResponse {
+        let (status, envelope) = self.reply_envelope(reply, caused_by);
+        HttpResponse::json(status, serde_json::to_vec(&envelope).unwrap())
+    }
+
+    fn reply_envelope(&self, reply: p::CallReply, caused_by: Option<String>) -> (u16, serde_json::Value) {
         let p::CallReply { outcome, call_id, cause: scope_cause, transaction } = reply;
         let raw = |r: &p::RawJson| -> serde_json::Value {
             serde_json::from_slice(&r.0).unwrap_or(serde_json::Value::Null)
@@ -375,7 +429,7 @@ impl<S: BdpScope> Server<S> {
         if let Some(t) = transaction {
             reply["transaction"] = serde_json::Value::String(t.0.to_string());
         }
-        HttpResponse::json(status, serde_json::to_vec(&reply).unwrap())
+        (status, reply)
     }
 
     // ---- discovery (D.2) --------------------------------------------------------
@@ -452,6 +506,10 @@ impl<S: BdpScope> Server<S> {
         // settled.
         let mut advertised: Vec<p::PrimitiveCapabilities> =
             scope.capabilities().into_iter().filter(binding_routes).collect();
+        // A proxy may be backed by an SSE source. This binding offers finite JSON Lines only.
+        for cap in &mut advertised {
+            if let p::PrimitiveCapabilities::Changes(changes) = cap { changes.sse = false; }
+        }
         // `call` is ALWAYS offered: the binding itself answers `/sys/packages/stdlib/reflect` for every
         // scope (gastownhall/bdp#687). Over a scope with no `call` of its own, reflect is the only
         // op path that does not answer 405 — and it lists only itself, so the advertisement and
