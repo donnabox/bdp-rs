@@ -828,7 +828,7 @@ async fn honest_unadvertised_ops_are_not_implemented() {
             // rc2's field; this fixture arrived on the import-ack branch and the two crossed.
             retired: None,
         });
-        vec![r(1), r(2), ExportRecord::End(ExportEnd { count: 2 })]
+        vec![ExportRecord::Begin(ExportBegin { cursor: Cursor(Bytes::new()), change_ordinal: None, filtered: false, projected: false }), r(1), r(2), ExportRecord::End(ExportEnd { count: 2 })]
     };
     // 400 `invalid-parameter`, NOT 405/501. `import` is an offered primitive; what is unoffered
     // is a MODE of it. This asserted `not_implemented` until it was caught that it conflated an

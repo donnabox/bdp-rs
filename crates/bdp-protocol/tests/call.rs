@@ -117,7 +117,7 @@ async fn the_wire_answers_each_outcome_arm_at_cores_aligned_status() {
 
         // Two calls, two callIds.
         let (_, a) = post(&h, "/echo/x/-/call", REQ).await;
-        let (_, b) = post(&h, "/echo/x/-/call", REQ).await;
+        let (_, b) = post(&h, "/echo/x/-/call", &REQ.replace("k1", "k3")).await;
         assert_ne!(a["callId"], b["callId"]);
     })
     .await;
@@ -349,5 +349,45 @@ async fn caller_cannot_supply_service_provenance_or_malformed_correlation() {
         let valid = json!({"arguments":{},"idempotencyKey":"k_1-2","metadata":{"extra":true},
             "provenance":{"principals":[{"id":"urn:test","roles":["initiator"]}],"message":"test"}});
         assert_eq!(post(&h, path, &valid.to_string()).await.0, 200);
+    }).await;
+}
+
+#[tokio::test]
+async fn retried_unsafe_call_reuses_one_outcome() {
+    with_server(InMemScope::new("retry"), |h| async move {
+        let path = "/sys/packages/stdlib/create/-/call";
+        let body = r#"{"arguments":{"type":"note","body":{"n":1}},"idempotencyKey":"retry"}"#;
+        let first = post(&h, path, body).await;
+        assert_eq!(first.1["outcome"]["kind"],"success","{first:?}");
+        let reordered = r#"{"arguments":{"body":{"n":1},"type":"note"},"idempotencyKey":"retry"}"#;
+        assert_eq!(post(&h, "/stdlib/create/-/call", reordered).await, first);
+        assert_eq!(post(&h, path, &body.replace("note","other")).await.0,400);
+        let count = post(&h,"/stdlib/count/-/call",r#"{"arguments":{},"idempotencyKey":"count"}"#).await;
+        assert_eq!(count.1["outcome"]["value"]["total"],1);
+    }).await;
+}
+
+#[tokio::test]
+async fn v0_comment_retry_reaches_the_upstream_once() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let scope = bdp_v0::V0Scope::new(&format!("http://{}",listener.local_addr().unwrap())).unwrap();
+    let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = count.clone();
+    tokio::spawn(async move {
+        while let Ok((mut s,_))=listener.accept().await {
+            let mut buf=[0;8192];
+            s.read(&mut buf).await.unwrap();
+            seen.fetch_add(1,std::sync::atomic::Ordering::SeqCst);
+            s.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}").await.unwrap();
+        }
+    });
+    with_server(scope,|h| async move {
+        let path="/sys/packages/asbuilt/addComment/-/call";
+        let body=r#"{"arguments":{"id":"one","text":"test","author":"test"},"idempotencyKey":"comment"}"#;
+        let first=post(&h,path,body).await;
+        assert_eq!(first.0,200,"{first:?}");
+        assert_eq!(post(&h,path,body).await,first);
+        assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst),1);
     }).await;
 }

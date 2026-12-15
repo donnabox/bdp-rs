@@ -77,6 +77,7 @@ impl PgScope {
         for sql in [
             include_str!("../migrations/0001_init.sql"),
             include_str!("../migrations/0002_rel_as_resource.sql"),
+            include_str!("../migrations/0004_call_replay.sql"),
             include_str!("../migrations/0003_call_frames.sql"),
         ] {
             self.client.batch_execute(sql).await.map_err(be)?;
@@ -1845,6 +1846,27 @@ impl BdpScope for PgScope {
             });
         }
         Ok(self.change_log(page).await?.resource_events())
+    }
+
+    async fn reserve_call(&self, key: &[u8;32]) -> Result<CallReservation,BdpError> {
+        let params: &[&(dyn tokio_postgres::types::ToSql + Sync)] = &[&self.scope_name, &&key[..]];
+        if self.client.execute(
+            "insert into bdp_call_replay(scope, invocation) values ($1,$2) on conflict do nothing", params
+        ).await.map_err(be)? == 1 {
+            return Ok(CallReservation::Reserved);
+        }
+        let row = self.client.query_one(
+            "select result from bdp_call_replay where scope=$1 and invocation=$2", params
+        ).await.map_err(be)?;
+        Ok(CallReservation::Existing(row.get::<_,Option<Vec<u8>>>(0).map(|v|RawJson(v.into()))))
+    }
+
+    async fn finish_call(&self, key: &[u8;32], result: RawJson) -> Result<(),BdpError> {
+        self.client.execute(
+            "update bdp_call_replay set result=$3 where scope=$1 and invocation=$2 and result is null",
+            &[&self.scope_name, &&key[..], &&result.0[..]],
+        ).await.map_err(be)?;
+        Ok(())
     }
 
     async fn append_call_frame(&self, fields: RawJson) -> Result<(), BdpError> {

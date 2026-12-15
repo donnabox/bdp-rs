@@ -29,6 +29,7 @@ pub struct Server<S: BdpScope> {
     /// The scope's public base URL (e.g. "http://127.0.0.1:PORT"). When set, `create` emits an
     /// ABSOLUTE `Location`; absent, a relative one.
     public_base: Option<String>,
+    replays: std::sync::Mutex<std::collections::HashMap<[u8;32], Option<p::RawJson>>>,
     cuts: std::sync::Mutex<std::collections::VecDeque<ReadCut>>,
     /// Exports cut by `limit`, indexed by the serial their cursors carry.
     cut_exports: std::sync::Mutex<Vec<std::sync::Arc<CutExport>>>,
@@ -69,7 +70,7 @@ struct CutExport {
 
 impl<S: BdpScope> Server<S> {
     pub fn new(scope: S) -> Self {
-        Self { scope, public_base: None, cuts: Default::default(), cut_exports: Default::default() }
+        Self { scope, replays: Default::default(), public_base: None, cuts: Default::default(), cut_exports: Default::default() }
     }
 
     /// Set the scope's public base URL so `create` can emit an absolute `Location`.
@@ -137,9 +138,9 @@ impl<S: BdpScope> Server<S> {
             .collect();
         let body = req.into_body().collect().await.map(|b| b.to_bytes().to_vec()).unwrap_or_default();
 
-        let duplicate = method == "DELETE" && req_query_count > query.len();
+        let duplicate = matches!(method.as_str(), "POST" | "PUT" | "PATCH" | "DELETE") && req_query_count > query.len();
         let resp = if duplicate {
-            bad_param("query", "duplicate delete parameter")
+            bad_param("query", "duplicate write parameter")
         } else { self.handle(HttpRequest {
                 method,
                 path: crate::http::pct_decode(&raw_path),
@@ -245,8 +246,7 @@ impl<S: BdpScope> Server<S> {
     /// WHAT THIS BINDING DOES NOT DO, each filed `bdpbridge` rather than guessed:
     ///   * 201 for an operation that `creates` — the binding cannot see the Operation's
     ///     declaration, so success is always 200 (gastownhall/bdp#679).
-    ///   * idempotency replay — `idempotencyKey` is required and passed to the scope inside the
-    ///     `Request`; collapsing a retry onto its first effect is not done here (gastownhall/bdp#681).
+    ///   * Replay is durable for PostgreSQL and filesystem writes and process-local for volatile scopes.
     ///   * `canceled` has no aligned status in core for a SYNC reply; it is answered 200
     ///     (gastownhall/bdp#680).
     ///   * `callId`/`cause`/`transaction` come from the scope's `CallReply` when it reports them (a
@@ -288,7 +288,79 @@ impl<S: BdpScope> Server<S> {
         if req.query.get("mode").is_some_and(|m| m != "sync") {
             return bad_param("mode", "this service has no asynchronous call");
         }
-        let caused_by = obj.get("causedBy").and_then(serde_json::Value::as_str).map(str::to_string);
+        // A forwarding scope leaves reservation to the service that owns the effects.
+        // Canonical operation names ensure aliases cannot evade the same reservation.
+        if !is_reflect && !self.scope.forwards_calls() {
+            let declared = self.scope.operations();
+            let name = op.trim_matches('/');
+            let unsafe_op = declared.iter().find(|d| d.call_address().trim_matches('/') == name)
+                .filter(|d| d.safe != Some(true)).map(|d| d.call_address());
+            if let Some(address) = unsafe_op {
+                return self.once(req, &address, &body).await;
+            }
+            if let Some(member @ ("stdlib/create" | "stdlib/update" | "stdlib/delete")) = crate::stdlib::served(op) {
+                if crate::stdlib::supported(member, &self.scope.capabilities()) {
+                    if let Err(fault) = crate::stdlib::validate_write(member, &self.scope_base(req), &req.body) {
+                        return problem_response(&fault.0);
+                    }
+                    return self.once(req, &crate::stdlib::address(member), &body).await;
+                }
+            }
+        }
+        self.dispatch_call(req, op, &body).await
+    }
+
+    /// A reservation must precede dispatch. If a writer disappears between the two
+    /// durable steps, a subsequent request cannot safely decide to run the operation.
+    async fn once(&self, req: &HttpRequest, op: &str, body: &serde_json::Value) -> HttpResponse {
+        use sha2::{Digest, Sha256};
+        use p::CallReservation::*;
+        #[derive(serde::Serialize, serde::Deserialize)]
+        struct SavedReply {
+            fingerprint: [u8;32],
+            status: u16,
+            headers: Vec<(String,String)>,
+            body: String,
+        }
+        let identity = (op, &body["idempotencyKey"], req.header("authorization"), req.header("cookie"));
+        let key: [u8; 32] = Sha256::digest(serde_json::to_vec(&identity).unwrap()).into();
+        let fingerprint: [u8;32] = Sha256::digest(serde_json::to_vec(&(&body["arguments"], &body["provenance"])).unwrap()).into();
+        let pending = || problem_response(&p::BdpError::Backend("Prior call has no recorded outcome; inspect its effects before retrying".into()));
+        let prior = match self.scope.reserve_call(&key).await {
+            Err(e) => return problem_response(&e),
+            Ok(Existing(previous)) => Some(previous),
+            Ok(Reserved) => None,
+            Ok(Volatile) => {
+                use std::collections::hash_map::Entry;
+                match self.replays.lock().unwrap().entry(key) {
+                    Entry::Occupied(entry) => Some(entry.get().clone()),
+                    Entry::Vacant(entry) => { entry.insert(None); None }
+                }
+            }
+        };
+        if let Some(slot) = prior {
+            let Some(record) = slot else { return pending() };
+            let Ok(saved) = serde_json::from_slice::<SavedReply>(&record.0) else { return pending() };
+            if saved.fingerprint != fingerprint {
+                return bad_param("idempotencyKey", "already used with different arguments or provenance");
+            }
+            return HttpResponse { status: saved.status, headers: saved.headers, body: saved.body.into_bytes() };
+        }
+        let result = self.dispatch_call(req, op, body).await;
+        let saved = SavedReply {
+            fingerprint, status: result.status, headers: result.headers.clone(),
+            body: String::from_utf8(result.body.clone()).expect("call response is JSON"),
+        };
+        let record = p::RawJson(serde_json::to_vec(&saved).unwrap().into());
+        if let Err(e) = self.scope.finish_call(&key, record.clone()).await { return problem_response(&e); }
+        if let Some(slot) = self.replays.lock().unwrap().get_mut(&key) { *slot = Some(record); }
+        result
+    }
+
+    async fn dispatch_call(&self, req: &HttpRequest, op: &str, body: &serde_json::Value) -> HttpResponse {
+        let is_reflect = op.trim_matches('/') == crate::reflect::REFLECT_OP;
+        let caused_by = body.get("causedBy").and_then(serde_json::Value::as_str).map(str::to_string);
+
 
         let reply = if let Some(member) =
             crate::stdlib::served(op)
@@ -802,6 +874,11 @@ impl<S: BdpScope> Server<S> {
                 // distinction a client must read `code` to see. No store here advertises a window,
                 // so neither case is reachable here today.
                 return bad_param("importId", &window_missing);
+            }
+        }
+        for key in req.query.keys() {
+            if !matches!(key.as_str(),"dedup"|"allowStale"|"dryRun"|"idRoot"|"importId"|"fromOrdinal") {
+                return bad_param(key, "unknown import parameter");
             }
         }
         let strategy = match crate::wire::import_strategy_from_query(&req.query) {

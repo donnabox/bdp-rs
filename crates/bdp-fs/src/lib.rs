@@ -62,6 +62,11 @@ impl FsScope {
         Self::open(root, scope).expect("open FsScope")
     }
 
+    fn replay_path(&self, key: &[u8;32]) -> PathBuf {
+        let digest: String = key.iter().map(|byte| format!("{byte:02x}")).collect();
+        self.root.join(".bdp-replay").join(format!("scope-{}", util::encode_id(&util::scope_key(&self.scope)))).join(digest)
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(|p| p.into_inner())
     }
@@ -490,6 +495,38 @@ impl BdpScope for FsScope {
             });
         }
         Ok(self.change_log(page).await?.resource_events())
+    }
+
+    async fn reserve_call(&self, key: &[u8;32]) -> Result<CallReservation,BdpError> {
+        use std::fs;
+        let path = self.replay_path(key);
+        let dir = path.parent().unwrap();
+        let err = |e:std::io::Error| BdpError::Backend(e.to_string());
+        fs::create_dir_all(dir).map_err(err)?;
+        match fs::File::create_new(&path) {
+            Ok(file) => {
+                file.sync_all().map_err(err)?;
+                fs::File::open(dir).and_then(|d|d.sync_all()).map_err(err)?;
+                Ok(CallReservation::Reserved)
+            }
+            Err(e) if e.kind()==std::io::ErrorKind::AlreadyExists => {
+                let bytes=fs::read(path).map_err(err)?;
+                Ok(CallReservation::Existing((!bytes.is_empty()).then(||RawJson(bytes.into()))))
+            }
+            Err(e)=>Err(err(e)),
+        }
+    }
+
+    async fn finish_call(&self, key: &[u8;32], result: RawJson) -> Result<(),BdpError> {
+        use std::{fs,io::Write};
+        let path = self.replay_path(key);
+        let tmp=path.with_extension("tmp");
+        let err=|e:std::io::Error| BdpError::Backend(e.to_string());
+        let mut file=fs::File::create_new(&tmp).map_err(err)?;
+        file.write_all(&result.0).map_err(err)?;
+        file.sync_all().map_err(err)?;
+        fs::rename(tmp,&path).map_err(err)?;
+        fs::File::open(path.parent().unwrap()).and_then(|d|d.sync_all()).map_err(err)
     }
 
     async fn append_call_frame(&self, fields: RawJson) -> Result<(), BdpError> {

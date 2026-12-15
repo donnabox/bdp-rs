@@ -902,6 +902,14 @@ impl CallReply {
     }
 }
 
+/// A durable reservation is created before an unsafe call can have effects.
+/// Empty records signal an interrupted dispatch and must never cause a retry.
+pub enum CallReservation {
+    Volatile,
+    Reserved,
+    Existing(Option<RawJson>),
+}
+
 /// One line of an export: begin marker, resource record, or end marker (JSONL framing).
 #[derive(Clone, Debug)]
 pub enum ExportRecord {
@@ -1127,6 +1135,12 @@ impl ExportRecord {
             return Err(format!(
                 "ExportEnd declares {declared} record(s) but the stream carries {present}"
             ));
+        }
+        if !matches!(records.first(), Some(Self::Begin(_))) {
+            return Err("missing opening ExportBegin".into());
+        }
+        if records[1..records.len()-1].iter().any(|r| !matches!(r, Self::Record(_))) {
+            return Err("unexpected framing inside export".into());
         }
         Ok(declared)
     }
@@ -2028,6 +2042,15 @@ pub trait BdpScope: Send + Sync {
     // vestigial, because a method nobody implements and nobody probes looks exactly like a method
     // that is merely unadvertised.
 
+    /// Scopes with durable state can persist the replay barrier alongside that state.
+    async fn reserve_call(&self, _key: &[u8; 32]) -> Result<CallReservation, BdpError> {
+        Ok(CallReservation::Volatile)
+    }
+
+    async fn finish_call(&self, _key: &[u8; 32], _result: RawJson) -> Result<(), BdpError> {
+        Ok(())
+    }
+
     /// Bindings append the boundaries of dispatched unsafe operations here.
     /// Scopes without a change log have no frame storage.
     async fn append_call_frame(&self, _fields: RawJson) -> Result<(), BdpError> { Ok(()) }
@@ -2270,8 +2293,9 @@ mod tests {
         assert_eq!(ExportRecord::check_terminated(&[begin(), record(), end(1)]), Ok(1));
         // No records is legal: an export of an empty scope still carries its terminator.
         assert_eq!(ExportRecord::check_terminated(&[begin(), end(0)]), Ok(0));
-        // The begin line is not what this check is about, so a stream without one still passes.
-        assert_eq!(ExportRecord::check_terminated(&[record(), end(1)]), Ok(1));
+        assert!(ExportRecord::check_terminated(&[record(), end(1)]).is_err());
+        assert!(ExportRecord::check_terminated(&[begin(), begin(), end(0)]).is_err());
+        assert!(ExportRecord::check_terminated(&[begin(), end(0), end(0)]).is_err());
     }
 
     #[test]

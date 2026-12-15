@@ -1736,7 +1736,7 @@ async fn a_dry_run_import_writes_nothing_and_still_acks() {
 #[tokio::test]
 async fn the_import_route_guards_its_strategy_and_its_media_type() {
     with_raw(|host| async move {
-        let stream = "{\"kind\":\"export-end\",\"count\":0}\n";
+        let stream = "{\"kind\":\"export-begin\",\"scope\":\"http://example.org\",\"cursor\":\"Yw\"}\n{\"kind\":\"export-end\",\"count\":0}\n";
 
         // An empty-but-terminated stream is a legal import.
         let r = raw(&host, "POST", "/-/import", Some("application/jsonl"), stream).await;
@@ -1979,6 +1979,7 @@ async fn a_current_state_import_of_a_tombstone_leaves_the_id_retired() {
         tomb.retired = Some(true);
         tomb.body = p::RawJson(Bytes::from_static(b"null"));
         let stream = vec![
+            p::ExportRecord::Begin(p::ExportBegin { cursor: p::Cursor(Bytes::new()), change_ordinal: None, filtered: false, projected: false }),
             p::ExportRecord::Record(rep),
             p::ExportRecord::Record(tomb),
             p::ExportRecord::End(p::ExportEnd { count: 2 }),
@@ -2042,7 +2043,7 @@ async fn a_history_stream_is_refused_422_not_501() {
 #[tokio::test]
 async fn the_import_route_follows_rc2_on_type_and_resume() {
     with_raw(|host| async move {
-        let stream = "{\"kind\":\"export-end\",\"count\":0}\n";
+        let stream = "{\"kind\":\"export-begin\",\"scope\":\"http://example.org\",\"cursor\":\"Yw\"}\n{\"kind\":\"export-end\",\"count\":0}\n";
 
         // rc2 FIXES `application/jsonl` on import's request, so an absent type is now refused —
         // it was accepted under rc1, which stated nothing. The leniency expired with the spec, not
@@ -2970,5 +2971,28 @@ async fn unsupported_delete_controls_never_retire_the_target() {
         }
         assert_eq!(raw(&host,"DELETE","/preview?dryRun=false&cascade=false",None,"").await.status,200);
         assert_eq!(raw(&host,"GET","/preview",None,"").await.status,410);
+    }).await;
+}
+
+#[tokio::test]
+async fn malformed_import_cannot_commit_a_preview() {
+    with_raw(|host| async move {
+        let begin = r#"{"kind":"export-begin","scope":"http://example.org","cursor":"Yw"}"#;
+        let item = r#"{"id":{"id":"preview-import"},"type":"note","body":{}}"#;
+        let end = r#"{"kind":"export-end","count":1}"#;
+        let stream = format!("{begin}\n{item}\n{end}\n");
+        for (query, body) in [
+            ("?dryRun=true&dryRun=false",stream.clone()),
+            ("?dryRun=false&%64ryRun=true",stream.clone()),
+            ("?dryrun=true",stream.clone()),
+            ("",format!("{item}\n{end}\n")),
+            ("",format!("{begin}\n{stream}")),
+        ] {
+            let res = raw(&host,"POST",&format!("/-/import{query}"),Some("application/jsonl"),&body).await;
+            assert_eq!(res.status,400,"{query}: {:?}",res.json());
+            assert_eq!(raw(&host,"GET","/preview-import",None,"").await.status,404);
+        }
+        assert_eq!(raw(&host,"POST","/-/import",Some("application/jsonl"),&stream).await.status,200);
+        assert_eq!(raw(&host,"GET","/preview-import",None,"").await.status,200);
     }).await;
 }
