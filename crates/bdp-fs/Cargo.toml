@@ -5,6 +5,7 @@ edition.workspace = true
 publish = false
 
 [dependencies]
+base64 = "0.23.1"
 bdp-primitives = { path = "../bdp-primitives" }
 # Shared JSON Patch applier (RFC 6902) — one copy for fs/pg/terminus so patch semantics
 # can't diverge across backends. Lifted from this crate's former `jsonptr.rs`.

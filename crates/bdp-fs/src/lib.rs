@@ -26,6 +26,8 @@ use std::sync::Mutex;
 use bdp_primitives::*;
 
 mod filter;
+mod git;
+pub use git::GitScope;
 mod markdown;
 mod store;
 mod util;

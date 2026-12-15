@@ -22,7 +22,7 @@ The translation of that trait to and from the BDP HTTP protocol lives in the [`b
 You point the `bdp` CLI at a scope with one flag, `--scope <uri>`, and the scheme says which kind:
 
 - **a service over HTTP** — `--scope http(s)://host[/prefix]`, or remembered with `bdp connect`
-- **a local backend**, driven in-process — `--scope rust:<backend>`: `rust:fs:<path>` · `rust:pg[:<conn>]` · `rust:inmem:`
+- **a local backend**, driven in-process — `--scope rust:<backend>`: `rust:fs:<path>` · [`rust:git:<repo>`](docs/heads/git.lumen.md) · `rust:pg[:<conn>]` · `rust:inmem:`
 
 Output defaults to text. Use `bdp --output-mode json reflect` for full member
 beads or `bdp reflect --member-type type --output-mode raw` for compact type schemas.
