@@ -39,8 +39,10 @@ fn be<E: std::error::Error>(e: E) -> BdpError {
 }
 
 /// An opened, postgres-backed BDP scope, bound to one scope name.
-pub struct PgScope {
-    client: Client,
+pub struct PgScope<C = Client> {
+    client: C,
+    // Dedicated write connection. Readers must never join an in-flight transaction.
+    writer: Option<tokio::sync::Mutex<Client>>,
     scope_name: String,
 }
 
@@ -65,7 +67,9 @@ impl PgScope {
         tokio::spawn(async move {
             let _ = connection.await;
         });
-        let me = Self { client, scope_name: scope_name.into() };
+        let (writer, driver) = tokio_postgres::connect(conn, NoTls).await.map_err(be)?;
+        tokio::spawn(async move { let _ = driver.await; });
+        let mut me = Self { client, scope_name: scope_name.into(), writer: Some(tokio::sync::Mutex::new(writer)) };
         me.migrate().await?;
         Ok(me)
     }
@@ -73,18 +77,39 @@ impl PgScope {
     /// Apply the embedded schema migrations. Every statement is `if not exists`, so this is
     /// idempotent and safe to run on each connect; it keeps a checkout self-sufficient against a
     /// bare database instead of relying on the schema having been loaded out of band.
-    async fn migrate(&self) -> Result<(), BdpError> {
+    async fn migrate(&mut self) -> Result<(), BdpError> {
+        // Concurrent CREATE TABLE IF NOT EXISTS can still race on pg_type.
+        let tx = self.client.transaction().await.map_err(be)?;
+        tx.batch_execute("select pg_advisory_xact_lock(623, 1)").await.map_err(be)?;
         for sql in [
             include_str!("../migrations/0001_init.sql"),
             include_str!("../migrations/0002_rel_as_resource.sql"),
-            include_str!("../migrations/0004_call_replay.sql"),
             include_str!("../migrations/0003_call_frames.sql"),
+            include_str!("../migrations/0004_call_replay.sql"),
         ] {
-            self.client.batch_execute(sql).await.map_err(be)?;
+            tx.batch_execute(sql).await.map_err(be)?;
         }
-        Ok(())
+        tx.commit().await.map_err(be)
     }
 
+    /// Serialize guard checks with their effects even across independent service processes.
+    /// Transaction drop rolls back a canceled task before the connection is reused.
+    async fn commit(&self, writes: &[Write]) -> Result<Vec<ResourceId>, BdpError> {
+        let mut writer = self.writer.as_ref().unwrap().lock().await;
+        let tx = writer.transaction().await.map_err(be)?;
+        tx.query_one("select pg_advisory_xact_lock(hashtextextended($1, 623))", &[&self.scope_name]).await.map_err(be)?;
+        let scoped = PgScope { client: tx, scope_name: self.scope_name.clone(), writer: None };
+        let txn = Uuid::new_v4().to_string();
+        let mut out = Vec::with_capacity(writes.len());
+        for w in writes {
+            out.push(scoped.apply_one(w, &txn).await?);
+        }
+        scoped.client.commit().await.map_err(be)?;
+        Ok(out)
+    }
+}
+
+impl<C: tokio_postgres::GenericClient + Sync> PgScope<C> {
     fn scope_str(&self, s: &Scope) -> String {
         match s {
             Scope::This => self.scope_name.clone(),
@@ -351,25 +376,6 @@ impl PgScope {
             .await
             .map_err(be)?;
         Ok(())
-    }
-
-    /// Atomic write-set: BEGIN, apply each write (re-deriving head/op), COMMIT. Any error rolls
-    /// the whole set back. (`batch`/`apply` boundary; single writes go through here as one-elem.)
-    async fn commit(&self, writes: &[Write]) -> Result<Vec<ResourceId>, BdpError> {
-        let txn = Uuid::new_v4().to_string();
-        self.client.batch_execute("BEGIN").await.map_err(be)?;
-        let mut out = Vec::with_capacity(writes.len());
-        for w in writes {
-            match self.apply_one(w, &txn).await {
-                Ok(r) => out.push(r),
-                Err(e) => {
-                    let _ = self.client.batch_execute("ROLLBACK").await;
-                    return Err(e);
-                }
-            }
-        }
-        self.client.batch_execute("COMMIT").await.map_err(be)?;
-        Ok(out)
     }
 
     /// The 0.2.3 write guards, evaluated against the current in-transaction head. Guards are
@@ -1872,7 +1878,8 @@ impl BdpScope for PgScope {
     async fn append_call_frame(&self, fields: RawJson) -> Result<(), BdpError> {
         let json = std::str::from_utf8(&fields.0).map_err(|e| BdpError::Backend(e.to_string()))?;
         self.client.execute(
-            "insert into bdp_call_frames(scope, transaction_id, fields) values ($1, $2, $3::text::jsonb)",
+            "insert into bdp_call_frames(scope, transaction_id, fields)
+             select $1, $2, $3::text::jsonb from pg_advisory_xact_lock(hashtextextended($1, 623))",
             &[&self.scope_name, &Uuid::new_v4().to_string(), &json],
         ).await.map_err(be)?;
         Ok(())
@@ -2007,6 +2014,28 @@ mod tests {
     async fn scope() -> PgScope {
         let conn = std::env::var("BDP_PG").unwrap_or_else(|_| CONN.into());
         PgScope::connect(&conn, format!("test-{}", Uuid::new_v4())).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn racing_guards_commit_once_and_replay_reservations_survive_reopen() {
+        let a = scope().await;
+        let conn = std::env::var("BDP_PG").unwrap_or_else(|_| CONN.into());
+        let b = PgScope::connect(&conn, a.scope_name.clone()).await.unwrap();
+        let id = ResourceId::head(Scope::This, Id("race".into()));
+        let first = a.put(id.clone(), body("note","{}"), Guards::default()).await.unwrap().value.unwrap();
+        let guard = Guards::if_revision(first.rev.unwrap());
+        let (left, right) = tokio::join!(
+            a.put(id.clone(), body("note",r#"{"version":1}"#), guard.clone()),
+            b.put(id.clone(), body("note",r#"{"version":2}"#), guard),
+        );
+        assert_ne!(left.is_ok(), right.is_ok(), "{left:?} {right:?}");
+        assert_eq!(a.revisions(&id,None,Page::default()).await.unwrap().value.unwrap().len(),2);
+        let key = [42;32];
+        assert!(matches!(a.reserve_call(&key).await.unwrap(), CallReservation::Reserved));
+        assert!(matches!(b.reserve_call(&key).await.unwrap(), CallReservation::Existing(None)));
+        a.finish_call(&key,RawJson("{}".into())).await.unwrap();
+        let reopened=PgScope::connect(&conn,a.scope_name.clone()).await.unwrap();
+        assert!(matches!(reopened.reserve_call(&key).await.unwrap(), CallReservation::Existing(Some(_))));
     }
 
     /// `rfc3339_sql` RENDERS THE SAME LITERALS `rfc3339` DOES — asserted against literals, in SQL.
