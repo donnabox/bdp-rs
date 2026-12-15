@@ -150,7 +150,11 @@ pub(crate) fn validate_write(member: &str, base: &str, request: &[u8]) -> Result
     match member {
         "stdlib/create" => args::parse::<args::Create>(a).map(drop),
         "stdlib/update" => args::parse::<args::Update>(a).map(drop),
-        "stdlib/delete" => args::parse::<args::Delete>(a).map(drop),
+        "stdlib/delete" => {
+            let delete = args::parse::<args::Delete>(a)?;
+            if delete.cascade == Some(true) { return Err(Fault::param("cascade", "not offered by this scope")); }
+            Ok(())
+        },
         _ => Err(Fault::param("member", "unknown write")),
     }
 }

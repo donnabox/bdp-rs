@@ -2946,3 +2946,21 @@ async fn an_authority_filter_compares_the_served_form() {
     .await;
 }
 
+
+#[tokio::test]
+async fn unsupported_delete_controls_never_retire_the_target() {
+    with_raw(|host| async move {
+        raw(&host,"PUT","/preview",Some("application/json"),r#"{"type":"note","body":{}}"#).await;
+        let before = raw(&host,"GET","/preview",None,"").await.json();
+        for q in ["dryRun=true","dryRun=tru","dryRun","cascade=true","cascade=1",
+                  "dryRun=true&dryRun=false","dryRun=true&%64ryRun=false","dryrun=true","revision=old"] {
+            let res = raw(&host,"DELETE",&format!("/preview?{q}"),None,"").await;
+            assert_eq!((res.status,res.code().as_str()),(400,"invalid-parameter"),"{q}");
+            let after = raw(&host,"GET","/preview",None,"").await;
+            assert_eq!(after.status,200,"{q}");
+            assert_eq!(after.json(),before,"{q}");
+        }
+        assert_eq!(raw(&host,"DELETE","/preview?dryRun=false&cascade=false",None,"").await.status,200);
+        assert_eq!(raw(&host,"GET","/preview",None,"").await.status,410);
+    }).await;
+}

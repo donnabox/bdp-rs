@@ -128,6 +128,7 @@ impl<S: BdpScope> Server<S> {
 
         let method = req.method().as_str().to_string();
         let raw_path = req.uri().path().to_string();
+        let req_query_count = req.uri().query().unwrap_or_default().split('&').filter(|p| !p.is_empty()).count();
         let query = req.uri().query().map(crate::http::parse_query).unwrap_or_default();
         let headers: Vec<(String, String)> = req
             .headers()
@@ -136,8 +137,10 @@ impl<S: BdpScope> Server<S> {
             .collect();
         let body = req.into_body().collect().await.map(|b| b.to_bytes().to_vec()).unwrap_or_default();
 
-        let resp = self
-            .handle(HttpRequest {
+        let duplicate = method == "DELETE" && req_query_count > query.len();
+        let resp = if duplicate {
+            bad_param("query", "duplicate delete parameter")
+        } else { self.handle(HttpRequest {
                 method,
                 path: crate::http::pct_decode(&raw_path),
                 raw_path,
@@ -145,7 +148,7 @@ impl<S: BdpScope> Server<S> {
                 headers,
                 body,
             })
-            .await;
+            .await };
 
         let mut out = hyper::Response::builder().status(resp.status);
         for (k, v) in &resp.headers {
@@ -1374,6 +1377,15 @@ impl<S: BdpScope> Server<S> {
     /// `DELETE /{id}` — no body; the guard rides the request line. Returns the tombstone `Rev` as a
     /// minimal self-describing object, not a raw JSON string.
     async fn do_delete(&self, req: &HttpRequest, id: &str) -> HttpResponse {
+        // No primitive here can preview or cascade. Never downgrade either to a real delete.
+        for (key, value) in &req.query {
+            match (key.as_str(), value.as_str()) {
+                ("precondition", _) | ("dryRun" | "cascade", "false") => {}
+                ("dryRun" | "cascade", "true") => return bad_param(key, "not offered by this scope"),
+                ("dryRun" | "cascade", _) => return bad_param(key, "expected true or false"),
+                _ => return bad_param(key, "unknown delete parameter"),
+            }
+        }
         // `delete` IS part of the alias mechanism, so it goes through the same guard rather than
         // being left open. Ruled 2026-12-01: "sys/aliases was a namespace we specifically SUPPORT
         // create/put/delete on to create, delete, or update aliases." core.lumen#Alias agrees —
