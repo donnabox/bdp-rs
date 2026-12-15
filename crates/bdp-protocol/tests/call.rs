@@ -376,8 +376,25 @@ async fn v0_comment_retry_reaches_the_upstream_once() {
     let seen = count.clone();
     tokio::spawn(async move {
         while let Ok((mut s,_))=listener.accept().await {
-            let mut buf=[0;8192];
-            s.read(&mut buf).await.unwrap();
+            use tokio::io::{AsyncBufReadExt, BufReader};
+            let mut request = BufReader::new(&mut s);
+            let mut line = String::new();
+            request.read_line(&mut line).await.unwrap();
+            assert!(line.starts_with("POST "));
+            let mut length = None;
+            loop {
+                line.clear();
+                assert_ne!(request.read_line(&mut line).await.unwrap(), 0);
+                if line == "\r\n" { break; }
+                if let Some((name, value)) = line.split_once(':') {
+                    if name.eq_ignore_ascii_case("content-length") {
+                        length = Some(value.trim().parse::<usize>().unwrap());
+                    }
+                }
+            }
+            let mut payload = vec![0; length.unwrap()];
+            request.read_exact(&mut payload).await.unwrap();
+            assert!(!payload.is_empty());
             seen.fetch_add(1,std::sync::atomic::Ordering::SeqCst);
             s.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}").await.unwrap();
         }
