@@ -1060,6 +1060,8 @@ pub fn export_projection(
 
 #[derive(Clone, Debug)]
 pub struct ExportBegin {
+    /// Last position included in the snapshot, including call boundaries.
+    pub change_ordinal: Option<u64>,
     pub cursor: Cursor,
     /// `where` narrowed the resource set; every record is still a whole resource.
     pub filtered: bool,
@@ -2242,7 +2244,7 @@ mod tests {
     use super::*;
 
     fn begin() -> ExportRecord {
-        ExportRecord::Begin(ExportBegin { cursor: Cursor(Bytes::from_static(b"cut-1")), filtered: false, projected: false })
+        ExportRecord::Begin(ExportBegin { change_ordinal: None, cursor: Cursor(Bytes::from_static(b"cut-1")), filtered: false, projected: false })
     }
 
     fn end(count: u64) -> ExportRecord {
@@ -2424,7 +2426,7 @@ mod tests {
     #[test]
     fn restore_refuses_a_projected_stream_and_accepts_a_filtered_one() {
         let begin = |filtered, projected| {
-            vec![ExportRecord::Begin(ExportBegin {
+            vec![ExportRecord::Begin(ExportBegin { change_ordinal: None,
                 cursor: Cursor(Bytes::from_static(b"cut-1")),
                 filtered,
                 projected,

@@ -2146,6 +2146,8 @@ pub const JSONL_MEDIA_TYPE: &str = "application/jsonl";
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WireExportBegin {
+    #[serde(rename = "changeOrdinal", default, skip_serializing_if = "Option::is_none")]
+    pub change_ordinal: Option<u64>,
     pub kind: BeginKind,
     pub scope: String,
     /// The cut, base64url as every `Cursor` is on this wire.
@@ -2240,6 +2242,7 @@ impl WireExportRecord {
         match r {
             p::ExportRecord::Begin(b) => Self::Begin(WireExportBegin {
                 kind: BeginKind::ExportBegin,
+                change_ordinal: b.change_ordinal,
                 scope: scope_base.to_string(),
                 cursor: crate::http::b64url_encode(&b.cursor.0),
                 filtered: b.filtered,
@@ -2257,6 +2260,7 @@ impl WireExportRecord {
     pub fn into_trait(self) -> p::ExportRecord {
         match self {
             Self::Begin(b) => p::ExportRecord::Begin(p::ExportBegin {
+                change_ordinal: b.change_ordinal,
                 // Empty on a malformed cursor — `ExportBegin.cursor` is not optional, and empty
                 // is its "nothing to resume from" value. Same choice as `protocol_from_headers`:
                 // no resumable position beats a wrong one.
@@ -3346,7 +3350,7 @@ mod tests {
 
     fn export_stream() -> Vec<p::ExportRecord> {
         vec![
-            p::ExportRecord::Begin(p::ExportBegin {
+            p::ExportRecord::Begin(p::ExportBegin { change_ordinal: None,
                 cursor: p::Cursor(Bytes::from_static(b"cut-7")), filtered: false, projected: false }),
             p::ExportRecord::Record(sample()),
             p::ExportRecord::End(p::ExportEnd { count: 1 }),

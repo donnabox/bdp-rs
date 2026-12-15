@@ -151,6 +151,75 @@ pub enum StorageClass {
 }
 
 impl InMemScope {
+    fn list_at(&self, store: &Store, filter: &Filter, page: Page) -> Result<BdpResult<Vec<Resource>>, BdpError> {
+        let mut heads: Vec<&Row> = store
+            .by_id
+            .iter()
+            .filter(|((scope, _), _)| scope == &self.scope_name)
+            .filter_map(|(_, positions)| positions.last().map(|&pos| &store.log[pos]))
+            .filter(|row| row.op != "delete")
+            .collect();
+        heads.sort_by(|a, b| a.id.cmp(&b.id));
+
+        let mut out = Vec::new();
+        for row in heads {
+            let props: serde_json::Value =
+                serde_json::from_str(row.properties.as_deref().unwrap_or("{}")).unwrap_or(serde_json::Value::Null);
+            let meta: serde_json::Value =
+                serde_json::from_str(row.metadata.as_deref().unwrap_or("{}")).unwrap_or(serde_json::Value::Null);
+            let mut keep = true;
+            for cond in &filter.0 {
+                if !matches_condition(row, &props, &meta, cond)? {
+                    keep = false;
+                    break;
+                }
+            }
+            if keep {
+                // THE SAME HELPER `get` USES, deliberately: the row is already in hand, so a page
+                // of representations costs no extra read, and routing both reads through one
+                // builder is what keeps a listed resource byte-identical to the same resource read
+                // on its own. Building the rep inline here would be a second place for the
+                // envelope to drift.
+                out.push(resource_from_row(
+                    &Scope::Named(ScopeName(self.scope_name.clone().into())),
+                    &Id(row.id.clone().into()),
+                    row,
+                ));
+            }
+        }
+        // `after` IS HONORED, and it was being SILENTLY IGNORED — the exact clause rc2 names:
+        // "Silently ignoring a resume cursor … — returning the whole set from the start … — is
+        // NON-CONFORMANT (the silent-failure class, like a dropped `where`)." Only `limit` was
+        // read, so a caller resuming a walk got page one again, forever, with a 200 each time.
+        //
+        // The obligation was typed as PARTIAL on exactly this evidence (export honors it, list
+        // did not), which is what prompted a closer look. The cursor for `list` is the LAST ID EMITTED and
+        // `after` means strictly greater: the result is ordered by id, so the id is the position,
+        // and rc2 leaves the encoding to the scope ("opaque") while fixing the semantics
+        // ("resumes AFTER its last item, exclusive").
+        if let Some(c) = &page.after {
+            let after_id = String::from_utf8_lossy(&c.0).to_string();
+            out.retain(|r| *r.id.id.0 > *after_id.as_str());
+        }
+        let total = out.len();
+        if let Some(n) = page.limit {
+            out.truncate(n as usize);
+        }
+        // The cursor is emitted only when something was held back; `head` is the honest
+        // complement, and the binding's Page prefers this over its own limit heuristic.
+        let truncated = out.len() < total;
+        let cursor = if truncated {
+            out.last().map(|r| Cursor(Bytes::from(r.id.id.0.to_string().into_bytes())))
+        } else {
+            None
+        };
+        Ok(BdpResult::ok(out).with_protocol(ProtocolMeta {
+            cursor,
+            head: Some(!truncated),
+            ..Default::default()
+        }))
+    }
+
     pub fn new(scope_name: impl Into<String>) -> Self {
         Self { store: RwLock::new(Store::default()), scope_name: scope_name.into() }
     }
@@ -1557,72 +1626,7 @@ impl BdpScope for InMemScope {
         // falling through to the body.
         filter.validate_roots()?;
         let store = self.store.read().unwrap();
-        let mut heads: Vec<&Row> = store
-            .by_id
-            .iter()
-            .filter(|((scope, _), _)| scope == &self.scope_name)
-            .filter_map(|(_, positions)| positions.last().map(|&pos| &store.log[pos]))
-            .filter(|row| row.op != "delete")
-            .collect();
-        heads.sort_by(|a, b| a.id.cmp(&b.id));
-
-        let mut out = Vec::new();
-        for row in heads {
-            let props: serde_json::Value =
-                serde_json::from_str(row.properties.as_deref().unwrap_or("{}")).unwrap_or(serde_json::Value::Null);
-            let meta: serde_json::Value =
-                serde_json::from_str(row.metadata.as_deref().unwrap_or("{}")).unwrap_or(serde_json::Value::Null);
-            let mut keep = true;
-            for cond in &filter.0 {
-                if !matches_condition(row, &props, &meta, cond)? {
-                    keep = false;
-                    break;
-                }
-            }
-            if keep {
-                // THE SAME HELPER `get` USES, deliberately: the row is already in hand, so a page
-                // of representations costs no extra read, and routing both reads through one
-                // builder is what keeps a listed resource byte-identical to the same resource read
-                // on its own. Building the rep inline here would be a second place for the
-                // envelope to drift.
-                out.push(resource_from_row(
-                    &Scope::Named(ScopeName(self.scope_name.clone().into())),
-                    &Id(row.id.clone().into()),
-                    row,
-                ));
-            }
-        }
-        // `after` IS HONORED, and it was being SILENTLY IGNORED — the exact clause rc2 names:
-        // "Silently ignoring a resume cursor … — returning the whole set from the start … — is
-        // NON-CONFORMANT (the silent-failure class, like a dropped `where`)." Only `limit` was
-        // read, so a caller resuming a walk got page one again, forever, with a 200 each time.
-        //
-        // The obligation was typed as PARTIAL on exactly this evidence (export honors it, list
-        // did not), which is what prompted a closer look. The cursor for `list` is the LAST ID EMITTED and
-        // `after` means strictly greater: the result is ordered by id, so the id is the position,
-        // and rc2 leaves the encoding to the scope ("opaque") while fixing the semantics
-        // ("resumes AFTER its last item, exclusive").
-        if let Some(c) = &page.after {
-            let after_id = String::from_utf8_lossy(&c.0).to_string();
-            out.retain(|r| *r.id.id.0 > *after_id.as_str());
-        }
-        let total = out.len();
-        if let Some(n) = page.limit {
-            out.truncate(n as usize);
-        }
-        // The cursor is emitted only when something was held back; `head` is the honest
-        // complement, and the binding's Page prefers this over its own limit heuristic.
-        let truncated = out.len() < total;
-        let cursor = if truncated {
-            out.last().map(|r| Cursor(Bytes::from(r.id.id.0.to_string().into_bytes())))
-        } else {
-            None
-        };
-        Ok(BdpResult::ok(out).with_protocol(ProtocolMeta {
-            cursor,
-            head: Some(!truncated),
-            ..Default::default()
-        }))
+        self.list_at(&store, filter, page)
     }
 
     /// changes — the scope's changefeed: the append-log tailed by a cursor. Resume `after` a cursor
@@ -1835,111 +1839,30 @@ impl BdpScope for InMemScope {
         // `malformed-request`); the shared helper puts it at `invalid-parameter` and applies the
         // same rule to `list` and `revisions`, which did NOT refuse it.
         page.reject_from("export")?;
-        let cur_ord = {
-            let store = self.store.read().unwrap();
-            store.log.iter().filter(|r| r.scope == self.scope_name).map(|r| r.ordinal).max().unwrap_or(0)
-        };
-        // A projection ruling (option B), from the one shared rule so the
-        // three backends cannot drift: a history export refuses `where`/`select`, a projected
-        // current-state export self-labels.
-        // ORDER MATTERS, and the RULING goes first. Both refusals can be true at once for a
-        // history export carrying `select`: the spec's (a history export refuses `where`/`select`)
-        // and this scope's (it advertises `selector: false`). The spec's is UNIVERSAL — every
-        // conformant scope answers it identically — while the capability refusal is scope-specific,
-        // so a conformance case probing "a history export refuses select" must get the ruling's
-        // answer or it reads a conformant subject as broken. Checking capability first made this
-        // subject answer `limit-exceeded` where the portable answer is the ruling's 400.
-        // One grammar, one validation: a field path's first segment must
-        // name an addressable root. Faults `invalid-parameter` rather than silently
-        // no-matching or falling through to the body.
         filter.validate_roots()?;
         let (filtered, projected) = export_projection(filter, selector, revisions)?;
         // THEN the capability: a selector is REFUSED, not ignored. This scope advertises
         // `selector: false`, and an ignored `select` would make the `projected` label above assert a
         // projection that never happened. Mirrors what `changes` already does.
         reject_unsupported_selector(SelectorSite::Export, selector, &self.capabilities())?;
+        let store = self.store.read().unwrap();
+        let cur_ord = store.next_ordinal() - 1;
         let mut out = vec![ExportRecord::Begin(ExportBegin {
+            change_ordinal: Some(cur_ord),
             cursor: Cursor(Bytes::from(cur_ord.to_string().into_bytes())),
-            filtered,
-            projected,
+            filtered, projected,
         })];
-        // AN UNFILTERED HISTORY EXPORT ENUMERATES FROM THE LOG, not from `list`, and that is the
-        // difference between a backup and a backup of the survivors. `list` returns LIVE
-        // resources, so a retired id is invisible to it — and before this, `--revisions` therefore
-        // lost the ENTIRE history of every deleted id, tombstone included. rc2 calls `--revisions`
-        // "a true backup" and has import apply a tombstone record by minting the tombstone, which
-        // presupposes export emits one; neither is reachable if the id never enters the list.
-        //
-        // The backup looked complete because nothing in it named what was absent: a restored scope
-        // simply had ids that were free again rather than retired, which is a legal state.
-        //
-        // A FILTERED history export still goes through `list`, so it covers live matching
-        // resources only. That is an inference, not a ruling: rc2's `where?: Filter` "restricts the
-        // export to matching resources" and a retired id has no current state to match, so a
-        // filter cannot select it. Recorded rather than decided — if the answer should be "filter
-        // the history too", it is a spec question, and the unfiltered case is the one a backup
-        // actually uses.
-        let ids = if revisions && filter.0.is_empty() {
-            let store = self.store.read().unwrap();
-            let mut seen: Vec<ResourceId> = Vec::new();
+        if revisions {
+            let scope = Scope::Named(ScopeName(self.scope_name.clone().into()));
             for row in store.log.iter().filter(|r| r.scope == self.scope_name) {
                 let id = Id(row.id.clone().into());
-                if !seen.iter().any(|r| r.id == id) {
-                    seen.push(ResourceId::head(Scope::This, id));
-                }
+                out.push(ExportRecord::Record(resource_from_row(&scope, &id, row)));
             }
-            seen
         } else {
-            // IDS, DELIBERATELY DISCARDING THE REPRESENTATIONS `list` NOW RETURNS. They are right
-            // here and re-reading each one through `get` below looks like pure waste, which is
-            // exactly why this needs saying: `list` and `export` carry SEPARATE selector
-            // contracts. Each advertises its own (`ListCaps.selector`, `ExportCaps.selector`), and
-            // core.lumen:1490 is explicit that "selector support MAY differ across reads".
-            //
-            // Consuming these reps would silently make export's records whatever `list` produced.
-            // Today both scopes advertise `selector: false` and both refuse, so the two paths
-            // agree and the bug is LATENT — it costs nothing now and it is not observable. The day
-            // a scope advertises `ListCaps.selector` and honours it, a `--revisions`-less export
-            // would start emitting PROJECTED records while `export_projection` labelled the stream
-            // by its OWN selector argument, which is `None` — a partial payload reported complete.
-            //
-            // So export keeps producing its own records under its own contract, and pays a read to
-            // do it.
-            self.list(filter, None, page)
-                .await?
-                .value
-                .unwrap_or_default()
-                .iter()
-                .map(|r| r.id.clone())
-                .collect()
-        };
-        let scope_du = Scope::Named(ScopeName(self.scope_name.clone().into()));
-        let mut count = 0u64;
-        for rid in &ids {
-            if revisions {
-                let store = self.store.read().unwrap();
-                if let Some(positions) = store.by_id.get(&(self.scope_name.clone(), rid.id.0.to_string())) {
-                    for &pos in positions {
-                        let row = &store.log[pos];
-                        // A HISTORY EXPORT CARRIES TOMBSTONES as of rc2. It used to skip them,
-                        // which made `--revisions` unable to back up a retirement: rc2's import
-                        // applies a tombstone record by MINTING the tombstone, which presupposes
-                        // export emits one. Skipping them meant a restore silently resurrected
-                        // every retired id as absent-and-recreatable instead of retired, and the
-                        // backup looked complete because nothing named what was missing.
-                        //
-                        // Current state (the `else` branch below) still excludes them, correctly:
-                        // it lists LIVE resources via `list`, and a retired id is not current.
-                        out.push(ExportRecord::Record(resource_from_row(&scope_du, &rid.id, row)));
-                        count += 1;
-                    }
-                }
-            } else {
-                let rep = self.get(rid, selector).await?.value.expect("get yields a representation");
-                out.push(ExportRecord::Record(rep));
-                count += 1;
-            }
+            let rows = self.list_at(&store, filter, page)?.value.unwrap_or_default();
+            out.extend(rows.into_iter().map(ExportRecord::Record));
         }
+        let count = (out.len()-1) as u64;
         out.push(ExportRecord::End(ExportEnd { count }));
         Ok(BdpResult::ok(out))
     }

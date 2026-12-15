@@ -315,55 +315,22 @@ impl BdpScope for FsScope {
                     .into(),
             });
         }
-        let cut = self.lock().export_cut();
-        // IDS, DELIBERATELY DISCARDING THE REPRESENTATIONS `list` NOW RETURNS — and on this
-        // backend the waste is at its most glaring, because the store held the rep in memory and
-        // `get` is about to fetch the very same one. The reason is the contract, not the cost:
-        // `list` and `export` advertise SEPARATE selectors (`ListCaps.selector`,
-        // `ExportCaps.selector`) and core.lumen:1490 says "selector support MAY differ across
-        // reads". Consuming these reps would put export's records under `list`'s projection while
-        // `export_projection` labels the stream by export's own selector argument — a projected
-        // payload reported complete. Latent today (both advertise `false`, both refuse), real the
-        // day a scope honours a list selector.
-        let ids: Vec<ResourceId> = self
-            .list(filter, None, page)
-            .await?
-            .value
-            .unwrap_or_default()
-            .iter()
-            .map(|r| r.id.clone())
-            .collect();
-        // The begin line is emitted with whatever cut the store HAS — an absent one is an empty
-        // cursor rather than a fabricated hash, because a non-git store has no transaction
-        // identity to resume a changefeed from.
-        // A projection ruling (option B) — the shared rule, not a copy of it.
-        // ORDER MATTERS, and the RULING goes first. Both refusals can be true at once for a
-        // history export carrying `select`: the spec's (a history export refuses `where`/`select`)
-        // and this scope's (it advertises `selector: false`). The spec's is UNIVERSAL — every
-        // conformant scope answers it identically — while the capability refusal is scope-specific,
-        // so a conformance case probing "a history export refuses select" must get the ruling's
-        // answer or it reads a conformant subject as broken. Checking capability first made this
-        // subject answer `limit-exceeded` where the portable answer is the ruling's 400.
-        // One grammar, one validation: a field path's first segment must
-        // name an addressable root. Faults `invalid-parameter` rather than silently
-        // no-matching or falling through to the body.
-        filter.validate_roots()?;
         let (filtered, projected) = export_projection(filter, selector, revisions)?;
         // THEN the capability: a selector is REFUSED, not ignored. This scope advertises
         // `selector: false`, and an ignored `select` would make the `projected` label above assert a
         // projection that never happened. Mirrors what `changes` already does.
         reject_unsupported_selector(SelectorSite::Export, selector, &self.capabilities())?;
+        // Hold the same store lock for the cut, feed position and current rows.
+        let store = self.lock();
+        let cut = store.export_cut().unwrap_or_else(|| Cursor(bytes::Bytes::new()));
+        let change_ordinal = store.changes(&Page {limit:Some(u32::MAX), ..Default::default()})?
+            .0.last().map_or(0, ChangeRecord::ordinal);
+        let rows = store.list(filter, &page)?;
+        let count = rows.len() as u64;
         let mut out = vec![ExportRecord::Begin(ExportBegin {
-            cursor: cut.unwrap_or_else(|| Cursor(bytes::Bytes::new())),
-            filtered,
-            projected,
+            cursor: cut, change_ordinal: Some(change_ordinal), filtered, projected,
         })];
-        let mut count = 0u64;
-        for rid in &ids {
-            let rep = self.get(rid, selector).await?.value.expect("get yields a representation");
-            out.push(ExportRecord::Record(rep));
-            count += 1;
-        }
+        out.extend(rows.into_iter().map(ExportRecord::Record));
         out.push(ExportRecord::End(ExportEnd { count }));
         Ok(BdpResult::ok(out))
     }

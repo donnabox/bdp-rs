@@ -746,6 +746,13 @@ async fn export_crosses_the_wire_as_jsonl_and_stays_whole() {
 #[tokio::test]
 async fn the_export_route_serves_jsonl_and_guards_its_query_string() {
     with_raw(|host| async move {
+        let empty = raw(&host, "GET", "/-/export", None, "").await;
+        let line = empty.body.split(|b| *b == b'\n').next().unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(line).unwrap()["changeOrdinal"], 0);
+        for key in ["sort=%5B%5D","filter=%5B%5D","request=%7B%7D","transport=json"] {
+            let r = raw(&host, "GET", &format!("/-/export?{key}"), None, "").await;
+            assert_eq!((r.status, r.code().as_str()), (400, "invalid-parameter"), "{key}");
+        }
         let r = create_proposing(&host, "x1", r#"{"type":"issue","body":{}}"#).await;
         assert_eq!(r.status, 201);
 
@@ -762,6 +769,7 @@ async fn the_export_route_serves_jsonl_and_guards_its_query_string() {
         let text = String::from_utf8(r.body).unwrap();
         let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
         assert_eq!(lines.len(), 3, "begin + one record + end: {text}");
+        assert_eq!(serde_json::from_str::<Value>(lines[0]).unwrap()["changeOrdinal"], 1);
         assert!(lines[0].contains(r#""kind":"export-begin""#), "{}", lines[0]);
         assert!(lines[0].contains(r#""scope":"#), "the begin line carries its scope: {}", lines[0]);
         assert!(lines[2].contains(r#""kind":"export-end""#), "{}", lines[2]);

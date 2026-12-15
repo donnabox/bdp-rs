@@ -1523,88 +1523,52 @@ impl BdpScope for PgScope {
         // same rule to `list` and `revisions`, which did NOT refuse it.
         page.reject_from("export")?;
         let scope = self.scope_name.clone();
-        let cur_ord: i64 = self.client
-            .query_one("select coalesce(max(ordinal),0) from resources where scope=$1", &[&scope])
-            .await.map_err(be)?.get(0);
-        // The projection ruling (2026-11-26, option B) — the shared rule, not a copy of it.
-        // ORDER MATTERS, and the RULING goes first. Both refusals can be true at once for a
-        // history export carrying `select`: the spec's (a history export refuses `where`/`select`)
-        // and this scope's (it advertises `selector: false`). The spec's is UNIVERSAL — every
-        // conformant scope answers it identically — while the capability refusal is scope-specific,
-        // so a conformance case probing "a history export refuses select" must get the ruling's
-        // answer or it reads a conformant subject as broken. Checking capability first made this
-        // subject answer `limit-exceeded` where the portable answer is the ruling's 400.
-        // One grammar, one validation (2026-11-27): a field path's first segment must
-        // name an addressable root. Faults `invalid-parameter` rather than silently
-        // no-matching or falling through to the body.
         filter.validate_roots()?;
         let (filtered, projected) = export_projection(filter, selector, revisions)?;
         // THEN the capability: a selector is REFUSED, not ignored. This scope advertises
         // `selector: false`, and an ignored `select` would make the `projected` label above assert a
         // projection that never happened. Mirrors what `changes` already does.
         reject_unsupported_selector(SelectorSite::Export, selector, &self.capabilities())?;
-        let mut out = vec![ExportRecord::Begin(ExportBegin {
-            cursor: Cursor(Bytes::from(cur_ord.to_string().into_bytes())),
-            filtered,
-            projected,
-        })];
-        // An unfiltered history export enumerates every id the log has ever held, not just live
-        // ones -- see inmem for why: `list` cannot see a retired id, so `--revisions` was losing
-        // the whole history of every deleted resource. A filtered one still goes through `list`.
-        let ids: Vec<ResourceId> = if revisions && filter.0.is_empty() {
-            self.client
-                .query("select distinct id from resources where scope=$1 order by id", &[&scope])
-                .await
-                .map_err(be)?
-                .iter()
-                .map(|r| ResourceId::head(Scope::This, Id(r.get::<_, String>(0).into())))
-                .collect()
+        // One statement gives the rows and feed watermark the same MVCC snapshot.
+        // The left join preserves the position even for an empty selection.
+        let mut params = vec![scope.clone()];
+        let selection = if revisions {
+            "select * from resources where scope=$1".to_string()
         } else {
-            // IDS, DELIBERATELY DISCARDING THE REPRESENTATIONS `list` NOW RETURNS. They are right
-            // here and re-reading each one through `get` below looks like pure waste, which is
-            // exactly why this needs saying: `list` and `export` carry SEPARATE selector
-            // contracts. Each advertises its own (`ListCaps.selector`, `ExportCaps.selector`), and
-            // core.lumen:1490 is explicit that "selector support MAY differ across reads".
-            //
-            // Consuming these reps would silently make export's records whatever `list` produced.
-            // Today both scopes advertise `selector: false` and both refuse, so the two paths
-            // agree and the bug is LATENT — it costs nothing now and it is not observable. The day
-            // a scope advertises `ListCaps.selector` and honours it, a `--revisions`-less export
-            // would start emitting PROJECTED records while `export_projection` labelled the stream
-            // by its OWN selector argument, which is `None` — a partial payload reported complete.
-            //
-            // So export keeps producing its own records under its own contract, and pays a read to
-            // do it.
-            self.list(filter, None, page)
-                .await?
-                .value
-                .unwrap_or_default()
-                .iter()
-                .map(|r| r.id.clone())
-                .collect()
+            let mut predicates = String::new();
+            for cond in &filter.0 {
+                predicates.push_str(" and ");
+                predicates.push_str(&list_condition_sql(cond, &mut params)?);
+            }
+            if let Some(c) = &page.after {
+                params.push(String::from_utf8_lossy(&c.0).to_string());
+                predicates.push_str(&format!(" and id > ${}", params.len()));
+            }
+            let limit = page.limit.map(|n| format!(" limit {n}")).unwrap_or_default();
+            format!("select * from (select distinct on (id) * from resources where scope=$1
+                     order by id, ordinal desc) heads where op <> 'delete'{predicates} order by id{limit}")
         };
-        let scope_du = Scope::Named(ScopeName(scope.clone().into()));
-        let mut count = 0u64;
-        for rid in &ids {
-            if revisions {
-                let rows = self.client.query(
-                    &format!(
-                        "select {ENVELOPE_COLS} \
-                         from resources where scope=$1 and id=$2 order by ordinal asc"
-                    ),
-                    &[&scope, &rid.id.0.to_string()]).await.map_err(be)?;
-                for row in &rows {
-                    // A history export carries tombstones as of rc2 -- see inmem for why: import
-                    // applies a tombstone by minting it, which presupposes export emits one.
-                    out.push(ExportRecord::Record(resource_from_row(&scope_du, &rid.id, row)));
-                    count += 1;
-                }
-            } else {
-                let rep = self.get(rid, selector).await?.value.expect("get yields a representation");
-                out.push(ExportRecord::Record(rep));
-                count += 1;
+        let sql = format!("with watermark as (
+                select greatest(coalesce((select max(ordinal) from resources where scope=$1),0),
+                                coalesce((select max(ordinal) from bdp_call_frames where scope=$1),0)) as position
+            ), selected as ({selection})
+            select {ENVELOPE_COLS}, id, watermark.position from watermark left join selected on true
+            order by id, ordinal");
+        let args: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> =
+            params.iter().map(|s| s as &(dyn tokio_postgres::types::ToSql + Sync)).collect();
+        let rows = self.client.query(&sql, &args).await.map_err(be)?;
+        let position = rows[0].get::<_,i64>(11) as u64;
+        let mut out = vec![ExportRecord::Begin(ExportBegin {
+            cursor: Cursor(Bytes::from(position.to_string())),
+            change_ordinal: Some(position), filtered, projected,
+        })];
+        let scope = Scope::Named(ScopeName(scope.into()));
+        for row in &rows {
+            if let Some(id) = row.get::<_,Option<String>>(10) {
+                out.push(ExportRecord::Record(resource_from_row(&scope, &Id(id.into()), row)));
             }
         }
+        let count = (out.len()-1) as u64;
         out.push(ExportRecord::End(ExportEnd { count }));
         Ok(BdpResult::ok(out))
     }

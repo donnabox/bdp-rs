@@ -922,6 +922,11 @@ impl<S: BdpScope> Server<S> {
     /// `reject_unsupported_selector` already answered 400, so the two layers disagreed on the
     /// same request.
     async fn do_export(&self, req: &HttpRequest) -> HttpResponse {
+        for key in req.query.keys() {
+            if !matches!(key.as_str(), "where" | "select" | "revisions" | "after" | "limit") {
+                return bad_param(key, "unsupported export parameter");
+            }
+        }
         let filter = match self.filter_param(req, "where") {
             Ok(f) => f.unwrap_or_default(),
             Err(resp) => return resp,
