@@ -80,9 +80,10 @@ impl FsScope {
     /// Map a single committed write to its pinned ref. fs mints no revisions (git owns history), so
     /// the returned `ResourceId` is unpinned (`rev: None`) — the precision principle's sanctioned
     /// relaxation for a non-versioned scope; the base signature still returns a full ref.
-    fn single(cw: CommittedWrite) -> BdpResult<ResourceId> {
+    fn single(cw: CommittedWrite, transaction: Option<Transaction>) -> BdpResult<ResourceId> {
         let mut out = BdpResult::ok(cw.reference);
         out.protocol.rev = cw.rev;
+        out.protocol.transaction = transaction;
         out
     }
 }
@@ -231,8 +232,8 @@ impl BdpScope for FsScope {
         body: CreateBody,
     ) -> Result<BdpResult<ResourceId>, BdpError> {
         let mut inner = self.lock();
-        let mut results = inner.commit(&[Write::Create { requested, body }])?;
-        Ok(Self::single(results.remove(0)))
+        let (mut results, transaction) = inner.commit(&[Write::Create { requested, body }])?;
+        Ok(Self::single(results.remove(0), transaction))
     }
 
     async fn put(
@@ -242,8 +243,8 @@ impl BdpScope for FsScope {
         guards: Guards,
     ) -> Result<BdpResult<ResourceId>, BdpError> {
         let mut inner = self.lock();
-        let mut results = inner.commit(&[Write::Put { target, body, guards }])?;
-        Ok(Self::single(results.remove(0)))
+        let (mut results, transaction) = inner.commit(&[Write::Put { target, body, guards }])?;
+        Ok(Self::single(results.remove(0), transaction))
     }
 
     async fn patch(
@@ -253,8 +254,8 @@ impl BdpScope for FsScope {
         guards: Guards,
     ) -> Result<BdpResult<ResourceId>, BdpError> {
         let mut inner = self.lock();
-        let mut results = inner.commit(&[Write::Patch { target, patch, guards }])?;
-        Ok(Self::single(results.remove(0)))
+        let (mut results, transaction) = inner.commit(&[Write::Patch { target, patch, guards }])?;
+        Ok(Self::single(results.remove(0), transaction))
     }
 
     async fn delete(
@@ -263,15 +264,15 @@ impl BdpScope for FsScope {
         guards: Guards,
     ) -> Result<BdpResult<ResourceId>, BdpError> {
         let mut inner = self.lock();
-        let mut results = inner.commit(&[Write::Delete { target, guards }])?;
-        Ok(Self::single(results.remove(0)))
+        let (mut results, transaction) = inner.commit(&[Write::Delete { target, guards }])?;
+        Ok(Self::single(results.remove(0), transaction))
     }
 
     async fn apply(&self, writes: &[Write]) -> Result<BdpResult<Vec<ResourceId>>, BdpError> {
         let mut inner = self.lock();
-        let committed = inner.commit(writes)?;
+        let (committed, transaction) = inner.commit(writes)?;
         let results = committed.into_iter().map(|cw| cw.reference).collect();
-        Ok(BdpResult::ok(results))
+        Ok(BdpResult::ok(results).with_protocol(ProtocolMeta { transaction, ..Default::default() }))
     }
 
     /// export — the current state of this scope as an `ExportRecord` stream (core.lumen#export).
@@ -411,9 +412,13 @@ impl BdpScope for FsScope {
         let mut ordinal = 0u64;
 
         for rec in records {
-            let ExportRecord::Record(res) = rec else { continue };
             ordinal += 1;
             let ord = Ordinal(ordinal);
+            // Framing lines consume positions but do not increment resource tallies.
+            let ExportRecord::Record(res) = rec else {
+                results.push(ImportResult::Accepted { ordinal: ord });
+                continue;
+            };
             if strategy.dedup {
                 let probe = ResourceId::head(self.scope.clone(), res.id.id.clone());
                 // Presence via `get`, so the dedup decision cannot diverge from what a reader of

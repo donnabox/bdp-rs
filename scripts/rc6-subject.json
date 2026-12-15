@@ -1,0 +1,19 @@
+{
+    "type": "note",
+    "idPrefix": "provider-kit/",
+    "body": {
+        "title": "",
+        "note": "test"
+    },
+    "textField": "title",
+    "optionalField": "note",
+    "integerField": "count",
+    "readonlyPointers": [],
+    "computedPointers": [],
+    "call": {
+        "operation": "sys/packages/stdlib/reflect",
+        "arguments": {
+            "memberType": "operation"
+        }
+    }
+}

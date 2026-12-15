@@ -42,6 +42,8 @@ fn be<E: std::error::Error>(e: E) -> BdpError {
 pub struct PgScope<C = Client> {
     client: C,
     // Dedicated write connection. Readers must never join an in-flight transaction.
+    importing: bool,
+    changed: bool,
     writer: Option<tokio::sync::Mutex<Client>>,
     scope_name: String,
 }
@@ -69,7 +71,10 @@ impl PgScope {
         });
         let (writer, driver) = tokio_postgres::connect(conn, NoTls).await.map_err(be)?;
         tokio::spawn(async move { let _ = driver.await; });
-        let mut me = Self { client, scope_name: scope_name.into(), writer: Some(tokio::sync::Mutex::new(writer)) };
+        for connection in [&client, &writer] {
+            connection.batch_execute("set time zone 'UTC'; set datestyle to ISO, YMD").await.map_err(be)?;
+        }
+        let mut me = Self { importing: false, changed: false, client, scope_name: scope_name.into(), writer: Some(tokio::sync::Mutex::new(writer)) };
         me.migrate().await?;
         Ok(me)
     }
@@ -94,18 +99,18 @@ impl PgScope {
 
     /// Serialize guard checks with their effects even across independent service processes.
     /// Transaction drop rolls back a canceled task before the connection is reused.
-    async fn commit(&self, writes: &[Write]) -> Result<Vec<ResourceId>, BdpError> {
+    async fn commit(&self, writes: &[Write], importing: bool) -> Result<(Vec<ResourceId>, Option<Transaction>), BdpError> {
         let mut writer = self.writer.as_ref().unwrap().lock().await;
         let tx = writer.transaction().await.map_err(be)?;
         tx.query_one("select pg_advisory_xact_lock(hashtextextended($1, 623))", &[&self.scope_name]).await.map_err(be)?;
-        let scoped = PgScope { client: tx, scope_name: self.scope_name.clone(), writer: None };
+        let mut scoped = PgScope { importing, changed: false, client: tx, scope_name: self.scope_name.clone(), writer: None };
         let txn = Uuid::new_v4().to_string();
         let mut out = Vec::with_capacity(writes.len());
         for w in writes {
             out.push(scoped.apply_one(w, &txn).await?);
         }
         scoped.client.commit().await.map_err(be)?;
-        Ok(out)
+        Ok((out, scoped.changed.then(|| Transaction(txn.into()))))
     }
 }
 
@@ -351,7 +356,7 @@ impl<C: tokio_postgres::GenericClient + Sync> PgScope<C> {
 
     #[allow(clippy::too_many_arguments)]
     async fn insert(
-        &self,
+        &mut self,
         scope: &str,
         id: &str,
         rev: &str,
@@ -366,12 +371,17 @@ impl<C: tokio_postgres::GenericClient + Sync> PgScope<C> {
         transaction: &str,
         created_at: Option<&str>,
     ) -> Result<(), BdpError> {
+        self.changed = true;
         self.client
             .execute(
                 "insert into resources \
                  (scope,id,rev,category,kind,type_scope,type_id,properties,metadata,op,provenance,prev_rev,transaction,created_at) \
-                 values ($1,$2,$3,'bead',$4,$5,$6,$7::text::jsonb,$8::text::jsonb,$9,$10::text::jsonb,$11,$12, coalesce($13::text::timestamptz, now()))",
-                &[&scope, &id, &rev, &kind, &type_scope, &type_id, &properties, &metadata, &op, &provenance, &prev_rev, &transaction, &created_at],
+                 values ($1,$2,$3,'bead',$4,$5,$6,$7::text::jsonb,$8::text::jsonb,$9, \
+                   $10::text::jsonb || jsonb_build_object('inception', case \
+                     when $14 then 'import' when $9 in ('create','revive') then $9 \
+                     else coalesce((select provenance->>'inception' from resources \
+                                    where scope=$1 and id=$2 and rev=$11), 'unknown') end), $11,$12, coalesce($13::text::timestamptz, now()))",
+                &[&scope, &id, &rev, &kind, &type_scope, &type_id, &properties, &metadata, &op, &provenance, &prev_rev, &transaction, &created_at, &self.importing],
             )
             .await
             .map_err(be)?;
@@ -394,6 +404,9 @@ impl<C: tokio_postgres::GenericClient + Sync> PgScope<C> {
         head_rev: Option<&str>,
         guards: &Guards,
     ) -> Result<(), BdpError> {
+        if guards.if_present && head_rev.is_none() {
+            return Err(BdpError::PreconditionFailed { id: target.clone(), detail: "If-Match requires a current resource".into() });
+        }
         if let Some(want) = &guards.if_revision {
             match head_rev {
                 Some(cur) if want.0.as_ref() == cur => {}
@@ -458,7 +471,7 @@ impl<C: tokio_postgres::GenericClient + Sync> PgScope<C> {
         Ok(())
     }
 
-    async fn apply_one(&self, w: &Write, txn: &str) -> Result<ResourceId, BdpError> {
+    async fn apply_one(&mut self, w: &Write, txn: &str) -> Result<ResourceId, BdpError> {
         w.validate()?;
         match w {
             Write::Create { requested, body } => {
@@ -517,7 +530,7 @@ impl<C: tokio_postgres::GenericClient + Sync> PgScope<C> {
                         });
                     }
                 }
-                self.check_guards(&scope, &id_s, target, head.as_ref().map(|h| h.rev.as_str()), guards).await?;
+                self.check_guards(&scope, &id_s, target, head.as_ref().filter(|h| !guards.if_present || h.op != "delete").map(|h| h.rev.as_str()), guards).await?;
                 let (ts, ti) = authority_parts(body.authority.as_ref());
                 let (props, meta) = (json_str(&body.body), metadata_str(body.metadata.as_ref()));
                 if let Some(h) = head.as_ref().filter(|h| h.op != "delete") {
@@ -545,7 +558,7 @@ impl<C: tokio_postgres::GenericClient + Sync> PgScope<C> {
                 let scope = self.scope_str(&target.scope);
                 let id_s = target.id.0.to_string();
                 let head = self.head(&scope, &id_s).await?;
-                self.check_guards(&scope, &id_s, target, head.as_ref().map(|h| h.rev.as_str()), guards).await?;
+                self.check_guards(&scope, &id_s, target, head.as_ref().filter(|h| !guards.if_present || h.op != "delete").map(|h| h.rev.as_str()), guards).await?;
 
                 // A NO-CHANGE DELETE MINTS NOTHING — no revision, no tombstone, no change event.
                 // Appendix E.9: a durable change record per resource per commit, "none for a failed
@@ -737,7 +750,7 @@ fn scope_from_opt(s: Option<String>) -> Scope {
 /// taking an id's value and every field after it shifted by one. A caller appending its own column
 /// (`revisions` needs `ordinal`, `list` needs `id`) appends it AFTER these, never before.
 const ENVELOPE_COLS: &str = "rev, op, kind, type_scope, type_id, properties::text, \
-                             metadata::text, created_at::text, committed_at::text, prev_rev";
+                             metadata::text, created_at::text, committed_at::text, prev_rev, provenance->>'inception' as inception";
 
 fn resource_from_row(scope: &Scope, id: &Id, row: &tokio_postgres::Row) -> Resource {
     let rev: String = row.get(0);
@@ -775,7 +788,7 @@ fn resource_from_row(scope: &Scope, id: &Id, row: &tokio_postgres::Row) -> Resou
             .map(|m| RawJson(Bytes::from(m.into_bytes()))),
         provenance: Some(Provenance {
             principals: vec![],
-            inception: inception_of(&op),
+            inception: inception_of(row.get("inception")),
             committed_at: Timestamp(rfc3339(committed_at.as_str()).into()),
             message: None,
             previous_revision: prev.map(|p| Rev(p.into())),
@@ -909,7 +922,7 @@ fn pg_path(field: &FieldPath) -> (String, String) {
     // `resource_from_row`, which leaves both `None`.
     let provenance = format!(
         "jsonb_strip_nulls(jsonb_build_object('principals', '[]'::jsonb, 'inception', \
-         (case when op in ('create', 'revive') then op else 'unknown' end), 'committedAt', {committed}, \
+         (provenance->>'inception'), 'committedAt', {committed}, \
          'previousRevision', prev_rev))"
     );
     let (expr, rest): (String, &[String]) = match segs.first().map(String::as_str) {
@@ -1118,6 +1131,7 @@ fn inception_of(op: &str) -> Inception {
     match op {
         "create" => Inception::Create,
         "revive" => Inception::Revive,
+        "import" => Inception::Import,
         _ => Inception::Unknown,
     }
 }
@@ -1240,9 +1254,9 @@ fn scope_from_str(s: &str) -> Scope {
     }
 }
 
-fn one(r: ResourceId) -> BdpResult<ResourceId> {
+fn one(r: ResourceId, transaction: Option<Transaction>) -> BdpResult<ResourceId> {
     let rev = r.rev.clone();
-    BdpResult::ok(r).with_protocol(ProtocolMeta { rev, ..Default::default() })
+    BdpResult::ok(r).with_protocol(ProtocolMeta { rev, transaction, ..Default::default() })
 }
 
 impl BdpScope for PgScope {
@@ -1377,29 +1391,29 @@ impl BdpScope for PgScope {
     }
 
     async fn create(&self, requested: Option<RequestedId>, body: CreateBody) -> Result<BdpResult<ResourceId>, BdpError> {
-        let r = self.commit(&[Write::Create { requested, body }]).await?.pop().unwrap();
-        Ok(one(r))
+        let (mut rows, transaction) = self.commit(&[Write::Create { requested, body }], false).await?;
+        Ok(one(rows.pop().unwrap(), transaction))
     }
 
     async fn put(&self, target: ResourceId, body: CreateBody, guards: Guards) -> Result<BdpResult<ResourceId>, BdpError> {
-        let r = self.commit(&[Write::Put { target, body, guards }]).await?.pop().unwrap();
-        Ok(one(r))
+        let (mut rows, transaction) = self.commit(&[Write::Put { target, body, guards }], false).await?;
+        Ok(one(rows.pop().unwrap(), transaction))
     }
 
     async fn delete(&self, target: ResourceId, guards: Guards) -> Result<BdpResult<ResourceId>, BdpError> {
         if guards.if_absent {
             return Err(BdpError::Unprocessable("delete: ifAbsent is a put-only guard".into()));
         }
-        let r = self.commit(&[Write::Delete { target, guards }]).await?.pop().unwrap();
-        Ok(one(r))
+        let (mut rows, transaction) = self.commit(&[Write::Delete { target, guards }], false).await?;
+        Ok(one(rows.pop().unwrap(), transaction))
     }
 
     async fn patch(&self, target: ResourceId, patch: JsonPatch, guards: Guards) -> Result<BdpResult<ResourceId>, BdpError> {
         if guards.if_absent {
             return Err(BdpError::Unprocessable("patch: ifAbsent is a put-only guard".into()));
         }
-        let r = self.commit(&[Write::Patch { target, patch, guards }]).await?.pop().unwrap();
-        Ok(one(r))
+        let (mut rows, transaction) = self.commit(&[Write::Patch { target, patch, guards }], false).await?;
+        Ok(one(rows.pop().unwrap(), transaction))
     }
 
     /// export — a self-describing stream: Begin(cursor) · Record(Resource)* · End(count).
@@ -1500,7 +1514,7 @@ impl BdpScope for PgScope {
         let mut last_ordinal = after;
         let mut out = Vec::new();
         for row in kept {
-            last_ordinal = row.get::<_, i64>(10);
+            last_ordinal = row.get::<_, i64>(11);
             out.push(resource_from_row(&resource.scope, &resource.id, row));
         }
         Ok(BdpResult::ok(out).with_protocol(ProtocolMeta {
@@ -1564,14 +1578,14 @@ impl BdpScope for PgScope {
         let args: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> =
             params.iter().map(|s| s as &(dyn tokio_postgres::types::ToSql + Sync)).collect();
         let rows = self.client.query(&sql, &args).await.map_err(be)?;
-        let position = rows[0].get::<_,i64>(11) as u64;
+        let position = rows[0].get::<_,i64>(12) as u64;
         let mut out = vec![ExportRecord::Begin(ExportBegin {
             cursor: Cursor(Bytes::from(position.to_string())),
             change_ordinal: Some(position), filtered, projected,
         })];
         let scope = Scope::Named(ScopeName(scope.into()));
         for row in &rows {
-            if let Some(id) = row.get::<_,Option<String>>(10) {
+            if let Some(id) = row.get::<_,Option<String>>(11) {
                 out.push(ExportRecord::Record(resource_from_row(&scope, &Id(id.into()), row)));
             }
         }
@@ -1642,9 +1656,13 @@ impl BdpScope for PgScope {
         let mut ordinal = 0u64;
 
         for rec in records {
-            let ExportRecord::Record(res) = rec else { continue };
             ordinal += 1;
             let ord = Ordinal(ordinal);
+            // Framing lines consume positions but do not increment resource tallies.
+            let ExportRecord::Record(res) = rec else {
+                results.push(ImportResult::Accepted { ordinal: ord });
+                continue;
+            };
             let id = res.id.id.0.to_string();
             // A live record over a retired id is rejected on its own, and the load goes on.
             if res.retired != Some(true)
@@ -1704,7 +1722,7 @@ impl BdpScope for PgScope {
         }
 
         if !strategy.dry_run {
-            self.commit(&writes).await?;
+            self.commit(&writes, true).await?;
         }
         Ok(BdpResult::ok(ImportAck {
             accepted_through: Ordinal(ordinal),
@@ -1717,8 +1735,8 @@ impl BdpScope for PgScope {
     }
 
     async fn apply(&self, writes: &[Write]) -> Result<BdpResult<Vec<ResourceId>>, BdpError> {
-        let rs = self.commit(writes).await?;
-        Ok(BdpResult::ok(rs))
+        let (rs, transaction) = self.commit(writes, false).await?;
+        Ok(BdpResult::ok(rs).with_protocol(ProtocolMeta { transaction, ..Default::default() }))
     }
 
     /// list — current resources in this scope (latest-rev-per-id, not deleted) matching a flat
@@ -1800,7 +1818,7 @@ impl BdpScope for PgScope {
             .map(|r| {
                 // Position 10 — the appended `id`. The same helper `get` and `revisions` use, so a
                 // listed resource and the same resource read on its own are built by one builder.
-                resource_from_row(&scope_du, &Id(r.get::<_, String>(10).into()), r)
+                resource_from_row(&scope_du, &Id(r.get::<_, String>(11).into()), r)
             })
             .collect();
         // The probe row is the EVIDENCE that more remains, so `truncated` is measured rather than
@@ -1901,11 +1919,11 @@ impl BdpScope for PgScope {
             .client
             .query(
                 "select ordinal, id, rev, op, kind, type_scope, type_id, properties::text, metadata::text, \
-                        created_at::text, committed_at::text, prev_rev, transaction, null::text as frame
+                        created_at::text, committed_at::text, prev_rev, transaction, null::text as frame, provenance->>'inception' as inception
                  from resources where scope = $1 and ordinal > $2
                  union all
                  select ordinal, null, null, null, null, null, null, null, null,
-                        null, committed_at::text, null, transaction_id, fields::text
+                        null, committed_at::text, null, transaction_id, fields::text, null
                  from bdp_call_frames where scope = $1 and ordinal > $2
                  order by ordinal limit $3",
                 &[&scope, &after, &limit],
@@ -1948,7 +1966,7 @@ impl BdpScope for PgScope {
             let kind_k = Kind(kind.into());
             let prov = Provenance {
                 principals: vec![],
-                inception: inception_of(&op_s),
+                inception: inception_of(row.get("inception")),
                 committed_at: Timestamp(rfc3339(committed_at.as_str()).into()),
                 message: None,
                 previous_revision: prev.map(|p| Rev(p.into())),
@@ -1982,8 +2000,8 @@ impl BdpScope for PgScope {
                 subject_kind: Some(kind_k),
                 op,
                 content,
+                cause: Some(Cause(txn.clone().into())),
                 transaction: Transaction(txn.into()),
-                cause: None,
                 caused_by: None,
                 provenance: top_prov,
             }));
@@ -2413,8 +2431,8 @@ mod tests {
         s.put(t("r3"), body("issue", r#"{"v":"later"}"#), Guards::default()).await.unwrap();
 
         let ack = s.import(&export, ImportStrategy::default()).await.unwrap().value.unwrap();
-        assert!(matches!(ack.results[1], ImportResult::Conflicted { .. }), "{:?}", ack.results);
-        assert_eq!(ack.accepted_through, Ordinal(3));
+        assert!(matches!(ack.results[2], ImportResult::Conflicted { .. }), "{:?}", ack.results);
+        assert_eq!(ack.accepted_through, Ordinal(5));
         assert_eq!((ack.tallies.imported, ack.tallies.conflicts.len()), (2, 1));
         assert!(matches!(s.get(&t("r2"), None).await, Err(BdpError::Erased { .. })));
         let r3 = s.get(&t("r3"), None).await.unwrap().value.unwrap();
@@ -2669,9 +2687,9 @@ mod tests {
         assert!(!rep.not_implemented, "import is offered");
         let ack = rep.value.expect("an ack");
         assert!(ack.complete, "a one-shot import returns an already-complete ack");
-        assert_eq!(ack.accepted_through, Ordinal(2));
+        assert_eq!(ack.accepted_through, Ordinal(4));
         assert_eq!(ack.tallies.imported, 2);
-        assert_eq!(ack.results.len(), 2, "one fate per offered record");
+        assert_eq!(ack.results.len(), 4, "one fate per offered record");
         assert_eq!(b.list(&Filter::default(), None, Page::default()).await.unwrap().value.unwrap().len(), 2, "both beads imported");
         match b.get(&ResourceId::head(Scope::This, Id("x".into())), None).await.unwrap().value.unwrap() {
             Resource { r#type: kind, body: properties, .. } => {

@@ -210,6 +210,7 @@ struct GuardArgs {
 impl GuardArgs {
     fn to_guards(&self) -> Result<p::Guards> {
         Ok(p::Guards {
+            if_present: false,
             if_revision: self.if_revision.clone().map(rev_of),
             if_absent: self.if_absent,
             precondition: match &self.precondition {

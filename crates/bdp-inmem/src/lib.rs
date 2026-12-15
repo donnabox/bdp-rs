@@ -50,6 +50,7 @@ struct Row {
     metadata: Option<String>,
     op: String,
     prev_rev: Option<String>,
+    inception: Inception,
     transaction: String,
     created_at: String,
     committed_at: String,
@@ -117,7 +118,12 @@ impl Store {
     }
 
     /// Append one revision row, updating the `by_id` index.
-    fn append(&mut self, row: Row) {
+    fn append(&mut self, mut row: Row) {
+        row.inception = match row.op.as_str() {
+            "create" => Inception::Create,
+            "revive" => Inception::Revive,
+            _ => self.head(&row.scope, &row.id).map_or(Inception::Unknown, |h| h.inception),
+        };
         let key = (row.scope.clone(), row.id.clone());
         let pos = self.log.len();
         self.log.push(row);
@@ -325,7 +331,7 @@ impl InMemScope {
 
     /// The `apply` boundary: a single exclusive write guard over the whole write-set with
     /// all-or-nothing rollback. Single writes go through here as a one-element set.
-    fn commit(&self, writes: &[Write]) -> Result<Vec<ResourceId>, BdpError> {
+    fn commit(&self, writes: &[Write], importing: bool) -> Result<(Vec<ResourceId>, Option<Transaction>), BdpError> {
         let txn = Uuid::new_v4().to_string();
         let mut store = self.store.write().unwrap();
 
@@ -349,7 +355,10 @@ impl InMemScope {
                 }
             }
         }
-        Ok(out)
+        if importing {
+            for row in &mut store.log[log_rollback..] { row.inception = Inception::Import; }
+        }
+        Ok((out, (store.log.len() > log_rollback).then(|| Transaction(txn.into()))))
     }
 }
 
@@ -431,6 +440,7 @@ fn apply_one(store: &mut Store, scope_name: &str, w: &Write, txn: &str, journal:
                 metadata: Some(metadata_str(body.metadata.as_ref())),
                 op: "create".into(),
                 prev_rev: None,
+                inception: Inception::Unknown,
                 transaction: txn.into(),
                 created_at: now.clone(),
                 committed_at: now,
@@ -506,6 +516,7 @@ fn apply_one(store: &mut Store, scope_name: &str, w: &Write, txn: &str, journal:
                 metadata: Some(metadata_str(body.metadata.as_ref())),
                 op: op.into(),
                 prev_rev: prev,
+                inception: Inception::Unknown,
                 transaction: txn.into(),
                 created_at,
                 committed_at: now_rfc3339(),
@@ -578,6 +589,7 @@ fn apply_one(store: &mut Store, scope_name: &str, w: &Write, txn: &str, journal:
                 metadata: None,
                 op: "delete".into(),
                 prev_rev: prev,
+                inception: Inception::Unknown,
                 transaction: txn.into(),
                 created_at,
                 committed_at: now_rfc3339(),
@@ -661,6 +673,7 @@ fn apply_one(store: &mut Store, scope_name: &str, w: &Write, txn: &str, journal:
                 metadata: Some(meta_s),
                 op: "update".into(),
                 prev_rev: Some(head.rev.clone()),
+                inception: Inception::Unknown,
                 transaction: txn.into(),
                 created_at: head.created_at.clone(),
                 committed_at: now_rfc3339(),
@@ -750,7 +763,10 @@ fn state_unchanged(
 /// `Filter` grammar `list` uses, so it runs through the same `matches_condition` predicate and
 /// cannot diverge from list semantics. (`if_absent` is put-only and is handled at that call site.)
 fn check_guards(head: &Option<Row>, target: &ResourceId, guards: &Guards) -> Result<(), BdpError> {
-    if let Some(want) = &guards.if_revision {
+    if guards.if_present && head.as_ref().is_none_or(|r| r.op == "delete") {
+            return Err(BdpError::PreconditionFailed { id: target.clone(), detail: "If-Match requires a current resource".into() });
+        }
+        if let Some(want) = &guards.if_revision {
         match head {
             Some(h) if want.0.as_ref() == h.rev => {}
             Some(h) => {
@@ -848,20 +864,16 @@ fn resource_from_row(scope: &Scope, id: &Id, row: &Row) -> Resource {
 fn provenance_of(row: &Row) -> Provenance {
     Provenance {
         principals: vec![],
-        inception: match row.op.as_str() {
-            "create" => Inception::Create,
-            "revive" => Inception::Revive,
-            _ => Inception::Unknown,
-        },
+        inception: row.inception,
         committed_at: Timestamp(row.committed_at.clone().into()),
         message: None,
         previous_revision: row.prev_rev.clone().map(|p| Rev(p.into())),
     }
 }
 
-fn one(r: ResourceId) -> BdpResult<ResourceId> {
+fn one(r: ResourceId, transaction: Option<Transaction>) -> BdpResult<ResourceId> {
     let rev = r.rev.clone();
-    BdpResult::ok(r).with_protocol(ProtocolMeta { rev, ..Default::default() })
+    BdpResult::ok(r).with_protocol(ProtocolMeta { rev, transaction, ..Default::default() })
 }
 
 /// Current UTC time as an RFC 3339 instant (no external deps). `Timestamp` is opaque; ordering is
@@ -1012,9 +1024,10 @@ fn provenance_value(row: &Row) -> serde_json::Value {
     m.insert(
         "inception".into(),
         serde_json::Value::String(
-            match row.op.as_str() {
-                "create" => "create",
-                "revive" => "revive",
+            match row.inception {
+                Inception::Create => "create",
+                Inception::Import => "import",
+                Inception::Revive => "revive",
                 _ => "unknown",
             }
             .to_string(),
@@ -1580,34 +1593,34 @@ impl BdpScope for InMemScope {
     }
 
     async fn create(&self, requested: Option<RequestedId>, body: CreateBody) -> Result<BdpResult<ResourceId>, BdpError> {
-        let r = self.commit(&[Write::Create { requested, body }])?.pop().unwrap();
-        Ok(one(r))
+        let (mut rows, transaction) = self.commit(&[Write::Create { requested, body }], false)?;
+        Ok(one(rows.pop().unwrap(), transaction))
     }
 
     async fn put(&self, target: ResourceId, body: CreateBody, guards: Guards) -> Result<BdpResult<ResourceId>, BdpError> {
-        let r = self.commit(&[Write::Put { target, body, guards }])?.pop().unwrap();
-        Ok(one(r))
+        let (mut rows, transaction) = self.commit(&[Write::Put { target, body, guards }], false)?;
+        Ok(one(rows.pop().unwrap(), transaction))
     }
 
     async fn delete(&self, target: ResourceId, guards: Guards) -> Result<BdpResult<ResourceId>, BdpError> {
         if guards.if_absent {
             return Err(BdpError::Unprocessable("delete: ifAbsent is a put-only guard".into()));
         }
-        let r = self.commit(&[Write::Delete { target, guards }])?.pop().unwrap();
-        Ok(one(r))
+        let (mut rows, transaction) = self.commit(&[Write::Delete { target, guards }], false)?;
+        Ok(one(rows.pop().unwrap(), transaction))
     }
 
     async fn patch(&self, target: ResourceId, patch: JsonPatch, guards: Guards) -> Result<BdpResult<ResourceId>, BdpError> {
         if guards.if_absent {
             return Err(BdpError::Unprocessable("patch: ifAbsent is a put-only guard".into()));
         }
-        let r = self.commit(&[Write::Patch { target, patch, guards }])?.pop().unwrap();
-        Ok(one(r))
+        let (mut rows, transaction) = self.commit(&[Write::Patch { target, patch, guards }], false)?;
+        Ok(one(rows.pop().unwrap(), transaction))
     }
 
     async fn apply(&self, writes: &[Write]) -> Result<BdpResult<Vec<ResourceId>>, BdpError> {
-        let rs = self.commit(writes)?;
-        Ok(BdpResult::ok(rs))
+        let (rs, transaction) = self.commit(writes, false)?;
+        Ok(BdpResult::ok(rs).with_protocol(ProtocolMeta { transaction, ..Default::default() }))
     }
 
     /// list — current resources in THIS scope (latest-rev-per-id, not deleted) matching a flat
@@ -1707,7 +1720,7 @@ impl BdpScope for InMemScope {
                 op,
                 content,
                 transaction: Transaction(row.transaction.clone().into()),
-                cause: None,
+                cause: Some(Cause(row.transaction.clone().into())),
                 caused_by: None,
                 provenance: top_prov,
             }));
@@ -1944,15 +1957,16 @@ impl BdpScope for InMemScope {
         let mut writes = Vec::new();
         let mut results = Vec::new();
         let mut tallies = ImportReport::default();
-        // The ordinal is the record's POSITION in the stream (rc1: "no ordinal field is added"),
-        // 1-based over Record lines only — the same population `ExportEnd.count` counts, so the
-        // terminator's count and the last ordinal agree by construction.
         let mut ordinal = 0u64;
 
         for rec in records {
-            let ExportRecord::Record(res) = rec else { continue };
             ordinal += 1;
             let ord = Ordinal(ordinal);
+            // Framing lines consume positions but do not increment resource tallies.
+            let ExportRecord::Record(res) = rec else {
+                results.push(ImportResult::Accepted { ordinal: ord });
+                continue;
+            };
             let id = res.id.id.0.to_string();
             // A live record over a retired id is rejected on its own, and the load goes on.
             if res.retired != Some(true)
@@ -2009,7 +2023,7 @@ impl BdpScope for InMemScope {
         }
 
         if !strategy.dry_run {
-            self.commit(&writes)?;
+            self.commit(&writes, true)?;
         }
         Ok(BdpResult::ok(ImportAck {
             accepted_through: Ordinal(ordinal),

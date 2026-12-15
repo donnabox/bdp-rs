@@ -170,6 +170,13 @@ impl<S: BdpScope> Server<S> {
     /// Route one request and encode the outcome. Routing goes through `route::parse` on the RAW
     /// path, because the action fence is matched pre-decode.
     pub async fn handle(&self, req: HttpRequest) -> HttpResponse {
+        let mut response = self.route(req).await;
+        let cause = response.header_value("BDP-Transaction").map(str::to_owned).unwrap_or_else(mint_call_id);
+        response.headers.push(("BDP-Cause".into(),cause));
+        response
+    }
+
+    async fn route(&self, req: HttpRequest) -> HttpResponse {
         let route = crate::route::parse(&req.method, &req.raw_path);
         if matches!(route, Route::Create | Route::Put(_) | Route::Patch(_) | Route::Delete(_)) {
             if let Some(header) = req.header("bdp-provenance") {
@@ -1394,6 +1401,9 @@ impl<S: BdpScope> Server<S> {
         // addressed to another -- a client error reported as success. `rev` inside it is ignored
         // either way: guards ride the request line, so a round-tripped `rev` is never a silent
         // `If-Match`.
+        if body.requested_id.is_some() {
+            return bad_param("requestedId", "a proposed identity is only valid for create");
+        }
         if let Some(body_id) = &body.id {
             if body_id.id != id {
                 return malformed(&format!(
@@ -1449,7 +1459,10 @@ impl<S: BdpScope> Server<S> {
         };
         let target = resource_id_from(id, None);
         let patch = p::JsonPatch(p::RawJson(bytes::Bytes::copy_from_slice(&req.body)));
-        match self.scope.patch(target, patch, guards).await {
+        match self.scope.patch(target.clone(), patch, guards).await {
+            Err(p::BdpError::Unprocessable(reason)) if reason.ends_with("\"test\" failed") || reason.ends_with("\"test\" target does not exist") => {
+                problem_response(&p::BdpError::PreconditionFailed { id: target, detail: reason })
+            }
             Ok(res) if res.not_implemented => not_offered("patch is not implemented by this scope"),
             Ok(res) => write_ok(&res),
             Err(e) => problem_response(&e),
@@ -1718,15 +1731,14 @@ fn guards_from(req: &HttpRequest, is_put: bool, base: &str) -> Result<p::Guards,
     if let Some(v) = req.header("if-match") {
         let v = v.trim();
         if v == "*" {
-            return Err(bad_param("If-Match", "`If-Match: *` is not a BDP guard; use a quoted revision"));
-        }
-        if !(v.starts_with('"') && v.ends_with('"') && v.len() >= 2) {
+            g.if_present = true;
+        } else if !(v.starts_with('"') && v.ends_with('"') && v.len() >= 2) {
             return Err(bad_param(
                 "If-Match",
                 "the revision guard must be a double-quoted strong entity-tag, e.g. If-Match: \"rev-3\"",
             ));
         }
-        g.if_revision = Some(p::Rev(std::sync::Arc::from(v.trim_matches('"'))));
+        if !g.if_present { g.if_revision = Some(p::Rev(std::sync::Arc::from(v.trim_matches('"')))); }
     }
 
     // `If-None-Match: *` — create-if-absent, and ONLY that form.
@@ -1738,10 +1750,7 @@ fn guards_from(req: &HttpRequest, is_put: bool, base: &str) -> Result<p::Guards,
             ));
         }
         if !is_put {
-            return Err(bad_param(
-                "If-None-Match",
-                "create-if-absent is a `put` guard; this operation must not carry it",
-            ));
+            return Err(malformed("If-None-Match is only valid on put"));
         }
         g.if_absent = true;
     }
@@ -1907,10 +1916,6 @@ pub(crate) enum WriteVerb {
 /// is conformant to it. The core.lumen MATERIALIZATION of the general rule — and where each
 /// intrinsic's verb set lives — extends the ruling past its words and so awaits an explicit ruling;
 /// the behaviour here is the same under either statement, which is why nothing is held on it.
-/// THE `bdp` ARM IS CURRENTLY UNREACHABLE, measured: `PUT /bdp/x` answers `404`
-/// `resource-not-found` from fixed routing before any write handler is entered, so this function
-/// never sees it. It is kept as defence in depth against a routing change and is NOT evidence that
-/// writes under `bdp/` are guarded here — the `sys` arm is the one the tests exercise.
 fn reserved_root_write_refusal(
     id: &str,
     verb: WriteVerb,
@@ -1977,7 +1982,7 @@ fn malformed(detail: &str) -> HttpResponse {
 ///
 /// Closedness is about whether Core defines the NAME at all, not whether a writer may SET it: a
 /// defined-but-read-only member is answered separately (refused on `create`, ignored on `put`), and
-/// `requestedId` is read by `create` and ignored by `put`.
+/// `requestedId` is read by `create` and refused by `put`.
 const DEFINED_WRITE_BODY_MEMBERS: [&str; 10] = [
     "id", "authority", "type", "body", "metadata", "provenance", "createdAt", "storageClass",
     "retired", "requestedId",

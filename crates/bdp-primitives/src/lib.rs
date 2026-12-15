@@ -662,6 +662,8 @@ pub struct Guards {
     /// `ifRevision` → `If-Match: "<Rev>"` (a strong entity-tag, RFC 9110 §8.8.3). Optimistic
     /// concurrency: a stale value makes NO change and faults `RevisionMismatch` (412).
     pub if_revision: Option<Rev>,
+    /// If-Match: * requires a live resource.
+    pub if_present: bool,
     /// `ifAbsent` → `If-None-Match: *`. Create-if-absent: the write applies only if nothing is
     /// there, else faults `IdentityTaken` (409 — the same code as a `create` collision, so a client
     /// has ONE id-taken handler). `put` only.
@@ -684,7 +686,7 @@ impl Guards {
     }
     /// True when no guard is set (the unguarded write path).
     pub fn is_empty(&self) -> bool {
-        self.if_revision.is_none() && !self.if_absent && self.precondition.is_none()
+        !self.if_present && self.if_revision.is_none() && !self.if_absent && self.precondition.is_none()
     }
 }
 

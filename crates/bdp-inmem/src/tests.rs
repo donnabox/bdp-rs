@@ -651,7 +651,7 @@ async fn export_import_roundtrip_set_current() {
     // and `complete` says the terminator was consumed, which together are what a resuming importer
     // reads; `rep.value.is_some()` was true of the old opaque report too and distinguished nothing.
     assert!(ack.complete, "a one-shot import returns an already-complete ack");
-    assert_eq!(ack.accepted_through, Ordinal(2), "two records processed");
+    assert_eq!(ack.accepted_through, Ordinal(4), "two resources plus both framing records");
     assert_eq!(ack.tallies.imported, 2);
     assert_eq!(ack.tallies.skipped, 0);
     assert!(ack.tallies.conflicts.is_empty());
@@ -660,6 +660,8 @@ async fn export_import_roundtrip_set_current() {
         vec![
             ImportResult::Accepted { ordinal: Ordinal(1) },
             ImportResult::Accepted { ordinal: Ordinal(2) },
+            ImportResult::Accepted { ordinal: Ordinal(3) },
+            ImportResult::Accepted { ordinal: Ordinal(4) },
         ],
         "one fate per offered record, in stream order"
     );
