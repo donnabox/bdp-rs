@@ -45,16 +45,19 @@ impl Blobs {
         let output = std::io::BufReader::new(child.stdout.take().unwrap());
         Ok(Self { child, output })
     }
-    fn read(&mut self, hash: &str) -> std::io::Result<Vec<u8>> {
+    fn read(&mut self, hash: &str) -> std::io::Result<Option<Vec<u8>>> {
         use std::io::{BufRead, Error, Read, Write};
         writeln!(self.child.stdin.as_mut().unwrap(), "{hash}")?;
         let mut header = String::new();
         self.output.read_line(&mut header)?;
+        if header == format!("{hash} missing\n") {
+            return Ok(None);
+        }
         let size = header
             .trim_end()
             .strip_prefix(&format!("{hash} blob "))
             .and_then(|s| s.parse::<usize>().ok())
-            .ok_or_else(|| Error::other("Git blob unavailable"))?;
+            .ok_or_else(|| Error::other("invalid Git blob header"))?;
         let mut data = vec![0; size];
         self.output.read_exact(&mut data)?;
         let mut end = [0];
@@ -62,7 +65,7 @@ impl Blobs {
         if end != [b'\n'] {
             return Err(Error::other("invalid Git blob boundary"));
         }
-        Ok(data)
+        Ok(Some(data))
     }
 }
 
@@ -215,13 +218,16 @@ impl GitScope {
                     .unwrap()
                     .read(&v.blob)
                     .map_err(|e| BdpError::Backend(e.to_string()))?;
-                body["size"] = data.len().into();
-                let (encoding, content) = match String::from_utf8(data) {
-                    Ok(text) => ("utf8", text),
-                    Err(e) => ("base64", STANDARD.encode(e.as_bytes())),
-                };
-                body["encoding"] = encoding.into();
-                body["content"] = content.into();
+                body["available"] = data.is_some().into();
+                if let Some(data) = data {
+                    body["size"] = data.len().into();
+                    let (encoding, content) = match String::from_utf8(data) {
+                        Ok(text) => ("utf8", text),
+                        Err(e) => ("base64", STANDARD.encode(e.as_bytes())),
+                    };
+                    body["encoding"] = encoding.into();
+                    body["content"] = content.into();
+                }
             }
             body
         };
@@ -319,12 +325,19 @@ impl BdpScope for GitScope {
             "object",
             "mode",
             "size",
+            "available",
             "encoding",
             "content",
             "pathEncoding",
         ] {
             let required = matches!(name, "path" | "object" | "mode");
-            let of = if name == "size" { "integer" } else { "string" };
+            let of = if name == "size" {
+                "integer"
+            } else if name == "available" {
+                "bool"
+            } else {
+                "string"
+            };
             props.push(json!({"name":name,"required":required,"type":{"kind":"scalar","of":of}}));
         }
         vec![TypeDecl {

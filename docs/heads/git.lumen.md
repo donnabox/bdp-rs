@@ -26,6 +26,7 @@ module git {
     object: string,
     mode: string,
     size?: integer,
+    available?: bool,
     encoding?: string,
     content?: string,
     pathEncoding?: string,
@@ -38,7 +39,8 @@ A non-UTF-8 path uses `bytes/` followed by unpadded base64url and sets
 `pathEncoding` to `base64url`. This separation keeps `sys/` available for
 the service catalog. The mode is Git's six-digit octal spelling. The
 object is the blob hash, or the gitlink commit for a submodule. Gitlinks
-have no inline content. Symlink content is the link text. The service
+have no inline content. In a partial clone a missing blob reports `available: false`
+with no size or content. Reads never fetch from a remote. Symlink content is the link text. The service
 never follows a link or runs a checkout filter. Content is UTF-8 when
 valid and standard base64 otherwise. Size counts original bytes.
 
