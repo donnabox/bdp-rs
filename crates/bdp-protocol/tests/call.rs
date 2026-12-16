@@ -408,3 +408,26 @@ async fn v0_comment_retry_reaches_the_upstream_once() {
         assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst),1);
     }).await;
 }
+
+#[tokio::test]
+async fn remote_success_requires_a_value_but_accepts_explicit_null() {
+    for (body, present) in [
+        (r#"{"outcome":{"kind":"success"}}"#, false),
+        (r#"{"outcome":{"kind":"success","value":null}}"#, true),
+    ] {
+        let remote = RemoteScope::with_capabilities(
+            stub_bd(200, body).await,
+            vec![p::PrimitiveCapabilities::Call(p::CallCaps {})],
+            EchoScope.scope_capabilities(),
+        );
+        let result = remote.call(&op("x"), request(json!({"arguments":{},"idempotencyKey":"k"}))).await;
+        match result {
+            Err(p::BdpError::Backend(m)) if !present => assert!(m.contains("missing value"), "{m}"),
+            Ok(r) if present => match r.value.unwrap().outcome {
+                p::Outcome::Ok(p::CallValue::Reply(p::Reply(v))) => assert_eq!(json_of(&v), Value::Null),
+                other => panic!("expected success, got {other:?}"),
+            },
+            other => panic!("unexpected result for {body}: {other:?}"),
+        }
+    }
+}

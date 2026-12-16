@@ -890,7 +890,12 @@ impl BdpScope for RemoteScope {
         let kind = outcome.get("kind").and_then(serde_json::Value::as_str).unwrap_or_default();
         let null = serde_json::Value::Null;
         let settled = match kind {
-            "success" => p::Outcome::Ok(p::CallValue::Reply(p::Reply(raw(outcome.get("value").unwrap_or(&null))))),
+            "success" => {
+                let value = outcome.get("value").ok_or_else(|| {
+                    p::BdpError::Backend("malformed call reply: success is missing value".into())
+                })?;
+                p::Outcome::Ok(p::CallValue::Reply(p::Reply(raw(value))))
+            }
             "failure" => p::Outcome::Refused(p::Refusal(raw(outcome.get("error").unwrap_or(&null)))),
             "fault" => {
                 let prob = outcome.get("problem").unwrap_or(&null);

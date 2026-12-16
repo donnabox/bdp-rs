@@ -109,6 +109,11 @@ fn check_corpus(name: &str, prefix: &[&str]) {
         // or ref<T>[] in the signature. All other objects compare strictly.
         if let Some(op) = members.as_array().unwrap().iter().find(|m| m["body"]["memberName"] == case["path"]) {
             for p in op["body"]["signature"]["parameters"].as_array().unwrap() {
+                // The CLI corpus leaves the connection implicit. On the frozen
+                // named Call wire a required local Scope must be explicitly null.
+                if p["required"] == true && p["metadata"]["lumen"]["type"] == "Scope" {
+                    case["arguments"][p["name"].as_str().unwrap()] = Value::Null;
+                }
                 let Some(v) = case["arguments"].get_mut(p["name"].as_str().unwrap()) else { continue };
                 let ty = &p["type"];
                 if ty["kind"] == "ref" && v.is_string() {
@@ -195,10 +200,10 @@ fn type_dispatch_follows_registrations() {
         }
     };
     for (line, want) in [
-        ("create Fix", json!({"path": "issue/create", "arguments": {"title": "Fix", "type": "issue/task", "priority": 2, "waitsForGate": "all-children"}})),
-        ("create bug Fix -p 1", json!({"path": "issue/create", "arguments": {"title": "Fix", "type": "issue/bug", "priority": 1, "waitsForGate": "all-children"}})),
-        ("create -- bug", json!({"path": "issue/create", "arguments": {"title": "bug", "type": "issue/task", "priority": 2, "waitsForGate": "all-children"}})),
-        ("create Fix -t epic", json!({"path": "issue/create", "arguments": {"title": "Fix", "type": "issue/epic", "priority": 2, "waitsForGate": "all-children"}})),
+        ("create Fix", json!({"path": "issue/create", "arguments": {"scope": null, "title": "Fix", "type": "issue/task", "priority": 2, "waitsForGate": "all-children"}})),
+        ("create bug Fix -p 1", json!({"path": "issue/create", "arguments": {"scope": null, "title": "Fix", "type": "issue/bug", "priority": 1, "waitsForGate": "all-children"}})),
+        ("create -- bug", json!({"path": "issue/create", "arguments": {"scope": null, "title": "bug", "type": "issue/task", "priority": 2, "waitsForGate": "all-children"}})),
+        ("create Fix -t epic", json!({"path": "issue/create", "arguments": {"scope": null, "title": "Fix", "type": "issue/epic", "priority": 2, "waitsForGate": "all-children"}})),
         ("update bd-1 bd-2", json!({"path": "stdlib/update", "arguments": {"refs": [{"id":"bd-1"}, {"id":"bd-2"}]}})),
         ("update bd-1 --claim -p 1", json!({"path": "issue/update", "arguments": {"refs": [{"id":"bd-1"}], "claim": true, "priority": 1}})),
         ("update bd-1 --type bug", json!({"path": "issue/update", "arguments": {"refs": [{"id":"bd-1"}], "type": "issue/bug"}})),
@@ -213,7 +218,7 @@ fn type_dispatch_follows_registrations() {
         "refs":[{"id":"a"}], "unset":[["body","dueAt"],["body","deferUntil"],["body","parent"]]
     }));
     assert_eq!(run("show a --include /body/title --omit /body/notes --expand comments")["arguments"],
-        json!({"refs":[{"id":"a"}], "select":{"include":["/body/title"],"omit":["/body/notes"],"expand":["comments"]}}));
+        json!({"scope":null, "refs":[{"id":"a"}], "select":{"include":["/body/title"],"omit":["/body/notes"],"expand":["comments"]}}));
     assert_eq!(run("create bug Fix -p=1"), run("create bug Fix --priority=1"));
     assert_eq!(run("create -- --type")["arguments"]["title"], "--type");
     assert_eq!(run("create Fix --type=bug")["arguments"]["type"], "issue/bug");
