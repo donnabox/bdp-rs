@@ -78,7 +78,13 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
     let mode = <OutputMode as clap::ValueEnum>::from_str(output.as_deref().unwrap_or("text"), false)
         .map_err(|_| bdp_cli::project::Refusal("--output-mode expects text, json or raw".into()))?;
     let Backend::Remote(remote) = open_store(&target).await? else { unreachable!() };
-    let members = invoke(mode, &remote, bdp_protocol::reflect::REFLECT_OP, Default::default(), None).await?;
+    // Reflection can itself settle before the catalog parses the JSON flag.
+    let discovery_mode = if output.is_none() && words.iter().take_while(|w| *w != "--").any(|w| w == "--json") {
+        OutputMode::Json
+    } else { mode };
+    let Some(members) = invoke(discovery_mode, &remote, bdp_protocol::reflect::REFLECT_OP, Default::default(), None).await? else {
+        return Ok(None);
+    };
     if !surface && words == ["reflect"] {
         print_read(&members, mode)?;
         return Ok(None);
@@ -134,8 +140,9 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
         }
         let mode = if call.json_output || (call.long_output && output.is_none()) { OutputMode::Json } else { mode };
         let arguments = call.arguments;
-        let value = invoke(mode, &remote, &call.address, arguments, principal.as_deref()).await?;
-        print_read(&value, mode)?;
+        if let Some(value) = invoke(mode, &remote, &call.address, arguments, principal.as_deref()).await? {
+            print_read(&value, mode)?;
+        }
     }
     if root || words[0] == "help" || help.is_some() {
         println!("\nGlobal options\n  --scope <URI>\n  --principal <ID>       Acting principal for a projected call\n  --output-mode <text|json|raw>  (default text)");
@@ -154,20 +161,37 @@ fn print_help_text(text: &str) -> Result<()> {
     }
 }
 
-/// The projected surface prints the result value. Raw call retains the complete envelope.
-async fn invoke(mode: OutputMode, scope: &impl BdpScope, op: &str, arguments: serde_json::Map<String, Value>, principal: Option<&str>) -> Result<Value> {
+/// Only success projects to a value. None means cancellation was already
+/// rendered and dispatch must stop, including during the initial reflection.
+async fn invoke(mode: OutputMode, scope: &bdp_protocol::RemoteScope, op: &str, arguments: serde_json::Map<String, Value>, principal: Option<&str>) -> Result<Option<Value>> {
     let mut req = json!({"arguments":arguments,"idempotencyKey":new_idempotency_key()});
     if let Some(id) = principal {
         req["provenance"] = json!({"principals": [{"id": id}]});
     }
     let request = p::Request(p::RawJson(Bytes::from(serde_json::to_vec(&req)?)));
-    let result = scope.call(&rid_of(op, None), request).await.map_err(be)?;
-    let reply = result.value.context("scope returned no call reply")?;
-    match &reply.outcome {
-        p::Outcome::Ok(p::CallValue::Reply(r)) => Ok(serde_json::from_slice(&r.0.0)?),
-        _ => {
-            render_outcome(mode, reply)?;
-            anyhow::bail!("operation did not succeed")
+    let mut document = None;
+    let result = scope.call_with_body(&rid_of(op, None), request, &mut document).await;
+    // Keep one complete document on stdout, separate from human diagnostics.
+    // Rendering the typed outcome again would lose reasons and unknown arms.
+    let outcome = match result {
+        Ok(res) if res.not_implemented => {
+            if let Some(body) = document { print_read(&body, mode)?; }
+            return unimpl("call").map(|_| None);
         }
+        Ok(res) => res.value.context("scope returned no call reply")?.outcome,
+        Err(e) => {
+            if let Some(body) = document { print_read(&body, mode)?; }
+            return Err(be(e));
+        }
+    };
+    let mut body = document.context("scope returned no call document")?;
+    if !matches!(outcome, p::Outcome::Ok(_)) { print_read(&body, mode)?; }
+    match outcome {
+        p::Outcome::Ok(_) => Ok(Some(body["outcome"]["value"].take())),
+        p::Outcome::Canceled => Ok(None),
+        p::Outcome::Refused(_) => std::process::exit(4),
+        p::Outcome::Fault(p::BdpError::Upstream { status: 405, code: "capability-not-supported", .. }) =>
+            unimpl("call").map(|_| None),
+        p::Outcome::Fault(e) => Err(be(e)),
     }
 }

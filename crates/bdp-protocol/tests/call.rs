@@ -431,3 +431,27 @@ async fn remote_success_requires_a_value_but_accepts_explicit_null() {
         }
     }
 }
+
+#[tokio::test]
+async fn remote_call_retains_open_outcomes_and_unavailable_problems() {
+    for (status, body) in [
+        (202, r#"{"cause":"test","callId":"c","outcome":{"kind":"canceled","reason":"requested"}}"#),
+        (200, r#"{"outcome":{"kind":"future","extra":42}}"#),
+        (405, r#"{"type":"x","title":"Unavailable","status":405,"code":"capability-not-supported","retry":"never"}"#),
+    ] {
+        let remote = RemoteScope::with_capabilities(
+            stub_bd(status, body).await,
+            vec![p::PrimitiveCapabilities::Call(p::CallCaps {})],
+            EchoScope.scope_capabilities(),
+        );
+        let mut document = None;
+        let req = request(json!({"arguments":{},"idempotencyKey":"k"}));
+        let r = remote.call_with_body(&op("x"), req, &mut document).await.unwrap();
+        assert_eq!(document.unwrap(), serde_json::from_str::<Value>(body).unwrap());
+        match status {
+            202 => assert!(matches!(r.value.unwrap().outcome, p::Outcome::Canceled)),
+            405 => assert!(r.not_implemented),
+            _ => assert!(matches!(r.value.unwrap().outcome, p::Outcome::Fault(_))),
+        }
+    }
+}

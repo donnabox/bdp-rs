@@ -863,6 +863,20 @@ impl BdpScope for RemoteScope {
         operation: &p::ResourceId,
         request: p::Request,
     ) -> Result<p::BdpResult<p::CallReply>, p::BdpError> {
+        self.call_with_body(operation, request, &mut None).await
+    }
+}
+
+impl RemoteScope {
+    /// Call once, retaining the peer's JSON for lossless CLI rendering even
+    /// when the typed result is a Problem or an unknown open-union arm.
+    pub async fn call_with_body(
+        &self,
+        operation: &p::ResourceId,
+        request: p::Request,
+        document: &mut Option<serde_json::Value>,
+    ) -> Result<p::BdpResult<p::CallReply>, p::BdpError> {
+        *document = None;
         if !self.caps.iter().any(|c| matches!(c, p::PrimitiveCapabilities::Call(_))) {
             return not_implemented();
         }
@@ -876,16 +890,18 @@ impl BdpScope for RemoteScope {
             }
         }
         let resp = self.request("POST", &target, headers, request.0 .0.to_vec()).await?;
+        let parsed = serde_json::from_slice(&resp.body);
         if is_unoffered(&resp) {
+            *document = parsed.ok();
             return not_implemented();
         }
-        let body: serde_json::Value = serde_json::from_slice(&resp.body).map_err(|e| {
+        let body = document.insert(parsed.map_err(|e| {
             p::BdpError::Backend(format!("call answered http {} with a non-JSON body: {e}", resp.status))
-        })?;
+        })?);
         let raw = |v: &serde_json::Value| p::RawJson(bytes::Bytes::from(serde_json::to_vec(v).unwrap_or_default()));
         let Some(outcome) = body.get("outcome") else {
             // No `Outcome`: a pre-dispatch Problem. Kept whole, at its status.
-            return Err(upstream_from(resp.status, &body));
+            return Err(upstream_from(resp.status, body));
         };
         let kind = outcome.get("kind").and_then(serde_json::Value::as_str).unwrap_or_default();
         let null = serde_json::Value::Null;
