@@ -70,6 +70,28 @@ fn remote_forwards(cap: &p::PrimitiveCapabilities) -> bool {
 }
 
 impl RemoteScope {
+    /// Core show is a singular GET, including when discovered under a different mount.
+    /// Projected results may omit fields required by a full WireRep.
+    pub async fn show_document(&self, target: WireResourceId, select: Option<&serde_json::Value>)
+        -> Result<serde_json::Value, p::BdpError> {
+        if target.scope.as_deref().is_some_and(|s| s != self.base) || target.id.split('/').any(|part| matches!(part, "" | "." | ".." | "-")) {
+            return Err(p::BdpError::InvalidParameter { param: "target".into(), detail: "expected a local resource".into() });
+        }
+        let mut r = target.to_trait();
+        r.scope = p::Scope::This;
+        let mut path = target_for(&r.id, r.rev.as_ref());
+        if let Some(selection) = select {
+            path.push(if r.rev.is_some() { '&' } else { '?' });
+            path.push_str("select=");
+            path.push_str(&pct_encode(&selection.to_string()));
+        }
+        let response = self.request("GET", &path, vec![], vec![]).await?;
+        if response.status != 200 {
+            return Err(error_from(response.status, &response.body, &r));
+        }
+        serde_json::from_slice(&response.body).map_err(|e| p::BdpError::Backend(format!("bad show document: {e}")))
+    }
+
     /// Opt in only for older services that read caller provenance from a header.
     /// Ordinary calls carry it exclusively in the Core Request.
     pub fn with_call_provenance_header(mut self) -> Self {
@@ -219,7 +241,13 @@ async fn fetch_capabilities(
     // (core.lumen:985/:1633/:1668/:2028, schema pinned by bdp#487). This used to parse the bare
     // `{core, scope}` its own server emitted, so the pair agreed and no test here could disagree;
     // a real peer serving the spec's shape failed with `missing field \`core\``.
-    let rep: crate::wire::WireCapabilitiesRep = serde_json::from_slice(&resp.body)
+    #[derive(serde::Deserialize)]
+    struct Discovery {
+        scope: crate::wire::WireScopeCapabilities,
+        core: Option<serde_json::Map<String, serde_json::Value>>,
+        basis: Option<serde_json::Map<String, serde_json::Value>>,
+    }
+    let rep: crate::wire::WireCapabilitiesRep<Discovery> = serde_json::from_slice(&resp.body)
         .map_err(|e| p::BdpError::Backend(format!("bad capabilities response: {e}")))?;
     let doc = rep.body;
     // A scope-wide trait this client cannot read is a HARD failure, not a default. Guessing would
@@ -232,7 +260,17 @@ async fn fetch_capabilities(
                 .into(),
         )
     })?;
-    Ok((crate::wire::caps_from_wire(doc.core), scope))
+    let primitives = match (doc.basis, doc.core) {
+        (Some(mut basis), _) => {
+            // Only these transports carry over. Basis list is not legacy
+            // enumerate, and its page size says nothing about installed list.
+            basis.retain(|name, _| matches!(name.as_str(), "show" | "call"));
+            basis
+        }
+        (None, Some(core)) => core,
+        _ => return Err(p::BdpError::Backend("missing basis or core capabilities".into())),
+    };
+    Ok((crate::wire::caps_from_wire(primitives), scope))
 }
 
 fn target_for(id: &p::Id, rev: Option<&p::Rev>) -> String {
@@ -863,6 +901,20 @@ impl BdpScope for RemoteScope {
         operation: &p::ResourceId,
         request: p::Request,
     ) -> Result<p::BdpResult<p::CallReply>, p::BdpError> {
+        self.call_with_body(operation, request, &mut None).await
+    }
+}
+
+impl RemoteScope {
+    /// Call once, retaining the peer's JSON for lossless CLI rendering even
+    /// when the typed result is a Problem or an unknown open-union arm.
+    pub async fn call_with_body(
+        &self,
+        operation: &p::ResourceId,
+        request: p::Request,
+        document: &mut Option<serde_json::Value>,
+    ) -> Result<p::BdpResult<p::CallReply>, p::BdpError> {
+        *document = None;
         if !self.caps.iter().any(|c| matches!(c, p::PrimitiveCapabilities::Call(_))) {
             return not_implemented();
         }
@@ -876,21 +928,28 @@ impl BdpScope for RemoteScope {
             }
         }
         let resp = self.request("POST", &target, headers, request.0 .0.to_vec()).await?;
+        let parsed = serde_json::from_slice(&resp.body);
         if is_unoffered(&resp) {
+            *document = parsed.ok();
             return not_implemented();
         }
-        let body: serde_json::Value = serde_json::from_slice(&resp.body).map_err(|e| {
+        let body = document.insert(parsed.map_err(|e| {
             p::BdpError::Backend(format!("call answered http {} with a non-JSON body: {e}", resp.status))
-        })?;
+        })?);
         let raw = |v: &serde_json::Value| p::RawJson(bytes::Bytes::from(serde_json::to_vec(v).unwrap_or_default()));
         let Some(outcome) = body.get("outcome") else {
             // No `Outcome`: a pre-dispatch Problem. Kept whole, at its status.
-            return Err(upstream_from(resp.status, &body));
+            return Err(upstream_from(resp.status, body));
         };
         let kind = outcome.get("kind").and_then(serde_json::Value::as_str).unwrap_or_default();
         let null = serde_json::Value::Null;
         let settled = match kind {
-            "success" => p::Outcome::Ok(p::CallValue::Reply(p::Reply(raw(outcome.get("value").unwrap_or(&null))))),
+            "success" => {
+                let value = outcome.get("value").ok_or_else(|| {
+                    p::BdpError::Backend("malformed call reply: success is missing value".into())
+                })?;
+                p::Outcome::Ok(p::CallValue::Reply(p::Reply(raw(value))))
+            }
             "failure" => p::Outcome::Refused(p::Refusal(raw(outcome.get("error").unwrap_or(&null)))),
             "fault" => {
                 let prob = outcome.get("problem").unwrap_or(&null);

@@ -96,7 +96,13 @@ fn unprefix<'a>(raw: &'a str, ty: &Value, prefix: Option<&str>) -> &'a str {
 
 impl Param {
     fn connection_scope(&self) -> bool {
-        self.lumen_type.as_deref() == Some("Scope") || is_cited(&self.ty, "Scope") || self.inline_scope()
+        const CORE: &str = "https://github.com/gastownhall/bdp/specs/generated/schema/core.schema.json";
+        let schema = &self.ty["jsonSchema"];
+        self.lumen_type.as_deref() == Some("Scope") || self.inline_scope()
+            || (self.ty["kind"] == "json-type"
+                && matches!(self.ty["id"].as_str(), Some("/$defs/Scope" | "#/$defs/Scope"))
+                && ((schema["kind"] == "url" && schema["url"] == CORE)
+                    || (schema.is_null() && is_cited(&self.ty, "Scope"))))
     }
 
     fn inline_scope(&self) -> bool {
@@ -235,7 +241,7 @@ impl Catalog {
                 .filter(|installed| installed.split_once('/').is_some_and(|(_, member)| member == path))
                 .unwrap_or(path);
             match m["type"].as_str() {
-                Some("operation") => {
+                Some("operation" | "package/Operation") => {
                     let params = body["signature"]["parameters"]
                         .as_array()
                         .map(|ps| {
@@ -260,7 +266,16 @@ impl Catalog {
                         .unwrap_or_default();
                     let address = address.to_owned();
                     let about = body["about"].as_str().unwrap_or_default().to_owned();
-                    c.ops.push(Op { about, path: path.to_string(), address, params, hints: cli_of(m.get("metadata")) });
+                    let mut hints = cli_of(m.get("metadata"));
+                    if m["type"] == "package/Operation" && hints.get("mount").is_none() {
+                        if !hints.is_null() && !hints.is_object() {
+                            return refuse(format!("{path}: expected object CLI metadata"));
+                        }
+                        if let Some((binding, _)) = address.trim_start_matches('/').strip_prefix("sys/packages/").and_then(|s| s.split_once('/')) {
+                            hints["mount"] = Value::String(binding.to_owned());
+                        }
+                    }
+                    c.ops.push(Op { about, path: path.to_string(), address, params, hints });
                 }
                 Some(kind) if is_bead_type(kind) => {
                     let props = body["bodySchema"]["properties"]
@@ -924,17 +939,18 @@ impl Catalog {
                 args.insert(p.name.clone(), v);
             }
         }
-        // Native signatures inline Scope. The null arm means the target of this
-        // call. Older catalogs use an implicit connection parameter instead.
+        // RC6 named Calls require a present local Scope regardless of how the
+        // signature spells its type. Optional connection parameters may be omitted.
         for p in &op.params {
-            if p.required && p.inline_scope() {
-                args.insert(p.name.clone(), Value::Null);
+            if p.required && p.connection_scope() {
+                args.entry(p.name.clone()).or_insert(Value::Null);
             }
         }
+        bind_stdin_lines(&op.params, &mut args, || read_source("-", true, "flags"))?;
         let missing: Vec<String> = op
             .params
             .iter()
-            .filter(|p| p.required && !p.connection_scope() && !args.contains_key(&p.name))
+            .filter(|p| p.required && !args.contains_key(&p.name))
             .map(|p| format!("`{}`", p.name))
             .collect();
         if !missing.is_empty() {
@@ -1271,6 +1287,30 @@ fn convert_list(
         .iter().map(|s| element(s)).collect::<Result<_, _>>().map(Value::Array)
 }
 
+// The proposed package pairs --flags with a stdin-only list. File and
+// positional sources already have their own explicit "-" handling.
+fn bind_stdin_lines(
+    params: &[Param], args: &mut Map<String, Value>, read: impl FnOnce() -> Result<String, Refusal>,
+) -> Result<(), Refusal> {
+    if args.get("flags") != Some(&Value::Bool(true)) {
+        return Ok(());
+    }
+    let mut sources = params.iter().filter(|p| {
+        is_array(&p.ty) && p.hints["source"]["stdin"] == true
+            && p.hints["source"].get("file").is_none() && p.hints.get("positional").is_none()
+            && !args.contains_key(&p.name)
+    });
+    let Some(p) = sources.next() else { return Ok(()) };
+    if sources.next().is_some() {
+        return refuse("ambiguous stdin source for --flags");
+    }
+    let lines: Vec<_> = read()?.lines().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned).collect();
+    if !lines.is_empty() {
+        args.insert(p.name.clone(), convert_each(&p.ty, &lines, "--flags")?);
+    }
+    Ok(())
+}
+
 /// Each raw value whole, converted to the element type: a positional array's elements.
 fn convert_each(ty: &Value, raws: &[String], flag: &str) -> Result<Value, Refusal> {
     raws.iter().map(|raw| convert(&ty["element"], raw, flag)).collect::<Result<_, _>>().map(Value::Array)
@@ -1500,6 +1540,44 @@ mod tests {
 
     fn argv(s: &str) -> Vec<String> {
         s.split_whitespace().map(str::to_string).collect()
+    }
+
+    #[test]
+    fn required_connection_scopes_are_explicit_and_optional_ones_stay_absent() {
+        let mut param = json!({"name":"scope","required":true,"type":{"kind":"union"},
+            "metadata":{"lumen":{"type":"Scope"}}});
+        let parse = |param: &Value| {
+            let member = op("sample/read", json!([param]), Value::Null);
+            Catalog::from_members(&json!([member])).unwrap().parse(&argv("read"))
+        };
+        assert_eq!(Value::Object(parse(&param).unwrap().arguments), json!({"scope":null}));
+        param["metadata"] = Value::Null;
+        param["type"] = json!({"kind":"json-type","id":"/$defs/Scope","jsonSchema":{
+            "kind":"url","url":"https://github.com/gastownhall/bdp/specs/generated/schema/core.schema.json"}});
+        assert_eq!(Value::Object(parse(&param).unwrap().arguments), json!({"scope":null}));
+        param["required"] = json!(false);
+        assert!(parse(&param).unwrap().arguments.is_empty());
+        param["required"] = json!(true);
+        param["type"]["jsonSchema"]["url"] = json!("https://example.org/domain.json");
+        assert!(parse(&param).unwrap_err().to_string().contains("scope"));
+    }
+
+    #[test]
+    fn flags_reads_stdin_only_lists_as_ordered_typed_lines() {
+        let member = op("sample/check", json!([
+            {"name":"inputs","type":{"kind":"array","element":{"kind":"ref"}},
+             "metadata":{"extern":{"cli":{"source":{"stdin":true}}}}},
+            {"name":"flags","type":{"kind":"scalar","of":"bool"}}
+        ]), Value::Null);
+        let catalog = Catalog::from_members(&json!([member])).unwrap();
+        let params = &catalog.ops[0].params;
+        let mut args = Map::new();
+        bind_stdin_lines(params, &mut args, || panic!("no flag")).unwrap();
+        args.insert("flags".into(), json!(false));
+        bind_stdin_lines(params, &mut args, || panic!("disabled")).unwrap();
+        args.insert("flags".into(), json!(true));
+        bind_stdin_lines(params, &mut args, || Ok("a\r\n b \n\na\n".into())).unwrap();
+        assert_eq!(args["inputs"], json!([{"id":"a"},{"id":"b"},{"id":"a"}]));
     }
 
     #[test]
