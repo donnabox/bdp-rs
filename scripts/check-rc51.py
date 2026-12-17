@@ -1,4 +1,5 @@
 """Exercise both installed writers. Starts only isolated, private stores."""
+import argparse
 import json
 import os
 from pathlib import Path
@@ -10,7 +11,20 @@ import urllib.error
 import urllib.request
 import uuid
 
-binary = Path(sys.argv[1]).resolve()
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("binary", type=Path)
+parser.add_argument("--schema", type=Path, help="Validate against the pinned downstream split.schema.json")
+options = parser.parse_args()
+binary = options.binary.resolve()
+if options.schema:
+    from jsonschema import Draft202012Validator
+    definitions = json.loads(options.schema.read_text())["$defs"]
+
+
+def validate(name, value):
+    if options.schema:
+        Draft202012Validator({"$defs": definitions, "$ref": "#/$defs/" + name}).validate(value)
+
 pgbin = Path(os.environ.get("PGBIN", "/opt/homebrew/opt/postgresql@17/bin"))
 
 
@@ -40,6 +54,8 @@ def exercise(tmp, store):
             def call(name, args, status=200, key=None):
                 result = request("/sys/packages/" + name + "/-/call",
                                  dict(arguments=args, idempotencyKey=key or str(uuid.uuid4())), status)
+                if name.startswith("core/") and status == 200:
+                    validate("Success_" + name.split("/")[1], result["outcome"]["value"])
                 return result["outcome"]["value"] if status == 200 else result
 
             def core(name, *args, **kwargs):
@@ -49,11 +65,16 @@ def exercise(tmp, store):
             assert "basis" in caps and "core" not in caps
             for endpoint in ("/-/changes", "/-/export", "/sys/capabilities/-/revisions", "/-/import?dryRun=true"):
                 assert request(endpoint, {} if "import" in endpoint else None, 501)["code"] == "capability-not-supported"
+            assert "bodyFormSpill" not in caps["scope"]
+            validate("Capabilities", caps)
+            validate("ServiceDescriptor", request("/"))
             ops = request("/-/operations")
             assert ops == request("/-/operations", media="application/jsonl")
             assert ops == sorted(call("stdlib/reflect", {}), key=lambda m: m["id"]["id"])
             members = {m["body"]["memberName"]: m for m in ops}
             for name in ("show", "list", "create", "update", "delete"):
+                validate("Operation", members[name]["body"])
+                validate("Resource", members[name])
                 assert members[name] == request("/sys/packages/core/" + name)
             assert members["list"]["body"]["limitsFor"] == "0.2.3"
             core("show", {}, 405)
@@ -67,6 +88,7 @@ def exercise(tmp, store):
             path = "/" + target["id"]
             assert request(path) == created
             projected = request(path + "?select=%7B%22include%22%3A%5B%5D%7D")
+            validate("Success_show", projected)
             assert projected == {"id": created["id"], "type": "note"}
             core("update", dict(target=target, type=None), 400)
             assert request(path) == created

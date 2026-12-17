@@ -2460,6 +2460,7 @@ impl<S: BdpScope> Server<S> {
         let mut value = Self::capabilities_rep(&self.scope);
         if self.rc51 {
             value["body"].as_object_mut().unwrap().remove("core");
+            value["body"]["scope"].as_object_mut().unwrap().remove("bodyFormSpill");
             value["body"]["basis"] =
                 serde_json::json!({"show":{},"call":{},"list":{"maxLimit":1000},"types":{},"operations":{}});
             value["authority"] = crate::rc51::authority();
