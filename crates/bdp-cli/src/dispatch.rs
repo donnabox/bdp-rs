@@ -140,7 +140,26 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
         }
         let mode = if call.json_output || (call.long_output && output.is_none()) { OutputMode::Json } else { mode };
         let arguments = call.arguments;
-        if let Some(value) = invoke(mode, &remote, &call.address, arguments, principal.as_deref()).await? {
+        let member = members.as_array().into_iter().flatten()
+            .find(|m| m["id"]["id"] == call.address);
+        let core_show = member.is_some_and(|m| {
+            let body = &m["body"];
+            body["memberName"] == "show"
+                && body["packageAuthority"]["scope"] == "uri"
+                && body["packageAuthority"]["id"] == "https://pkg.gastownhall.dev/core"
+        });
+        if core_show {
+            if arguments.keys().any(|k| !matches!(k.as_str(), "target" | "select")) || principal.is_some() {
+                return Err(Refusal("Core show accepts only target and select".into()).into());
+            }
+            let target = arguments.get("target").context("missing target")?;
+            let target = serde_json::from_value(target.clone()).map_err(|_| Refusal("expected a resource reference".into()))?;
+            let value = remote.show_document(target, arguments.get("select")).await.map_err(be)?;
+            print_read(&value, mode)?;
+        } else if let Some(value) = invoke(mode, &remote, &call.address, arguments, principal.as_deref()).await? {
+            if let Some(m) = member {
+                check_success(&m["body"]["signature"]["success"], &value)?;
+            }
             print_read(&value, mode)?;
         }
     }
@@ -193,5 +212,51 @@ async fn invoke(mode: OutputMode, scope: &bdp_protocol::RemoteScope, op: &str, a
         p::Outcome::Fault(p::BdpError::Upstream { status: 405, code: "capability-not-supported", .. }) =>
             unimpl("call").map(|_| None),
         p::Outcome::Fault(e) => Err(be(e)),
+    }
+}
+
+// Shallow checks only. Resolve known external references offline. A server
+// supplying a schema URL must never cause another network request.
+// Regenerate with scripts/result-shapes.py BDP_REPO > crates/bdp-cli/src/result-shapes.json
+fn check_success(ty: &Value, result: &Value) -> Result<()> {
+    if ty["kind"] != "json-type" || ty["jsonSchema"]["kind"] != "inline" {
+        return Ok(());
+    }
+    let Some(schema) = ty["jsonSchema"]["text"].as_str()
+        .and_then(|text| serde_json::from_str::<Value>(text).ok()) else { return Ok(()) };
+    let known: Value = serde_json::from_str(include_str!("result-shapes.json"))?;
+    let shape = match schema["$ref"].as_str().and_then(|s| s.split_once("#/$defs/")) {
+        Some((id, name)) if id == known["id"] => &known["definitions"][name],
+        Some(("", name)) => &schema["$defs"][name],
+        _ => &schema,
+    };
+    let valid = match shape["type"].as_str() {
+        Some("object") => result.is_object() && shape["required"].as_array().into_iter()
+            .flatten().filter_map(Value::as_str).all(|key| result.get(key).is_some()),
+        Some("array") => result.is_array(),
+        Some("boolean") => result.is_boolean(),
+        Some("string") => result.is_string(),
+        Some("integer") => result.as_f64().is_some_and(|n| n.fract() == 0.0),
+        Some("number") => result.is_number(),
+        Some("null") => result.is_null(),
+        _ => true,
+    };
+    anyhow::ensure!(valid, "success value contradicts the reflected result schema");
+    Ok(())
+}
+
+#[cfg(test)]
+mod success_tests {
+    use super::*;
+
+    #[test]
+    fn cited_and_inline_result_checks_are_type_directed() {
+        let ty = |schema: Value| json!({"kind":"json-type","jsonSchema":{"kind":"inline","text":schema.to_string()}});
+        let cited = ty(json!({"$ref":"https://github.com/gastownhall/bdp/specs/generated/schema/proposed.schema.json#/$defs/ShowResult"}));
+        assert!(check_success(&cited, &json!(false)).is_err());
+        assert!(check_success(&cited, &json!({"found":[]})).is_err());
+        assert!(check_success(&cited, &json!({"found":[],"missing":[]})).is_ok());
+        assert!(check_success(&ty(json!({"type":"boolean"})), &json!(false)).is_ok());
+        assert!(check_success(&ty(json!({"$ref":"https://other.invalid/#/$defs/ShowResult"})), &json!(false)).is_ok());
     }
 }

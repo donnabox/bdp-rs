@@ -241,7 +241,7 @@ impl Catalog {
                 .filter(|installed| installed.split_once('/').is_some_and(|(_, member)| member == path))
                 .unwrap_or(path);
             match m["type"].as_str() {
-                Some("operation") => {
+                Some("operation" | "package/Operation") => {
                     let params = body["signature"]["parameters"]
                         .as_array()
                         .map(|ps| {
@@ -266,7 +266,16 @@ impl Catalog {
                         .unwrap_or_default();
                     let address = address.to_owned();
                     let about = body["about"].as_str().unwrap_or_default().to_owned();
-                    c.ops.push(Op { about, path: path.to_string(), address, params, hints: cli_of(m.get("metadata")) });
+                    let mut hints = cli_of(m.get("metadata"));
+                    if m["type"] == "package/Operation" && hints.get("mount").is_none() {
+                        if !hints.is_null() && !hints.is_object() {
+                            return refuse(format!("{path}: expected object CLI metadata"));
+                        }
+                        if let Some((binding, _)) = address.trim_start_matches('/').strip_prefix("sys/packages/").and_then(|s| s.split_once('/')) {
+                            hints["mount"] = Value::String(binding.to_owned());
+                        }
+                    }
+                    c.ops.push(Op { about, path: path.to_string(), address, params, hints });
                 }
                 Some(kind) if is_bead_type(kind) => {
                     let props = body["bodySchema"]["properties"]

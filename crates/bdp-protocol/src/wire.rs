@@ -1323,13 +1323,13 @@ pub struct WireAliasCaps {
 /// spelling this crate does not model, or packs it has never heard of, is not a reason to refuse
 /// its advertisement — nothing here needs those fields to decide what the peer offers.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct WireCapabilitiesRep {
+pub struct WireCapabilitiesRep<T = WireCapabilitiesDoc> {
     pub id: WireResourceId,
     #[serde(rename = "type")]
     pub r#type: String,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub authority: Option<WireResourceId>,
-    pub body: WireCapabilitiesDoc,
+    pub body: T,
 }
 
 /// The literal Core type path of the capabilities resource. The authority carries the "core" role,

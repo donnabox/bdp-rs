@@ -1,0 +1,191 @@
+{
+  "definitions": {
+    "BlockedIssue": {
+      "required": [
+        "issue",
+        "blockedBy"
+      ],
+      "type": "object"
+    },
+    "ConfigUnset": {
+      "required": [
+        "key",
+        "removed"
+      ],
+      "type": "object"
+    },
+    "CountGroup": {
+      "required": [
+        "count"
+      ],
+      "type": "object"
+    },
+    "DependencyTreeNode": {
+      "required": [
+        "issue",
+        "depth"
+      ],
+      "type": "object"
+    },
+    "EpicProgress": {
+      "required": [
+        "epic",
+        "totalChildren",
+        "closedChildren",
+        "closeable"
+      ],
+      "type": "object"
+    },
+    "Formula": {
+      "required": [
+        "name",
+        "source"
+      ],
+      "type": "object"
+    },
+    "GateCheck": {
+      "required": [
+        "gate",
+        "result"
+      ],
+      "type": "object"
+    },
+    "GraphPlan": {
+      "required": [
+        "nodes",
+        "edges"
+      ],
+      "type": "object"
+    },
+    "GraphPlanEdge": {
+      "required": [
+        "type",
+        "source",
+        "target"
+      ],
+      "type": "object"
+    },
+    "GraphPlanNode": {
+      "required": [
+        "key",
+        "type",
+        "body"
+      ],
+      "type": "object"
+    },
+    "GraphResult": {
+      "required": [
+        "ids",
+        "edges"
+      ],
+      "type": "object"
+    },
+    "IssueStatus": {
+      "type": "string"
+    },
+    "LabelChange": {
+      "required": [
+        "target",
+        "label",
+        "change"
+      ],
+      "type": "object"
+    },
+    "LabelCount": {
+      "required": [
+        "label",
+        "count"
+      ],
+      "type": "object"
+    },
+    "MoleculeProgress": {
+      "required": [
+        "molecule",
+        "title",
+        "steps",
+        "completed",
+        "total"
+      ],
+      "type": "object"
+    },
+    "MoleculeStats": {
+      "required": [
+        "molecule",
+        "title",
+        "total",
+        "completed",
+        "inProgress"
+      ],
+      "type": "object"
+    },
+    "MoleculeStep": {
+      "required": [
+        "issue",
+        "state"
+      ],
+      "type": "object"
+    },
+    "Prime": {
+      "required": [
+        "context"
+      ],
+      "type": "object"
+    },
+    "Priority": {
+      "type": "integer"
+    },
+    "ResourceCount": {
+      "required": [
+        "total"
+      ],
+      "type": "object"
+    },
+    "ShowHit": {
+      "required": [
+        "ref",
+        "resource"
+      ],
+      "type": "object"
+    },
+    "ShowResult": {
+      "required": [
+        "found",
+        "missing"
+      ],
+      "type": "object"
+    },
+    "StateChange": {
+      "required": [
+        "issue",
+        "dimension",
+        "after"
+      ],
+      "type": "object"
+    },
+    "StatusSummary": {
+      "required": [
+        "total",
+        "byStatus",
+        "pinned",
+        "epicsCloseable",
+        "gates",
+        "templates"
+      ],
+      "type": "object"
+    },
+    "TypeSummary": {
+      "required": [
+        "type"
+      ],
+      "type": "object"
+    },
+    "UpdateOutcome": {
+      "required": [
+        "ref",
+        "status"
+      ],
+      "type": "object"
+    }
+  },
+  "id": "https://github.com/gastownhall/bdp/specs/generated/schema/proposed.schema.json"
+}

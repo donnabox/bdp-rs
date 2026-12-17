@@ -1,0 +1,110 @@
+//! Stub a split-profile peer independently of the legacy server serializer.
+use bdp_protocol::http::{HttpResponse, read_request, write_response};
+use serde_json::{Value, json};
+use std::process::Command;
+
+fn reply(value: Value) -> Value {
+    json!({"cause":"trace","callId":"test","outcome":{"kind":"success","value":value}})
+}
+
+fn operation(name: &str, parameters: Value) -> Value {
+    json!({
+        "type":"package/Operation", "id":{"id":format!("sys/packages/core/{name}")},
+        "body":{"memberName":name, "packageAuthority":{"scope":"uri","id":"https://pkg.gastownhall.dev/core"},
+                "signature":{"parameters":parameters}},
+        "metadata":{"extern":{"cli":{"name":name}}}
+    })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn split_discovery_routes_show_and_list_once() {
+    for surface in ["reflected", "asdesired"] {
+        for show in [true, false] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let server = tokio::spawn(async move {
+                let mut trace = vec![];
+                for _ in 0..3 {
+                    let (mut stream, _) = listener.accept().await.unwrap();
+                    let r = read_request(&mut stream).await.unwrap();
+                    let body = match r.path.as_str() {
+                        "/sys/capabilities" => {
+                            json!({"type":"capabilities","id":{"id":"sys/capabilities"},
+                            "body":{"basis":{"show":{},"call":{},"list":{"maxLimit":1}},
+                            "scope":{"idModel":"reusable","revisionModel":"unversioned","storageClasses":["durable"]}}})
+                        }
+                        "/sys/packages/stdlib/reflect/-/call" => reply(json!([
+                            operation(
+                                "show",
+                                json!([{"name":"target","required":true,"type":{"kind":"record"}},
+                                                    {"name":"select","type":{"kind":"record"}}])
+                            ),
+                            operation(
+                                "list",
+                                json!([{"name":"limit","type":{"kind":"json-type","jsonSchema":{"kind":"inline","text":"{}"}}}])
+                            )
+                        ])),
+                        "/demo" => {
+                            assert_eq!(r.query["revision"], "a+b");
+                            assert_eq!(
+                                serde_json::from_str::<Value>(&r.query["select"]).unwrap(),
+                                json!({"include":[]})
+                            );
+                            json!({"title":"one"})
+                        }
+                        "/sys/packages/core/list/-/call" => {
+                            assert_eq!(
+                                serde_json::from_slice::<Value>(&r.body).unwrap()["arguments"],
+                                json!({"limit":2})
+                            );
+                            reply(json!([1, 2]))
+                        }
+                        _ => panic!("unexpected {}", r.path),
+                    };
+                    trace.push((r.method, r.path));
+                    write_response(
+                        &mut stream,
+                        &HttpResponse::json(200, body.to_string().into_bytes()),
+                    )
+                    .await
+                    .unwrap();
+                }
+                trace
+            });
+            let mut command = Command::new(env!("CARGO_BIN_EXE_bdp"));
+            command.args(["--scope", &url, surface, "core"]);
+            if show {
+                command.args([
+                    "show",
+                    "--target",
+                    r#"{"id":"demo","rev":"a+b"}"#,
+                    "--select",
+                    r#"{"include":[]}"#,
+                ]);
+            } else {
+                command.args(["list", "--limit", "2"]);
+            }
+            let out = command.arg("--json").output().unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let trace = server.await.unwrap();
+            let (method, path) = if show {
+                ("GET", "/demo")
+            } else {
+                ("POST", "/sys/packages/core/list/-/call")
+            };
+            assert_eq!(trace[2], (method.into(), path.into()));
+            assert_eq!(
+                serde_json::from_slice::<Value>(&out.stdout).unwrap(),
+                if show {
+                    json!({"title":"one"})
+                } else {
+                    json!([1, 2])
+                }
+            );
+        }
+    }
+}
