@@ -1,19 +1,4 @@
-//! THE ACTION FENCE, exercised END TO END over the HTTP binding (gastownhall/bdp#637).
-//!
-//! Two things the unit tests in `route.rs` cannot show on their own, because they live at the HTTP
-//! edge rather than in the parser:
-//!
-//!  1. the changefeed primitives are SERVED at their fenced paths — `GET /{channel}/-/pull` and
-//!     `POST /{channel}/-/push` (#649) — so the route witness greens once the spec-pin advances to
-//!     declare the fence, and the bare `/{channel}` is the channel's descriptor. "Served" means non-404: `push` is not offered by this binding and answers
-//!     405, which is a route that EXISTS and declines, not a missing route.
-//!
-//!  2. a write MINTING a bare `-` id segment is REFUSED (`reject_fence_id`), and the refusal cannot
-//!     be dodged by percent-encoding the hyphen: `%2D` decodes to `-`, and the guard reads the
-//!     DECODED id, so `PUT /a/%2D/c` is refused exactly as `a/-/c` would be. The fence itself is
-//!     matched PRE-decode, so the raw `/a/-/c` is a fence with an unknown action — a 404 — and never
-//!     a stored-but-unaddressable resource. Together these close both spellings of the forged fence.
-
+//! The RC5 scope action and resource fence.
 use bdp_inmem::InMemScope;
 use bdp_protocol::http::{send, Outgoing};
 use bdp_protocol::Server;
@@ -43,48 +28,13 @@ async fn the_changefeed_is_served_at_its_fenced_path() {
     tokio::select! {
         r = server.serve(listener) => { let _ = r; }
         () = async {
-            // pull: the feed read, served at the fenced path.
-            let pull = hit(&addr, "GET", "/sys/changes/-/pull", None, "").await;
-            assert_eq!(
-                pull.status, 200,
-                "`GET /{{channel}}/-/pull` must serve the changefeed at the fence (#649): {}",
-                pull.body
-            );
-
-            // push: not offered by THIS binding, so it answers 405 — a route that EXISTS and
-            // declines, which the route witness classifies as SERVED (only a 404 is a route
-            // divergence). The body is empty, so this witnesses the ROUTE without appending.
-            let push = hit(&addr, "POST", "/sys/changes/-/push", Some("application/json"), "").await;
-            assert_ne!(push.status, 404, "`POST /{{channel}}/-/push` must be a real route, not a 404");
-            assert_eq!(
-                push.status, 405,
-                "this binding does not offer push, so the fenced route declines with 405: {}",
-                push.body
-            );
-
-            // The bare channel path is the channel RESOURCE (#649): a `get` of its descriptor, a
-            // `rep<Channel>` of type `channel` — never the feed.
-            let bare = hit(&addr, "GET", "/sys/changes", None, "").await;
-            assert_eq!(bare.status, 200, "the bare channel path serves the descriptor: {}", bare.body);
-            let rep: serde_json::Value = serde_json::from_str(&bare.body).expect("a JSON rep");
-            assert!(rep.is_object(), "a descriptor is a representation, not a feed: {rep}");
-            assert_eq!(rep["id"]["id"], "sys/changes", "{rep}");
-            assert_eq!(rep["type"], "channel", "{rep}");
-            assert_eq!(rep["storageClass"], "intrinsic", "{rep}");
-            assert_eq!(rep["body"]["direction"], "source", "{rep}");
-            assert_eq!(rep["body"]["memberName"], "sys/changes", "{rep}");
-            assert_eq!(rep["body"]["pullSchema"]["kind"], "json-type", "{rep}");
-            assert!(rep["body"].get("pushSchema").is_none(), "a source has no pushSchema: {rep}");
-
-            // And the bare path is no longer a write surface: there is no `POST /{id}`.
-            let bare_post = hit(&addr, "POST", "/sys/changes", Some("application/json"), "").await;
-            assert_eq!(bare_post.status, 404, "POST to the bare channel path is no route: {}", bare_post.body);
-
-            // A fenced pull/push on an unknown channel is a 404 — not a pull of this feed under a
-            // different name.
-            let other = hit(&addr, "GET", "/not-a-channel/-/pull", None, "").await;
-            assert_eq!(other.status, 404, "pull on an unknown channel must be a 404: {}", other.body);
-
+            let changes = hit(&addr, "GET", "/-/changes", None, "").await;
+            assert_eq!(changes.status, 200, "{}", changes.body);
+            assert!(changes.body.is_empty());
+            for (method,path) in [("GET","/sys/changes/-/pull"), ("POST","/sys/changes/-/push"),
+                                  ("GET","/sys/changes"), ("GET","/other/-/changes")] {
+                assert_eq!(hit(&addr, method, path, None, "").await.status, 404, "{path}");
+            }
             done = true;
         } => {}
     }

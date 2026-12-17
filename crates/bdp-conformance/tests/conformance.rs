@@ -64,6 +64,7 @@ use bdp_primitives::Scope;
 mod common;
 
 const PG_CONN: &str = "host=localhost port=5433 dbname=bdp user=postgres password=bdp";
+fn pg_conn() -> String { std::env::var("BDP_PG").unwrap_or_else(|_| PG_CONN.into()) }
 
 fn fresh_dir(tag: &str) -> (tempfile::TempDir, PathBuf) {
     let d = tempfile::Builder::new().prefix(&format!("bdp-conf-{tag}-")).tempdir().unwrap();
@@ -74,7 +75,7 @@ fn fresh_dir(tag: &str) -> (tempfile::TempDir, PathBuf) {
 /// Is postgres reachable? The migrations are embedded and applied by `PgScope::connect`, so there is
 /// nothing to load out of band here — this only decides whether to report columns or an unavailable.
 async fn pg_available() -> bool {
-    match tokio_postgres::connect(PG_CONN, tokio_postgres::NoTls).await {
+    match tokio_postgres::connect(&pg_conn(), tokio_postgres::NoTls).await {
         Ok((_client, connection)) => {
             tokio::spawn(async move {
                 let _ = connection.await;
@@ -124,8 +125,8 @@ async fn conformance_matrix() {
             // grid then shared with `tests/inmem_pg.rs` under the same name template; see
             // `tests/common/mod.rs` for the run that cost 18 passes.
             let scope_name =
-                common::fresh_pg_scope(PG_CONN, &format!("conf-pg-{transport}")).await;
-            let pg = bdp_postgres::PgScope::connect(PG_CONN, scope_name).await.unwrap();
+                common::fresh_pg_scope(&pg_conn(), &format!("conf-pg-{transport}")).await;
+            let pg = bdp_postgres::PgScope::connect(&pg_conn(), scope_name).await.unwrap();
             let name = format!("postgres · {transport}");
             let rep = match transport {
                 "direct" => run_direct(name, &pg as &dyn Subject, &suite).await,

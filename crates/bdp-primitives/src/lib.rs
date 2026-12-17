@@ -400,34 +400,22 @@ pub const ADDRESSABLE_ROOTS: [&str; 9] = [
 ];
 
 impl Page {
-    /// Reject `from` on a SNAPSHOT read. `from` is pull-only.
-    ///
-    /// Resolved 2026-11-28 (gastownhall/bdp#470, core.lumen:642): *"`from` (an Ordinal) applies
-    /// ONLY to a changefeed (`pull`) — a position in a monotonic stream. A SNAPSHOT read (`list` /
-    /// `revisions` / `export` / stdlib `query`) has no stable ordinals, so it REJECTS `from` with
-    /// `400` (`invalid-parameter`) and resumes only by `after` (a Cursor)."*
-    ///
-    /// ONE HELPER FOR EVERY SNAPSHOT READ, because the backends had THREE different answers to the
-    /// same parameter and none of them was a refusal:
-    ///   * `bdp-fs`'s `list` HONOURED it, as an index offset into the id list;
-    ///   * `bdp-inmem` and `bdp-postgres` IGNORED it on `list`, returning the whole set;
-    ///   * `revisions` on inmem and postgres accepted it as a resume coordinate, while fs did not.
-    /// So a client that passed `from` to `list` got a resumed page on one backend and every
-    /// matching resource on two others, with no error anywhere to say which it had received. An
-    /// ignored resume coordinate is the worst of the three: the caller believes it resumed.
-    ///
-    /// `export` already refused it, which is why the refusal's WORDING is kept — but it refused as
-    /// `Unprocessable` (wire `malformed-request`), and #470 puts it at `invalid-parameter`. A
-    /// parameter that is wrong for this operation is not a malformed request.
-    ///
-    /// NOT called by `changes`/`pull`: a changefeed is the one reader for which `from` is the
-    /// correct coordinate, and it is the whole point of the rule.
+    /// Resource reads and change-log windows require positive limits.
+    pub fn positive_limit(&self) -> Result<(), BdpError> {
+        if self.limit == Some(0) {
+            return Err(BdpError::InvalidParameter { param: "limit".into(), detail: "must be positive".into() });
+        }
+        Ok(())
+    }
+
+    /// Ordinals apply only to the change log.
     pub fn reject_from(&self, op: &str) -> Result<(), BdpError> {
+        if matches!(op, "list" | "revisions") { self.positive_limit()?; }
         if self.from.is_some() {
             return Err(BdpError::InvalidParameter {
                 param: "from".into(),
                 detail: format!(
-                    "`from` (an Ordinal) is pull-only: `{op}` is a snapshot read and has no stable \
+                    "`from` (an Ordinal) only applies to the change log: `{op}` is a snapshot read and has no stable \
                      ordinals, so it resumes from a cut `Cursor` with `after` \
                      (gastownhall/bdp#470)"
                 ),
@@ -786,6 +774,33 @@ pub struct ChangeEvent {
     pub cause: Option<Cause>,
     pub caused_by: Option<Cause>,
     pub provenance: Option<Provenance>,
+}
+
+/// A change-log entry. A call frame has no resource subject. Keep its full
+/// envelope so a proxy preserves the operation, outcome and correlation fields.
+#[derive(Clone, Debug)]
+pub enum ChangeRecord {
+    Resource(ChangeEvent),
+    CallFrame { ordinal: u64, at: String, transaction: String, fields: RawJson },
+}
+
+impl ChangeRecord {
+    pub fn ordinal(&self) -> u64 {
+        match self {
+            Self::Resource(e) => e.ordinal.0,
+            Self::CallFrame { ordinal, .. } => *ordinal,
+        }
+    }
+}
+
+impl BdpResult<Vec<ChangeRecord>> {
+    pub fn resource_events(self) -> BdpResult<Vec<ChangeEvent>> {
+        let value = self.value.map(|records| records.into_iter().filter_map(|record| match record {
+            ChangeRecord::Resource(event) => Some(event),
+            ChangeRecord::CallFrame { .. } => None,
+        }).collect());
+        BdpResult { value, not_implemented: self.not_implemented, protocol: self.protocol, scope: self.scope }
+    }
 }
 
 /// The change payload for an `Updated` event — the encoding axis (orthogonal to lifecycle).
@@ -2011,7 +2026,21 @@ pub trait BdpScope: Send + Sync {
     // vestigial, because a method nobody implements and nobody probes looks exactly like a method
     // that is merely unadvertised.
 
-    /// changes — the scope's changefeed (`/sys/changes`). Dedicated; namespace routing is ABOVE.
+    /// Bindings append the boundaries of dispatched unsafe operations here.
+    /// Scopes without a change log have no frame storage.
+    async fn append_call_frame(&self, _fields: RawJson) -> Result<(), BdpError> { Ok(()) }
+
+    /// A proxy delegates unsafe calls to the service that owns the change log.
+    fn forwards_calls(&self) -> bool { false }
+
+    /// Read the complete log. Resource-only stores use their typed changes implementation.
+    async fn change_log(&self, page: Page) -> Result<BdpResult<Vec<ChangeRecord>>, BdpError> {
+        let BdpResult { value, not_implemented, protocol, scope } = self.changes(page, None, None).await?;
+        let value = value.map(|events| events.into_iter().map(ChangeRecord::Resource).collect());
+        Ok(BdpResult { value, not_implemented, protocol, scope })
+    }
+
+    /// Resource change view used by storage implementations.
     async fn changes(&self, _page: Page, _filter: Option<&Filter>, _selector: Option<&Selector>)
         -> Result<BdpResult<Vec<ChangeEvent>>, BdpError> {
         Ok(BdpResult::not_implemented())

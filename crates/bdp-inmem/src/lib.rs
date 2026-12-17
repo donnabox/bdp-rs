@@ -83,7 +83,7 @@ struct Edge {
     edge_id: Option<String>,
 }
 
-/// The in-RAM store. `log` is the global append-only revision log (ordinal = index + 1) and is the
+/// The in-RAM store. `log` is the global append-only revision log (ordinals shared with call frames) and is the
 /// changefeed; `by_id` maps (scope, id) to that resource's revision positions in `log`, ascending
 /// (so the head is the last one, and a pinned-rev read scans the id's few revisions). `edges` is
 /// the current derived projection of every holder's ref-properties — replaced on each write, dropped
@@ -91,11 +91,16 @@ struct Edge {
 #[derive(Clone, Default)]
 struct Store {
     log: Vec<Row>,
+    frames: Vec<ChangeRecord>,
     by_id: HashMap<(String, String), Vec<usize>>,
     edges: HashMap<(String, String), Vec<Edge>>,
 }
 
 impl Store {
+    fn next_ordinal(&self) -> u64 {
+        (self.log.len() + self.frames.len() + 1) as u64
+    }
+
     /// The head (latest) row for (scope, id), if any.
     fn head(&self, scope: &str, id: &str) -> Option<&Row> {
         self.by_id
@@ -346,7 +351,7 @@ fn apply_one(store: &mut Store, scope_name: &str, w: &Write, txn: &str, journal:
             let now = now_rfc3339();
             let (ts, ti) = authority_parts(body.authority.as_ref());
             store.append(Row {
-                ordinal: (store.log.len() + 1) as u64,
+                ordinal: store.next_ordinal(),
                 scope: scope.clone(),
                 id: id_s.clone(),
                 rev: rev.clone(),
@@ -421,7 +426,7 @@ fn apply_one(store: &mut Store, scope_name: &str, w: &Write, txn: &str, journal:
             let rev = Uuid::new_v4().to_string();
             let (ts, ti) = authority_parts(body.authority.as_ref());
             store.append(Row {
-                ordinal: (store.log.len() + 1) as u64,
+                ordinal: store.next_ordinal(),
                 scope: scope.clone(),
                 id: id_s.clone(),
                 rev: rev.clone(),
@@ -493,7 +498,7 @@ fn apply_one(store: &mut Store, scope_name: &str, w: &Write, txn: &str, journal:
             let kind = head.as_ref().map(|h| h.kind.clone()).unwrap_or_default();
             let created_at = head.as_ref().map(|h| h.created_at.clone()).unwrap_or_else(now_rfc3339);
             store.append(Row {
-                ordinal: (store.log.len() + 1) as u64,
+                ordinal: store.next_ordinal(),
                 scope: scope.clone(),
                 id: id_s.clone(),
                 rev: rev.clone(),
@@ -576,7 +581,7 @@ fn apply_one(store: &mut Store, scope_name: &str, w: &Write, txn: &str, journal:
             journal_touch(store, journal, &(scope.clone(), id_s.clone()));
             let rev = Uuid::new_v4().to_string();
             store.append(Row {
-                ordinal: (store.log.len() + 1) as u64,
+                ordinal: store.next_ordinal(),
                 scope: scope.clone(),
                 id: id_s.clone(),
                 rev: rev.clone(),
@@ -1396,7 +1401,7 @@ impl BdpScope for InMemScope {
             // `window: None` SAYS one-shot rather than merely being one-shot: this
             // importer is SetCurrent-only and non-resumable, so it advertises no
             // admission window and a caller is told not to expect resume.
-            PrimitiveCapabilities::Changes(ChangesCaps { sse: false, jsonl: false, filter: false, selector: false }),
+            PrimitiveCapabilities::Changes(ChangesCaps { sse: false, jsonl: true, filter: false, selector: false }),
             PrimitiveCapabilities::List(ListCaps {
                 conditions: vec![
                     ConditionKind::Compare,
@@ -1632,55 +1637,33 @@ impl BdpScope for InMemScope {
         // did not get. Refused at the TRAIT, because `Subject` is a blanket impl over `BdpScope`
         // and in-process driving is a supported path, so a guard in the binding alone makes the
         // guarantee transport-dependent.
+        page.positive_limit()?;
         if selector.is_some() {
-            // THIS IS THE ADVERTISED-FALSE CASE AFTER ALL, AND THE DEFECT IS THE DERIVATION.
-            // `ChangesCaps { sse, jsonl, filter, selector }` EXISTS and all three backends
-            // advertise `selector: false`, so 400 `invalid-parameter` is right and this is class
-            // 1 (ea2495c6 + ae703386). I briefly replaced this comment with "nothing advertises
-            // this", which was false: I grepped `PullCaps` because a peer's hypothesis was `pull`
-            // and never enumerated my own caps records.
-            //
-            // WHAT IS GENUINELY WRONG is that the refusal is HARDCODED rather than read from
-            // `ChangesCaps.selector`, so a scope advertising `selector: true` would still be
-            // refused. Same shape as the `ExportCaps.selector` derivation #461 landed, and it
-            // should be fixed the same way.
-            //
-            // AND THE WIRE IS `pull`, WHICH RETRACTS WHAT THIS COMMENT SAID TWO COMMITS AGO. It
-            // claimed `changes` is an operation the spec does not have. Measured: `/sys/changes`
-            // parses to `Route::Pull` (route.rs:112), `C::Changes` emits the `pull` KEY on the
-            // wire (wire.rs:940, pinned at wire.rs:2055 "a Changes advertisement must emit the
-            // `pull` key"), and the binding asks `scope.pull` first with `changes` only as the
-            // fallback. So a client sees `pull`, at the path the spec itself names as the
-            // well-known changefeed. Only the TRAIT METHOD NAME is legacy; nothing invented
-            // reaches the wire. A peer's hypothesis that this is `pull` was right at the route,
-            // the wire and the call, and my refutation of it was wrong at all three.
             return Err(BdpError::InvalidParameter {
                 param: "select".into(),
                 detail: "this changefeed does not support `select`; re-send without it".into(),
             });
         }
-        // A FILTER IS REFUSED FOR THE SAME REASON, AND IT WAS SILENTLY DROPPED UNTIL NOW.
-        // `ChangesCaps` advertises TWO false options here, `filter` and `selector`, and only the
-        // selector was guarded: `_filter` was underscore-bound and never read, while the binding
-        // parses `?where=` and passes it (server.rs:392). A caller's filter vanished and the
-        // answer was 200 with the whole feed — rc2's named silent-failure class, one line below a
-        // comment citing that class about the other field. Invisible is worse than wrong: a bad
-        // status can be observed and reported, silence cannot. Found while auditing the subject
-        // for the same pair after an earlier retraction of this had been accepted uncritically.
-        //
-        // NOW DIRECTLY RULED, where this rested on a consistency argument. #466's 400 block gains
-        // "a declared option the scope does not support, advertised at no finer granularity" ->
-        // `invalid-parameter`, written generally so it reaches `revisions`/`select`, `idRoot`,
-        // matcher sub-options AND this filter (PR #466, merged at `bf3b6b67`).
-        // The sibling-field argument that stood here was sound and is no longer load-bearing: the
-        // class has its own line, which a per-op `filter` flag needed precisely because -- as
-        // measured and confirmed -- core.lumen carries no per-op filter sentence.
         if filter.is_some() {
             return Err(BdpError::InvalidParameter {
                 param: "where".into(),
                 detail: "this changefeed does not support `where`; re-send without it".into(),
             });
         }
+        Ok(self.change_log(page).await?.resource_events())
+    }
+
+    async fn append_call_frame(&self, fields: RawJson) -> Result<(), BdpError> {
+        let mut store = self.store.write().unwrap();
+        let ordinal = store.next_ordinal();
+        store.frames.push(ChangeRecord::CallFrame {
+            ordinal, at: now_rfc3339(), transaction: Uuid::new_v4().to_string(), fields,
+        });
+        Ok(())
+    }
+
+    async fn change_log(&self, page: Page) -> Result<BdpResult<Vec<ChangeRecord>>, BdpError> {
+        page.positive_limit()?;
         let store = self.store.read().unwrap();
         let after: u64 = match (&page.after, &page.from) {
             (Some(c), _) => std::str::from_utf8(&c.0)
@@ -1694,12 +1677,10 @@ impl BdpScope for InMemScope {
         let scope_du = Scope::Named(ScopeName(self.scope_name.clone().into()));
 
         let mut events = Vec::new();
-        let mut last_ordinal = after;
         for row in store.log.iter().filter(|r| r.scope == self.scope_name && r.ordinal > after) {
             if events.len() >= limit {
                 break;
             }
-            last_ordinal = row.ordinal;
             let subject = ResourceId::pinned(scope_du.clone(), Id(row.id.clone().into()), Rev(row.rev.clone().into()));
             let kind_k = Kind(row.kind.clone().into());
             let op = match row.op.as_str() {
@@ -1714,7 +1695,7 @@ impl BdpScope for InMemScope {
             } else {
                 (Some(ChangeContent::Full { representation: resource_from_row(&scope_du, &Id(row.id.clone().into()), row) }), None)
             };
-            events.push(ChangeEvent {
+            events.push(ChangeRecord::Resource(ChangeEvent {
                 ordinal: Ordinal(row.ordinal),
                 at: Timestamp(row.committed_at.clone().into()),
                 subject,
@@ -1725,14 +1706,13 @@ impl BdpScope for InMemScope {
                 cause: None,
                 caused_by: None,
                 provenance: top_prov,
-            });
+            }));
         }
-        // `head`: did we reach the live edge? true unless we stopped on the limit with more pending.
-        let more = store
-            .log
-            .iter()
-            .any(|r| r.scope == self.scope_name && r.ordinal > last_ordinal);
-        let head = !more;
+        events.extend(store.frames.iter().filter(|e| e.ordinal() > after).take(limit).cloned());
+        events.sort_by_key(ChangeRecord::ordinal);
+        events.truncate(limit);
+        let last_ordinal = events.last().map_or(after, ChangeRecord::ordinal);
+        let head = last_ordinal >= store.next_ordinal() - 1;
         let cursor = Cursor(Bytes::from(last_ordinal.to_string()));
         Ok(BdpResult::ok(events).with_protocol(ProtocolMeta { cursor: Some(cursor), head: Some(head), ..Default::default() }))
     }

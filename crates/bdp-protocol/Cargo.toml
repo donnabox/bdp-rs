@@ -22,6 +22,7 @@ publish = false
 # implements. Provenance is per-site (sha + PR + normative line). See src/lib.rs.
 [dependencies]
 base64 = "0.23.1"
+bdp-jsonpatch = { path = "../bdp-jsonpatch" }
 bdp-primitives = { path = "../bdp-primitives" }
 bytes = "1"
 http-body-util = "0.1.5"

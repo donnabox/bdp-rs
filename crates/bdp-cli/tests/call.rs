@@ -41,7 +41,7 @@ fn home(name: &str) -> PathBuf {
 
 /// `bdp` with NO `--scope`: the target is whatever `bdp connect` remembered in this `BDP_HOME`.
 fn bdp(home: &PathBuf, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_bdp"))
+    Command::new(env!("CARGO_BIN_EXE_bdp")).arg("--output-mode=json")
         .env("BDP_HOME", home)
         .env_remove("BDP_SCOPE")
         .args(args)
@@ -156,7 +156,11 @@ fn bdp_call_reflect_lists_operations_for_any_scope() {
     let args = ["call", "sys/packages/stdlib/reflect", "--arg", "memberType=operation"];
 
     let h = connected("reflect-inmem", &serve(InMemScope::new("t")));
-    assert_eq!(names(&bdp(&h, &args)), ["reflect"]);
+    // reflect, then the stdlib operations the binding answers for every scope (bdp_protocol::stdlib).
+    let mut want = vec!["reflect".to_string()];
+    want.extend(bdp_protocol::stdlib::members().into_iter().map(|m| m.member_name));
+    assert_eq!(want.len(), 1 + bdp_protocol::stdlib::SERVED.len());
+    assert_eq!(names(&bdp(&h, &args)), want);
 
     let h = connected("reflect-v0", &serve(bdp_v0::V0Scope::new("http://127.0.0.1:9").unwrap()));
     let got = names(&bdp(&h, &args));
@@ -164,6 +168,7 @@ fn bdp_call_reflect_lists_operations_for_any_scope() {
     assert_eq!(got.len(), 46, "reflect + 45 callable v0 operations: {got:?}");
     assert!(got.iter().any(|i| i == "getIssue"), "memberName is the bare operationId: {got:?}");
     assert!(!got.iter().any(|i| i.starts_with("v0/") || i.starts_with("sys/")), "no call-address prefix in memberName: {got:?}");
+    assert!(!got.iter().any(|i| i.starts_with("stdlib/")), "call-only bridge: {got:?}");
 
     // `--arg authority=<url>` arrives as a string and filters to bd's v0 members.
     let auth = format!("authority={}", bdp_v0::V0_AUTHORITY_URL);
@@ -178,24 +183,13 @@ fn bdp_call_reflect_lists_operations_for_any_scope() {
     assert!(String::from_utf8_lossy(&o.stderr).contains("invalid-parameter"), "{}", String::from_utf8_lossy(&o.stderr));
 }
 
-/// `bdp pull --transport`: `page` is the default and the floor; a scope that advertises neither
-/// `jsonl` nor `sse` refuses them, as a 400 does (exit 4), before anything is read.
 #[test]
-fn bdp_pull_takes_a_transport_and_a_scope_refuses_one_it_does_not_offer() {
-    let h = connected("pull-transport", &serve(InMemScope::new("t")));
-    for args in [&["pull"][..], &["pull", "--transport", "page"]] {
-        let o = bdp(&h, args);
-        assert_eq!(o.status.code(), Some(0), "{args:?}: {}", String::from_utf8_lossy(&o.stderr));
+fn changes_accepts_an_exclusive_ordinal_and_refuses_zero_limits() {
+    let h = connected("changes", &serve(InMemScope::new("t")));
+    let out = bdp(&h, &["changes", "--after", "0", "--limit", "2"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(!bdp(&h, &["changes", "--limit", "0"]).status.success());
+    for op in ["pull", "push"] {
+        assert!(!bdp(&h, &[op]).status.success());
     }
-    for name in ["jsonl", "sse"] {
-        let o = bdp(&h, &["pull", "--transport", name]);
-        let err = String::from_utf8_lossy(&o.stderr);
-        assert_eq!(o.status.code(), Some(4), "{name}: {err}");
-        assert!(err.contains("page` only"), "{name}: {err}");
-        assert!(o.stdout.is_empty(), "{name}: nothing is read");
-    }
-    let o = bdp(&h, &["pull", "--transport", "carrier-pigeon"]);
-    assert_ne!(o.status.code(), Some(0));
-    assert!(String::from_utf8_lossy(&o.stderr).contains("possible values"), "{}", String::from_utf8_lossy(&o.stderr));
 }
-

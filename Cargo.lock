@@ -285,6 +285,7 @@ version = "0.0.0"
 dependencies = [
  "base64 0.23.1",
  "bdp-inmem",
+ "bdp-jsonpatch",
  "bdp-primitives",
  "bdp-protocol",
  "bdp-v0",
@@ -308,6 +309,19 @@ dependencies = [
  "serde_json",
  "tempfile",
  "terminus-store",
+ "tokio",
+]
+
+[[package]]
+name = "bdp-trackers"
+version = "0.0.0"
+dependencies = [
+ "bdp-inmem",
+ "bdp-primitives",
+ "bdp-protocol",
+ "reqwest",
+ "serde_json",
+ "time",
  "tokio",
 ]
 

@@ -82,53 +82,14 @@ struct Exemption {
 /// into a green over a real non-conformance.
 const EXEMPTIONS: &[Exemption] = &[];
 
-/// ROUTE WITNESS — the gap gastownhall/bdp#637 tracks. The body-shape checks above never assert
-/// that an operation is SERVED AT THE PATH THE OPENAPI DECLARES. A client and a server that share
-/// wire code agree on a bare `/{channel}` while the spec moved the channel primitives onto the
-/// action fence — `pull` to `GET /{channel}/-/pull`, `push` to `POST /{channel}/-/push`
-/// (gastownhall/bdp#649) — and no body check can see the difference. This witnesses the DECLARED
-/// path against the live server for those two fenced primitives.
-///
-/// It reads the path FROM THE PINNED OPENAPI, so it tells the truth about the pin and nothing more:
-/// at a pin that still declares the bare path it finds the bare path SERVED (no divergence); at a
-/// pin advanced past #649 it finds the server answering 404 at the fenced path — a real divergence
-/// — until the bdp-rs `/-/` fence implementation lands. Green today, honest-red exactly when the
-/// pin advances, green again once the server serves the fence.
+/// Compare the advertised service with the pinned OpenAPI route.
 struct RouteGap {
     op: &'static str,
     why: &'static str,
 }
 
-/// KNOWN, OPEN route divergences — same discipline as [`EXEMPTIONS`]: printed loudly every run,
-/// reported even when they do NOT fire, and a gap that has stopped firing is the signal to DELETE
-/// it and promote the witness to `--strict-routes`.
-///
-/// EMPTY, and that is the point of having had one. The two entries here forgave `pull` and `push`
-/// while the bdp-rs `/-/` fence implementation was still missing: the subject served the pre-fence
-/// bare `/{channel}` and would have 404'd the fenced path the moment the spec-pin advanced past
-/// #649. The fence impl has now LANDED (bdp-rs: `route::parse` routes `GET /{channel}/-/pull` and
-/// `POST /{channel}/-/push`, verified by `tests/action_fence.rs`), and the bare `/{channel}` is no
-/// longer the feed: it is a `get` of the channel's descriptor (`rep<Channel>`), as #649 says. With
-/// the gaps gone, CI passes `--strict-routes`, so any FUTURE route divergence (a primitive the
-/// OpenAPI declares but the subject 404s) is fatal, not forgiven.
-///
-/// NOTE ON THE PIN: `scripts/spec-pin` is past #649 and #653,
-/// which declare the fenced paths, so strict asserts the FENCED path. A pin older than #649 would
-/// probe the bare `POST /{channel}` for push and find it 404 — correctly, since that route is
-/// retired. Do NOT re-add an entry to silence a real future divergence — fix the route, exactly as
-/// the EXEMPTIONS tombstone above warns.
 const ROUTE_GAPS: &[RouteGap] = &[];
-
-/// The well-known changefeed channel. It is guaranteed to exist, so a 404 at its declared pull/push
-/// path is a ROUTE divergence, not an absent channel.
-const WITNESS_CHANNEL: &str = "sys/changes";
-
-/// The operations the route witness probes. This is the SUBJECT SET of the witness, and it is the
-/// load-bearing list now that [`ROUTE_GAPS`] is empty: emptying the gaps does NOT make strict
-/// vacuous precisely because coverage is driven from HERE, not from the (now empty) gap list. A
-/// regression that dropped an op from this list would silently stop witnessing it under strict and
-/// nothing else would notice — so [`the_witness_still_covers_pull_and_push`] pins it.
-const WITNESSED_ROUTES: &[&str] = &["pull", "push"];
+const WITNESSED_ROUTES: &[&str] = &["changes"];
 
 #[derive(Debug, PartialEq, Eq)]
 enum RouteObserved {
@@ -159,11 +120,6 @@ fn op_path(openapi: &Value, operation_id: &str) -> Option<(String, String)> {
         }
     }
     None
-}
-
-/// Instantiate a channel path template: `/{channel}/-/pull` → `/sys/changes/-/pull`.
-fn instantiate_channel(template: &str, channel: &str) -> String {
-    template.replace("{channel}", channel)
 }
 
 /// A `404` at the declared path is the route diverging; any other status means the route is SERVED.
@@ -259,6 +215,11 @@ async fn main() -> ExitCode {
 
     let mut report = Report::default();
 
+    match fetch(&http, &format!("{base}/")).await {
+        Ok((200, v)) => validate(&schema, "ServiceDescriptor", &v, "discovery", &mut report),
+        other => report.failed.push(("discovery".into(), vec![format!("{other:?}")])),
+    }
+
     // 1. Discovery first — it is the mandatory floor, and it tells us what else to probe. Read as
     //    raw JSON: the advertised set is `body.core`'s KEYS, per core.lumen#Capabilities ("a
     //    primitive is supported iff its capability is present").
@@ -266,6 +227,7 @@ async fn main() -> ExitCode {
     let caps = match fetch(&http, &caps_url).await {
         Ok((200, v)) => {
             validate(&schema, "Resource", &v, "get /sys/capabilities", &mut report);
+            validate(&schema, "Capabilities", &v["body"], "capabilities body", &mut report);
             v
         }
         Ok((status, _)) => {
@@ -293,6 +255,12 @@ async fn main() -> ExitCode {
     }
     println!("advertised: {}", advertised.join(" "));
     println!();
+
+    if advertised.iter().any(|a| a == "call") {
+        if let Err(e) = check_catalog(&http, &base, &schema, &mut report).await {
+            report.failed.push(("reflect".into(), vec![e]));
+        }
+    }
 
     // 2. `enumerate`, both a windowed page and a complete one — the two differ in exactly the member
     //    this instrument is most likely to find a problem in.
@@ -360,15 +328,13 @@ async fn main() -> ExitCode {
         }
     }
 
-    // 4. ROUTE WITNESS (gastownhall/bdp#637) — witness that pull/push are SERVED at the path the
-    //    PINNED OpenAPI declares. Needs `--openapi`; gated on advertisement so a subject that does
-    //    not offer a primitive is skipped, not scored as a divergence.
+    // Resolve the change log from OpenAPI independently of the implementation.
     if let Some(oa) = openapi.as_ref() {
         for &op in WITNESSED_ROUTES {
             let path_in_oa = op_path(oa, op);
             let declared = path_in_oa
                 .as_ref()
-                .map(|(_, t)| instantiate_channel(t, WITNESS_CHANNEL))
+                .map(|(_, t)| t.clone())
                 .unwrap_or_else(|| "(no path in openapi)".into());
             let observed = if !advertised.iter().any(|a| a == op) {
                 RouteObserved::NotAdvertised
@@ -376,7 +342,7 @@ async fn main() -> ExitCode {
                 match &path_in_oa {
                     None => RouteObserved::NoPathInOpenApi,
                     Some((method, _)) => {
-                        match probe_status(&http, method, &format!("{base}{declared}")).await {
+                        match probe_changes(&http, method, &format!("{base}{declared}"), &schema, &mut report).await {
                             Ok(status) => classify_status(status),
                             Err(e) => RouteObserved::Unreachable(e),
                         }
@@ -456,17 +422,54 @@ async fn fetch(http: &reqwest::Client, url: &str) -> Result<(u16, Value), String
     Ok((status, v))
 }
 
-/// Status-only probe for the route witness — it needs the status code, not the body. For `push` the
-/// body is deliberately EMPTY: an empty jsonl batch is a no-op append, so this witnesses the ROUTE
-/// without mutating the subject's scope.
-async fn probe_status(http: &reqwest::Client, method: &str, url: &str) -> Result<u16, String> {
-    let req = match method {
-        "GET" => http.get(url),
-        "POST" => http.post(url).body(""),
-        other => return Err(format!("route witness does not probe method {other}")),
-    };
-    let resp = req.send().await.map_err(|e| e.to_string())?;
-    Ok(resp.status().as_u16())
+// Reflect exercises the call envelope and the actual installed member declarations.
+// This probe is read-only and deliberately independent of the Rust protocol DTOs.
+async fn check_catalog(http: &reqwest::Client, base: &str, schema: &Value, report: &mut Report) -> Result<(), String> {
+    let response = http.post(format!("{base}/sys/packages/stdlib/reflect/-/call"))
+        .header("content-type", "application/json")
+        .header("accept", "application/json")
+        .body(r#"{"arguments":[],"idempotencyKey":"crosscheck-reflect"}"#)
+        .send().await.map_err(|e| e.to_string())?;
+    if response.status().as_u16() == 404 {
+        report.skipped.push(("call".into(), "stdlib/reflect unavailable".into()));
+        return Ok(());
+    }
+    let bytes = response.error_for_status().map_err(|e| e.to_string())?.bytes().await.map_err(|e| e.to_string())?;
+    let reply: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    validate(schema, "Reply", &reply, "reflect", report);
+    let members = reply["outcome"]["value"].as_array().ok_or("expected a reflected member array")?;
+    if members.is_empty() { return Err("reflect omitted its own operation".into()); }
+    for m in members {
+        let name = m["id"]["id"].as_str().ok_or("missing member id")?;
+        validate(schema, "Resource", m, name, report);
+        let definition = match m["type"].as_str() {
+            Some("operation") => "Operation",
+            Some("beadtype") => "BeadType",
+            Some("beadtype/relationship-type") => "RelationshipType",
+            _ => return Err(format!("unexpected member type on {name}")),
+        };
+        validate(schema, definition, &m["body"], name, report);
+    }
+    Ok(())
+}
+
+async fn probe_changes(http: &reqwest::Client, method: &str, url: &str, schema: &Value, report: &mut Report) -> Result<u16, String> {
+    if method != "GET" { return Err(format!("unexpected change log method {method}")); }
+    let resp = http.get(format!("{url}?limit=16")).send().await.map_err(|e| e.to_string())?;
+    let status = resp.status().as_u16();
+    let media = resp.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("");
+    if status != 200 || media.split(';').next() != Some("application/jsonl") {
+        report.failed.push(("changes".into(), vec![format!("expected 200 JSON Lines, got {status} {media}")]));
+    } else {
+        let body = resp.text().await.map_err(|e| e.to_string())?;
+        for line in body.lines() {
+            match serde_json::from_str(line) {
+                Ok(event) => validate(schema, "ChangeEvent", &event, "changes", report),
+                Err(e) => report.failed.push(("changes".into(), vec![e.to_string()])),
+            }
+        }
+    }
+    Ok(status)
 }
 
 /// Validate one instance against one `$defs` entry of the schema document.
@@ -605,7 +608,7 @@ fn print_report(r: &Report, advertised: &[String], openapi: Option<&Value>) {
             // body, a cleanup, and a decision about mutating someone else's scope. When the
             // pinned set jumped from 4 to 10 (bdp#492 et al.), "10 of 13 pin a schema" started
             // reading like "10 checked", which it is not. So the two numbers are reported apart.
-            let probed = ["show", "enumerate", "revisions"];
+            let probed = ["show", "enumerate", "revisions", "changes", "call"];
             let pinned_unprobed: Vec<&String> = pinned
                 .iter()
                 .filter(|o| !probed.contains(&o.as_str()))
@@ -632,7 +635,7 @@ fn print_report(r: &Report, advertised: &[String], openapi: Option<&Value>) {
     println!();
     println!("--- route witness (gastownhall/bdp#637) ---");
     if r.route_findings.is_empty() {
-        println!("  not run — pass `--openapi` and the subject must advertise pull/push");
+        println!("  not run — pass `--openapi` and the subject must advertise changes");
     }
     for f in &r.route_findings {
         match &f.observed {
@@ -710,19 +713,9 @@ mod tests {
 
     #[test]
     fn op_path_reads_the_declared_path_and_method_from_the_openapi() {
-        let fenced = oa("/{channel}/-/pull", "pull", "get");
-        assert_eq!(op_path(&fenced, "pull"), Some(("GET".into(), "/{channel}/-/pull".into())));
-        let bare = oa("/{channel}", "pull", "get");
-        assert_eq!(op_path(&bare, "pull"), Some(("GET".into(), "/{channel}".into())));
-        // An op the OpenAPI does not declare has no path.
-        assert_eq!(op_path(&bare, "push"), None);
-    }
-
-    #[test]
-    fn instantiate_channel_fills_the_template_at_either_fence_position() {
-        assert_eq!(instantiate_channel("/{channel}/-/pull", "sys/changes"), "/sys/changes/-/pull");
-        assert_eq!(instantiate_channel("/{channel}/-/push", "sys/changes"), "/sys/changes/-/push");
-        assert_eq!(instantiate_channel("/{channel}", "sys/changes"), "/sys/changes");
+        let spec = oa("/-/changes", "changes", "get");
+        assert_eq!(op_path(&spec, "changes"), Some(("GET".into(), "/-/changes".into())));
+        assert_eq!(op_path(&spec, "pull"), None);
     }
 
     #[test]
@@ -773,19 +766,7 @@ mod tests {
     }
 
     #[test]
-    fn the_witness_still_covers_pull_and_push() {
-        // THE REAL POST-PROMOTION INVARIANT. With ROUTE_GAPS empty, strict is non-vacuous only
-        // because the probe drives its subject set from `WITNESSED_ROUTES`. If a refactor dropped an
-        // op from that list, strict would silently stop witnessing it and nothing else would catch
-        // it — so pin the subject set here. pull/push are the two channel primitives #649 put on the
-        // fence; that is exactly what #637 promoted to strict.
-        assert!(
-            WITNESSED_ROUTES.contains(&"pull"),
-            "the route witness must still probe `pull` under strict (gastownhall/bdp#637)"
-        );
-        assert!(
-            WITNESSED_ROUTES.contains(&"push"),
-            "the route witness must still probe `push` under strict (gastownhall/bdp#637)"
-        );
+    fn the_witness_covers_changes() {
+        assert_eq!(WITNESSED_ROUTES, &["changes"]);
     }
 }

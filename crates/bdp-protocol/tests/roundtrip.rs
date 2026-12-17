@@ -332,18 +332,7 @@ async fn list_and_the_changefeed_cross_the_wire() {
         let names: Vec<String> = items.iter().map(|r| r.id.id.0.to_string()).collect();
         assert_eq!(names, vec!["a"], "the filter survived the query string: got {names:?}");
 
-        // The feed is read through `pull` — `changes` retired as a capability name when the wire
-        // record closed to rc2's eleven, so this client no longer offers it.
-        let feed = rid(p::CHANGEFEED_ID);
-        let raw = remote.pull(&feed, p::Page::default(), None, None).await.unwrap().value.unwrap();
-        let evs: Vec<p::ChangeEvent> = raw
-            .iter()
-            .map(|r| {
-                serde_json::from_slice::<bdp_protocol::wire::WireChangeEvent>(&r.0)
-                    .expect("each pulled item is one change event")
-                    .into_trait()
-            })
-            .collect();
+        let evs = remote.changes(p::Page::default(), None, None).await.unwrap().value.unwrap();
         assert_eq!(evs.len(), 2, "both writes are on the feed");
         assert!(evs.iter().all(|e| e.op == p::ChangeOp::Create));
         assert!(evs.windows(2).all(|w| w[0].ordinal < w[1].ordinal), "ordinals increase");
@@ -358,109 +347,35 @@ async fn list_and_the_changefeed_cross_the_wire() {
     .await;
 }
 
-/// `pull` over the changefeed, landed BEFORE anything advertises `pull`.
-///
-/// A ruling remaps `changes` to `pull` in the caps vocabulary (reading `/sys/changes` IS
-/// `pull`), and the primitive's own description agrees: core.lumen L668 names exactly two targets,
-/// "the changefeed (well-known `/sys/changes`) or a declared stream". This asserts both of them.
-///
-/// The second assertion is the one that earns its place, and the 2026-11-26 ruling changed
-/// what it must require. The plausible wrong implementation is still the same: drop the local
-/// guard and every channel reads the changefeed, so a stream nobody declared answers with the
-/// global feed's events and looks like it worked. But `not_implemented` is no longer the right
-/// refusal — this scope advertises `pull`, so declining locally contradicts its own capability
-/// record. The channel is a resource, so an absent one is **404** and a retired one **410**, and
-/// the test now requires that, naming WHICH channel was absent.
-///
-/// The guard this comment used to describe is GONE: `fetch_channel` takes the channel, so the
-/// hazard is handled by asking the origin rather than by refusing locally. Recorded because the
-/// old wording outlived the code by one commit, which is the failure this binding keeps finding.
+async fn events(host: &str) -> Vec<Value> {
+    let response = raw(host, "GET", "/-/changes", None, "").await;
+    assert_eq!(response.status, 200);
+    String::from_utf8(response.body).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect()
+}
+
 #[tokio::test]
-async fn pull_reads_the_changefeed_and_refuses_a_stream_nobody_declared() {
+async fn changes_is_jsonl_and_resumes_after_the_last_received_ordinal() {
     with_raw(|host| async move {
         let remote = RemoteScope::connect(host.clone()).await.expect("connect");
         remote.put(rid("a"), body("issue", r#"{"status":"open"}"#), p::Guards::default()).await.unwrap();
         remote.put(rid("b"), body("note", r#"{"status":"open"}"#), p::Guards::default()).await.unwrap();
 
-        let feed = rid(p::CHANGEFEED_ID);
-        let pulled = remote.pull(&feed, p::Page::default(), None, None).await.unwrap();
-        let items = pulled.value.expect("the changefeed is a pull target");
-        assert_eq!(items.len(), 2, "both writes arrive through pull");
-
-        // `pull`'s element type is the channel's own (L658: `ChangeEvent` for the changefeed), and
-        // it must be the SAME serialized shape the route already serves — not a second
-        // hand-written encoding of the same events. This compares against the RAW HTTP response,
-        // which is stronger than comparing against another client method: it would catch the two
-        // of them agreeing on a shape that is wrong.
-        let parsed: Vec<serde_json::Value> = items
-            .iter()
-            .map(|r| serde_json::from_slice(&r.0).expect("each pulled item is one JSON event"))
-            .collect();
-        let served = raw(&host, "GET", "/sys/changes/-/pull", None, "").await;
-        assert_eq!(served.status, 200, "the changefeed route still serves the feed");
-        let served = served.json();
-        // #815: the changefeed with no `format` answers a `Page`, not a bare array (Lydia, from
-        // Core main 6344d67d — reading (A)). The body carries `items`, and a LIVE source always
-        // carries a `cursor` with `head:true` when caught up to the live edge. Pinned against the
-        // RAW HTTP body, which is stronger than comparing two client methods: it catches the client
-        // and server agreeing on a shape that is wrong.
-        assert!(
-            served.get("items").and_then(|i| i.as_array()).is_some(),
-            "the changefeed answers a Page with an `items` array, not a bare array (#815): {served}"
-        );
-        assert!(
-            served.get("cursor").and_then(|c| c.as_str()).is_some(),
-            "a live changefeed Page always carries a cursor (#815): {served}"
-        );
-        assert_eq!(
-            served.get("head").and_then(|h| h.as_bool()),
-            Some(true),
-            "caught up to the live edge, so head:true (#815): {served}"
-        );
-        assert_eq!(
-            &serde_json::Value::Array(parsed.clone()),
-            &served["items"],
-            "pull hands back exactly the events the route's Page serves"
-        );
-        // `created`, not `create`: the lifecycle op names are past-tense on the wire (core.lumen
-        // L1333, "lowercased (`created` … `call-leave`)") while the trait enum is
-        // `ChangeOp::Create`. This expectation was wrong first time round and the test caught it,
-        // so the citation stays beside the string.
-        for ev in &parsed {
-            assert_eq!(ev["op"].as_str(), Some("created"), "{ev}");
+        let first = raw(&host, "GET", "/-/changes?after=0&limit=1", None, "").await;
+        assert_eq!(first.header("content-type"), Some("application/jsonl"));
+        assert_eq!(first.header("vary"), Some("Accept"));
+        assert_eq!(first.header("cache-control"), Some("no-store"));
+        assert!(first.body.ends_with(b"\n"));
+        let event = first.json();
+        assert_eq!(event["kind"], "created");
+        assert_eq!(event["representation"]["type"], "issue");
+        assert!(event.get("content").is_none());
+        let next = format!("/-/changes?after={}", event["ordinal"]);
+        let second = raw(&host, "GET", &next, None, "").await.json();
+        assert_eq!(second["representation"]["type"], "note");
+        assert!(second["ordinal"].as_u64() > event["ordinal"].as_u64());
+        for q in ["limit=0", "after=-1", "after=x", "from=1"] {
+            assert_eq!(raw(&host, "GET", &format!("/-/changes?{q}"), None, "").await.status, 400);
         }
-
-        // AND `changes` IS GONE FROM THIS CLIENT, which is the other half of the biconditional:
-        // the peer advertises `pull`, so an unadvertised `changes` must not be implemented.
-        let retired = remote.changes(p::Page::default(), None, None).await.unwrap();
-        assert!(retired.not_implemented, "changes retired as a capability name");
-        assert!(retired.value.is_none(), "and answers with nothing");
-
-        // THE OTHER TARGET, under the 2026-11-26 ruling: `pull` advertises the OPERATION,
-        // not a channel inventory, so a channel this scope does not hold is an ABSENT RESOURCE —
-        // the origin's 404 — and NOT a local `not_implemented`. Declining locally would have
-        // contradicted this scope's own capability record, which advertises `pull`.
-        //
-        // This assertion replaces one that required `not_implemented`. That was the honest answer
-        // only while the breadth question was open; the clarification is exactly what removed its
-        // grounding.
-        let stream = rid("some/declared/stream");
-        match remote.pull(&stream, p::Page::default(), None, None).await {
-            Err(p::BdpError::NotFound(id)) => {
-                // and it names WHICH channel was absent, not a scopeless id
-                assert_eq!(id.id.0.to_string(), "some/declared/stream", "the 404 names the channel");
-            }
-            other => panic!("an absent channel must fault NotFound (404); got {other:?}"),
-        }
-
-        // THE DISCRIMINATING ARM: the changefeed still reads through the same code path, so the
-        // fix cannot have been "refuse everything". The hazard the old assertion guarded — the
-        // changefeed's events served under another id — is now guarded by the 404 above plus this.
-        let feed = remote
-            .pull(&rid(p::CHANGEFEED_ID), p::Page::default(), None, None)
-            .await
-            .expect("the changefeed still pulls");
-        assert_eq!(feed.value.as_ref().map(Vec::len), Some(2), "both writes still arrive");
     })
     .await;
 }
@@ -483,9 +398,9 @@ async fn the_discovery_floor_is_at_its_fixed_paths() {
         // and the relation names were both right — only the container was wrong.
         let j = desc.json();
         let links = j.get("links").and_then(Value::as_object).expect("links is an object");
-        assert_eq!(links.get("serviceDesc").and_then(Value::as_str), Some("/bdp/openapi"));
-        assert_eq!(links.get("serviceMeta").and_then(Value::as_str), Some("/sys/capabilities"));
-        assert_eq!(links.get("changes").and_then(Value::as_str), Some("/sys/changes"));
+        assert!(!links.contains_key("serviceDesc"));
+        assert_eq!(links["serviceMeta"], format!("http://{host}/sys/capabilities"));
+        assert_eq!(links["changes"], format!("http://{host}/-/changes"));
         // "A relation's absence means the service does not offer it" — so an unoffered relation is
         // omitted rather than present-and-empty.
         assert!(!links.contains_key("serviceDoc"), "no docs offered, so no key: {j}");
@@ -493,7 +408,7 @@ async fn the_discovery_floor_is_at_its_fixed_paths() {
         // THE HEADER STILL CARRIES THE RFC 8288 RELATIONS, built from the same fields, so the two
         // cannot disagree about a rel.
         let link_hdr = desc.header("link").expect("the Link header mirrors them").to_string();
-        for rel in ["service-desc", "service-meta", "tag:bdp.dev,2026:rel/changes"] {
+        for rel in ["service-meta", "tag:bdp.dev,2026:rel/changes"] {
             assert!(link_hdr.contains(rel), "the header keeps the registered relation {rel}: {link_hdr}");
         }
 
@@ -707,28 +622,11 @@ async fn an_unadvertised_body_form_spill_is_refused_not_half_served() {
 }
 
 #[tokio::test]
-async fn an_unoffered_primitive_says_capability_not_supported() {
+async fn retired_channel_actions_have_no_route() {
     with_raw(|host| async move {
-        // A primitive this binding does not offer is refused with the spec's code for exactly that
-        // — so a client is told, not left to infer from a 404 or a 500.
-        //
-        // `export`, `revisions` and `import` each left this list as their route was bound; `call`
-        // left it too once the binding took on answering `/sys/packages/stdlib/reflect` for every scope
-        // (gastownhall/bdp#687) — `call` is now OFFERED everywhere, so an op that resolves to
-        // nothing faults 404 (unresolvable operation), not 405, and `call` is no longer an
-        // un-offered primitive. What remains is `push` on the changefeed (`/sys/changes/-/push`), a channel surface
-        // no store here offers. `apply` and `resolve` are absent from this list because they are
-        // absent from §3.3 — they have no route to refuse.
-        for (method, target) in [
-            ("POST", "/sys/changes/-/push"),
-        ] {
-            let r = raw(&host, method, target, Some("application/json"), "{}").await;
-            // 405, not 501: D.8's own 405 line is "pull / push on the wrong channel direction;
-            // patch where a Scope offers no patch", so an un-offered primitive is a 405 and
-            // `capability-not-supported` is its code. This asserted 501 — which is in NO D.8 list —
-            // because the CODE was in the closed D.9 vocabulary and I took the status with it.
-            assert_eq!(r.status, 405, "{method} {target} -> {:?}", r.json());
-            assert_eq!(r.code(), "capability-not-supported", "{method} {target}");
+        for (method,path) in [("POST","/sys/changes/-/push"),("GET","/sys/changes/-/pull")] {
+            let response = raw(&host, method, path, None, "").await;
+            assert_eq!((response.status, response.code().as_str()), (404, "resource-not-found"));
         }
     })
     .await;
@@ -1100,8 +998,7 @@ async fn a_resources_authority_is_served_absolute_on_every_read() {
         let export = String::from_utf8(raw(&host, "GET", "/-/export", None, "").await.body).unwrap();
         let line: Value = serde_json::from_str(export.lines().nth(1).unwrap()).unwrap();
         assert_eq!(line["authority"], want, "export");
-        let feed = raw(&host, "GET", "/sys/changes/-/pull", None, "").await.json();
-        assert_eq!(feed["items"][0]["content"]["representation"]["authority"], want, "event: {feed}");
+        assert_eq!(events(&host).await[0]["representation"]["authority"], want);
 
         let r = raw(&host, "PUT", "/a1", Some("application/json"), &shown.to_string()).await;
         assert_eq!(r.status, 200, "{:?}", r.json());
@@ -1183,7 +1080,6 @@ async fn the_remote_client_refuses_a_pinned_ref_where_unpinned_is_expected() {
         refused(remote.put(pinned.clone(), body("issue", "{}"), p::Guards::default()).await.unwrap_err());
         refused(remote.patch(pinned.clone(), patch, p::Guards::default()).await.unwrap_err());
         refused(remote.revisions(&pinned, None, p::Page::default()).await.unwrap_err());
-        refused(remote.pull(&pinned, p::Page::default(), None, None).await.unwrap_err());
         refused(remote.delete(pinned, p::Guards::default()).await.unwrap_err());
         remote.get(&t, None).await.expect("nothing was deleted");
     })
@@ -1194,7 +1090,7 @@ async fn the_remote_client_refuses_a_pinned_ref_where_unpinned_is_expected() {
 #[tokio::test]
 async fn an_intrinsic_resource_is_conditional_but_never_pinned() {
     with_raw(|host| async move {
-        for target in ["/sys/capabilities", "/sys/changes"] {
+        for target in ["/sys/capabilities"] {
             let r = raw(&host, "GET", target, None, "").await;
             assert_eq!(r.status, 200);
             let rev = r.json()["id"]["rev"].as_str().expect("validator rev").to_string();
@@ -1239,8 +1135,7 @@ async fn a_write_equal_as_a_json_value_changes_nothing() {
         assert_eq!(r.status, 200, "{:?}", r.json());
 
         assert_eq!(raw(&host, "GET", "/eq", None, "").await.json()["id"], first["id"]);
-        let feed = raw(&host, "GET", "/sys/changes/-/pull", None, "").await.json();
-        assert_eq!(feed["items"].as_array().unwrap().len(), 1, "{feed}");
+        assert_eq!(events(&host).await.len(), 1);
     })
     .await;
 }
@@ -1292,10 +1187,7 @@ async fn core_types_are_served_under_the_core_authority() {
         let caps = raw(&host, "GET", "/sys/capabilities", None, "").await.json();
         assert_eq!(caps["type"], "capabilities");
         assert_eq!(caps["authority"], core);
-        let feed = raw(&host, "GET", "/sys/changes", None, "").await.json();
-        assert_eq!(feed["type"], "channel");
-        assert_eq!(feed["authority"], core);
-        assert_eq!(feed["body"]["packageAuthority"], core);
+        assert_eq!(caps["body"]["core"]["changes"], serde_json::json!({"sse":false}));
     })
     .await;
 }
@@ -1308,11 +1200,10 @@ async fn a_selector_is_refused_on_every_read() {
         for path in [
             "/sel",
             "/sys/capabilities",
-            "/sys/changes",
             "/-/enumerate",
             "/sel/-/revisions",
             "/-/export",
-            "/sys/changes/-/pull",
+            "/-/changes",
         ] {
             for q in ["select=%7B%7D", "include=body", "omit=body", "expand=nosuch", "expand=authority"] {
                 let r = raw(&host, "GET", &format!("{path}?{q}"), None, "").await;
@@ -1883,7 +1774,7 @@ async fn a_selector_is_refused_on_every_read_that_advertises_none() {
         // before: `export` and `revisions` refused while `/sys/changes` silently dropped the
         // parameter, so a caller's projection vanished without an error. One table, so the next
         // read added here has an obvious precedent to match.
-        for target in ["/-/export?select=/body", "/s1/-/revisions?select=/body", "/sys/changes/-/pull?select=/body"] {
+        for target in ["/-/export?select=/body", "/s1/-/revisions?select=/body", "/-/changes?select=/body"] {
             let r = raw(&host, "GET", target, None, "").await;
             assert_eq!(r.status, 400, "{target} must refuse a selector: {:?}", r.json());
             assert_eq!(r.code(), "invalid-parameter", "{target}");
@@ -1904,7 +1795,7 @@ async fn a_selector_is_refused_on_every_read_that_advertises_none() {
 
         // And each still works WITHOUT one — a guard that refused everything would satisfy the
         // loop above while breaking the route.
-        for target in ["/-/export", "/s1/-/revisions", "/sys/changes/-/pull"] {
+        for target in ["/-/export", "/s1/-/revisions", "/-/changes"] {
             assert_eq!(raw(&host, "GET", target, None, "").await.status, 200, "{target}");
         }
     })
@@ -2039,7 +1930,7 @@ async fn export_rejects_an_ordinal_resume_at_every_transport() {
         // ...while the changefeed, the one reader for which an ordinal IS the coordinate, still
         // takes it. A rule applied to every read would have broken `pull`, which is the whole
         // distinction #470 draws.
-        assert_eq!(raw(&host, "GET", "/sys/changes/-/pull?from=1", None, "").await.status, 200);
+        assert_eq!(raw(&host, "GET", "/-/changes?after=1", None, "").await.status, 200);
     })
     .await;
 }
@@ -2231,20 +2122,17 @@ async fn a_list_page_can_actually_be_resumed() {
 }
 
 #[tokio::test]
-async fn an_unoffered_primitive_is_405_with_its_code_not_405_alone() {
+async fn a_call_refuses_unacceptable_media_before_dispatch() {
     with_raw(|host| async move {
-        // THE CODE DISCRIMINATES, NOT THE STATUS. D.8 gives 405 two meanings — an un-offered
-        // primitive AND "pull / push on the wrong channel direction" — so a client that read 405
-        // alone as "not offered" would turn a pushed-to-a-source-channel fault into "this scope
-        // has no push", hiding a caller's mistake as a capability gap.
-        // `push` on the changefeed (`/sys/changes/-/push`) carries this check: `call` can no longer, since the
-        // binding offers it everywhere via `/sys/packages/stdlib/reflect` (gastownhall/bdp#687).
-        let r = raw(&host, "POST", "/sys/changes/-/push", Some("application/json"), "{}").await;
-        assert_eq!(r.status, 405);
-        assert_eq!(r.code(), "capability-not-supported");
+        let path = "/sys/packages/stdlib/reflect/-/call";
+        let r = raw(&host, "POST", path, Some("text/plain"), "{}").await;
+        assert_eq!(r.status, 415);
+        let r = raw_h(&host, "POST", path, vec![("content-type","application/json"),("accept","text/event-stream")], "{}").await;
+        assert_eq!(r.status, 406);
+        assert_eq!(r.code(), "not-acceptable");
         let v: Value = r.json();
         assert_eq!(
-            v["type"], Value::from("tag:bdp.dev,2026:problem/capability-not-supported"),
+            v["type"], Value::from("tag:bdp.dev,2026:problem/not-acceptable"),
             "the stable problem-type URI travels with it: {v}"
         );
     })
@@ -2330,136 +2218,20 @@ async fn the_acyclicity_advertisement_is_trait_only_and_never_reaches_a_client()
     .await;
 }
 
-/// THE RETIRED HALF of the 2026-11-26 channel ruling (absent → 404, retired → 410 under its
-/// own code), plus the third case, which has since been RULED: an id that exists and is not a
-/// channel is also 404.
-///
-/// The 404-for-absent half is asserted in `list_and_the_changefeed_cross_the_wire`. All three
-/// targets now live here or there, so `pull`'s whole not-a-channel surface is covered: nothing at
-/// the id (404), a retired channel (410), and a non-channel resource at the id (404).
 #[tokio::test]
-async fn pull_of_a_retired_channel_is_410_and_of_a_non_channel_id_is_404() {
-    with_remote(|remote| async move {
-        // A channel id that exists as a resource, then is retired. Under `permanent` idModel
-        // deletion is terminal, so the id is spent rather than absent.
-        let ch = rid("stream/retired");
-        remote.put(ch.clone(), body("issue", r#"{"v":1}"#), p::Guards::default()).await.unwrap();
-        remote.delete(ch.clone(), p::Guards::default()).await.unwrap();
-
-        match remote.pull(&ch, p::Page::default(), None, None).await {
-            Err(p::BdpError::Erased { id, .. }) => {
-                assert_eq!(id.id.0.to_string(), "stream/retired", "the 410 names the channel");
-            }
-            other => panic!("pull of a RETIRED channel must fault Erased (410); got {other:?}"),
-        }
-
-        // RULED, 2026-11-27 — and this assertion is the one the previous version told whoever
-        // read it to update. It required `Err(Backend(_))` and said: "KNOWN GAP, not a ruling ...
-        // If this ever changes, the third case was ruled and this assertion is the thing to
-        // update." It changed; this is the update.
-        //
-        // An adjudication: `pull` of an id that EXISTS and is not a
-        // channel answers **404 `resource-not-found`**, extending the absent-channel rule. From
-        // `pull`'s view the target is the channel space — nothing at the id and a non-channel at
-        // the id are both "no pullable channel here", and the client needs no finer distinction.
-        // `invalid-target` was ruled out as the ALIAS code (core.lumen:413), not a general
-        // wrong-kind code. 405 is more HTTP-pure and was declined as a higher bar with no client
-        // benefit.
-        let plain = rid("not-a-channel");
-        remote.put(plain.clone(), body("issue", r#"{"v":1}"#), p::Guards::default()).await.unwrap();
-        match remote.pull(&plain, p::Page::default(), None, None).await {
-            Err(p::BdpError::NotFound(id)) => {
-                assert_eq!(id.id.0.to_string(), "not-a-channel", "the 404 names the target");
-            }
-            other => panic!("pull of an existing NON-channel must fault NotFound (404); got {other:?}"),
-        }
-
-        // ...AND THE SAME ANSWER WHEN PULL-INTENT PARAMS ARE PRESENT. Noted (2026-11-27)
-        // that `pull` declares 404 since #456, so a server CAN emit it directly when the client
-        // signals pull-intent — the `format` header or pull's own `after`/`from`/`limit` let a
-        // server route to the pull handler instead of defaulting to `get`. Both realizations are
-        // conformant; this binding is the client-synthesis one, because `get` is
-        // `pathItem=resource` → `/{id}` and `pull` is `pathItem=channel` → `/{channel}`, the SAME
-        // HTTP pattern, so a bare request is genuinely ambiguous.
-        //
-        // Which makes this arm the reachable variant worth pinning: my client sends pull's page
-        // params, and my server ignores them and serves the representation either way. Measured
-        // across `limit`, `after` and `from` — 200 + object in every case — so the synthesis must
-        // not depend on the params being absent.
-        let paged = p::Page { limit: Some(5), ..Default::default() };
-        match remote.pull(&plain, paged, None, None).await {
-            Err(p::BdpError::NotFound(_)) => {}
-            other => panic!("the 404 must not depend on pull params being absent; got {other:?}"),
-        }
-
-        // THE DISCRIMINATING ARM: the resource is still readable as a resource, so the 404 is
-        // about the CHANNEL space and not about the id being gone. Without this the fix could have
-        // been "make pull fail for everything that is not /sys/changes", which is what the
-        // previous implementation effectively did.
-        assert!(
-            remote.get(&plain, None).await.is_ok(),
-            "the resource itself must still be readable; the 404 is scoped to the channel space"
-        );
-    })
-    .await;
-}
-
-/// `transport` IS `pull`'S ALONE (core.lumen#Transport). The other three reads have one pattern
-/// each, so a `transport` sent to them is not read; `pull` honours it or refuses it.
-#[tokio::test]
-async fn the_transport_is_read_only_by_pull() {
+async fn changes_respects_specific_accept_exclusions() {
     with_raw(|host| async move {
-        raw(&host, "PUT", "/p1", Some("application/json"), r#"{"type":"issue","body":{}}"#).await;
-        let ct = |r: &Raw| r.headers.iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case("content-type"))
-            .map(|(_, v)| v.clone()).unwrap_or_default();
-
-        for (target, media) in [
-            ("/-/enumerate", "application/json"),
-            ("/p1/-/revisions", "application/json"),
-            ("/-/export", "application/jsonl"),
-        ] {
-            for t in ["page", "jsonl", "sse", "nope"] {
-                let r = raw_h(&host, "GET", target, vec![("transport", t)], "").await;
-                assert_eq!(r.status, 200, "GET {target} must not read `transport: {t}`");
-                assert_eq!(ct(&r), media, "GET {target} has one pattern whatever is asked");
-            }
+        for (accept,status) in [("*/*",200),("application/jsonl",200),("text/event-stream",406),
+                ("application/jsonl;q=0, */*",406),("application/json",406)] {
+            let r = raw_h(&host, "GET", "/-/changes", vec![("accept",accept)], "").await;
+            assert_eq!(r.status, status, "{accept}");
+            if status == 406 { assert_eq!(r.code(), "not-acceptable"); }
         }
-
-        let feed = "/sys/changes/-/pull";
-        for hdrs in [vec![], vec![("transport", "page")]] {
-            assert_eq!(raw_h(&host, "GET", feed, hdrs.clone(), "").await.status, 200, "{hdrs:?}");
-        }
-        for t in ["jsonl", "sse", "nope"] {
-            let r = raw_h(&host, "GET", feed, vec![("transport", t)], "").await;
-            assert_eq!((r.status, r.code().as_str()), (400, "invalid-parameter"), "transport: {t}");
-        }
-        // The query form is the same parameter, so a conflicting pair is malformed.
-        let q = raw(&host, "GET", "/sys/changes/-/pull?transport=sse", None, "").await;
-        assert_eq!(q.status, 400, "the query form is honoured");
-        let both = raw_h(&host, "GET", "/sys/changes/-/pull?transport=page", vec![("transport", "sse")], "").await;
-        assert_eq!(both.status, 400, "header and query disagree");
-    })
-    .await;
+    }).await;
 }
 
-
-
-/// `/bdp/openapi` ANSWERS 404 `resource-not-found` WHEN NO STATIC DOCUMENT IS SERVED — and this
-/// route had no status coverage at all, so the previous answer (501 `capability-not-supported`)
-/// could be changed with the whole suite green.
-///
-/// An adjudication (2026-11-27): the old pairing was mis-scoped on both axes.
-/// `capability-not-supported` is the enforce side of the `/sys/capabilities` advertisement
-/// (core.lumen:1611), so it belongs to un-offered primitives and advertised optional features;
-/// `/bdp/*` is reserved and "holds static artifacts only", outside the mandatory floor, so a fixed
-/// artifact path is not a capability. And 501 occurs nowhere in core.lumen.
-///
-/// The arms discriminate: the route must NOT be confused with an absent resource at an arbitrary
-/// path (both are 404, so the detail is what separates them), and the ServiceDescriptor must still
-/// LINK to it — a 404 here is "no static document", not "no such route".
 #[tokio::test]
-async fn bdp_openapi_is_404_with_the_reason_in_the_detail() {
+async fn no_openapi_document_is_advertised_or_served() {
     with_raw(|host| async move {
         let r = raw(&host, "GET", "/bdp/openapi", None, "").await;
         assert_eq!(
@@ -2469,30 +2241,9 @@ async fn bdp_openapi_is_404_with_the_reason_in_the_detail() {
             r.json()
         );
 
-        // THE DISTINGUISHING INFORMATION IS IN THE DETAIL, which is the whole reason 404 is
-        // acceptable here rather than losing what the 501 said.
-        let detail = r.json().get("detail").and_then(Value::as_str).unwrap_or_default().to_string();
-        assert!(
-            detail.contains("does not serve /bdp/openapi"),
-            "the reason must survive the status change: {detail:?}"
-        );
-
-        // AND THE ROUTE IS STILL ADVERTISED. A 404 here means "no static document", not "no such
-        // route" — so the ServiceDescriptor keeps linking it, and a client can tell this 404 from
-        // one at a path that was never a route.
         let desc = raw(&host, "GET", "/", None, "").await;
-        assert_eq!(
-            desc.json().pointer("/links/serviceDesc").and_then(Value::as_str),
-            Some("/bdp/openapi"),
-            "the descriptor still links the artifact path"
-        );
-
-        // ...and an arbitrary absent path is also 404 but carries no such detail, so the two are
-        // distinguishable by the member built for it.
-        let other = raw(&host, "GET", "/never-existed", None, "").await;
-        assert_eq!((other.status, other.code().as_str()), (404, "resource-not-found"));
-        let od = other.json().get("detail").and_then(Value::as_str).unwrap_or_default().to_string();
-        assert!(!od.contains("/bdp/openapi"), "an ordinary 404 must not claim to be the artifact one");
+        assert!(!desc.header("link").unwrap().contains("service-desc"));
+        assert!(desc.json().pointer("/links/serviceDesc").is_none());
     })
     .await;
 }
@@ -3009,7 +2760,7 @@ async fn the_create_put_body_declares_exactly_this_revisions_envelope() {
 /// The whole `enumerate` walk over raw HTTP (core.lumen#enumerate), so the wire is checked without
 /// this crate's own client in the loop.
 #[tokio::test]
-async fn enumerate_answers_a_page_and_a_channel_that_holds_every_match() {
+async fn enumerate_resumes_the_original_cut_and_rejects_foreign_cursors() {
     with_raw(|host| async move {
         for id in ["e1", "e2", "e3"] {
             raw(&host, "PUT", &format!("/{id}"), Some("application/json"), r#"{"type":"issue","body":{}}"#).await;
@@ -3023,37 +2774,20 @@ async fn enumerate_answers_a_page_and_a_channel_that_holds_every_match() {
         assert_eq!(ids(&all), ["e1", "e2", "e3"], "{all}");
         assert!(all.get("channel").is_none() && all.get("cursor").is_none(), "{all}");
 
-        // More remain: a channel, and a cursor just after `items`.
         let first = raw(&host, "GET", "/-/enumerate?limit=1", None, "").await.json();
         assert_eq!(ids(&first), ["e1"], "{first}");
-        let channel = first["channel"]["id"].as_str().expect("a channel").to_string();
-        let cursor = first["cursor"].as_str().expect("a cursor").to_string();
-
-        let rest = raw(&host, "GET", &format!("/{channel}/-/pull?after={cursor}"), None, "").await.json();
-        assert_eq!(ids(&rest), ["e2", "e3"], "{rest}");
-        assert!(rest.get("cursor").is_none() && rest.get("channel").is_none(), "the channel ended: {rest}");
-
-        // The channel holds the WHOLE sequence: a pull with no `after` starts at the first value.
-        let bare = raw(&host, "GET", &format!("/{channel}/-/pull"), None, "").await.json();
-        assert_eq!(ids(&bare), ["e1", "e2", "e3"], "{bare}");
-
-        // `limit=0`: no items, always a channel, no cursor.
-        let zero = raw(&host, "GET", "/-/enumerate?limit=0", None, "").await.json();
-        assert!(ids(&zero).is_empty(), "{zero}");
-        assert!(zero.get("channel").is_some() && zero.get("cursor").is_none(), "{zero}");
-
-        // A cursor is bound to its channel, and these channels take no ordinal.
-        let other = zero["channel"]["id"].as_str().unwrap();
-        for target in [
-            format!("/{other}/-/pull?after={cursor}"),
-            format!("/{channel}/-/pull?from=1"),
-            "/-/enumerate?limit=-1".to_string(),
-            format!("/-/enumerate?after={cursor}"),
-            "/-/enumerate?sort=x".to_string(),
-        ] {
-            let r = raw(&host, "GET", &target, None, "").await;
-            assert_eq!((r.status, r.code().as_str()), (400, "invalid-parameter"), "{target}");
+        assert!(first.get("channel").is_none() && first.get("head").is_none());
+        let cursor = first["cursor"].as_str().unwrap();
+        raw(&host, "PUT", "/e4", Some("application/json"), r#"{"type":"issue","body":{}}"#).await;
+        let target = format!("/-/enumerate?after={cursor}");
+        let rest = raw(&host, "GET", &target, None, "").await.json();
+        assert_eq!(ids(&rest), ["e2", "e3"]);
+        assert!(rest.get("cursor").is_none());
+        for path in [format!("/e1/-/revisions?after={cursor}"), format!("{target}&where=%5B%5D"),
+                     "/-/enumerate?limit=0".into(), "/e1/-/revisions?limit=0".into()] {
+            assert_eq!(raw(&host, "GET", &path, None, "").await.status, 400, "{path}");
         }
+        assert_eq!(raw_h(&host, "GET", &target, vec![("authorization","Bearer other")], "").await.status, 400);
     })
     .await;
 }
@@ -3122,12 +2856,10 @@ async fn a_revive_is_reported_on_the_changefeed_as_created() {
         let r = raw(&host, "PUT", "/r1?revive=true", Some("application/json"), rep).await;
         assert_eq!(r.status, 200, "{:?}", r.json());
 
-        let feed = raw(&host, "GET", "/sys/changes/-/pull", None, "").await.json();
-        let events = feed["items"].as_array().unwrap();
-        let ops: Vec<&str> = events.iter().map(|e| e["op"].as_str().unwrap()).collect();
+        let events = events(&host).await;
+        let ops: Vec<&str> = events.iter().map(|e| e["kind"].as_str().unwrap()).collect();
         assert_eq!(ops, ["created", "deleted", "created"]);
-        let revived = &events[2]["content"]["representation"];
-        assert_eq!(revived["provenance"]["inception"], "revive", "{feed}");
+        assert_eq!(events[2]["representation"]["provenance"]["inception"], "revive");
     })
     .await;
 }

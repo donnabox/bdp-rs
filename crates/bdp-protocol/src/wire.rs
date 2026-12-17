@@ -503,8 +503,6 @@ pub struct WireServiceDescriptor {
 /// is optional and omitted rather than emitted empty.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct WireServiceLinks {
-    #[serde(rename = "serviceDesc", skip_serializing_if = "Option::is_none", default)]
-    pub service_desc: Option<String>,
     #[serde(rename = "serviceMeta", skip_serializing_if = "Option::is_none", default)]
     pub service_meta: Option<String>,
     #[serde(rename = "serviceDoc", skip_serializing_if = "Option::is_none", default)]
@@ -1087,13 +1085,12 @@ pub enum WireCapability {
     List {
         #[serde(default)] conditions: Vec<String>,
         #[serde(default)] selector: bool,
+        #[serde(rename = "compactFilter", default)] compact_filter: bool,
         #[serde(default)] sort: bool,
         #[serde(rename = "maxLimit", skip_serializing_if = "Option::is_none", default)] max_limit: Option<u32>,
     },
     #[serde(rename = "changes")]
-    Changes { #[serde(default)] sse: bool, #[serde(default)] jsonl: bool, #[serde(default)] filter: bool, #[serde(default)] selector: bool },
-    #[serde(rename = "pull")]
-    Pull { #[serde(default)] sse: bool, #[serde(default)] jsonl: bool, #[serde(default)] filter: bool, #[serde(default)] selector: bool },
+    Changes { sse: bool },
     #[serde(rename = "export")]
     Export { #[serde(default)] revisions: bool, #[serde(default)] selector: bool },
     #[serde(rename = "create")]
@@ -1142,11 +1139,6 @@ pub enum WireCapability {
     #[serde(rename = "revisions")]
     Revisions {
         selector: bool,
-    },
-    #[serde(rename = "push")]
-    Push {
-        #[serde(rename = "maxBatch", skip_serializing_if = "Option::is_none", default)] max_batch: Option<u32>,
-        #[serde(skip_serializing_if = "Option::is_none", default)] window: Option<u32>,
     },
     #[serde(rename = "evaluate")]
     Evaluate {
@@ -1200,26 +1192,13 @@ impl WireCapability {
             C::Get(g) => WireCapability::Get { selector: g.selector },
             C::Resolve(r) => WireCapability::Resolve { selector: r.selector, max_batch: r.max_batch },
             C::List(l) => WireCapability::List {
+                compact_filter: false,
                 conditions: l.conditions.iter().map(|k| condition_to_str(k).to_string()).collect(),
                 selector: l.selector,
                 sort: l.sort,
                 max_limit: l.max_limit,
             },
-            // THE REMAP. A ruling, verified against four passages: reading `/sys/changes` IS
-            // `pull` (L668 names the changefeed as one of `pull`'s two targets; L975 routes
-            // `pull GET /{channel}, e.g. /sys/changes`; L1574 makes `/sys/changes` a Channel
-            // resource with `pullSchema = ChangeEvent`; L1628 presents `pull?` for "the changefeed
-            // and declared streams"). There is no narrower primitive for it.
-            //
-            // The TRAIT keeps `Changes` and only the WIRE says `pull` — a mapping, exactly like
-            // `if_match` serializing as `ifRevision` in four places, not a vocabulary unification.
-            // Unifying the trait would mean a store implementing `pull`, and `pull` returns
-            // `Vec<RawJson>`, so its implementer owns the wire encoding of the channel's element
-            // type; the stores depend on `bdp-primitives` and `bdp-jsonpatch` only, by design.
-            // This framing was accepted, so `CapKind::Changes` stays meaningful for the Direct
-            // subjects and nothing retires on the suite's side.
-            C::Changes(x) => WireCapability::Pull { sse: x.sse, jsonl: x.jsonl, filter: x.filter, selector: x.selector },
-            C::Pull(x) => WireCapability::Pull { sse: x.sse, jsonl: x.jsonl, filter: x.filter, selector: x.selector },
+            C::Changes(x) => WireCapability::Changes { sse: x.sse },
             C::Export(x) => WireCapability::Export { revisions: x.revisions, selector: x.selector },
             C::Create(x) => WireCapability::Create {
                 server_allocates_id: x.server_allocates_id,
@@ -1243,7 +1222,6 @@ impl WireCapability {
             C::Apply(x) => WireCapability::Apply { max_writes: x.max_writes, acyclicity: x.acyclicity },
             C::Import(x) => WireCapability::Import { history_restore: x.history_restore, window: x.window },
             C::Revisions(x) => WireCapability::Revisions { selector: x.selector },
-            C::Push(x) => WireCapability::Push { max_batch: x.max_batch, window: x.window },
             C::Evaluate(x) => WireCapability::Evaluate {
                 bdp_ast: x.bdp_ast, bdp_text: x.bdp_text, lumen_ast: x.lumen_ast, lumen_text: x.lumen_text, stg_specific: x.stg_specific,
             },
@@ -1257,14 +1235,15 @@ impl WireCapability {
         match self {
             WireCapability::Get { selector } => PrimitiveCapabilities::Get(GetCaps { selector }),
             WireCapability::Resolve { selector, max_batch } => PrimitiveCapabilities::Resolve(ResolveCaps { selector, max_batch }),
-            WireCapability::List { conditions, selector, sort, max_limit } => PrimitiveCapabilities::List(ListCaps {
+            WireCapability::List { conditions, selector, sort, max_limit, .. } => PrimitiveCapabilities::List(ListCaps {
                 conditions: conditions.iter().filter_map(|s| condition_from_str(s)).collect(),
                 selector,
                 sort,
                 max_limit,
             }),
-            WireCapability::Changes { sse, jsonl, filter, selector } => PrimitiveCapabilities::Changes(ChangesCaps { sse, jsonl, filter, selector }),
-            WireCapability::Pull { sse, jsonl, filter, selector } => PrimitiveCapabilities::Pull(PullCaps { sse, jsonl, filter, selector }),
+            WireCapability::Changes { sse } => PrimitiveCapabilities::Changes(ChangesCaps {
+                sse, jsonl: true, filter: false, selector: false,
+            }),
             WireCapability::Export { revisions, selector } => {
                 PrimitiveCapabilities::Export(ExportCaps { revisions, selector })
             }
@@ -1283,7 +1262,6 @@ impl WireCapability {
             WireCapability::Apply { max_writes, acyclicity } => PrimitiveCapabilities::Apply(ApplyCaps { max_writes, acyclicity }),
             WireCapability::Import { history_restore, window } => PrimitiveCapabilities::Import(ImportCaps { history_restore, window }),
             WireCapability::Revisions { selector } => PrimitiveCapabilities::Revisions(p::RevisionsCaps { selector }),
-            WireCapability::Push { max_batch, window } => PrimitiveCapabilities::Push(p::PushCaps { max_batch, window }),
             WireCapability::Evaluate { bdp_ast, bdp_text, lumen_ast, lumen_text, stg_specific } => PrimitiveCapabilities::Evaluate(EvaluateCaps {
                 bdp_ast, bdp_text, lumen_ast, lumen_text, stg_specific,
             }),
@@ -1359,7 +1337,7 @@ pub struct WireCapabilitiesRep {
 pub const CAPABILITIES_TYPE: &str = "capabilities";
 
 /// The commit of the spec text this binding is built against (`scripts/spec-pin`).
-pub const SPEC_REVISION: &str = "b4124d24f7da1191c80918e85a41fbdc15ce3202";
+pub const SPEC_REVISION: &str = "91789a66d6733bd6d9cd85dac7bff139205b062e";
 
 /// The `id` of the core authority: the generated core document (bdp#768).
 pub const CORE_AUTHORITY_URL: &str =
@@ -1381,12 +1359,7 @@ pub const CAPABILITIES_ID: &str = "sys/capabilities";
 /// The whole advertisement, as `GET /sys/capabilities` returns it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WireCapabilitiesDoc {
-    /// A RECORD keyed by primitive, not an array of singletons — rc2 `CoreCapabilities`
-    /// (L1621–41): `{ get: GetCaps, list?: ListCaps, pull?, create?, put?, patch?, delete?,
-    /// revisions?, export?, import?, push? }`, where "a primitive is supported iff its field is
-    /// present". This emitted `[{"get":{…}},{"list":{…}}]`, which carries the same information in
-    /// the wrong container — so a client reading `core.get` found nothing and had to scan.
-    ///
+    /// CoreCapabilities is keyed by primitive name.
     /// Typed as a map rather than a struct ON PURPOSE: `WireCapability` is externally tagged, so
     /// each variant already serializes as the exact one-key object the record wants, and the
     /// record IS their merge. That reuses all eleven field sets with their renames
@@ -1448,40 +1421,12 @@ impl WireScopeCapabilities {
     }
 }
 
-/// Encode a scope's advertised capabilities as rc2's `CoreCapabilities` RECORD.
-///
-/// NOT EVERY KEY THIS CAN EMIT IS IN rc2's RECORD, and that is flagged rather than silently
-/// remapped. rc2 defines eleven fields; this binding also advertises `changes` (the `/sys/changes`
-/// changefeed), which has no field there because reading that channel IS `pull`. Remapping
-/// `changes` → `pull` would be the obvious move and it is NOT taken here: it changes which
-/// capability a `RemoteScope` re-advertises (`remote_forwards` matches `Changes`), so it would
-/// redden the conformance probe for a reason that has nothing to do with the container shape
-/// that was ruled on. Same family as `resolve`/`apply`/`evaluate`/`call` occupying core's vocabulary
-/// — one question, owed one ruling, not four local guesses.
-/// rc2's `CoreCapabilities` (core.lumen L1623–1641) is a CLOSED record of exactly these eleven
-/// fields. Ruled 2026-11-25: a key outside this set is non-conformant in the `core`
-/// record, whatever the scope implements.
-///
-/// Note what the set is NOT. It is not the thirteen core primitives: `call` and `cancel` are
-/// primitives whose capability records are PACKAGED rather than core, so they are absent here and
-/// correctly so. And `resolve` / `apply` / `evaluate` are not primitives at all — by ruling,
-/// resolve is retired by the explicit `sys/aliases` prefix and apply deferred to stdlib `batch`, and
-/// `evaluate` is stdlib `eval`/`query`. A scope may still carry those capabilities in the trait;
-/// they simply have no home in `core`, and a package-level home does not exist in this binding yet.
-///
-/// SUPERSEDED FOR `call` (2026-12-06, the v0 bridge): RC3 (`bdp-core-0.2.3-rc3`, commit
-/// `36310f14` "advertise call/cancel in CoreCapabilities") moved BOTH into `CoreCapabilities`, so
-/// the "packaged" reading above is rc1/rc2 history. `call` is added here because this binding now
-/// routes it; `cancel` is NOT, because nothing here offers it and no trait variant can produce it
-/// (the producibility check below would rightly fail). Recorded on gastownhall/bdp#671.
-pub const CORE_CAPABILITY_FIELDS: [&str; 12] = [
-    "show", "enumerate", "pull", "create", "put", "patch", "delete", "revisions", "export", "import",
-    "push", "call",
+/// The closed set of RC5 core capability keys.
+pub const CORE_CAPABILITY_FIELDS: [&str; 11] = [
+    "show", "enumerate", "changes", "create", "put", "patch", "delete", "revisions", "export", "import",
+    "call",
 ];
 
-/// The hold is LIFTED: `changes` no longer reaches this filter, because `from_trait` now encodes
-/// `C::Changes` as the `pull` key. Nothing is held back, so the emitted record is exactly the
-/// eleven.
 fn is_core_capability_field(key: &str) -> bool {
     CORE_CAPABILITY_FIELDS.contains(&key)
 }
@@ -1534,7 +1479,10 @@ pub struct WireChangeEvent {
     pub subject: WireResourceId,
     #[serde(rename = "subjectType", skip_serializing_if = "Option::is_none", default)]
     pub subject_type: Option<String>,
+    #[serde(rename = "kind")]
     pub op: String,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub representation: Option<WireRep>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub content: Option<WireChangeContent>,
     pub transaction: String,
@@ -1590,9 +1538,60 @@ fn op_from_str(s: &str) -> p::ChangeOp {
     }
 }
 
+/// Decode one JSON Lines record. Frames have no subject, unlike resource changes.
+pub fn decode_change(line: &[u8]) -> Result<(u64, p::ChangeRecord), p::BdpError> {
+    let bad = || p::BdpError::Backend("malformed change event".into());
+    let v: serde_json::Value = serde_json::from_slice(line).map_err(|_| bad())?;
+    let ordinal = v["ordinal"].as_u64().filter(|n| *n > 0).ok_or_else(bad)?;
+    if !v["transaction"].is_string() || !v["at"].is_string() { return Err(bad()); }
+    let frame = || p::ChangeRecord::CallFrame {
+        ordinal, at: v["at"].as_str().unwrap().into(),
+        transaction: v["transaction"].as_str().unwrap().into(), fields: json_to_raw(&v),
+    };
+    let record = match v["kind"].as_str() {
+        Some("call-enter") if v["operation"].is_object() => frame(),
+        Some("call-leave") if v["outcome"].is_object() => frame(),
+        Some("created" | "updated" | "deleted") => {
+            let event: WireChangeEvent = serde_json::from_slice(line).map_err(|_| bad())?;
+            let valid = match event.op.as_str() {
+                "created" => event.representation.is_some(),
+                "updated" => event.content.as_ref().is_some_and(|c| match c.kind.as_str() {
+                    "full" => c.representation.is_some(),
+                    "patch" => c.patch.is_some(),
+                    _ => false,
+                }),
+                "deleted" => event.provenance.is_some(),
+                _ => false,
+            };
+            if !valid { return Err(bad()); }
+            p::ChangeRecord::Resource(event.into_trait())
+        }
+        _ => return Err(bad()),
+    };
+    Ok((ordinal, record))
+}
+
+pub fn change_value(record: &p::ChangeRecord, base: Option<&str>) -> serde_json::Value {
+    match record {
+        p::ChangeRecord::Resource(event) => {
+            let mut wire = WireChangeEvent::from_trait(event);
+            if let Some(base) = base { wire = wire.served_from(base); }
+            serde_json::to_value(wire).expect("resource change serializes")
+        }
+        p::ChangeRecord::CallFrame { ordinal, at, transaction, fields } => {
+            let mut v = raw_to_json(fields);
+            v["ordinal"] = (*ordinal).into();
+            v["at"] = at.clone().into();
+            v["transaction"] = transaction.clone().into();
+            v
+        }
+    }
+}
+
 impl WireChangeEvent {
     /// See [`WireRep::served_from`].
     pub fn served_from(mut self, base: &str) -> Self {
+        self.representation = self.representation.take().map(|r| r.served_from(base));
         if let Some(content) = self.content.as_mut() {
             content.representation = content.representation.take().map(|r| r.served_from(base));
         }
@@ -1606,7 +1605,12 @@ impl WireChangeEvent {
             subject: WireResourceId::from_trait(&e.subject),
             subject_type: e.subject_kind.as_ref().map(|k| k.0.to_string()),
             op: op_to_str(e.op).to_string(),
-            content: e.content.as_ref().map(|c| match c {
+            representation: match (&e.op, &e.content) {
+                (p::ChangeOp::Create, Some(p::ChangeContent::Full { representation })) =>
+                    Some(WireRep::from_trait(representation)),
+                _ => None,
+            },
+            content: e.content.as_ref().filter(|_| matches!(e.op, p::ChangeOp::Update)).map(|c| match c {
                 p::ChangeContent::Full { representation } => {
                     WireChangeContent::full(WireRep::from_trait(representation))
                 }
@@ -1627,8 +1631,8 @@ impl WireChangeEvent {
             subject_kind: self.subject_type.as_deref().map(|s| p::Kind(Arc::from(s))),
             op: op_from_str(&self.op),
             // The `kind` discriminator decides the arm; a payload that does not match it is
-            // dropped rather than guessed at, since a wrong arm would be read as real content.
-            content: self.content.and_then(|c| match (c.kind.as_str(), c.representation, c.patch) {
+            content: self.representation.map(|representation| WireChangeContent::full(representation))
+                .or(self.content).and_then(|c| match (c.kind.as_str(), c.representation, c.patch) {
                 ("full", Some(rep), _) => {
                     Some(p::ChangeContent::Full { representation: rep.to_trait() })
                 }
@@ -1668,47 +1672,12 @@ pub struct WireDeleteResult {
     pub dry_run: bool,
 }
 
-/// rc2's `Page<T>` — the windowed floor every read offers: "one request, one page, nothing held
-/// open."
-///
-/// THE `<T>` IS NOTATIONAL AND DOES NOT REACH THE WIRE (ruled 2026-11-25): the type parameters
-/// throughout core.lumen are a notational convention, and the exact schema of the inner payload is
-/// GENERIC AT THE PROTOCOL LAYER. Which is why `format` is simply `page` or `jsonl` — the transport
-/// selector says how the window is framed and says nothing about what is in it.
-///
-/// So rc1's `items: [any]` becoming rc2's `items: [T]` is not a wire change, and I had it recorded
-/// here as though it were one. The wire shape is and was `{items, cursor, head}`. This struct stays
-/// generic in Rust because the ELEMENT type is useful to the compiler, not because the protocol
-/// distinguishes `Page<ExportRecord>` from `Page<Resource>` — it does not.
+/// ResourcePage for enumerate and revisions.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WirePage<T> {
     pub items: Vec<T>,
-    /// Where to resume; opaque, base64url as every `Cursor` is. **OMITTED when there is nothing
-    /// to resume from** — absence is the head marker, not a null sentinel.
-    ///
-    /// THIS USED TO SERIALIZE `null`, and the reasoning was recorded here: rc2's `Page` declared
-    /// `cursor: Cursor` as REQUIRED while the prose said "null/absent once `head`", so a
-    /// present-but-null field was the one reading that satisfied both, where omitting it satisfied
-    /// only the prose. That was a defensible reading of a contradiction, and I raised the
-    /// contradiction rather than guessing further: under the pinned schema NO final page could
-    /// conform, because `null` failed `Cursor`'s `type: "string"` and omission failed requiredness.
-    ///
-    /// bdp#492 settled it (spec `main` `a3540816`): `cursor?: Cursor`, `required = ["items"]`, and
-    /// the description now reads "Present while the stream continues; ABSENT once `head` is
-    /// reached". So the ruling went to ABSENCE, and `Cursor` is still `type: "string"` with no null
-    /// member — which means the fix landed on THIS side, not in the schema. Dropping the
-    /// cross-check's exemption without changing this field would have hidden a real
-    /// non-conformance behind a green run.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub cursor: Option<String>,
-    /// The channel holding the whole sequence. Carried only on the FIRST answer of `enumerate` or
-    /// `revisions`, when values remain beyond `items` or the caller asked for `limit: 0`; it is
-    /// read at `/{id}/-/pull`.
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub channel: Option<WireResourceId>,
-    /// Caught up to the live edge? Only a live source says so.
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub head: Option<bool>,
 }
 
 // ---- import: the acknowledgement -------------------------------------------------
@@ -2348,13 +2317,13 @@ pub fn export_from_jsonl(body: &[u8]) -> Result<Vec<p::ExportRecord>, String> {
 /// `mod tests` below. Do not add a code here without reading that.
 // PUBLIC and not test-only since the v0 bridge: `core_code` below resolves a RECEIVED code against
 // it at runtime (`RemoteScope::call`), and a backend's fault table can be checked against it.
-pub const CORE_D9: [&str; 19] = [
+pub const CORE_D9: [&str; 18] = [
     "malformed-request", "invalid-parameter", "unauthenticated", "forbidden",
     "resource-not-found", "resource-erased", "revision-mismatch",
     "precondition-failed", "identity-taken", "referential-integrity", "validation-failed",
     "cursor-expired", "request-too-large", "unsupported-media-type", "limit-exceeded",
     "rate-limited", "capability-not-supported",
-    "channel-not-pullable", "channel-not-pushable",
+    "not-acceptable",
 ];
 
 /// The five codes #473 MOVED OUT of Core's D.9 — and that no pack registers, measured 2026-11-29.
@@ -2398,7 +2367,7 @@ mod tests {
             "resource-not-found", "resource-erased", "revision-mismatch", "precondition-failed",
             "identity-taken", "referential-integrity", "validation-failed", "cursor-expired",
             "request-too-large", "unsupported-media-type", "limit-exceeded", "rate-limited",
-            "capability-not-supported", "channel-not-pullable", "channel-not-pushable",
+            "capability-not-supported", "not-acceptable",
             "temporarily-unavailable",
         ];
         let mut ours: Vec<&str> = CORE_D9.iter().chain(OFF_SURFACE_5XX.iter()).copied().collect();
@@ -2855,14 +2824,14 @@ mod tests {
         // spec sentence, not an independent instrument.
         assert_eq!(
             CORE_D9.len() + PACK_CODES.len() + OFF_SURFACE_5XX.len(),
-            25,
+            24,
             "the three registers must still account for every code the single pre-#473 array held, \
              so a code cannot be dropped from Core without landing in one of the other two. WHAT \
              THIS CATCHES: a member lost in the split. WHAT IT CANNOT: a member moved to the WRONG \
              register, which preserves the total — the per-register counts below are what pin that, \
              and only reading merged core.lumen pins those"
         );
-        assert_eq!(CORE_D9.len(), 19);
+        assert_eq!(CORE_D9.len(), 18);
         // EACH OF THE THREE ARMS BELOW WAS RUN TO FAILURE, 2026-11-29, because a green suite says
         // only that the split compiles. Breaks applied to BOTH `expected_fault` and `from_error`
         // together — changing the census alone fires the earlier `prob.code` equality and never
@@ -3127,47 +3096,10 @@ mod tests {
         }
     }
 
-    /// THE REMAPPED FEED, both directions — found by following a peer's live hit.
-    ///
-    /// A peer's gate caught a RETIRED primitive still advertising itself: `changes` was remapped
-    /// onto `pull` earlier today and its wire advertisement outlived it. We had retired that whole
-    /// class as hypothetical. It was live in a peer's wire, and only a measurement found it.
-    ///
-    /// So: does it hold here? The fixture above claims it advertises "everything this crate can
-    /// encode" and OMITS `Changes` — the one capability that is renamed on the way out, which is
-    /// exactly the one that fixture needed. Two directions, because they fail differently.
     #[test]
-    fn the_changes_capability_is_renamed_outbound_and_is_not_a_key_a_client_may_send() {
-        use p::*;
-        // OUTBOUND: the trait keeps `Changes`; the wire must say `pull` and must never say
-        // `changes`. This is the assertion the closed-eleven fixture could not make.
-        let wire = caps_to_wire(&[PrimitiveCapabilities::Changes(ChangesCaps {
-            sse: true,
-            jsonl: false,
-            filter: true,
-            selector: false,
-        })]);
-        let keys: Vec<&str> = wire.keys().map(String::as_str).collect();
-        assert_eq!(keys, vec!["pull"], "a Changes advertisement must emit the `pull` key: {keys:?}");
-        assert!(!wire.contains_key("changes"), "`changes` is not a field of rc2's closed record");
-        // and the field set rode across with it, so this is a rename and not a bare presence flag
-        let pull = &wire["pull"];
-        assert_eq!(pull.get("sse").and_then(serde_json::Value::as_bool), Some(true));
-        assert_eq!(pull.get("filter").and_then(serde_json::Value::as_bool), Some(true));
-
-        // INBOUND: `changes` is not in the closed record, so it is not a key a conformant peer can
-        // send. `WireCapability::Changes` is still a decodable variant here, which is the consumer
-        // -side mirror of the peer's producer-side finding: an arm outliving the vocabulary it
-        // served. Pinned as the CURRENT behaviour, not endorsed — a closed record means an
-        // unrecognised member is non-conformant, and accepting it lets a peer tell this client
-        // something rc2 forbids and be believed.
-        let decoded: Result<WireCapability, _> =
-            serde_json::from_str(r#"{"changes":{"sse":true,"jsonl":false,"filter":false,"selector":false}}"#);
-        assert!(
-            matches!(decoded, Ok(WireCapability::Changes { .. })),
-            "KNOWN: the decoder still has a `changes` arm; if this ever starts failing, rc2 \
-             tightened the consumer and that is the fix, not a regression"
-        );
+    fn changes_advertises_only_sse() {
+        let caps = caps_to_wire(&[p::PrimitiveCapabilities::Changes(p::ChangesCaps::default())]);
+        assert_eq!(serde_json::Value::Object(caps), serde_json::json!({"changes":{"sse":false}}));
     }
 
     /// `/sys/capabilities` IS A REPRESENTATION, and the bare record must not parse as one.
@@ -3366,6 +3298,17 @@ mod tests {
     }
 
     #[test]
+    fn call_frames_round_trip_without_a_resource_subject() {
+        for (kind, field) in [("call-enter", "operation"), ("call-leave", "outcome")] {
+            let v = serde_json::json!({"kind": kind, "ordinal": 7, "at":"2026-12-14T00:00:00Z",
+                "callId": "c1", "transaction": "t", (field): {"id":"op", "kind":"success"}});
+            let (position, event) = decode_change(&serde_json::to_vec(&v).unwrap()).unwrap();
+            assert_eq!(position, 7);
+            assert_eq!(change_value(&event, None), v);
+        }
+    }
+
+    #[test]
     fn change_events_roundtrip_with_their_lifecycle_and_content_axes() {
         let ev = p::ChangeEvent {
             ordinal: p::Ordinal(7),
@@ -3380,7 +3323,7 @@ mod tests {
             provenance: None,
         };
         let json = serde_json::to_string(&WireChangeEvent::from_trait(&ev)).unwrap();
-        assert!(json.contains(r#""op":"updated""#));
+        assert!(json.contains(r#""kind":"updated""#));
         assert!(json.contains(r#""kind":"full""#), "the content axis is tagged: {json}");
         let back: WireChangeEvent = serde_json::from_str(&json).unwrap();
         let e = back.into_trait();
@@ -3391,7 +3334,7 @@ mod tests {
         // A delete carries explicit provenance and NO post-image.
         let del = p::ChangeEvent { op: p::ChangeOp::Delete, content: None, ..ev };
         let json = serde_json::to_string(&WireChangeEvent::from_trait(&del)).unwrap();
-        assert!(json.contains(r#""op":"deleted""#));
+        assert!(json.contains(r#""kind":"deleted""#));
         assert!(!json.contains("content"));
     }
 

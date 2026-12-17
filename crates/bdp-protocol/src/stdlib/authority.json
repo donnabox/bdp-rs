@@ -1,0 +1,49 @@
+{
+ "kind": "record",
+ "properties": [
+  {
+   "name": "scope",
+   "type": {
+    "kind": "union",
+    "options": [
+     {
+      "kind": "literal",
+      "value": null
+     },
+     {
+      "kind": "scalar",
+      "of": "string",
+      "constraints": {
+       "format": "uri"
+      }
+     },
+     {
+      "kind": "literal",
+      "value": "uri"
+     }
+    ]
+   },
+   "required": false,
+   "about": "How to read the `id` — see [[core.lumen#Scope]], the decoder ring. Absent on the wire ≡ the `null` arm (local)."
+  },
+  {
+   "name": "id",
+   "type": {
+    "kind": "scalar",
+    "of": "string"
+   },
+   "required": true,
+   "about": "The id, relative to `scope` (or the absolute URI when `scope` is `\"uri\"`)."
+  },
+  {
+   "name": "rev",
+   "type": {
+    "kind": "scalar",
+    "of": "string"
+   },
+   "required": false,
+   "about": "The specific revision; absent ⇒ the current one."
+  }
+ ],
+ "open": false
+}

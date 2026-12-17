@@ -24,13 +24,27 @@ You point the `bdp` CLI at a scope with one flag, `--scope <uri>`, and the schem
 - **a service over HTTP** — `--scope http(s)://host[/prefix]`, or remembered with `bdp connect`
 - **a local backend**, driven in-process — `--scope rust:<backend>`: `rust:fs:<path>` · `rust:pg[:<conn>]` · `rust:inmem:`
 
-Both are the same `BdpScope` trait with a different scheme in front, so every command treats them alike — that one flag *is* the isomorphism. (`--store <spelling>` is a deprecated alias for the local backends, kept for compatibility.) The per-backend URL detail lives in [`crates/bdp-cli/README.md`](crates/bdp-cli/README.md).
+Output defaults to text. Use `bdp --output-mode json reflect` for full member
+beads or `bdp reflect --member-type type --output-mode raw` for compact type schemas.
+The [Linear](docs/heads/linear.lumen.md) and [GitHub](docs/heads/github.lumen.md)
+packages declare the tracker types and lookups. Run `python3 scripts/tracker-members.py`
+with `lumen` on PATH to regenerate their embedded declarations, or add `--check` to verify them.
+
+For HTTP scopes the CLI fetches the operation catalog from `sys/packages/stdlib/reflect`
+on each invocation. Run `bdp --help` to discover commands and `bdp list --help` for the
+connected service's flags. Projected commands print the operation result. For example,
+`bdp show ID` returns `found` and `missing` arrays. Use `bdp call` for the full reply envelope
+or `bdp core show ID` to read a single resource directly. In-process stores keep their
+direct primitive commands. See [backend URLs](crates/bdp-cli/README.md).
 
 ```bash
 cargo build -p bdp-cli && alias bdp=./target/debug/bdp
 
 # talk to a service, and remember it as the default
 bdp connect http://127.0.0.1:8787
+bdp --help
+bdp reflect
+bdp count
 bdp list
 bdp list --scope https://bdp.example.com          # override for one command
 
@@ -67,6 +81,8 @@ Postgres and the in-memory store are **event-sourced**: an append-only revision 
 | `bdp-inmem` | in-memory, event-sourced semantics | versioned · ephemeral | reference / tests |
 | `bdp-dolt` | Dolt — git-for-data, a versioned SQL database | versioned | research |
 | `bdp-terminus` | TerminusDB layered triple store | versioned | feasibility spike (get/put) |
+
+[bdp-trackers](crates/bdp-trackers/README.md) serves read-only GitHub Issues and Linear scopes with reflected issue operations.
 
 **Front ends** — two facades over the one trait
 

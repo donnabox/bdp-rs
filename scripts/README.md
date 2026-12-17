@@ -10,6 +10,11 @@ backend (`inmem`, `fs`, `postgres`) over HTTP, seeds a resource through the serv
 `bdp-crosscheck` — which shares no wire code with the thing it measures — letting a third-party
 JSON Schema implementation decide pass/fail.
 
+The probes validate discovery, the capability body, resource pages, and
+individual change events. Where the scope offers reflection, the check also
+validates the reply, each member envelope and the schema for its declaration.
+The route check resolves `changes` from the pinned OpenAPI document.
+
 Four design rules, each guarding a way the check could lie:
 
 1. **Pinned, not "against main"** — measuring against a moving target makes a green run meaningless. The pin is [`spec-pin`](spec-pin); it moves only by deliberate hand work.

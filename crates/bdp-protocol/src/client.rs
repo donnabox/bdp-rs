@@ -21,7 +21,7 @@ use bdp_primitives::BdpScope;
 use crate::http::pct_encode;
 use crate::route::id_target;
 use crate::wire::{
-    WireChangeEvent, WireCreateBody, WireDeleteResult, WireProblem, WireRep, WireRequestedId,
+    WireCreateBody, WireDeleteResult, WireProblem, WireRep, WireRequestedId,
     WireResourceId,
     JSON_PATCH_MEDIA_TYPE,
 };
@@ -33,6 +33,7 @@ pub struct RemoteScope {
     /// https endpoint. By decision, 2026-12-01: use well-adopted HTTP/TLS crates rather than hand-roll
     /// them in a reference implementation.
     base: String,
+    mirror_call_provenance: bool,
     /// Built once per scope and cloned per request — `reqwest::Client` is a connection pool, and
     /// constructing one per call throws away keep-alive and re-does the TLS handshake every time.
     http: reqwest::Client,
@@ -55,7 +56,7 @@ fn remote_forwards(cap: &p::PrimitiveCapabilities) -> bool {
         cap,
         C::Get(_)
             | C::List(_)
-            | C::Pull(_)
+            | C::Changes(_)
             | C::Revisions(_)
             | C::Export(_)
             | C::Import(_)
@@ -69,112 +70,11 @@ fn remote_forwards(cap: &p::PrimitiveCapabilities) -> bool {
 }
 
 impl RemoteScope {
-    /// One later window of a walk: a `pull` of the channel a [`walk_cursor`] names, from its
-    /// position. The window's own cursor continues the walk; none means the channel ended.
-    async fn pull_walk(
-        &self,
-        op: &str,
-        c: &p::Cursor,
-        limit: Option<u32>,
-    ) -> Result<p::BdpResult<Vec<p::Resource>>, p::BdpError> {
-        let (channel, after) = read_walk_cursor(op, c)?;
-        let mut q = Vec::new();
-        if let Some(a) = &after {
-            q.push(format!("after={}", pct_encode(a)));
-        }
-        if let Some(l) = limit {
-            q.push(format!("limit={l}"));
-        }
-        let target = with_query(&format!("{}/-/pull", id_target(&channel)), &q);
-        let resp = self.request("GET", &target, vec![], vec![]).await?;
-        if resp.status != 200 {
-            let ch = p::ResourceId::head(p::Scope::This, p::Id(channel.as_str().into()));
-            return Err(error_from(resp.status, &resp.body, &ch));
-        }
-        let page: crate::wire::WirePage<WireRep> = serde_json::from_slice(&resp.body)
-            .map_err(|e| p::BdpError::Backend(format!("bad {op} pull response: {e}")))?;
-        let next = page.cursor.as_deref().map(|n| walk_cursor(&channel, Some(n)));
-        let mut res = p::BdpResult::ok(page.items.iter().map(|w| w.to_trait()).collect::<Vec<_>>());
-        res.protocol = crate::wire::protocol_from_headers(&resp);
-        res.protocol.head = Some(next.is_none());
-        res.protocol.cursor = next;
-        Ok(res)
-    }
-
-    /// `GET /sys/changes/-/pull` — the changefeed read, now reached only through [`BdpScope::pull`].
-    ///
-    /// Kept as a private helper rather than inlined into `pull` so the route, its query-string
-    /// projection and its decode stay in ONE place; `changes` on the trait is the thing that
-    /// retired, not the request.
-    /// Read ONE channel. Ruled (2026-11-26) that `pull` advertises the OPERATION and not a
-    /// channel inventory, so this takes the channel rather than assuming the changefeed: which
-    /// channels exist is discovered per-channel, and an absent one is the origin's 404 / a retired
-    /// one its 410, not a local refusal. Hard-coding `/sys/changes` here was what forced `pull` to
-    /// decline every other channel locally — and declining locally contradicted this scope's own
-    /// capability record, which advertises `pull`.
-    async fn fetch_channel(
-        &self,
-        channel: &p::ResourceId,
-        page: p::Page,
-        filter: Option<&p::Filter>,
-    ) -> Result<p::BdpResult<Vec<p::ChangeEvent>>, p::BdpError> {
-        let mut q = Vec::new();
-        if let Some(f) = filter {
-            if !f.0.is_empty() {
-                q.push(format!("where={}", pct_encode(&crate::wire::filter_to_json(f))));
-            }
-        }
-        q.extend(page_query(&page));
-        // `pull` rides the action fence: `GET /{channel}/-/pull` (gastownhall/bdp#649). The bare
-        // `GET /{channel}` is a `get` of the channel's descriptor, not its feed.
-        let target = with_query(&format!("{}/-/pull", target_for(&channel.id, None)), &q);
-        let resp = self.request("GET", &target, vec![], vec![]).await?;
-        if resp.status == 200 {
-            // A 200 THAT IS NOT A FEED MEANS THERE IS NO CHANNEL HERE — 404, per an
-            // adjudication (2026-11-27): `pull` of an id that exists and is
-            // NOT a channel answers `404 resource-not-found`, extending the absent-channel rule on
-            // the low-bar ground that from `pull`'s view the target is the channel space — whether
-            // there is nothing at the id or a non-channel at it, there is no pullable channel, and
-            // the client needs no finer distinction. 405 is more HTTP-pure (the resource exists, so
-            // "method not allowed") but makes the handler resolve the resource, check its kind and
-            // emit a kind-specific fault for a difference no client acts on.
-            //
-            // Since #649 the fenced `pull` and a bare `get` are different requests, so a conformant
-            // server 404s a non-channel itself. The STRUCTURAL check stays for a peer that answers
-            // the fence with a resource anyway: a feed read is a `Page` — an object carrying an
-            // `items` array — while a representation is an object WITHOUT `items`. Checked as a
-            // shape rather than inferred from a parse failure, so a genuinely malformed feed still
-            // reports as a backend fault rather than as an absent channel.
-            //
-            // #815: the changefeed body is a `Page` ({items, cursor, head}), not a bare array, and
-            // `cursor`/`head` ride the BODY (`BDP-Cursor` is a jsonl-read header, not a page's).
-            // This is the client end of the shape the binding emits — both move together or a
-            // RemoteScope stops reading its own server, which is how the Mixed subjects would catch
-            // a one-sided change.
-            let shape: serde_json::Value = serde_json::from_slice(&resp.body)
-                .map_err(|e| p::BdpError::Backend(format!("bad channel response: {e}")))?;
-            if shape.get("items").and_then(|i| i.as_array()).is_none() {
-                return Err(p::BdpError::NotFound(channel.clone()));
-            }
-            let page: crate::wire::WirePage<WireChangeEvent> = serde_json::from_value(shape)
-                .map_err(|e| p::BdpError::Backend(format!("bad changefeed response: {e}")))?;
-            let mut res =
-                p::BdpResult::ok(page.items.into_iter().map(|w| w.into_trait()).collect());
-            // Headers carry etag/transaction/warnings; `cursor`/`head` come from the Page BODY,
-            // which #815 makes authoritative (and where the server now puts them).
-            res.protocol = crate::wire::protocol_from_headers(&resp);
-            res.protocol.cursor = page
-                .cursor
-                .as_deref()
-                .and_then(crate::http::b64url_decode)
-                .map(|raw| p::Cursor(bytes::Bytes::from(raw)));
-            res.protocol.head = page.head;
-            Ok(res)
-        } else if is_unoffered(&resp) {
-            not_implemented()
-        } else {
-            Err(error_from(resp.status, &resp.body, channel))
-        }
+    /// Opt in only for older services that read caller provenance from a header.
+    /// Ordinary calls carry it exclusively in the Core Request.
+    pub fn with_call_provenance_header(mut self) -> Self {
+        self.mirror_call_provenance = true;
+        self
     }
 
     /// Connect to a scope at `target` and PROXY its advertised capabilities.
@@ -186,7 +86,7 @@ impl RemoteScope {
         let base = normalize_base(&target.into())?;
         let http = build_http_client()?;
         let (caps, scope) = fetch_capabilities(&http, &base).await?;
-        Ok(Self { base, http, caps, scope })
+        Ok(Self { base, http, caps, scope, mirror_call_provenance: false })
     }
 
     /// Construct with a known advertisement and no discovery round-trip (tests / embedding).
@@ -200,7 +100,7 @@ impl RemoteScope {
         let raw = host.into();
         let base = normalize_base(&raw).unwrap_or(raw);
         let http = build_http_client().unwrap_or_default();
-        Self { base, http, caps, scope }
+        Self { base, http, caps, scope, mirror_call_provenance: false }
     }
 
     async fn request(
@@ -287,6 +187,13 @@ async fn request_via(
         .await
         .map_err(|e| p::BdpError::Backend(format!("transport: {e}")))?;
     let status = resp.status().as_u16();
+    if status == 200 && target.split('?').next() == Some("/-/changes")
+        && matches!(resp.version(), reqwest::Version::HTTP_10 | reqwest::Version::HTTP_11)
+        && !resp.headers().contains_key("content-length")
+        && !resp.headers().contains_key("transfer-encoding")
+    {
+        return Err(p::BdpError::Backend("changes requires explicit HTTP completion framing".into()));
+    }
     // Collected BEFORE the body, which consumes the response.
     let hdrs: Vec<(String, String)> = resp
         .headers()
@@ -369,11 +276,7 @@ fn guards_onto_request(guards: &p::Guards) -> (Vec<(String, String)>, String) {
 /// discriminates most often.
 /// Is this reply "the scope does not offer this primitive"?
 ///
-/// 405 WITH THE CODE, not 405 alone. D.8 gives 405 two meanings — "pull / push on the wrong channel
-/// direction" AND "patch where a Scope offers no patch" — so the status cannot discriminate and
-/// `capability-not-supported` is what does. Treating every 405 as not-implemented would turn a
-/// pushed-to-a-source-channel fault into "this scope has no push", which is a different thing and
-/// would silently hide a caller's mistake.
+/// Check the Problem code as well as the HTTP status.
 ///
 /// 501 is still accepted as LEGACY TOLERANCE, deliberately kept: it was this binding's own answer
 /// until the D.8 status list was checked, and refusing to understand it would break interop with an
@@ -609,19 +512,16 @@ impl BdpScope for RemoteScope {
                     .into(),
             });
         }
-        // These channels have no ordinals, so an ordinal start cannot be carried.
+        // Resource pages have no ordinals, so an ordinal start cannot be carried.
+        page.positive_limit()?;
         if page.from.is_some() {
             return Err(no_ordinal_start("enumerate"));
-        }
-        // A resumed walk is a `pull` of the channel; the selection travelled once, already.
-        if let Some(c) = &page.after {
-            return self.pull_walk("enumerate", c, page.limit).await;
         }
         let mut q = Vec::new();
         if !filter.0.is_empty() {
             q.push(format!("where={}", pct_encode(&crate::wire::filter_to_json(filter))));
         }
-        q.extend(page_query(&page));
+        q.extend(resource_query(&page)?);
         let target = with_query("/-/enumerate", &q);
         let resp = self.request("GET", &target, vec![], vec![]).await?;
         if resp.status == 200 {
@@ -633,105 +533,56 @@ impl BdpScope for RemoteScope {
         }
     }
 
-    /// RETIRED on the client, and that is conformance rather than a regression.
-    ///
-    /// The peer advertises `pull` (the wire has no `changes` key any more), so this client
-    /// advertises `pull`, and an op it does not advertise MUST NOT be implemented — the suite's Q2.
-    /// The changefeed is still fully reachable here, through `pull` with the well-known channel.
-    ///
-    /// Note which direction this runs: the request did not go away, the CAPABILITY NAME did. A
-    /// caller that wants the changefeed from a remote scope asks `pull(CHANGEFEED_ID)`, and the
-    /// CLI does exactly that when a scope answers `changes` with `not_implemented`.
     async fn changes(
-        &self,
-        _page: p::Page,
-        _filter: Option<&p::Filter>,
-        _selector: Option<&p::Selector>,
+        &self, page: p::Page, filter: Option<&p::Filter>, selector: Option<&p::Selector>,
     ) -> Result<p::BdpResult<Vec<p::ChangeEvent>>, p::BdpError> {
-        not_implemented()
-    }
-
-
-    /// `pull` over the well-known changefeed, which is one of exactly two targets the primitive's
-    /// own description names (core.lumen L668: "Read a Channel — the changefeed (well-known
-    /// `/sys/changes`) or a declared stream"). This binding's router had already made the same
-    /// identification independently — `GET /sys/changes/-/pull` parses to `Route::Pull` — so routing
-    /// `pull` here reuses that route rather than adding a second way to read the same stream.
-    ///
-    /// A declared stream is the other target and is `not_implemented` here, because no store
-    /// here has one. That is the honest answer, not a gap: a scope implementing one of two
-    /// targets advertises `pull` truthfully.
-    ///
-    /// Landed one commit BEFORE the advertisement, on the argument that
-    /// `advertised ⇒ implemented` is an ordering rule. **That argument was wrong**, and it was
-    /// measured two ways: the suite's invariant is a BICONDITIONAL — Q1 and Q2 together say
-    /// advertisement and implementation must AGREE — so a tree with `pull` implemented and
-    /// unadvertised is non-conformant in the Q2 direction, which is what `268bd2a` was for the
-    /// hour it stood alone (6 rows, reproduced independently on two trees). There is no safe
-    /// intermediate; the implementation and the re-advertisement are one change.
-    ///
-    /// The channel ref's `rev` is NOT honored, and the reason is normative rather than a shortcut:
-    /// a Channel bead's revision does not change when events arrive (core.lumen L558), so pinning
-    /// it selects no events and there is nothing to honor. No line obliges a refusal, so a pinned
-    /// channel ref reads the live feed. **Spec-expiring**: that leniency rests on the absence of a
-    /// rule, so re-read L558 and `pull`'s params on every revision rather than trusting this note.
-    async fn pull(
-        &self,
-        channel: &p::ResourceId,
-        page: p::Page,
-        filter: Option<&p::Filter>,
-        selector: Option<&p::Selector>,
-    ) -> Result<p::BdpResult<Vec<p::RawJson>>, p::BdpError> {
-        // The URL cannot carry a `rev`, so it is refused here rather than dropped.
-        channel.require_unpinned("channel")?;
-        // NO LOCAL REFUSAL. This scope advertises `pull`, so answering `not_implemented` for a
-        // channel it does not hold would contradict its own capability record (core.lumen:1611 —
-        // a primitive is supported iff its capability is present). The channel is a resource, so
-        // its absence is the origin's to report: 404 for one that never existed, 410 for a
-        // retired one, which `error_from` already maps. Ruled 2026-11-26.
-        // A SELECTOR WAS DISCARDED HERE AND THE DROP WAS SILENT. `let _ = selector;` meant the
-        // client never sent it, the server never saw it, and the caller got 200 with the whole
-        // feed — rc2's named silent-failure class, on the one path the trait-level guards cannot
-        // reach. Found by `query/changes-refuses-unadvertised-options`, which failed on exactly
-        // the `protocol` and `mixed` subjects while every Direct one passed.
-        //
-        // REFUSED LOCALLY, matching the `revisions` and `export` selector sites in this file. The
-        // alternative — send `select=` and let the server answer — would mean INVENTING A WIRE
-        // ENCODING: no client here has ever serialized a selector, and `do_changes` only tests
-        // `contains_key("select")` without parsing a value. That is a protocol question for
-        // the spec, not a gap to fill in a client.
-        //
-        // NOT A NEW CHOICE OF FAULT: the same request answers `invalid-parameter` at the trait and
-        // at the binding, so this makes the three agree. Still HARDCODED rather than read from
-        // `PullCaps.selector`, exactly like its two siblings — a scope advertising `selector:
-        // true` would be refused by this client. That derivation is the #461 move and it is the
-        // same cell left to the spec.
-        if selector.is_some() {
+        if filter.is_some() || selector.is_some() || page.limit == Some(0) {
             return Err(p::BdpError::InvalidParameter {
-                param: "select".into(),
-                detail: "this changefeed does not support `select`; re-send without it".into(),
+                param: if filter.is_some() { "where" } else if selector.is_some() { "select" } else { "limit" }.into(),
+                detail: "changes accepts only after and a positive limit".into(),
             });
         }
-        let res = self.fetch_channel(channel, page, filter).await?;
-        // `pull`'s element type is the channel's own (`ChangeEvent` for the changefeed, per
-        // L658), carried as the opaque bytes `pull` returns. Re-encoding through the SAME wire
-        // type the changefeed read decoded keeps one serialized shape for the stream instead of
-        // hand-writing a second one.
-        let mut out = p::BdpResult::<Vec<p::RawJson>>::ok(Vec::new());
-        out.protocol = res.protocol;
-        out.scope = res.scope;
-        // A peer that does not offer the changefeed must leave `pull` unimplemented too, not
-        // answer an empty feed: propagating this is what keeps the delegation from inventing a
-        // capability the peer never advertised.
-        out.not_implemented = res.not_implemented;
-        let mut items = Vec::new();
-        for e in res.value.iter().flatten() {
-            let bytes = serde_json::to_vec(&crate::wire::WireChangeEvent::from_trait(e))
-                .map_err(|err| p::BdpError::Backend(format!("bad change event: {err}")))?;
-            items.push(p::RawJson(bytes.into()));
+        Ok(self.change_log(page).await?.resource_events())
+    }
+
+    fn forwards_calls(&self) -> bool {
+        self.caps.iter().any(|c| matches!(c, p::PrimitiveCapabilities::Call(_)))
+    }
+
+    async fn change_log(&self, page: p::Page) -> Result<p::BdpResult<Vec<p::ChangeRecord>>, p::BdpError> {
+        page.positive_limit()?;
+        let after = match (&page.after, &page.from) {
+            (None, Some(n)) => n.0.saturating_sub(1),
+            (None, None) => 0,
+            (Some(c), None) => std::str::from_utf8(&c.0).ok().and_then(|s| s.parse().ok())
+                .ok_or_else(|| p::BdpError::CursorExpired(c.clone()))?,
+            _ => return Err(no_ordinal_start("changes")),
+        };
+
+        let mut q = Vec::new();
+        if page.after.is_some() || page.from.is_some() { q.push(format!("after={after}")); }
+        if let Some(n) = page.limit { q.push(format!("limit={n}")); }
+        let target = with_query("/-/changes", &q);
+        let resp = self.request("GET", &target, vec![("Accept".into(), "application/jsonl".into())], vec![]).await?;
+        if is_unoffered(&resp) { return not_implemented(); }
+        if resp.status != 200 { return Err(error_from(resp.status, &resp.body, &scopeless())); }
+        let media = resp.header_value("content-type").unwrap_or("").split(';').next().unwrap_or("");
+        if !media.trim().eq_ignore_ascii_case(crate::wire::JSONL_MEDIA_TYPE) {
+            return Err(p::BdpError::Backend("expected application/jsonl for changes".into()));
         }
-        out.value = res.value.is_some().then_some(items);
-        Ok(out)
+        let mut events = Vec::new();
+        let mut last = after;
+        for line in resp.body.split(|b| *b == b'\n').filter(|l| !l.is_empty()) {
+            let (ordinal, event) = crate::wire::decode_change(line)?;
+            if ordinal <= last || page.limit.is_some_and(|n| events.len() >= n as usize) {
+                return Err(p::BdpError::Backend("invalid change ordinal or excess events".into()));
+            }
+            last = ordinal;
+            events.push(event);
+        }
+        let mut result = p::BdpResult::ok(events);
+        result.protocol.cursor = Some(p::Cursor(bytes::Bytes::from(last.to_string())));
+        Ok(result)
     }
 
     /// `GET /{id}/-/revisions` — one resource's history, as a JSON array of representations.
@@ -751,14 +602,12 @@ impl BdpScope for RemoteScope {
                 detail: "revisions advertises no selector".into(),
             });
         }
+        page.positive_limit()?;
         if page.from.is_some() {
             return Err(no_ordinal_start("revisions"));
         }
-        if let Some(c) = &page.after {
-            return self.pull_walk("revisions", c, page.limit).await;
-        }
         let base = format!("{}/-/revisions", id_target(&resource.id.0));
-        let target = with_query(&base, &page_query(&page));
+        let target = with_query(&base, &resource_query(&page)?);
         let resp = self.request("GET", &target, vec![], vec![]).await?;
         if resp.status == 200 {
             first_window("revisions", &resp)
@@ -1017,7 +866,14 @@ impl BdpScope for RemoteScope {
             return not_implemented();
         }
         let target = format!("{}/-/call", id_target(&operation.id.0));
-        let headers = vec![("content-type".into(), "application/json".into())];
+        let mut headers = vec![("content-type".into(), "application/json".into())];
+        if self.mirror_call_provenance {
+            let body: serde_json::Value = serde_json::from_slice(&request.0 .0)
+                .map_err(|e| p::BdpError::Backend(e.to_string()))?;
+            if let Some(provenance) = body.get("provenance").filter(|v| v.is_object()) {
+                headers.push(("BDP-Provenance".into(), provenance.to_string()));
+            }
+        }
         let resp = self.request("POST", &target, headers, request.0 .0.to_vec()).await?;
         if is_unoffered(&resp) {
             return not_implemented();
@@ -1070,16 +926,14 @@ impl BdpScope for RemoteScope {
     }
 }
 
-/// The first answer of `enumerate` or `revisions`: its items, and a [`walk_cursor`] when it names
-/// a channel. A channel with no wire cursor (`limit: 0`) resumes at its first value; no channel
-/// means every value is in `items`.
 fn first_window(
     op: &str,
     resp: &crate::http::HttpResponse,
 ) -> Result<p::BdpResult<Vec<p::Resource>>, p::BdpError> {
     let page: crate::wire::WirePage<WireRep> = serde_json::from_slice(&resp.body)
         .map_err(|e| p::BdpError::Backend(format!("bad {op} response: {e}")))?;
-    let next = page.channel.as_ref().map(|ch| walk_cursor(&ch.id, page.cursor.as_deref()));
+    // A peer chooses the token syntax. Return its exact bytes on the same read.
+    let next = page.cursor.map(|s| p::Cursor(bytes::Bytes::from(s)));
     let mut res = p::BdpResult::ok(page.items.iter().map(|w| w.to_trait()).collect::<Vec<_>>());
     res.protocol = crate::wire::protocol_from_headers(resp);
     res.protocol.head = Some(next.is_none());
@@ -1087,32 +941,23 @@ fn first_window(
     Ok(res)
 }
 
-/// The position of a walk over an opened channel, as THIS CLIENT'S cursor.
-///
-/// The wire walk takes two request shapes (the factory read, then `pull` on the channel it named)
-/// and the trait resumes by `page.after` alone. So the cursor handed back carries both halves, the
-/// channel's id and the wire cursor, and is as opaque to the caller as the wire cursor is to us.
-fn walk_cursor(channel: &str, after: Option<&str>) -> p::Cursor {
-    let doc = serde_json::json!({ "channel": channel, "after": after });
-    p::Cursor(bytes::Bytes::from(serde_json::to_vec(&doc).expect("a cursor serializes")))
-}
-
-/// Unpack [`walk_cursor`]: the channel id, and the wire cursor to resume after, if any.
-fn read_walk_cursor(op: &str, c: &p::Cursor) -> Result<(String, Option<String>), p::BdpError> {
-    let foreign = || p::BdpError::InvalidParameter {
-        param: "after".into(),
-        detail: format!("`{op}` was handed a cursor this client did not mint"),
-    };
-    let doc: serde_json::Value = serde_json::from_slice(&c.0).map_err(|_| foreign())?;
-    let channel = doc["channel"].as_str().ok_or_else(foreign)?.to_string();
-    Ok((channel, doc["after"].as_str().map(str::to_string)))
-}
-
 fn no_ordinal_start(op: &str) -> p::BdpError {
     p::BdpError::InvalidParameter {
         param: "from".into(),
-        detail: format!("the channel `{op}` opens has no ordinals: it resumes only by cursor"),
+        detail: format!("{op} resumes only by cursor"),
     }
+}
+
+fn resource_query(page: &p::Page) -> Result<Vec<String>, p::BdpError> {
+    let mut q = Vec::new();
+    if let Some(c) = &page.after {
+        let token = std::str::from_utf8(&c.0).map_err(|_| p::BdpError::InvalidParameter {
+            param: "after".into(), detail: "expected an opaque string cursor".into(),
+        })?;
+        q.push(format!("after={}", pct_encode(token)));
+    }
+    if let Some(n) = page.limit { q.push(format!("limit={n}")); }
+    Ok(q)
 }
 
 fn page_query(page: &p::Page) -> Vec<String> {
@@ -1152,6 +997,14 @@ mod tests {
 
     /// A 5xx from a proxy or gateway need not be a `Problem` (bdp#615). It must read as a
     /// transport failure, never as a protocol outcome.
+    #[test]
+    fn resource_cursor_round_trips_non_base64_tokens() {
+        let response = crate::http::HttpResponse::json(200, br#"{"items":[],"cursor":"x/y+z="}"#.to_vec());
+        let page = first_window("enumerate", &response).unwrap();
+        let q = resource_query(&p::Page { after: page.protocol.cursor, ..Default::default() }).unwrap();
+        assert_eq!(crate::http::parse_query(&q.join("&"))["after"], "x/y+z=");
+    }
+
     #[test]
     fn a_5xx_that_is_not_a_problem_is_a_backend_failure() {
         for status in [500, 502, 503, 504] {

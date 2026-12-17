@@ -77,6 +77,7 @@ impl PgScope {
         for sql in [
             include_str!("../migrations/0001_init.sql"),
             include_str!("../migrations/0002_rel_as_resource.sql"),
+            include_str!("../migrations/0003_call_frames.sql"),
         ] {
             self.client.batch_execute(sql).await.map_err(be)?;
         }
@@ -1267,7 +1268,7 @@ impl BdpScope for PgScope {
             // `window: None` SAYS one-shot rather than merely being one-shot: this
             // importer is SetCurrent-only and non-resumable, so it advertises no
             // admission window and a caller is told not to expect resume.
-            PrimitiveCapabilities::Changes(ChangesCaps { sse: false, jsonl: false, filter: false, selector: false }),
+            PrimitiveCapabilities::Changes(ChangesCaps { sse: false, jsonl: true, filter: false, selector: false }),
             PrimitiveCapabilities::List(ListCaps {
                 conditions: vec![
                     ConditionKind::Compare,
@@ -1866,55 +1867,33 @@ impl BdpScope for PgScope {
         // did not get. Refused at the TRAIT, because `Subject` is a blanket impl over `BdpScope`
         // and in-process driving is a supported path, so a guard in the binding alone makes the
         // guarantee transport-dependent.
+        page.positive_limit()?;
         if selector.is_some() {
-            // THIS IS THE ADVERTISED-FALSE CASE AFTER ALL, AND THE DEFECT IS THE DERIVATION.
-            // `ChangesCaps { sse, jsonl, filter, selector }` EXISTS and all three backends
-            // advertise `selector: false`, so 400 `invalid-parameter` is right and this is class
-            // 1 (ea2495c6 + ae703386). I briefly replaced this comment with "nothing advertises
-            // this", which was false: I grepped `PullCaps` because a peer's hypothesis was `pull`
-            // and never enumerated my own caps records.
-            //
-            // WHAT IS GENUINELY WRONG is that the refusal is HARDCODED rather than read from
-            // `ChangesCaps.selector`, so a scope advertising `selector: true` would still be
-            // refused. Same shape as the `ExportCaps.selector` derivation #461 landed, and it
-            // should be fixed the same way.
-            //
-            // AND THE WIRE IS `pull`, WHICH RETRACTS WHAT THIS COMMENT SAID TWO COMMITS AGO. It
-            // claimed `changes` is an operation the spec does not have. Measured: `/sys/changes`
-            // parses to `Route::Pull` (route.rs:112), `C::Changes` emits the `pull` KEY on the
-            // wire (wire.rs:940, pinned at wire.rs:2055 "a Changes advertisement must emit the
-            // `pull` key"), and the binding asks `scope.pull` first with `changes` only as the
-            // fallback. So a client sees `pull`, at the path the spec itself names as the
-            // well-known changefeed. Only the TRAIT METHOD NAME is legacy; nothing invented
-            // reaches the wire. A peer's hypothesis that this is `pull` was right at the route,
-            // the wire and the call, and my refutation of it was wrong at all three.
             return Err(BdpError::InvalidParameter {
                 param: "select".into(),
                 detail: "this changefeed does not support `select`; re-send without it".into(),
             });
         }
-        // A FILTER IS REFUSED FOR THE SAME REASON, AND IT WAS SILENTLY DROPPED UNTIL NOW.
-        // `ChangesCaps` advertises TWO false options here, `filter` and `selector`, and only the
-        // selector was guarded: `_filter` was underscore-bound and never read, while the binding
-        // parses `?where=` and passes it (server.rs:392). A caller's filter vanished and the
-        // answer was 200 with the whole feed — rc2's named silent-failure class, one line below a
-        // comment citing that class about the other field. Invisible is worse than wrong: a bad
-        // status can be observed and reported, silence cannot. Found by auditing another subject for
-        // the same pair, after a retraction sent earlier had been accepted uncritically.
-        //
-        // NOW DIRECTLY RULED, where this rested on a consistency argument. #466's 400 block gains
-        // "a declared option the scope does not support, advertised at no finer granularity" ->
-        // `invalid-parameter`, written generally so it reaches `revisions`/`select`, `idRoot`,
-        // matcher sub-options AND this filter (PR #466, merged at `bf3b6b67`).
-        // The sibling-field argument that stood here was sound and is no longer load-bearing: the
-        // class has its own line, which a per-op `filter` flag needed precisely because -- as
-        // measured and confirmed -- core.lumen carries no per-op filter sentence.
         if filter.is_some() {
             return Err(BdpError::InvalidParameter {
                 param: "where".into(),
                 detail: "this changefeed does not support `where`; re-send without it".into(),
             });
         }
+        Ok(self.change_log(page).await?.resource_events())
+    }
+
+    async fn append_call_frame(&self, fields: RawJson) -> Result<(), BdpError> {
+        let json = std::str::from_utf8(&fields.0).map_err(|e| BdpError::Backend(e.to_string()))?;
+        self.client.execute(
+            "insert into bdp_call_frames(scope, transaction_id, fields) values ($1, $2, $3::text::jsonb)",
+            &[&self.scope_name, &Uuid::new_v4().to_string(), &json],
+        ).await.map_err(be)?;
+        Ok(())
+    }
+
+    async fn change_log(&self, page: Page) -> Result<BdpResult<Vec<ChangeRecord>>, BdpError> {
+        page.positive_limit()?;
         let scope = self.scope_name.clone();
         let after: i64 = match (&page.after, &page.from) {
             (Some(c), _) => std::str::from_utf8(&c.0)
@@ -1929,8 +1908,13 @@ impl BdpScope for PgScope {
             .client
             .query(
                 "select ordinal, id, rev, op, kind, type_scope, type_id, properties::text, metadata::text, \
-                        created_at::text, committed_at::text, prev_rev, transaction \
-                 from resources where scope = $1 and ordinal > $2 order by ordinal limit $3",
+                        created_at::text, committed_at::text, prev_rev, transaction, null::text as frame
+                 from resources where scope = $1 and ordinal > $2
+                 union all
+                 select ordinal, null, null, null, null, null, null, null, null,
+                        null, committed_at::text, null, transaction_id, fields::text
+                 from bdp_call_frames where scope = $1 and ordinal > $2
+                 order by ordinal limit $3",
                 &[&scope, &after, &limit],
             )
             .await
@@ -1940,6 +1924,13 @@ impl BdpScope for PgScope {
         for row in &rows {
             let ordinal: i64 = row.get(0);
             last_ordinal = ordinal;
+            if let Some(fields) = row.get::<_, Option<String>>(13) {
+                events.push(ChangeRecord::CallFrame {
+                    ordinal: ordinal as u64, at: rfc3339(&row.get::<_, String>(10)),
+                    transaction: row.get(12), fields: RawJson(Bytes::from(fields)),
+                });
+                continue;
+            }
             let id: String = row.get(1);
             let rev: String = row.get(2);
             let op_s: String = row.get(3);
@@ -1991,7 +1982,7 @@ impl BdpScope for PgScope {
                 };
                 (Some(ChangeContent::Full { representation: rep }), None)
             };
-            events.push(ChangeEvent {
+            events.push(ChangeRecord::Resource(ChangeEvent {
                 ordinal: Ordinal(ordinal as u64),
                 at: Timestamp(rfc3339(committed_at.as_str()).into()),
                 subject,
@@ -2002,7 +1993,7 @@ impl BdpScope for PgScope {
                 cause: None,
                 caused_by: None,
                 provenance: top_prov,
-            });
+            }));
         }
         let head = (rows.len() as i64) < limit;
         let cursor = Cursor(Bytes::from(last_ordinal.to_string()));
@@ -2028,7 +2019,8 @@ mod tests {
     }
 
     async fn scope() -> PgScope {
-        PgScope::connect(CONN, format!("test-{}", Uuid::new_v4())).await.unwrap()
+        let conn = std::env::var("BDP_PG").unwrap_or_else(|_| CONN.into());
+        PgScope::connect(&conn, format!("test-{}", Uuid::new_v4())).await.unwrap()
     }
 
     /// `rfc3339_sql` RENDERS THE SAME LITERALS `rfc3339` DOES — asserted against literals, in SQL.

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Build the reflection fixture that `crates/bdp-cli/tests/project.rs` serves.
 
-The asdesired package (gastownhall/bdp#871) has no scope that serves it yet, so this lowers its
-GENERATED CATALOG into what `stdlib/reflect` would answer for it: whole PackageMember beads, with
+Lower the proposed catalog or a vendored asdesired snapshot into the shape
+returned by `stdlib/reflect`, including whole PackageMember beads, with
 every `extern.cli` hint in the metadata bag bdp-cli §6.1 puts it in. The test then serves these
 members from a scope, and the client projects its commands from `reflect` alone.
 
@@ -14,42 +14,63 @@ What moves, catalog -> reflection (each one a place the two layouts differ):
   declares it.
 - Each parameter's hints, which the catalog folds into the operation's
   `metadata.extern.cli.parameters`, go to that parameter's own `metadata.extern.cli`.
-- `mount` is dropped. bdp-cli §6.1 puts it in the package's front matter, and `reflect` returns
-  members, not packages, so it has no carrier here. Every asdesired operation mounts at `/`, the
-  default, so nothing is lost for this corpus.
+- A non-root package mount is folded into the command name. Aliases are absolute.
 - A type's property hints go to each property's own `metadata` in the BeadType's `bodySchema`.
-- A catalog type, written as Lumen source text, is lowered to a BeadSchema value: scalars,
-  arrays, literal unions and refs structurally; a named type from the package's schema bundle by
-  its JSON Schema facets; a Core type the structural subset cannot say (Scope, QueryExpr,
-  SortKey, ...) by the `JsonType` escape, citing its `$defs` entry in the pinned schema bundle.
+- Expand named types structurally. Only recursive edges cite a pinned definition. A
+  parameter's Lumen spelling distinguishes Core CLI conventions from identical array shapes.
 
-Usage: gen.py <bdp checkout> <bdp commit> <out dir>
+Usage: gen.py <bdp checkout> <bdp commit> <out dir> [<stdlib dir>]
+       gen.py <bdp checkout> --bd <out dir> <beads source snapshot>
+       gen.py <bdp checkout> <bdp commit> <out dir> --catalog <directory> <routes.json>
 """
 
 import json
 import os
+from pathlib import Path
 import re
 import subprocess
 import sys
 
 BDP, COMMIT, OUT = sys.argv[1], sys.argv[2], sys.argv[3]
+BD = Path(sys.argv[4]) / "internal/httpapi" if COMMIT == "--bd" else None
+snapshot = sys.argv[4:5] == ["--catalog"]
+if snapshot:
+    if len(sys.argv) != 7:
+        sys.exit("expected --catalog <directory> <routes.json>")
+    vendored = Path(sys.argv[5])
+if BD:
+    vendored = BD / "bdpcatalog/experimental/asdesired"
+    COMMIT = re.search(r"^commit ([0-9a-f]{40})$", (vendored / "PIN").read_text(), re.M)[1]
 RAW = "https://raw.githubusercontent.com/gastownhall/bdp/{}/specs/generated/schema/{}.schema.json"
 
 
 def show(path):
+    # bd vendors the catalog and schemas. Take the missing Issue property
+    # hints from the same BDP revision as those files.
+    if (BD or snapshot) and path != "specs/generated/callables/issue.callables.json":
+        return json.loads((vendored / Path(path).name).read_text())
     return json.loads(subprocess.check_output(["git", "-C", BDP, "show", f"{COMMIT}:{path}"]))
 
 
-CATALOG = show("specs/generated/callables/asdesired.callables.json")
+if BD or snapshot:
+    package = "proposed" if (vendored / "proposed.callables.json").exists() else "asdesired"
+else:
+    COMMIT = subprocess.check_output(["git", "-C", BDP, "rev-parse", f"{COMMIT}^{{commit}}"], text=True).strip()
+    names = subprocess.check_output(["git", "-C", BDP, "ls-tree", "--name-only", f"{COMMIT}:specs/generated/callables"], text=True)
+    package = "proposed" if "proposed.callables.json" in names.splitlines() else "asdesired"
+CATALOG = show(f"specs/generated/callables/{package}.callables.json")
 ISSUE = show("specs/generated/callables/issue.callables.json")
+bundles = [package, "issue", "stdlib", "core"]
+if snapshot:
+    bundles.extend(name for name in ("memory", "ops", "demo") if (vendored / f"{name}.schema.json").exists())
 SCHEMA = {
     name: show(f"specs/generated/schema/{name}.schema.json").get("$defs", {})
-    for name in ("asdesired", "issue", "stdlib", "core")
+    for name in bundles
 }
 
 
 def issue_type_words():
-    d = SCHEMA["issue"].get("IssueType") or SCHEMA["asdesired"].get("IssueType") or {}
+    d = SCHEMA["issue"].get("IssueType") or SCHEMA[package].get("IssueType") or {}
     return d.get("enum") or [o.get("const") for o in d.get("oneOf", []) if "const" in o]
 
 
@@ -59,45 +80,76 @@ def json_type(bundle, name):
             "id": f"#/$defs/{name}"}
 
 
-def from_json_schema(d, bundle, name):
-    """A schema-bundle definition, by its facets: the structural subset, else the escape."""
-    if "$ref" in d and len(d) <= 2:
+def from_json_schema(d, bundle, stack=()):
+    """Expand structural definitions, cutting only cycles on the current path."""
+    if "$ref" in d:
         file, _, ptr = d["$ref"].partition("#/$defs/")
         target = file.removesuffix(".schema.json") or bundle
-        return lower_named(ptr, target)
+        return lower_named(ptr, target, stack)
+    if "const" in d or d.get("type") == "null":
+        return {"kind": "literal", "value": d.get("const")}
     if "enum" in d:
         return {"kind": "union", "options": [{"kind": "literal", "value": v} for v in d["enum"]]}
+    if "oneOf" in d or "anyOf" in d:
+        choices = d.get("oneOf", d.get("anyOf"))
+        tags = [c.get("properties", {}).get("kind", {}).get("const") for c in choices]
+        if all(isinstance(tag, str) and "kind" in c.get("required", []) for tag, c in zip(tags, choices)):
+            arms = []
+            for tag, c in zip(tags, choices):
+                payload = record(c, bundle, stack, discriminator="kind")
+                arm = {"tag": tag}
+                if payload["properties"] or payload["open"]:
+                    arm["payload"] = payload
+                arms.append(arm)
+            return {"kind": "d-u", "arms": arms}
+        return {"kind": "union", "options": [from_json_schema(c, bundle, stack) for c in choices]}
     t = d.get("type")
-    facets = {k: d[k] for k in ("minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum",
-                                "multipleOf", "minLength", "maxLength", "pattern", "format") if k in d}
     of = {"string": "string", "integer": "integer", "number": "number", "boolean": "bool"}.get(t)
     if of:
         s = {"kind": "scalar", "of": of}
-        if facets:
-            s["constraints"] = facets
-        return s
-    if t == "array" and isinstance(d.get("items"), dict):
-        a = {"kind": "array", "element": from_json_schema(d["items"], bundle, name)}
-        if d.get("uniqueItems"):
-            a["constraints"] = {"uniqueItems": True}
-        return a
-    return json_type(bundle, name)
+        keys = ("minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum",
+                "multipleOf", "minLength", "maxLength", "pattern", "format")
+    elif t == "array":
+        s = {"kind": "array", "element": from_json_schema(d.get("items", {}), bundle, stack)}
+        keys = ("minItems", "maxItems", "uniqueItems")
+    elif t == "object" and isinstance(d.get("additionalProperties", True), bool):
+        return record(d, bundle, stack)
+    elif t == "object" and isinstance(d.get("additionalProperties"), dict):
+        # An open BeadSchema record cannot constrain arbitrary map values.
+        return {"kind": "json-type", "jsonSchema": {"kind": "inline", "text": json.dumps(d)}}
+    elif not set(d).difference({"description", "title", "default"}):
+        return lower("any")
+    else:
+        raise ValueError(f"unsupported schema at {stack}: {d}")
+    facets = {k: d[k] for k in keys if k in d}
+    if facets:
+        s["constraints"] = facets
+    return s
 
 
-def lower_named(name, prefer=None):
-    for bundle in ([prefer] if prefer else []) + ["asdesired", "issue", "stdlib", "core"]:
-        d = SCHEMA.get(bundle, {}).get(name)
+def record(d, bundle, stack, discriminator=None):
+    props = []
+    for name, prop in d.get("properties", {}).items():
+        if name == discriminator:
+            continue
+        p = {"name": name, "type": from_json_schema(prop, bundle, stack),
+             "required": name in d.get("required", [])}
+        if prop.get("description"):
+            p["about"] = prop["description"]
+        props.append(p)
+    return {"kind": "record", "properties": props, "open": d.get("additionalProperties", True)}
+
+
+def lower_named(name, prefer=None, stack=()):
+    for bundle in ([prefer] if prefer else SCHEMA):
+        d = SCHEMA[bundle].get(name)
         if d is not None:
-            # A FieldPath is structurally `[ string ]`, but a client spells it `status`, not
-            # `["body","status"]`, so it must know the type by name: the escape keeps the name.
-            if name in CITED:
+            key = (bundle, name)
+            if key in stack:
+                # A BeadSchema Ref denotes a resource, never a recursive type.
                 return json_type(bundle, name)
-            return from_json_schema(d, bundle, name)
+            return from_json_schema(d, bundle, stack + (key,))
     raise SystemExit(f"no schema for {name}")
-
-
-# Core types a client reads by name (its own spelling of them), so they are cited, not unfolded.
-CITED = {"FieldPath", "SortKey"}
 
 
 def lower(t):
@@ -120,8 +172,6 @@ def lower(t):
         return {"kind": "scalar", "of": scalar[t]}
     if t == "any":
         return {"kind": "json-type", "jsonSchema": {"kind": "inline", "text": "{}"}}
-    if t == "selector":
-        return json_type("core", "selector")
     return lower_named(t)
 
 
@@ -131,7 +181,7 @@ def words(path):
 
 
 def command_path(name):
-    return "/" + "/".join(name.split())
+    return "/" + "/".join(name.lstrip("/").split())
 
 
 def meta(cli):
@@ -139,17 +189,19 @@ def meta(cli):
 
 
 def bead(kind, member_id, body, metadata):
-    b = {"id": {"id": member_id}, "type": kind, "storageClass": "intrinsic", "body": body}
+    b = {"id": {"id": f"sys/packages/{member_id}"}, "type": kind, "storageClass": "intrinsic", "body": body}
     if metadata:
         b["metadata"] = metadata
     return b
 
 
 def operation(c):
-    h = dict(c["metadata"].get("extern", {}).get("cli", {}))
+    h = dict(c.get("metadata", {}).get("extern", {}).get("cli", {}))
     # #922: each parameter carries its own hints; the folded op-level map is the older layout.
     phints = h.pop("parameters", {})
-    h.pop("mount", None)
+    mount = h.pop("mount", "/").strip("/")
+    if mount and "modeOf" not in h:
+        h["name"] = " ".join([*mount.split("/"), h.get("name", words(c["path"]))])
     if h.get("name") == words(c["path"]):
         del h["name"]
     if "aliases" in h:
@@ -161,6 +213,14 @@ def operation(c):
             d["required"] = p["required"]
         pcli = p.get("metadata", {}).get("extern", {}).get("cli") or phints.get(p["name"])
         pmeta = {k: v for k, v in p.get("metadata", {}).items() if k != "extern"}  # e.g. bdp.property
+        # The interim service mappings in asdesired, "How a service answers stdlib".
+        if c["path"] in ("issue/create", "issue/update"):
+            pairs = {"acceptance": "acceptanceCriteria", "estimate": "estimatedMinutes",
+                     "due": "dueAt", "defer": "deferUntil"}
+            if p["name"] in pairs:
+                pmeta.setdefault("bdp", {}).setdefault("property", pairs[p["name"]])
+        if p["type"] in ("Scope", "FieldPath", "[ FieldPath ]", "[ SortKey ]"):
+            pmeta["lumen"] = {"type": p["type"]}
         if pcli or pmeta:
             d["metadata"] = {**pmeta, **(meta(pcli) or {})}
         if p.get("about"):
@@ -172,7 +232,7 @@ def operation(c):
     for k in ("pure", "safe", "idempotent", "atomic"):
         if k in c:
             body[k] = c[k]
-    # The member is called at its path, which is also what the corpus names.
+    # The member name is the corpus path. Its resource id includes the package root.
     return bead("operation", c["path"], body, meta(h))
 
 
@@ -186,7 +246,7 @@ def beadtype(pack, t, supertypes, metadata):
     required = set(d.get("required", []))
     props = []
     for name, ps in d["properties"].items():
-        p = {"name": name, "type": from_json_schema(ps, "issue", name), "required": name in required}
+        p = {"name": name, "type": from_json_schema(ps, "issue"), "required": name in required}
         if name in hints:
             p["metadata"] = meta(hints[name])
         props.append(p)
@@ -213,12 +273,41 @@ def word_type(w):
     return w[0].upper() + w[1:]
 
 
-members = [operation(c) for c in CATALOG["callables"]]
+callables = CATALOG["callables"]
+if snapshot:
+    # The server's route manifest, not a list of command spellings. A catalog
+    # may describe multiple implementations with incompatible CLI names.
+    routes = json.loads(Path(sys.argv[6]).read_text())
+    if not isinstance(routes, list) or not routes or not all(isinstance(r, str) for r in routes):
+        sys.exit("expected a nonempty JSON array of operation paths")
+    served = set(routes)
+    callables = [c for c in callables if c["path"] in served]
+    missing = served - {c["path"] for c in callables}
+    if missing:
+        sys.exit(f"unrecognized routes: {sorted(missing)}")
+    # Demo handlers with their own signatures do not inherit the upstream
+    # fixture's provisional type registrations.
+    REGISTRATIONS = {}
+if BD:
+    # Until bd reflects these operations, publish only its actual handler table.
+    source = (BD / "bdp_packages.go").read_text()
+    table = re.search(r"var bdpServedOps = map\[string\]bdpPackageOp\{(.*?)^\}", source, re.M | re.S)
+    if not table:
+        sys.exit("cannot identify bd's served operations")
+    served = set(re.findall(r'^\s*"([^"]+)":', table[1], re.M))
+    callables = [c for c in callables if c["path"] in served]
+    if not served or len(callables) != len(served):
+        sys.exit(f"check catalog for unrecognized routes: {served - {c['path'] for c in callables}}")
+    print(f"bd serves {len(served)} operations from {COMMIT}")
+members = [operation(c) for c in callables]
 for t in ISSUE.get("types", []):
-    reg = REGISTRATIONS.get(t["type"])
+    reg = {verb: path for verb, path in REGISTRATIONS.get(t["type"], {}).items()
+           if any(c["path"] == path for c in callables)}
     if reg and not t.get("metadata", {}).get("bdp"):
         GAPS.append(f"issue/{t['type']}: registrations {reg} (bdp.create/bdp.update) not in the catalog")
-    members.append(beadtype(ISSUE["pack"], t, [], {"bdp": reg} if reg else None))
+    parent = t.get("refines")
+    parents = [f"{ISSUE['pack']}/{parent}"] if parent and parent != "Bead" else []
+    members.append(beadtype(ISSUE["pack"], t, parents, {"bdp": reg} if reg else None))
 # The issue subtypes, one per `IssueType` word (`bug` is declared `issue/Bug`, type path `issue/bug`); each refines `issue/Issue`.
 # The catalog exports only `Issue`, so a client could resolve no type word.
 known = {t["type"] for t in ISSUE.get("types", [])}
@@ -231,9 +320,20 @@ if missing:
 for name in missing:
     members.append(beadtype(ISSUE["pack"], {"type": name, "properties": []}, ["issue/Issue"], None))
 os.makedirs(OUT, exist_ok=True)
-with open(os.path.join(OUT, "members.json"), "w", encoding="utf-8") as f:
-    json.dump(members, f, indent=1, ensure_ascii=False)
-    f.write("\n")
-print(f"{len(members)} members -> {OUT}/members.json")
+
+
+def write(path, data):
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=1, ensure_ascii=False)
+        f.write("\n")
+    print(f"Generated {path}")
+
+
+write(os.path.join(OUT, "members.json"), members)
+if not (BD or snapshot) and len(sys.argv) > 4:
+    stdlib = sys.argv[4]
+    ops = [b for b in members if b["type"] == "operation" and b["body"]["memberName"].startswith("stdlib/")]
+    write(os.path.join(stdlib, "members.json"), ops)
+    write(os.path.join(stdlib, "authority.json"), lower_named("Authority", "core"))
 for g in GAPS:
     print(f"GAP  {g}")

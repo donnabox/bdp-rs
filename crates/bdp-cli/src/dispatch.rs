@@ -1,0 +1,169 @@
+//! Bootstrap the connection before parsing operation-specific words and flags.
+use super::*;
+use bdp_cli::project::{Catalog, Refusal};
+use serde_json::{Value, json};
+
+/// clap normally exits 2 for usage errors. Keep its formatted diagnostics and
+/// success exits for help, with the same usage status as projected commands.
+fn client(args: Vec<std::ffi::OsString>) -> Result<Option<Cli>> {
+    match Cli::try_parse_from(args) {
+        Ok(cli) => Ok(Some(cli)),
+        Err(e) if e.use_stderr() => Err(Refusal(e.to_string().trim_start_matches("error: ").trim_end().to_owned()).into()),
+        Err(e) => {
+            e.print()?;
+            Ok(None)
+        }
+    }
+}
+
+/// Keep the original argv for clap. A remote operation's arguments are opaque until
+/// reflect answers. Only client-owned global options are removed from those words.
+pub(super) async fn parse() -> Result<Option<Cli>> {
+    let mut raw: Vec<_> = std::env::args_os().collect();
+    let mut scope = None;
+    let mut store = None;
+    let mut output = None;
+    let mut principal = None;
+    let mut words = Vec::new();
+    let mut args = raw.iter().enumerate().skip(1);
+    while let Some((i, arg)) = args.next() {
+        let s = arg.to_str().context("command arguments must be UTF-8")?;
+        if s == "--" {
+            words.push(s.to_owned());
+            for (_, rest) in args {
+                words.push(rest.to_str().context("operation arguments must be UTF-8")?.to_owned());
+            }
+            break;
+        }
+        let (key, inline) = s.split_once('=').map_or((s, None), |(k,v)| (k,Some(v)));
+        if matches!(key, "--scope" | "--store" | "--output-mode" | "--principal") {
+            let value = inline.or_else(|| args.next()?.1.to_str().filter(|v| !v.starts_with('-')))
+                .filter(|s| !s.is_empty()).ok_or_else(|| Refusal(format!("{key} needs a value")))?;
+            let slot = match key { "--scope" => &mut scope, "--store" => &mut store, "--principal" => &mut principal, _ => &mut output };
+            if slot.replace(value.to_owned()).is_some() { return Err(Refusal(format!("duplicate {key}")).into()); }
+            continue;
+        }
+        if words.is_empty() {
+            if matches!(s, "connect" | "serve" | "call" | "scope" | "changes") {
+                return client(raw);
+            }
+            if s == "core" {
+                raw.remove(i);
+                raw[0] = "bdp core".into();
+                return client(raw);
+            }
+        }
+        words.push(s.to_owned());
+    }
+    // This is a client namespace only. Its children use the connected scope's
+    // current reflection and never fall back to a similarly named built-in.
+    let reflected = words.first().is_some_and(|w| w == "reflected");
+    let surface = reflected || words.first().is_some_and(|w| w == "asdesired");
+    if surface {
+        words.remove(0);
+    }
+    let target = resolve_target(&scope, &store);
+    if surface && !target.starts_with("remote:") {
+        let namespace = if reflected { "reflected" } else { "asdesired" };
+        return Err(Refusal(format!("{namespace} requires an HTTP scope with reflection")).into());
+    }
+    if !target.starts_with("remote:") {
+        return client(raw);
+    }
+    let root = words.is_empty() || matches!(words.as_slice(), [w] if matches!(w.as_str(), "help" | "-h" | "--help"));
+    if !surface && root && scope.is_none() && store.is_none() && read_connection().is_none()
+        && std::env::var("BDP_SCOPE").unwrap_or_default().trim().is_empty() {
+        return client(raw);
+    }
+    let mode = <OutputMode as clap::ValueEnum>::from_str(output.as_deref().unwrap_or("text"), false)
+        .map_err(|_| bdp_cli::project::Refusal("--output-mode expects text, json or raw".into()))?;
+    let Backend::Remote(remote) = open_store(&target).await? else { unreachable!() };
+    let members = invoke(mode, &remote, bdp_protocol::reflect::REFLECT_OP, Vec::new(), None).await?;
+    if !surface && words == ["reflect"] {
+        print_read(&members, mode)?;
+        return Ok(None);
+    }
+    let catalog = Catalog::from_members(&members)?
+        .with_default_type(std::env::var("BDP_DEFAULT_TYPE").ok())
+        .for_execution();
+    // Import and export are facade operations when advertised. The direct
+    // variants remain reachable through core even when the facade owns them.
+    if !surface && matches!(words.first().map(String::as_str), Some("import" | "export")) && !catalog.has_command(&words[0]) {
+        return client(raw);
+    }
+    let help = words.iter().take_while(|w| *w != "--").position(|w| w == "-h" || w == "--help");
+    if surface {
+        let topic = if words.first().is_some_and(|w| w == "help") {
+            Some(&words[1..help.unwrap_or(words.len())])
+        } else if root {
+            Some(&words[..0])
+        } else {
+            help.map(|i| &words[..i])
+        };
+        if let Some(topic) = topic {
+            let text = if reflected { catalog.surface_help_for(topic, "bdp reflected")? } else { catalog.surface_help(topic)? };
+            print_help_text(&text)?;
+            return Ok(None);
+        }
+    }
+    if root {
+        println!("Usage: bdp [--scope URI] <command> [arguments]\n\nReflected operations");
+        for (name, path) in catalog.listing() {
+            let summary = catalog.summary(path);
+            println!("  {name:22} {path:30} {summary}");
+        }
+        let types: Vec<_> = members.as_array().into_iter().flatten()
+            .filter(|m| m["type"].as_str().is_some_and(bdp_cli::project::is_bead_type))
+            .filter_map(|m| m["body"]["memberName"].as_str())
+            .collect();
+        if !types.is_empty() {
+            println!("\nReflected BeadTypes");
+            for name in types {
+                println!("  {name}");
+            }
+        }
+        println!("\nClient commands\n  reflected <command>    Browse the reflected command tree (bdp reflected --help)\n  asdesired <command>    Browse the reflected command tree (bdp asdesired --help)\n  connect  serve  scope  call  changes\n  core <command>         Direct primitives (bdp core --help)\n\nUse bdp <command> --help for flags.");
+    } else if words[0] == "help" {
+        println!("{}", catalog.help(&words[1..])?);
+    } else if let Some(i) = help {
+        println!("{}", catalog.help(&words[..i])?);
+    } else {
+        let call = catalog.parse(&words)?;
+        let arguments = call.arguments.into_iter().map(|(name,value)| json!({"name":name,"value":value})).collect();
+        let value = invoke(mode, &remote, &call.address, arguments, principal.as_deref()).await?;
+        print_read(&value, mode)?;
+    }
+    if root || words[0] == "help" || help.is_some() {
+        println!("\nGlobal options\n  --scope <URI>\n  --principal <ID>       Acting principal for a projected call\n  --output-mode <text|json|raw>  (default text)");
+    }
+    Ok(None)
+}
+
+// Help contains service-provided documentation. Keep control sequences out of
+// terminals and allow large help pages to be piped through an early reader.
+fn print_help_text(text: &str) -> Result<()> {
+    use std::io::{ErrorKind, Write};
+    let text = text.replace(|c: char| c.is_control() && c != '\n', " ");
+    match writeln!(std::io::stdout().lock(), "{}", text.trim_end()) {
+        Err(e) if e.kind() == ErrorKind::BrokenPipe => Ok(()),
+        result => Ok(result?),
+    }
+}
+
+/// The projected surface prints the result value. Raw call retains the complete envelope.
+async fn invoke(mode: OutputMode, scope: &impl BdpScope, op: &str, arguments: Vec<Value>, principal: Option<&str>) -> Result<Value> {
+    let mut req = json!({"arguments":arguments,"idempotencyKey":new_idempotency_key()});
+    if let Some(id) = principal {
+        req["provenance"] = json!({"principals": [{"id": id}]});
+    }
+    let request = p::Request(p::RawJson(Bytes::from(serde_json::to_vec(&req)?)));
+    let result = scope.call(&rid_of(op, None), request).await.map_err(be)?;
+    let reply = result.value.context("scope returned no call reply")?;
+    match &reply.outcome {
+        p::Outcome::Ok(p::CallValue::Reply(r)) => Ok(serde_json::from_slice(&r.0.0)?),
+        _ => {
+            render_outcome(mode, reply)?;
+            anyhow::bail!("operation did not succeed")
+        }
+    }
+}

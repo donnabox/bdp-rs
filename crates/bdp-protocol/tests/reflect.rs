@@ -49,15 +49,17 @@ fn v0() -> bdp_v0::V0Scope {
 }
 
 #[tokio::test]
-async fn reflect_over_a_scope_without_call_lists_only_itself() {
+async fn reflect_over_a_scope_without_call_lists_itself_and_the_stdlib() {
     with_server(InMemScope::new("t"), |h| async move {
         let (st, v) = post(&h, REFLECT, OPS).await;
         assert_eq!(st, 200, "{v}");
         assert_eq!(v["outcome"]["kind"], "success", "{v}");
         assert!(v["callId"].is_string() && v["cause"].is_string(), "a full Reply envelope: {v}");
         let items = v["outcome"]["value"].as_array().unwrap();
-        assert_eq!(items.len(), 1, "{v}");
+        // reflect, then the stdlib operations the binding answers for every scope.
+        assert_eq!(items.len(), 1 + bdp_protocol::stdlib::SERVED.len(), "{v}");
         assert_eq!(items[0]["body"]["memberName"], "reflect");
+        assert!(items[1..].iter().all(|i| i["body"]["memberName"].as_str().unwrap().starts_with("stdlib/")), "{v}");
         assert_eq!(items[0]["body"]["packageAuthority"]["id"], bdp_protocol::reflect::STDLIB_AUTHORITY_URL);
         assert_eq!(items[0]["body"]["pure"], true);
     })
@@ -103,7 +105,7 @@ async fn reflect_over_v0_lists_every_callable_v0_operation_after_itself() {
         let any = json!({"kind": "json-type", "jsonSchema": {"kind": "inline", "text": "{}"}});
         let any_array = json!({"kind": "array", "element": any.clone()});
         let (mut scalars, mut arrays) = (0, 0);
-        for m in &items[1..] {
+        for m in items[1..].iter().filter(|m| !m["body"]["memberName"].as_str().unwrap().starts_with("stdlib/")) {
             for p in m["body"]["signature"]["parameters"].as_array().unwrap() {
                 if p["type"] == any {
                     scalars += 1;
@@ -124,7 +126,7 @@ async fn reflect_over_v0_lists_every_callable_v0_operation_after_itself() {
         let body = json!({"arguments":[{"name":"authority","value":bdp_v0::V0_AUTHORITY_URL}],"idempotencyKey":"k2"});
         let (_, v) = post(&h, REFLECT, &body.to_string()).await;
         assert_eq!(v["outcome"]["value"].as_array().unwrap().len(), 45, "{v}");
-        // No arguments at all = every member type = the same 46.
+        // No arguments at all = every member type = the same 46 on a call-only scope.
         let (_, v) = post(&h, REFLECT, r#"{"arguments":[],"idempotencyKey":"k3"}"#).await;
         assert_eq!(v["outcome"]["value"].as_array().unwrap().len(), 46, "{v}");
     })
@@ -132,15 +134,15 @@ async fn reflect_over_v0_lists_every_callable_v0_operation_after_itself() {
 }
 
 #[tokio::test]
-async fn reflect_type_and_channel_are_empty_and_bad_input_is_refused_pre_dispatch() {
+async fn reflect_type_is_empty_and_bad_input_is_refused_pre_dispatch() {
     with_server(v0(), |h| async move {
-        for t in ["type", "channel"] {
+        for t in ["type"] {
             let body = format!(r#"{{"arguments":[{{"name":"memberType","value":"{t}"}}],"idempotencyKey":"k1"}}"#);
             let (st, v) = post(&h, REFLECT, &body).await;
             assert_eq!((st, &v["outcome"]["value"]), (200, &json!([])), "{t}: {v}");
         }
         for body in [
-            r#"{"arguments":[{"name":"memberType","value":"bogus"}],"idempotencyKey":"k1"}"#,
+            r#"{"arguments":[{"name":"memberType","value":"channel"}],"idempotencyKey":"k1"}"#,
             r#"{"arguments":[{"name":"member-type","value":"operation"}],"idempotencyKey":"k1"}"#,
             r#"{"arguments":[{"name":"authority","value":7}],"idempotencyKey":"k1"}"#,
         ] {

@@ -1,11 +1,134 @@
 # bdp-cli — the `bdp` CLI
 
-The Rust reference client for BDP, over the shared `BdpScope` trait: one command set, any backend,
-local or remote. Sibling to the HTTP binding in `bdp-protocol` — same trait, different front end —
-so what `bdp serve` serves and what `bdp <verb>` prints locally are the same answers.
+The Rust client reads the connected service's catalog on every invocation.
+Use `bdp --help` to see its commands and BeadTypes. `bdp reflect` lists the
+BeadType and Operation beads together. For the complete schemas, run
+`bdp reflect --member-type type --output-mode json`.
 
-Output is JSON, and it is the wire shape (it reuses `bdp-protocol`'s wire DTOs), so a local read and
-a remote read of the same resource diff clean.
+Output defaults to text. The global `--output-mode` flag accepts `text`,
+`json` (pretty), or `raw` (compact JSON), before or after the command.
+Backup exports keep their JSON Lines framing. Scripts that read JSON should
+select a machine-readable mode explicitly.
+
+```sh
+bdp reflect
+bdp --output-mode json reflect --member-type operation
+bdp list --output-mode raw
+bdp core show ID --output-mode json
+```
+
+## Try the asdesired command surface
+
+`bdp asdesired --help` shows the connected scope's reflected command tree.
+Each level lists its immediate children. Use `bdp asdesired dep --help`
+to browse a group and `bdp asdesired help dep add` to inspect a signature.
+Help reads reflection without executing the selected operation.
+
+The command name, parameters, defaults, filter flags, aliases and write
+registrations come from live reflection. The same projected commands are
+available directly under `bdp`. Under `asdesired`, client commands like
+`connect` cannot shadow a provider operation. Changing scopes changes both
+surfaces. No bundled command list fills in missing operations.
+The CLI uses each operation's reflected id as its call address. Use
+`bdp core` for direct primitives, including when `import` or `export`
+also exists as a reflected operation.
+
+To inspect the generated requests without modifying a tracker, start the
+loopback echo example from the repository root.
+
+```sh
+cargo run --locked -p bdp-cli --example asdesired
+```
+
+In another shell, try the commands below. The subshell leaves your saved
+connection and default type alone. The example answers discovery and Core
+reads of member beads. Its package operations echo their requests and have
+no backing issue store.
+
+```sh
+(
+  export BDP_SCOPE=http://127.0.0.1:47353 BDP_DEFAULT_TYPE=issue/task
+  bdp asdesired --help
+  bdp asdesired dep --help
+  bdp asdesired dep add --help
+  bdp asdesired create bug --help
+  bdp asdesired create bug "Fix login" -p 1
+  bdp asdesired list --status open,in_progress --sort priority:desc
+  bdp asdesired update demo-1 demo-2 --claim -p 1
+  bdp core show sys/packages/issue/create --output-mode json
+)
+```
+
+The example uses the [pinned asdesired fixture](tests/fixtures/asdesired/SOURCE.md).
+The default type supplies the signature for type-specific update flags and
+untyped creates. Use `--` before a title that matches a type word.
+For the CLI corpus, run `cargo test --locked -p bdp-cli --test project`.
+Prefer numeric priorities such as `--priority-min 1` and `--output-mode json`
+for machine-readable output.
+
+## Try real calls against a bd snapshot
+
+The bd snapshot at `donnabox/beads@face35fe7` serves 25 package operations
+while its native reflection describes the older commands. The loopback
+adapter below supplies reflection from that snapshot's vendored catalog
+and handler table. It answers intrinsic reads locally and forwards ordinary
+calls to bd. It also mirrors explicit call provenance to the header that
+this bd version reads. There is no default principal in the adapter.
+
+Start that build of `bd serve --protocol bdp --addr 127.0.0.1:47354` in a
+disposable workspace containing an issue named `exam-one`. From the bdp-rs
+root, set `BDP_REPO` to a BDP specification checkout containing the revision
+in the vendored PIN and `BEADS_SRC` to the source used to build bd.
+
+```sh
+out=$(mktemp -d)
+python3 -I scripts/asdesired-fixture/gen.py "$BDP_REPO" --bd "$out" "$BEADS_SRC"
+cargo run --locked -p bdp-cli --example bd-asdesired -- "$out/members.json" 47354 47355
+```
+
+In another shell, these commands read and modify that database.
+
+```sh
+(
+  export BDP_SCOPE=http://127.0.0.1:47355
+  bdp --help
+  bdp reflect
+  bdp show sys/packages/issue/Task
+  bdp show exam-one
+  bdp label add exam-one demo
+  bdp label list exam-one
+  bdp label remove exam-one demo
+  bdp comment exam-one 'Playground check' --principal urn:bdp:test
+  bdp comments exam-one
+)
+```
+
+This snapshot lacks package handlers for create, update and list. It also
+rejects some reflected options, including show selectors and status filters
+on count. The adapter passes those errors through. Use the echo example
+to inspect the projected requests for the wider catalog.
+
+### Load a catalog snapshot
+
+For a build with a separate catalog directory, supply an explicit manifest
+of operation paths. `routes.json` is a JSON array such as
+`["stdlib/show","stdlib/list","issue/summary"]`. Include at most one
+implementation per command. The generator reads the signatures and schema
+bundles from the directory and the issue property hints from the matching
+BDP revision. The adapter checks for command collisions before listening.
+
+```sh
+python3 -I scripts/asdesired-fixture/gen.py "$BDP_REPO" "$BDP_REV" "$out" --catalog "$CATALOG" routes.json
+cargo run --locked -p bdp-cli --example bd-asdesired -- "$out/members.json" 47354 47355
+```
+
+By default, every listed operation is forwarded. To inspect additional
+signatures without calling them, include those paths in `routes.json` and
+append `--live-routes live.json` to the adapter invocation. This second
+array lists only paths implemented by the backend. The adapter marks
+the rest `[Preview only]` in help and `metadata.playground.previewOnly`
+in reflection. A preview returns the request and `executed: false`.
+An error from a live handler always reaches the caller.
 
 ## Build
 
@@ -65,7 +188,11 @@ per-deployment (core.lumen:1655), so capabilities are re-read on each command; c
 mean enforcing yesterday's guarantees. The record lives at `$BDP_HOME/connection.json`, else
 `$XDG_CONFIG_HOME/bdp/`, else `~/.config/bdp/`. An explicit `--scope` always wins.
 
-## Commands — `bdp <verb>`, each 1:1 with a BdpScope primitive (`bdp-cli.md` §3)
+## Direct primitives
+
+The examples below use the in-process spelling. With an HTTP scope, use
+`bdp core <verb>` for direct primitive access. Projected commands such as
+`bdp show` use the service's operation signatures and result shapes.
 
 ```
 bdp scope
@@ -77,7 +204,7 @@ bdp put <id> --type issue/task [--body '{}'] [--metadata '{}'] [guards]
 bdp update <id> --patch '[{"op":"replace","path":"/body/status","value":"done"}]' [guards]
 bdp delete <id> --force [guards]
 bdp export [--where <filter-json>] [--revisions] [--limit N] [--scope-url <url>]
-bdp changes [--limit N]
+bdp changes [--after ORDINAL] [--limit N]
 bdp apply --file writes.json
 bdp walk <ref>
 bdp serve [--bind 127.0.0.1:8080] [--base-url <url>]
@@ -95,38 +222,49 @@ bdp list --where '[{"kind":"compare","field":["body","status"],"op":"eq","value"
 The first path segment names a root envelope member, so `["status"]` and `["body","status"]` are
 different paths and only one of them addresses the body.
 
-### `list` returns a page, not an array
+### Resource pages and change ordinals
+
+`bdp core list` and `bdp core revisions` return a resource page. In JSON mode
+a page with more results looks like this.
 
 ```json
-{ "items": [ { "id": {"id": "t1"}, "type": "issue/task", "body": {…} } ],
-  "cursor": "dDE", "head": false }
+{ "items": [ { "id": {"id": "t1"}, "type": "issue/task", "body": {} } ],
+  "cursor": "dDE" }
 ```
 
-`items` are full representations (`ResourcePage`, bdp#487). `head` is true only on the final page;
-`cursor` is what `--cursor` resumes after. To walk a scope: `--limit N`, then re-issue with
-`--cursor` until `head` is true.
+Repeat the same read with `--cursor dDE` or `--after dDE`. A missing cursor
+marks the final page. Keep the same selection. The page size may change.
+The projected `stdlib/list` and `stdlib/versions` operations return arrays.
+
+`bdp changes --after 42 --limit 20` reads up to 20 events with ordinals
+greater than 42. Resume from the last complete event's ordinal. The HTTP
+binding serves JSON Lines at `GET /-/changes` when advertised. It offers
+JSON replies for calls and does not advertise SSE.
+
+On stores with a change log, the standard-library write operations record
+`call-enter` and `call-leave` with a shared `callId`. Resource events appear
+between them. A blocked write or dry run can have an empty frame. The
+filesystem store commits boundaries under the scope's `call-frame.json`.
+PostgreSQL creates `bdp_call_frames` on connection and shares the existing
+resource ordinal sequence. The boundary records and resource writes commit
+separately. A crash can leave an open frame.
 
 `apply`'s `--file` is a JSON array of wire Writes. It is **not** a protocol operation — `batch` is
 deferred, so this file shape is CLI-local and will change when the spec settles.
 
 ## Capability gating
 
-A primitive a store does not advertise exits `3` with `<op>: not implemented by this store` on
-stderr — distinct from a real fault (exit `1`). That is the CLI counterpart of the HTTP binding
-answering `501`. Today `apply` and `walk`/`evaluate` are unadvertised by every backend here, and
+A command-line usage error exits `1`. An unavailable primitive exits `3`.
+Protocol faults in the 4xx range exit `4`. Other failures exit `5`. Today `apply` and `walk`/`evaluate` are unadvertised by every backend here, and
 `revisions` is advertised by `pg`/`inmem` but not `fs`.
 
 ## Known gaps, so you don't go looking for them
 
-- **No `bd revisions` verb**, though `pg` advertises the primitive and `docs/cli-design/bdp-cli.md`
-  lists the command. Pinned reads work (`show --revision <rev>`); listing a history does not.
-- **No `--select`**, and no backend here advertises a `list`/`get` selector, so a projection is
-  refused `400` rather than silently ignored. A real peer may advertise one.
 - **`storageClass` is read liberally.** core.lumen:312 declares it as a union of three
   payload-less arms without saying how that lowers to JSON; the generated schema says a bare string,
   a live deployment emits `{"kind":"intrinsic"}`. This client emits the string and accepts either,
   pending a ruling.
-- **A final page's `cursor` is `null`**, which no reading of the generated schema admits (`cursor`
-  is required and `Cursor` is a string). Open with the spec; the wire here is unchanged until ruled.
-- The **server** side is still a hand-rolled HTTP/1.1 transport over `tokio::net`; the client uses
-  `reqwest`/rustls. Migrating the server is a separate step.
+- The CLI accepts integer priority bounds such as `--priority-min 1`. The
+  reflected integer schema supplies no alias for `P1`.
+- Use `--output-mode json` for JSON output. The `bd` printing options
+  `--json --long` are outside the reflected signature.
