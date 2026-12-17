@@ -651,7 +651,7 @@ async fn export_import_roundtrip_set_current() {
     // and `complete` says the terminator was consumed, which together are what a resuming importer
     // reads; `rep.value.is_some()` was true of the old opaque report too and distinguished nothing.
     assert!(ack.complete, "a one-shot import returns an already-complete ack");
-    assert_eq!(ack.accepted_through, Ordinal(2), "two records processed");
+    assert_eq!(ack.accepted_through, Ordinal(4), "two resources plus both framing records");
     assert_eq!(ack.tallies.imported, 2);
     assert_eq!(ack.tallies.skipped, 0);
     assert!(ack.tallies.conflicts.is_empty());
@@ -660,6 +660,8 @@ async fn export_import_roundtrip_set_current() {
         vec![
             ImportResult::Accepted { ordinal: Ordinal(1) },
             ImportResult::Accepted { ordinal: Ordinal(2) },
+            ImportResult::Accepted { ordinal: Ordinal(3) },
+            ImportResult::Accepted { ordinal: Ordinal(4) },
         ],
         "one fate per offered record, in stream order"
     );
@@ -828,7 +830,7 @@ async fn honest_unadvertised_ops_are_not_implemented() {
             // rc2's field; this fixture arrived on the import-ack branch and the two crossed.
             retired: None,
         });
-        vec![r(1), r(2), ExportRecord::End(ExportEnd { count: 2 })]
+        vec![ExportRecord::Begin(ExportBegin { cursor: Cursor(Bytes::new()), change_ordinal: None, filtered: false, projected: false }), r(1), r(2), ExportRecord::End(ExportEnd { count: 2 })]
     };
     // 400 `invalid-parameter`, NOT 405/501. `import` is an offered primitive; what is unoffered
     // is a MODE of it. This asserted `not_implemented` until it was caught that it conflated an

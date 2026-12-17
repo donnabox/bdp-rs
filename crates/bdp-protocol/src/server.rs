@@ -29,6 +29,7 @@ pub struct Server<S: BdpScope> {
     /// The scope's public base URL (e.g. "http://127.0.0.1:PORT"). When set, `create` emits an
     /// ABSOLUTE `Location`; absent, a relative one.
     public_base: Option<String>,
+    replays: std::sync::Mutex<std::collections::HashMap<[u8;32], Option<p::RawJson>>>,
     cuts: std::sync::Mutex<std::collections::VecDeque<ReadCut>>,
     /// Exports cut by `limit`, indexed by the serial their cursors carry.
     cut_exports: std::sync::Mutex<Vec<std::sync::Arc<CutExport>>>,
@@ -69,7 +70,7 @@ struct CutExport {
 
 impl<S: BdpScope> Server<S> {
     pub fn new(scope: S) -> Self {
-        Self { scope, public_base: None, cuts: Default::default(), cut_exports: Default::default() }
+        Self { scope, replays: Default::default(), public_base: None, cuts: Default::default(), cut_exports: Default::default() }
     }
 
     /// Set the scope's public base URL so `create` can emit an absolute `Location`.
@@ -128,6 +129,7 @@ impl<S: BdpScope> Server<S> {
 
         let method = req.method().as_str().to_string();
         let raw_path = req.uri().path().to_string();
+        let req_query_count = req.uri().query().unwrap_or_default().split('&').filter(|p| !p.is_empty()).count();
         let query = req.uri().query().map(crate::http::parse_query).unwrap_or_default();
         let headers: Vec<(String, String)> = req
             .headers()
@@ -136,8 +138,10 @@ impl<S: BdpScope> Server<S> {
             .collect();
         let body = req.into_body().collect().await.map(|b| b.to_bytes().to_vec()).unwrap_or_default();
 
-        let resp = self
-            .handle(HttpRequest {
+        let duplicate = matches!(method.as_str(), "POST" | "PUT" | "PATCH" | "DELETE") && req_query_count > query.len();
+        let resp = if duplicate {
+            bad_param("query", "duplicate write parameter")
+        } else { self.handle(HttpRequest {
                 method,
                 path: crate::http::pct_decode(&raw_path),
                 raw_path,
@@ -145,7 +149,7 @@ impl<S: BdpScope> Server<S> {
                 headers,
                 body,
             })
-            .await;
+            .await };
 
         let mut out = hyper::Response::builder().status(resp.status);
         for (k, v) in &resp.headers {
@@ -166,7 +170,22 @@ impl<S: BdpScope> Server<S> {
     /// Route one request and encode the outcome. Routing goes through `route::parse` on the RAW
     /// path, because the action fence is matched pre-decode.
     pub async fn handle(&self, req: HttpRequest) -> HttpResponse {
-        match crate::route::parse(&req.method, &req.raw_path) {
+        let mut response = self.route(req).await;
+        let cause = response.header_value("BDP-Transaction").map(str::to_owned).unwrap_or_else(mint_call_id);
+        response.headers.push(("BDP-Cause".into(),cause));
+        response
+    }
+
+    async fn route(&self, req: HttpRequest) -> HttpResponse {
+        let route = crate::route::parse(&req.method, &req.raw_path);
+        if matches!(route, Route::Create | Route::Put(_) | Route::Patch(_) | Route::Delete(_)) {
+            if let Some(header) = req.header("bdp-provenance") {
+                if !serde_json::from_str(header).is_ok_and(|v| caller_provenance(&v)) {
+                    return bad_param("BDP-Provenance", "expected caller provenance");
+                }
+            }
+        }
+        match route {
             // ---- the discovery floor ----
             Route::ServiceDescriptor => self.do_descriptor(&req),
             Route::Capabilities => self.do_capabilities(&req),
@@ -234,8 +253,7 @@ impl<S: BdpScope> Server<S> {
     /// WHAT THIS BINDING DOES NOT DO, each filed `bdpbridge` rather than guessed:
     ///   * 201 for an operation that `creates` — the binding cannot see the Operation's
     ///     declaration, so success is always 200 (gastownhall/bdp#679).
-    ///   * idempotency replay — `idempotencyKey` is required and passed to the scope inside the
-    ///     `Request`; collapsing a retry onto its first effect is not done here (gastownhall/bdp#681).
+    ///   * Replay is durable for PostgreSQL and filesystem writes and process-local for volatile scopes.
     ///   * `canceled` has no aligned status in core for a SYNC reply; it is answered 200
     ///     (gastownhall/bdp#680).
     ///   * `callId`/`cause`/`transaction` come from the scope's `CallReply` when it reports them (a
@@ -259,24 +277,97 @@ impl<S: BdpScope> Server<S> {
         let Some(obj) = body.as_object() else {
             return malformed("call body must be a `Request` object");
         };
-        if !obj.get("arguments").is_some_and(|a| a.is_array()) {
-            return malformed("`Request.arguments` is required and must be an array");
-        }
+        if let Err(e) = p::named_arguments(&req.body) { return problem_response(&e); }
         if !obj.get("idempotencyKey").is_some_and(|k| k.is_string()) {
             return malformed("`Request.idempotencyKey` is required and must be a string");
         }
-        // Core has no asynchronous call. One asked for anyway is refused: running it
-        // synchronously would hand the caller something it did not ask for. `async: false` is
-        // what older clients send, and means what happens.
-        if obj.get("async").and_then(serde_json::Value::as_bool) == Some(true)
-            || req.query.get("mode").is_some_and(|m| m != "sync")
-        {
-            return problem_response(&p::BdpError::InvalidParameter {
-                param: "mode".into(),
-                detail: "this service has no asynchronous call".into(),
-            });
+        for (field, value) in obj {
+            let valid = match field.as_str() {
+                "arguments" => true, // already checked with duplicate detection
+                "idempotencyKey" => value.as_str().is_some_and(valid_key),
+                "causedBy" | "calledBy" => value.is_string(),
+                "metadata" => value.is_object(),
+                "provenance" => caller_provenance(value),
+                _ => false,
+            };
+            if !valid { return bad_param(field, "invalid or unknown Request field"); }
         }
-        let caused_by = obj.get("causedBy").and_then(serde_json::Value::as_str).map(str::to_string);
+        if req.query.get("mode").is_some_and(|m| m != "sync") {
+            return bad_param("mode", "this service has no asynchronous call");
+        }
+        // A forwarding scope leaves reservation to the service that owns the effects.
+        // Canonical operation names ensure aliases cannot evade the same reservation.
+        if !is_reflect && !self.scope.forwards_calls() {
+            let declared = self.scope.operations();
+            let name = op.trim_matches('/');
+            let unsafe_op = declared.iter().find(|d| d.call_address().trim_matches('/') == name)
+                .filter(|d| d.safe != Some(true)).map(|d| d.call_address());
+            if let Some(address) = unsafe_op {
+                return self.once(req, &address, &body).await;
+            }
+            if let Some(member @ ("stdlib/create" | "stdlib/update" | "stdlib/delete")) = crate::stdlib::served(op) {
+                if crate::stdlib::supported(member, &self.scope.capabilities()) {
+                    if let Err(fault) = crate::stdlib::validate_write(member, &self.scope_base(req), &req.body) {
+                        return problem_response(&fault.0);
+                    }
+                    return self.once(req, &crate::stdlib::address(member), &body).await;
+                }
+            }
+        }
+        self.dispatch_call(req, op, &body).await
+    }
+
+    /// A reservation must precede dispatch. If a writer disappears between the two
+    /// durable steps, a subsequent request cannot safely decide to run the operation.
+    async fn once(&self, req: &HttpRequest, op: &str, body: &serde_json::Value) -> HttpResponse {
+        use sha2::{Digest, Sha256};
+        use p::CallReservation::*;
+        #[derive(serde::Serialize, serde::Deserialize)]
+        struct SavedReply {
+            fingerprint: [u8;32],
+            status: u16,
+            headers: Vec<(String,String)>,
+            body: String,
+        }
+        let identity = (op, &body["idempotencyKey"], req.header("authorization"), req.header("cookie"));
+        let key: [u8; 32] = Sha256::digest(serde_json::to_vec(&identity).unwrap()).into();
+        let fingerprint: [u8;32] = Sha256::digest(serde_json::to_vec(&(&body["arguments"], &body["provenance"])).unwrap()).into();
+        let pending = || problem_response(&p::BdpError::Backend("Prior call has no recorded outcome; inspect its effects before retrying".into()));
+        let prior = match self.scope.reserve_call(&key).await {
+            Err(e) => return problem_response(&e),
+            Ok(Existing(previous)) => Some(previous),
+            Ok(Reserved) => None,
+            Ok(Volatile) => {
+                use std::collections::hash_map::Entry;
+                match self.replays.lock().unwrap().entry(key) {
+                    Entry::Occupied(entry) => Some(entry.get().clone()),
+                    Entry::Vacant(entry) => { entry.insert(None); None }
+                }
+            }
+        };
+        if let Some(slot) = prior {
+            let Some(record) = slot else { return pending() };
+            let Ok(saved) = serde_json::from_slice::<SavedReply>(&record.0) else { return pending() };
+            if saved.fingerprint != fingerprint {
+                return bad_param("idempotencyKey", "already used with different arguments or provenance");
+            }
+            return HttpResponse { status: saved.status, headers: saved.headers, body: saved.body.into_bytes() };
+        }
+        let result = self.dispatch_call(req, op, body).await;
+        let saved = SavedReply {
+            fingerprint, status: result.status, headers: result.headers.clone(),
+            body: String::from_utf8(result.body.clone()).expect("call response is JSON"),
+        };
+        let record = p::RawJson(serde_json::to_vec(&saved).unwrap().into());
+        if let Err(e) = self.scope.finish_call(&key, record.clone()).await { return problem_response(&e); }
+        if let Some(slot) = self.replays.lock().unwrap().get_mut(&key) { *slot = Some(record); }
+        result
+    }
+
+    async fn dispatch_call(&self, req: &HttpRequest, op: &str, body: &serde_json::Value) -> HttpResponse {
+        let is_reflect = op.trim_matches('/') == crate::reflect::REFLECT_OP;
+        let caused_by = body.get("causedBy").and_then(serde_json::Value::as_str).map(str::to_string);
+
 
         let reply = if let Some(member) =
             crate::stdlib::served(op)
@@ -294,9 +385,7 @@ impl<S: BdpScope> Server<S> {
                 if self.scope.forwards_calls() {
                     // Let the upstream log its own dispatch. The scope was resolved above.
                     let mut forwarded = body.clone();
-                    for arg in forwarded["arguments"].as_array_mut().unwrap() {
-                        if arg["name"] == "scope" { arg["value"] = serde_json::Value::Null; }
-                    }
+                    forwarded["arguments"].as_object_mut().unwrap().remove("scope");
                     let bytes = serde_json::to_vec(&forwarded).unwrap();
                     return match self.scope_call(&crate::stdlib::address(member), &bytes).await {
                         Ok(reply) => self.reply(reply, caused_by),
@@ -794,6 +883,11 @@ impl<S: BdpScope> Server<S> {
                 return bad_param("importId", &window_missing);
             }
         }
+        for key in req.query.keys() {
+            if !matches!(key.as_str(),"dedup"|"allowStale"|"dryRun"|"idRoot"|"importId"|"fromOrdinal") {
+                return bad_param(key, "unknown import parameter");
+            }
+        }
         let strategy = match crate::wire::import_strategy_from_query(&req.query) {
             Ok(st) => st,
             Err(e) => return bad_param("strategy", &e),
@@ -912,6 +1006,11 @@ impl<S: BdpScope> Server<S> {
     /// `reject_unsupported_selector` already answered 400, so the two layers disagreed on the
     /// same request.
     async fn do_export(&self, req: &HttpRequest) -> HttpResponse {
+        for key in req.query.keys() {
+            if !matches!(key.as_str(), "where" | "select" | "revisions" | "after" | "limit") {
+                return bad_param(key, "unsupported export parameter");
+            }
+        }
         let filter = match self.filter_param(req, "where") {
             Ok(f) => f.unwrap_or_default(),
             Err(resp) => return resp,
@@ -1302,6 +1401,9 @@ impl<S: BdpScope> Server<S> {
         // addressed to another -- a client error reported as success. `rev` inside it is ignored
         // either way: guards ride the request line, so a round-tripped `rev` is never a silent
         // `If-Match`.
+        if body.requested_id.is_some() {
+            return bad_param("requestedId", "a proposed identity is only valid for create");
+        }
         if let Some(body_id) = &body.id {
             if body_id.id != id {
                 return malformed(&format!(
@@ -1357,7 +1459,10 @@ impl<S: BdpScope> Server<S> {
         };
         let target = resource_id_from(id, None);
         let patch = p::JsonPatch(p::RawJson(bytes::Bytes::copy_from_slice(&req.body)));
-        match self.scope.patch(target, patch, guards).await {
+        match self.scope.patch(target.clone(), patch, guards).await {
+            Err(p::BdpError::Unprocessable(reason)) if reason.ends_with("\"test\" failed") || reason.ends_with("\"test\" target does not exist") => {
+                problem_response(&p::BdpError::PreconditionFailed { id: target, detail: reason })
+            }
             Ok(res) if res.not_implemented => not_offered("patch is not implemented by this scope"),
             Ok(res) => write_ok(&res),
             Err(e) => problem_response(&e),
@@ -1367,6 +1472,15 @@ impl<S: BdpScope> Server<S> {
     /// `DELETE /{id}` — no body; the guard rides the request line. Returns the tombstone `Rev` as a
     /// minimal self-describing object, not a raw JSON string.
     async fn do_delete(&self, req: &HttpRequest, id: &str) -> HttpResponse {
+        // No primitive here can preview or cascade. Never downgrade either to a real delete.
+        for (key, value) in &req.query {
+            match (key.as_str(), value.as_str()) {
+                ("precondition", _) | ("dryRun" | "cascade", "false") => {}
+                ("dryRun" | "cascade", "true") => return bad_param(key, "not offered by this scope"),
+                ("dryRun" | "cascade", _) => return bad_param(key, "expected true or false"),
+                _ => return bad_param(key, "unknown delete parameter"),
+            }
+        }
         // `delete` IS part of the alias mechanism, so it goes through the same guard rather than
         // being left open. Ruled 2026-12-01: "sys/aliases was a namespace we specifically SUPPORT
         // create/put/delete on to create, delete, or update aliases." core.lumen#Alias agrees —
@@ -1617,15 +1731,14 @@ fn guards_from(req: &HttpRequest, is_put: bool, base: &str) -> Result<p::Guards,
     if let Some(v) = req.header("if-match") {
         let v = v.trim();
         if v == "*" {
-            return Err(bad_param("If-Match", "`If-Match: *` is not a BDP guard; use a quoted revision"));
-        }
-        if !(v.starts_with('"') && v.ends_with('"') && v.len() >= 2) {
+            g.if_present = true;
+        } else if !(v.starts_with('"') && v.ends_with('"') && v.len() >= 2) {
             return Err(bad_param(
                 "If-Match",
                 "the revision guard must be a double-quoted strong entity-tag, e.g. If-Match: \"rev-3\"",
             ));
         }
-        g.if_revision = Some(p::Rev(std::sync::Arc::from(v.trim_matches('"'))));
+        if !g.if_present { g.if_revision = Some(p::Rev(std::sync::Arc::from(v.trim_matches('"')))); }
     }
 
     // `If-None-Match: *` — create-if-absent, and ONLY that form.
@@ -1637,10 +1750,7 @@ fn guards_from(req: &HttpRequest, is_put: bool, base: &str) -> Result<p::Guards,
             ));
         }
         if !is_put {
-            return Err(bad_param(
-                "If-None-Match",
-                "create-if-absent is a `put` guard; this operation must not carry it",
-            ));
+            return Err(malformed("If-None-Match is only valid on put"));
         }
         g.if_absent = true;
     }
@@ -1806,10 +1916,6 @@ pub(crate) enum WriteVerb {
 /// is conformant to it. The core.lumen MATERIALIZATION of the general rule — and where each
 /// intrinsic's verb set lives — extends the ruling past its words and so awaits an explicit ruling;
 /// the behaviour here is the same under either statement, which is why nothing is held on it.
-/// THE `bdp` ARM IS CURRENTLY UNREACHABLE, measured: `PUT /bdp/x` answers `404`
-/// `resource-not-found` from fixed routing before any write handler is entered, so this function
-/// never sees it. It is kept as defence in depth against a routing change and is NOT evidence that
-/// writes under `bdp/` are guarded here — the `sys` arm is the one the tests exercise.
 fn reserved_root_write_refusal(
     id: &str,
     verb: WriteVerb,
@@ -1876,7 +1982,7 @@ fn malformed(detail: &str) -> HttpResponse {
 ///
 /// Closedness is about whether Core defines the NAME at all, not whether a writer may SET it: a
 /// defined-but-read-only member is answered separately (refused on `create`, ignored on `put`), and
-/// `requestedId` is read by `create` and ignored by `put`.
+/// `requestedId` is read by `create` and refused by `put`.
 const DEFINED_WRITE_BODY_MEMBERS: [&str; 10] = [
     "id", "authority", "type", "body", "metadata", "provenance", "createdAt", "storageClass",
     "retired", "requestedId",
@@ -1934,6 +2040,28 @@ fn reject_undefined_envelope_members(raw: &[u8]) -> Option<HttpResponse> {
         }
     }
     None
+}
+
+fn caller_provenance(value: &serde_json::Value) -> bool {
+    let Some(obj) = value.as_object() else { return false };
+    obj.iter().all(|(name, v)| match name.as_str() {
+        "metadata" => v.is_object(),
+        "message" => v.is_string(),
+        "principals" => v.as_array().is_some_and(|items| items.iter().all(|item| {
+            let Some(fields) = item.as_object() else { return false };
+            fields.contains_key("id") && fields.iter().all(|(key, val)| match key.as_str() {
+                "id" => val.as_str().is_some_and(|s| !s.chars().any(char::is_whitespace) && url::Url::parse(s).is_ok()),
+                "displayName" => val.is_string(),
+                "roles" => val.as_array().is_some_and(|a| a.iter().all(|r| r.is_string())),
+                _ => false,
+            })
+        })),
+        _ => false,
+    })
+}
+
+fn valid_key(key: &str) -> bool {
+    (1..=256).contains(&key.len()) && key.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
 }
 
 fn bad_param(name: &str, detail: &str) -> HttpResponse {

@@ -145,14 +145,9 @@ fn matrix() -> Vec<Probe> {
         pb("PUT", "/sys/anything", Some("application/json"), r#"{"type":"issue","body":{}}"#,
            400, Some("invalid-parameter"),
            "not alias-specific — the reserved root is what is guarded"),
-        // 404, NOT my guard's 400 — observed, and I had it wrong. `/bdp/*` is FIXED ROUTING
-        // (static artifacts only), so it answers before any write handler is entered and the
-        // guard's `bdp` arm never runs. Frozen as observed. The arm stays as defence in depth
-        // against a routing change, and is labelled at its definition as currently unreachable so
-        // nobody reads it as covered.
         pb("PUT", "/bdp/x", Some("application/json"), r#"{"type":"issue","body":{}}"#,
-           404, Some("resource-not-found"),
-           "`bdp` is reached by fixed routing, which 404s before the reserved-root guard runs"),
+           400, Some("invalid-parameter"),
+           "writes under bdp reach the reserved-root guard"),
         pb("POST", "/-/create", Some("application/json"),
            r#"{"type":"issue","body":{},"requestedId":{"kind":"exact","value":"sys/foo"}}"#,
            400, Some("invalid-parameter"),

@@ -52,7 +52,7 @@ async fn get_json(host: &str, target: &str) -> Value {
     serde_json::from_slice(&resp.body).unwrap()
 }
 
-const REQ: &str = r#"{"arguments":[{"name":"a","value":1}],"idempotencyKey":"k1"}"#;
+const REQ: &str = r#"{"arguments":{"a":1},"idempotencyKey":"k1"}"#;
 
 fn request(v: Value) -> p::Request {
     p::Request(p::RawJson(Bytes::from(serde_json::to_vec(&v).unwrap())))
@@ -110,14 +110,14 @@ async fn the_wire_answers_each_outcome_arm_at_cores_aligned_status() {
         let (_, v) = post(
             &h,
             "/echo/x/-/call",
-            r#"{"arguments":[],"idempotencyKey":"k2","causedBy":"cause-from-caller"}"#,
+            r#"{"arguments":{},"idempotencyKey":"k2","causedBy":"cause-from-caller"}"#,
         )
         .await;
         assert_eq!(v["cause"], "cause-from-caller");
 
         // Two calls, two callIds.
         let (_, a) = post(&h, "/echo/x/-/call", REQ).await;
-        let (_, b) = post(&h, "/echo/x/-/call", REQ).await;
+        let (_, b) = post(&h, "/echo/x/-/call", &REQ.replace("k1", "k3")).await;
         assert_ne!(a["callId"], b["callId"]);
     })
     .await;
@@ -126,7 +126,7 @@ async fn the_wire_answers_each_outcome_arm_at_cores_aligned_status() {
 #[tokio::test]
 async fn a_pre_dispatch_failure_is_a_bare_problem_with_no_outcome() {
     with_server(EchoScope, |h| async move {
-        let cases: [(&str, &str, u16, &str); 6] = [
+        let cases: [(&str, &str, u16, &str); 9] = [
             // the scope's own Err — an operation it does not have
             ("/nope/x/-/call", REQ, 404, "resource-not-found"),
             // not JSON / not an object
@@ -134,9 +134,12 @@ async fn a_pre_dispatch_failure_is_a_bare_problem_with_no_outcome() {
             ("/echo/x/-/call", "[]", 400, "malformed-request"),
             // core.lumen#Request: `arguments` and `idempotencyKey` are REQUIRED
             ("/echo/x/-/call", r#"{"idempotencyKey":"k"}"#, 400, "malformed-request"),
-            ("/echo/x/-/call", r#"{"arguments":[]}"#, 400, "malformed-request"),
+            ("/echo/x/-/call", r#"{"arguments":{}}"#, 400, "malformed-request"),
+            ("/echo/x/-/call", r#"{"arguments":[],"idempotencyKey":"k"}"#, 400, "malformed-request"),
+            ("/echo/x/-/call", r#"{"arguments":{"id":1,"\u0069d":2},"idempotencyKey":"k"}"#, 400, "malformed-request"),
+            ("/echo/x/-/call", r#"{"arguments":{},"arguments":{},"idempotencyKey":"k"}"#, 400, "malformed-request"),
             // core.lumen#CallCaps: async asked of a scope advertising `async: false`
-            ("/echo/x/-/call", r#"{"arguments":[],"idempotencyKey":"k","async":true}"#, 400, "invalid-parameter"),
+            ("/echo/x/-/call", r#"{"arguments":{},"idempotencyKey":"k","async":true}"#, 400, "invalid-parameter"),
         ];
         for (target, body, want_st, want_code) in cases {
             let (st, v) = post(&h, target, body).await;
@@ -182,7 +185,7 @@ async fn remote_scope_round_trips_every_arm() {
             remote.capabilities().iter().any(|c| matches!(c, p::PrimitiveCapabilities::Call(_))),
             "RemoteScope re-advertises the call it forwards"
         );
-        let sent = json!({"arguments":[{"name":"a","value":1}],"idempotencyKey":"k1"});
+        let sent = json!({"arguments":{"a":1},"idempotencyKey":"k1"});
 
         let r = remote.call(&op("echo/x"), request(sent.clone())).await.unwrap();
         let reply = r.value.unwrap();
@@ -221,7 +224,7 @@ async fn remote_scope_round_trips_every_arm() {
             Err(p::BdpError::Upstream { status: 404, code: "resource-not-found", .. }) => {}
             other => panic!("expected a bare 404 Problem, got {other:?}"),
         }
-        match remote.call(&op("echo/x"), request(json!({"arguments":[]}))).await {
+        match remote.call(&op("echo/x"), request(json!({"arguments":{}}))).await {
             Err(p::BdpError::Upstream { status: 400, code: "malformed-request", .. }) => {}
             other => panic!("expected a bare 400 Problem, got {other:?}"),
         }
@@ -239,7 +242,7 @@ async fn remote_scope_maps_an_unresolvable_call_op_to_not_found() {
         // `BdpError::Upstream`, preserving the status and Core code verbatim — an answer, not the
         // not-implemented signal (core.lumen#call dispatch rule).
         let remote = RemoteScope::connect(h).await.expect("connect");
-        let r = remote.call(&op("echo/x"), request(json!({"arguments":[],"idempotencyKey":"k"}))).await;
+        let r = remote.call(&op("echo/x"), request(json!({"arguments":{},"idempotencyKey":"k"}))).await;
         assert!(
             matches!(r, Err(p::BdpError::Upstream { status: 404, code: "resource-not-found", .. })),
             "unresolvable call op must fault 404 resource-not-found, got {r:?}"
@@ -282,7 +285,7 @@ async fn a_v0_fault_keeps_its_v0_member_through_serve_and_remote_scope() {
     let scope = bdp_v0::V0Scope::new(&bd).expect("V0Scope");
     with_server(scope, |h| async move {
         // On the wire: the Reply's fault carries `v0` verbatim.
-        let body = r#"{"arguments":[{"name":"id","value":"bd-zzz"}],"idempotencyKey":"k"}"#;
+        let body = r#"{"arguments":{"id":"bd-zzz"},"idempotencyKey":"k"}"#;
         let (st, v) = post(&h, "/sys/packages/asbuilt/getIssue/-/call", body).await;
         assert_eq!(st, 404, "{v}");
         assert_eq!(v["outcome"]["kind"], "fault", "{v}");
@@ -293,7 +296,7 @@ async fn a_v0_fault_keeps_its_v0_member_through_serve_and_remote_scope() {
         // Through RemoteScope: still there.
         let remote = RemoteScope::connect(h).await.expect("connect");
         let r = remote
-            .call(&op("sys/packages/asbuilt/getIssue"), request(json!({"arguments":[{"name":"id","value":"bd-zzz"}],"idempotencyKey":"k"})))
+            .call(&op("sys/packages/asbuilt/getIssue"), request(json!({"arguments":{"id":"bd-zzz"},"idempotencyKey":"k"})))
             .await
             .expect("dispatched");
         match r.value.unwrap().outcome {
@@ -318,8 +321,90 @@ async fn remote_scope_does_not_rebuild_a_non_core_code_as_upstream() {
         vec![p::PrimitiveCapabilities::Call(p::CallCaps {})],
         EchoScope.scope_capabilities(),
     );
-    match remote.call(&op("x"), request(json!({"arguments":[],"idempotencyKey":"k"}))).await {
+    match remote.call(&op("x"), request(json!({"arguments":{},"idempotencyKey":"k"}))).await {
         Err(p::BdpError::Backend(m)) => assert!(m.contains("callable-not-found"), "{m}"),
         other => panic!("expected Backend, got {other:?}"),
     }
+}
+
+#[tokio::test]
+async fn caller_cannot_supply_service_provenance_or_malformed_correlation() {
+    with_server(EchoScope, |h| async move {
+        let path = "/sys/packages/stdlib/reflect/-/call";
+        for invalid in [
+            json!({"provenance":{"committedAt":"2020-03-01T00:00:00Z"}}),
+            json!({"provenance":{"principals":[{"id":"urn:test","basis":"writer-supplied"}]}}),
+            json!({"provenance":{"principals":[{"id":"urn:test","authority":"urn:service"}]}}),
+            json!({"provenance":{"principals":[{"id":"relative"}]}}),
+            json!({"provenance":{"principals":[{"id":"urn:test","roles":[42]}]}}),
+            json!({"idempotencyKey":""}), json!({"idempotencyKey":"a".repeat(257)}),
+            json!({"idempotencyKey":"a.b"}), json!({"calledBy":42}), json!({"causedBy":null}),
+            json!({"metadata":[]}), json!({"extra":true}),
+        ] {
+            let mut body = json!({"arguments":{},"idempotencyKey":"t"});
+            body.as_object_mut().unwrap().extend(invalid.as_object().unwrap().clone());
+            let (status, v) = post(&h, path, &body.to_string()).await;
+            assert_eq!((status, v["code"].as_str()), (400, Some("invalid-parameter")), "{body}: {v}");
+        }
+        let valid = json!({"arguments":{},"idempotencyKey":"k_1-2","metadata":{"extra":true},
+            "provenance":{"principals":[{"id":"urn:test","roles":["initiator"]}],"message":"test"}});
+        assert_eq!(post(&h, path, &valid.to_string()).await.0, 200);
+    }).await;
+}
+
+#[tokio::test]
+async fn retried_unsafe_call_reuses_one_outcome() {
+    with_server(InMemScope::new("retry"), |h| async move {
+        let path = "/sys/packages/stdlib/create/-/call";
+        let body = r#"{"arguments":{"type":"note","body":{"n":1}},"idempotencyKey":"retry"}"#;
+        let first = post(&h, path, body).await;
+        assert_eq!(first.1["outcome"]["kind"],"success","{first:?}");
+        let reordered = r#"{"arguments":{"body":{"n":1},"type":"note"},"idempotencyKey":"retry"}"#;
+        assert_eq!(post(&h, "/stdlib/create/-/call", reordered).await, first);
+        assert_eq!(post(&h, path, &body.replace("note","other")).await.0,400);
+        let count = post(&h,"/stdlib/count/-/call",r#"{"arguments":{},"idempotencyKey":"count"}"#).await;
+        assert_eq!(count.1["outcome"]["value"]["total"],1);
+    }).await;
+}
+
+#[tokio::test]
+async fn v0_comment_retry_reaches_the_upstream_once() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let scope = bdp_v0::V0Scope::new(&format!("http://{}",listener.local_addr().unwrap())).unwrap();
+    let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = count.clone();
+    tokio::spawn(async move {
+        while let Ok((mut s,_))=listener.accept().await {
+            use tokio::io::{AsyncBufReadExt, BufReader};
+            let mut request = BufReader::new(&mut s);
+            let mut line = String::new();
+            request.read_line(&mut line).await.unwrap();
+            assert!(line.starts_with("POST "));
+            let mut length = None;
+            loop {
+                line.clear();
+                assert_ne!(request.read_line(&mut line).await.unwrap(), 0);
+                if line == "\r\n" { break; }
+                if let Some((name, value)) = line.split_once(':') {
+                    if name.eq_ignore_ascii_case("content-length") {
+                        length = Some(value.trim().parse::<usize>().unwrap());
+                    }
+                }
+            }
+            let mut payload = vec![0; length.unwrap()];
+            request.read_exact(&mut payload).await.unwrap();
+            assert!(!payload.is_empty());
+            seen.fetch_add(1,std::sync::atomic::Ordering::SeqCst);
+            s.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}").await.unwrap();
+        }
+    });
+    with_server(scope,|h| async move {
+        let path="/sys/packages/asbuilt/addComment/-/call";
+        let body=r#"{"arguments":{"id":"one","text":"test","author":"test"},"idempotencyKey":"comment"}"#;
+        let first=post(&h,path,body).await;
+        assert_eq!(first.0,200,"{first:?}");
+        assert_eq!(post(&h,path,body).await,first);
+        assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst),1);
+    }).await;
 }

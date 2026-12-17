@@ -111,15 +111,15 @@ fn pre_dispatch_refusals() {
 fn request_parsing() {
     let req = |v: serde_json::Value| Request(RawJson(Bytes::from(serde_json::to_vec(&v).unwrap())));
     let got = parse_request(&req(json!({
-        "arguments": [ { "name": "id", "value": "xx-1" } ], "async": false, "idempotencyKey": "k"
+        "arguments": {"id":"xx-1" }, "async": false, "idempotencyKey": "k"
     })))
     .unwrap();
     assert_eq!(got, args(&[("id", json!("xx-1"))]));
     assert!(matches!(
-        parse_request(&req(json!({ "arguments": [], "async": true }))),
+        parse_request(&req(json!({ "arguments": {}, "async": true }))),
         Err(BdpError::InvalidParameter { .. })
     ));
-    assert!(matches!(parse_request(&req(json!({ "arguments": {} }))), Err(BdpError::Unprocessable(_))));
+    assert!(matches!(parse_request(&req(json!({ "arguments": ["bad"] }))), Err(BdpError::Unprocessable(_))));
 }
 
 // ---- S3 --------------------------------------------------------------------------------------
@@ -272,7 +272,7 @@ fn op_id(path: &str) -> ResourceId {
 async fn round_trip_success() {
     let (base, seen) = stub(200, br#"{"id":"xx-foo","title":"Hello"}"#).await;
     let s = V0Scope::new(&base).unwrap();
-    let res = s.call(&op_id("sys/packages/asbuilt/getIssue"), call_req(json!([{ "name": "id", "value": "xx-foo" }]))).await.unwrap();
+    let res = s.call(&op_id("sys/packages/asbuilt/getIssue"), call_req(json!({"id":"xx-foo" }))).await.unwrap();
     match res.value.unwrap().outcome {
         Outcome::Ok(CallValue::Reply(r)) => assert_eq!(&r.0 .0[..], br#"{"id":"xx-foo","title":"Hello"}"#),
         other => panic!("{other:?}"),
@@ -286,9 +286,7 @@ async fn round_trip_body_post() {
     let (base, seen) = stub(200, br#"{"id":"xx-1"}"#).await;
     let s = V0Scope::new(&base).unwrap();
     let res = s
-        .call(&op_id("sys/packages/asbuilt/createIssue"), call_req(json!([
-            { "name": "actor", "value": "me" }, { "name": "title", "value": "Hello" }
-        ])))
+        .call(&op_id("sys/packages/asbuilt/createIssue"), call_req(json!({"actor":"me","title":"Hello"})))
         .await
         .unwrap();
     assert!(matches!(res.value.unwrap().outcome, Outcome::Ok(_)));
@@ -302,7 +300,7 @@ async fn round_trip_body_post() {
 async fn round_trip_not_found_is_fault() {
     let (base, _) = stub(404, br#"{"status":404,"title":"Not Found","code":"not_found","request_id":"r"}"#).await;
     let s = V0Scope::new(&base).unwrap();
-    let res = s.call(&op_id("sys/packages/asbuilt/getIssue"), call_req(json!([{ "name": "id", "value": "nope" }]))).await.unwrap();
+    let res = s.call(&op_id("sys/packages/asbuilt/getIssue"), call_req(json!({"id":"nope" }))).await.unwrap();
     match res.value.unwrap().outcome {
         Outcome::Fault(BdpError::Upstream { status: 404, code: "resource-not-found", extensions, .. }) => {
             let v: serde_json::Value = serde_json::from_slice(&extensions.0).unwrap();
@@ -316,7 +314,7 @@ async fn round_trip_not_found_is_fault() {
 async fn unknown_and_streaming_operations_are_pre_dispatch_404() {
     let s = V0Scope::new("http://127.0.0.1:9").unwrap();
     for path in ["sys/packages/asbuilt/nope", "sys/packages/asbuilt/watchEvents", "getIssue", "v0/getIssue"] {
-        assert!(matches!(s.call(&op_id(path), call_req(json!([]))).await, Err(BdpError::NotFound(_))), "{path}");
+        assert!(matches!(s.call(&op_id(path), call_req(json!({}))).await, Err(BdpError::NotFound(_))), "{path}");
     }
 }
 
@@ -324,6 +322,6 @@ async fn unknown_and_streaming_operations_are_pre_dispatch_404() {
 async fn unreachable_service_is_a_fault_not_a_bare_problem() {
     // Port 9 (discard) is closed on loopback here; the request was dispatched and could not land.
     let s = V0Scope::new("http://127.0.0.1:9").unwrap();
-    let res = s.call(&op_id("sys/packages/asbuilt/getContext"), call_req(json!([]))).await.unwrap();
+    let res = s.call(&op_id("sys/packages/asbuilt/getContext"), call_req(json!({}))).await.unwrap();
     assert!(matches!(res.value.unwrap().outcome, Outcome::Fault(BdpError::Backend(_))));
 }

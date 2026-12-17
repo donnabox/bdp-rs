@@ -300,25 +300,17 @@ impl Catalog {
 
 /// Answer one reflect call over `scope_ops` (the scope's [`p::BdpScope::operations`]). `request`
 /// is the raw `Request` body; the caller has already checked it is an object with an `arguments`
-/// array. `Err` is pre-dispatch (a bare Problem); `Ok` always settles `success`.
+/// object. `Err` is pre-dispatch (a bare Problem); `Ok` always settles `success`.
 pub fn answer(
     scope_ops: &[p::OperationDecl],
     scope_types: &[p::TypeDecl],
     request: &[u8],
 ) -> Result<p::Outcome<p::CallValue, p::Refusal>, p::BdpError> {
-    let body: serde_json::Value =
-        serde_json::from_slice(request).map_err(|e| bad("arguments", format!("call body is not JSON: {e}")))?;
-    let args = body.get("arguments").and_then(serde_json::Value::as_array).cloned().unwrap_or_default();
+    let args = p::named_arguments(request)?;
     let mut member_type: Option<String> = None;
     let mut authority: Option<(String, Option<String>)> = None;
-    let mut seen: Vec<String> = Vec::new();
-    for a in &args {
-        let name = a.get("name").and_then(serde_json::Value::as_str).unwrap_or_default();
-        let value = a.get("value").cloned().unwrap_or(serde_json::Value::Null);
-        if seen.iter().any(|s| s == name) {
-            return Err(bad(name, "given more than once"));
-        }
-        seen.push(name.to_string());
+    for (key, value) in args {
+        let name = key.as_str();
         match name {
             ARG_MEMBER_TYPE => match value.as_str() {
                 Some(t @ ("type" | "operation")) => member_type = Some(t.to_string()),
@@ -395,7 +387,7 @@ mod tests {
 
     #[test]
     fn reflect_is_a_whole_operation_bead_under_stdlib() {
-        let got = items(answer(&[], &[], &req(serde_json::json!([]))).unwrap());
+        let got = items(answer(&[], &[], &req(serde_json::json!({}))).unwrap());
         assert_eq!(got.len(), 1);
         assert_eq!(got[0]["id"]["id"], REFLECT_OP);
         assert_eq!(got[0]["type"], "operation");
@@ -433,7 +425,7 @@ mod tests {
 
     #[test]
     fn stub_members_follow_reflect_in_order_and_unknown_markers_are_absent() {
-        let got = items(answer(&stub(), &[], &req(serde_json::json!([{"name": "memberType", "value": "operation"}]))).unwrap());
+        let got = items(answer(&stub(), &[], &req(serde_json::json!({"memberType":"operation"}))).unwrap());
         assert_eq!(names(&got), ["reflect", "x/one", "two"]);
         assert_eq!(got[1]["id"]["id"], "sys/packages/-/x/one", "the local binding by default");
         assert!(got[1].get("metadata").is_none(), "no bag declared, none served: {}", got[1]);
@@ -458,7 +450,7 @@ mod tests {
             })
         );
         // Absent memberType = all three kinds = the same operations here.
-        assert_eq!(items(answer(&stub(), &[], &req(serde_json::json!([]))).unwrap()), got);
+        assert_eq!(items(answer(&stub(), &[], &req(serde_json::json!({}))).unwrap()), got);
     }
 
     fn a_type() -> p::TypeDecl {
@@ -490,7 +482,7 @@ mod tests {
             address: Some("pkg/go".into()),
             ..Default::default()
         };
-        let got = items(answer(&[op], &[], &req(serde_json::json!([{"name": "memberType", "value": "operation"}]))).unwrap());
+        let got = items(answer(&[op], &[], &req(serde_json::json!({"memberType":"operation"}))).unwrap());
         assert_eq!(got[1]["id"]["id"], "pkg/go");
         assert_eq!(got[1]["metadata"], serde_json::json!({"extern": {"cli": {"aliases": ["/went"]}}, "other": "kept"}));
         assert_eq!(got[1]["body"]["about"], "Go.");
@@ -505,7 +497,7 @@ mod tests {
 
     #[test]
     fn types_are_whole_beadtype_beads_after_the_operations() {
-        let got = items(answer(&stub(), &[a_type()], &req(serde_json::json!([]))).unwrap());
+        let got = items(answer(&stub(), &[a_type()], &req(serde_json::json!({}))).unwrap());
         assert_eq!(names(&got), ["reflect", "x/one", "two", "pkg/Thing"]);
         let t = &got[3];
         assert_eq!(t["type"], "beadtype");
@@ -514,10 +506,10 @@ mod tests {
         assert_eq!(t["body"]["about"], "A thing.");
         assert_eq!(t["body"]["supertypes"], serde_json::json!([]));
         assert_eq!(t["body"]["bodySchema"]["properties"][0]["metadata"], serde_json::json!({"extern": {"cli": {"short": "n"}}}));
-        let only = items(answer(&stub(), &[a_type()], &req(serde_json::json!([{"name": "memberType", "value": "type"}]))).unwrap());
+        let only = items(answer(&stub(), &[a_type()], &req(serde_json::json!({"memberType":"type"}))).unwrap());
         assert_eq!(names(&only), ["pkg/Thing"]);
         let by_authority = items(
-            answer(&stub(), &[a_type()], &req(serde_json::json!([{"name": "authority", "value": "https://example.test/a"}]))).unwrap(),
+            answer(&stub(), &[a_type()], &req(serde_json::json!({"authority":"https://example.test/a"}))).unwrap(),
         );
         assert_eq!(names(&by_authority), ["x/one", "pkg/Thing"]);
     }
@@ -525,7 +517,7 @@ mod tests {
     #[test]
     fn type_is_empty_without_types() {
         for t in ["type"] {
-            let got = items(answer(&stub(), &[], &req(serde_json::json!([{"name": "memberType", "value": t}]))).unwrap());
+            let got = items(answer(&stub(), &[], &req(serde_json::json!({"memberType":t}))).unwrap());
             assert!(got.is_empty(), "{t}: {got:?}");
         }
     }
@@ -537,7 +529,7 @@ mod tests {
             serde_json::json!({"scope": "uri", "id": "https://example.test/b"}),
             serde_json::json!({"scope": "uri", "id": "https://example.test/b", "rev": "r2"}),
         ] {
-            let got = items(answer(&stub(), &[], &req(serde_json::json!([{"name": "authority", "value": a}]))).unwrap());
+            let got = items(answer(&stub(), &[], &req(serde_json::json!({"authority":a}))).unwrap());
             assert_eq!(names(&got), ["two"], "{a}");
         }
         // A pinned rev that does not match, and an authority no member has: nothing.
@@ -545,37 +537,31 @@ mod tests {
             serde_json::json!({"scope": "uri", "id": "https://example.test/b", "rev": "r1"}),
             serde_json::json!("https://example.test/none"),
         ] {
-            let got = items(answer(&stub(), &[], &req(serde_json::json!([{"name": "authority", "value": a}]))).unwrap());
+            let got = items(answer(&stub(), &[], &req(serde_json::json!({"authority":a}))).unwrap());
             assert!(got.is_empty(), "{a}: {got:?}");
         }
         let got = items(
-            answer(&stub(), &[], &req(serde_json::json!([{"name": "authority", "value": STDLIB_AUTHORITY_URL}]))).unwrap(),
+            answer(&stub(), &[], &req(serde_json::json!({"authority":STDLIB_AUTHORITY_URL}))).unwrap(),
         );
         assert_eq!(names(&got), ["reflect"]);
     }
 
     #[test]
     fn a_scope_cannot_list_reflect_twice() {
-        let got = items(answer(&[reflect_decl()], &[], &req(serde_json::json!([]))).unwrap());
+        let got = items(answer(&[reflect_decl()], &[], &req(serde_json::json!({}))).unwrap());
         assert_eq!(got.len(), 1);
     }
 
     #[test]
     fn every_other_input_is_a_pre_dispatch_invalid_parameter() {
         for (args, param) in [
-            (serde_json::json!([{"name": "memberType", "value": "bogus"}]), "memberType"),
-            (serde_json::json!([{"name": "memberType", "value": 1}]), "memberType"),
-            (
-                serde_json::json!([
-                    {"name": "memberType", "value": "operation"},
-                    {"name": "memberType", "value": "operation"}
-                ]),
-                "memberType",
-            ),
-            (serde_json::json!([{"name": "authority", "value": 7}]), "authority"),
-            (serde_json::json!([{"name": "authority", "value": {"scope": "uri"}}]), "authority"),
+            (serde_json::json!({"memberType":"bogus"}), "memberType"),
+            (serde_json::json!({"memberType":1}), "memberType"),
+
+            (serde_json::json!({"authority":7}), "authority"),
+            (serde_json::json!({"authority":{"scope": "uri"}}), "authority"),
             // The earlier provisional spelling is not an alias.
-            (serde_json::json!([{"name": "member-type", "value": "operation"}]), "member-type"),
+            (serde_json::json!({"member-type":"operation"}), "member-type"),
         ] {
             match answer(&[], &[], &req(args.clone())) {
                 Err(p::BdpError::InvalidParameter { param: got, .. }) => assert_eq!(got, param, "{args}"),

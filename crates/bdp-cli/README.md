@@ -264,7 +264,10 @@ Protocol faults in the 4xx range exit `4`. Other failures exit `5`. Today `apply
   payload-less arms without saying how that lowers to JSON; the generated schema says a bare string,
   a live deployment emits `{"kind":"intrinsic"}`. This client emits the string and accepts either,
   pending a ruling.
-- The CLI accepts integer priority bounds such as `--priority-min 1`. The
-  reflected integer schema supplies no alias for `P1`.
-- Use `--output-mode json` for JSON output. The `bd` printing options
-  `--json --long` are outside the reflected signature.
+- The proposed package fixture supplies `metadata.bdp.integerPrefix` for
+  priority properties and parameters. Servers that omit this local extension
+  accept only numeric input such as `--priority-min 1`. When present, `P1`
+  and `1` bind to the same integer.
+- Projected commands accept `--json` and `--long` for the full JSON value
+  when those names are free. An operation's own flags take precedence.
+  Use `--output-mode json` for the global spelling.

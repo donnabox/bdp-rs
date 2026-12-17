@@ -156,7 +156,8 @@ pub fn parse_query(q: &str) -> HashMap<String, String> {
             Some((k, v)) => (k, v),
             None => (pair, ""),
         };
-        m.insert(pct_decode(k), pct_decode(v));
+        // URLSearchParams uses form encoding. A literal plus is encoded as %2B.
+        m.insert(pct_decode(&k.replace('+', " ")), pct_decode(&v.replace('+', " ")));
     }
     m
 }

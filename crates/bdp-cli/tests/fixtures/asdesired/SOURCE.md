@@ -4,7 +4,7 @@ Inputs to `tests/project.rs` (donnabox/bdp-rs#51). Regenerate rather than edit.
 
 | file | from | how |
 |---|---|---|
-| `members.json` | gastownhall/bdp `91789a66d6733bd6d9cd85dac7bff139205b062e`: `specs/generated/callables/{proposed,issue}.callables.json` and `specs/generated/schema/*.schema.json` | `python3 -I scripts/asdesired-fixture/gen.py <bdp checkout> 91789a66d6733bd6d9cd85dac7bff139205b062e crates/bdp-cli/tests/fixtures/asdesired` |
+| `members.json` | gastownhall/bdp `334454a4fbece71f7b3c6ec14532acecd91de4b7`: `specs/generated/callables/{proposed,issue}.callables.json` and `specs/generated/schema/*.schema.json` | `python3 -I scripts/asdesired-fixture/gen.py <bdp checkout> 334454a4fbece71f7b3c6ec14532acecd91de4b7 crates/bdp-cli/tests/fixtures/asdesired` |
 | `cases.jsonl` | donnabox/beads `0b2b2451f8f00e6eb6f20e544422704031ed0ce8` (built against #871 @ `d7dfb716`, 93 cases; kebab type paths): `scripts/stage2-audit/asdesired-cli/cases.jsonl` | copied verbatim |
 
 `members.json` is what `stdlib/reflect` would answer for the proposed package: whole member

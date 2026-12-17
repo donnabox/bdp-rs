@@ -78,7 +78,7 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
     let mode = <OutputMode as clap::ValueEnum>::from_str(output.as_deref().unwrap_or("text"), false)
         .map_err(|_| bdp_cli::project::Refusal("--output-mode expects text, json or raw".into()))?;
     let Backend::Remote(remote) = open_store(&target).await? else { unreachable!() };
-    let members = invoke(mode, &remote, bdp_protocol::reflect::REFLECT_OP, Vec::new(), None).await?;
+    let members = invoke(mode, &remote, bdp_protocol::reflect::REFLECT_OP, Default::default(), None).await?;
     if !surface && words == ["reflect"] {
         print_read(&members, mode)?;
         return Ok(None);
@@ -129,7 +129,11 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
         println!("{}", catalog.help(&words[..i])?);
     } else {
         let call = catalog.parse(&words)?;
-        let arguments = call.arguments.into_iter().map(|(name,value)| json!({"name":name,"value":value})).collect();
+        if call.json_output && output.is_some() && mode != OutputMode::Json {
+            return Err(Refusal("--json conflicts with the selected --output-mode".into()).into());
+        }
+        let mode = if call.json_output || (call.long_output && output.is_none()) { OutputMode::Json } else { mode };
+        let arguments = call.arguments;
         let value = invoke(mode, &remote, &call.address, arguments, principal.as_deref()).await?;
         print_read(&value, mode)?;
     }
@@ -151,7 +155,7 @@ fn print_help_text(text: &str) -> Result<()> {
 }
 
 /// The projected surface prints the result value. Raw call retains the complete envelope.
-async fn invoke(mode: OutputMode, scope: &impl BdpScope, op: &str, arguments: Vec<Value>, principal: Option<&str>) -> Result<Value> {
+async fn invoke(mode: OutputMode, scope: &impl BdpScope, op: &str, arguments: serde_json::Map<String, Value>, principal: Option<&str>) -> Result<Value> {
     let mut req = json!({"arguments":arguments,"idempotencyKey":new_idempotency_key()});
     if let Some(id) = principal {
         req["provenance"] = json!({"principals": [{"id": id}]});

@@ -230,6 +230,7 @@ dependencies = [
 name = "bdp-fs"
 version = "0.0.0"
 dependencies = [
+ "base64 0.23.1",
  "bdp-jsonpatch",
  "bdp-primitives",
  "bytes",
@@ -277,6 +278,8 @@ name = "bdp-primitives"
 version = "0.0.0"
 dependencies = [
  "bytes",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -296,6 +299,7 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
+ "sha2",
  "tokio",
  "url",
 ]

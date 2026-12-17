@@ -247,6 +247,7 @@ fn target_for(id: &p::Id, rev: Option<&p::Rev>) -> String {
 /// Returns `(extra headers, query suffix)`.
 fn guards_onto_request(guards: &p::Guards) -> (Vec<(String, String)>, String) {
     let mut headers = Vec::new();
+    if guards.if_present { headers.push(("if-match".into(), "*".into())); }
     if let Some(rev) = &guards.if_revision {
         // A double-quoted STRONG entity-tag, so this is a conformant ETag check.
         headers.push(("if-match".into(), format!("\"{}\"", rev.0)));

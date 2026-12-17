@@ -390,6 +390,7 @@ impl<S: BdpScope> Ctx<'_, S> {
     /// delete (the dependency pass has not settled which are generic), so there are never
     /// dependents to retire and `retired` is the target alone.
     pub async fn delete(&self, a: args::Delete) -> Result<Value, Fault> {
+        if a.cascade == Some(true) { return Err(Fault::param("cascade", "not offered by this scope")); }
         if a.if_revision.is_some() && a.refs.len() != 1 {
             return Err(Fault::param("ifRevision", "only with a single ref"));
         }

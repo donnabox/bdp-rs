@@ -428,7 +428,7 @@ async fn check_catalog(http: &reqwest::Client, base: &str, schema: &Value, repor
     let response = http.post(format!("{base}/sys/packages/stdlib/reflect/-/call"))
         .header("content-type", "application/json")
         .header("accept", "application/json")
-        .body(r#"{"arguments":[],"idempotencyKey":"crosscheck-reflect"}"#)
+        .body(r#"{"arguments":{},"idempotencyKey":"crosscheck-reflect"}"#)
         .send().await.map_err(|e| e.to_string())?;
     if response.status().as_u16() == 404 {
         report.skipped.push(("call".into(), "stdlib/reflect unavailable".into()));

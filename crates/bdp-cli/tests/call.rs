@@ -76,7 +76,7 @@ fn bdp_call_round_trips_through_serve_and_connect() {
     assert!(v["callId"].is_string(), "the Reply carries a callId: {v}");
     assert!(v["cause"].is_string(), "the Reply carries a cause: {v}");
     assert_eq!(v["outcome"]["value"]["operation"], "echo/x");
-    assert_eq!(v["outcome"]["value"]["request"]["arguments"], json!([{ "name": "a", "value": 1 }]));
+    assert_eq!(v["outcome"]["value"]["request"]["arguments"], json!({"a":1 }));
     assert_eq!(v["outcome"]["value"]["request"]["idempotencyKey"], "k-1");
 
     // #677: `--arg` is text however it looks; `--arg-json` is the value it spells.
@@ -85,11 +85,7 @@ fn bdp_call_round_trips_through_serve_and_connect() {
     let v = stdout_json(&o);
     assert_eq!(
         v["outcome"]["value"]["request"]["arguments"],
-        json!([
-            { "name": "title", "value": "true" },
-            { "name": "n", "value": "1" },
-            { "name": "dry", "value": true },
-        ]),
+        json!({"title":"true","n":"1","dry":true}),
         "{v}"
     );
 

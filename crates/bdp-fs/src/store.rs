@@ -287,7 +287,7 @@ impl Inner {
     // Writes — the atomic write-set
     // -------------------------------------------------------------------------
 
-    pub fn commit(&mut self, writes: &[Write]) -> Result<Vec<CommittedWrite>, BdpError> {
+    pub fn commit(&mut self, writes: &[Write]) -> Result<(Vec<CommittedWrite>, Option<Transaction>), BdpError> {
         // Stage against a snapshot so later writes observe earlier ones, and nothing hits disk
         // until the whole set validates (all-or-nothing on validation failure).
         let mut staged: HashMap<String, Option<StoredRep>> = HashMap::new(); // Some=upsert, None=delete
@@ -365,10 +365,8 @@ impl Inner {
 
         // Record this whole write-set as ONE git commit (one transaction = one commit). History is
         // git's; `changes()` reads it back. A write-set that changed nothing on disk makes no commit.
-        if self.git {
-            self.git_commit(&committed_ids)?;
-        }
-        Ok(results)
+        let transaction = if self.git { self.git_commit(&committed_ids)? } else { None };
+        Ok((results, transaction))
     }
 
     /// Drop every relationship row structurally bound to a just-deleted id. The relationship
@@ -412,7 +410,7 @@ impl Inner {
         current: Option<&StoredRep>,
         guards: &Guards,
     ) -> Result<(), BdpError> {
-        if guards.if_revision.is_some() {
+        if guards.if_present || guards.if_revision.is_some() {
             // An advertised-false write guard on an offered primitive: the caller drops the
             // `If-Match` header, and no smaller request succeeds, so 400 `invalid-parameter` and
             // not 422 (ea2495c6 + ae703386, PR #460). NOTE the naming gap: the capability
@@ -692,12 +690,12 @@ impl Inner {
     /// Commit the just-persisted write-set as ONE git commit, scoped to this scope's `resources/`
     /// pathspec (so scopes sharing a root don't sweep each other's staged files — the same lesson
     /// as the cleanroom checkout). A write-set that changed nothing on disk makes no commit.
-    fn git_commit(&self, ids: &[String]) -> Result<(), BdpError> {
+    fn git_commit(&self, ids: &[String]) -> Result<Option<Transaction>, BdpError> {
         let rel = self.rel.as_str();
         git_capture(&self.root, &["add", "-A", "--", rel])?;
         // Nothing staged under our scope dir => the apply didn't change disk => no commit.
         if git_succeeds(&self.root, &["diff", "--cached", "--quiet", "--", rel]) {
-            return Ok(());
+            return Ok(None);
         }
         let mut msg = String::from("apply:");
         for id in ids {
@@ -719,7 +717,8 @@ impl Inner {
             args.push(rel);
         }
         git_capture(&self.root, &args)?;
-        Ok(())
+        let sha = git_capture(&self.root, &["rev-parse", "HEAD"])?;
+        Ok(Some(Transaction(String::from_utf8_lossy(&sha).trim().into())))
     }
 
     // The frame file is a sibling of resources. Each boundary has a distinct Git
@@ -891,7 +890,7 @@ impl Inner {
                 op,
                 content: None,
                 transaction: Transaction(sha.into()),
-                cause: None,
+                cause: Some(Cause(sha.into())),
                 caused_by: None,
                 provenance: Some(Provenance {
                     principals: vec![],
@@ -919,7 +918,7 @@ impl Inner {
             op,
             content: Some(ChangeContent::Full { representation: resource_of(&rep, &self.scope) }),
             transaction: Transaction(sha.into()),
-            cause: None,
+            cause: Some(Cause(sha.into())),
             caused_by: None,
             provenance: None,
         })

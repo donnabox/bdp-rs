@@ -662,6 +662,8 @@ pub struct Guards {
     /// `ifRevision` → `If-Match: "<Rev>"` (a strong entity-tag, RFC 9110 §8.8.3). Optimistic
     /// concurrency: a stale value makes NO change and faults `RevisionMismatch` (412).
     pub if_revision: Option<Rev>,
+    /// If-Match: * requires a live resource.
+    pub if_present: bool,
     /// `ifAbsent` → `If-None-Match: *`. Create-if-absent: the write applies only if nothing is
     /// there, else faults `IdentityTaken` (409 — the same code as a `create` collision, so a client
     /// has ONE id-taken handler). `put` only.
@@ -684,7 +686,7 @@ impl Guards {
     }
     /// True when no guard is set (the unguarded write path).
     pub fn is_empty(&self) -> bool {
-        self.if_revision.is_none() && !self.if_absent && self.precondition.is_none()
+        !self.if_present && self.if_revision.is_none() && !self.if_absent && self.precondition.is_none()
     }
 }
 
@@ -902,6 +904,14 @@ impl CallReply {
     }
 }
 
+/// A durable reservation is created before an unsafe call can have effects.
+/// Empty records signal an interrupted dispatch and must never cause a retry.
+pub enum CallReservation {
+    Volatile,
+    Reserved,
+    Existing(Option<RawJson>),
+}
+
 /// One line of an export: begin marker, resource record, or end marker (JSONL framing).
 #[derive(Clone, Debug)]
 pub enum ExportRecord {
@@ -1060,6 +1070,8 @@ pub fn export_projection(
 
 #[derive(Clone, Debug)]
 pub struct ExportBegin {
+    /// Last position included in the snapshot, including call boundaries.
+    pub change_ordinal: Option<u64>,
     pub cursor: Cursor,
     /// `where` narrowed the resource set; every record is still a whole resource.
     pub filtered: bool,
@@ -1125,6 +1137,12 @@ impl ExportRecord {
             return Err(format!(
                 "ExportEnd declares {declared} record(s) but the stream carries {present}"
             ));
+        }
+        if !matches!(records.first(), Some(Self::Begin(_))) {
+            return Err("missing opening ExportBegin".into());
+        }
+        if records[1..records.len()-1].iter().any(|r| !matches!(r, Self::Record(_))) {
+            return Err("unexpected framing inside export".into());
         }
         Ok(declared)
     }
@@ -2026,6 +2044,15 @@ pub trait BdpScope: Send + Sync {
     // vestigial, because a method nobody implements and nobody probes looks exactly like a method
     // that is merely unadvertised.
 
+    /// Scopes with durable state can persist the replay barrier alongside that state.
+    async fn reserve_call(&self, _key: &[u8; 32]) -> Result<CallReservation, BdpError> {
+        Ok(CallReservation::Volatile)
+    }
+
+    async fn finish_call(&self, _key: &[u8; 32], _result: RawJson) -> Result<(), BdpError> {
+        Ok(())
+    }
+
     /// Bindings append the boundaries of dispatched unsafe operations here.
     /// Scopes without a change log have no frame storage.
     async fn append_call_frame(&self, _fields: RawJson) -> Result<(), BdpError> { Ok(()) }
@@ -2242,7 +2269,7 @@ mod tests {
     use super::*;
 
     fn begin() -> ExportRecord {
-        ExportRecord::Begin(ExportBegin { cursor: Cursor(Bytes::from_static(b"cut-1")), filtered: false, projected: false })
+        ExportRecord::Begin(ExportBegin { change_ordinal: None, cursor: Cursor(Bytes::from_static(b"cut-1")), filtered: false, projected: false })
     }
 
     fn end(count: u64) -> ExportRecord {
@@ -2268,8 +2295,9 @@ mod tests {
         assert_eq!(ExportRecord::check_terminated(&[begin(), record(), end(1)]), Ok(1));
         // No records is legal: an export of an empty scope still carries its terminator.
         assert_eq!(ExportRecord::check_terminated(&[begin(), end(0)]), Ok(0));
-        // The begin line is not what this check is about, so a stream without one still passes.
-        assert_eq!(ExportRecord::check_terminated(&[record(), end(1)]), Ok(1));
+        assert!(ExportRecord::check_terminated(&[record(), end(1)]).is_err());
+        assert!(ExportRecord::check_terminated(&[begin(), begin(), end(0)]).is_err());
+        assert!(ExportRecord::check_terminated(&[begin(), end(0), end(0)]).is_err());
     }
 
     #[test]
@@ -2424,7 +2452,7 @@ mod tests {
     #[test]
     fn restore_refuses_a_projected_stream_and_accepts_a_filtered_one() {
         let begin = |filtered, projected| {
-            vec![ExportRecord::Begin(ExportBegin {
+            vec![ExportRecord::Begin(ExportBegin { change_ordinal: None,
                 cursor: Cursor(Bytes::from_static(b"cut-1")),
                 filtered,
                 projected,
@@ -2466,4 +2494,38 @@ mod tests {
             "a scope advertising a selector must not have one refused for it"
         );
     }
+}
+
+/// RC6 Request.arguments. Decode before a generic JSON map can discard repeated keys.
+pub fn named_arguments(bytes: &[u8]) -> Result<serde_json::Map<String, serde_json::Value>, BdpError> {
+    use serde::{de, Deserialize};
+    type Args = serde_json::Map<String, serde_json::Value>;
+    struct Names;
+    impl<'de> de::Visitor<'de> for Names {
+        type Value = Args;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a named argument object")
+        }
+        fn visit_map<A: de::MapAccess<'de>>(self, mut input: A) -> Result<Args, A::Error> {
+            let mut args = Args::new();
+            while let Some(key) = input.next_key::<String>()? {
+                if args.contains_key(&key) {
+                    return Err(de::Error::custom("duplicate argument name"));
+                }
+                args.insert(key, input.next_value()?);
+            }
+            Ok(args)
+        }
+    }
+    fn decode<'de, D: de::Deserializer<'de>>(d: D) -> Result<Args, D::Error> {
+        d.deserialize_map(Names)
+    }
+    #[derive(Deserialize)]
+    struct Envelope {
+        #[serde(deserialize_with = "decode")]
+        arguments: Args,
+    }
+    serde_json::from_slice::<Envelope>(bytes)
+        .map(|v| v.arguments)
+        .map_err(|e| BdpError::Unprocessable(e.to_string()))
 }

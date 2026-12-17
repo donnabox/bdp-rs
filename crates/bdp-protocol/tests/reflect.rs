@@ -41,7 +41,7 @@ async fn post(host: &str, target: &str, body: &str) -> (u16, Value) {
 }
 
 const REFLECT: &str = "/sys/packages/stdlib/reflect/-/call";
-const OPS: &str = r#"{"arguments":[{"name":"memberType","value":"operation"}],"idempotencyKey":"k1"}"#;
+const OPS: &str = r#"{"arguments":{"memberType":"operation"},"idempotencyKey":"k1"}"#;
 
 /// A v0 scope pointed at a port nothing listens on: reflect must answer WITHOUT reaching bd.
 fn v0() -> bdp_v0::V0Scope {
@@ -123,11 +123,11 @@ async fn reflect_over_v0_lists_every_callable_v0_operation_after_itself() {
         assert!(create["body"].get("safe").is_none(), "a POST's safety is unknown, so absent: {create}");
 
         // The authority filter, as the bare URL a CLI `--arg` sends: the v0 members only.
-        let body = json!({"arguments":[{"name":"authority","value":bdp_v0::V0_AUTHORITY_URL}],"idempotencyKey":"k2"});
+        let body = json!({"arguments":{"authority":bdp_v0::V0_AUTHORITY_URL},"idempotencyKey":"k2"});
         let (_, v) = post(&h, REFLECT, &body.to_string()).await;
         assert_eq!(v["outcome"]["value"].as_array().unwrap().len(), 45, "{v}");
         // No arguments at all = every member type = the same 46 on a call-only scope.
-        let (_, v) = post(&h, REFLECT, r#"{"arguments":[],"idempotencyKey":"k3"}"#).await;
+        let (_, v) = post(&h, REFLECT, r#"{"arguments":{},"idempotencyKey":"k3"}"#).await;
         assert_eq!(v["outcome"]["value"].as_array().unwrap().len(), 46, "{v}");
     })
     .await;
@@ -137,21 +137,21 @@ async fn reflect_over_v0_lists_every_callable_v0_operation_after_itself() {
 async fn reflect_type_is_empty_and_bad_input_is_refused_pre_dispatch() {
     with_server(v0(), |h| async move {
         for t in ["type"] {
-            let body = format!(r#"{{"arguments":[{{"name":"memberType","value":"{t}"}}],"idempotencyKey":"k1"}}"#);
+            let body = format!(r#"{{"arguments":{{"memberType":"{t}"}},"idempotencyKey":"k1"}}"#);
             let (st, v) = post(&h, REFLECT, &body).await;
             assert_eq!((st, &v["outcome"]["value"]), (200, &json!([])), "{t}: {v}");
         }
         for body in [
-            r#"{"arguments":[{"name":"memberType","value":"channel"}],"idempotencyKey":"k1"}"#,
-            r#"{"arguments":[{"name":"member-type","value":"operation"}],"idempotencyKey":"k1"}"#,
-            r#"{"arguments":[{"name":"authority","value":7}],"idempotencyKey":"k1"}"#,
+            r#"{"arguments":{"memberType":"channel"},"idempotencyKey":"k1"}"#,
+            r#"{"arguments":{"member-type":"operation"},"idempotencyKey":"k1"}"#,
+            r#"{"arguments":{"authority":7},"idempotencyKey":"k1"}"#,
         ] {
             let (st, v) = post(&h, REFLECT, body).await;
             assert_eq!((st, v["code"].as_str()), (400, Some("invalid-parameter")), "{body}: {v}");
             assert!(v.get("outcome").is_none(), "a bare Problem carries no Outcome: {v}");
         }
         // The Request is still checked like any call's.
-        let (st, v) = post(&h, REFLECT, r#"{"arguments":[]}"#).await;
+        let (st, v) = post(&h, REFLECT, r#"{"arguments":{}}"#).await;
         assert_eq!((st, v["code"].as_str()), (400, Some("malformed-request")), "{v}");
         let (st, v) = post(&h, &format!("{REFLECT}?mode=async"), OPS).await;
         assert_eq!((st, v["code"].as_str()), (400, Some("invalid-parameter")), "{v}");
@@ -196,7 +196,7 @@ async fn reflect_over_v0_never_contacts_the_upstream() {
         assert_eq!(v["outcome"]["value"].as_array().unwrap().len(), 46, "{v}");
 
         // The control: anything that DOES reach bd fails on this port.
-        let (st, v) = post(&h, "/sys/packages/asbuilt/health/-/call", r#"{"arguments":[],"idempotencyKey":"k2"}"#).await;
+        let (st, v) = post(&h, "/sys/packages/asbuilt/health/-/call", r#"{"arguments":{},"idempotencyKey":"k2"}"#).await;
         assert_eq!(v["outcome"]["kind"], "fault", "health must fail on a closed port: {st} {v}");
         assert_eq!(v["outcome"]["problem"]["code"], "temporarily-unavailable", "{v}");
     })

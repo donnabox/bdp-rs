@@ -221,6 +221,10 @@ def operation(c):
                 pmeta.setdefault("bdp", {}).setdefault("property", pairs[p["name"]])
         if p["type"] in ("Scope", "FieldPath", "[ FieldPath ]", "[ SortKey ]"):
             pmeta["lumen"] = {"type": p["type"]}
+        # The package documents P0-P4. Publish the accepted prefix explicitly
+        # so clients can use it without guessing from an integer range.
+        if p["type"] == "Priority":
+            pmeta.setdefault("bdp", {})["integerPrefix"] = "P"
         if pcli or pmeta:
             d["metadata"] = {**pmeta, **(meta(pcli) or {})}
         if p.get("about"):
@@ -249,6 +253,8 @@ def beadtype(pack, t, supertypes, metadata):
         p = {"name": name, "type": from_json_schema(ps, "issue"), "required": name in required}
         if name in hints:
             p["metadata"] = meta(hints[name])
+        if pack == "issue" and name == "priority":
+            p.setdefault("metadata", {}).setdefault("bdp", {})["integerPrefix"] = "P"
         props.append(p)
     path = f"{pack}/{t['type']}"
     body = {"memberName": path, "bodySchema": {"kind": "record", "properties": props, "open": False},

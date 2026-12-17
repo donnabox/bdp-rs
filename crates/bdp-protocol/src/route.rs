@@ -105,7 +105,7 @@ pub fn parse(method: &str, raw_path: &str) -> Route {
         _ => {}
     }
     // `/bdp/*` holds static artifacts only — nothing else under it is a resource.
-    if p == "bdp" || p.starts_with("bdp/") {
+    if method == "GET" && (p == "bdp" || p.starts_with("bdp/")) {
         return Route::Unroutable;
     }
 

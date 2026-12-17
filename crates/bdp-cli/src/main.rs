@@ -22,7 +22,7 @@ use bdp_protocol::wire;
 struct Cli {
     /// The target scope, by URI. ONE flag for any scope: an HTTP(S) service by URL
     /// (`http(s)://host[/prefix]`), or a local backend driven in-process by the `rust:` scheme
-    /// (`rust:inmem:` | `rust:fs:<path>` | `rust:pg[:<conn>]`). The two are isomorphic — the same
+    /// (`rust:inmem:` | `rust:git:<repo>` | `rust:fs:<path>` | `rust:pg[:<conn>]`). The two are isomorphic — the same
     /// `BdpScope` trait, the same answers — so the scheme is the only thing that differs. BDP
     /// addresses scopes, not transports; a served scope and a local one are both scopes.
     #[arg(long, global = true)]
@@ -160,6 +160,7 @@ async fn run_connect(mode: OutputMode, url: Option<String>, show: bool, clear: b
         .with_context(|| format!("{target} does not answer as a BDP scope, so it was not remembered"))?;
     let (ops, scope) = match &backend {
         Backend::InMem(s) => (s.capabilities().len(), s.scope_capabilities()),
+        Backend::Git(s) => (s.capabilities().len(), s.scope_capabilities()),
         Backend::Fs(s) => (s.capabilities().len(), s.scope_capabilities()),
         Backend::Pg(s) => (s.capabilities().len(), s.scope_capabilities()),
         Backend::Remote(s) => (s.capabilities().len(), s.scope_capabilities()),
@@ -209,6 +210,7 @@ struct GuardArgs {
 impl GuardArgs {
     fn to_guards(&self) -> Result<p::Guards> {
         Ok(p::Guards {
+            if_present: false,
             if_revision: self.if_revision.clone().map(rev_of),
             if_absent: self.if_absent,
             precondition: match &self.precondition {
@@ -229,7 +231,7 @@ enum Cmd {
     /// non-BDP URL fails HERE, once, rather than on every later command.
     Connect {
         /// The scope URI: a service (`https://host[/prefix]`) or a local backend
-        /// (`rust:inmem:` | `rust:fs:<path>` | `rust:pg[:<conn>]`).
+        /// (`rust:inmem:` | `rust:git:<repo>` | `rust:fs:<path>` | `rust:pg[:<conn>]`).
         uri: Option<String>,
         /// Print the remembered scope instead of setting one. (`bdp connect` with no argument
         /// does the same — §1.)
@@ -489,6 +491,7 @@ enum AliasCmd {
 
 enum Backend {
     InMem(bdp_inmem::InMemScope),
+    Git(bdp_fs::GitScope),
     Fs(bdp_fs::FsScope),
     Pg(bdp_postgres::PgScope),
     Remote(bdp_protocol::RemoteScope),
@@ -512,6 +515,7 @@ async fn open_store(spec: &str) -> Result<Backend> {
     };
     match kind {
         "inmem" => Ok(Backend::InMem(bdp_inmem::InMemScope::new(rest.unwrap_or("bdp")))),
+        "git" => Ok(Backend::Git(bdp_fs::GitScope::open(PathBuf::from(rest.unwrap_or("."))).map_err(be)?)),
         "fs" => {
             let path = rest.unwrap_or("./bdp-store");
             Ok(Backend::Fs(bdp_fs::FsScope::open(PathBuf::from(path), p::Scope::This).map_err(be)?))
@@ -533,7 +537,7 @@ async fn open_store(spec: &str) -> Result<Backend> {
             Ok(Backend::V0(bdp_v0::V0Scope::new(url).map_err(be)?))
         }
         other => Err(anyhow!(
-            "unknown backend '{other}' (expected rust:inmem: | rust:fs:<path> | rust:pg[:<conn>] \
+            "unknown backend '{other}' (expected rust:inmem: | rust:git:<repo>` | `rust:fs:<path> | rust:pg[:<conn>] \
              | rust:v0:<bd-serve-url> for a local store, or http(s)://<host> for a service)"
         )),
     }
@@ -596,6 +600,7 @@ async fn run() -> Result<()> {
         let base = base_url.as_deref();
         return match backend {
             Backend::InMem(s) => serve(s, &bind, base).await,
+            Backend::Git(s) => serve(s, &bind, base).await,
             Backend::Fs(s) => serve(s, &bind, base).await,
             Backend::Pg(s) => serve(s, &bind, base).await,
             // Serving a remote store makes this a proxy. It works — `RemoteScope` is a `BdpScope`
@@ -609,6 +614,7 @@ async fn run() -> Result<()> {
     // same trait" claim, demonstrated rather than asserted.
     match backend {
         Backend::InMem(s) => run_cmd(&s, cli.cmd, &target, cli.output_mode).await,
+        Backend::Git(s) => run_cmd(&s, cli.cmd, &target, cli.output_mode).await,
         Backend::Fs(s) => run_cmd(&s, cli.cmd, &target, cli.output_mode).await,
         Backend::Pg(s) => run_cmd(&s, cli.cmd, &target, cli.output_mode).await,
         Backend::Remote(s) => run_cmd(&s, cli.cmd, &target, cli.output_mode).await,
@@ -1370,20 +1376,20 @@ fn render_import_ack(a: &p::ImportAck) -> serde_json::Value {
 
 /// A call's arguments. The flag says the type, so nothing is guessed from how a value looks
 /// (gastownhall/bdp#677) and the call is one request: `--arg` is a string, `--arg-json` is JSON.
-fn call_arguments(text: &[String], json: &[String]) -> Result<Vec<serde_json::Value>> {
+fn call_arguments(text: &[String], json: &[String]) -> Result<serde_json::Map<String, serde_json::Value>> {
     fn split<'a>(flag: &str, a: &'a str) -> Result<(&'a str, &'a str)> {
         a.split_once('=').ok_or_else(|| anyhow!("`{flag}` takes `name=value`, got `{a}`"))
     }
-    let mut arguments = Vec::new();
+    let mut arguments = serde_json::Map::new();
     for a in text {
         let (name, value) = split("--arg", a)?;
-        arguments.push(serde_json::json!({ "name": name, "value": value }));
+        if arguments.insert(name.into(), serde_json::Value::from(value)).is_some() { anyhow::bail!("duplicate argument {name}"); }
     }
     for a in json {
         let (name, raw) = split("--arg-json", a)?;
         let value: serde_json::Value = serde_json::from_str(raw)
             .map_err(|e| anyhow!("`--arg-json {name}`: `{raw}` is not JSON ({e})"))?;
-        arguments.push(serde_json::json!({ "name": name, "value": value }));
+        if arguments.insert(name.into(), serde_json::Value::from(value)).is_some() { anyhow::bail!("duplicate argument {name}"); }
     }
     Ok(arguments)
 }

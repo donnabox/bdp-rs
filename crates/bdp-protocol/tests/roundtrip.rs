@@ -746,6 +746,13 @@ async fn export_crosses_the_wire_as_jsonl_and_stays_whole() {
 #[tokio::test]
 async fn the_export_route_serves_jsonl_and_guards_its_query_string() {
     with_raw(|host| async move {
+        let empty = raw(&host, "GET", "/-/export", None, "").await;
+        let line = empty.body.split(|b| *b == b'\n').next().unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(line).unwrap()["changeOrdinal"], 0);
+        for key in ["sort=%5B%5D","filter=%5B%5D","request=%7B%7D","transport=json"] {
+            let r = raw(&host, "GET", &format!("/-/export?{key}"), None, "").await;
+            assert_eq!((r.status, r.code().as_str()), (400, "invalid-parameter"), "{key}");
+        }
         let r = create_proposing(&host, "x1", r#"{"type":"issue","body":{}}"#).await;
         assert_eq!(r.status, 201);
 
@@ -762,6 +769,7 @@ async fn the_export_route_serves_jsonl_and_guards_its_query_string() {
         let text = String::from_utf8(r.body).unwrap();
         let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
         assert_eq!(lines.len(), 3, "begin + one record + end: {text}");
+        assert_eq!(serde_json::from_str::<Value>(lines[0]).unwrap()["changeOrdinal"], 1);
         assert!(lines[0].contains(r#""kind":"export-begin""#), "{}", lines[0]);
         assert!(lines[0].contains(r#""scope":"#), "the begin line carries its scope: {}", lines[0]);
         assert!(lines[2].contains(r#""kind":"export-end""#), "{}", lines[2]);
@@ -1398,11 +1406,11 @@ async fn importing_over_a_retired_id_conflicts_that_record_and_loads_the_rest() 
             let r = raw(&host, "POST", &format!("/-/import{query}"), Some("application/jsonl"), &export).await;
             assert_eq!(r.status, 200, "{query}: {:?}", r.json());
             let ack = r.json();
-            assert_eq!(ack["acceptedThrough"], 3, "{ack}");
+            assert_eq!(ack["acceptedThrough"], 5, "{ack}");
             assert_eq!(ack["complete"], true, "{ack}");
-            assert_eq!(ack["results"][1]["kind"], "conflicted", "{query}: {ack}");
-            assert_eq!(ack["results"][1]["ordinal"], 2);
-            assert_eq!(ack["results"][1]["id"]["id"], "r2");
+            assert_eq!(ack["results"][2]["kind"], "conflicted", "{query}: {ack}");
+            assert_eq!(ack["results"][2]["ordinal"], 3);
+            assert_eq!(ack["results"][2]["id"]["id"], "r2");
             assert_eq!(ack["tallies"]["conflicts"].as_array().unwrap().len(), 1, "{ack}");
         }
         assert_eq!(raw(&host, "GET", "/r2", None, "").await.status, 410, "import never revives");
@@ -1680,7 +1688,7 @@ async fn import_crosses_the_wire_and_acks_each_record() {
         // THE ACK IS THE POINT, not the 200. `accepted_through` is what a resuming importer reads,
         // `complete` says the terminator was consumed, and `results` carries one fate per offered
         // record in stream order — none of which a status check can see.
-        assert_eq!(ack.accepted_through, p::Ordinal(2));
+        assert_eq!(ack.accepted_through, p::Ordinal(4));
         assert!(ack.complete, "one-shot import acks already complete");
         assert_eq!(ack.credit, 0);
         assert_eq!(ack.tallies.imported, 2);
@@ -1689,6 +1697,8 @@ async fn import_crosses_the_wire_and_acks_each_record() {
             vec![
                 p::ImportResult::Accepted { ordinal: p::Ordinal(1) },
                 p::ImportResult::Accepted { ordinal: p::Ordinal(2) },
+                p::ImportResult::Accepted { ordinal: p::Ordinal(3) },
+                p::ImportResult::Accepted { ordinal: p::Ordinal(4) },
             ]
         );
 
@@ -1728,7 +1738,7 @@ async fn a_dry_run_import_writes_nothing_and_still_acks() {
 #[tokio::test]
 async fn the_import_route_guards_its_strategy_and_its_media_type() {
     with_raw(|host| async move {
-        let stream = "{\"kind\":\"export-end\",\"count\":0}\n";
+        let stream = "{\"kind\":\"export-begin\",\"scope\":\"http://example.org\",\"cursor\":\"Yw\"}\n{\"kind\":\"export-end\",\"count\":0}\n";
 
         // An empty-but-terminated stream is a legal import.
         let r = raw(&host, "POST", "/-/import", Some("application/jsonl"), stream).await;
@@ -1971,6 +1981,7 @@ async fn a_current_state_import_of_a_tombstone_leaves_the_id_retired() {
         tomb.retired = Some(true);
         tomb.body = p::RawJson(Bytes::from_static(b"null"));
         let stream = vec![
+            p::ExportRecord::Begin(p::ExportBegin { cursor: p::Cursor(Bytes::new()), change_ordinal: None, filtered: false, projected: false }),
             p::ExportRecord::Record(rep),
             p::ExportRecord::Record(tomb),
             p::ExportRecord::End(p::ExportEnd { count: 2 }),
@@ -2034,7 +2045,7 @@ async fn a_history_stream_is_refused_422_not_501() {
 #[tokio::test]
 async fn the_import_route_follows_rc2_on_type_and_resume() {
     with_raw(|host| async move {
-        let stream = "{\"kind\":\"export-end\",\"count\":0}\n";
+        let stream = "{\"kind\":\"export-begin\",\"scope\":\"http://example.org\",\"cursor\":\"Yw\"}\n{\"kind\":\"export-end\",\"count\":0}\n";
 
         // rc2 FIXES `application/jsonl` on import's request, so an absent type is now refused —
         // it was accepted under rc1, which stated nothing. The leniency expired with the spec, not
@@ -2675,15 +2686,14 @@ async fn the_id_proposal_rides_the_body_and_both_arms_are_honoured() {
             "an unknown `kind` is a parameter fault, not `malformed-request`: {:?}", bad.json()
         );
 
-        // ...and `put` IGNORES a `requestedId` it is handed, so a body carrying one still
-        // round-trips. The URL is authoritative on `put`; the proposal is a create-time thing and
-        // faulting here would break the round-trip §472 keeps safe.
+        // A proposed identity is create-only (put-closed-input).
         let p = raw(&host, "PUT", "/prop-exact", Some("application/json"),
                     r#"{"type":"issue","body":{"n":1},"requestedId":{"kind":"exact","value":"somewhere-else"}}"#).await;
-        assert_eq!(p.status, 200, "put ignores a requestedId rather than faulting: {:?}", p.json());
+        assert_eq!(p.status, 400);
+        assert_eq!(p.code(), "invalid-parameter");
         assert_eq!(
             raw(&host, "GET", "/somewhere-else", None, "").await.status, 404,
-            "and ignoring it means it did NOT re-target the write"
+            "the refusal did not re-target the write"
         );
     })
     .await;
@@ -2946,3 +2956,65 @@ async fn an_authority_filter_compares_the_served_form() {
     .await;
 }
 
+
+#[tokio::test]
+async fn unsupported_delete_controls_never_retire_the_target() {
+    with_raw(|host| async move {
+        raw(&host,"PUT","/preview",Some("application/json"),r#"{"type":"note","body":{}}"#).await;
+        let before = raw(&host,"GET","/preview",None,"").await.json();
+        for q in ["dryRun=true","dryRun=tru","dryRun","cascade=true","cascade=1",
+                  "dryRun=true&dryRun=false","dryRun=true&%64ryRun=false","dryrun=true","revision=old"] {
+            let res = raw(&host,"DELETE",&format!("/preview?{q}"),None,"").await;
+            assert_eq!((res.status,res.code().as_str()),(400,"invalid-parameter"),"{q}");
+            let after = raw(&host,"GET","/preview",None,"").await;
+            assert_eq!(after.status,200,"{q}");
+            assert_eq!(after.json(),before,"{q}");
+        }
+        assert_eq!(raw(&host,"DELETE","/preview?dryRun=false&cascade=false",None,"").await.status,200);
+        assert_eq!(raw(&host,"GET","/preview",None,"").await.status,410);
+    }).await;
+}
+
+#[tokio::test]
+async fn malformed_import_cannot_commit_a_preview() {
+    with_raw(|host| async move {
+        let begin = r#"{"kind":"export-begin","scope":"http://example.org","cursor":"Yw"}"#;
+        let item = r#"{"id":{"id":"preview-import"},"type":"note","body":{}}"#;
+        let end = r#"{"kind":"export-end","count":1}"#;
+        let stream = format!("{begin}\n{item}\n{end}\n");
+        for (query, body) in [
+            ("?dryRun=true&dryRun=false",stream.clone()),
+            ("?dryRun=false&%64ryRun=true",stream.clone()),
+            ("?dryrun=true",stream.clone()),
+            ("",format!("{item}\n{end}\n")),
+            ("",format!("{begin}\n{stream}")),
+        ] {
+            let res = raw(&host,"POST",&format!("/-/import{query}"),Some("application/jsonl"),&body).await;
+            assert_eq!(res.status,400,"{query}: {:?}",res.json());
+            assert_eq!(raw(&host,"GET","/preview-import",None,"").await.status,404);
+        }
+        assert_eq!(raw(&host,"POST","/-/import",Some("application/jsonl"),&stream).await.status,200);
+        assert_eq!(raw(&host,"GET","/preview-import",None,"").await.status,200);
+    }).await;
+}
+
+#[tokio::test]
+async fn committed_transaction_and_cause_match_the_change() {
+    with_raw(|host| async move {
+        let payload = r#"{"type":"note","body":{"title":"two words"}}"#;
+        let headers = vec![("content-type","application/json"), ("if-match","*")];
+        assert_eq!(raw_h(&host,"PUT","/cause",headers.clone(),payload).await.status,412);
+        let put = raw(&host,"PUT","/cause",Some("application/json"),payload).await;
+        assert_eq!(put.status,200);
+        let txn = put.header("bdp-transaction").unwrap();
+        let cause = put.header("bdp-cause").unwrap();
+        let feed = raw(&host,"GET","/-/changes",None,"").await;
+        assert_eq!(feed.status,200);
+        let event: Value = serde_json::from_str(std::str::from_utf8(&feed.body).unwrap().lines().next().unwrap()).unwrap();
+        assert_eq!(event["transaction"],txn);
+        assert_eq!(event["cause"],cause);
+        let same = raw_h(&host,"PUT","/cause",headers,payload).await;
+        assert_eq!(same.status,200);
+        assert!(same.header("bdp-transaction").is_none());
+    }).await;
+}

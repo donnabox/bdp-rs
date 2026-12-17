@@ -940,7 +940,7 @@ fn import_refuses_a_truncated_stream_before_writing_anything() {
     // the half a status-only assertion would miss.
     let rep2 = rep.clone();
     let truncated = vec![
-        ExportRecord::Begin(ExportBegin { cursor: Cursor(Bytes::from_static(b"cut")), filtered: false, projected: false }),
+        ExportRecord::Begin(ExportBegin { change_ordinal: None, cursor: Cursor(Bytes::from_static(b"cut")), filtered: false, projected: false }),
         ExportRecord::Record(rep),
     ];
     match block_on(s.import(&truncated, ImportStrategy::default())) {

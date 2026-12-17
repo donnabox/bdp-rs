@@ -301,3 +301,57 @@ fn output_mode_is_global_and_defaults_to_text() {
         assert!(!run(command).trim().is_empty());
     }
 }
+
+#[test]
+fn git_committed_versions_survive_edits_deletions_and_reuse() {
+    let dir = tmp("git-history");
+    let git = |args: &[&str]| {
+        let out = Command::new("git").current_dir(&dir)
+            .args(["-c","user.name=Fixture","-c","user.email=fixture@example.org","-c","commit.gpgSign=false","-c","core.hooksPath=/dev/null"])
+            .args(args).output().unwrap();
+        assert!(out.status.success(), "{args:?}: {}",String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    };
+    git(&["init","-q"]);
+    let file = dir.join("a note.md");
+    let commit = || {
+        git(&["add","-A"]);
+        git(&["commit","-qm","fixture"]);
+        git(&["rev-parse","HEAD"])
+    };
+    std::fs::write(&file,"one").unwrap();
+    let first = commit();
+    std::fs::write(&file,"two").unwrap();
+    std::fs::write(dir.join("binary"),[255,0]).unwrap();
+    let second = commit();
+    std::fs::remove_file(&file).unwrap();
+    let deleted = commit();
+    let snapshot = bdp_fs::GitScope::open(dir.clone()).unwrap();
+    std::fs::write(&file,"new").unwrap();
+    let last = commit();
+    std::fs::write(&file,"dirty").unwrap();
+    let c = Client::connect("git-old",&serve(move ||snapshot));
+    let id = "files/a note.md";
+    let versions = c.ok("stdlib/versions",&[("ref",json!({"id":id}))]);
+    assert_eq!(versions.as_array().unwrap().len(),3,"{versions}");
+    assert_eq!(versions[0]["id"]["rev"],first);
+    assert_eq!(versions[1]["id"]["rev"],second);
+    assert_eq!(versions[2]["id"]["rev"],deleted);
+    assert_eq!(versions[2]["retired"],true);
+    assert!(versions[2]["body"].is_null());
+    let rows = c.ok("stdlib/list",&[]);
+    assert_eq!(rows.as_array().unwrap().len(),1);
+    assert_eq!(rows[0]["body"]["content"],"/wA=");
+    let c = Client::connect("git-new",&serve(move ||bdp_fs::GitScope::open(dir).unwrap()));
+    let members = c.ok("stdlib/reflect",&[]);
+    let names:Vec<_> = members.as_array().unwrap().iter().map(|m|m["body"]["memberName"].as_str().unwrap()).collect();
+    assert!(names.contains(&"git/File") && names.contains(&"stdlib/versions"));
+    assert!(!names.contains(&"stdlib/create"));
+    let found = c.ok("stdlib/show",&[("refs",json!([{"id":id},{"id":id,"rev":first}]))]);
+    assert_eq!(found["found"][0]["resource"]["id"]["rev"],last,"{found}");
+    assert_eq!(found["found"][0]["resource"]["body"]["content"],"new");
+    assert_eq!(found["found"][1]["resource"]["body"]["content"],"one");
+    let result=c.run(&["versions",id]);
+    assert!(result.status.success(),"{}",String::from_utf8_lossy(&result.stderr));
+    assert_eq!(serde_json::from_slice::<Value>(&result.stdout).unwrap().as_array().unwrap().len(),4);
+}

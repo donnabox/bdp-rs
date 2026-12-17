@@ -26,6 +26,8 @@ use std::sync::Mutex;
 use bdp_primitives::*;
 
 mod filter;
+mod git;
+pub use git::GitScope;
 mod markdown;
 mod store;
 mod util;
@@ -60,6 +62,11 @@ impl FsScope {
         Self::open(root, scope).expect("open FsScope")
     }
 
+    fn replay_path(&self, key: &[u8;32]) -> PathBuf {
+        let digest: String = key.iter().map(|byte| format!("{byte:02x}")).collect();
+        self.root.join(".bdp-replay").join(format!("scope-{}", util::encode_id(&util::scope_key(&self.scope)))).join(digest)
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(|p| p.into_inner())
     }
@@ -73,9 +80,10 @@ impl FsScope {
     /// Map a single committed write to its pinned ref. fs mints no revisions (git owns history), so
     /// the returned `ResourceId` is unpinned (`rev: None`) — the precision principle's sanctioned
     /// relaxation for a non-versioned scope; the base signature still returns a full ref.
-    fn single(cw: CommittedWrite) -> BdpResult<ResourceId> {
+    fn single(cw: CommittedWrite, transaction: Option<Transaction>) -> BdpResult<ResourceId> {
         let mut out = BdpResult::ok(cw.reference);
         out.protocol.rev = cw.rev;
+        out.protocol.transaction = transaction;
         out
     }
 }
@@ -224,8 +232,8 @@ impl BdpScope for FsScope {
         body: CreateBody,
     ) -> Result<BdpResult<ResourceId>, BdpError> {
         let mut inner = self.lock();
-        let mut results = inner.commit(&[Write::Create { requested, body }])?;
-        Ok(Self::single(results.remove(0)))
+        let (mut results, transaction) = inner.commit(&[Write::Create { requested, body }])?;
+        Ok(Self::single(results.remove(0), transaction))
     }
 
     async fn put(
@@ -235,8 +243,8 @@ impl BdpScope for FsScope {
         guards: Guards,
     ) -> Result<BdpResult<ResourceId>, BdpError> {
         let mut inner = self.lock();
-        let mut results = inner.commit(&[Write::Put { target, body, guards }])?;
-        Ok(Self::single(results.remove(0)))
+        let (mut results, transaction) = inner.commit(&[Write::Put { target, body, guards }])?;
+        Ok(Self::single(results.remove(0), transaction))
     }
 
     async fn patch(
@@ -246,8 +254,8 @@ impl BdpScope for FsScope {
         guards: Guards,
     ) -> Result<BdpResult<ResourceId>, BdpError> {
         let mut inner = self.lock();
-        let mut results = inner.commit(&[Write::Patch { target, patch, guards }])?;
-        Ok(Self::single(results.remove(0)))
+        let (mut results, transaction) = inner.commit(&[Write::Patch { target, patch, guards }])?;
+        Ok(Self::single(results.remove(0), transaction))
     }
 
     async fn delete(
@@ -256,15 +264,15 @@ impl BdpScope for FsScope {
         guards: Guards,
     ) -> Result<BdpResult<ResourceId>, BdpError> {
         let mut inner = self.lock();
-        let mut results = inner.commit(&[Write::Delete { target, guards }])?;
-        Ok(Self::single(results.remove(0)))
+        let (mut results, transaction) = inner.commit(&[Write::Delete { target, guards }])?;
+        Ok(Self::single(results.remove(0), transaction))
     }
 
     async fn apply(&self, writes: &[Write]) -> Result<BdpResult<Vec<ResourceId>>, BdpError> {
         let mut inner = self.lock();
-        let committed = inner.commit(writes)?;
+        let (committed, transaction) = inner.commit(writes)?;
         let results = committed.into_iter().map(|cw| cw.reference).collect();
-        Ok(BdpResult::ok(results))
+        Ok(BdpResult::ok(results).with_protocol(ProtocolMeta { transaction, ..Default::default() }))
     }
 
     /// export — the current state of this scope as an `ExportRecord` stream (core.lumen#export).
@@ -313,55 +321,22 @@ impl BdpScope for FsScope {
                     .into(),
             });
         }
-        let cut = self.lock().export_cut();
-        // IDS, DELIBERATELY DISCARDING THE REPRESENTATIONS `list` NOW RETURNS — and on this
-        // backend the waste is at its most glaring, because the store held the rep in memory and
-        // `get` is about to fetch the very same one. The reason is the contract, not the cost:
-        // `list` and `export` advertise SEPARATE selectors (`ListCaps.selector`,
-        // `ExportCaps.selector`) and core.lumen:1490 says "selector support MAY differ across
-        // reads". Consuming these reps would put export's records under `list`'s projection while
-        // `export_projection` labels the stream by export's own selector argument — a projected
-        // payload reported complete. Latent today (both advertise `false`, both refuse), real the
-        // day a scope honours a list selector.
-        let ids: Vec<ResourceId> = self
-            .list(filter, None, page)
-            .await?
-            .value
-            .unwrap_or_default()
-            .iter()
-            .map(|r| r.id.clone())
-            .collect();
-        // The begin line is emitted with whatever cut the store HAS — an absent one is an empty
-        // cursor rather than a fabricated hash, because a non-git store has no transaction
-        // identity to resume a changefeed from.
-        // A projection ruling (option B) — the shared rule, not a copy of it.
-        // ORDER MATTERS, and the RULING goes first. Both refusals can be true at once for a
-        // history export carrying `select`: the spec's (a history export refuses `where`/`select`)
-        // and this scope's (it advertises `selector: false`). The spec's is UNIVERSAL — every
-        // conformant scope answers it identically — while the capability refusal is scope-specific,
-        // so a conformance case probing "a history export refuses select" must get the ruling's
-        // answer or it reads a conformant subject as broken. Checking capability first made this
-        // subject answer `limit-exceeded` where the portable answer is the ruling's 400.
-        // One grammar, one validation: a field path's first segment must
-        // name an addressable root. Faults `invalid-parameter` rather than silently
-        // no-matching or falling through to the body.
-        filter.validate_roots()?;
         let (filtered, projected) = export_projection(filter, selector, revisions)?;
         // THEN the capability: a selector is REFUSED, not ignored. This scope advertises
         // `selector: false`, and an ignored `select` would make the `projected` label above assert a
         // projection that never happened. Mirrors what `changes` already does.
         reject_unsupported_selector(SelectorSite::Export, selector, &self.capabilities())?;
+        // Hold the same store lock for the cut, feed position and current rows.
+        let store = self.lock();
+        let cut = store.export_cut().unwrap_or_else(|| Cursor(bytes::Bytes::new()));
+        let change_ordinal = store.changes(&Page {limit:Some(u32::MAX), ..Default::default()})?
+            .0.last().map_or(0, ChangeRecord::ordinal);
+        let rows = store.list(filter, &page)?;
+        let count = rows.len() as u64;
         let mut out = vec![ExportRecord::Begin(ExportBegin {
-            cursor: cut.unwrap_or_else(|| Cursor(bytes::Bytes::new())),
-            filtered,
-            projected,
+            cursor: cut, change_ordinal: Some(change_ordinal), filtered, projected,
         })];
-        let mut count = 0u64;
-        for rid in &ids {
-            let rep = self.get(rid, selector).await?.value.expect("get yields a representation");
-            out.push(ExportRecord::Record(rep));
-            count += 1;
-        }
+        out.extend(rows.into_iter().map(ExportRecord::Record));
         out.push(ExportRecord::End(ExportEnd { count }));
         Ok(BdpResult::ok(out))
     }
@@ -437,9 +412,13 @@ impl BdpScope for FsScope {
         let mut ordinal = 0u64;
 
         for rec in records {
-            let ExportRecord::Record(res) = rec else { continue };
             ordinal += 1;
             let ord = Ordinal(ordinal);
+            // Framing lines consume positions but do not increment resource tallies.
+            let ExportRecord::Record(res) = rec else {
+                results.push(ImportResult::Accepted { ordinal: ord });
+                continue;
+            };
             if strategy.dedup {
                 let probe = ResourceId::head(self.scope.clone(), res.id.id.clone());
                 // Presence via `get`, so the dedup decision cannot diverge from what a reader of
@@ -521,6 +500,38 @@ impl BdpScope for FsScope {
             });
         }
         Ok(self.change_log(page).await?.resource_events())
+    }
+
+    async fn reserve_call(&self, key: &[u8;32]) -> Result<CallReservation,BdpError> {
+        use std::fs;
+        let path = self.replay_path(key);
+        let dir = path.parent().unwrap();
+        let err = |e:std::io::Error| BdpError::Backend(e.to_string());
+        fs::create_dir_all(dir).map_err(err)?;
+        match fs::File::create_new(&path) {
+            Ok(file) => {
+                file.sync_all().map_err(err)?;
+                fs::File::open(dir).and_then(|d|d.sync_all()).map_err(err)?;
+                Ok(CallReservation::Reserved)
+            }
+            Err(e) if e.kind()==std::io::ErrorKind::AlreadyExists => {
+                let bytes=fs::read(path).map_err(err)?;
+                Ok(CallReservation::Existing((!bytes.is_empty()).then(||RawJson(bytes.into()))))
+            }
+            Err(e)=>Err(err(e)),
+        }
+    }
+
+    async fn finish_call(&self, key: &[u8;32], result: RawJson) -> Result<(),BdpError> {
+        use std::{fs,io::Write};
+        let path = self.replay_path(key);
+        let tmp=path.with_extension("tmp");
+        let err=|e:std::io::Error| BdpError::Backend(e.to_string());
+        let mut file=fs::File::create_new(&tmp).map_err(err)?;
+        file.write_all(&result.0).map_err(err)?;
+        file.sync_all().map_err(err)?;
+        fs::rename(tmp,&path).map_err(err)?;
+        fs::File::open(path.parent().unwrap()).and_then(|d|d.sync_all()).map_err(err)
     }
 
     async fn append_call_frame(&self, fields: RawJson) -> Result<(), BdpError> {
