@@ -151,7 +151,7 @@ fn bdp_call_reflect_lists_operations_for_any_scope() {
         assert_eq!(o.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&o.stderr));
         let v = stdout_json(o);
         assert_eq!(v["outcome"]["kind"], "success", "{v}");
-        v["outcome"]["value"].as_array().unwrap().iter().map(|i| i["memberName"].as_str().unwrap().to_string()).collect()
+        v["outcome"]["value"].as_array().unwrap().iter().map(|i| i["body"]["memberName"].as_str().unwrap().to_string()).collect()
     };
     let args = ["call", "sys/packages/stdlib/reflect", "--arg", "memberType=operation"];
 

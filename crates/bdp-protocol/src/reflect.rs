@@ -16,19 +16,25 @@
 //!
 //! * Request: core.lumen#Request with two OPTIONAL arguments, by their spec names.
 //!   - `memberType`: `"type"` | `"operation"` | `"channel"`; absent ⇒ all three. This binding hosts
-//!     Operation members only, so `"type"` and `"channel"` answer an EMPTY list, not an error.
+//!     Operation and BeadType members ([`p::BdpScope::types`]); `"channel"` answers an EMPTY list,
+//!     not an error.
 //!   - `authority`: an `Authority` (= `ResourceRef`), matched against each member's
 //!     `packageAuthority`. Accepted as the ResourceRef object (`{"scope":"uri","id":<url>,"rev"?}`)
 //!     or — leniently, since the design calls it "a URL" and a CLI `--arg` sends a string — as the
 //!     bare URL string. Matches on `id`; a `rev` in the argument must match too.
 //!   - Anything else (another argument name, a repeat, another `memberType` value, an `authority`
 //!     of another JSON kind) is a PRE-dispatch `400 invalid-parameter`.
-//! * Reply: `outcome.kind = "success"`, `outcome.value` = a JSON ARRAY of BARE `PackageMember`
-//!   bodies — the literal reading of `-> [ PackageMember ]` (a body type, not `rep<…>`). Each
-//!   Operation item is `{ packageAuthority, memberName, signature, pure?, safe?, idempotent?,
-//!   atomic? }` in core's field layout; an absent marker is the spec's "unknown".
+//! * Reply: `outcome.kind = "success"`, `outcome.value` = a JSON ARRAY of WHOLE `PackageMember`
+//!   BEADS (stdlib `[reflect-result]`), each `{ id, type, authority, storageClass, body,
+//!   metadata? }` like the changefeed's `rep<Channel>`. Until donnabox/bdp-rs#51 this answered
+//!   bare bodies (the `-> [ PackageMember ]` reading recorded on #687); a bare body has no carrier
+//!   for the operation bead's `metadata`, where bdp-cli §6.1 puts an operation's `extern.cli`
+//!   hints, so the result is the bead. An Operation's `body` is `{ packageAuthority, memberName,
+//!   about?, signature, pure?, safe?, idempotent?, atomic? }`, each parameter carrying its `about`
+//!   and `metadata` when declared; an absent marker is the spec's "unknown". A BeadType's is
+//!   `{ packageAuthority, memberName, about?, refines?, abstract?, bodySchema, supertypes }`.
 //!   `reflect` itself is a member (`memberName` `reflect` under [`STDLIB_AUTHORITY_URL`]) and comes
-//!   first, then the scope's operations in the scope's order.
+//!   first, then the scope's operations in the scope's order, then its types.
 //!
 //! ADDRESSING: a member is CALLED at its `/sys/packages/<binding>/<name…>` address (#653 §5;
 //! Donna's ruling, gastownhall/bdp#727): `/sys/packages/stdlib/reflect`, and bd's as-built v0
@@ -86,6 +92,7 @@ pub fn reflect_decl() -> p::OperationDecl {
                 // nothing false. Not `Ref`: that arm is `ref<T>`, and `authority` is not a ref.
                 ty: raw(ANY_SCHEMA),
                 required: Some(false),
+                ..Default::default()
             },
             p::ParameterDecl {
                 name: ARG_MEMBER_TYPE.to_string(),
@@ -93,46 +100,98 @@ pub fn reflect_decl() -> p::OperationDecl {
                     r#"{"kind":"union","options":[{"kind":"literal","value":"type"},{"kind":"literal","value":"operation"},{"kind":"literal","value":"channel"}]}"#,
                 ),
                 required: Some(false),
+                ..Default::default()
             },
         ],
         // stdlib.lumen declares it `fn` (⇒ pure) and calls it "Pure/safe".
         pure: Some(true),
         safe: Some(true),
-        idempotent: None,
-        atomic: None,
+        // stdlib.lumen: `---extern.cli.name: "reflect"`, served verbatim like any member's bag.
+        metadata: Some(raw(r#"{"extern":{"cli":{"name":"reflect"}}}"#)),
+        address: Some(REFLECT_OP.to_string()),
+        ..Default::default()
     }
 }
 
-/// One member, as a bare core.lumen#Operation body.
+fn json_of(r: &p::RawJson) -> serde_json::Value {
+    serde_json::from_slice(&r.0).unwrap_or(serde_json::Value::Null)
+}
+
+/// A member as a WHOLE BEAD (stdlib `[reflect-result]`: "Results are whole member beads"), shaped
+/// like the changefeed's `rep<Channel>`: `id` (its call address), `type`, the core `authority`,
+/// `storageClass` `intrinsic`, the PackageMember `body`, and the bead's `metadata` when it has one.
+/// The bead's `metadata` is the only carrier for an operation's own `extern.cli` hints (bdp-cli
+/// §6.1), which is why a bare body is not enough.
+fn member_bead(kind: &str, address: String, body: serde_json::Map<String, serde_json::Value>, metadata: &Option<p::RawJson>) -> serde_json::Value {
+    let mut b = serde_json::json!({
+        "id": WireResourceId::well_known(&address),
+        "type": kind,
+        "authority": crate::wire::core_authority(),
+        "storageClass": "intrinsic",
+        "body": serde_json::Value::Object(body),
+    });
+    if let Some(m) = metadata {
+        b["metadata"] = json_of(m);
+    }
+    b
+}
+
+fn identity(authority: &Option<p::ResourceId>, name: &str, about: &Option<String>) -> serde_json::Map<String, serde_json::Value> {
+    let mut body = serde_json::Map::new();
+    if let Some(a) = authority {
+        body.insert("packageAuthority".into(), serde_json::to_value(WireResourceId::from_trait(a)).expect("json"));
+    }
+    body.insert("memberName".into(), name.into());
+    if let Some(a) = about {
+        body.insert("about".into(), a.clone().into());
+    }
+    body
+}
+
+/// One operation, as a whole `rep<Operation>` bead (see [`member_bead`]).
 pub fn decl_to_wire(d: &p::OperationDecl) -> serde_json::Value {
     let params: Vec<serde_json::Value> = d
         .parameters
         .iter()
         .map(|pd| {
-            let ty: serde_json::Value = serde_json::from_slice(&pd.ty.0).unwrap_or(serde_json::Value::Null);
-            let mut o = serde_json::json!({ "name": pd.name, "type": ty });
+            let mut o = serde_json::json!({ "name": pd.name, "type": json_of(&pd.ty) });
             if let Some(r) = pd.required {
                 o["required"] = r.into();
+            }
+            if let Some(a) = &pd.about {
+                o["about"] = a.clone().into();
+            }
+            if let Some(m) = &pd.metadata {
+                o["metadata"] = json_of(m);
             }
             o
         })
         .collect();
-    let signature = serde_json::json!({ "parameters": params });
-    let mut body = serde_json::Map::new();
-    if let Some(a) = &d.package_authority {
-        body.insert(
-            "packageAuthority".into(),
-            serde_json::to_value(WireResourceId::from_trait(a)).expect("json"),
-        );
-    }
-    body.insert("memberName".into(), d.member_name.clone().into());
-    body.insert("signature".into(), signature);
+    let mut body = identity(&d.package_authority, &d.member_name, &d.about);
+    body.insert("signature".into(), serde_json::json!({ "parameters": params }));
     for (name, v) in [("pure", d.pure), ("safe", d.safe), ("idempotent", d.idempotent), ("atomic", d.atomic)] {
         if let Some(b) = v {
             body.insert(name.into(), b.into());
         }
     }
-    serde_json::Value::Object(body)
+    member_bead("operation", d.call_address(), body, &d.metadata)
+}
+
+/// One type, as a whole `rep<BeadType>` bead. `supertypes` is service-computed and required on
+/// read; with no `refines` chain resolved here it is the empty chain of a root type, and a type
+/// that names a parent keeps `refines` and states no ancestors rather than inventing them.
+pub fn type_to_wire(t: &p::TypeDecl) -> serde_json::Value {
+    let mut body = identity(&t.package_authority, &t.member_name, &t.about);
+    if let Some(r) = &t.refines {
+        body.insert("refines".into(), json_of(r));
+    }
+    if let Some(a) = t.is_abstract {
+        body.insert("abstract".into(), a.into());
+    }
+    body.insert("bodySchema".into(), json_of(&t.body_schema));
+    body.insert("supertypes".into(), serde_json::json!([]));
+    let address = t.address.clone().unwrap_or_else(|| format!("sys/packages/-/{}", t.member_name));
+    member_bead("beadtype", address, body, &t.metadata)
 }
 
 fn bad(param: &str, detail: impl Into<String>) -> p::BdpError {
@@ -173,6 +232,7 @@ fn authority_matches(member: &Option<p::ResourceId>, want: &(String, Option<Stri
 /// array. `Err` is pre-dispatch (a bare Problem); `Ok` always settles `success`.
 pub fn answer(
     scope_ops: &[p::OperationDecl],
+    scope_types: &[p::TypeDecl],
     request: &[u8],
 ) -> Result<p::Outcome<p::CallValue, p::Refusal>, p::BdpError> {
     let body: serde_json::Value =
@@ -208,21 +268,30 @@ pub fn answer(
         }
     }
 
-    // This binding hosts Operation members only: no BeadType, no Channel.
-    let items: Vec<serde_json::Value> = match member_type.as_deref() {
-        Some("type") | Some("channel") => Vec::new(),
-        _ => {
-            let reflect = reflect_decl();
+    // Operations first (reflect leading), then types. No Channel members are hosted here: the
+    // changefeed's descriptor is served at `/sys/changes`, not listed (a reading kept from #687).
+    let wanted = |kind: &str| member_type.as_deref().map_or(true, |t| t == kind);
+    let mut items: Vec<serde_json::Value> = Vec::new();
+    if wanted("operation") {
+        let reflect = reflect_decl();
+        items.extend(
             std::iter::once(&reflect)
                 .chain(scope_ops.iter().filter(|d| {
                     // A scope cannot shadow the binding's own reflect member.
                     !(d.member_name == reflect.member_name && d.package_authority == reflect.package_authority)
                 }))
                 .filter(|d| authority.as_ref().map_or(true, |w| authority_matches(&d.package_authority, w)))
-                .map(decl_to_wire)
-                .collect()
-        }
-    };
+                .map(decl_to_wire),
+        );
+    }
+    if wanted("type") {
+        items.extend(
+            scope_types
+                .iter()
+                .filter(|t| authority.as_ref().map_or(true, |w| authority_matches(&t.package_authority, w)))
+                .map(type_to_wire),
+        );
+    }
     let value = serde_json::Value::Array(items);
     Ok(p::Outcome::Ok(p::CallValue::Reply(p::Reply(p::RawJson(Bytes::from(
         serde_json::to_vec(&value).expect("json"),
@@ -254,10 +323,7 @@ mod tests {
                 package_authority: uri("https://example.test/a", None),
                 member_name: "x/one".into(),
                 parameters: vec![],
-                pure: None,
-                safe: None,
-                idempotent: None,
-                atomic: None,
+                ..Default::default()
             },
             p::OperationDecl {
                 package_authority: uri("https://example.test/b", Some("r2")),
@@ -266,24 +332,30 @@ mod tests {
                     name: "x".into(),
                     ty: raw(r#"{"kind":"scalar","of":"string"}"#),
                     required: None,
+                    ..Default::default()
                 }],
-                pure: None,
                 safe: Some(false),
-                idempotent: None,
                 atomic: Some(true),
+                ..Default::default()
             },
         ]
     }
 
     fn names(v: &[serde_json::Value]) -> Vec<&str> {
-        v.iter().map(|i| i["memberName"].as_str().unwrap()).collect()
+        v.iter().map(|i| i["body"]["memberName"].as_str().unwrap()).collect()
     }
 
     #[test]
-    fn reflect_is_a_bare_operation_member_under_stdlib() {
-        let got = items(answer(&[], &req(serde_json::json!([]))).unwrap());
+    fn reflect_is_a_whole_operation_bead_under_stdlib() {
+        let got = items(answer(&[], &[], &req(serde_json::json!([]))).unwrap());
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0]["id"], serde_json::json!({ "id": REFLECT_OP }));
+        assert_eq!(got[0]["type"], "operation");
+        assert_eq!(got[0]["storageClass"], "intrinsic");
+        assert_eq!(got[0]["authority"], serde_json::to_value(crate::wire::core_authority()).unwrap());
+        assert_eq!(got[0]["metadata"], serde_json::json!({ "extern": { "cli": { "name": "reflect" } } }));
         assert_eq!(
-            got,
+            vec![got[0]["body"].clone()],
             vec![serde_json::json!({
                 "packageAuthority": { "scope": "uri", "id": STDLIB_AUTHORITY_URL },
                 "memberName": "reflect",
@@ -305,10 +377,12 @@ mod tests {
 
     #[test]
     fn stub_members_follow_reflect_in_order_and_unknown_markers_are_absent() {
-        let got = items(answer(&stub(), &req(serde_json::json!([{"name": "memberType", "value": "operation"}]))).unwrap());
+        let got = items(answer(&stub(), &[], &req(serde_json::json!([{"name": "memberType", "value": "operation"}]))).unwrap());
         assert_eq!(names(&got), ["reflect", "x/one", "two"]);
+        assert_eq!(got[1]["id"], serde_json::json!({ "id": "sys/packages/-/x/one" }), "the local binding by default");
+        assert!(got[1].get("metadata").is_none(), "no bag declared, none served: {}", got[1]);
         assert_eq!(
-            got[1],
+            got[1]["body"],
             serde_json::json!({
                 "packageAuthority": {"scope": "uri", "id": "https://example.test/a"},
                 "memberName": "x/one",
@@ -316,7 +390,7 @@ mod tests {
             })
         );
         assert_eq!(
-            got[2],
+            got[2]["body"],
             serde_json::json!({
                 "packageAuthority": {"scope": "uri", "id": "https://example.test/b", "rev": "r2"},
                 "memberName": "two",
@@ -328,13 +402,74 @@ mod tests {
             })
         );
         // Absent memberType = all three kinds = the same operations here.
-        assert_eq!(items(answer(&stub(), &req(serde_json::json!([]))).unwrap()), got);
+        assert_eq!(items(answer(&stub(), &[], &req(serde_json::json!([]))).unwrap()), got);
+    }
+
+    fn a_type() -> p::TypeDecl {
+        p::TypeDecl {
+            package_authority: uri("https://example.test/a", None),
+            member_name: "pkg/Thing".into(),
+            about: Some("A thing.".into()),
+            refines: None,
+            is_abstract: None,
+            body_schema: raw(r#"{"kind":"record","properties":[{"name":"n","type":{"kind":"scalar","of":"integer"},"required":true,"metadata":{"extern":{"cli":{"short":"n"}}}}],"open":false}"#),
+            metadata: Some(raw(r#"{"extern":{"cli":{}}}"#)),
+            address: None,
+        }
     }
 
     #[test]
-    fn type_and_channel_are_empty_not_errors() {
+    fn bags_are_served_verbatim_on_the_bead_and_each_parameter() {
+        let op = p::OperationDecl {
+            member_name: "pkg/go".into(),
+            about: Some("Go.".into()),
+            parameters: vec![p::ParameterDecl {
+                name: "far".into(),
+                ty: raw(r#"{"kind":"scalar","of":"bool"}"#),
+                about: Some("How far.".into()),
+                metadata: Some(raw(r#"{"extern":{"cli":{"short":"f","x-unknown":[1,{"k":null}]}}}"#)),
+                ..Default::default()
+            }],
+            metadata: Some(raw(r#"{"extern":{"cli":{"aliases":["/went"]}},"other":"kept"}"#)),
+            address: Some("pkg/go".into()),
+            ..Default::default()
+        };
+        let got = items(answer(&[op], &[], &req(serde_json::json!([{"name": "memberType", "value": "operation"}]))).unwrap());
+        assert_eq!(got[1]["id"], serde_json::json!({ "id": "pkg/go" }));
+        assert_eq!(got[1]["metadata"], serde_json::json!({"extern": {"cli": {"aliases": ["/went"]}}, "other": "kept"}));
+        assert_eq!(got[1]["body"]["about"], "Go.");
+        assert_eq!(
+            got[1]["body"]["signature"]["parameters"][0],
+            serde_json::json!({
+                "name": "far", "type": {"kind": "scalar", "of": "bool"}, "about": "How far.",
+                "metadata": {"extern": {"cli": {"short": "f", "x-unknown": [1, {"k": null}]}}}
+            })
+        );
+    }
+
+    #[test]
+    fn types_are_whole_beadtype_beads_after_the_operations() {
+        let got = items(answer(&stub(), &[a_type()], &req(serde_json::json!([]))).unwrap());
+        assert_eq!(names(&got), ["reflect", "x/one", "two", "pkg/Thing"]);
+        let t = &got[3];
+        assert_eq!(t["type"], "beadtype");
+        assert_eq!(t["id"], serde_json::json!({ "id": "sys/packages/-/pkg/Thing" }));
+        assert_eq!(t["metadata"], serde_json::json!({"extern": {"cli": {}}}));
+        assert_eq!(t["body"]["about"], "A thing.");
+        assert_eq!(t["body"]["supertypes"], serde_json::json!([]));
+        assert_eq!(t["body"]["bodySchema"]["properties"][0]["metadata"], serde_json::json!({"extern": {"cli": {"short": "n"}}}));
+        let only = items(answer(&stub(), &[a_type()], &req(serde_json::json!([{"name": "memberType", "value": "type"}]))).unwrap());
+        assert_eq!(names(&only), ["pkg/Thing"]);
+        let by_authority = items(
+            answer(&stub(), &[a_type()], &req(serde_json::json!([{"name": "authority", "value": "https://example.test/a"}]))).unwrap(),
+        );
+        assert_eq!(names(&by_authority), ["x/one", "pkg/Thing"]);
+    }
+
+    #[test]
+    fn channel_is_empty_and_type_is_empty_without_types() {
         for t in ["type", "channel"] {
-            let got = items(answer(&stub(), &req(serde_json::json!([{"name": "memberType", "value": t}]))).unwrap());
+            let got = items(answer(&stub(), &[], &req(serde_json::json!([{"name": "memberType", "value": t}]))).unwrap());
             assert!(got.is_empty(), "{t}: {got:?}");
         }
     }
@@ -346,7 +481,7 @@ mod tests {
             serde_json::json!({"scope": "uri", "id": "https://example.test/b"}),
             serde_json::json!({"scope": "uri", "id": "https://example.test/b", "rev": "r2"}),
         ] {
-            let got = items(answer(&stub(), &req(serde_json::json!([{"name": "authority", "value": a}]))).unwrap());
+            let got = items(answer(&stub(), &[], &req(serde_json::json!([{"name": "authority", "value": a}]))).unwrap());
             assert_eq!(names(&got), ["two"], "{a}");
         }
         // A pinned rev that does not match, and an authority no member has: nothing.
@@ -354,18 +489,18 @@ mod tests {
             serde_json::json!({"scope": "uri", "id": "https://example.test/b", "rev": "r1"}),
             serde_json::json!("https://example.test/none"),
         ] {
-            let got = items(answer(&stub(), &req(serde_json::json!([{"name": "authority", "value": a}]))).unwrap());
+            let got = items(answer(&stub(), &[], &req(serde_json::json!([{"name": "authority", "value": a}]))).unwrap());
             assert!(got.is_empty(), "{a}: {got:?}");
         }
         let got = items(
-            answer(&stub(), &req(serde_json::json!([{"name": "authority", "value": STDLIB_AUTHORITY_URL}]))).unwrap(),
+            answer(&stub(), &[], &req(serde_json::json!([{"name": "authority", "value": STDLIB_AUTHORITY_URL}]))).unwrap(),
         );
         assert_eq!(names(&got), ["reflect"]);
     }
 
     #[test]
     fn a_scope_cannot_list_reflect_twice() {
-        let got = items(answer(&[reflect_decl()], &req(serde_json::json!([]))).unwrap());
+        let got = items(answer(&[reflect_decl()], &[], &req(serde_json::json!([]))).unwrap());
         assert_eq!(got.len(), 1);
     }
 
@@ -386,7 +521,7 @@ mod tests {
             // The earlier provisional spelling is not an alias.
             (serde_json::json!([{"name": "member-type", "value": "operation"}]), "member-type"),
         ] {
-            match answer(&[], &req(args.clone())) {
+            match answer(&[], &[], &req(args.clone())) {
                 Err(p::BdpError::InvalidParameter { param: got, .. }) => assert_eq!(got, param, "{args}"),
                 other => panic!("{args}: expected invalid-parameter, got {other:?}"),
             }

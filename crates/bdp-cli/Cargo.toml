@@ -12,6 +12,12 @@ publish = false
 name = "bdp"
 path = "src/main.rs"
 
+# The projection of typed commands from reflection (donnabox/bdp-rs#51) is a library module, so
+# its corpus test (tests/project.rs) drives it directly and the binary shares the same code.
+[lib]
+name = "bdp_cli"
+path = "src/lib.rs"
+
 [dependencies]
 bdp-primitives = { path = "../bdp-primitives" }
 bdp-protocol = { path = "../bdp-protocol" }
@@ -25,7 +31,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 serde_json = { version = "1", features = ["raw_value"] }
 bytes = "1"
 anyhow = "1"
-time = { version = "0.3.55", features = ["formatting"] }
+time = { version = "0.3.55", features = ["formatting", "parsing"] }
 
 # The end-to-end tests drive the built binary as a process, so they link none of the above —
 # they need only enough to read the JSON it prints, which IS the CLI's contract.
