@@ -166,12 +166,17 @@ pub fn decl_to_wire(d: &p::OperationDecl) -> serde_json::Value {
         .collect();
     let mut body = identity(&d.package_authority, &d.member_name, &d.about);
     body.insert("signature".into(), serde_json::json!({ "parameters": params }));
+    if let Some(success) = &d.success { body["signature"]["success"] = json_of(success); }
+    if let Some(formats) = &d.response_format { body.insert("responseFormat".into(), serde_json::json!(formats)); }
+    if let Some(version) = &d.limits_for { body.insert("limitsFor".into(), version.clone().into()); }
+    if let Some(limits) = &d.limits { body.insert("limits".into(), json_of(limits)); }
     for (name, v) in [("pure", d.pure), ("safe", d.safe), ("idempotent", d.idempotent), ("atomic", d.atomic)] {
         if let Some(b) = v {
             body.insert(name.into(), b.into());
         }
     }
-    member_bead("operation", d.call_address(), body, &d.metadata)
+    let kind = if d.response_format.is_some() { "package/Operation" } else { "operation" };
+    member_bead(kind, d.call_address(), body, &d.metadata)
 }
 
 /// One type, as a whole `rep<BeadType>` bead. `supertypes` is service-computed and required on
@@ -274,6 +279,11 @@ fn members(
 pub(crate) struct Catalog(Vec<serde_json::Value>);
 
 impl Catalog {
+    pub(crate) fn from_ops(ops:&[p::OperationDecl],types:&[p::TypeDecl])->Self {
+        Self(members(ops,types,None,None))
+    }
+    pub(crate) fn into_values(self)->Vec<serde_json::Value>{self.0}
+
     pub fn of(scope: &impl p::BdpScope) -> Self {
         Self(members(&operations(scope), &scope.types(), None, None))
     }

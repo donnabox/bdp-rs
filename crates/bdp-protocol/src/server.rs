@@ -25,6 +25,7 @@ use crate::wire::{
 pub const BDP_VERSION: &str = "0.2.3";
 
 pub struct Server<S: BdpScope> {
+    rc51: bool,
     scope: S,
     /// The scope's public base URL (e.g. "http://127.0.0.1:PORT"). When set, `create` emits an
     /// ABSOLUTE `Location`; absent, a relative one.
@@ -70,7 +71,13 @@ struct CutExport {
 
 impl<S: BdpScope> Server<S> {
     pub fn new(scope: S) -> Self {
-        Self { scope, replays: Default::default(), public_base: None, cuts: Default::default(), cut_exports: Default::default() }
+        Self { scope, rc51:false, replays: Default::default(), public_base: None, cuts: Default::default(), cut_exports: Default::default() }
+    }
+
+    /// Select the isolated installed Core profile before accepting requests.
+    pub fn with_rc51(mut self, enabled:bool)->Self {
+        self.rc51=enabled;
+        self
     }
 
     /// Set the scope's public base URL so `create` can emit an absolute `Location`.
@@ -138,9 +145,9 @@ impl<S: BdpScope> Server<S> {
             .collect();
         let body = req.into_body().collect().await.map(|b| b.to_bytes().to_vec()).unwrap_or_default();
 
-        let duplicate = matches!(method.as_str(), "POST" | "PUT" | "PATCH" | "DELETE") && req_query_count > query.len();
+        let duplicate = (self.rc51 || matches!(method.as_str(), "POST" | "PUT" | "PATCH" | "DELETE")) && req_query_count > query.len();
         let resp = if duplicate {
-            bad_param("query", "duplicate write parameter")
+            bad_param("query", "duplicate query parameter")
         } else { self.handle(HttpRequest {
                 method,
                 path: crate::http::pct_decode(&raw_path),
@@ -178,6 +185,31 @@ impl<S: BdpScope> Server<S> {
 
     async fn route(&self, req: HttpRequest) -> HttpResponse {
         let route = crate::route::parse(&req.method, &req.raw_path);
+        if self.rc51 {
+            if matches!(route, Route::Get(_) | Route::Capabilities) {
+                return self.installed_show(req, route).await;
+            }
+            if req.method == "GET"
+                && matches!(req.raw_path.as_str(), "/-/list" | "/-/types" | "/-/operations")
+            {
+                return self.installed_read(&req).await;
+            }
+            if matches!(
+                route,
+                Route::Revisions(_) | Route::Changes | Route::Export | Route::Import
+            ) {
+                return problem(
+                    501,
+                    WireProblem::of(501, "capability-not-supported", "Capability not supported", None),
+                );
+            }
+            if !matches!(
+                route,
+                Route::ServiceDescriptor | Route::Call(_) | Route::Unroutable
+            ) {
+                return not_offered("unavailable in installed Core profile");
+            }
+        }
         if matches!(route, Route::Create | Route::Put(_) | Route::Patch(_) | Route::Delete(_)) {
             if let Some(header) = req.header("bdp-provenance") {
                 if !serde_json::from_str(header).is_ok_and(|v| caller_provenance(&v)) {
@@ -295,6 +327,27 @@ impl<S: BdpScope> Server<S> {
         if req.query.get("mode").is_some_and(|m| m != "sync") {
             return bad_param("mode", "this service has no asynchronous call");
         }
+        if self.rc51 {
+            if body["arguments"].get("scope").is_some() {
+                return bad_param("scope", "the request URL selects the scope");
+            }
+            if let Some(name) = op.strip_prefix(crate::rc51::PREFIX) {
+                if name == "show" {
+                    return not_offered("Core show is GET only");
+                }
+                if !crate::rc51::installed(&self.scope, name) {
+                    return problem_response(&p::BdpError::NotFound(resource_id_from(op, None)));
+                }
+                if let Err(e) = crate::rc51::validate(name, &body["arguments"], &self.scope_base(req)) {
+                    return problem_response(&e);
+                }
+                if name != "list" {
+                    return self.once(req, op, &body).await;
+                }
+            } else if !is_reflect && !self.scope.operations().iter().any(|d| d.call_address() == op) {
+                return problem_response(&p::BdpError::NotFound(resource_id_from(op, None)));
+            }
+        }
         // A forwarding scope leaves reservation to the service that owns the effects.
         // Canonical operation names ensure aliases cannot evade the same reservation.
         if !is_reflect && !self.scope.forwards_calls() {
@@ -369,6 +422,21 @@ impl<S: BdpScope> Server<S> {
         let caused_by = body.get("causedBy").and_then(serde_json::Value::as_str).map(str::to_string);
 
 
+        if self.rc51 {
+            if let Some(name) = op.strip_prefix(crate::rc51::PREFIX) {
+                return match crate::rc51::run(
+                    &self.scope,
+                    &self.scope_base(req),
+                    name,
+                    body["arguments"].clone(),
+                )
+                .await
+                {
+                    Ok(v) => self.reply(p::CallReply::bare(crate::stdlib::success(&v)), caused_by),
+                    Err(e) => self.reply(p::CallReply::bare(p::Outcome::Fault(e)), caused_by),
+                };
+            }
+        }
         let reply = if let Some(member) =
             crate::stdlib::served(op)
                 .filter(|m| crate::stdlib::supported(m, &self.scope.capabilities()))
@@ -399,7 +467,7 @@ impl<S: BdpScope> Server<S> {
                 Err(f) => return problem_response(&f.0),
             }
         } else if is_reflect {
-            let ops = crate::reflect::operations(&self.scope);
+            let ops = self.installed_ops();
             match crate::reflect::answer(&ops, &self.scope.types(), &req.body) {
                 // Reflect carries no correlation of its own; this binding mints `callId`/`cause`.
                 Ok(o) => p::CallReply::bare(o),
@@ -534,12 +602,12 @@ impl<S: BdpScope> Server<S> {
         // verified against the text here.
         let desc = WireServiceDescriptor {
             version: BDP_VERSION.to_string(),
-            revision: Some(crate::wire::SPEC_REVISION.to_string()),
+            revision: Some(if self.rc51 { "0f52b3a482fbf9c87f0ef95a4354c559725b0f12" } else { crate::wire::SPEC_REVISION }.to_string()),
             scope: None,
             base: self.public_base.clone(),
             links: crate::wire::WireServiceLinks {
                 service_meta: Some(format!("{base}/sys/capabilities")),
-                changes: self.offers_feed().then(|| format!("{base}/-/changes")),
+                changes: (!self.rc51 && self.offers_feed()).then(|| format!("{base}/-/changes")),
                 // Not offered, and rc2 is explicit that "a relation's absence means the service
                 // does not offer it" -- so omitted rather than pointed at a page that is not there.
                 service_doc: None,
@@ -573,7 +641,7 @@ impl<S: BdpScope> Server<S> {
     /// them. Advertising the wrapped scope's REAL set is what makes advertised⟹implemented
     /// checkable, and what lets a `RemoteScope` proxy instead of guess.
     fn do_capabilities(&self, req: &HttpRequest) -> HttpResponse {
-        intrinsic_show(req, Self::capabilities_rep(&self.scope))
+        intrinsic_show(req, self.profile_caps())
     }
 
     pub(crate) fn capabilities_rep(scope: &S) -> serde_json::Value {
@@ -643,7 +711,7 @@ impl<S: BdpScope> Server<S> {
         }
         let rid = resource_id_from(id, req.query.get("revision").map(|s| s.as_str()));
         if id.starts_with("sys/packages/") {
-            return match crate::reflect::Catalog::of(&self.scope).lookup(&rid) {
+            return match crate::reflect::Catalog::from_ops(&self.installed_ops(), &self.scope.types()).lookup(&rid) {
                 Ok(Some(member)) => intrinsic_show(req, member.clone()),
                 Ok(None) => problem_response(&p::BdpError::NotFound(rid)),
                 Err(e) => problem_response(&e),
@@ -2253,6 +2321,16 @@ mod tests {
             sites.push((digits.parse().expect("digits"), code));
         }
 
+        // Split Protocol 0f52b3a4 §7.3 mandates exactly this additional
+        // refusal for an absent optional intrinsic. Keep the frozen D.9
+        // census unchanged and check the split-only site independently.
+        let mut joined = Vec::new();
+        sites.retain(|(status,code)| {
+            if *status != 501 {return true}
+            joined.push(code.clone());
+            false
+        });
+        assert_eq!(joined, ["capability-not-supported"]);
         assert_eq!(
             sites.len(),
             9,
@@ -2305,5 +2383,167 @@ mod tests {
                  off-surface, so a registered code there is unbranchable by construction"
             );
         }
+    }
+}
+impl<S: BdpScope> Server<S> {
+    async fn installed_show(&self, mut req: HttpRequest, route: Route) -> HttpResponse {
+        use crate::stdlib::select::Selector;
+        if !accepts(&req, "application/json") {
+            return not_acceptable();
+        }
+        let select = match req.query.remove("select") {
+            Some(text) => {
+                let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else {
+                    return bad_param("select", "expected JSON");
+                };
+                if let Err(e) = crate::rc51::check_parameter("show", "select", &v) {
+                    return problem_response(&e);
+                }
+                match Selector::parse(&Some(v)) {
+                    Ok(Some(s)) if s.expand.is_empty() => Some(s),
+                    _ => return bad_param("select", "unsupported selection"),
+                }
+            }
+            None => None,
+        };
+        if req.query.keys().any(|k| k != "revision") {
+            return bad_param("query", "expected revision or select");
+        }
+        if req.query.contains_key("revision")
+            && matches!(
+                self.scope.scope_capabilities().revision_model,
+                p::RevisionModel::Unversioned
+            )
+        {
+            return bad_param("revision", "unversioned scope");
+        }
+        let condition = req.header("if-none-match").map(str::to_owned);
+        req.headers
+            .retain(|(k, _)| !k.eq_ignore_ascii_case("if-none-match"));
+        let mut result = match route {
+            Route::Capabilities => self.do_capabilities(&req),
+            Route::Get(id) if id.starts_with("sys/") && !id.starts_with("sys/packages/") => {
+                return problem_response(&p::BdpError::NotFound(resource_id_from(&id, None)));
+            }
+            Route::Get(id) => self.do_get(&req, &id).await,
+            _ => unreachable!(),
+        };
+        if result.status != 200 {
+            return result;
+        }
+        if let Some(sel) = select {
+            let Ok(doc) = serde_json::from_slice(&result.body) else {
+                return problem_response(&p::BdpError::Backend("invalid resource".into()));
+            };
+            result.body = sel.project(&doc).to_string().into_bytes();
+        }
+        let tag = format!("\"{}\"", content_validator(&result.body));
+        if condition.is_some_and(|s| {
+            s.split(',')
+                .any(|v| v.trim() == "*" || v.trim().trim_start_matches("W/") == tag)
+        }) {
+            return HttpResponse::new(304).header("ETag", &tag);
+        }
+        result.headers.retain(|(k, _)| !k.eq_ignore_ascii_case("etag"));
+        result.header("ETag", &tag)
+    }
+
+    fn installed_ops(&self) -> Vec<p::OperationDecl> {
+        if self.rc51 {
+            crate::rc51::operations(&self.scope)
+        } else {
+            crate::reflect::operations(&self.scope)
+        }
+    }
+
+    fn profile_caps(&self) -> serde_json::Value {
+        let mut value = Self::capabilities_rep(&self.scope);
+        if self.rc51 {
+            value["body"].as_object_mut().unwrap().remove("core");
+            value["body"]["basis"] =
+                serde_json::json!({"show":{},"call":{},"list":{"maxLimit":1000},"types":{},"operations":{}});
+            value["authority"] = crate::rc51::authority();
+            value["storageClass"] = "intrinsic".into();
+            stamp_intrinsic(&mut value);
+        }
+        value
+    }
+
+    async fn installed_read(&self, req: &HttpRequest) -> HttpResponse {
+        let list = req.raw_path == "/-/list";
+        for name in req.query.keys() {
+            if !list || !matches!(name.as_str(), "after" | "limit") {
+                return bad_param(name, "unsupported selection");
+            }
+        }
+        let limit = match req.query.get("limit") {
+            None => 1000,
+            Some(s)
+                if s.bytes().all(|b| b.is_ascii_digit()) && !s.is_empty() && s.bytes().any(|b| b != b'0') =>
+            {
+                s.parse::<usize>().unwrap_or(1000).min(1000)
+            }
+            _ => return bad_param("limit", "expected a positive integer"),
+        };
+        let mut items =
+            crate::reflect::Catalog::from_ops(&self.installed_ops(), &self.scope.types()).into_values();
+        if list {
+            items.push(self.profile_caps());
+            let mut page = p::Page::default();
+            let mut seen = std::collections::HashSet::new();
+            loop {
+                let res = match self.scope.list(&p::Filter::default(), None, page).await {
+                    Ok(r) if !r.not_implemented => r,
+                    Ok(_) => return not_offered("list unavailable"),
+                    Err(e) => return problem_response(&e),
+                };
+                let base = self.scope_base(req);
+                items.extend(
+                    res.value
+                        .unwrap_or_default()
+                        .iter()
+                        .filter(|r| !r.id.id.0.starts_with("sys/"))
+                        .map(|r| wire_value(r, &base)),
+                );
+                let Some(cursor) = res.protocol.cursor else {
+                    break;
+                };
+                if !seen.insert(cursor.0.clone()) {
+                    return problem_response(&p::BdpError::Backend("list cursor cycle".into()));
+                }
+                page = p::Page {
+                    after: Some(cursor),
+                    ..Default::default()
+                };
+            }
+        } else {
+            let operations = req.raw_path == "/-/operations";
+            items.retain(|m| {
+                matches!(m["type"].as_str(), Some("operation" | "package/Operation")) == operations
+            });
+        }
+        let id = |m: &serde_json::Value| m["id"]["id"].as_str().unwrap().to_string();
+        items.sort_by_cached_key(id);
+        items.dedup_by(|a, b| a["id"]["id"] == b["id"]["id"]);
+        if let Some(after) = req.query.get("after") {
+            items.retain(|m| id(m) > *after);
+        }
+        if list {
+            items.truncate(limit)
+        }
+        let mut resp = if accepts(req, "application/json") {
+            HttpResponse::json(200, serde_json::to_vec(&items).unwrap())
+        } else if accepts(req, "application/jsonl") {
+            let mut r = HttpResponse::new(200).header("Content-Type", "application/jsonl");
+            for m in items {
+                serde_json::to_writer(&mut r.body, &m).unwrap();
+                r.body.push(b'\n');
+            }
+            r
+        } else {
+            return not_acceptable();
+        };
+        resp.headers.push(("Vary".into(), "Accept".into()));
+        resp
     }
 }

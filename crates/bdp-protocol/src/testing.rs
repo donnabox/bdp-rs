@@ -140,6 +140,10 @@ impl MembersScope {
             let member_name = str_opt(body.get("memberName")).expect("memberName");
             match m["type"].as_str() {
                 Some("operation") => s.ops.push(p::OperationDecl {
+                    success: raw_opt(body["signature"].get("success")),
+                    response_format: body.get("responseFormat").map(|f| serde_json::from_value(f.clone()).unwrap()),
+                    limits_for: str_opt(body.get("limitsFor")),
+                    limits: raw_opt(body.get("limits")),
                     package_authority: None,
                     member_name,
                     about: str_opt(body.get("about")),

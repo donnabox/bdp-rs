@@ -219,6 +219,10 @@ impl Inner {
     // Reads
     // -------------------------------------------------------------------------
 
+    pub fn check_core_guards(&self, target: &ResourceId, guards: &Guards) -> Result<(), BdpError> {
+        self.check_guards("write", target, self.reps.get(&*target.id.0), guards)
+    }
+
     pub fn get(&self, r: &ResourceId) -> Result<Resource, BdpError> {
         if !self.in_scope(&r.scope) {
             return Err(BdpError::NotFound(r.clone()));
