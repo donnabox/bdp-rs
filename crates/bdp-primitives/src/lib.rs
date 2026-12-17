@@ -1666,9 +1666,7 @@ pub struct CallCaps {}
 /// reflection design in gastownhall/bdp#653: an Operation `is PackageMember`, so its identity is
 /// `packageAuthority` (the defining body, an `Authority` — a `ResourceRef`, here always the
 /// `"uri"` arm, i.e. [`Scope::Web`]) plus `memberName` (its hierarchical name within that body).
-/// Only what a scope can state truthfully is here: `success`/`failure` are not (no scope in this
-/// workspace knows them yet), and every effect marker is three-valued like the spec's — `None` is
-/// "unknown", never "false".
+/// Return schemas are optional. Effect markers are three-valued. `None` means unknown.
 ///
 /// Identity is NOT the call address: a member is called at its `/sys/packages/<binding>/<name>`
 /// address (e.g. `/sys/packages/asbuilt/getIssue` for `memberName` `getIssue`; gastownhall/bdp#727).
@@ -1681,6 +1679,10 @@ pub struct OperationDecl {
     /// core.lumen#PackageMember `about`: what the operation does, for a reader.
     pub about: Option<String>,
     pub parameters: Vec<ParameterDecl>,
+    pub success: Option<RawJson>,
+    pub response_format: Option<Vec<String>>,
+    pub limits_for: Option<String>,
+    pub limits: Option<RawJson>,
     pub pure: Option<bool>,
     pub safe: Option<bool>,
     pub idempotent: Option<bool>,
@@ -1967,6 +1969,15 @@ fn decimal(literal: &str) -> Option<(bool, String, i64)> {
 // =============================================================================
 
 pub trait BdpScope: Send + Sync {
+    /// Opt-in installed Core operations. Plan the edit against the locked head,
+    /// check guards and capture the receipt under the same store lock.
+    fn supports_core_write(&self) -> bool { false }
+    async fn core_write(&self, _target: Option<&ResourceId>, _preview: bool, _allow_missing: bool, _guards: &Guards,
+        _plan: impl FnOnce(Option<&Resource>) -> Result<Write, BdpError> + Send,
+    ) -> Result<(ResourceId, Option<Resource>), BdpError> {
+        Err(BdpError::Backend("no installed Core writer".into()))
+    }
+
     /// The supported ops, each with its limits. Presence = supported (`get` always present).
     fn capabilities(&self) -> Vec<PrimitiveCapabilities>;
 

@@ -123,6 +123,14 @@ impl<C: tokio_postgres::GenericClient + Sync> PgScope<C> {
         }
     }
 
+    async fn read_core_revision(&self, id: &Id, rev: &str) -> Result<Resource, BdpError> {
+        let row = self.client.query_one(
+            &format!("select {ENVELOPE_COLS} from resources where scope=$1 and id=$2 and rev=$3"),
+            &[&self.scope_name, &id.0.as_ref(), &rev],
+        ).await.map_err(be)?;
+        Ok(resource_from_row(&Scope::This, id, &row))
+    }
+
     async fn head(&self, scope: &str, id: &str) -> Result<Option<Head>, BdpError> {
         let row = self
             .client
@@ -1323,6 +1331,42 @@ impl BdpScope for PgScope {
             aliases: None,
             body_form_spill: false,
         }
+    }
+
+    fn supports_core_write(&self) -> bool { true }
+
+    async fn core_write(&self, target: Option<&ResourceId>, preview: bool, allow_missing: bool, guards: &Guards,
+        plan: impl FnOnce(Option<&Resource>) -> Result<Write, BdpError> + Send,
+    ) -> Result<(ResourceId, Option<Resource>), BdpError> {
+        let mut writer = self.writer.as_ref().unwrap().lock().await;
+        let tx = writer.transaction().await.map_err(be)?;
+        tx.query_one("select pg_advisory_xact_lock(hashtextextended($1, 623))", &[&self.scope_name]).await.map_err(be)?;
+        let mut s = PgScope { importing:false, changed:false, client:tx, scope_name:self.scope_name.clone(), writer:None };
+        let old = if let Some(r) = target {
+            match s.head(&s.scope_name, &r.id.0).await? {
+                Some(h) if h.op != "delete" => {
+                    s.check_guards(&s.scope_name, &r.id.0, r, Some(&h.rev), guards).await?;
+                    Some(s.read_core_revision(&r.id, &h.rev).await?)
+                }
+                Some(h) if !allow_missing => return Err(BdpError::Erased {id:r.clone(), at:Rev(h.rev.into())}),
+                None if !allow_missing => return Err(BdpError::NotFound(r.clone())),
+                _ => None,
+            }
+        } else { None };
+        let write = plan(old.as_ref())?;
+        if preview {
+            let Write::Delete { target, .. } = write else {
+                return Err(BdpError::Backend("expected delete preview".into()));
+            };
+            s.client.rollback().await.map_err(be)?;
+            return Ok((target, None));
+        }
+        let id = s.apply_one(&write, &Uuid::new_v4().to_string()).await?;
+        let receipt = if matches!(write, Write::Delete { .. }) { None } else {
+            Some(s.read_core_revision(&id.id, &id.rev.as_ref().unwrap().0).await?)
+        };
+        s.client.commit().await.map_err(be)?;
+        Ok((id, receipt))
     }
 
     async fn get(&self, r: &ResourceId, selector: Option<&Selector>) -> Result<BdpResult<Resource>, BdpError> {

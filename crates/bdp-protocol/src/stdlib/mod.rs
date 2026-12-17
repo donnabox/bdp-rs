@@ -92,6 +92,7 @@ pub fn members() -> Vec<p::OperationDecl> {
                 atomic: body.get("atomic").and_then(Value::as_bool),
                 metadata: raw_opt(m.get("metadata")),
                 address: Some(address(name)),
+                ..Default::default()
             })
         })
         .collect()

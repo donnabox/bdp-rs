@@ -226,6 +226,33 @@ impl BdpScope for FsScope {
         Ok(out)
     }
 
+    fn supports_core_write(&self) -> bool { true }
+
+    async fn core_write(&self, target: Option<&ResourceId>, preview: bool, allow_missing: bool, guards: &Guards,
+        plan: impl FnOnce(Option<&Resource>) -> Result<Write, BdpError> + Send,
+    ) -> Result<(ResourceId, Option<Resource>), BdpError> {
+        let mut store = self.lock();
+        let old = match target.map(|r| store.get(r)).transpose() {
+            Err(BdpError::NotFound(_)) if allow_missing => None,
+            other => other?,
+        };
+        if let Some(target) = target.filter(|_| old.is_some()) {
+            store.check_core_guards(target, guards)?;
+        }
+        let write = plan(old.as_ref())?;
+        if preview {
+            let Write::Delete { target, .. } = write else {
+                return Err(BdpError::Backend("expected delete preview".into()));
+            };
+            return Ok((target, None));
+        }
+        let deleting = matches!(write, Write::Delete { .. });
+        let (mut results, _) = store.commit(&[write])?;
+        let id = results.remove(0).reference;
+        let receipt = if deleting { None } else { Some(store.get(&id)?) };
+        Ok((id, receipt))
+    }
+
     async fn create(
         &self,
         requested: Option<RequestedId>,

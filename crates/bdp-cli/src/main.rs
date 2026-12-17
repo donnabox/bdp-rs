@@ -248,6 +248,9 @@ enum Cmd {
     /// the two front ends being one trait is the claim this binary demonstrates. Flagged as a
     /// surface question rather than silently settled.
     Serve {
+        /// Use the opt-in installed Core profile (PostgreSQL or filesystem).
+        #[arg(long)]
+        rc51: bool,
         /// The socket to listen on.
         #[arg(long, default_value = "127.0.0.1:8080")]
         bind: String,
@@ -596,17 +599,18 @@ async fn run() -> Result<()> {
     }
     let target = resolve_target(&cli.scope, &cli.store);
     let backend = open_store(&target).await?;
-    if let Cmd::Serve { bind, base_url } = cli.cmd {
+    if let Cmd::Serve { bind, base_url, rc51 } = cli.cmd {
+        if rc51 && !matches!(backend,Backend::Fs(_)|Backend::Pg(_)) {anyhow::bail!("--rc51 requires a filesystem or PostgreSQL store")}
         let base = base_url.as_deref();
         return match backend {
-            Backend::InMem(s) => serve(s, &bind, base).await,
-            Backend::Git(s) => serve(s, &bind, base).await,
-            Backend::Fs(s) => serve(s, &bind, base).await,
-            Backend::Pg(s) => serve(s, &bind, base).await,
+            Backend::InMem(s) => serve(s, &bind, base, rc51).await,
+            Backend::Git(s) => serve(s, &bind, base, rc51).await,
+            Backend::Fs(s) => serve(s, &bind, base, rc51).await,
+            Backend::Pg(s) => serve(s, &bind, base, rc51).await,
             // Serving a remote store makes this a proxy. It works — `RemoteScope` is a `BdpScope`
             // like any other — and the grid's Mixed column is exactly that shape.
-            Backend::Remote(s) => serve(s, &bind, base).await,
-            Backend::V0(s) => serve(s, &bind, base).await,
+            Backend::Remote(s) => serve(s, &bind, base, rc51).await,
+            Backend::V0(s) => serve(s, &bind, base, rc51).await,
         };
     }
     // Dispatch is generic over the trait — one command implementation, any backend, local or
@@ -622,7 +626,7 @@ async fn run() -> Result<()> {
     }
 }
 
-async fn serve<S: BdpScope>(scope: S, bind: &str, base_url: Option<&str>) -> Result<()> {
+async fn serve<S: BdpScope>(scope: S, bind: &str, base_url: Option<&str>, rc51: bool) -> Result<()> {
     let listener = tokio::net::TcpListener::bind(bind)
         .await
         .with_context(|| format!("binding {bind}"))?;
@@ -633,7 +637,7 @@ async fn serve<S: BdpScope>(scope: S, bind: &str, base_url: Option<&str>) -> Res
     // stderr, so stdout stays machine-readable for anything piping this process.
     eprintln!("serving BDP {} on http://{addr} (advertising {base})", bdp_protocol::server::BDP_VERSION);
     eprintln!("  discovery: GET {base}/  ·  capabilities: GET {base}/sys/capabilities");
-    bdp_protocol::Server::new(scope)
+    bdp_protocol::Server::new(scope).with_rc51(rc51)
         .with_public_base(base)
         .serve(listener)
         .await

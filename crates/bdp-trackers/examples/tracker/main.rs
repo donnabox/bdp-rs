@@ -43,7 +43,7 @@ async fn serve(scope: impl BdpScope + 'static, port: u16) -> Result<(), Box<dyn 
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
     let url = format!("http://{}", listener.local_addr()?);
     println!("Read-only tracker at {url}");
-    bdp_protocol::Server::new(scope).with_public_base(url).serve(listener).await?;
+    bdp_protocol::Server::new(scope).with_rc51(std::env::var("BDP_RC51").as_deref()==Ok("1")).with_public_base(url).serve(listener).await?;
     Ok(())
 }
 

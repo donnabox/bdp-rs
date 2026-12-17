@@ -141,3 +141,52 @@ async fn malformed_calls_are_refused_before_source_access() {
         assert!(matches!(result, Err(BdpError::InvalidParameter { .. })));
     }
 }
+
+#[tokio::test]
+async fn installed_core_reads_all_pages_but_never_exposes_tracker_writes() {
+    use bdp_protocol::http::HttpRequest;
+    for (name, id) in [("github", "956"), ("linear", "BDP-1")] {
+        let rows = Source(vec![json!({"id":id}), json!({"id":"other"})]);
+        let tracker = if name == "github" {
+            Tracker::github(rows)
+        } else {
+            Tracker::linear(rows)
+        };
+        let server = bdp_protocol::Server::new(tracker).with_rc51(true);
+        let send = |path: String, args: Option<Value>| {
+            server.handle(HttpRequest {
+                method: if args.is_some() { "POST" } else { "GET" }.into(),
+                raw_path: path.clone(),
+                path,
+                query: Default::default(),
+                headers: vec![("Content-Type".into(), "application/json".into())],
+                body: args
+                    .map(|a| {
+                        json!({"arguments":a,"idempotencyKey":"tracker"})
+                            .to_string()
+                            .into_bytes()
+                    })
+                    .unwrap_or_default(),
+            })
+        };
+        let read = |path: &str| send(path.to_owned(), None);
+        let call = |op: &str| send(format!("/sys/packages/core/{op}/-/call"), Some(json!({})));
+        let ops: Value = serde_json::from_slice(&read("/-/operations").await.body).unwrap();
+        let installed = ops
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|op| op["id"]["id"].as_str()?.strip_prefix("sys/packages/core/"))
+            .collect::<Vec<_>>();
+        assert_eq!(installed, ["list", "show"]);
+        assert_eq!(read(&format!("/{id}")).await.status, 200);
+        let out = call("list").await;
+        assert_eq!(out.status, 200, "{}", String::from_utf8_lossy(&out.body));
+        let result: Value = serde_json::from_slice(&out.body).unwrap();
+        assert_eq!(result["outcome"]["value"].as_array().unwrap().len(), 2);
+        for op in ["create", "update", "delete"] {
+            assert_eq!(call(op).await.status, 404);
+            assert_eq!(read(&format!("/sys/packages/core/{op}")).await.status, 404);
+        }
+    }
+}
