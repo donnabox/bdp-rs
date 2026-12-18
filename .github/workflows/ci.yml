@@ -18,7 +18,12 @@ name: ci
 # stays local · F the live crates are `default-members` in the root Cargo.toml, so no bare cargo
 # command builds the two dead spikes (bdp-dolt/bdp-terminus; parity tracked in bdp-rs#26).
 
+permissions:
+  contents: read
+
 on:
+  workflow_dispatch:
+  merge_group:
   pull_request:
   push:
     branches: [main]
@@ -32,6 +37,55 @@ env:
   BDP_PG: host=localhost port=5433 user=postgres password=bdp dbname=bdp
 
 jobs:
+  vendor:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify BDP pin, complete file inventory and content hashes
+        run: python3 scripts/bdp-vendor.py
+
+  upstream:
+    name: BDP conformance (${{ matrix.job }})
+    needs: vendor
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        job: [client, kit-inmem, kit-pg]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.97.1"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: upstream
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install upstream harness dependencies
+        run: python -m pip install -r third_party/bdp/spec/conformance/v3/service/requirements.txt
+      - uses: actions/setup-node@v4
+        if: startsWith(matrix.job, 'kit-')
+        with:
+          node-version: "24"
+      - name: Locate PostgreSQL server tools
+        if: matrix.job == 'kit-pg'
+        run: |
+          echo "$(pg_config --bindir)" >> "$GITHUB_PATH"
+          test -x "$(pg_config --bindir)/initdb"
+      - run: cargo build --locked -p bdp-cli --bin bdp
+      - name: Run vendored witnesses on the candidate binary
+        run: python scripts/check-vendored.py ${{ matrix.job }} --out "$RUNNER_TEMP/evidence"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bdp-${{ matrix.job }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/evidence
+          if-no-files-found: error
+          retention-days: 14
+
   # ── THE WIRE (headline) ───────────────────────────────────────────────────────────────────────
   # bdp-protocol is the crate a round-trip bug hides in. Its own tests drive BdpClient <-> BdpService
   # over real loopback sockets against the inmem backend (roundtrip / transport_contract /
@@ -52,7 +106,7 @@ jobs:
           toolchain: "1.97.1"
       - uses: Swatinem/rust-cache@v2
       - name: bdp-protocol wire tests (BdpClient <-> BdpService over sockets)
-        run: cargo test -p bdp-protocol -- --nocapture
+        run: cargo test --locked -p bdp-protocol -- --nocapture
 
   # ── BUILD + BROAD TESTS ───────────────────────────────────────────────────────────────────────
   build-test:
@@ -131,7 +185,7 @@ jobs:
   # ── WIRE CROSS-CHECK @ PIN ────────────────────────────────────────────────────────────────────
   # Validates this tree's SERVED responses against the spec's generated JSON Schema at the PINNED
   # revision (scripts/spec-pin), via a crate that shares no wire code with what it measures. Own
-  # subjects only; NO foreign peer in public CI. Reports the pin->main staleness delta as output.
+  # subjects only; NO foreign peer in public CI. The scheduled job measures staleness against main.
   crosscheck:
     runs-on: ubuntu-latest
     services:
@@ -154,7 +208,7 @@ jobs:
       - name: cross-check served responses against the pinned spec schema
         shell: bash
         env:
-          BDP_SPEC_REMOTE: https://github.com/gastownhall/bdp.git
+          BDP_CROSSCHECK_VENDORED: "1"
           BDP_CROSSCHECK_OUT: ${{ runner.temp }}/xc
           # A single space skips the FOREIGN loop: the script's `:-default` fires only when UNSET or
           # empty, and `for peer in ${VAR}` word-splits a space to nothing. Foreign/private peers

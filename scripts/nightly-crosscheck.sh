@@ -56,6 +56,13 @@ echo "branch    : $MY_BRANCH @ $MY_REV ($DIRTY uncommitted change(s))"
 echo "spec pin  : $PIN"
 echo
 
+WIRE_DELTA=""
+if [ "${BDP_CROSSCHECK_VENDORED:-0}" = 1 ]; then
+  python3 scripts/bdp-vendor.py || exit 2
+  SCHEMA="$REPO/third_party/bdp/named/specs/generated/schema/core.schema.json"
+  OPENAPI="$REPO/third_party/bdp/named/specs/generated/openapi/core.openapi.json"
+  echo "spec main : staleness assessed in nightly only"
+else
 # --- my own mirror: never fetch in anyone else's working clone ---------------------
 if [ ! -d "$MIRROR" ]; then
   echo "[setup] creating the spec mirror at $MIRROR"
@@ -93,10 +100,11 @@ git -C "$MIRROR" show "$PIN:specs/generated/schema/core.schema.json" > "$SCHEMA"
 OPENAPI="$OUT/core.openapi.$PIN.json"
 git -C "$MIRROR" show "$PIN:specs/generated/openapi/core.openapi.json" > "$OPENAPI" \
   || { echo "FATAL: no openapi at the pin"; exit 2; }
+fi
 echo "schema    : $SCHEMA ($(wc -c < "$SCHEMA" | tr -d ' ') bytes)"
 echo
 
-cargo build --quiet -p bdp-cli -p bdp-crosscheck || { echo "FATAL: build failed"; exit 2; }
+cargo build --locked --quiet -p bdp-cli -p bdp-crosscheck || { echo "FATAL: build failed"; exit 2; }
 BDP="$REPO/target/debug/bdp"
 CHECK="$REPO/target/debug/bdp-crosscheck"
 
