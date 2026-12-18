@@ -211,7 +211,7 @@ pub(super) fn validate(name: &str, a: &Value, base: &str, rc6: bool) -> Result<(
     Ok(())
 }
 
-fn local(v: &Value, base: &str, write: bool) -> Result<ResourceId> {
+pub(super) fn local(v: &Value, base: &str, write: bool) -> Result<ResourceId> {
     let mut r: WireResourceId = decode(v)?;
     if let Some(scope) = r.scope.take() {
         if base.is_empty() || scope != base {

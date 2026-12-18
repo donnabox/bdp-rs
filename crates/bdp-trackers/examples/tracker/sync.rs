@@ -211,6 +211,9 @@ impl BdpScope for IssueSync {
         }
         Ok(res)
     }
+    fn reserve_externally(&self, op: &str) -> bool {
+        op.starts_with("sys/packages/operation/") || op.starts_with("sys/lambdas/")
+    }
     async fn reserve_external(
         &self,
         key: &[u8; 32],
@@ -218,12 +221,15 @@ impl BdpScope for IssueSync {
         op: &str,
         a: &Value,
     ) -> Result<CallReservation, BdpError> {
-        self.source(true).await?;
+        // Nested mutations run their own identity and journal checks.
+        if !self.reserve_externally(op) {
+            self.source(true).await?;
+        }
         if let Some(member) = op.strip_prefix(issue_sync::PREFIX) {
             issue_sync::validate(member, a, false)?;
         } else if let Some(member) = op.strip_prefix(relationships::PREFIX) {
             relationships::validate(member, a, false)?;
-        } else {
+        } else if !self.reserve_externally(op) {
             let create = op.ends_with("/create");
             let allowed = if create {
                 ["type", "body"]
@@ -399,6 +405,7 @@ async fn serve_fixture() {
     let url = format!("http://{}", listener.local_addr().unwrap());
     println!("FIXTURE {url}");
     bdp_protocol::Server::new(scope)
+        .with_operations(std::env::var("BDP_OPERATIONS").as_deref() == Ok("1"))
         .with_rc51(true).with_rc6(std::env::var("BDP_RC6").as_deref()==Ok("1"))
         .with_public_base(url)
         .serve(listener)
