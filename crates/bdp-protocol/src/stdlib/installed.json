@@ -1,0 +1,4012 @@
+{
+  "authorities": {
+    "model": {
+      "scope": "uri",
+      "id": "https://pkg.gastownhall.dev/model",
+      "rev": "3cba332cfb16603cc965bd49fcd5eb4846c8948c"
+    },
+    "core": {
+      "scope": "uri",
+      "id": "https://pkg.gastownhall.dev/core",
+      "rev": "3cba332cfb16603cc965bd49fcd5eb4846c8948c"
+    },
+    "stdlib": {
+      "scope": "uri",
+      "id": "https://pkg.gastownhall.dev/stdlib",
+      "rev": "3cba332cfb16603cc965bd49fcd5eb4846c8948c"
+    }
+  },
+  "types": [
+    {
+      "packageAuthority": {
+        "scope": "uri",
+        "id": "https://pkg.gastownhall.dev/model",
+        "rev": "3cba332cfb16603cc965bd49fcd5eb4846c8948c"
+      },
+      "memberName": "Bead",
+      "address": "sys/packages/model/Bead",
+      "about": null,
+      "bodySchema": {
+        "kind": "json-type",
+        "jsonSchema": {
+          "kind": "inline",
+          "text": "{\"$ref\":\"#/$defs/model.Bead\",\"$defs\":{\"model.Bead\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}}}"
+        }
+      },
+      "abstract": false
+    },
+    {
+      "packageAuthority": {
+        "scope": "uri",
+        "id": "https://pkg.gastownhall.dev/model",
+        "rev": "3cba332cfb16603cc965bd49fcd5eb4846c8948c"
+      },
+      "memberName": "BeadType",
+      "address": "sys/packages/model/BeadType",
+      "about": null,
+      "bodySchema": {
+        "kind": "json-type",
+        "jsonSchema": {
+          "kind": "inline",
+          "text": "{\"$ref\":\"#/$defs/model.BeadType\",\"$defs\":{\"model.BeadType\":{\"type\":\"object\",\"properties\":{\"packageAuthority\":{\"$ref\":\"#/$defs/model.Authority\"},\"memberName\":{\"$ref\":\"#/$defs/model.PathString\"},\"about\":{\"$ref\":\"#/$defs/model.Markdown\"},\"refines\":{\"$ref\":\"#/$defs/model.TypeRef\"},\"abstract\":{\"type\":\"boolean\"},\"bodySchema\":{\"$ref\":\"#/$defs/model.BeadSchema\"},\"titleProperty\":{\"$ref\":\"#/$defs/model.LocalName\"},\"bodyProperty\":{\"$ref\":\"#/$defs/model.LocalName\"},\"supertypes\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/model.TypeRef\"}}},\"additionalProperties\":false,\"required\":[\"memberName\",\"bodySchema\",\"supertypes\"]},\"model.Authority\":{\"$ref\":\"#/$defs/model.ResourceRef\"},\"model.ResourceRef\":{\"$ref\":\"#/$defs/model.ResourceId\"},\"model.ResourceId\":{\"type\":\"object\",\"properties\":{\"scope\":{\"$ref\":\"#/$defs/model.Scope\"},\"id\":{\"type\":\"string\"},\"rev\":{\"$ref\":\"#/$defs/model.Rev\"}},\"additionalProperties\":false,\"required\":[\"id\"]},\"model.Scope\":{\"anyOf\":[{\"type\":\"null\"},{\"$ref\":\"#/$defs/model.BdpScope\"},{\"const\":\"uri\"}]},\"model.BdpScope\":{\"$ref\":\"#/$defs/model.AbsoluteUri\"},\"model.AbsoluteUri\":{\"type\":\"string\",\"format\":\"uri\",\"pattern\":\"^[A-Za-z][A-Za-z0-9+.-]*:\"},\"model.Rev\":{\"type\":\"string\"},\"model.PathString\":{\"type\":\"string\"},\"model.Markdown\":{\"type\":\"string\"},\"model.TypeRef\":{\"type\":\"object\",\"properties\":{\"authority\":{\"$ref\":\"#/$defs/model.Authority\"},\"type\":{\"$ref\":\"#/$defs/model.PathString\"}},\"additionalProperties\":false,\"required\":[\"type\"]},\"model.BeadSchema\":{\"oneOf\":[{\"type\":\"object\",\"properties\":{\"of\":{\"anyOf\":[{\"const\":\"string\"},{\"const\":\"number\"},{\"const\":\"integer\"},{\"const\":\"bool\"},{\"const\":\"bytes\"}]},\"constraints\":{\"type\":\"object\",\"properties\":{\"minimum\":{\"type\":\"number\"},\"maximum\":{\"type\":\"number\"},\"exclusiveMinimum\":{\"type\":\"number\"},\"exclusiveMaximum\":{\"type\":\"number\"},\"multipleOf\":{\"type\":\"number\"},\"minLength\":{\"$ref\":\"#/$defs/model.integer\"},\"maxLength\":{\"$ref\":\"#/$defs/model.integer\"},\"pattern\":{\"type\":\"string\"},\"format\":{\"type\":\"string\"}},\"additionalProperties\":false},\"kind\":{\"const\":\"scalar\"}},\"additionalProperties\":false,\"required\":[\"of\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"kind\":{\"const\":\"any\"}},\"additionalProperties\":false,\"required\":[\"kind\"]},{\"type\":\"object\",\"properties\":{\"value\":{},\"kind\":{\"const\":\"literal\"}},\"additionalProperties\":false,\"required\":[\"value\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"properties\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"},\"type\":{\"$ref\":\"#/$defs/model.BeadSchema\"},\"required\":{\"type\":\"boolean\"},\"access\":{\"anyOf\":[{\"const\":\"computed\"},{\"const\":\"readonly\"}]},\"about\":{\"$ref\":\"#/$defs/model.Markdown\"},\"metadata\":{\"$ref\":\"#/$defs/model.Metadata\"}},\"additionalProperties\":false,\"required\":[\"name\",\"type\",\"required\"]}},\"open\":{\"type\":\"boolean\"},\"kind\":{\"const\":\"record\"}},\"additionalProperties\":false,\"required\":[\"properties\",\"open\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"arms\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"tag\":{\"type\":\"string\"},\"payload\":{\"$ref\":\"#/$defs/model.BeadSchema\"}},\"additionalProperties\":false,\"required\":[\"tag\"]}},\"kind\":{\"const\":\"d-u\"}},\"additionalProperties\":false,\"required\":[\"arms\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"options\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/model.BeadSchema\"}},\"kind\":{\"const\":\"union\"}},\"additionalProperties\":false,\"required\":[\"options\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"element\":{\"$ref\":\"#/$defs/model.BeadSchema\"},\"constraints\":{\"type\":\"object\",\"properties\":{\"minItems\":{\"$ref\":\"#/$defs/model.integer\"},\"maxItems\":{\"$ref\":\"#/$defs/model.integer\"},\"uniqueItems\":{\"type\":\"boolean\"}},\"additionalProperties\":false},\"kind\":{\"const\":\"array\"}},\"additionalProperties\":false,\"required\":[\"element\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"element\":{\"$ref\":\"#/$defs/model.BeadSchema\"},\"on\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/model.LocalName\"}},\"kind\":{\"const\":\"set\"}},\"additionalProperties\":false,\"required\":[\"element\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"to\":{\"$ref\":\"#/$defs/model.TypeRef\"},\"kind\":{\"const\":\"ref\"}},\"additionalProperties\":false,\"required\":[\"kind\"]},{\"type\":\"object\",\"properties\":{\"jsonSchema\":{\"$ref\":\"#/$defs/model.JsonSchemaSource\"},\"id\":{\"type\":\"string\"},\"kind\":{\"const\":\"json-type\"}},\"additionalProperties\":false,\"required\":[\"jsonSchema\",\"kind\"]}]},\"model.integer\":{\"type\":\"integer\",\"multipleOf\":1},\"model.Metadata\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{}},\"model.LocalName\":{\"type\":\"string\",\"pattern\":\"^[A-Za-z][A-Za-z0-9_-]*$\"},\"model.JsonSchemaSource\":{\"oneOf\":[{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"},\"kind\":{\"const\":\"inline\"}},\"additionalProperties\":false,\"required\":[\"text\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"url\":{\"type\":\"string\"},\"kind\":{\"const\":\"url\"}},\"additionalProperties\":false,\"required\":[\"url\",\"kind\"]}]}}}"
+        }
+      },
+      "refines": {
+        "authority": {
+          "scope": "uri",
+          "id": "https://pkg.gastownhall.dev/model",
+          "rev": "3cba332cfb16603cc965bd49fcd5eb4846c8948c"
+        },
+        "type": "model/PackageMember"
+      },
+      "abstract": false
+    },
+    {
+      "packageAuthority": {
+        "scope": "uri",
+        "id": "https://pkg.gastownhall.dev/model",
+        "rev": "3cba332cfb16603cc965bd49fcd5eb4846c8948c"
+      },
+      "memberName": "PackageMember",
+      "address": "sys/packages/model/PackageMember",
+      "about": null,
+      "bodySchema": {
+        "kind": "json-type",
+        "jsonSchema": {
+          "kind": "inline",
+          "text": "{\"$ref\":\"#/$defs/model.PackageMember\",\"$defs\":{\"model.PackageMember\":{\"type\":\"object\",\"properties\":{\"packageAuthority\":{\"$ref\":\"#/$defs/model.Authority\"},\"memberName\":{\"$ref\":\"#/$defs/model.PathString\"},\"about\":{\"$ref\":\"#/$defs/model.Markdown\"}},\"additionalProperties\":false,\"required\":[\"memberName\"]},\"model.Authority\":{\"$ref\":\"#/$defs/model.ResourceRef\"},\"model.ResourceRef\":{\"$ref\":\"#/$defs/model.ResourceId\"},\"model.ResourceId\":{\"type\":\"object\",\"properties\":{\"scope\":{\"$ref\":\"#/$defs/model.Scope\"},\"id\":{\"type\":\"string\"},\"rev\":{\"$ref\":\"#/$defs/model.Rev\"}},\"additionalProperties\":false,\"required\":[\"id\"]},\"model.Scope\":{\"anyOf\":[{\"type\":\"null\"},{\"$ref\":\"#/$defs/model.BdpScope\"},{\"const\":\"uri\"}]},\"model.BdpScope\":{\"$ref\":\"#/$defs/model.AbsoluteUri\"},\"model.AbsoluteUri\":{\"type\":\"string\",\"format\":\"uri\",\"pattern\":\"^[A-Za-z][A-Za-z0-9+.-]*:\"},\"model.Rev\":{\"type\":\"string\"},\"model.PathString\":{\"type\":\"string\"},\"model.Markdown\":{\"type\":\"string\"}}}"
+        }
+      },
+      "refines": {
+        "authority": {
+          "scope": "uri",
+          "id": "https://pkg.gastownhall.dev/model",
+          "rev": "3cba332cfb16603cc965bd49fcd5eb4846c8948c"
+        },
+        "type": "model/Bead"
+      },
+      "abstract": false
+    },
+    {
+      "packageAuthority": {
+        "scope": "uri",
+        "id": "https://pkg.gastownhall.dev/model",
+        "rev": "3cba332cfb16603cc965bd49fcd5eb4846c8948c"
+      },
+      "memberName": "Operation",
+      "address": "sys/packages/model/Operation",
+      "about": null,
+      "bodySchema": {
+        "kind": "json-type",
+        "jsonSchema": {
+          "kind": "inline",
+          "text": "{\"$ref\":\"#/$defs/model.Operation\",\"$defs\":{\"model.Operation\":{\"type\":\"object\",\"properties\":{\"packageAuthority\":{\"$ref\":\"#/$defs/model.Authority\"},\"memberName\":{\"$ref\":\"#/$defs/model.PathString\"},\"about\":{\"$ref\":\"#/$defs/model.Markdown\"},\"signature\":{\"$ref\":\"#/$defs/model.Signature\"},\"responseFormat\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/model.TransferFormat\"},\"minItems\":1,\"uniqueItems\":true},\"limitsFor\":{\"$ref\":\"#/$defs/model.SemVer\"},\"limits\":{\"anyOf\":[{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{}},{\"type\":\"null\"}]},\"pure\":{\"type\":\"boolean\"},\"safe\":{\"type\":\"boolean\"},\"idempotent\":{\"type\":\"boolean\"},\"idempotency\":{\"type\":\"boolean\"},\"atomic\":{\"type\":\"boolean\"}},\"additionalProperties\":false,\"required\":[\"memberName\",\"signature\"]},\"model.Authority\":{\"$ref\":\"#/$defs/model.ResourceRef\"},\"model.ResourceRef\":{\"$ref\":\"#/$defs/model.ResourceId\"},\"model.ResourceId\":{\"type\":\"object\",\"properties\":{\"scope\":{\"$ref\":\"#/$defs/model.Scope\"},\"id\":{\"type\":\"string\"},\"rev\":{\"$ref\":\"#/$defs/model.Rev\"}},\"additionalProperties\":false,\"required\":[\"id\"]},\"model.Scope\":{\"anyOf\":[{\"type\":\"null\"},{\"$ref\":\"#/$defs/model.BdpScope\"},{\"const\":\"uri\"}]},\"model.BdpScope\":{\"$ref\":\"#/$defs/model.AbsoluteUri\"},\"model.AbsoluteUri\":{\"type\":\"string\",\"format\":\"uri\",\"pattern\":\"^[A-Za-z][A-Za-z0-9+.-]*:\"},\"model.Rev\":{\"type\":\"string\"},\"model.PathString\":{\"type\":\"string\"},\"model.Markdown\":{\"type\":\"string\"},\"model.Signature\":{\"type\":\"object\",\"properties\":{\"parameters\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/model.ParameterDeclaration\"}},\"success\":{\"$ref\":\"#/$defs/model.BeadSchema\"},\"failure\":{\"$ref\":\"#/$defs/model.BeadSchema\"},\"returns\":{\"type\":\"object\",\"properties\":{\"about\":{\"$ref\":\"#/$defs/model.Markdown\"},\"metadata\":{\"$ref\":\"#/$defs/model.Metadata\"}},\"additionalProperties\":false},\"creates\":{\"type\":\"boolean\"}},\"additionalProperties\":false},\"model.ParameterDeclaration\":{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"},\"type\":{\"$ref\":\"#/$defs/model.BeadSchema\"},\"required\":{\"type\":\"boolean\"},\"about\":{\"$ref\":\"#/$defs/model.Markdown\"},\"metadata\":{\"$ref\":\"#/$defs/model.Metadata\"}},\"additionalProperties\":false,\"required\":[\"name\",\"type\"]},\"model.BeadSchema\":{\"oneOf\":[{\"type\":\"object\",\"properties\":{\"of\":{\"anyOf\":[{\"const\":\"string\"},{\"const\":\"number\"},{\"const\":\"integer\"},{\"const\":\"bool\"},{\"const\":\"bytes\"}]},\"constraints\":{\"type\":\"object\",\"properties\":{\"minimum\":{\"type\":\"number\"},\"maximum\":{\"type\":\"number\"},\"exclusiveMinimum\":{\"type\":\"number\"},\"exclusiveMaximum\":{\"type\":\"number\"},\"multipleOf\":{\"type\":\"number\"},\"minLength\":{\"$ref\":\"#/$defs/model.integer\"},\"maxLength\":{\"$ref\":\"#/$defs/model.integer\"},\"pattern\":{\"type\":\"string\"},\"format\":{\"type\":\"string\"}},\"additionalProperties\":false},\"kind\":{\"const\":\"scalar\"}},\"additionalProperties\":false,\"required\":[\"of\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"kind\":{\"const\":\"any\"}},\"additionalProperties\":false,\"required\":[\"kind\"]},{\"type\":\"object\",\"properties\":{\"value\":{},\"kind\":{\"const\":\"literal\"}},\"additionalProperties\":false,\"required\":[\"value\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"properties\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"},\"type\":{\"$ref\":\"#/$defs/model.BeadSchema\"},\"required\":{\"type\":\"boolean\"},\"access\":{\"anyOf\":[{\"const\":\"computed\"},{\"const\":\"readonly\"}]},\"about\":{\"$ref\":\"#/$defs/model.Markdown\"},\"metadata\":{\"$ref\":\"#/$defs/model.Metadata\"}},\"additionalProperties\":false,\"required\":[\"name\",\"type\",\"required\"]}},\"open\":{\"type\":\"boolean\"},\"kind\":{\"const\":\"record\"}},\"additionalProperties\":false,\"required\":[\"properties\",\"open\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"arms\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"tag\":{\"type\":\"string\"},\"payload\":{\"$ref\":\"#/$defs/model.BeadSchema\"}},\"additionalProperties\":false,\"required\":[\"tag\"]}},\"kind\":{\"const\":\"d-u\"}},\"additionalProperties\":false,\"required\":[\"arms\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"options\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/model.BeadSchema\"}},\"kind\":{\"const\":\"union\"}},\"additionalProperties\":false,\"required\":[\"options\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"element\":{\"$ref\":\"#/$defs/model.BeadSchema\"},\"constraints\":{\"type\":\"object\",\"properties\":{\"minItems\":{\"$ref\":\"#/$defs/model.integer\"},\"maxItems\":{\"$ref\":\"#/$defs/model.integer\"},\"uniqueItems\":{\"type\":\"boolean\"}},\"additionalProperties\":false},\"kind\":{\"const\":\"array\"}},\"additionalProperties\":false,\"required\":[\"element\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"element\":{\"$ref\":\"#/$defs/model.BeadSchema\"},\"on\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/model.LocalName\"}},\"kind\":{\"const\":\"set\"}},\"additionalProperties\":false,\"required\":[\"element\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"to\":{\"$ref\":\"#/$defs/model.TypeRef\"},\"kind\":{\"const\":\"ref\"}},\"additionalProperties\":false,\"required\":[\"kind\"]},{\"type\":\"object\",\"properties\":{\"jsonSchema\":{\"$ref\":\"#/$defs/model.JsonSchemaSource\"},\"id\":{\"type\":\"string\"},\"kind\":{\"const\":\"json-type\"}},\"additionalProperties\":false,\"required\":[\"jsonSchema\",\"kind\"]}]},\"model.integer\":{\"type\":\"integer\",\"multipleOf\":1},\"model.Metadata\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{}},\"model.LocalName\":{\"type\":\"string\",\"pattern\":\"^[A-Za-z][A-Za-z0-9_-]*$\"},\"model.TypeRef\":{\"type\":\"object\",\"properties\":{\"authority\":{\"$ref\":\"#/$defs/model.Authority\"},\"type\":{\"$ref\":\"#/$defs/model.PathString\"}},\"additionalProperties\":false,\"required\":[\"type\"]},\"model.JsonSchemaSource\":{\"oneOf\":[{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"},\"kind\":{\"const\":\"inline\"}},\"additionalProperties\":false,\"required\":[\"text\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"url\":{\"type\":\"string\"},\"kind\":{\"const\":\"url\"}},\"additionalProperties\":false,\"required\":[\"url\",\"kind\"]}]},\"model.TransferFormat\":{\"anyOf\":[{\"const\":\"json\"},{\"const\":\"jsonl\"},{\"const\":\"sse\"}]},\"model.SemVer\":{\"type\":\"string\"}}}"
+        }
+      },
+      "refines": {
+        "authority": {
+          "scope": "uri",
+          "id": "https://pkg.gastownhall.dev/model",
+          "rev": "3cba332cfb16603cc965bd49fcd5eb4846c8948c"
+        },
+        "type": "model/PackageMember"
+      },
+      "abstract": false
+    },
+    {
+      "packageAuthority": {
+        "scope": "uri",
+        "id": "https://pkg.gastownhall.dev/model",
+        "rev": "3cba332cfb16603cc965bd49fcd5eb4846c8948c"
+      },
+      "memberName": "Package",
+      "address": "sys/packages/model/Package",
+      "about": null,
+      "bodySchema": {
+        "kind": "json-type",
+        "jsonSchema": {
+          "kind": "inline",
+          "text": "{\"$ref\":\"#/$defs/model.Package\",\"$defs\":{\"model.Package\":{\"type\":\"object\",\"properties\":{\"name\":{\"$ref\":\"#/$defs/model.LocalName\"},\"version\":{\"$ref\":\"#/$defs/model.SemVer\"},\"packageAuthority\":{\"$ref\":\"#/$defs/model.Authority\"},\"imports\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/model.ResourceRef\"}},\"members\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"}},\"additionalProperties\":false,\"required\":[\"id\"]}}},\"additionalProperties\":false,\"required\":[\"name\",\"version\",\"packageAuthority\",\"imports\",\"members\"]},\"model.LocalName\":{\"type\":\"string\",\"pattern\":\"^[A-Za-z][A-Za-z0-9_-]*$\"},\"model.SemVer\":{\"type\":\"string\"},\"model.Authority\":{\"$ref\":\"#/$defs/model.ResourceRef\"},\"model.ResourceRef\":{\"$ref\":\"#/$defs/model.ResourceId\"},\"model.ResourceId\":{\"type\":\"object\",\"properties\":{\"scope\":{\"$ref\":\"#/$defs/model.Scope\"},\"id\":{\"type\":\"string\"},\"rev\":{\"$ref\":\"#/$defs/model.Rev\"}},\"additionalProperties\":false,\"required\":[\"id\"]},\"model.Scope\":{\"anyOf\":[{\"type\":\"null\"},{\"$ref\":\"#/$defs/model.BdpScope\"},{\"const\":\"uri\"}]},\"model.BdpScope\":{\"$ref\":\"#/$defs/model.AbsoluteUri\"},\"model.AbsoluteUri\":{\"type\":\"string\",\"format\":\"uri\",\"pattern\":\"^[A-Za-z][A-Za-z0-9+.-]*:\"},\"model.Rev\":{\"type\":\"string\"}}}"
+        }
+      },
+      "refines": {
+        "authority": {
+          "scope": "uri",
+          "id": "https://pkg.gastownhall.dev/model",
+          "rev": "3cba332cfb16603cc965bd49fcd5eb4846c8948c"
+        },
+        "type": "model/Bead"
+      },
+      "abstract": false
+    },
+    {
+      "packageAuthority": {
+        "scope": "uri",
+        "id": "https://pkg.gastownhall.dev/core",
+        "rev": "3cba332cfb16603cc965bd49fcd5eb4846c8948c"
+      },
+      "memberName": "rel",
+      "address": "sys/packages/core/rel",
+      "about": null,
+      "bodySchema": {
+        "kind": "json-type",
+        "jsonSchema": {
+          "kind": "inline",
+          "text": "{\"$ref\":\"#/$defs/core.rel__any__any\",\"$defs\":{\"core.rel__any__any\":{\"type\":\"object\",\"properties\":{\"source\":{\"$ref\":\"#/$defs/core.ref__any\"},\"target\":{\"$ref\":\"#/$defs/core.ref__any\"}},\"additionalProperties\":{},\"required\":[\"source\",\"target\"]},\"core.ref__any\":{\"$ref\":\"#/$defs/model.ResourceRef\"},\"model.ResourceRef\":{\"$ref\":\"#/$defs/model.ResourceId\"},\"model.ResourceId\":{\"type\":\"object\",\"properties\":{\"scope\":{\"$ref\":\"#/$defs/model.Scope\"},\"id\":{\"type\":\"string\"},\"rev\":{\"$ref\":\"#/$defs/model.Rev\"}},\"additionalProperties\":false,\"required\":[\"id\"]},\"model.Scope\":{\"anyOf\":[{\"type\":\"null\"},{\"$ref\":\"#/$defs/model.BdpScope\"},{\"const\":\"uri\"}]},\"model.BdpScope\":{\"$ref\":\"#/$defs/model.AbsoluteUri\"},\"model.AbsoluteUri\":{\"type\":\"string\",\"format\":\"uri\",\"pattern\":\"^[A-Za-z][A-Za-z0-9+.-]*:\"},\"model.Rev\":{\"type\":\"string\"}}}"
+        }
+      },
+      "refines": {
+        "authority": {
+          "scope": "uri",
+          "id": "https://pkg.gastownhall.dev/model",
+          "rev": "3cba332cfb16603cc965bd49fcd5eb4846c8948c"
+        },
+        "type": "model/Bead"
+      },
+      "abstract": false
+    },
+    {
+      "packageAuthority": {
+        "scope": "uri",
+        "id": "https://pkg.gastownhall.dev/core",
+        "rev": "3cba332cfb16603cc965bd49fcd5eb4846c8948c"
+      },
+      "memberName": "Alias",
+      "address": "sys/packages/core/Alias",
+      "about": null,
+      "bodySchema": {
+        "kind": "json-type",
+        "jsonSchema": {
+          "kind": "inline",
+          "text": "{\"$ref\":\"#/$defs/core.Alias\",\"$defs\":{\"core.Alias\":{\"type\":\"object\",\"properties\":{\"target\":{\"$ref\":\"#/$defs/core.ref__any\"}},\"additionalProperties\":false,\"required\":[\"target\"]},\"core.ref__any\":{\"$ref\":\"#/$defs/model.ResourceRef\"},\"model.ResourceRef\":{\"$ref\":\"#/$defs/model.ResourceId\"},\"model.ResourceId\":{\"type\":\"object\",\"properties\":{\"scope\":{\"$ref\":\"#/$defs/model.Scope\"},\"id\":{\"type\":\"string\"},\"rev\":{\"$ref\":\"#/$defs/model.Rev\"}},\"additionalProperties\":false,\"required\":[\"id\"]},\"model.Scope\":{\"anyOf\":[{\"type\":\"null\"},{\"$ref\":\"#/$defs/model.BdpScope\"},{\"const\":\"uri\"}]},\"model.BdpScope\":{\"$ref\":\"#/$defs/model.AbsoluteUri\"},\"model.AbsoluteUri\":{\"type\":\"string\",\"format\":\"uri\",\"pattern\":\"^[A-Za-z][A-Za-z0-9+.-]*:\"},\"model.Rev\":{\"type\":\"string\"}}}"
+        }
+      },
+      "refines": {
+        "authority": {
+          "scope": "uri",
+          "id": "https://pkg.gastownhall.dev/model",
+          "rev": "3cba332cfb16603cc965bd49fcd5eb4846c8948c"
+        },
+        "type": "model/Bead"
+      },
+      "abstract": false
+    },
+    {
+      "packageAuthority": {
+        "scope": "uri",
+        "id": "https://pkg.gastownhall.dev/core",
+        "rev": "3cba332cfb16603cc965bd49fcd5eb4846c8948c"
+      },
+      "memberName": "RelationshipType",
+      "address": "sys/packages/core/RelationshipType",
+      "about": null,
+      "bodySchema": {
+        "kind": "json-type",
+        "jsonSchema": {
+          "kind": "inline",
+          "text": "{\"$ref\":\"#/$defs/core.RelationshipType\",\"$defs\":{\"core.RelationshipType\":{\"type\":\"object\",\"properties\":{\"packageAuthority\":{\"$ref\":\"#/$defs/model.Authority\"},\"memberName\":{\"$ref\":\"#/$defs/model.PathString\"},\"about\":{\"$ref\":\"#/$defs/model.Markdown\"},\"refines\":{\"$ref\":\"#/$defs/model.TypeRef\"},\"abstract\":{\"type\":\"boolean\"},\"bodySchema\":{\"$ref\":\"#/$defs/model.BeadSchema\"},\"titleProperty\":{\"$ref\":\"#/$defs/model.LocalName\"},\"bodyProperty\":{\"$ref\":\"#/$defs/model.LocalName\"},\"supertypes\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/model.TypeRef\"}},\"source\":{\"$ref\":\"#/$defs/model.TypeRef\"},\"target\":{\"$ref\":\"#/$defs/model.TypeRef\"},\"referentialIntegrity\":{\"anyOf\":[{\"const\":\"cascade\"},{\"const\":\"dangle\"}]},\"unique\":{\"type\":\"boolean\"},\"acyclic\":{\"type\":\"boolean\"},\"symmetric\":{\"type\":\"boolean\"},\"reflexive\":{\"type\":\"boolean\"}},\"additionalProperties\":false,\"required\":[\"memberName\",\"bodySchema\",\"supertypes\"]},\"model.Authority\":{\"$ref\":\"#/$defs/model.ResourceRef\"},\"model.ResourceRef\":{\"$ref\":\"#/$defs/model.ResourceId\"},\"model.ResourceId\":{\"type\":\"object\",\"properties\":{\"scope\":{\"$ref\":\"#/$defs/model.Scope\"},\"id\":{\"type\":\"string\"},\"rev\":{\"$ref\":\"#/$defs/model.Rev\"}},\"additionalProperties\":false,\"required\":[\"id\"]},\"model.Scope\":{\"anyOf\":[{\"type\":\"null\"},{\"$ref\":\"#/$defs/model.BdpScope\"},{\"const\":\"uri\"}]},\"model.BdpScope\":{\"$ref\":\"#/$defs/model.AbsoluteUri\"},\"model.AbsoluteUri\":{\"type\":\"string\",\"format\":\"uri\",\"pattern\":\"^[A-Za-z][A-Za-z0-9+.-]*:\"},\"model.Rev\":{\"type\":\"string\"},\"model.PathString\":{\"type\":\"string\"},\"model.Markdown\":{\"type\":\"string\"},\"model.TypeRef\":{\"type\":\"object\",\"properties\":{\"authority\":{\"$ref\":\"#/$defs/model.Authority\"},\"type\":{\"$ref\":\"#/$defs/model.PathString\"}},\"additionalProperties\":false,\"required\":[\"type\"]},\"model.BeadSchema\":{\"oneOf\":[{\"type\":\"object\",\"properties\":{\"of\":{\"anyOf\":[{\"const\":\"string\"},{\"const\":\"number\"},{\"const\":\"integer\"},{\"const\":\"bool\"},{\"const\":\"bytes\"}]},\"constraints\":{\"type\":\"object\",\"properties\":{\"minimum\":{\"type\":\"number\"},\"maximum\":{\"type\":\"number\"},\"exclusiveMinimum\":{\"type\":\"number\"},\"exclusiveMaximum\":{\"type\":\"number\"},\"multipleOf\":{\"type\":\"number\"},\"minLength\":{\"$ref\":\"#/$defs/model.integer\"},\"maxLength\":{\"$ref\":\"#/$defs/model.integer\"},\"pattern\":{\"type\":\"string\"},\"format\":{\"type\":\"string\"}},\"additionalProperties\":false},\"kind\":{\"const\":\"scalar\"}},\"additionalProperties\":false,\"required\":[\"of\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"kind\":{\"const\":\"any\"}},\"additionalProperties\":false,\"required\":[\"kind\"]},{\"type\":\"object\",\"properties\":{\"value\":{},\"kind\":{\"const\":\"literal\"}},\"additionalProperties\":false,\"required\":[\"value\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"properties\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"},\"type\":{\"$ref\":\"#/$defs/model.BeadSchema\"},\"required\":{\"type\":\"boolean\"},\"access\":{\"anyOf\":[{\"const\":\"computed\"},{\"const\":\"readonly\"}]},\"about\":{\"$ref\":\"#/$defs/model.Markdown\"},\"metadata\":{\"$ref\":\"#/$defs/model.Metadata\"}},\"additionalProperties\":false,\"required\":[\"name\",\"type\",\"required\"]}},\"open\":{\"type\":\"boolean\"},\"kind\":{\"const\":\"record\"}},\"additionalProperties\":false,\"required\":[\"properties\",\"open\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"arms\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"tag\":{\"type\":\"string\"},\"payload\":{\"$ref\":\"#/$defs/model.BeadSchema\"}},\"additionalProperties\":false,\"required\":[\"tag\"]}},\"kind\":{\"const\":\"d-u\"}},\"additionalProperties\":false,\"required\":[\"arms\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"options\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/model.BeadSchema\"}},\"kind\":{\"const\":\"union\"}},\"additionalProperties\":false,\"required\":[\"options\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"element\":{\"$ref\":\"#/$defs/model.BeadSchema\"},\"constraints\":{\"type\":\"object\",\"properties\":{\"minItems\":{\"$ref\":\"#/$defs/model.integer\"},\"maxItems\":{\"$ref\":\"#/$defs/model.integer\"},\"uniqueItems\":{\"type\":\"boolean\"}},\"additionalProperties\":false},\"kind\":{\"const\":\"array\"}},\"additionalProperties\":false,\"required\":[\"element\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"element\":{\"$ref\":\"#/$defs/model.BeadSchema\"},\"on\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/model.LocalName\"}},\"kind\":{\"const\":\"set\"}},\"additionalProperties\":false,\"required\":[\"element\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"to\":{\"$ref\":\"#/$defs/model.TypeRef\"},\"kind\":{\"const\":\"ref\"}},\"additionalProperties\":false,\"required\":[\"kind\"]},{\"type\":\"object\",\"properties\":{\"jsonSchema\":{\"$ref\":\"#/$defs/model.JsonSchemaSource\"},\"id\":{\"type\":\"string\"},\"kind\":{\"const\":\"json-type\"}},\"additionalProperties\":false,\"required\":[\"jsonSchema\",\"kind\"]}]},\"model.integer\":{\"type\":\"integer\",\"multipleOf\":1},\"model.Metadata\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{}},\"model.LocalName\":{\"type\":\"string\",\"pattern\":\"^[A-Za-z][A-Za-z0-9_-]*$\"},\"model.JsonSchemaSource\":{\"oneOf\":[{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"},\"kind\":{\"const\":\"inline\"}},\"additionalProperties\":false,\"required\":[\"text\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"url\":{\"type\":\"string\"},\"kind\":{\"const\":\"url\"}},\"additionalProperties\":false,\"required\":[\"url\",\"kind\"]}]}}}"
+        }
+      },
+      "refines": {
+        "authority": {
+          "scope": "uri",
+          "id": "https://pkg.gastownhall.dev/model",
+          "rev": "3cba332cfb16603cc965bd49fcd5eb4846c8948c"
+        },
+        "type": "model/BeadType"
+      },
+      "abstract": false
+    },
+    {
+      "packageAuthority": {
+        "scope": "uri",
+        "id": "https://pkg.gastownhall.dev/core",
+        "rev": "3cba332cfb16603cc965bd49fcd5eb4846c8948c"
+      },
+      "memberName": "Capabilities",
+      "address": "sys/packages/core/Capabilities",
+      "about": null,
+      "bodySchema": {
+        "kind": "json-type",
+        "jsonSchema": {
+          "kind": "inline",
+          "text": "{\"$ref\":\"#/$defs/core.Capabilities\",\"$defs\":{\"core.Capabilities\":{\"type\":\"object\",\"properties\":{\"scope\":{\"$ref\":\"#/$defs/core.ScopeCapabilities\"},\"basis\":{\"$ref\":\"#/$defs/core.BasisCapabilities\"}},\"additionalProperties\":false,\"required\":[\"scope\",\"basis\"]},\"core.ScopeCapabilities\":{\"type\":\"object\",\"properties\":{\"storageClasses\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/core.StorageClass\"}},\"revisionModel\":{\"$ref\":\"#/$defs/core.RevisionModel\"},\"idModel\":{\"$ref\":\"#/$defs/core.IdModel\"},\"aliases\":{\"$ref\":\"#/$defs/core.AliasCaps\"}},\"additionalProperties\":false,\"required\":[\"storageClasses\",\"revisionModel\",\"idModel\"]},\"core.StorageClass\":{\"anyOf\":[{\"const\":\"durable\"},{\"const\":\"ephemeral\"},{\"const\":\"intrinsic\"}]},\"core.RevisionModel\":{\"anyOf\":[{\"const\":\"versioned\"},{\"const\":\"unversioned\"}]},\"core.IdModel\":{\"anyOf\":[{\"const\":\"permanent\"},{\"const\":\"reusable\"}]},\"core.AliasCaps\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false},\"core.BasisCapabilities\":{\"type\":\"object\",\"properties\":{\"show\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false},\"list\":{\"$ref\":\"#/$defs/core.ReadLimits\"},\"revisions\":{\"$ref\":\"#/$defs/core.ReadLimits\"},\"changes\":{\"type\":\"object\",\"properties\":{\"sse\":{\"type\":\"boolean\"}},\"additionalProperties\":false,\"required\":[\"sse\"]},\"types\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false},\"operations\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false},\"export\":{\"type\":\"object\",\"properties\":{\"history\":{\"type\":\"boolean\"}},\"additionalProperties\":false,\"required\":[\"history\"]},\"import\":{\"type\":\"object\",\"properties\":{\"history\":{\"type\":\"boolean\"}},\"additionalProperties\":false,\"required\":[\"history\"]},\"call\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}},\"additionalProperties\":false,\"required\":[\"show\",\"list\"]},\"core.ReadLimits\":{\"type\":\"object\",\"properties\":{\"maxLimit\":{\"$ref\":\"#/$defs/model.integer\"}},\"additionalProperties\":false},\"model.integer\":{\"type\":\"integer\",\"multipleOf\":1}}}"
+        }
+      },
+      "refines": {
+        "authority": {
+          "scope": "uri",
+          "id": "https://pkg.gastownhall.dev/model",
+          "rev": "3cba332cfb16603cc965bd49fcd5eb4846c8948c"
+        },
+        "type": "model/Bead"
+      },
+      "abstract": false
+    }
+  ],
+  "operations": {
+    "core/show": {
+      "packageAuthority": {
+        "scope": "uri",
+        "id": "https://pkg.gastownhall.dev/core",
+        "rev": "3cba332cfb16603cc965bd49fcd5eb4846c8948c"
+      },
+      "memberName": "show",
+      "address": "sys/packages/core/show",
+      "parameters": [
+        {
+          "name": "target",
+          "type": {
+            "kind": "json-type",
+            "jsonSchema": {
+              "kind": "inline",
+              "text": "{\"$ref\":\"#/$defs/core.ref__any\",\"$defs\":{\"core.ref__any\":{\"$ref\":\"#/$defs/model.ResourceRef\"},\"model.ResourceRef\":{\"$ref\":\"#/$defs/model.ResourceId\"},\"model.ResourceId\":{\"type\":\"object\",\"properties\":{\"scope\":{\"$ref\":\"#/$defs/model.Scope\"},\"id\":{\"type\":\"string\"},\"rev\":{\"$ref\":\"#/$defs/model.Rev\"}},\"additionalProperties\":false,\"required\":[\"id\"]},\"model.Scope\":{\"anyOf\":[{\"type\":\"null\"},{\"$ref\":\"#/$defs/model.BdpScope\"},{\"const\":\"uri\"}]},\"model.BdpScope\":{\"$ref\":\"#/$defs/model.AbsoluteUri\"},\"model.AbsoluteUri\":{\"type\":\"string\",\"format\":\"uri\",\"pattern\":\"^[A-Za-z][A-Za-z0-9+.-]*:\"},\"model.Rev\":{\"type\":\"string\"}}}"
+            }
+          },
+          "required": true,
+          "about": null,
+          "metadata": {
+            "extern": {
+              "cli": {}
+            }
+          }
+        },
+        {
+          "name": "select",
+          "type": {
+            "kind": "json-type",
+            "jsonSchema": {
+              "kind": "inline",
+              "text": "{\"$ref\":\"#/$defs/core.selector\",\"$defs\":{\"core.selector\":{\"type\":\"object\",\"properties\":{\"include\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/core.JsonPointer\"}},\"omit\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/core.JsonPointer\"}},\"expand\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/model.LocalName\"}}},\"additionalProperties\":false},\"core.JsonPointer\":{\"type\":\"string\"},\"model.LocalName\":{\"type\":\"string\",\"pattern\":\"^[A-Za-z][A-Za-z0-9_-]*$\"}}}"
+            }
+          },
+          "required": false,
+          "about": null,
+          "metadata": {
+            "extern": {
+              "cli": {}
+            }
+          }
+        }
+      ],
+      "success": {
+        "kind": "json-type",
+        "jsonSchema": {
+          "kind": "inline",
+          "text": "{\"$ref\":\"#/$defs/core.show.success\",\"$defs\":{\"core.show.success\":{\"$ref\":\"#/$defs/core.ProjectedResource\"},\"core.ProjectedResource\":{\"type\":\"object\",\"properties\":{\"id\":{\"$ref\":\"#/$defs/model.ResourceId\"},\"authority\":{\"$ref\":\"#/$defs/model.Authority\"},\"type\":{\"$ref\":\"#/$defs/model.PathString\"},\"body\":{},\"metadata\":{\"$ref\":\"#/$defs/model.Metadata\"},\"provenance\":{\"$ref\":\"#/$defs/core.Provenance\"},\"createdAt\":{\"$ref\":\"#/$defs/core.Timestamp\"},\"storageClass\":{\"$ref\":\"#/$defs/core.StorageClass\"},\"retired\":{\"type\":\"boolean\"}},\"additionalProperties\":false,\"required\":[\"id\",\"type\"]},\"model.ResourceId\":{\"type\":\"object\",\"properties\":{\"scope\":{\"$ref\":\"#/$defs/model.Scope\"},\"id\":{\"type\":\"string\"},\"rev\":{\"$ref\":\"#/$defs/model.Rev\"}},\"additionalProperties\":false,\"required\":[\"id\"]},\"model.Scope\":{\"anyOf\":[{\"type\":\"null\"},{\"$ref\":\"#/$defs/model.BdpScope\"},{\"const\":\"uri\"}]},\"model.BdpScope\":{\"$ref\":\"#/$defs/model.AbsoluteUri\"},\"model.AbsoluteUri\":{\"type\":\"string\",\"format\":\"uri\",\"pattern\":\"^[A-Za-z][A-Za-z0-9+.-]*:\"},\"model.Rev\":{\"type\":\"string\"},\"model.Authority\":{\"$ref\":\"#/$defs/model.ResourceRef\"},\"model.ResourceRef\":{\"$ref\":\"#/$defs/model.ResourceId\"},\"model.PathString\":{\"type\":\"string\"},\"model.Metadata\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{}},\"core.Provenance\":{\"type\":\"object\",\"properties\":{\"principals\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/core.Principal\"}},\"inception\":{\"anyOf\":[{\"const\":\"create\"},{\"const\":\"import\"},{\"const\":\"revive\"},{\"const\":\"unknown\"}]},\"committedAt\":{\"$ref\":\"#/$defs/core.Timestamp\"},\"previousRevision\":{\"$ref\":\"#/$defs/model.Rev\"},\"message\":{\"type\":\"string\"},\"metadata\":{\"$ref\":\"#/$defs/model.Metadata\"}},\"additionalProperties\":false,\"required\":[\"principals\",\"inception\",\"committedAt\"]},\"core.Principal\":{\"type\":\"object\",\"properties\":{\"id\":{\"$ref\":\"#/$defs/model.AbsoluteUri\"},\"displayName\":{\"type\":\"string\"},\"roles\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"basis\":{\"$ref\":\"#/$defs/core.IdentityBasis\"},\"authority\":{\"$ref\":\"#/$defs/model.AbsoluteUri\"}},\"additionalProperties\":false,\"required\":[\"id\",\"basis\"]},\"core.IdentityBasis\":{\"anyOf\":[{\"const\":\"writer-supplied\"},{\"const\":\"channel-authenticated\"},{\"const\":\"unknown\"}]},\"core.Timestamp\":{\"type\":\"string\",\"format\":\"date-time\"},\"core.StorageClass\":{\"anyOf\":[{\"const\":\"durable\"},{\"const\":\"ephemeral\"},{\"const\":\"intrinsic\"}]}}}"
+        }
+      },
+      "arguments": {
+        "$ref": "#/$defs/core.show.arguments",
+        "$defs": {
+          "core.show.arguments": {
+            "type": "object",
+            "properties": {
+              "target": {
+                "$ref": "#/$defs/core.ref__any"
+              },
+              "select": {
+                "$ref": "#/$defs/core.selector"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "target"
+            ]
+          },
+          "core.ref__any": {
+            "$ref": "#/$defs/model.ResourceRef"
+          },
+          "model.ResourceRef": {
+            "$ref": "#/$defs/model.ResourceId"
+          },
+          "model.ResourceId": {
+            "type": "object",
+            "properties": {
+              "scope": {
+                "$ref": "#/$defs/model.Scope"
+              },
+              "id": {
+                "type": "string"
+              },
+              "rev": {
+                "$ref": "#/$defs/model.Rev"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "id"
+            ]
+          },
+          "model.Scope": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/$defs/model.BdpScope"
+              },
+              {
+                "const": "uri"
+              }
+            ]
+          },
+          "model.BdpScope": {
+            "$ref": "#/$defs/model.AbsoluteUri"
+          },
+          "model.AbsoluteUri": {
+            "type": "string",
+            "format": "uri",
+            "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:"
+          },
+          "model.Rev": {
+            "type": "string"
+          },
+          "core.selector": {
+            "type": "object",
+            "properties": {
+              "include": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/core.JsonPointer"
+                }
+              },
+              "omit": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/core.JsonPointer"
+                }
+              },
+              "expand": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/model.LocalName"
+                }
+              }
+            },
+            "additionalProperties": false
+          },
+          "core.JsonPointer": {
+            "type": "string"
+          },
+          "model.LocalName": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]*$"
+          }
+        }
+      },
+      "about": null
+    },
+    "core/list": {
+      "packageAuthority": {
+        "scope": "uri",
+        "id": "https://pkg.gastownhall.dev/core",
+        "rev": "3cba332cfb16603cc965bd49fcd5eb4846c8948c"
+      },
+      "memberName": "list",
+      "address": "sys/packages/core/list",
+      "parameters": [
+        {
+          "name": "where",
+          "type": {
+            "kind": "json-type",
+            "jsonSchema": {
+              "kind": "inline",
+              "text": "{\"$ref\":\"#/$defs/core.Filter\",\"$defs\":{\"core.Filter\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/core.listCondition\"}},\"core.listCondition\":{\"oneOf\":[{\"type\":\"object\",\"properties\":{\"field\":{\"$ref\":\"#/$defs/core.FieldPath\"},\"op\":{\"anyOf\":[{\"const\":\"eq\"},{\"const\":\"ne\"},{\"const\":\"lt\"},{\"const\":\"le\"},{\"const\":\"gt\"},{\"const\":\"ge\"},{\"const\":\"in\"}]},\"value\":{},\"kind\":{\"const\":\"compare\"}},\"additionalProperties\":false,\"required\":[\"field\",\"op\",\"value\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"field\":{\"$ref\":\"#/$defs/core.FieldPath\"},\"pattern\":{\"type\":\"string\"},\"using\":{\"anyOf\":[{\"const\":\"substring\"},{\"const\":\"glob\"},{\"const\":\"regex\"}]},\"kind\":{\"const\":\"matches\"}},\"additionalProperties\":false,\"required\":[\"field\",\"pattern\",\"using\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"field\":{\"$ref\":\"#/$defs/core.FieldPath\"},\"kind\":{\"const\":\"has\"}},\"additionalProperties\":false,\"required\":[\"field\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"field\":{\"$ref\":\"#/$defs/core.FieldPath\"},\"kind\":{\"const\":\"missing\"}},\"additionalProperties\":false,\"required\":[\"field\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"field\":{\"$ref\":\"#/$defs/core.FieldPath\"},\"value\":{},\"kind\":{\"const\":\"contains\"}},\"additionalProperties\":false,\"required\":[\"field\",\"value\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"field\":{\"$ref\":\"#/$defs/core.FieldPath\"},\"values\":{\"type\":\"array\",\"items\":{}},\"kind\":{\"const\":\"contains-any\"}},\"additionalProperties\":false,\"required\":[\"field\",\"values\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"field\":{\"$ref\":\"#/$defs/core.FieldPath\"},\"value\":{},\"kind\":{\"const\":\"excludes\"}},\"additionalProperties\":false,\"required\":[\"field\",\"value\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"type\":{\"$ref\":\"#/$defs/model.TypeRef\"},\"match\":{\"anyOf\":[{\"const\":\"exact\"},{\"const\":\"is-a\"}],\"default\":\"is-a\"},\"kind\":{\"const\":\"is-type\"}},\"additionalProperties\":false,\"required\":[\"type\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"condition\":{\"$ref\":\"#/$defs/core.listCondition\"},\"kind\":{\"const\":\"not\"}},\"additionalProperties\":false,\"required\":[\"condition\",\"kind\"]}]},\"core.FieldPath\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"model.TypeRef\":{\"type\":\"object\",\"properties\":{\"authority\":{\"$ref\":\"#/$defs/model.Authority\"},\"type\":{\"$ref\":\"#/$defs/model.PathString\"}},\"additionalProperties\":false,\"required\":[\"type\"]},\"model.Authority\":{\"$ref\":\"#/$defs/model.ResourceRef\"},\"model.ResourceRef\":{\"$ref\":\"#/$defs/model.ResourceId\"},\"model.ResourceId\":{\"type\":\"object\",\"properties\":{\"scope\":{\"$ref\":\"#/$defs/model.Scope\"},\"id\":{\"type\":\"string\"},\"rev\":{\"$ref\":\"#/$defs/model.Rev\"}},\"additionalProperties\":false,\"required\":[\"id\"]},\"model.Scope\":{\"anyOf\":[{\"type\":\"null\"},{\"$ref\":\"#/$defs/model.BdpScope\"},{\"const\":\"uri\"}]},\"model.BdpScope\":{\"$ref\":\"#/$defs/model.AbsoluteUri\"},\"model.AbsoluteUri\":{\"type\":\"string\",\"format\":\"uri\",\"pattern\":\"^[A-Za-z][A-Za-z0-9+.-]*:\"},\"model.Rev\":{\"type\":\"string\"},\"model.PathString\":{\"type\":\"string\"}}}"
+            }
+          },
+          "required": false,
+          "about": null,
+          "metadata": {
+            "extern": {
+              "cli": {}
+            }
+          }
+        },
+        {
+          "name": "sort",
+          "type": {
+            "kind": "json-type",
+            "jsonSchema": {
+              "kind": "inline",
+              "text": "{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/core.SortKey\"},\"$defs\":{\"core.SortKey\":{\"type\":\"object\",\"properties\":{\"field\":{\"$ref\":\"#/$defs/core.FieldPath\"},\"direction\":{\"anyOf\":[{\"const\":\"asc\"},{\"const\":\"desc\"}]}},\"additionalProperties\":false,\"required\":[\"field\"]},\"core.FieldPath\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}}}"
+            }
+          },
+          "required": false,
+          "about": null,
+          "metadata": {
+            "extern": {
+              "cli": {}
+            }
+          }
+        },
+        {
+          "name": "limit",
+          "type": {
+            "kind": "json-type",
+            "jsonSchema": {
+              "kind": "inline",
+              "text": "{\"$ref\":\"#/$defs/model.integer\",\"$defs\":{\"model.integer\":{\"type\":\"integer\",\"multipleOf\":1}}}"
+            }
+          },
+          "required": false,
+          "about": null,
+          "metadata": {
+            "extern": {
+              "cli": {}
+            }
+          }
+        },
+        {
+          "name": "select",
+          "type": {
+            "kind": "json-type",
+            "jsonSchema": {
+              "kind": "inline",
+              "text": "{\"$ref\":\"#/$defs/core.selector\",\"$defs\":{\"core.selector\":{\"type\":\"object\",\"properties\":{\"include\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/core.JsonPointer\"}},\"omit\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/core.JsonPointer\"}},\"expand\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/model.LocalName\"}}},\"additionalProperties\":false},\"core.JsonPointer\":{\"type\":\"string\"},\"model.LocalName\":{\"type\":\"string\",\"pattern\":\"^[A-Za-z][A-Za-z0-9_-]*$\"}}}"
+            }
+          },
+          "required": false,
+          "about": null,
+          "metadata": {
+            "extern": {
+              "cli": {}
+            }
+          }
+        }
+      ],
+      "success": {
+        "kind": "json-type",
+        "jsonSchema": {
+          "kind": "inline",
+          "text": "{\"$ref\":\"#/$defs/core.list.success\",\"$defs\":{\"core.list.success\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/core.ProjectedResource\"}},\"core.ProjectedResource\":{\"type\":\"object\",\"properties\":{\"id\":{\"$ref\":\"#/$defs/model.ResourceId\"},\"authority\":{\"$ref\":\"#/$defs/model.Authority\"},\"type\":{\"$ref\":\"#/$defs/model.PathString\"},\"body\":{},\"metadata\":{\"$ref\":\"#/$defs/model.Metadata\"},\"provenance\":{\"$ref\":\"#/$defs/core.Provenance\"},\"createdAt\":{\"$ref\":\"#/$defs/core.Timestamp\"},\"storageClass\":{\"$ref\":\"#/$defs/core.StorageClass\"},\"retired\":{\"type\":\"boolean\"}},\"additionalProperties\":false,\"required\":[\"id\",\"type\"]},\"model.ResourceId\":{\"type\":\"object\",\"properties\":{\"scope\":{\"$ref\":\"#/$defs/model.Scope\"},\"id\":{\"type\":\"string\"},\"rev\":{\"$ref\":\"#/$defs/model.Rev\"}},\"additionalProperties\":false,\"required\":[\"id\"]},\"model.Scope\":{\"anyOf\":[{\"type\":\"null\"},{\"$ref\":\"#/$defs/model.BdpScope\"},{\"const\":\"uri\"}]},\"model.BdpScope\":{\"$ref\":\"#/$defs/model.AbsoluteUri\"},\"model.AbsoluteUri\":{\"type\":\"string\",\"format\":\"uri\",\"pattern\":\"^[A-Za-z][A-Za-z0-9+.-]*:\"},\"model.Rev\":{\"type\":\"string\"},\"model.Authority\":{\"$ref\":\"#/$defs/model.ResourceRef\"},\"model.ResourceRef\":{\"$ref\":\"#/$defs/model.ResourceId\"},\"model.PathString\":{\"type\":\"string\"},\"model.Metadata\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{}},\"core.Provenance\":{\"type\":\"object\",\"properties\":{\"principals\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/core.Principal\"}},\"inception\":{\"anyOf\":[{\"const\":\"create\"},{\"const\":\"import\"},{\"const\":\"revive\"},{\"const\":\"unknown\"}]},\"committedAt\":{\"$ref\":\"#/$defs/core.Timestamp\"},\"previousRevision\":{\"$ref\":\"#/$defs/model.Rev\"},\"message\":{\"type\":\"string\"},\"metadata\":{\"$ref\":\"#/$defs/model.Metadata\"}},\"additionalProperties\":false,\"required\":[\"principals\",\"inception\",\"committedAt\"]},\"core.Principal\":{\"type\":\"object\",\"properties\":{\"id\":{\"$ref\":\"#/$defs/model.AbsoluteUri\"},\"displayName\":{\"type\":\"string\"},\"roles\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"basis\":{\"$ref\":\"#/$defs/core.IdentityBasis\"},\"authority\":{\"$ref\":\"#/$defs/model.AbsoluteUri\"}},\"additionalProperties\":false,\"required\":[\"id\",\"basis\"]},\"core.IdentityBasis\":{\"anyOf\":[{\"const\":\"writer-supplied\"},{\"const\":\"channel-authenticated\"},{\"const\":\"unknown\"}]},\"core.Timestamp\":{\"type\":\"string\",\"format\":\"date-time\"},\"core.StorageClass\":{\"anyOf\":[{\"const\":\"durable\"},{\"const\":\"ephemeral\"},{\"const\":\"intrinsic\"}]}}}"
+        }
+      },
+      "arguments": {
+        "$ref": "#/$defs/core.list.arguments",
+        "$defs": {
+          "core.list.arguments": {
+            "type": "object",
+            "properties": {
+              "where": {
+                "$ref": "#/$defs/core.Filter"
+              },
+              "sort": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/core.SortKey"
+                }
+              },
+              "limit": {
+                "$ref": "#/$defs/model.integer"
+              },
+              "select": {
+                "$ref": "#/$defs/core.selector"
+              }
+            },
+            "additionalProperties": false
+          },
+          "core.Filter": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/core.listCondition"
+            }
+          },
+          "core.listCondition": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "field": {
+                    "$ref": "#/$defs/core.FieldPath"
+                  },
+                  "op": {
+                    "anyOf": [
+                      {
+                        "const": "eq"
+                      },
+                      {
+                        "const": "ne"
+                      },
+                      {
+                        "const": "lt"
+                      },
+                      {
+                        "const": "le"
+                      },
+                      {
+                        "const": "gt"
+                      },
+                      {
+                        "const": "ge"
+                      },
+                      {
+                        "const": "in"
+                      }
+                    ]
+                  },
+                  "value": {},
+                  "kind": {
+                    "const": "compare"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "field",
+                  "op",
+                  "value",
+                  "kind"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "field": {
+                    "$ref": "#/$defs/core.FieldPath"
+                  },
+                  "pattern": {
+                    "type": "string"
+                  },
+                  "using": {
+                    "anyOf": [
+                      {
+                        "const": "substring"
+                      },
+                      {
+                        "const": "glob"
+                      },
+                      {
+                        "const": "regex"
+                      }
+                    ]
+                  },
+                  "kind": {
+                    "const": "matches"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "field",
+                  "pattern",
+                  "using",
+                  "kind"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "field": {
+                    "$ref": "#/$defs/core.FieldPath"
+                  },
+                  "kind": {
+                    "const": "has"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "field",
+                  "kind"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "field": {
+                    "$ref": "#/$defs/core.FieldPath"
+                  },
+                  "kind": {
+                    "const": "missing"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "field",
+                  "kind"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "field": {
+                    "$ref": "#/$defs/core.FieldPath"
+                  },
+                  "value": {},
+                  "kind": {
+                    "const": "contains"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "field",
+                  "value",
+                  "kind"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "field": {
+                    "$ref": "#/$defs/core.FieldPath"
+                  },
+                  "values": {
+                    "type": "array",
+                    "items": {}
+                  },
+                  "kind": {
+                    "const": "contains-any"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "field",
+                  "values",
+                  "kind"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "field": {
+                    "$ref": "#/$defs/core.FieldPath"
+                  },
+                  "value": {},
+                  "kind": {
+                    "const": "excludes"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "field",
+                  "value",
+                  "kind"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "$ref": "#/$defs/model.TypeRef"
+                  },
+                  "match": {
+                    "anyOf": [
+                      {
+                        "const": "exact"
+                      },
+                      {
+                        "const": "is-a"
+                      }
+                    ],
+                    "default": "is-a"
+                  },
+                  "kind": {
+                    "const": "is-type"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "type",
+                  "kind"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "condition": {
+                    "$ref": "#/$defs/core.listCondition"
+                  },
+                  "kind": {
+                    "const": "not"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "condition",
+                  "kind"
+                ]
+              }
+            ]
+          },
+          "core.FieldPath": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "model.TypeRef": {
+            "type": "object",
+            "properties": {
+              "authority": {
+                "$ref": "#/$defs/model.Authority"
+              },
+              "type": {
+                "$ref": "#/$defs/model.PathString"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "type"
+            ]
+          },
+          "model.Authority": {
+            "$ref": "#/$defs/model.ResourceRef"
+          },
+          "model.ResourceRef": {
+            "$ref": "#/$defs/model.ResourceId"
+          },
+          "model.ResourceId": {
+            "type": "object",
+            "properties": {
+              "scope": {
+                "$ref": "#/$defs/model.Scope"
+              },
+              "id": {
+                "type": "string"
+              },
+              "rev": {
+                "$ref": "#/$defs/model.Rev"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "id"
+            ]
+          },
+          "model.Scope": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/$defs/model.BdpScope"
+              },
+              {
+                "const": "uri"
+              }
+            ]
+          },
+          "model.BdpScope": {
+            "$ref": "#/$defs/model.AbsoluteUri"
+          },
+          "model.AbsoluteUri": {
+            "type": "string",
+            "format": "uri",
+            "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:"
+          },
+          "model.Rev": {
+            "type": "string"
+          },
+          "model.PathString": {
+            "type": "string"
+          },
+          "core.SortKey": {
+            "type": "object",
+            "properties": {
+              "field": {
+                "$ref": "#/$defs/core.FieldPath"
+              },
+              "direction": {
+                "anyOf": [
+                  {
+                    "const": "asc"
+                  },
+                  {
+                    "const": "desc"
+                  }
+                ]
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "field"
+            ]
+          },
+          "model.integer": {
+            "type": "integer",
+            "multipleOf": 1
+          },
+          "core.selector": {
+            "type": "object",
+            "properties": {
+              "include": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/core.JsonPointer"
+                }
+              },
+              "omit": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/core.JsonPointer"
+                }
+              },
+              "expand": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/model.LocalName"
+                }
+              }
+            },
+            "additionalProperties": false
+          },
+          "core.JsonPointer": {
+            "type": "string"
+          },
+          "model.LocalName": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]*$"
+          }
+        }
+      },
+      "about": null
+    },
+    "core/create": {
+      "packageAuthority": {
+        "scope": "uri",
+        "id": "https://pkg.gastownhall.dev/core",
+        "rev": "3cba332cfb16603cc965bd49fcd5eb4846c8948c"
+      },
+      "memberName": "create",
+      "address": "sys/packages/core/create",
+      "parameters": [
+        {
+          "name": "type",
+          "type": {
+            "kind": "json-type",
+            "jsonSchema": {
+              "kind": "inline",
+              "text": "{\"$ref\":\"#/$defs/model.PathString\",\"$defs\":{\"model.PathString\":{\"type\":\"string\"}}}"
+            }
+          },
+          "required": true,
+          "about": null,
+          "metadata": {
+            "extern": {
+              "cli": {}
+            }
+          }
+        },
+        {
+          "name": "authority",
+          "type": {
+            "kind": "json-type",
+            "jsonSchema": {
+              "kind": "inline",
+              "text": "{\"anyOf\":[{\"$ref\":\"#/$defs/model.Authority\"},{\"type\":\"null\"}],\"$defs\":{\"model.Authority\":{\"$ref\":\"#/$defs/model.ResourceRef\"},\"model.ResourceRef\":{\"$ref\":\"#/$defs/model.ResourceId\"},\"model.ResourceId\":{\"type\":\"object\",\"properties\":{\"scope\":{\"$ref\":\"#/$defs/model.Scope\"},\"id\":{\"type\":\"string\"},\"rev\":{\"$ref\":\"#/$defs/model.Rev\"}},\"additionalProperties\":false,\"required\":[\"id\"]},\"model.Scope\":{\"anyOf\":[{\"type\":\"null\"},{\"$ref\":\"#/$defs/model.BdpScope\"},{\"const\":\"uri\"}]},\"model.BdpScope\":{\"$ref\":\"#/$defs/model.AbsoluteUri\"},\"model.AbsoluteUri\":{\"type\":\"string\",\"format\":\"uri\",\"pattern\":\"^[A-Za-z][A-Za-z0-9+.-]*:\"},\"model.Rev\":{\"type\":\"string\"}}}"
+            }
+          },
+          "required": false,
+          "about": null,
+          "metadata": {
+            "extern": {
+              "cli": {}
+            }
+          }
+        },
+        {
+          "name": "body",
+          "type": {
+            "kind": "json-type",
+            "jsonSchema": {
+              "kind": "inline",
+              "text": "{}"
+            }
+          },
+          "required": false,
+          "about": null,
+          "metadata": {
+            "extern": {
+              "cli": {}
+            }
+          }
+        },
+        {
+          "name": "metadata",
+          "type": {
+            "kind": "json-type",
+            "jsonSchema": {
+              "kind": "inline",
+              "text": "{\"$ref\":\"#/$defs/model.Metadata\",\"$defs\":{\"model.Metadata\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{}}}}"
+            }
+          },
+          "required": false,
+          "about": null,
+          "metadata": {
+            "extern": {
+              "cli": {}
+            }
+          }
+        },
+        {
+          "name": "requestedId",
+          "type": {
+            "kind": "json-type",
+            "jsonSchema": {
+              "kind": "inline",
+              "text": "{\"$ref\":\"#/$defs/core.RequestedId\",\"$defs\":{\"core.RequestedId\":{\"type\":\"object\",\"properties\":{\"kind\":{\"anyOf\":[{\"const\":\"exact\"},{\"const\":\"prefix\"}]},\"value\":{\"type\":\"string\"}},\"additionalProperties\":false,\"required\":[\"kind\",\"value\"]}}}"
+            }
+          },
+          "required": false,
+          "about": null,
+          "metadata": {
+            "extern": {
+              "cli": {}
+            }
+          }
+        }
+      ],
+      "success": {
+        "kind": "json-type",
+        "jsonSchema": {
+          "kind": "inline",
+          "text": "{\"$ref\":\"#/$defs/core.create.success\",\"$defs\":{\"core.create.success\":{\"$ref\":\"#/$defs/core.rep__any\"},\"core.rep__any\":{\"type\":\"object\",\"properties\":{\"id\":{\"$ref\":\"#/$defs/model.ResourceId\"},\"authority\":{\"$ref\":\"#/$defs/model.Authority\"},\"type\":{\"$ref\":\"#/$defs/model.PathString\"},\"body\":{},\"metadata\":{\"$ref\":\"#/$defs/model.Metadata\"},\"provenance\":{\"$ref\":\"#/$defs/core.Provenance\"},\"createdAt\":{\"$ref\":\"#/$defs/core.Timestamp\"},\"storageClass\":{\"$ref\":\"#/$defs/core.StorageClass\"},\"retired\":{\"type\":\"boolean\"}},\"additionalProperties\":false,\"required\":[\"id\",\"type\",\"body\"]},\"model.ResourceId\":{\"type\":\"object\",\"properties\":{\"scope\":{\"$ref\":\"#/$defs/model.Scope\"},\"id\":{\"type\":\"string\"},\"rev\":{\"$ref\":\"#/$defs/model.Rev\"}},\"additionalProperties\":false,\"required\":[\"id\"]},\"model.Scope\":{\"anyOf\":[{\"type\":\"null\"},{\"$ref\":\"#/$defs/model.BdpScope\"},{\"const\":\"uri\"}]},\"model.BdpScope\":{\"$ref\":\"#/$defs/model.AbsoluteUri\"},\"model.AbsoluteUri\":{\"type\":\"string\",\"format\":\"uri\",\"pattern\":\"^[A-Za-z][A-Za-z0-9+.-]*:\"},\"model.Rev\":{\"type\":\"string\"},\"model.Authority\":{\"$ref\":\"#/$defs/model.ResourceRef\"},\"model.ResourceRef\":{\"$ref\":\"#/$defs/model.ResourceId\"},\"model.PathString\":{\"type\":\"string\"},\"model.Metadata\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{}},\"core.Provenance\":{\"type\":\"object\",\"properties\":{\"principals\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/core.Principal\"}},\"inception\":{\"anyOf\":[{\"const\":\"create\"},{\"const\":\"import\"},{\"const\":\"revive\"},{\"const\":\"unknown\"}]},\"committedAt\":{\"$ref\":\"#/$defs/core.Timestamp\"},\"previousRevision\":{\"$ref\":\"#/$defs/model.Rev\"},\"message\":{\"type\":\"string\"},\"metadata\":{\"$ref\":\"#/$defs/model.Metadata\"}},\"additionalProperties\":false,\"required\":[\"principals\",\"inception\",\"committedAt\"]},\"core.Principal\":{\"type\":\"object\",\"properties\":{\"id\":{\"$ref\":\"#/$defs/model.AbsoluteUri\"},\"displayName\":{\"type\":\"string\"},\"roles\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"basis\":{\"$ref\":\"#/$defs/core.IdentityBasis\"},\"authority\":{\"$ref\":\"#/$defs/model.AbsoluteUri\"}},\"additionalProperties\":false,\"required\":[\"id\",\"basis\"]},\"core.IdentityBasis\":{\"anyOf\":[{\"const\":\"writer-supplied\"},{\"const\":\"channel-authenticated\"},{\"const\":\"unknown\"}]},\"core.Timestamp\":{\"type\":\"string\",\"format\":\"date-time\"},\"core.StorageClass\":{\"anyOf\":[{\"const\":\"durable\"},{\"const\":\"ephemeral\"},{\"const\":\"intrinsic\"}]}}}"
+        }
+      },
+      "arguments": {
+        "$ref": "#/$defs/core.create.arguments",
+        "$defs": {
+          "core.create.arguments": {
+            "type": "object",
+            "properties": {
+              "type": {
+                "$ref": "#/$defs/model.PathString"
+              },
+              "authority": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/model.Authority"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "body": {},
+              "metadata": {
+                "$ref": "#/$defs/model.Metadata"
+              },
+              "requestedId": {
+                "$ref": "#/$defs/core.RequestedId"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "type"
+            ]
+          },
+          "model.PathString": {
+            "type": "string"
+          },
+          "model.Authority": {
+            "$ref": "#/$defs/model.ResourceRef"
+          },
+          "model.ResourceRef": {
+            "$ref": "#/$defs/model.ResourceId"
+          },
+          "model.ResourceId": {
+            "type": "object",
+            "properties": {
+              "scope": {
+                "$ref": "#/$defs/model.Scope"
+              },
+              "id": {
+                "type": "string"
+              },
+              "rev": {
+                "$ref": "#/$defs/model.Rev"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "id"
+            ]
+          },
+          "model.Scope": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/$defs/model.BdpScope"
+              },
+              {
+                "const": "uri"
+              }
+            ]
+          },
+          "model.BdpScope": {
+            "$ref": "#/$defs/model.AbsoluteUri"
+          },
+          "model.AbsoluteUri": {
+            "type": "string",
+            "format": "uri",
+            "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:"
+          },
+          "model.Rev": {
+            "type": "string"
+          },
+          "model.Metadata": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": {}
+          },
+          "core.RequestedId": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "anyOf": [
+                  {
+                    "const": "exact"
+                  },
+                  {
+                    "const": "prefix"
+                  }
+                ]
+              },
+              "value": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "value"
+            ]
+          }
+        }
+      },
+      "about": null
+    },
+    "core/update": {
+      "packageAuthority": {
+        "scope": "uri",
+        "id": "https://pkg.gastownhall.dev/core",
+        "rev": "3cba332cfb16603cc965bd49fcd5eb4846c8948c"
+      },
+      "memberName": "update",
+      "address": "sys/packages/core/update",
+      "parameters": [
+        {
+          "name": "target",
+          "type": {
+            "kind": "json-type",
+            "jsonSchema": {
+              "kind": "inline",
+              "text": "{\"$ref\":\"#/$defs/core.unpinned__any\",\"$defs\":{\"core.unpinned__any\":{\"type\":\"object\",\"properties\":{\"scope\":{\"$ref\":\"#/$defs/model.Scope\"},\"id\":{\"type\":\"string\"},\"rev\":{\"type\":\"null\"}},\"additionalProperties\":false,\"required\":[\"id\"]},\"model.Scope\":{\"anyOf\":[{\"type\":\"null\"},{\"$ref\":\"#/$defs/model.BdpScope\"},{\"const\":\"uri\"}]},\"model.BdpScope\":{\"$ref\":\"#/$defs/model.AbsoluteUri\"},\"model.AbsoluteUri\":{\"type\":\"string\",\"format\":\"uri\",\"pattern\":\"^[A-Za-z][A-Za-z0-9+.-]*:\"}}}"
+            }
+          },
+          "required": true,
+          "about": null,
+          "metadata": {
+            "extern": {
+              "cli": {}
+            }
+          }
+        },
+        {
+          "name": "type",
+          "type": {
+            "kind": "json-type",
+            "jsonSchema": {
+              "kind": "inline",
+              "text": "{\"anyOf\":[{\"$ref\":\"#/$defs/model.PathString\"},{\"type\":\"null\"}],\"$defs\":{\"model.PathString\":{\"type\":\"string\"}}}"
+            }
+          },
+          "required": false,
+          "about": null,
+          "metadata": {
+            "extern": {
+              "cli": {}
+            }
+          }
+        },
+        {
+          "name": "authority",
+          "type": {
+            "kind": "json-type",
+            "jsonSchema": {
+              "kind": "inline",
+              "text": "{\"anyOf\":[{\"$ref\":\"#/$defs/model.Authority\"},{\"type\":\"null\"}],\"$defs\":{\"model.Authority\":{\"$ref\":\"#/$defs/model.ResourceRef\"},\"model.ResourceRef\":{\"$ref\":\"#/$defs/model.ResourceId\"},\"model.ResourceId\":{\"type\":\"object\",\"properties\":{\"scope\":{\"$ref\":\"#/$defs/model.Scope\"},\"id\":{\"type\":\"string\"},\"rev\":{\"$ref\":\"#/$defs/model.Rev\"}},\"additionalProperties\":false,\"required\":[\"id\"]},\"model.Scope\":{\"anyOf\":[{\"type\":\"null\"},{\"$ref\":\"#/$defs/model.BdpScope\"},{\"const\":\"uri\"}]},\"model.BdpScope\":{\"$ref\":\"#/$defs/model.AbsoluteUri\"},\"model.AbsoluteUri\":{\"type\":\"string\",\"format\":\"uri\",\"pattern\":\"^[A-Za-z][A-Za-z0-9+.-]*:\"},\"model.Rev\":{\"type\":\"string\"}}}"
+            }
+          },
+          "required": false,
+          "about": null,
+          "metadata": {
+            "extern": {
+              "cli": {}
+            }
+          }
+        },
+        {
+          "name": "body",
+          "type": {
+            "kind": "json-type",
+            "jsonSchema": {
+              "kind": "inline",
+              "text": "{\"$ref\":\"#/$defs/core.Edit__any\",\"$defs\":{\"core.Edit__any\":{\"oneOf\":[{\"type\":\"object\",\"properties\":{\"value\":{},\"kind\":{\"const\":\"replace\"}},\"additionalProperties\":false,\"required\":[\"value\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"value\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{}},\"kind\":{\"const\":\"merge\"}},\"additionalProperties\":false,\"required\":[\"value\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"operations\":{\"$ref\":\"#/$defs/core.JsonPatch\"},\"kind\":{\"const\":\"jsonpatch\"}},\"additionalProperties\":false,\"required\":[\"operations\",\"kind\"]}]},\"core.JsonPatch\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/core.JsonPatchOp\"}},\"core.JsonPatchOp\":{\"type\":\"object\",\"properties\":{\"op\":{\"anyOf\":[{\"const\":\"add\"},{\"const\":\"remove\"},{\"const\":\"replace\"},{\"const\":\"move\"},{\"const\":\"copy\"},{\"const\":\"test\"}]},\"path\":{\"type\":\"string\"},\"value\":{},\"from\":{\"type\":\"string\"}},\"additionalProperties\":false,\"required\":[\"op\",\"path\"]}}}"
+            }
+          },
+          "required": false,
+          "about": null,
+          "metadata": {
+            "extern": {
+              "cli": {}
+            }
+          }
+        },
+        {
+          "name": "metadata",
+          "type": {
+            "kind": "json-type",
+            "jsonSchema": {
+              "kind": "inline",
+              "text": "{\"$ref\":\"#/$defs/core.Edit__model.Metadata\",\"$defs\":{\"core.Edit__model.Metadata\":{\"oneOf\":[{\"type\":\"object\",\"properties\":{\"value\":{\"$ref\":\"#/$defs/model.Metadata\"},\"kind\":{\"const\":\"replace\"}},\"additionalProperties\":false,\"required\":[\"value\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"value\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{}},\"kind\":{\"const\":\"merge\"}},\"additionalProperties\":false,\"required\":[\"value\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"operations\":{\"$ref\":\"#/$defs/core.JsonPatch\"},\"kind\":{\"const\":\"jsonpatch\"}},\"additionalProperties\":false,\"required\":[\"operations\",\"kind\"]}]},\"model.Metadata\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{}},\"core.JsonPatch\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/core.JsonPatchOp\"}},\"core.JsonPatchOp\":{\"type\":\"object\",\"properties\":{\"op\":{\"anyOf\":[{\"const\":\"add\"},{\"const\":\"remove\"},{\"const\":\"replace\"},{\"const\":\"move\"},{\"const\":\"copy\"},{\"const\":\"test\"}]},\"path\":{\"type\":\"string\"},\"value\":{},\"from\":{\"type\":\"string\"}},\"additionalProperties\":false,\"required\":[\"op\",\"path\"]}}}"
+            }
+          },
+          "required": false,
+          "about": null,
+          "metadata": {
+            "extern": {
+              "cli": {}
+            }
+          }
+        },
+        {
+          "name": "ifRevision",
+          "type": {
+            "kind": "json-type",
+            "jsonSchema": {
+              "kind": "inline",
+              "text": "{\"$ref\":\"#/$defs/model.Rev\",\"$defs\":{\"model.Rev\":{\"type\":\"string\"}}}"
+            }
+          },
+          "required": false,
+          "about": null,
+          "metadata": {
+            "extern": {
+              "cli": {}
+            }
+          }
+        },
+        {
+          "name": "precondition",
+          "type": {
+            "kind": "json-type",
+            "jsonSchema": {
+              "kind": "inline",
+              "text": "{\"$ref\":\"#/$defs/core.Filter\",\"$defs\":{\"core.Filter\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/core.listCondition\"}},\"core.listCondition\":{\"oneOf\":[{\"type\":\"object\",\"properties\":{\"field\":{\"$ref\":\"#/$defs/core.FieldPath\"},\"op\":{\"anyOf\":[{\"const\":\"eq\"},{\"const\":\"ne\"},{\"const\":\"lt\"},{\"const\":\"le\"},{\"const\":\"gt\"},{\"const\":\"ge\"},{\"const\":\"in\"}]},\"value\":{},\"kind\":{\"const\":\"compare\"}},\"additionalProperties\":false,\"required\":[\"field\",\"op\",\"value\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"field\":{\"$ref\":\"#/$defs/core.FieldPath\"},\"pattern\":{\"type\":\"string\"},\"using\":{\"anyOf\":[{\"const\":\"substring\"},{\"const\":\"glob\"},{\"const\":\"regex\"}]},\"kind\":{\"const\":\"matches\"}},\"additionalProperties\":false,\"required\":[\"field\",\"pattern\",\"using\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"field\":{\"$ref\":\"#/$defs/core.FieldPath\"},\"kind\":{\"const\":\"has\"}},\"additionalProperties\":false,\"required\":[\"field\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"field\":{\"$ref\":\"#/$defs/core.FieldPath\"},\"kind\":{\"const\":\"missing\"}},\"additionalProperties\":false,\"required\":[\"field\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"field\":{\"$ref\":\"#/$defs/core.FieldPath\"},\"value\":{},\"kind\":{\"const\":\"contains\"}},\"additionalProperties\":false,\"required\":[\"field\",\"value\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"field\":{\"$ref\":\"#/$defs/core.FieldPath\"},\"values\":{\"type\":\"array\",\"items\":{}},\"kind\":{\"const\":\"contains-any\"}},\"additionalProperties\":false,\"required\":[\"field\",\"values\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"field\":{\"$ref\":\"#/$defs/core.FieldPath\"},\"value\":{},\"kind\":{\"const\":\"excludes\"}},\"additionalProperties\":false,\"required\":[\"field\",\"value\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"type\":{\"$ref\":\"#/$defs/model.TypeRef\"},\"match\":{\"anyOf\":[{\"const\":\"exact\"},{\"const\":\"is-a\"}],\"default\":\"is-a\"},\"kind\":{\"const\":\"is-type\"}},\"additionalProperties\":false,\"required\":[\"type\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"condition\":{\"$ref\":\"#/$defs/core.listCondition\"},\"kind\":{\"const\":\"not\"}},\"additionalProperties\":false,\"required\":[\"condition\",\"kind\"]}]},\"core.FieldPath\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"model.TypeRef\":{\"type\":\"object\",\"properties\":{\"authority\":{\"$ref\":\"#/$defs/model.Authority\"},\"type\":{\"$ref\":\"#/$defs/model.PathString\"}},\"additionalProperties\":false,\"required\":[\"type\"]},\"model.Authority\":{\"$ref\":\"#/$defs/model.ResourceRef\"},\"model.ResourceRef\":{\"$ref\":\"#/$defs/model.ResourceId\"},\"model.ResourceId\":{\"type\":\"object\",\"properties\":{\"scope\":{\"$ref\":\"#/$defs/model.Scope\"},\"id\":{\"type\":\"string\"},\"rev\":{\"$ref\":\"#/$defs/model.Rev\"}},\"additionalProperties\":false,\"required\":[\"id\"]},\"model.Scope\":{\"anyOf\":[{\"type\":\"null\"},{\"$ref\":\"#/$defs/model.BdpScope\"},{\"const\":\"uri\"}]},\"model.BdpScope\":{\"$ref\":\"#/$defs/model.AbsoluteUri\"},\"model.AbsoluteUri\":{\"type\":\"string\",\"format\":\"uri\",\"pattern\":\"^[A-Za-z][A-Za-z0-9+.-]*:\"},\"model.Rev\":{\"type\":\"string\"},\"model.PathString\":{\"type\":\"string\"}}}"
+            }
+          },
+          "required": false,
+          "about": null,
+          "metadata": {
+            "extern": {
+              "cli": {}
+            }
+          }
+        },
+        {
+          "name": "upsert",
+          "type": {
+            "kind": "scalar",
+            "of": "bool"
+          },
+          "required": false,
+          "about": null,
+          "metadata": {
+            "extern": {
+              "cli": {}
+            }
+          }
+        }
+      ],
+      "success": {
+        "kind": "json-type",
+        "jsonSchema": {
+          "kind": "inline",
+          "text": "{\"$ref\":\"#/$defs/core.update.success\",\"$defs\":{\"core.update.success\":{\"$ref\":\"#/$defs/core.rep__any\"},\"core.rep__any\":{\"type\":\"object\",\"properties\":{\"id\":{\"$ref\":\"#/$defs/model.ResourceId\"},\"authority\":{\"$ref\":\"#/$defs/model.Authority\"},\"type\":{\"$ref\":\"#/$defs/model.PathString\"},\"body\":{},\"metadata\":{\"$ref\":\"#/$defs/model.Metadata\"},\"provenance\":{\"$ref\":\"#/$defs/core.Provenance\"},\"createdAt\":{\"$ref\":\"#/$defs/core.Timestamp\"},\"storageClass\":{\"$ref\":\"#/$defs/core.StorageClass\"},\"retired\":{\"type\":\"boolean\"}},\"additionalProperties\":false,\"required\":[\"id\",\"type\",\"body\"]},\"model.ResourceId\":{\"type\":\"object\",\"properties\":{\"scope\":{\"$ref\":\"#/$defs/model.Scope\"},\"id\":{\"type\":\"string\"},\"rev\":{\"$ref\":\"#/$defs/model.Rev\"}},\"additionalProperties\":false,\"required\":[\"id\"]},\"model.Scope\":{\"anyOf\":[{\"type\":\"null\"},{\"$ref\":\"#/$defs/model.BdpScope\"},{\"const\":\"uri\"}]},\"model.BdpScope\":{\"$ref\":\"#/$defs/model.AbsoluteUri\"},\"model.AbsoluteUri\":{\"type\":\"string\",\"format\":\"uri\",\"pattern\":\"^[A-Za-z][A-Za-z0-9+.-]*:\"},\"model.Rev\":{\"type\":\"string\"},\"model.Authority\":{\"$ref\":\"#/$defs/model.ResourceRef\"},\"model.ResourceRef\":{\"$ref\":\"#/$defs/model.ResourceId\"},\"model.PathString\":{\"type\":\"string\"},\"model.Metadata\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{}},\"core.Provenance\":{\"type\":\"object\",\"properties\":{\"principals\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/core.Principal\"}},\"inception\":{\"anyOf\":[{\"const\":\"create\"},{\"const\":\"import\"},{\"const\":\"revive\"},{\"const\":\"unknown\"}]},\"committedAt\":{\"$ref\":\"#/$defs/core.Timestamp\"},\"previousRevision\":{\"$ref\":\"#/$defs/model.Rev\"},\"message\":{\"type\":\"string\"},\"metadata\":{\"$ref\":\"#/$defs/model.Metadata\"}},\"additionalProperties\":false,\"required\":[\"principals\",\"inception\",\"committedAt\"]},\"core.Principal\":{\"type\":\"object\",\"properties\":{\"id\":{\"$ref\":\"#/$defs/model.AbsoluteUri\"},\"displayName\":{\"type\":\"string\"},\"roles\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"basis\":{\"$ref\":\"#/$defs/core.IdentityBasis\"},\"authority\":{\"$ref\":\"#/$defs/model.AbsoluteUri\"}},\"additionalProperties\":false,\"required\":[\"id\",\"basis\"]},\"core.IdentityBasis\":{\"anyOf\":[{\"const\":\"writer-supplied\"},{\"const\":\"channel-authenticated\"},{\"const\":\"unknown\"}]},\"core.Timestamp\":{\"type\":\"string\",\"format\":\"date-time\"},\"core.StorageClass\":{\"anyOf\":[{\"const\":\"durable\"},{\"const\":\"ephemeral\"},{\"const\":\"intrinsic\"}]}}}"
+        }
+      },
+      "arguments": {
+        "$ref": "#/$defs/core.update.arguments",
+        "$defs": {
+          "core.update.arguments": {
+            "type": "object",
+            "properties": {
+              "target": {
+                "$ref": "#/$defs/core.unpinned__any"
+              },
+              "type": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/model.PathString"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "authority": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/model.Authority"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "body": {
+                "$ref": "#/$defs/core.Edit__any"
+              },
+              "metadata": {
+                "$ref": "#/$defs/core.Edit__model.Metadata"
+              },
+              "ifRevision": {
+                "$ref": "#/$defs/model.Rev"
+              },
+              "precondition": {
+                "$ref": "#/$defs/core.Filter"
+              },
+              "upsert": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "target"
+            ]
+          },
+          "core.unpinned__any": {
+            "type": "object",
+            "properties": {
+              "scope": {
+                "$ref": "#/$defs/model.Scope"
+              },
+              "id": {
+                "type": "string"
+              },
+              "rev": {
+                "type": "null"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "id"
+            ]
+          },
+          "model.Scope": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/$defs/model.BdpScope"
+              },
+              {
+                "const": "uri"
+              }
+            ]
+          },
+          "model.BdpScope": {
+            "$ref": "#/$defs/model.AbsoluteUri"
+          },
+          "model.AbsoluteUri": {
+            "type": "string",
+            "format": "uri",
+            "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:"
+          },
+          "model.PathString": {
+            "type": "string"
+          },
+          "model.Authority": {
+            "$ref": "#/$defs/model.ResourceRef"
+          },
+          "model.ResourceRef": {
+            "$ref": "#/$defs/model.ResourceId"
+          },
+          "model.ResourceId": {
+            "type": "object",
+            "properties": {
+              "scope": {
+                "$ref": "#/$defs/model.Scope"
+              },
+              "id": {
+                "type": "string"
+              },
+              "rev": {
+                "$ref": "#/$defs/model.Rev"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "id"
+            ]
+          },
+          "model.Rev": {
+            "type": "string"
+          },
+          "core.Edit__any": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "value": {},
+                  "kind": {
+                    "const": "replace"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "value",
+                  "kind"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "value": {
+                    "type": "object",
+                    "properties": {},
+                    "additionalProperties": {}
+                  },
+                  "kind": {
+                    "const": "merge"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "value",
+                  "kind"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "operations": {
+                    "$ref": "#/$defs/core.JsonPatch"
+                  },
+                  "kind": {
+                    "const": "jsonpatch"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "operations",
+                  "kind"
+                ]
+              }
+            ]
+          },
+          "core.JsonPatch": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/core.JsonPatchOp"
+            }
+          },
+          "core.JsonPatchOp": {
+            "type": "object",
+            "properties": {
+              "op": {
+                "anyOf": [
+                  {
+                    "const": "add"
+                  },
+                  {
+                    "const": "remove"
+                  },
+                  {
+                    "const": "replace"
+                  },
+                  {
+                    "const": "move"
+                  },
+                  {
+                    "const": "copy"
+                  },
+                  {
+                    "const": "test"
+                  }
+                ]
+              },
+              "path": {
+                "type": "string"
+              },
+              "value": {},
+              "from": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "op",
+              "path"
+            ]
+          },
+          "core.Edit__model.Metadata": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "value": {
+                    "$ref": "#/$defs/model.Metadata"
+                  },
+                  "kind": {
+                    "const": "replace"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "value",
+                  "kind"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "value": {
+                    "type": "object",
+                    "properties": {},
+                    "additionalProperties": {}
+                  },
+                  "kind": {
+                    "const": "merge"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "value",
+                  "kind"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "operations": {
+                    "$ref": "#/$defs/core.JsonPatch"
+                  },
+                  "kind": {
+                    "const": "jsonpatch"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "operations",
+                  "kind"
+                ]
+              }
+            ]
+          },
+          "model.Metadata": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": {}
+          },
+          "core.Filter": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/core.listCondition"
+            }
+          },
+          "core.listCondition": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "field": {
+                    "$ref": "#/$defs/core.FieldPath"
+                  },
+                  "op": {
+                    "anyOf": [
+                      {
+                        "const": "eq"
+                      },
+                      {
+                        "const": "ne"
+                      },
+                      {
+                        "const": "lt"
+                      },
+                      {
+                        "const": "le"
+                      },
+                      {
+                        "const": "gt"
+                      },
+                      {
+                        "const": "ge"
+                      },
+                      {
+                        "const": "in"
+                      }
+                    ]
+                  },
+                  "value": {},
+                  "kind": {
+                    "const": "compare"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "field",
+                  "op",
+                  "value",
+                  "kind"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "field": {
+                    "$ref": "#/$defs/core.FieldPath"
+                  },
+                  "pattern": {
+                    "type": "string"
+                  },
+                  "using": {
+                    "anyOf": [
+                      {
+                        "const": "substring"
+                      },
+                      {
+                        "const": "glob"
+                      },
+                      {
+                        "const": "regex"
+                      }
+                    ]
+                  },
+                  "kind": {
+                    "const": "matches"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "field",
+                  "pattern",
+                  "using",
+                  "kind"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "field": {
+                    "$ref": "#/$defs/core.FieldPath"
+                  },
+                  "kind": {
+                    "const": "has"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "field",
+                  "kind"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "field": {
+                    "$ref": "#/$defs/core.FieldPath"
+                  },
+                  "kind": {
+                    "const": "missing"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "field",
+                  "kind"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "field": {
+                    "$ref": "#/$defs/core.FieldPath"
+                  },
+                  "value": {},
+                  "kind": {
+                    "const": "contains"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "field",
+                  "value",
+                  "kind"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "field": {
+                    "$ref": "#/$defs/core.FieldPath"
+                  },
+                  "values": {
+                    "type": "array",
+                    "items": {}
+                  },
+                  "kind": {
+                    "const": "contains-any"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "field",
+                  "values",
+                  "kind"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "field": {
+                    "$ref": "#/$defs/core.FieldPath"
+                  },
+                  "value": {},
+                  "kind": {
+                    "const": "excludes"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "field",
+                  "value",
+                  "kind"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "$ref": "#/$defs/model.TypeRef"
+                  },
+                  "match": {
+                    "anyOf": [
+                      {
+                        "const": "exact"
+                      },
+                      {
+                        "const": "is-a"
+                      }
+                    ],
+                    "default": "is-a"
+                  },
+                  "kind": {
+                    "const": "is-type"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "type",
+                  "kind"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "condition": {
+                    "$ref": "#/$defs/core.listCondition"
+                  },
+                  "kind": {
+                    "const": "not"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "condition",
+                  "kind"
+                ]
+              }
+            ]
+          },
+          "core.FieldPath": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "model.TypeRef": {
+            "type": "object",
+            "properties": {
+              "authority": {
+                "$ref": "#/$defs/model.Authority"
+              },
+              "type": {
+                "$ref": "#/$defs/model.PathString"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "type"
+            ]
+          }
+        }
+      },
+      "about": null
+    },
+    "core/delete": {
+      "packageAuthority": {
+        "scope": "uri",
+        "id": "https://pkg.gastownhall.dev/core",
+        "rev": "3cba332cfb16603cc965bd49fcd5eb4846c8948c"
+      },
+      "memberName": "delete",
+      "address": "sys/packages/core/delete",
+      "parameters": [
+        {
+          "name": "target",
+          "type": {
+            "kind": "json-type",
+            "jsonSchema": {
+              "kind": "inline",
+              "text": "{\"$ref\":\"#/$defs/core.unpinned__any\",\"$defs\":{\"core.unpinned__any\":{\"type\":\"object\",\"properties\":{\"scope\":{\"$ref\":\"#/$defs/model.Scope\"},\"id\":{\"type\":\"string\"},\"rev\":{\"type\":\"null\"}},\"additionalProperties\":false,\"required\":[\"id\"]},\"model.Scope\":{\"anyOf\":[{\"type\":\"null\"},{\"$ref\":\"#/$defs/model.BdpScope\"},{\"const\":\"uri\"}]},\"model.BdpScope\":{\"$ref\":\"#/$defs/model.AbsoluteUri\"},\"model.AbsoluteUri\":{\"type\":\"string\",\"format\":\"uri\",\"pattern\":\"^[A-Za-z][A-Za-z0-9+.-]*:\"}}}"
+            }
+          },
+          "required": true,
+          "about": null,
+          "metadata": {
+            "extern": {
+              "cli": {}
+            }
+          }
+        },
+        {
+          "name": "ifRevision",
+          "type": {
+            "kind": "json-type",
+            "jsonSchema": {
+              "kind": "inline",
+              "text": "{\"$ref\":\"#/$defs/model.Rev\",\"$defs\":{\"model.Rev\":{\"type\":\"string\"}}}"
+            }
+          },
+          "required": false,
+          "about": null,
+          "metadata": {
+            "extern": {
+              "cli": {}
+            }
+          }
+        },
+        {
+          "name": "precondition",
+          "type": {
+            "kind": "json-type",
+            "jsonSchema": {
+              "kind": "inline",
+              "text": "{\"$ref\":\"#/$defs/core.Filter\",\"$defs\":{\"core.Filter\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/core.listCondition\"}},\"core.listCondition\":{\"oneOf\":[{\"type\":\"object\",\"properties\":{\"field\":{\"$ref\":\"#/$defs/core.FieldPath\"},\"op\":{\"anyOf\":[{\"const\":\"eq\"},{\"const\":\"ne\"},{\"const\":\"lt\"},{\"const\":\"le\"},{\"const\":\"gt\"},{\"const\":\"ge\"},{\"const\":\"in\"}]},\"value\":{},\"kind\":{\"const\":\"compare\"}},\"additionalProperties\":false,\"required\":[\"field\",\"op\",\"value\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"field\":{\"$ref\":\"#/$defs/core.FieldPath\"},\"pattern\":{\"type\":\"string\"},\"using\":{\"anyOf\":[{\"const\":\"substring\"},{\"const\":\"glob\"},{\"const\":\"regex\"}]},\"kind\":{\"const\":\"matches\"}},\"additionalProperties\":false,\"required\":[\"field\",\"pattern\",\"using\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"field\":{\"$ref\":\"#/$defs/core.FieldPath\"},\"kind\":{\"const\":\"has\"}},\"additionalProperties\":false,\"required\":[\"field\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"field\":{\"$ref\":\"#/$defs/core.FieldPath\"},\"kind\":{\"const\":\"missing\"}},\"additionalProperties\":false,\"required\":[\"field\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"field\":{\"$ref\":\"#/$defs/core.FieldPath\"},\"value\":{},\"kind\":{\"const\":\"contains\"}},\"additionalProperties\":false,\"required\":[\"field\",\"value\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"field\":{\"$ref\":\"#/$defs/core.FieldPath\"},\"values\":{\"type\":\"array\",\"items\":{}},\"kind\":{\"const\":\"contains-any\"}},\"additionalProperties\":false,\"required\":[\"field\",\"values\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"field\":{\"$ref\":\"#/$defs/core.FieldPath\"},\"value\":{},\"kind\":{\"const\":\"excludes\"}},\"additionalProperties\":false,\"required\":[\"field\",\"value\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"type\":{\"$ref\":\"#/$defs/model.TypeRef\"},\"match\":{\"anyOf\":[{\"const\":\"exact\"},{\"const\":\"is-a\"}],\"default\":\"is-a\"},\"kind\":{\"const\":\"is-type\"}},\"additionalProperties\":false,\"required\":[\"type\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"condition\":{\"$ref\":\"#/$defs/core.listCondition\"},\"kind\":{\"const\":\"not\"}},\"additionalProperties\":false,\"required\":[\"condition\",\"kind\"]}]},\"core.FieldPath\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"model.TypeRef\":{\"type\":\"object\",\"properties\":{\"authority\":{\"$ref\":\"#/$defs/model.Authority\"},\"type\":{\"$ref\":\"#/$defs/model.PathString\"}},\"additionalProperties\":false,\"required\":[\"type\"]},\"model.Authority\":{\"$ref\":\"#/$defs/model.ResourceRef\"},\"model.ResourceRef\":{\"$ref\":\"#/$defs/model.ResourceId\"},\"model.ResourceId\":{\"type\":\"object\",\"properties\":{\"scope\":{\"$ref\":\"#/$defs/model.Scope\"},\"id\":{\"type\":\"string\"},\"rev\":{\"$ref\":\"#/$defs/model.Rev\"}},\"additionalProperties\":false,\"required\":[\"id\"]},\"model.Scope\":{\"anyOf\":[{\"type\":\"null\"},{\"$ref\":\"#/$defs/model.BdpScope\"},{\"const\":\"uri\"}]},\"model.BdpScope\":{\"$ref\":\"#/$defs/model.AbsoluteUri\"},\"model.AbsoluteUri\":{\"type\":\"string\",\"format\":\"uri\",\"pattern\":\"^[A-Za-z][A-Za-z0-9+.-]*:\"},\"model.Rev\":{\"type\":\"string\"},\"model.PathString\":{\"type\":\"string\"}}}"
+            }
+          },
+          "required": false,
+          "about": null,
+          "metadata": {
+            "extern": {
+              "cli": {}
+            }
+          }
+        },
+        {
+          "name": "cascade",
+          "type": {
+            "kind": "scalar",
+            "of": "bool"
+          },
+          "required": false,
+          "about": null,
+          "metadata": {
+            "extern": {
+              "cli": {}
+            }
+          }
+        },
+        {
+          "name": "dryRun",
+          "type": {
+            "kind": "scalar",
+            "of": "bool"
+          },
+          "required": false,
+          "about": null,
+          "metadata": {
+            "extern": {
+              "cli": {}
+            }
+          }
+        }
+      ],
+      "success": {
+        "kind": "json-type",
+        "jsonSchema": {
+          "kind": "inline",
+          "text": "{\"$ref\":\"#/$defs/core.delete.success\",\"$defs\":{\"core.delete.success\":{\"$ref\":\"#/$defs/core.DeleteResult\"},\"core.DeleteResult\":{\"type\":\"object\",\"properties\":{\"affected\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/core.ref__any\"}},\"cascadeRequired\":{\"type\":\"boolean\"},\"dryRun\":{\"type\":\"boolean\"}},\"additionalProperties\":false,\"required\":[\"affected\",\"cascadeRequired\",\"dryRun\"]},\"core.ref__any\":{\"$ref\":\"#/$defs/model.ResourceRef\"},\"model.ResourceRef\":{\"$ref\":\"#/$defs/model.ResourceId\"},\"model.ResourceId\":{\"type\":\"object\",\"properties\":{\"scope\":{\"$ref\":\"#/$defs/model.Scope\"},\"id\":{\"type\":\"string\"},\"rev\":{\"$ref\":\"#/$defs/model.Rev\"}},\"additionalProperties\":false,\"required\":[\"id\"]},\"model.Scope\":{\"anyOf\":[{\"type\":\"null\"},{\"$ref\":\"#/$defs/model.BdpScope\"},{\"const\":\"uri\"}]},\"model.BdpScope\":{\"$ref\":\"#/$defs/model.AbsoluteUri\"},\"model.AbsoluteUri\":{\"type\":\"string\",\"format\":\"uri\",\"pattern\":\"^[A-Za-z][A-Za-z0-9+.-]*:\"},\"model.Rev\":{\"type\":\"string\"}}}"
+        }
+      },
+      "arguments": {
+        "$ref": "#/$defs/core.delete.arguments",
+        "$defs": {
+          "core.delete.arguments": {
+            "type": "object",
+            "properties": {
+              "target": {
+                "$ref": "#/$defs/core.unpinned__any"
+              },
+              "ifRevision": {
+                "$ref": "#/$defs/model.Rev"
+              },
+              "precondition": {
+                "$ref": "#/$defs/core.Filter"
+              },
+              "cascade": {
+                "type": "boolean"
+              },
+              "dryRun": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "target"
+            ]
+          },
+          "core.unpinned__any": {
+            "type": "object",
+            "properties": {
+              "scope": {
+                "$ref": "#/$defs/model.Scope"
+              },
+              "id": {
+                "type": "string"
+              },
+              "rev": {
+                "type": "null"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "id"
+            ]
+          },
+          "model.Scope": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/$defs/model.BdpScope"
+              },
+              {
+                "const": "uri"
+              }
+            ]
+          },
+          "model.BdpScope": {
+            "$ref": "#/$defs/model.AbsoluteUri"
+          },
+          "model.AbsoluteUri": {
+            "type": "string",
+            "format": "uri",
+            "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:"
+          },
+          "model.Rev": {
+            "type": "string"
+          },
+          "core.Filter": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/core.listCondition"
+            }
+          },
+          "core.listCondition": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "field": {
+                    "$ref": "#/$defs/core.FieldPath"
+                  },
+                  "op": {
+                    "anyOf": [
+                      {
+                        "const": "eq"
+                      },
+                      {
+                        "const": "ne"
+                      },
+                      {
+                        "const": "lt"
+                      },
+                      {
+                        "const": "le"
+                      },
+                      {
+                        "const": "gt"
+                      },
+                      {
+                        "const": "ge"
+                      },
+                      {
+                        "const": "in"
+                      }
+                    ]
+                  },
+                  "value": {},
+                  "kind": {
+                    "const": "compare"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "field",
+                  "op",
+                  "value",
+                  "kind"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "field": {
+                    "$ref": "#/$defs/core.FieldPath"
+                  },
+                  "pattern": {
+                    "type": "string"
+                  },
+                  "using": {
+                    "anyOf": [
+                      {
+                        "const": "substring"
+                      },
+                      {
+                        "const": "glob"
+                      },
+                      {
+                        "const": "regex"
+                      }
+                    ]
+                  },
+                  "kind": {
+                    "const": "matches"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "field",
+                  "pattern",
+                  "using",
+                  "kind"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "field": {
+                    "$ref": "#/$defs/core.FieldPath"
+                  },
+                  "kind": {
+                    "const": "has"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "field",
+                  "kind"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "field": {
+                    "$ref": "#/$defs/core.FieldPath"
+                  },
+                  "kind": {
+                    "const": "missing"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "field",
+                  "kind"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "field": {
+                    "$ref": "#/$defs/core.FieldPath"
+                  },
+                  "value": {},
+                  "kind": {
+                    "const": "contains"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "field",
+                  "value",
+                  "kind"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "field": {
+                    "$ref": "#/$defs/core.FieldPath"
+                  },
+                  "values": {
+                    "type": "array",
+                    "items": {}
+                  },
+                  "kind": {
+                    "const": "contains-any"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "field",
+                  "values",
+                  "kind"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "field": {
+                    "$ref": "#/$defs/core.FieldPath"
+                  },
+                  "value": {},
+                  "kind": {
+                    "const": "excludes"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "field",
+                  "value",
+                  "kind"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "$ref": "#/$defs/model.TypeRef"
+                  },
+                  "match": {
+                    "anyOf": [
+                      {
+                        "const": "exact"
+                      },
+                      {
+                        "const": "is-a"
+                      }
+                    ],
+                    "default": "is-a"
+                  },
+                  "kind": {
+                    "const": "is-type"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "type",
+                  "kind"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "condition": {
+                    "$ref": "#/$defs/core.listCondition"
+                  },
+                  "kind": {
+                    "const": "not"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "condition",
+                  "kind"
+                ]
+              }
+            ]
+          },
+          "core.FieldPath": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "model.TypeRef": {
+            "type": "object",
+            "properties": {
+              "authority": {
+                "$ref": "#/$defs/model.Authority"
+              },
+              "type": {
+                "$ref": "#/$defs/model.PathString"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "type"
+            ]
+          },
+          "model.Authority": {
+            "$ref": "#/$defs/model.ResourceRef"
+          },
+          "model.ResourceRef": {
+            "$ref": "#/$defs/model.ResourceId"
+          },
+          "model.ResourceId": {
+            "type": "object",
+            "properties": {
+              "scope": {
+                "$ref": "#/$defs/model.Scope"
+              },
+              "id": {
+                "type": "string"
+              },
+              "rev": {
+                "$ref": "#/$defs/model.Rev"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "id"
+            ]
+          },
+          "model.PathString": {
+            "type": "string"
+          }
+        }
+      },
+      "about": null
+    },
+    "stdlib/query": {
+      "packageAuthority": {
+        "scope": "uri",
+        "id": "https://pkg.gastownhall.dev/stdlib",
+        "rev": "3cba332cfb16603cc965bd49fcd5eb4846c8948c"
+      },
+      "memberName": "query",
+      "address": "sys/packages/stdlib/query",
+      "parameters": [
+        {
+          "name": "where",
+          "type": {
+            "kind": "json-type",
+            "jsonSchema": {
+              "kind": "inline",
+              "text": "{\"$ref\":\"#/$defs/stdlib.QueryExpr\",\"$defs\":{\"stdlib.QueryExpr\":{\"oneOf\":[{\"type\":\"object\",\"properties\":{\"of\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/stdlib.QueryExpr\"}},\"kind\":{\"const\":\"all\"}},\"additionalProperties\":false,\"required\":[\"of\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"of\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/stdlib.QueryExpr\"}},\"kind\":{\"const\":\"any\"}},\"additionalProperties\":false,\"required\":[\"of\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"expr\":{\"$ref\":\"#/$defs/stdlib.QueryExpr\"},\"kind\":{\"const\":\"not\"}},\"additionalProperties\":false,\"required\":[\"expr\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"condition\":{\"$ref\":\"#/$defs/core.listCondition\"},\"kind\":{\"const\":\"cond\"}},\"additionalProperties\":false,\"required\":[\"condition\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"edge\":{\"$ref\":\"#/$defs/model.PathString\"},\"direction\":{\"anyOf\":[{\"const\":\"out\"},{\"const\":\"in\"}],\"default\":\"out\"},\"where\":{\"$ref\":\"#/$defs/stdlib.QueryExpr\"},\"kind\":{\"const\":\"via\"}},\"additionalProperties\":false,\"required\":[\"edge\",\"kind\"]}]},\"core.listCondition\":{\"oneOf\":[{\"type\":\"object\",\"properties\":{\"field\":{\"$ref\":\"#/$defs/core.FieldPath\"},\"op\":{\"anyOf\":[{\"const\":\"eq\"},{\"const\":\"ne\"},{\"const\":\"lt\"},{\"const\":\"le\"},{\"const\":\"gt\"},{\"const\":\"ge\"},{\"const\":\"in\"}]},\"value\":{},\"kind\":{\"const\":\"compare\"}},\"additionalProperties\":false,\"required\":[\"field\",\"op\",\"value\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"field\":{\"$ref\":\"#/$defs/core.FieldPath\"},\"pattern\":{\"type\":\"string\"},\"using\":{\"anyOf\":[{\"const\":\"substring\"},{\"const\":\"glob\"},{\"const\":\"regex\"}]},\"kind\":{\"const\":\"matches\"}},\"additionalProperties\":false,\"required\":[\"field\",\"pattern\",\"using\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"field\":{\"$ref\":\"#/$defs/core.FieldPath\"},\"kind\":{\"const\":\"has\"}},\"additionalProperties\":false,\"required\":[\"field\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"field\":{\"$ref\":\"#/$defs/core.FieldPath\"},\"kind\":{\"const\":\"missing\"}},\"additionalProperties\":false,\"required\":[\"field\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"field\":{\"$ref\":\"#/$defs/core.FieldPath\"},\"value\":{},\"kind\":{\"const\":\"contains\"}},\"additionalProperties\":false,\"required\":[\"field\",\"value\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"field\":{\"$ref\":\"#/$defs/core.FieldPath\"},\"values\":{\"type\":\"array\",\"items\":{}},\"kind\":{\"const\":\"contains-any\"}},\"additionalProperties\":false,\"required\":[\"field\",\"values\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"field\":{\"$ref\":\"#/$defs/core.FieldPath\"},\"value\":{},\"kind\":{\"const\":\"excludes\"}},\"additionalProperties\":false,\"required\":[\"field\",\"value\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"type\":{\"$ref\":\"#/$defs/model.TypeRef\"},\"match\":{\"anyOf\":[{\"const\":\"exact\"},{\"const\":\"is-a\"}],\"default\":\"is-a\"},\"kind\":{\"const\":\"is-type\"}},\"additionalProperties\":false,\"required\":[\"type\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"condition\":{\"$ref\":\"#/$defs/core.listCondition\"},\"kind\":{\"const\":\"not\"}},\"additionalProperties\":false,\"required\":[\"condition\",\"kind\"]}]},\"core.FieldPath\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"model.TypeRef\":{\"type\":\"object\",\"properties\":{\"authority\":{\"$ref\":\"#/$defs/model.Authority\"},\"type\":{\"$ref\":\"#/$defs/model.PathString\"}},\"additionalProperties\":false,\"required\":[\"type\"]},\"model.Authority\":{\"$ref\":\"#/$defs/model.ResourceRef\"},\"model.ResourceRef\":{\"$ref\":\"#/$defs/model.ResourceId\"},\"model.ResourceId\":{\"type\":\"object\",\"properties\":{\"scope\":{\"$ref\":\"#/$defs/model.Scope\"},\"id\":{\"type\":\"string\"},\"rev\":{\"$ref\":\"#/$defs/model.Rev\"}},\"additionalProperties\":false,\"required\":[\"id\"]},\"model.Scope\":{\"anyOf\":[{\"type\":\"null\"},{\"$ref\":\"#/$defs/model.BdpScope\"},{\"const\":\"uri\"}]},\"model.BdpScope\":{\"$ref\":\"#/$defs/model.AbsoluteUri\"},\"model.AbsoluteUri\":{\"type\":\"string\",\"format\":\"uri\",\"pattern\":\"^[A-Za-z][A-Za-z0-9+.-]*:\"},\"model.Rev\":{\"type\":\"string\"},\"model.PathString\":{\"type\":\"string\"}}}"
+            }
+          },
+          "required": true,
+          "about": "The predicate.",
+          "metadata": {
+            "extern": {
+              "cli": {}
+            }
+          }
+        },
+        {
+          "name": "sort",
+          "type": {
+            "kind": "json-type",
+            "jsonSchema": {
+              "kind": "inline",
+              "text": "{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/core.SortKey\"},\"$defs\":{\"core.SortKey\":{\"type\":\"object\",\"properties\":{\"field\":{\"$ref\":\"#/$defs/core.FieldPath\"},\"direction\":{\"anyOf\":[{\"const\":\"asc\"},{\"const\":\"desc\"}]}},\"additionalProperties\":false,\"required\":[\"field\"]},\"core.FieldPath\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}}}"
+            }
+          },
+          "required": false,
+          "about": "The sort keys, primary first, as core's `SortKey`.",
+          "metadata": {
+            "extern": {
+              "cli": {}
+            }
+          }
+        },
+        {
+          "name": "select",
+          "type": {
+            "kind": "json-type",
+            "jsonSchema": {
+              "kind": "inline",
+              "text": "{\"$ref\":\"#/$defs/core.selector\",\"$defs\":{\"core.selector\":{\"type\":\"object\",\"properties\":{\"include\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/core.JsonPointer\"}},\"omit\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/core.JsonPointer\"}},\"expand\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/model.LocalName\"}}},\"additionalProperties\":false},\"core.JsonPointer\":{\"type\":\"string\"},\"model.LocalName\":{\"type\":\"string\",\"pattern\":\"^[A-Za-z][A-Za-z0-9_-]*$\"}}}"
+            }
+          },
+          "required": false,
+          "about": "Projects each resource.",
+          "metadata": {
+            "extern": {
+              "cli": {}
+            }
+          }
+        },
+        {
+          "name": "limit",
+          "type": {
+            "kind": "json-type",
+            "jsonSchema": {
+              "kind": "inline",
+              "text": "{\"$ref\":\"#/$defs/model.integer\",\"$defs\":{\"model.integer\":{\"type\":\"integer\",\"multipleOf\":1}}}"
+            }
+          },
+          "required": false,
+          "about": "Maximum number of matches to deliver.",
+          "metadata": {
+            "extern": {
+              "cli": {}
+            }
+          }
+        }
+      ],
+      "success": {
+        "kind": "json-type",
+        "jsonSchema": {
+          "kind": "inline",
+          "text": "{\"$ref\":\"#/$defs/stdlib.query.success\",\"$defs\":{\"stdlib.query.success\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/core.ProjectedResource\"}},\"core.ProjectedResource\":{\"type\":\"object\",\"properties\":{\"id\":{\"$ref\":\"#/$defs/model.ResourceId\"},\"authority\":{\"$ref\":\"#/$defs/model.Authority\"},\"type\":{\"$ref\":\"#/$defs/model.PathString\"},\"body\":{},\"metadata\":{\"$ref\":\"#/$defs/model.Metadata\"},\"provenance\":{\"$ref\":\"#/$defs/core.Provenance\"},\"createdAt\":{\"$ref\":\"#/$defs/core.Timestamp\"},\"storageClass\":{\"$ref\":\"#/$defs/core.StorageClass\"},\"retired\":{\"type\":\"boolean\"}},\"additionalProperties\":false,\"required\":[\"id\",\"type\"]},\"model.ResourceId\":{\"type\":\"object\",\"properties\":{\"scope\":{\"$ref\":\"#/$defs/model.Scope\"},\"id\":{\"type\":\"string\"},\"rev\":{\"$ref\":\"#/$defs/model.Rev\"}},\"additionalProperties\":false,\"required\":[\"id\"]},\"model.Scope\":{\"anyOf\":[{\"type\":\"null\"},{\"$ref\":\"#/$defs/model.BdpScope\"},{\"const\":\"uri\"}]},\"model.BdpScope\":{\"$ref\":\"#/$defs/model.AbsoluteUri\"},\"model.AbsoluteUri\":{\"type\":\"string\",\"format\":\"uri\",\"pattern\":\"^[A-Za-z][A-Za-z0-9+.-]*:\"},\"model.Rev\":{\"type\":\"string\"},\"model.Authority\":{\"$ref\":\"#/$defs/model.ResourceRef\"},\"model.ResourceRef\":{\"$ref\":\"#/$defs/model.ResourceId\"},\"model.PathString\":{\"type\":\"string\"},\"model.Metadata\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{}},\"core.Provenance\":{\"type\":\"object\",\"properties\":{\"principals\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/core.Principal\"}},\"inception\":{\"anyOf\":[{\"const\":\"create\"},{\"const\":\"import\"},{\"const\":\"revive\"},{\"const\":\"unknown\"}]},\"committedAt\":{\"$ref\":\"#/$defs/core.Timestamp\"},\"previousRevision\":{\"$ref\":\"#/$defs/model.Rev\"},\"message\":{\"type\":\"string\"},\"metadata\":{\"$ref\":\"#/$defs/model.Metadata\"}},\"additionalProperties\":false,\"required\":[\"principals\",\"inception\",\"committedAt\"]},\"core.Principal\":{\"type\":\"object\",\"properties\":{\"id\":{\"$ref\":\"#/$defs/model.AbsoluteUri\"},\"displayName\":{\"type\":\"string\"},\"roles\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"basis\":{\"$ref\":\"#/$defs/core.IdentityBasis\"},\"authority\":{\"$ref\":\"#/$defs/model.AbsoluteUri\"}},\"additionalProperties\":false,\"required\":[\"id\",\"basis\"]},\"core.IdentityBasis\":{\"anyOf\":[{\"const\":\"writer-supplied\"},{\"const\":\"channel-authenticated\"},{\"const\":\"unknown\"}]},\"core.Timestamp\":{\"type\":\"string\",\"format\":\"date-time\"},\"core.StorageClass\":{\"anyOf\":[{\"const\":\"durable\"},{\"const\":\"ephemeral\"},{\"const\":\"intrinsic\"}]}}}"
+        }
+      },
+      "arguments": {
+        "$ref": "#/$defs/stdlib.query.arguments",
+        "$defs": {
+          "stdlib.query.arguments": {
+            "type": "object",
+            "properties": {
+              "where": {
+                "$ref": "#/$defs/stdlib.QueryExpr"
+              },
+              "sort": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/core.SortKey"
+                }
+              },
+              "select": {
+                "$ref": "#/$defs/core.selector"
+              },
+              "limit": {
+                "$ref": "#/$defs/model.integer"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "where"
+            ]
+          },
+          "stdlib.QueryExpr": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "of": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/stdlib.QueryExpr"
+                    }
+                  },
+                  "kind": {
+                    "const": "all"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "of",
+                  "kind"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "of": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/stdlib.QueryExpr"
+                    }
+                  },
+                  "kind": {
+                    "const": "any"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "of",
+                  "kind"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "expr": {
+                    "$ref": "#/$defs/stdlib.QueryExpr"
+                  },
+                  "kind": {
+                    "const": "not"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "expr",
+                  "kind"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "condition": {
+                    "$ref": "#/$defs/core.listCondition"
+                  },
+                  "kind": {
+                    "const": "cond"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "condition",
+                  "kind"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "edge": {
+                    "$ref": "#/$defs/model.PathString"
+                  },
+                  "direction": {
+                    "anyOf": [
+                      {
+                        "const": "out"
+                      },
+                      {
+                        "const": "in"
+                      }
+                    ],
+                    "default": "out"
+                  },
+                  "where": {
+                    "$ref": "#/$defs/stdlib.QueryExpr"
+                  },
+                  "kind": {
+                    "const": "via"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "edge",
+                  "kind"
+                ]
+              }
+            ]
+          },
+          "core.listCondition": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "field": {
+                    "$ref": "#/$defs/core.FieldPath"
+                  },
+                  "op": {
+                    "anyOf": [
+                      {
+                        "const": "eq"
+                      },
+                      {
+                        "const": "ne"
+                      },
+                      {
+                        "const": "lt"
+                      },
+                      {
+                        "const": "le"
+                      },
+                      {
+                        "const": "gt"
+                      },
+                      {
+                        "const": "ge"
+                      },
+                      {
+                        "const": "in"
+                      }
+                    ]
+                  },
+                  "value": {},
+                  "kind": {
+                    "const": "compare"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "field",
+                  "op",
+                  "value",
+                  "kind"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "field": {
+                    "$ref": "#/$defs/core.FieldPath"
+                  },
+                  "pattern": {
+                    "type": "string"
+                  },
+                  "using": {
+                    "anyOf": [
+                      {
+                        "const": "substring"
+                      },
+                      {
+                        "const": "glob"
+                      },
+                      {
+                        "const": "regex"
+                      }
+                    ]
+                  },
+                  "kind": {
+                    "const": "matches"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "field",
+                  "pattern",
+                  "using",
+                  "kind"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "field": {
+                    "$ref": "#/$defs/core.FieldPath"
+                  },
+                  "kind": {
+                    "const": "has"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "field",
+                  "kind"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "field": {
+                    "$ref": "#/$defs/core.FieldPath"
+                  },
+                  "kind": {
+                    "const": "missing"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "field",
+                  "kind"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "field": {
+                    "$ref": "#/$defs/core.FieldPath"
+                  },
+                  "value": {},
+                  "kind": {
+                    "const": "contains"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "field",
+                  "value",
+                  "kind"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "field": {
+                    "$ref": "#/$defs/core.FieldPath"
+                  },
+                  "values": {
+                    "type": "array",
+                    "items": {}
+                  },
+                  "kind": {
+                    "const": "contains-any"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "field",
+                  "values",
+                  "kind"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "field": {
+                    "$ref": "#/$defs/core.FieldPath"
+                  },
+                  "value": {},
+                  "kind": {
+                    "const": "excludes"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "field",
+                  "value",
+                  "kind"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "$ref": "#/$defs/model.TypeRef"
+                  },
+                  "match": {
+                    "anyOf": [
+                      {
+                        "const": "exact"
+                      },
+                      {
+                        "const": "is-a"
+                      }
+                    ],
+                    "default": "is-a"
+                  },
+                  "kind": {
+                    "const": "is-type"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "type",
+                  "kind"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "condition": {
+                    "$ref": "#/$defs/core.listCondition"
+                  },
+                  "kind": {
+                    "const": "not"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "condition",
+                  "kind"
+                ]
+              }
+            ]
+          },
+          "core.FieldPath": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "model.TypeRef": {
+            "type": "object",
+            "properties": {
+              "authority": {
+                "$ref": "#/$defs/model.Authority"
+              },
+              "type": {
+                "$ref": "#/$defs/model.PathString"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "type"
+            ]
+          },
+          "model.Authority": {
+            "$ref": "#/$defs/model.ResourceRef"
+          },
+          "model.ResourceRef": {
+            "$ref": "#/$defs/model.ResourceId"
+          },
+          "model.ResourceId": {
+            "type": "object",
+            "properties": {
+              "scope": {
+                "$ref": "#/$defs/model.Scope"
+              },
+              "id": {
+                "type": "string"
+              },
+              "rev": {
+                "$ref": "#/$defs/model.Rev"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "id"
+            ]
+          },
+          "model.Scope": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/$defs/model.BdpScope"
+              },
+              {
+                "const": "uri"
+              }
+            ]
+          },
+          "model.BdpScope": {
+            "$ref": "#/$defs/model.AbsoluteUri"
+          },
+          "model.AbsoluteUri": {
+            "type": "string",
+            "format": "uri",
+            "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:"
+          },
+          "model.Rev": {
+            "type": "string"
+          },
+          "model.PathString": {
+            "type": "string"
+          },
+          "core.SortKey": {
+            "type": "object",
+            "properties": {
+              "field": {
+                "$ref": "#/$defs/core.FieldPath"
+              },
+              "direction": {
+                "anyOf": [
+                  {
+                    "const": "asc"
+                  },
+                  {
+                    "const": "desc"
+                  }
+                ]
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "field"
+            ]
+          },
+          "core.selector": {
+            "type": "object",
+            "properties": {
+              "include": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/core.JsonPointer"
+                }
+              },
+              "omit": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/core.JsonPointer"
+                }
+              },
+              "expand": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/model.LocalName"
+                }
+              }
+            },
+            "additionalProperties": false
+          },
+          "core.JsonPointer": {
+            "type": "string"
+          },
+          "model.LocalName": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]*$"
+          },
+          "model.integer": {
+            "type": "integer",
+            "multipleOf": 1
+          }
+        }
+      },
+      "about": null
+    },
+    "stdlib/search": {
+      "packageAuthority": {
+        "scope": "uri",
+        "id": "https://pkg.gastownhall.dev/stdlib",
+        "rev": "3cba332cfb16603cc965bd49fcd5eb4846c8948c"
+      },
+      "memberName": "search",
+      "address": "sys/packages/stdlib/search",
+      "parameters": [
+        {
+          "name": "text",
+          "type": {
+            "kind": "scalar",
+            "of": "string"
+          },
+          "required": true,
+          "about": "What to search for (positional).",
+          "metadata": {
+            "extern": {
+              "cli": {
+                "positional": 0
+              }
+            }
+          }
+        },
+        {
+          "name": "where",
+          "type": {
+            "kind": "json-type",
+            "jsonSchema": {
+              "kind": "inline",
+              "text": "{\"$ref\":\"#/$defs/stdlib.QueryExpr\",\"$defs\":{\"stdlib.QueryExpr\":{\"oneOf\":[{\"type\":\"object\",\"properties\":{\"of\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/stdlib.QueryExpr\"}},\"kind\":{\"const\":\"all\"}},\"additionalProperties\":false,\"required\":[\"of\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"of\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/stdlib.QueryExpr\"}},\"kind\":{\"const\":\"any\"}},\"additionalProperties\":false,\"required\":[\"of\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"expr\":{\"$ref\":\"#/$defs/stdlib.QueryExpr\"},\"kind\":{\"const\":\"not\"}},\"additionalProperties\":false,\"required\":[\"expr\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"condition\":{\"$ref\":\"#/$defs/core.listCondition\"},\"kind\":{\"const\":\"cond\"}},\"additionalProperties\":false,\"required\":[\"condition\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"edge\":{\"$ref\":\"#/$defs/model.PathString\"},\"direction\":{\"anyOf\":[{\"const\":\"out\"},{\"const\":\"in\"}],\"default\":\"out\"},\"where\":{\"$ref\":\"#/$defs/stdlib.QueryExpr\"},\"kind\":{\"const\":\"via\"}},\"additionalProperties\":false,\"required\":[\"edge\",\"kind\"]}]},\"core.listCondition\":{\"oneOf\":[{\"type\":\"object\",\"properties\":{\"field\":{\"$ref\":\"#/$defs/core.FieldPath\"},\"op\":{\"anyOf\":[{\"const\":\"eq\"},{\"const\":\"ne\"},{\"const\":\"lt\"},{\"const\":\"le\"},{\"const\":\"gt\"},{\"const\":\"ge\"},{\"const\":\"in\"}]},\"value\":{},\"kind\":{\"const\":\"compare\"}},\"additionalProperties\":false,\"required\":[\"field\",\"op\",\"value\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"field\":{\"$ref\":\"#/$defs/core.FieldPath\"},\"pattern\":{\"type\":\"string\"},\"using\":{\"anyOf\":[{\"const\":\"substring\"},{\"const\":\"glob\"},{\"const\":\"regex\"}]},\"kind\":{\"const\":\"matches\"}},\"additionalProperties\":false,\"required\":[\"field\",\"pattern\",\"using\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"field\":{\"$ref\":\"#/$defs/core.FieldPath\"},\"kind\":{\"const\":\"has\"}},\"additionalProperties\":false,\"required\":[\"field\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"field\":{\"$ref\":\"#/$defs/core.FieldPath\"},\"kind\":{\"const\":\"missing\"}},\"additionalProperties\":false,\"required\":[\"field\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"field\":{\"$ref\":\"#/$defs/core.FieldPath\"},\"value\":{},\"kind\":{\"const\":\"contains\"}},\"additionalProperties\":false,\"required\":[\"field\",\"value\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"field\":{\"$ref\":\"#/$defs/core.FieldPath\"},\"values\":{\"type\":\"array\",\"items\":{}},\"kind\":{\"const\":\"contains-any\"}},\"additionalProperties\":false,\"required\":[\"field\",\"values\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"field\":{\"$ref\":\"#/$defs/core.FieldPath\"},\"value\":{},\"kind\":{\"const\":\"excludes\"}},\"additionalProperties\":false,\"required\":[\"field\",\"value\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"type\":{\"$ref\":\"#/$defs/model.TypeRef\"},\"match\":{\"anyOf\":[{\"const\":\"exact\"},{\"const\":\"is-a\"}],\"default\":\"is-a\"},\"kind\":{\"const\":\"is-type\"}},\"additionalProperties\":false,\"required\":[\"type\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"condition\":{\"$ref\":\"#/$defs/core.listCondition\"},\"kind\":{\"const\":\"not\"}},\"additionalProperties\":false,\"required\":[\"condition\",\"kind\"]}]},\"core.FieldPath\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"model.TypeRef\":{\"type\":\"object\",\"properties\":{\"authority\":{\"$ref\":\"#/$defs/model.Authority\"},\"type\":{\"$ref\":\"#/$defs/model.PathString\"}},\"additionalProperties\":false,\"required\":[\"type\"]},\"model.Authority\":{\"$ref\":\"#/$defs/model.ResourceRef\"},\"model.ResourceRef\":{\"$ref\":\"#/$defs/model.ResourceId\"},\"model.ResourceId\":{\"type\":\"object\",\"properties\":{\"scope\":{\"$ref\":\"#/$defs/model.Scope\"},\"id\":{\"type\":\"string\"},\"rev\":{\"$ref\":\"#/$defs/model.Rev\"}},\"additionalProperties\":false,\"required\":[\"id\"]},\"model.Scope\":{\"anyOf\":[{\"type\":\"null\"},{\"$ref\":\"#/$defs/model.BdpScope\"},{\"const\":\"uri\"}]},\"model.BdpScope\":{\"$ref\":\"#/$defs/model.AbsoluteUri\"},\"model.AbsoluteUri\":{\"type\":\"string\",\"format\":\"uri\",\"pattern\":\"^[A-Za-z][A-Za-z0-9+.-]*:\"},\"model.Rev\":{\"type\":\"string\"},\"model.PathString\":{\"type\":\"string\"}}}"
+            }
+          },
+          "required": false,
+          "about": "Pre-filters the corpus, with the same predicate language as `query`.",
+          "metadata": {
+            "extern": {
+              "cli": {
+                "flag": "where"
+              }
+            }
+          }
+        },
+        {
+          "name": "mode",
+          "type": {
+            "kind": "scalar",
+            "of": "string"
+          },
+          "required": false,
+          "about": "Lexical (the default), semantic or hybrid.",
+          "metadata": {
+            "extern": {
+              "cli": {
+                "flag": "mode"
+              }
+            }
+          }
+        },
+        {
+          "name": "select",
+          "type": {
+            "kind": "json-type",
+            "jsonSchema": {
+              "kind": "inline",
+              "text": "{\"$ref\":\"#/$defs/core.selector\",\"$defs\":{\"core.selector\":{\"type\":\"object\",\"properties\":{\"include\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/core.JsonPointer\"}},\"omit\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/core.JsonPointer\"}},\"expand\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/model.LocalName\"}}},\"additionalProperties\":false},\"core.JsonPointer\":{\"type\":\"string\"},\"model.LocalName\":{\"type\":\"string\",\"pattern\":\"^[A-Za-z][A-Za-z0-9_-]*$\"}}}"
+            }
+          },
+          "required": false,
+          "about": "Expands each hit's resource inline.",
+          "metadata": {
+            "extern": {
+              "cli": {
+                "flag": "select"
+              }
+            }
+          }
+        },
+        {
+          "name": "limit",
+          "type": {
+            "kind": "json-type",
+            "jsonSchema": {
+              "kind": "inline",
+              "text": "{\"$ref\":\"#/$defs/model.integer\",\"$defs\":{\"model.integer\":{\"type\":\"integer\",\"multipleOf\":1}}}"
+            }
+          },
+          "required": false,
+          "about": "The most hits to return (`-n`).",
+          "metadata": {
+            "extern": {
+              "cli": {
+                "short": "n"
+              }
+            }
+          }
+        }
+      ],
+      "success": {
+        "kind": "json-type",
+        "jsonSchema": {
+          "kind": "inline",
+          "text": "{\"$ref\":\"#/$defs/stdlib.search.success\",\"$defs\":{\"stdlib.search.success\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/stdlib.SearchHit\"}},\"stdlib.SearchHit\":{\"type\":\"object\",\"properties\":{\"resource\":{\"$ref\":\"#/$defs/core.ref__core.Resource\"},\"score\":{\"type\":\"number\"},\"snippet\":{\"type\":\"string\"}},\"additionalProperties\":false,\"required\":[\"resource\",\"score\"]},\"core.ref__core.Resource\":{\"$ref\":\"#/$defs/model.ResourceRef\"},\"model.ResourceRef\":{\"$ref\":\"#/$defs/model.ResourceId\"},\"model.ResourceId\":{\"type\":\"object\",\"properties\":{\"scope\":{\"$ref\":\"#/$defs/model.Scope\"},\"id\":{\"type\":\"string\"},\"rev\":{\"$ref\":\"#/$defs/model.Rev\"}},\"additionalProperties\":false,\"required\":[\"id\"]},\"model.Scope\":{\"anyOf\":[{\"type\":\"null\"},{\"$ref\":\"#/$defs/model.BdpScope\"},{\"const\":\"uri\"}]},\"model.BdpScope\":{\"$ref\":\"#/$defs/model.AbsoluteUri\"},\"model.AbsoluteUri\":{\"type\":\"string\",\"format\":\"uri\",\"pattern\":\"^[A-Za-z][A-Za-z0-9+.-]*:\"},\"model.Rev\":{\"type\":\"string\"}}}"
+        }
+      },
+      "arguments": {
+        "$ref": "#/$defs/stdlib.search.arguments",
+        "$defs": {
+          "stdlib.search.arguments": {
+            "type": "object",
+            "properties": {
+              "text": {
+                "type": "string"
+              },
+              "where": {
+                "$ref": "#/$defs/stdlib.QueryExpr"
+              },
+              "mode": {
+                "$ref": "#/$defs/stdlib.SearchMode",
+                "default": "lexical"
+              },
+              "select": {
+                "$ref": "#/$defs/core.selector"
+              },
+              "limit": {
+                "$ref": "#/$defs/model.integer"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "text"
+            ]
+          },
+          "stdlib.QueryExpr": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "of": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/stdlib.QueryExpr"
+                    }
+                  },
+                  "kind": {
+                    "const": "all"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "of",
+                  "kind"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "of": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/stdlib.QueryExpr"
+                    }
+                  },
+                  "kind": {
+                    "const": "any"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "of",
+                  "kind"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "expr": {
+                    "$ref": "#/$defs/stdlib.QueryExpr"
+                  },
+                  "kind": {
+                    "const": "not"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "expr",
+                  "kind"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "condition": {
+                    "$ref": "#/$defs/core.listCondition"
+                  },
+                  "kind": {
+                    "const": "cond"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "condition",
+                  "kind"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "edge": {
+                    "$ref": "#/$defs/model.PathString"
+                  },
+                  "direction": {
+                    "anyOf": [
+                      {
+                        "const": "out"
+                      },
+                      {
+                        "const": "in"
+                      }
+                    ],
+                    "default": "out"
+                  },
+                  "where": {
+                    "$ref": "#/$defs/stdlib.QueryExpr"
+                  },
+                  "kind": {
+                    "const": "via"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "edge",
+                  "kind"
+                ]
+              }
+            ]
+          },
+          "core.listCondition": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "field": {
+                    "$ref": "#/$defs/core.FieldPath"
+                  },
+                  "op": {
+                    "anyOf": [
+                      {
+                        "const": "eq"
+                      },
+                      {
+                        "const": "ne"
+                      },
+                      {
+                        "const": "lt"
+                      },
+                      {
+                        "const": "le"
+                      },
+                      {
+                        "const": "gt"
+                      },
+                      {
+                        "const": "ge"
+                      },
+                      {
+                        "const": "in"
+                      }
+                    ]
+                  },
+                  "value": {},
+                  "kind": {
+                    "const": "compare"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "field",
+                  "op",
+                  "value",
+                  "kind"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "field": {
+                    "$ref": "#/$defs/core.FieldPath"
+                  },
+                  "pattern": {
+                    "type": "string"
+                  },
+                  "using": {
+                    "anyOf": [
+                      {
+                        "const": "substring"
+                      },
+                      {
+                        "const": "glob"
+                      },
+                      {
+                        "const": "regex"
+                      }
+                    ]
+                  },
+                  "kind": {
+                    "const": "matches"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "field",
+                  "pattern",
+                  "using",
+                  "kind"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "field": {
+                    "$ref": "#/$defs/core.FieldPath"
+                  },
+                  "kind": {
+                    "const": "has"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "field",
+                  "kind"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "field": {
+                    "$ref": "#/$defs/core.FieldPath"
+                  },
+                  "kind": {
+                    "const": "missing"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "field",
+                  "kind"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "field": {
+                    "$ref": "#/$defs/core.FieldPath"
+                  },
+                  "value": {},
+                  "kind": {
+                    "const": "contains"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "field",
+                  "value",
+                  "kind"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "field": {
+                    "$ref": "#/$defs/core.FieldPath"
+                  },
+                  "values": {
+                    "type": "array",
+                    "items": {}
+                  },
+                  "kind": {
+                    "const": "contains-any"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "field",
+                  "values",
+                  "kind"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "field": {
+                    "$ref": "#/$defs/core.FieldPath"
+                  },
+                  "value": {},
+                  "kind": {
+                    "const": "excludes"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "field",
+                  "value",
+                  "kind"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "$ref": "#/$defs/model.TypeRef"
+                  },
+                  "match": {
+                    "anyOf": [
+                      {
+                        "const": "exact"
+                      },
+                      {
+                        "const": "is-a"
+                      }
+                    ],
+                    "default": "is-a"
+                  },
+                  "kind": {
+                    "const": "is-type"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "type",
+                  "kind"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "condition": {
+                    "$ref": "#/$defs/core.listCondition"
+                  },
+                  "kind": {
+                    "const": "not"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "condition",
+                  "kind"
+                ]
+              }
+            ]
+          },
+          "core.FieldPath": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "model.TypeRef": {
+            "type": "object",
+            "properties": {
+              "authority": {
+                "$ref": "#/$defs/model.Authority"
+              },
+              "type": {
+                "$ref": "#/$defs/model.PathString"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "type"
+            ]
+          },
+          "model.Authority": {
+            "$ref": "#/$defs/model.ResourceRef"
+          },
+          "model.ResourceRef": {
+            "$ref": "#/$defs/model.ResourceId"
+          },
+          "model.ResourceId": {
+            "type": "object",
+            "properties": {
+              "scope": {
+                "$ref": "#/$defs/model.Scope"
+              },
+              "id": {
+                "type": "string"
+              },
+              "rev": {
+                "$ref": "#/$defs/model.Rev"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "id"
+            ]
+          },
+          "model.Scope": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/$defs/model.BdpScope"
+              },
+              {
+                "const": "uri"
+              }
+            ]
+          },
+          "model.BdpScope": {
+            "$ref": "#/$defs/model.AbsoluteUri"
+          },
+          "model.AbsoluteUri": {
+            "type": "string",
+            "format": "uri",
+            "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:"
+          },
+          "model.Rev": {
+            "type": "string"
+          },
+          "model.PathString": {
+            "type": "string"
+          },
+          "stdlib.SearchMode": {
+            "anyOf": [
+              {
+                "const": "lexical"
+              },
+              {
+                "const": "semantic"
+              },
+              {
+                "const": "hybrid"
+              }
+            ]
+          },
+          "core.selector": {
+            "type": "object",
+            "properties": {
+              "include": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/core.JsonPointer"
+                }
+              },
+              "omit": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/core.JsonPointer"
+                }
+              },
+              "expand": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/model.LocalName"
+                }
+              }
+            },
+            "additionalProperties": false
+          },
+          "core.JsonPointer": {
+            "type": "string"
+          },
+          "model.LocalName": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]*$"
+          },
+          "model.integer": {
+            "type": "integer",
+            "multipleOf": 1
+          }
+        }
+      },
+      "about": null
+    },
+    "stdlib/graph": {
+      "packageAuthority": {
+        "scope": "uri",
+        "id": "https://pkg.gastownhall.dev/stdlib",
+        "rev": "3cba332cfb16603cc965bd49fcd5eb4846c8948c"
+      },
+      "memberName": "graph",
+      "address": "sys/packages/stdlib/graph",
+      "parameters": [
+        {
+          "name": "roots",
+          "type": {
+            "kind": "array",
+            "element": {
+              "kind": "ref"
+            }
+          },
+          "required": true,
+          "about": "Where to start (positional).",
+          "metadata": {
+            "extern": {
+              "cli": {
+                "positional": 0
+              }
+            }
+          }
+        },
+        {
+          "name": "edgeTypes",
+          "type": {
+            "kind": "array",
+            "element": {
+              "kind": "scalar",
+              "of": "string"
+            }
+          },
+          "required": false,
+          "about": "Which `rel<>` types to follow, by type-path prefix. Absent means all.",
+          "metadata": {
+            "extern": {
+              "cli": {
+                "flag": "edge-types"
+              }
+            }
+          }
+        },
+        {
+          "name": "direction",
+          "type": {
+            "kind": "scalar",
+            "of": "string"
+          },
+          "required": false,
+          "about": "`out` follows source to target (the default), `in` follows target to source, and `both` follows either.",
+          "metadata": {
+            "extern": {
+              "cli": {
+                "flag": "direction"
+              }
+            }
+          }
+        },
+        {
+          "name": "depth",
+          "type": {
+            "kind": "json-type",
+            "jsonSchema": {
+              "kind": "inline",
+              "text": "{\"$ref\":\"#/$defs/model.integer\",\"default\":1.0,\"$defs\":{\"model.integer\":{\"type\":\"integer\",\"multipleOf\":1}}}"
+            }
+          },
+          "required": false,
+          "about": "The most hops to take (`-d`). The default is 1.",
+          "metadata": {
+            "extern": {
+              "cli": {
+                "flag": "depth",
+                "short": "d"
+              }
+            }
+          }
+        },
+        {
+          "name": "select",
+          "type": {
+            "kind": "json-type",
+            "jsonSchema": {
+              "kind": "inline",
+              "text": "{\"$ref\":\"#/$defs/core.selector\",\"$defs\":{\"core.selector\":{\"type\":\"object\",\"properties\":{\"include\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/core.JsonPointer\"}},\"omit\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/core.JsonPointer\"}},\"expand\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/model.LocalName\"}}},\"additionalProperties\":false},\"core.JsonPointer\":{\"type\":\"string\"},\"model.LocalName\":{\"type\":\"string\",\"pattern\":\"^[A-Za-z][A-Za-z0-9_-]*$\"}}}"
+            }
+          },
+          "required": false,
+          "about": "Expands each node's resource inline.",
+          "metadata": {
+            "extern": {
+              "cli": {
+                "flag": "select"
+              }
+            }
+          }
+        }
+      ],
+      "success": {
+        "kind": "json-type",
+        "jsonSchema": {
+          "kind": "inline",
+          "text": "{\"$ref\":\"#/$defs/stdlib.graph.success\",\"$defs\":{\"stdlib.graph.success\":{\"$ref\":\"#/$defs/stdlib.Subgraph\"},\"stdlib.Subgraph\":{\"type\":\"object\",\"properties\":{\"nodes\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/stdlib.GraphNode\"}},\"edges\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/stdlib.GraphEdge\"}}},\"additionalProperties\":false,\"required\":[\"nodes\",\"edges\"]},\"stdlib.GraphNode\":{\"type\":\"object\",\"properties\":{\"resource\":{\"$ref\":\"#/$defs/core.ref__core.Resource\"},\"depth\":{\"$ref\":\"#/$defs/model.integer\"}},\"additionalProperties\":false,\"required\":[\"resource\",\"depth\"]},\"core.ref__core.Resource\":{\"$ref\":\"#/$defs/model.ResourceRef\"},\"model.ResourceRef\":{\"$ref\":\"#/$defs/model.ResourceId\"},\"model.ResourceId\":{\"type\":\"object\",\"properties\":{\"scope\":{\"$ref\":\"#/$defs/model.Scope\"},\"id\":{\"type\":\"string\"},\"rev\":{\"$ref\":\"#/$defs/model.Rev\"}},\"additionalProperties\":false,\"required\":[\"id\"]},\"model.Scope\":{\"anyOf\":[{\"type\":\"null\"},{\"$ref\":\"#/$defs/model.BdpScope\"},{\"const\":\"uri\"}]},\"model.BdpScope\":{\"$ref\":\"#/$defs/model.AbsoluteUri\"},\"model.AbsoluteUri\":{\"type\":\"string\",\"format\":\"uri\",\"pattern\":\"^[A-Za-z][A-Za-z0-9+.-]*:\"},\"model.Rev\":{\"type\":\"string\"},\"model.integer\":{\"type\":\"integer\",\"multipleOf\":1},\"stdlib.GraphEdge\":{\"type\":\"object\",\"properties\":{\"edge\":{\"$ref\":\"#/$defs/core.ref__core.rel__any__any\"},\"type\":{\"$ref\":\"#/$defs/model.PathString\"},\"source\":{\"$ref\":\"#/$defs/core.ref__core.Resource\"},\"target\":{\"$ref\":\"#/$defs/core.ref__core.Resource\"}},\"additionalProperties\":false,\"required\":[\"edge\",\"type\",\"source\",\"target\"]},\"core.ref__core.rel__any__any\":{\"$ref\":\"#/$defs/model.ResourceRef\"},\"model.PathString\":{\"type\":\"string\"}}}"
+        }
+      },
+      "arguments": {
+        "$ref": "#/$defs/stdlib.graph.arguments",
+        "$defs": {
+          "stdlib.graph.arguments": {
+            "type": "object",
+            "properties": {
+              "roots": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/core.ref__core.Resource"
+                }
+              },
+              "edgeTypes": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/model.PathString"
+                }
+              },
+              "direction": {
+                "anyOf": [
+                  {
+                    "const": "out"
+                  },
+                  {
+                    "const": "in"
+                  },
+                  {
+                    "const": "both"
+                  }
+                ],
+                "default": "out"
+              },
+              "depth": {
+                "$ref": "#/$defs/model.integer",
+                "default": 1.0
+              },
+              "select": {
+                "$ref": "#/$defs/core.selector"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "roots"
+            ]
+          },
+          "core.ref__core.Resource": {
+            "$ref": "#/$defs/model.ResourceRef"
+          },
+          "model.ResourceRef": {
+            "$ref": "#/$defs/model.ResourceId"
+          },
+          "model.ResourceId": {
+            "type": "object",
+            "properties": {
+              "scope": {
+                "$ref": "#/$defs/model.Scope"
+              },
+              "id": {
+                "type": "string"
+              },
+              "rev": {
+                "$ref": "#/$defs/model.Rev"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "id"
+            ]
+          },
+          "model.Scope": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/$defs/model.BdpScope"
+              },
+              {
+                "const": "uri"
+              }
+            ]
+          },
+          "model.BdpScope": {
+            "$ref": "#/$defs/model.AbsoluteUri"
+          },
+          "model.AbsoluteUri": {
+            "type": "string",
+            "format": "uri",
+            "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:"
+          },
+          "model.Rev": {
+            "type": "string"
+          },
+          "model.PathString": {
+            "type": "string"
+          },
+          "model.integer": {
+            "type": "integer",
+            "multipleOf": 1
+          },
+          "core.selector": {
+            "type": "object",
+            "properties": {
+              "include": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/core.JsonPointer"
+                }
+              },
+              "omit": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/core.JsonPointer"
+                }
+              },
+              "expand": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/model.LocalName"
+                }
+              }
+            },
+            "additionalProperties": false
+          },
+          "core.JsonPointer": {
+            "type": "string"
+          },
+          "model.LocalName": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]*$"
+          }
+        }
+      },
+      "about": null
+    },
+    "stdlib/count": {
+      "packageAuthority": {
+        "scope": "uri",
+        "id": "https://pkg.gastownhall.dev/stdlib",
+        "rev": "3cba332cfb16603cc965bd49fcd5eb4846c8948c"
+      },
+      "memberName": "count",
+      "address": "sys/packages/stdlib/count",
+      "parameters": [
+        {
+          "name": "where",
+          "type": {
+            "kind": "json-type",
+            "jsonSchema": {
+              "kind": "inline",
+              "text": "{\"$ref\":\"#/$defs/stdlib.QueryExpr\",\"$defs\":{\"stdlib.QueryExpr\":{\"oneOf\":[{\"type\":\"object\",\"properties\":{\"of\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/stdlib.QueryExpr\"}},\"kind\":{\"const\":\"all\"}},\"additionalProperties\":false,\"required\":[\"of\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"of\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/stdlib.QueryExpr\"}},\"kind\":{\"const\":\"any\"}},\"additionalProperties\":false,\"required\":[\"of\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"expr\":{\"$ref\":\"#/$defs/stdlib.QueryExpr\"},\"kind\":{\"const\":\"not\"}},\"additionalProperties\":false,\"required\":[\"expr\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"condition\":{\"$ref\":\"#/$defs/core.listCondition\"},\"kind\":{\"const\":\"cond\"}},\"additionalProperties\":false,\"required\":[\"condition\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"edge\":{\"$ref\":\"#/$defs/model.PathString\"},\"direction\":{\"anyOf\":[{\"const\":\"out\"},{\"const\":\"in\"}],\"default\":\"out\"},\"where\":{\"$ref\":\"#/$defs/stdlib.QueryExpr\"},\"kind\":{\"const\":\"via\"}},\"additionalProperties\":false,\"required\":[\"edge\",\"kind\"]}]},\"core.listCondition\":{\"oneOf\":[{\"type\":\"object\",\"properties\":{\"field\":{\"$ref\":\"#/$defs/core.FieldPath\"},\"op\":{\"anyOf\":[{\"const\":\"eq\"},{\"const\":\"ne\"},{\"const\":\"lt\"},{\"const\":\"le\"},{\"const\":\"gt\"},{\"const\":\"ge\"},{\"const\":\"in\"}]},\"value\":{},\"kind\":{\"const\":\"compare\"}},\"additionalProperties\":false,\"required\":[\"field\",\"op\",\"value\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"field\":{\"$ref\":\"#/$defs/core.FieldPath\"},\"pattern\":{\"type\":\"string\"},\"using\":{\"anyOf\":[{\"const\":\"substring\"},{\"const\":\"glob\"},{\"const\":\"regex\"}]},\"kind\":{\"const\":\"matches\"}},\"additionalProperties\":false,\"required\":[\"field\",\"pattern\",\"using\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"field\":{\"$ref\":\"#/$defs/core.FieldPath\"},\"kind\":{\"const\":\"has\"}},\"additionalProperties\":false,\"required\":[\"field\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"field\":{\"$ref\":\"#/$defs/core.FieldPath\"},\"kind\":{\"const\":\"missing\"}},\"additionalProperties\":false,\"required\":[\"field\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"field\":{\"$ref\":\"#/$defs/core.FieldPath\"},\"value\":{},\"kind\":{\"const\":\"contains\"}},\"additionalProperties\":false,\"required\":[\"field\",\"value\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"field\":{\"$ref\":\"#/$defs/core.FieldPath\"},\"values\":{\"type\":\"array\",\"items\":{}},\"kind\":{\"const\":\"contains-any\"}},\"additionalProperties\":false,\"required\":[\"field\",\"values\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"field\":{\"$ref\":\"#/$defs/core.FieldPath\"},\"value\":{},\"kind\":{\"const\":\"excludes\"}},\"additionalProperties\":false,\"required\":[\"field\",\"value\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"type\":{\"$ref\":\"#/$defs/model.TypeRef\"},\"match\":{\"anyOf\":[{\"const\":\"exact\"},{\"const\":\"is-a\"}],\"default\":\"is-a\"},\"kind\":{\"const\":\"is-type\"}},\"additionalProperties\":false,\"required\":[\"type\",\"kind\"]},{\"type\":\"object\",\"properties\":{\"condition\":{\"$ref\":\"#/$defs/core.listCondition\"},\"kind\":{\"const\":\"not\"}},\"additionalProperties\":false,\"required\":[\"condition\",\"kind\"]}]},\"core.FieldPath\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"model.TypeRef\":{\"type\":\"object\",\"properties\":{\"authority\":{\"$ref\":\"#/$defs/model.Authority\"},\"type\":{\"$ref\":\"#/$defs/model.PathString\"}},\"additionalProperties\":false,\"required\":[\"type\"]},\"model.Authority\":{\"$ref\":\"#/$defs/model.ResourceRef\"},\"model.ResourceRef\":{\"$ref\":\"#/$defs/model.ResourceId\"},\"model.ResourceId\":{\"type\":\"object\",\"properties\":{\"scope\":{\"$ref\":\"#/$defs/model.Scope\"},\"id\":{\"type\":\"string\"},\"rev\":{\"$ref\":\"#/$defs/model.Rev\"}},\"additionalProperties\":false,\"required\":[\"id\"]},\"model.Scope\":{\"anyOf\":[{\"type\":\"null\"},{\"$ref\":\"#/$defs/model.BdpScope\"},{\"const\":\"uri\"}]},\"model.BdpScope\":{\"$ref\":\"#/$defs/model.AbsoluteUri\"},\"model.AbsoluteUri\":{\"type\":\"string\",\"format\":\"uri\",\"pattern\":\"^[A-Za-z][A-Za-z0-9+.-]*:\"},\"model.Rev\":{\"type\":\"string\"},\"model.PathString\":{\"type\":\"string\"}}}"
+            }
+          },
+          "required": false,
+          "about": "The predicate (`--where`).",
+          "metadata": {
+            "extern": {
+              "cli": {
+                "flag": "where"
+              }
+            }
+          }
+        }
+      ],
+      "success": {
+        "kind": "json-type",
+        "jsonSchema": {
+          "kind": "inline",
+          "text": "{\"$ref\":\"#/$defs/stdlib.count.success\",\"$defs\":{\"stdlib.count.success\":{\"$ref\":\"#/$defs/model.integer\"},\"model.integer\":{\"type\":\"integer\",\"multipleOf\":1}}}"
+        }
+      },
+      "arguments": {
+        "$ref": "#/$defs/stdlib.count.arguments",
+        "$defs": {
+          "stdlib.count.arguments": {
+            "type": "object",
+            "properties": {
+              "where": {
+                "$ref": "#/$defs/stdlib.QueryExpr"
+              }
+            },
+            "additionalProperties": false
+          },
+          "stdlib.QueryExpr": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "of": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/stdlib.QueryExpr"
+                    }
+                  },
+                  "kind": {
+                    "const": "all"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "of",
+                  "kind"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "of": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/stdlib.QueryExpr"
+                    }
+                  },
+                  "kind": {
+                    "const": "any"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "of",
+                  "kind"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "expr": {
+                    "$ref": "#/$defs/stdlib.QueryExpr"
+                  },
+                  "kind": {
+                    "const": "not"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "expr",
+                  "kind"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "condition": {
+                    "$ref": "#/$defs/core.listCondition"
+                  },
+                  "kind": {
+                    "const": "cond"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "condition",
+                  "kind"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "edge": {
+                    "$ref": "#/$defs/model.PathString"
+                  },
+                  "direction": {
+                    "anyOf": [
+                      {
+                        "const": "out"
+                      },
+                      {
+                        "const": "in"
+                      }
+                    ],
+                    "default": "out"
+                  },
+                  "where": {
+                    "$ref": "#/$defs/stdlib.QueryExpr"
+                  },
+                  "kind": {
+                    "const": "via"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "edge",
+                  "kind"
+                ]
+              }
+            ]
+          },
+          "core.listCondition": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "field": {
+                    "$ref": "#/$defs/core.FieldPath"
+                  },
+                  "op": {
+                    "anyOf": [
+                      {
+                        "const": "eq"
+                      },
+                      {
+                        "const": "ne"
+                      },
+                      {
+                        "const": "lt"
+                      },
+                      {
+                        "const": "le"
+                      },
+                      {
+                        "const": "gt"
+                      },
+                      {
+                        "const": "ge"
+                      },
+                      {
+                        "const": "in"
+                      }
+                    ]
+                  },
+                  "value": {},
+                  "kind": {
+                    "const": "compare"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "field",
+                  "op",
+                  "value",
+                  "kind"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "field": {
+                    "$ref": "#/$defs/core.FieldPath"
+                  },
+                  "pattern": {
+                    "type": "string"
+                  },
+                  "using": {
+                    "anyOf": [
+                      {
+                        "const": "substring"
+                      },
+                      {
+                        "const": "glob"
+                      },
+                      {
+                        "const": "regex"
+                      }
+                    ]
+                  },
+                  "kind": {
+                    "const": "matches"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "field",
+                  "pattern",
+                  "using",
+                  "kind"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "field": {
+                    "$ref": "#/$defs/core.FieldPath"
+                  },
+                  "kind": {
+                    "const": "has"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "field",
+                  "kind"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "field": {
+                    "$ref": "#/$defs/core.FieldPath"
+                  },
+                  "kind": {
+                    "const": "missing"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "field",
+                  "kind"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "field": {
+                    "$ref": "#/$defs/core.FieldPath"
+                  },
+                  "value": {},
+                  "kind": {
+                    "const": "contains"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "field",
+                  "value",
+                  "kind"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "field": {
+                    "$ref": "#/$defs/core.FieldPath"
+                  },
+                  "values": {
+                    "type": "array",
+                    "items": {}
+                  },
+                  "kind": {
+                    "const": "contains-any"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "field",
+                  "values",
+                  "kind"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "field": {
+                    "$ref": "#/$defs/core.FieldPath"
+                  },
+                  "value": {},
+                  "kind": {
+                    "const": "excludes"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "field",
+                  "value",
+                  "kind"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "$ref": "#/$defs/model.TypeRef"
+                  },
+                  "match": {
+                    "anyOf": [
+                      {
+                        "const": "exact"
+                      },
+                      {
+                        "const": "is-a"
+                      }
+                    ],
+                    "default": "is-a"
+                  },
+                  "kind": {
+                    "const": "is-type"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "type",
+                  "kind"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "condition": {
+                    "$ref": "#/$defs/core.listCondition"
+                  },
+                  "kind": {
+                    "const": "not"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "condition",
+                  "kind"
+                ]
+              }
+            ]
+          },
+          "core.FieldPath": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "model.TypeRef": {
+            "type": "object",
+            "properties": {
+              "authority": {
+                "$ref": "#/$defs/model.Authority"
+              },
+              "type": {
+                "$ref": "#/$defs/model.PathString"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "type"
+            ]
+          },
+          "model.Authority": {
+            "$ref": "#/$defs/model.ResourceRef"
+          },
+          "model.ResourceRef": {
+            "$ref": "#/$defs/model.ResourceId"
+          },
+          "model.ResourceId": {
+            "type": "object",
+            "properties": {
+              "scope": {
+                "$ref": "#/$defs/model.Scope"
+              },
+              "id": {
+                "type": "string"
+              },
+              "rev": {
+                "$ref": "#/$defs/model.Rev"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "id"
+            ]
+          },
+          "model.Scope": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/$defs/model.BdpScope"
+              },
+              {
+                "const": "uri"
+              }
+            ]
+          },
+          "model.BdpScope": {
+            "$ref": "#/$defs/model.AbsoluteUri"
+          },
+          "model.AbsoluteUri": {
+            "type": "string",
+            "format": "uri",
+            "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:"
+          },
+          "model.Rev": {
+            "type": "string"
+          },
+          "model.PathString": {
+            "type": "string"
+          }
+        }
+      },
+      "about": null
+    }
+  }
+}

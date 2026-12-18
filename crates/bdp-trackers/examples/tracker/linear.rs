@@ -198,6 +198,7 @@ impl Linear {
 impl Details for Linear {
     async fn details(&self, id: String, detail: Detail) -> Result<Vec<Value>, BdpError> {
         let (field, select) = match detail {
+            Detail::PullRequest => return Err(fail("Linear has no pull requests")),
             Detail::Comments => ("comments", "id body createdAt user { name }"),
             Detail::Children => ("children", FIELDS),
             Detail::Blockers => ("inverseRelations", "type issue { id identifier title team { id } }"),

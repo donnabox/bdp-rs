@@ -8,6 +8,7 @@ use std::pin::Pin;
 /// page and excludes related issues outside its repository or team.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Detail {
+    PullRequest,
     Comments,
     Children,
     Blockers,

@@ -107,7 +107,7 @@ impl PgScope {
         let txn = Uuid::new_v4().to_string();
         let mut out = Vec::with_capacity(writes.len());
         for w in writes {
-            out.push(scoped.apply_one(w, &txn).await?);
+            out.push(scoped.apply_one(w, &txn, EdgeMode::Native).await?);
         }
         scoped.client.commit().await.map_err(be)?;
         Ok((out, scoped.changed.then(|| Transaction(txn.into()))))
@@ -179,18 +179,14 @@ impl<C: tokio_postgres::GenericClient + Sync> PgScope<C> {
     /// then run the family-scoped acyclicity reachability check (model §6). Delete-then-insert =
     /// the "current" projection. A uniqueness clash -> `Conflict(Uniqueness)`; a cycle ->
     /// `Conflict(Cycle)`. This is the advertised GRAPH capability, enforced on write.
-    async fn rederive_edges(&self, scope: &str, id: &str, type_path: &str, props: &RawJson, rev: &str) -> Result<(), BdpError> {
-        let edges = derive_edges(scope, id, type_path, props);
-        // Re-derivation is keyed by what OWNS the rows. A relationship resource owns its one
-        // `source -> target` row, found by `edge_id`; a holder owns its §80 ref-property rows, found
-        // by `from_id`. Scoping the holder delete to `edge_id is null` matters: without it, rewriting
-        // a resource would wipe the relationship rows in which it merely happens to be the source.
-        let sql = if edges.first().is_some_and(|e| e.edge_id.is_some()) {
-            "delete from edges where scope=$1 and edge_id=$2"
-        } else {
-            "delete from edges where scope=$1 and from_id=$2 and edge_id is null"
-        };
-        self.client.execute(sql, &[&scope, &id]).await.map_err(be)?;
+    async fn replace_edges(&self, scope: &str, id: &str, rev: &str, edges: Vec<Edge>) -> Result<(), BdpError> {
+        // Ownership depends on the previous shape. Remove both possible sets
+        // even when the new body contributes no edges. Incident relationships
+        // owned by other resources must survive an edit to their endpoint.
+        self.client.execute(
+            "delete from edges where scope=$1 and (edge_id=$2 or (edge_id is null and from_id=$2))",
+            &[&scope, &id],
+        ).await.map_err(be)?;
         let mut families: BTreeSet<(String, String)> = BTreeSet::new();
         for e in &edges {
             // A relationship's tail is its `source`; a holder's is the holder itself.
@@ -265,7 +261,7 @@ impl<C: tokio_postgres::GenericClient + Sync> PgScope<C> {
         // (scope, family, from_id/to_id) indexes cover the family-filtered probe in both directions.
         let sql = format!(
             "select distinct {want_col} from edges \
-               where scope = $1 and {seed_col} = any($2) \
+               where scope = $1 and to_scope = scope and {seed_col} = any($2) \
                  and ($3 = '' or fromprop = $3) and ($4 = '' or family = $4)"
         );
         let mut visited: BTreeSet<String> = BTreeSet::new();
@@ -317,7 +313,7 @@ impl<C: tokio_postgres::GenericClient + Sync> PgScope<C> {
     /// Forward pivots source->target, reverse target->source. Under 0.2.3 rel-as-resource a
     /// relationship resource contributes ONE adjacency row source->target, so this single-hop pivot
     /// is the real relationship step — it no longer needs a join through the edge resource.
-    /// (Cross-scope targets return under this scope for now.) See the private `bfs_reach` helper for why this
+    /// The walk stops at scope boundaries. See the private `bfs_reach` helper for why this
     /// is iterative rather than a recursive CTE.
     pub async fn walk(
         &self,
@@ -479,7 +475,7 @@ impl<C: tokio_postgres::GenericClient + Sync> PgScope<C> {
         Ok(())
     }
 
-    async fn apply_one(&mut self, w: &Write, txn: &str) -> Result<ResourceId, BdpError> {
+    async fn apply_one(&mut self, w: &Write, txn: &str, mode: EdgeMode) -> Result<ResourceId, BdpError> {
         w.validate()?;
         match w {
             Write::Create { requested, body } => {
@@ -512,7 +508,8 @@ impl<C: tokio_postgres::GenericClient + Sync> PgScope<C> {
                 let (props, meta) = (json_str(&body.body), metadata_str(body.metadata.as_ref()));
                 self.insert(&scope, &id_s, &rev, body.r#type.0.as_ref(), ts.as_deref(), ti.as_deref(),
                     Some(&props), Some(&meta), "create", &prov, None, txn, None).await?;
-                self.rederive_edges(&scope, &id_s, body.r#type.0.as_ref(), &body.body, &rev).await?;
+                let edges = derive_edges(mode, &scope, &id_s, body.r#type.0.as_ref(), &body.body);
+                self.replace_edges(&scope, &id_s, &rev, edges).await?;
                 Ok(ResourceId::pinned(Scope::Named(ScopeName(scope.into())), Id(id_s.into()), Rev(rev.into())))
             }
             Write::Put { target, body, guards } => {
@@ -559,7 +556,8 @@ impl<C: tokio_postgres::GenericClient + Sync> PgScope<C> {
                 let prov = prov_json(op, prev.as_deref());
                 self.insert(&scope, &id_s, &rev, body.r#type.0.as_ref(), ts.as_deref(), ti.as_deref(),
                     Some(&props), Some(&meta), op, &prov, prev.as_deref(), txn, created_at.as_deref()).await?;
-                self.rederive_edges(&scope, &id_s, body.r#type.0.as_ref(), &body.body, &rev).await?;
+                let edges = derive_edges(mode, &scope, &id_s, body.r#type.0.as_ref(), &body.body);
+                self.replace_edges(&scope, &id_s, &rev, edges).await?;
                 Ok(ResourceId::pinned(target.scope.clone(), target.id.clone(), Rev(rev.into())))
             }
             Write::Delete { target, guards } => {
@@ -709,7 +707,8 @@ impl<C: tokio_postgres::GenericClient + Sync> PgScope<C> {
                 let prov = prov_json("update", Some(&cur_rev));
                 self.insert(&scope, &id_s, &rev, &type_s, ts2.as_deref(), ti2.as_deref(),
                     Some(&body_s), Some(&meta_s), "update", &prov, Some(&cur_rev), txn, Some(&created_at)).await?;
-                self.rederive_edges(&scope, &id_s, &type_s, &RawJson(Bytes::from(body_s.into_bytes())), &rev).await?;
+                let edges = derive_edges(mode, &scope, &id_s, &type_s, &RawJson(Bytes::from(body_s.into_bytes())));
+                self.replace_edges(&scope, &id_s, &rev, edges).await?;
                 Ok(ResourceId::pinned(target.scope.clone(), target.id.clone(), Rev(rev.into())))
             }
         }
@@ -1169,36 +1168,35 @@ struct Edge {
     edge_id: Option<String>,
 }
 
-/// Re-derive a bead's ref-property edges from its `properties`. A ref is a natural-JSON
-/// `ResourceIdentifier` — an object with a string `id` (optional `scope`). A top-level property
-/// that is a ref -> one edge; an array of refs -> one edge per element (carrying `idx`). `family`
-/// defaults to the property name (leaf == super for now; real family grouping arrives with Types).
-/// Set semantics: deduped on (fromprop, to_id).
-fn derive_edges(scope_name: &str, self_id: &str, type_path: &str, props: &RawJson) -> Vec<Edge> {
+#[derive(Clone, Copy, PartialEq)]
+enum EdgeMode {
+    // Native walk callers use the original top-level ref-property convention.
+    Native,
+    // Installed Core accepts arbitrary JSON. Only the relationship vocabulary
+    // recognized by Stdlib graph contributes adjacency in this profile.
+    Installed,
+}
+
+fn derive_edges(mode: EdgeMode, scope_name: &str, self_id: &str, type_path: &str, props: &RawJson) -> Vec<Edge> {
+    let relationship = matches!(type_path, "rel" | "core/rel")
+        || type_path.starts_with("rel/") || type_path.starts_with("core/rel/");
+    if mode == EdgeMode::Installed && !relationship {
+        return Vec::new();
+    }
     let v: serde_json::Value = serde_json::from_slice(&props.0).unwrap_or(serde_json::Value::Null);
     let mut out: Vec<Edge> = Vec::new();
     let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
-
-    // 0.2.3 REL-AS-RESOURCE. A resource whose body carries a structural `source`/`target` pair IS a
-    // relationship, and the adjacency it contributes is `source -> target` — NOT holder -> referent.
-    // This is the fix for the gap the 0.2.2 profiler masked: derived as holder refs, a Dependency
-    // produced two rows (dep->source, dep->target) and a real A->B step needed a two-hop join
-    // through the edge resource, so `walk`'s single-hop pivot was traversing the pre-0.2.2 model.
-    // Materialized this way the single-hop pivot IS the relationship step.
-    //
-    // core.lumen §rel: "Nothing distinguishes a relationship but its structural source/target pair —
-    // a bare ref<T> in any other body field is data, not a relationship." So when this fires, the
-    // body's other refs are deliberately NOT emitted as edges.
-    //
-    // Structural detection is the same §80 known-ambiguous interim the pin authorizes for ref-ness:
-    // without the Types layer a bare `{id}` is indistinguishable from a record that has an `id`.
-    // When TypeDescriptor lands, both this and `as_ref` read the declared schema instead.
     if let serde_json::Value::Object(map) = &v {
         if let (Some(src), Some(tgt)) = (map.get("source"), map.get("target")) {
             if let (Some(s), Some(t)) = (
                 as_ref("source", src, None, scope_name),
                 as_ref("target", tgt, None, scope_name),
             ) {
+                // The local adjacency index has no source scope. Never
+                // collapse an external endpoint onto a same-named local row.
+                if s.to_scope != scope_name || t.to_scope != scope_name {
+                    return Vec::new();
+                }
                 return vec![Edge {
                     fromprop: REL_FROMPROP.to_string(),
                     from_id: Some(s.to_id),
@@ -1214,6 +1212,9 @@ fn derive_edges(scope_name: &str, self_id: &str, type_path: &str, props: &RawJso
         }
     }
 
+    if mode == EdgeMode::Installed {
+        return out;
+    }
     if let serde_json::Value::Object(map) = v {
         for (k, val) in map {
             match &val {
@@ -1361,7 +1362,7 @@ impl BdpScope for PgScope {
             s.client.rollback().await.map_err(be)?;
             return Ok((target, None));
         }
-        let id = s.apply_one(&write, &Uuid::new_v4().to_string()).await?;
+        let id = s.apply_one(&write, &Uuid::new_v4().to_string(), EdgeMode::Installed).await?;
         let receipt = if matches!(write, Write::Delete { .. }) { None } else {
             Some(s.read_core_revision(&id.id, &id.rev.as_ref().unwrap().0).await?)
         };
@@ -2909,6 +2910,46 @@ mod tests {
         s.put(ResourceId::head(Scope::This, Id("A".into())), dep("B"), Guards::default()).await.unwrap();
         let edges = s.edges_from("A").await.unwrap();
         assert_eq!(edges, vec![("dependsOn".to_string(), "B".to_string(), "dependsOn".to_string())]);
+    }
+
+    #[tokio::test]
+    async fn local_walk_never_follows_a_foreign_or_uri_decoy() {
+        let s = scope().await;
+        let id = |key: &str| ResourceId::head(Scope::This, Id(key.to_owned().into()));
+        s.put(id("B"), dep("C"), Guards::default()).await.unwrap();
+        for (key, scope) in [("foreign", "https://remote.invalid/"), ("absolute", "uri")] {
+            let doc = serde_json::json!({"dependsOn":{"scope":scope,"id":"B","rev":"r3"}});
+            s.put(id(key), body("Task", &doc.to_string()), Guards::default()).await.unwrap();
+            assert!(s.walk(&id(key), Some("dependsOn"), None, Direction::Forward, None).await.unwrap().is_empty());
+            for (source, target) in [
+                (serde_json::json!({"id":"B"}), doc["dependsOn"].clone()),
+                (doc["dependsOn"].clone(), serde_json::json!({"id":"B"})),
+            ] {
+                let endpoints = serde_json::json!({"source":source,"target":target});
+                s.put(id("link"), body("rel/link", &endpoints.to_string()), Guards::default()).await.unwrap();
+            }
+        }
+        assert!(s.walk(&id("B"), Some("dependsOn"), None, Direction::Reverse, None).await.unwrap().is_empty());
+        assert_eq!(s.edges_from("B").await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn retyping_replaces_only_rows_owned_by_the_edited_resource() {
+        let s = scope().await;
+        let id = |key: &str| ResourceId::head(Scope::This, Id(key.to_owned().into()));
+        let link = |from: &str, to: &str| body("rel/link", &serde_json::json!({
+            "source":{"id":from},"target":{"id":to}
+        }).to_string());
+        s.put(id("incident"), link("owner","other"), Guards::default()).await.unwrap();
+        s.put(id("owner"), dep("B"), Guards::default()).await.unwrap();
+        assert_eq!(s.edges_from("owner").await.unwrap().len(), 2);
+        s.put(id("owner"), link("X","Y"), Guards::default()).await.unwrap();
+        assert_eq!(s.edges_from("owner").await.unwrap()[0].1, "other");
+        assert_eq!(s.edges_from("owner").await.unwrap().len(), 1);
+        assert_eq!(s.edges_from("X").await.unwrap()[0].1, "Y");
+        s.put(id("owner"), body("Task", "{}"), Guards::default()).await.unwrap();
+        assert!(s.edges_from("X").await.unwrap().is_empty());
+        assert_eq!(s.edges_from("owner").await.unwrap().len(), 1);
     }
 
     #[tokio::test]

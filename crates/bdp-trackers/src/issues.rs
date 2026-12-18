@@ -33,6 +33,10 @@ pub(super) fn bind(op: &OperationDecl, request: &Request) -> Result<Args, BdpErr
 
 fn description(op: &str) -> &'static str {
     match op {
+        "showIssue" => "Read a repository issue by number, excluding pull requests.",
+        "listIssues" => "List repository issues, excluding pull requests.",
+        "listPullRequests" => "List repository pull requests, including drafts.",
+        "getPullRequest" => "Read native pull request details, including base, head and merge status.",
         "getIssue" => "Read an issue or pull request by repository number.",
         "issue" => "Read a team issue by UUID or identifier.",
         "status" => "Count issues by state, including ready and blocked totals.",
@@ -56,6 +60,10 @@ fn description(op: &str) -> &'static str {
 
 fn command(op: &str) -> Option<&'static str> {
     match op {
+        "showIssue" => Some("issue show"),
+        "listIssues" => Some("issue list"),
+        "listPullRequests" => Some("pr list"),
+        "getPullRequest" => Some("pr show"),
         "depList" => Some("dep list"),
         "depTree" => Some("dep tree"),
         "depCount" => Some("dep count"),
@@ -72,7 +80,7 @@ impl<S: BdpScope> Tracker<S> {
         for (op, params) in self.catalog["operations"].as_object().unwrap() {
             let needs_list = !matches!(
                 op.as_str(),
-                "getIssue"
+                "getIssue" | "getPullRequest" | "showIssue"
                     | "issue"
                     | "state"
                     | "labelList"
@@ -83,7 +91,7 @@ impl<S: BdpScope> Tracker<S> {
                     | "depCount"
             );
             let needs_details =
-                matches!(op.as_str(), "comments" | "children" | "depList" | "depTree" | "depCount")
+                matches!(op.as_str(), "getPullRequest" | "comments" | "children" | "depList" | "depTree" | "depCount")
                     || (self.package == "linear"
                         && matches!(
                             op.as_str(),
@@ -102,7 +110,9 @@ impl<S: BdpScope> Tracker<S> {
                     let about = match name {
                         "direction" => "down for blockers, up for dependents, both for either.",
                         "depth" => "Maximum levels (1 to 10).",
-                        "limit" => "Maximum number of issues.",
+                        "limit" => "Maximum number of results.",
+                        "state" => "open, closed or all (default).",
+                        "number" => "Number in this repository.",
                         "days" => "Age in 24-hour days.",
                         "text" => "Title substring or ID prefix.",
                         "assignee" => "GitHub login or Linear display name.",
@@ -144,6 +154,19 @@ impl<S: BdpScope> Tracker<S> {
             .ok_or_else(|| BdpError::NotFound(id.clone()))?;
         let args = bind(&decl, &request)?;
         let op = decl.member_name.split_once('/').unwrap().1;
+        if op == "showIssue" {
+            let number = args["number"].to_string();
+            let row = self.issue_body(&number).await?;
+            if !row["pull_request"].is_null() {
+                return Err(BdpError::NotFound(ResourceId::head(Scope::This, Id(number.into()))));
+            }
+            return Ok(row);
+        }
+        if op == "getPullRequest" {
+            let fetch = self.details.ok_or_else(|| bad("operation", "detail reads unavailable"))?;
+            let mut rows = fetch(&self.inner, args["number"].to_string(), Detail::PullRequest).await?;
+            return rows.pop().ok_or_else(|| BdpError::Backend("missing pull request".into()));
+        }
         if op == self.lookup() {
             let value = &args[&decl.parameters[0].name];
             return self.issue_body(&value.as_str().map(str::to_owned).unwrap_or_else(|| value.to_string())).await;
@@ -193,6 +216,10 @@ impl<S: BdpScope> Tracker<S> {
     async fn scan(&self, op: &str, args: &Args) -> Result<Value, BdpError> {
         let gh = self.package == "github";
         let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(if op == "ready" { 100 } else { 50 });
+        let state = args.get("state").and_then(Value::as_str).unwrap_or("all");
+        if !matches!(state, "open" | "closed" | "all") {
+            return Err(bad("state", "expected open, closed or all"));
+        }
         let days = args.get("days").and_then(Value::as_u64).unwrap_or(30);
         let needle = args.get("text").and_then(Value::as_str).unwrap_or("").to_lowercase();
         let now = OffsetDateTime::now_utc();
@@ -209,7 +236,8 @@ impl<S: BdpScope> Tracker<S> {
                 .await?;
             for item in page.value.ok_or_else(|| BdpError::Backend("missing issue page".into()))? {
                 let row = body(&item)?;
-                if gh && !row["pull_request"].is_null() {
+                let pr = gh && !row["pull_request"].is_null();
+                if pr != (op == "listPullRequests") || (state != "all" && row["state"] != state) {
                     continue;
                 }
                 if let Some(name) = args.get("label").and_then(Value::as_str) {
@@ -234,6 +262,7 @@ impl<S: BdpScope> Tracker<S> {
                 let title = row["title"].as_str().unwrap_or("");
                 let id = item.id.id.0.to_string();
                 let matches = match op {
+                    "listIssues" | "listPullRequests" => true,
                     "search" => {
                         title.to_lowercase().contains(&needle)
                             || id.to_lowercase().starts_with(&needle)
@@ -289,7 +318,8 @@ impl<S: BdpScope> Tracker<S> {
                     _ => return Err(bad("operation", "unrecognized collection command")),
                 };
                 if matches {
-                    rows.push(json!({"id":{"id":id},"type":format!("{}/issue",self.package),
+                    let kind = if pr { "pull-request" } else { "issue" };
+                    rows.push(json!({"id":{"id":id},"type":format!("{}/{kind}",self.package),
                         "authority":{"scope":"uri","id":self.authority.id.0.as_ref()},"body":row}));
                     if limit > 0 && rows.len() as u64 >= limit {
                         return Ok(json!({"items":rows}));

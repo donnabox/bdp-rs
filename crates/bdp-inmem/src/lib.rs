@@ -136,6 +136,7 @@ impl Store {
 pub struct InMemScope {
     store: RwLock<Store>,
     scope_name: String,
+    declarations: Vec<TypeDecl>,
 }
 
 impl Default for InMemScope {
@@ -227,7 +228,12 @@ impl InMemScope {
     }
 
     pub fn new(scope_name: impl Into<String>) -> Self {
-        Self { store: RwLock::new(Store::default()), scope_name: scope_name.into() }
+        Self { store: RwLock::new(Store::default()), scope_name: scope_name.into(), declarations: Vec::new() }
+    }
+
+    pub fn with_types(mut self, declarations: Vec<TypeDecl>) -> Self {
+        self.declarations = declarations;
+        self
     }
 
     /// This scope's storage class — `Ephemeral` (volatile, local, not a durable source). The
@@ -332,9 +338,12 @@ impl InMemScope {
     /// The `apply` boundary: a single exclusive write guard over the whole write-set with
     /// all-or-nothing rollback. Single writes go through here as a one-element set.
     fn commit(&self, writes: &[Write], importing: bool) -> Result<(Vec<ResourceId>, Option<Transaction>), BdpError> {
-        let txn = Uuid::new_v4().to_string();
         let mut store = self.store.write().unwrap();
+        self.commit_locked(&mut store, writes, importing, EdgeMode::Native)
+    }
 
+    fn commit_locked(&self, mut store: &mut Store, writes: &[Write], importing: bool, mode: EdgeMode) -> Result<(Vec<ResourceId>, Option<Transaction>), BdpError> {
+        let txn = Uuid::new_v4().to_string();
         let log_rollback = store.log.len();
         // undo journal: each key `apply_one` is about to mutate records its prior by_id + edges
         // state HERE (keyed by the REAL resolved id, incl. a Create's freshly-allocated uuid), so
@@ -343,7 +352,7 @@ impl InMemScope {
         let mut out = Vec::with_capacity(writes.len());
 
         for w in writes {
-            match apply_one(&mut store, &self.scope_name, w, &txn, &mut journal) {
+            match apply_one(&mut store, &self.scope_name, w, &txn, &mut journal, mode) {
                 Ok(r) => out.push(r),
                 Err(e) => {
                     store.log.truncate(log_rollback);
@@ -392,7 +401,7 @@ fn journal_touch(store: &Store, journal: &mut Vec<Undo>, key: &(String, String))
 
 /// Apply one write to the store in place (mutating real state so later writes in the same set see
 /// it — pg's in-transaction visibility). Any `Err` leaves `commit` to roll the whole set back.
-fn apply_one(store: &mut Store, scope_name: &str, w: &Write, txn: &str, journal: &mut Vec<Undo>) -> Result<ResourceId, BdpError> {
+fn apply_one(store: &mut Store, scope_name: &str, w: &Write, txn: &str, journal: &mut Vec<Undo>, mode: EdgeMode) -> Result<ResourceId, BdpError> {
     w.validate()?;
     match w {
         Write::Create { requested, body } => {
@@ -445,7 +454,7 @@ fn apply_one(store: &mut Store, scope_name: &str, w: &Write, txn: &str, journal:
                 created_at: now.clone(),
                 committed_at: now,
             });
-            rederive_edges(store, journal, &scope, &id_s, body.r#type.0.as_ref(), &body.body)?;
+            rederive_edges(store, journal, mode, &scope, &id_s, body.r#type.0.as_ref(), &body.body)?;
             Ok(ResourceId::pinned(Scope::Named(ScopeName(scope.into())), Id(id_s.into()), Rev(rev.into())))
         }
         Write::Put { target, body, guards } => {
@@ -521,7 +530,7 @@ fn apply_one(store: &mut Store, scope_name: &str, w: &Write, txn: &str, journal:
                 created_at,
                 committed_at: now_rfc3339(),
             });
-            rederive_edges(store, journal, &scope, &id_s, body.r#type.0.as_ref(), &body.body)?;
+            rederive_edges(store, journal, mode, &scope, &id_s, body.r#type.0.as_ref(), &body.body)?;
             Ok(ResourceId::pinned(target.scope.clone(), target.id.clone(), Rev(rev.into())))
         }
         Write::Delete { target, guards } => {
@@ -678,7 +687,7 @@ fn apply_one(store: &mut Store, scope_name: &str, w: &Write, txn: &str, journal:
                 created_at: head.created_at.clone(),
                 committed_at: now_rfc3339(),
             });
-            rederive_edges(store, journal, &scope, &id_s, &type_s, &RawJson(Bytes::from(body_s.into_bytes())))?;
+            rederive_edges(store, journal, mode, &scope, &id_s, &type_s, &RawJson(Bytes::from(body_s.into_bytes())))?;
             Ok(ResourceId::pinned(target.scope.clone(), target.id.clone(), Rev(rev.into())))
         }
     }
@@ -1258,15 +1267,26 @@ fn remove_rows_owned_by(store: &mut Store, journal: &mut Vec<Undo>, scope: &str,
 fn rederive_edges(
     store: &mut Store,
     journal: &mut Vec<Undo>,
+    mode: EdgeMode,
     scope: &str,
     id: &str,
     type_path: &str,
     props: &RawJson,
 ) -> Result<(), BdpError> {
-    let edges = derive_edges(scope, id, type_path, props);
-
-    if edges.first().is_some_and(|e| e.edge_id.is_some()) {
+    let edges = derive_edges(mode, scope, id, type_path, props);
+    let owner = (scope.to_string(), id.to_string());
+    // A rewrite can change shape or leave no local adjacency. Remove the
+    // previous owner's rows even when its new source is outside this scope.
+    if store.by_id.get(&owner).is_some_and(|history| history.len() > 1) {
         remove_rows_owned_by(store, journal, scope, id);
+    }
+    if edges.first().is_some_and(|e| e.edge_id.is_some()) {
+        if let Some(rows) = store.edges.get_mut(&owner) {
+            rows.retain(|row| row.edge_id.is_some());
+            if rows.is_empty() {
+                store.edges.remove(&owner);
+            }
+        }
         let e = edges.into_iter().next().expect("a relationship derives exactly one row");
         let tail = e.from_id.clone().expect("a relationship row carries its source");
         let family = e.family.clone();
@@ -1319,7 +1339,7 @@ fn reaches_self(store: &Store, scope: &str, id: &str, family: &str) -> bool {
     let mut stack: Vec<String> = store
         .edges
         .get(&(scope.to_string(), id.to_string()))
-        .map(|es| es.iter().filter(|e| e.family == family).map(|e| e.to_id.clone()).collect())
+        .map(|es| es.iter().filter(|e| e.to_scope == scope && e.family == family).map(|e| e.to_id.clone()).collect())
         .unwrap_or_default();
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     while let Some(node) = stack.pop() {
@@ -1330,7 +1350,7 @@ fn reaches_self(store: &Store, scope: &str, id: &str, family: &str) -> bool {
             continue;
         }
         if let Some(es) = store.edges.get(&(scope.to_string(), node.clone())) {
-            for e in es.iter().filter(|e| e.family == family) {
+            for e in es.iter().filter(|e| e.to_scope == scope && e.family == family) {
                 stack.push(e.to_id.clone());
             }
         }
@@ -1338,40 +1358,43 @@ fn reaches_self(store: &Store, scope: &str, id: &str, family: &str) -> bool {
     false
 }
 
-/// Derive a bead's ref-property edges from its `properties`. A ref is a **bare `ResourceId`**
-/// (§80): a natural-JSON object with a string `id` (optional `scope`), NOT a `{"$ref":…}`
-/// wrapper — pg/dolt's convention, which fs/terminus converged onto. A top-level property that is a
-/// ref → one edge; an array of refs → one edge per element (carrying `idx`). `family` defaults to
-/// the property name. Deduped on (fromprop, to_id).
-///
-/// §80 principle: the Type is the authority on ref-ness, not the value shape — a bare
-/// `{id}` is indistinguishable from a record-with-an-id without the Type, and that's by design.
-/// This structural detection is the KNOWN-AMBIGUOUS interim stopgap the pin authorizes; when §76's
-/// TypeDescriptor lands, `as_ref` swaps from shape-sniffing to reading the declared schema — the
-/// one-spot change this function is isolated to enable. No value-level marker is added to rescue
-/// standalone sniffing (deliberately).
-fn derive_edges(scope_name: &str, self_id: &str, type_path: &str, props: &RawJson) -> Vec<Edge> {
+#[derive(Clone, Copy, PartialEq)]
+enum EdgeMode {
+    // Native walk callers use the original top-level ref-property convention.
+    Native,
+    // Installed Core accepts arbitrary JSON. Only the relationship vocabulary
+    // recognized by Stdlib graph contributes adjacency in this profile.
+    Installed,
+}
+
+fn derive_edges(mode: EdgeMode, scope_name: &str, self_id: &str, type_path: &str, props: &RawJson) -> Vec<Edge> {
+    let relationship = matches!(type_path, "rel" | "core/rel")
+        || type_path.starts_with("rel/") || type_path.starts_with("core/rel/");
+    if mode == EdgeMode::Installed && !relationship {
+        return Vec::new();
+    }
     let v: serde_json::Value = serde_json::from_slice(&props.0).unwrap_or(serde_json::Value::Null);
     let mut out: Vec<Edge> = Vec::new();
     let mut seen: std::collections::BTreeSet<(String, String)> = std::collections::BTreeSet::new();
-
-    // 0.2.3 REL-AS-RESOURCE, mirroring pg exactly so the two backends cannot diverge. A resource
-    // whose body carries a structural source/target pair IS a relationship, and the adjacency it
-    // contributes is `source -> target` — not holder -> referent — so a single-hop pivot is the
-    // relationship step. core.lumen §rel: nothing else distinguishes a relationship, and a bare ref
-    // in any other body field is data, not an edge, so the rest of the body is NOT emitted here.
     if let serde_json::Value::Object(map) = &v {
         if let (Some(src), Some(tgt)) = (map.get("source"), map.get("target")) {
             if let (Some(s), Some(t)) = (
                 as_ref("source", src, None, scope_name),
                 as_ref("target", tgt, None, scope_name),
             ) {
+                // The local adjacency index has no source scope. Never
+                // collapse an external endpoint onto a same-named local row.
+                if s.to_scope != scope_name || t.to_scope != scope_name {
+                    return Vec::new();
+                }
                 return vec![Edge {
                     fromprop: REL_FROMPROP.to_string(),
                     from_id: Some(s.to_id),
                     to_scope: t.to_scope,
                     to_id: t.to_id,
                     idx: None,
+                    // The relationship TYPE is the traversal family, so a walk can scope to one
+                    // relationship type without touching another between the same endpoints.
                     family: type_path.to_string(),
                     edge_id: Some(self_id.to_string()),
                 }];
@@ -1379,6 +1402,9 @@ fn derive_edges(scope_name: &str, self_id: &str, type_path: &str, props: &RawJso
         }
     }
 
+    if mode == EdgeMode::Installed {
+        return out;
+    }
     if let serde_json::Value::Object(map) = v {
         for (k, val) in map {
             match &val {
@@ -1424,8 +1450,7 @@ fn as_ref(prop: &str, val: &serde_json::Value, idx: Option<i32>, scope_name: &st
 
 /// One hop from `node` within `scope`, filtered by `prop` (fromprop) and/or `family`. Forward =
 /// edges held BY `node` (direct lookup); reverse = edges POINTING TO `node` (a scan of the scope's
-/// holders). `None` prop/family disables that side of the filter. (Cross-scope targets return under
-/// this scope, as in pg.)
+/// holders). `None` prop/family disables that side of the filter. Traversal stops at scope boundaries.
 fn neighbors(
     store: &Store,
     scope: &str,
@@ -1434,7 +1459,7 @@ fn neighbors(
     family: Option<&str>,
     direction: Direction,
 ) -> Vec<String> {
-    let want = |e: &Edge| prop.map(|p| e.fromprop == p).unwrap_or(true) && family.map(|f| e.family == f).unwrap_or(true);
+    let want = |e: &Edge| e.to_scope == scope && prop.map(|p| e.fromprop == p).unwrap_or(true) && family.map(|f| e.family == f).unwrap_or(true);
     match direction {
         Direction::Forward => store
             .edges
@@ -1453,6 +1478,8 @@ fn neighbors(
 }
 
 impl BdpScope for InMemScope {
+    fn types(&self) -> Vec<TypeDecl> { self.declarations.clone() }
+
     fn capabilities(&self) -> Vec<PrimitiveCapabilities> {
         let mut caps = vec![
             PrimitiveCapabilities::Get(GetCaps { selector: false }),
@@ -1590,6 +1617,42 @@ impl BdpScope for InMemScope {
             out.push(resolved);
         }
         Ok(BdpResult::ok(out))
+    }
+
+    fn supports_core_write(&self) -> bool { true }
+
+    async fn core_write(&self, target: Option<&ResourceId>, preview: bool, allow_missing: bool, guards: &Guards,
+        plan: impl FnOnce(Option<&Resource>) -> Result<Write, BdpError> + Send,
+    ) -> Result<(ResourceId, Option<Resource>), BdpError> {
+        let mut store = self.store.write().unwrap();
+        let old = if let Some(t) = target {
+            let head = store.head(&self.scope_str(&t.scope), &t.id.0).cloned();
+            match &head {
+                Some(r) if r.op == "delete" && allow_missing => None,
+                Some(r) if r.op == "delete" => return Err(BdpError::Erased { id: t.clone(), at: Rev(r.rev.as_str().into()) }),
+                Some(r) => {
+                    check_guards(&head, t, guards)?;
+                    Some(resource_from_row(&t.scope, &t.id, r))
+                }
+                None if allow_missing => None,
+                None => return Err(BdpError::NotFound(t.clone())),
+            }
+        } else { None };
+        let write = plan(old.as_ref())?;
+        if preview {
+            return match write {
+                Write::Delete { target, .. } => Ok((target, None)),
+                _ => Err(BdpError::Backend("expected delete preview".into())),
+            };
+        }
+        let deleting = matches!(write, Write::Delete { .. });
+        let (mut ids, _) = self.commit_locked(&mut store, &[write], false, EdgeMode::Installed)?;
+        let id = ids.remove(0);
+        let receipt = if deleting { None } else {
+            let row = store.head(&self.scope_str(&id.scope), &id.id.0).ok_or_else(|| BdpError::NotFound(id.clone()))?;
+            Some(resource_from_row(&id.scope, &id.id, row))
+        };
+        Ok((id, receipt))
     }
 
     async fn create(&self, requested: Option<RequestedId>, body: CreateBody) -> Result<BdpResult<ResourceId>, BdpError> {

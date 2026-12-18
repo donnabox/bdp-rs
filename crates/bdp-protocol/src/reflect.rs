@@ -282,6 +282,41 @@ impl Catalog {
     pub(crate) fn from_ops(ops:&[p::OperationDecl],types:&[p::TypeDecl])->Self {
         Self(members(ops,types,None,None))
     }
+    /// Set 1 resolves descriptor types against Model. The installed member
+    /// retains its own defining package in body.packageAuthority.
+    pub(crate) fn into_set1(mut self) -> Self {
+        self.0.retain(|m| m["id"]["id"] != REFLECT_OP);
+        let model = crate::standard::model();
+        let parents: Vec<_> = self.0.iter().filter(|m| m["type"] == "beadtype")
+            .filter_map(|m| {
+                let path = m["id"]["id"].as_str()?.strip_prefix("sys/packages/")?;
+                Some((path.to_owned(), m["body"]["packageAuthority"].clone(), m["body"]["refines"].clone()))
+            }).collect();
+        for member in &mut self.0 {
+            let kind = match member["type"].as_str() {
+                Some("operation" | "package/Operation") => "Operation",
+                Some("beadtype") => "BeadType",
+                _ => continue,
+            };
+            if kind == "BeadType" && member["body"]["refines"].is_object() {
+                let mut chain = Vec::new();
+                let mut parent = &member["body"]["refines"];
+                while parent.is_object() && !chain.contains(parent) {
+                    chain.push(parent.clone());
+                    let Some((_, _, next)) = parents.iter().find(|(path, authority, _)|
+                        parent["type"] == *path &&
+                        (parent["authority"].is_null() || parent["authority"] == *authority))
+                    else { break };
+                    parent = next;
+                }
+                member["body"]["supertypes"] = serde_json::Value::Array(chain);
+            }
+            member["type"] = kind.into();
+            member["authority"] = model.clone();
+            crate::server::stamp_intrinsic(member);
+        }
+        self
+    }
     pub(crate) fn into_values(self)->Vec<serde_json::Value>{self.0}
 
     pub fn of(scope: &impl p::BdpScope) -> Self {

@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/bdp-sync",
     "crates/bdp-primitives",
     "crates/bdp-postgres",
     "crates/bdp-fs",

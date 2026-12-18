@@ -146,13 +146,13 @@ async fn malformed_calls_are_refused_before_source_access() {
 async fn installed_core_reads_all_pages_but_never_exposes_tracker_writes() {
     use bdp_protocol::http::HttpRequest;
     for (name, id) in [("github", "956"), ("linear", "BDP-1")] {
-        let rows = Source(vec![json!({"id":id}), json!({"id":"other"})]);
+        let rows = Source(vec![json!({"id":id,"title":"tracker-probe"}), json!({"id":"other"})]);
         let tracker = if name == "github" {
             Tracker::github(rows)
         } else {
             Tracker::linear(rows)
         };
-        let server = bdp_protocol::Server::new(tracker).with_rc51(true);
+        let server = bdp_protocol::Server::new(tracker).with_rc6(true);
         let send = |path: String, args: Option<Value>| {
             server.handle(HttpRequest {
                 method: if args.is_some() { "POST" } else { "GET" }.into(),
@@ -172,6 +172,13 @@ async fn installed_core_reads_all_pages_but_never_exposes_tracker_writes() {
         let read = |path: &str| send(path.to_owned(), None);
         let call = |op: &str| send(format!("/sys/packages/core/{op}/-/call"), Some(json!({})));
         let ops: Value = serde_json::from_slice(&read("/-/operations").await.body).unwrap();
+        let types: Vec<Value> = serde_json::from_slice(&read("/-/types").await.body).unwrap();
+        for descriptor in types.iter().chain(ops.as_array().unwrap()) {
+            let path = descriptor["id"]["id"].as_str().unwrap();
+            let point: Value = serde_json::from_slice(&read(&format!("/{path}")).await.body).unwrap();
+            assert_eq!(descriptor, &point);
+            assert_eq!(point["authority"]["rev"], "3cba332cfb16603cc965bd49fcd5eb4846c8948c");
+        }
         let installed = ops
             .as_array()
             .unwrap()
@@ -179,11 +186,39 @@ async fn installed_core_reads_all_pages_but_never_exposes_tracker_writes() {
             .filter_map(|op| op["id"]["id"].as_str()?.strip_prefix("sys/packages/core/"))
             .collect::<Vec<_>>();
         assert_eq!(installed, ["list", "show"]);
+        for op in ["count", "graph", "query", "search"] {
+            let address = format!("sys/packages/stdlib/{op}");
+            let descriptor = ops.as_array().unwrap().iter().find(|v|v["id"]["id"]==address).unwrap();
+            let point: Value = serde_json::from_slice(&read(&format!("/{address}")).await.body).unwrap();
+            assert_eq!(descriptor, &point);
+        }
+        let count = send("/sys/packages/stdlib/count/-/call".into(),Some(json!({}))).await;
+        let count: Value = serde_json::from_slice(&count.body).unwrap();
+        let visible: Value = serde_json::from_slice(&read("/-/list").await.body).unwrap();
+        let rows = visible.as_array().unwrap();
+        assert_eq!(rows.iter().filter(|r| r["storageClass"] != "intrinsic").count(), 2);
+        assert_eq!(count["outcome"]["value"], rows.len());
         assert_eq!(read(&format!("/{id}")).await.status, 200);
         let out = call("list").await;
         assert_eq!(out.status, 200, "{}", String::from_utf8_lossy(&out.body));
         let result: Value = serde_json::from_slice(&out.body).unwrap();
-        assert_eq!(result["outcome"]["value"].as_array().unwrap().len(), 2);
+        assert_eq!(result["outcome"]["value"], visible);
+        for (op, args, expected) in [
+            ("query", json!({"where":{"kind":"all","of":[]}}), visible.clone()),
+            ("search", json!({"text":"tracker-probe"}), Value::Null),
+            ("graph", json!({"roots":[{"id":id}]}), json!({"nodes":[{"resource":{"id":id},"depth":0}],"edges":[]})),
+        ] {
+            let reply = send(format!("/sys/packages/stdlib/{op}/-/call"), Some(args)).await;
+            let data: Value = serde_json::from_slice(&reply.body).unwrap();
+            assert_eq!(reply.status, 200, "{data}");
+            let value = &data["outcome"]["value"];
+            if op == "search" {
+                assert_eq!(value.as_array().unwrap().len(), 1);
+                assert_eq!(value[0]["resource"]["id"], id);
+            } else {
+                assert_eq!(value, &expected);
+            }
+        }
         for op in ["create", "update", "delete"] {
             assert_eq!(call(op).await.status, 404);
             assert_eq!(read(&format!("/sys/packages/core/{op}")).await.status, 404);

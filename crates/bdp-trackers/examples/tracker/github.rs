@@ -24,9 +24,13 @@ impl Github {
     }
 
     async fn read(&self, route: &str) -> Result<(Value, bool), BdpError> {
+        self.read_collection("issues", route).await
+    }
+
+    async fn read_collection(&self, collection: &str, route: &str) -> Result<(Value, bool), BdpError> {
         let response = self
             .http
-            .get(format!("{}/issues{}", self.repo, route))
+            .get(format!("{}/{collection}{route}", self.repo))
             .header("Accept", "application/vnd.github+json")
             .header("X-GitHub-Api-Version", "2022-11-28")
             .send()
@@ -52,7 +56,7 @@ impl Github {
     }
 
     fn resource(&self, row: &Value) -> Result<Resource, BdpError> {
-        if row["repository_url"] != self.repo {
+        if !row["repository_url"].as_str().is_some_and(|v| v.eq_ignore_ascii_case(&self.repo)) {
             return Err(fail("Unexpected GitHub repository"));
         }
         let number = row["number"].as_u64().ok_or_else(|| fail("Missing issue number"))?;
@@ -81,6 +85,9 @@ impl BdpScope for Github {
         reject_unsupported_selector(SelectorSite::Get, selector, &self.capabilities())?;
         let n = id.id.0.parse::<u64>().ok().filter(|n| *n > 0).ok_or_else(|| BdpError::NotFound(id.clone()))?;
         let (row, _) = self.read(&format!("/{n}")).await?;
+        if row["number"] != n {
+            return Err(fail("Unexpected GitHub issue number"));
+        }
         Ok(BdpResult::ok(self.resource(&row)?))
     }
     async fn list(
@@ -99,7 +106,7 @@ impl BdpScope for Github {
                 .filter(|n| *n > 0 && *n < u32::MAX)
                 .ok_or_else(|| fail("invalid page"))?,
         };
-        let (items, more) = self.read(&format!("?per_page={first}&page={n}")).await?;
+        let (items, more) = self.read(&format!("?state=all&per_page={first}&page={n}")).await?;
         let rows = items
             .as_array()
             .ok_or_else(|| fail("missing GitHub issues"))?
@@ -115,6 +122,22 @@ impl Details for Github {
     async fn details(&self, id: String, detail: Detail) -> Result<Vec<Value>, BdpError> {
         let number = id.parse::<u64>().map_err(|_| fail("invalid issue number"))?;
         let route = match detail {
+            Detail::PullRequest => {
+                let (pr, _) = self.read_collection("pulls", &format!("/{number}")).await?;
+                // A fork head is valid. Only the base repository owns the pull number.
+                let base = pr["base"]["repo"]["url"].as_str().unwrap_or_default();
+                if pr["number"] != number || !base.eq_ignore_ascii_case(&self.repo) {
+                    return Err(fail("Unexpected GitHub pull request identity"));
+                }
+                if !pr["merged"].is_boolean() || !pr["title"].is_string() || !pr["state"].is_string()
+                    || ["head", "base"].iter().any(|key| {
+                        !pr[*key]["ref"].is_string() || !pr[*key]["sha"].is_string()
+                    })
+                {
+                    return Err(fail("Incomplete GitHub pull request"));
+                }
+                return Ok(vec![pr]);
+            }
             Detail::Comments => "comments",
             Detail::Children => "sub_issues",
             Detail::Blockers => "dependencies/blocked_by",
@@ -136,4 +159,19 @@ impl Details for Github {
         }
         Err(fail("too many GitHub pages"))
     }
+}
+
+#[cfg(test)]
+#[path = "sync.rs"]
+pub(super) mod sync;
+
+#[tokio::test]
+#[ignore = "run through scripts/check-github-repository.py against the loopback API"]
+async fn repository_fixture() {
+    let port: u16 = std::env::var("FIXTURE_PORT").unwrap().parse().unwrap();
+    let source = Github {
+        http: reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).build().unwrap(),
+        repo: format!("http://127.0.0.1:{port}/repos/test/repo"),
+    };
+    serve(Tracker::github(source).with_details(), 0, true).await.unwrap();
 }

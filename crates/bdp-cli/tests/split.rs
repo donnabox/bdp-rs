@@ -108,3 +108,36 @@ async fn split_discovery_routes_show_and_list_once() {
         }
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn installed_list_uses_one_unkeyed_call_with_empty_type_inventory() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        for path in ["/sys/capabilities", "/-/operations", "/-/types", "/sys/packages/core/list/-/call"] {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let request = read_request(&mut stream).await.unwrap();
+            assert_eq!(request.path, path);
+            let document = match path {
+                "/sys/capabilities" => json!({
+                    "type":"capabilities","id":{"id":"sys/capabilities"},
+                    "body":{"basis":{"show":{},"call":{},"operations":{},"types":{}},
+                        "scope":{"idModel":"reusable","revisionModel":"unversioned","storageClasses":["durable"]}}
+                }),
+                "/-/operations" => json!([operation("list", json!([]))]),
+                "/-/types" => json!([]),
+                _ => {
+                    assert_eq!(serde_json::from_slice::<Value>(&request.body).unwrap(),json!({"arguments":{}}));
+                    reply(json!([]))
+                }
+            };
+            write_response(&mut stream, &HttpResponse::json(200, document.to_string().into_bytes())).await.unwrap();
+        }
+    });
+    let out = Command::new(env!("CARGO_BIN_EXE_bdp"))
+        .args(["--scope", &url, "reflected", "core", "list", "--json"])
+        .output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    server.await.unwrap();
+    assert_eq!(serde_json::from_slice::<Value>(&out.stdout).unwrap(),json!([]));
+}
