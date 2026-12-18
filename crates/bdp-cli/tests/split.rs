@@ -10,7 +10,7 @@ fn reply(value: Value) -> Value {
 fn operation(name: &str, parameters: Value) -> Value {
     json!({
         "type":"package/Operation", "id":{"id":format!("sys/packages/core/{name}")},
-        "body":{"memberName":name, "packageAuthority":{"scope":"uri","id":"https://pkg.gastownhall.dev/core"},
+        "body":{"memberName":name, "safe":true, "packageAuthority":{"scope":"uri","id":"https://pkg.gastownhall.dev/core","rev":"r1"},
                 "signature":{"parameters":parameters}},
         "metadata":{"extern":{"cli":{"name":name}}}
     })
@@ -18,7 +18,7 @@ fn operation(name: &str, parameters: Value) -> Value {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn split_discovery_routes_show_and_list_once() {
-    for surface in ["reflected", "asdesired"] {
+    for surface in ["reflected", "asdesired", ""] {
         for show in [true, false] {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let url = format!("http://{}", listener.local_addr().unwrap());
@@ -72,7 +72,10 @@ async fn split_discovery_routes_show_and_list_once() {
                 trace
             });
             let mut command = Command::new(env!("CARGO_BIN_EXE_bdp"));
-            command.args(["--scope", &url, surface, "core"]);
+            command.args(["--scope", &url]);
+            if !surface.is_empty() {
+                command.args([surface, "core"]);
+            }
             if show {
                 command.args([
                     "show",
@@ -140,4 +143,34 @@ async fn installed_list_uses_one_unkeyed_call_with_empty_type_inventory() {
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     server.await.unwrap();
     assert_eq!(serde_json::from_slice::<Value>(&out.stdout).unwrap(),json!([]));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn split_primitive_list_uses_basis_without_reflection() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        for path in ["/sys/capabilities", "/-/list"] {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let request = read_request(&mut stream).await.unwrap();
+            assert_eq!(request.method, "GET");
+            assert_eq!(request.path, path);
+            let doc = if path == "/sys/capabilities" {
+                json!({"type":"capabilities","id":{"id":"sys/capabilities"},
+                    "body":{"basis":{"show":{},"list":{}},
+                        "scope":{"idModel":"reusable","revisionModel":"unversioned","storageClasses":["durable"]}}})
+            } else {
+                assert_eq!(request.query["limit"], "2");
+                assert_eq!(request.query["after"], "demo/a+b");
+                json!([])
+            };
+            write_response(&mut stream, &HttpResponse::json(200, doc.to_string().into_bytes())).await.unwrap();
+        }
+    });
+    let out = Command::new(env!("CARGO_BIN_EXE_bdp"))
+        .args(["--scope", &url, "core", "list", "--cursor", "demo/a+b", "--limit", "2", "--output-mode", "json"])
+        .output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(serde_json::from_slice::<Value>(&out.stdout).unwrap(), json!([]));
+    server.await.unwrap();
 }

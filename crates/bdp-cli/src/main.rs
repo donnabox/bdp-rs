@@ -226,6 +226,14 @@ impl GuardArgs {
 /// Client commands and direct primitives. Connect to an HTTP service for projected commands.
 #[derive(Subcommand)]
 enum Cmd {
+    /// Read the public service descriptor.
+    Service,
+    /// Read the installed type index.
+    Types,
+    /// Read the installed operation index.
+    Operations,
+    /// Read the complete capabilities resource.
+    Capabilities,
     /// connect — remember a scope so later commands need no `--scope` flag.
     ///
     /// Probes the scope's discovery floor and records it only if that succeeds, so a typo or a
@@ -258,6 +266,12 @@ enum Cmd {
         /// Install the draft operation package in this server session.
         #[arg(long)]
         operations: bool,
+        /// Opt into RC7 Markdown and machine format negotiation.
+        #[arg(long, conflicts_with_all=["rc51","rc6"])]
+        rc7: bool,
+        /// Install local Memory and Issue presentation fixtures in a disposable memory store.
+        #[arg(long, requires="rc7")]
+        presentation_fixture: bool,
         /// The socket to listen on.
         #[arg(long, default_value = "127.0.0.1:8080")]
         bind: String,
@@ -607,12 +621,102 @@ async fn run() -> Result<()> {
     // `connect` must NOT open a store first: it decides what the target IS, and `--show`/`--clear`
     // have to work even when the remembered scope is unreachable.
     if let Cmd::Connect { uri, show, clear } = cli.cmd {
+        if matches!(cli.output_mode,OutputMode::Markdown|OutputMode::Jsonl){anyhow::bail!("connect expects text, json or raw")}
         return run_connect(cli.output_mode, uri, show, clear).await;
     }
     let target = resolve_target(&cli.scope, &cli.store);
     let backend = open_store(&target).await?;
-    if let Cmd::Serve { bind, base_url, rc51, rc6, operations } = cli.cmd {
-        let rc6 = rc6 || std::env::var("BDP_RC6").as_deref()==Ok("1");
+    let mode = cli.output_mode;
+    let discovery = match &cli.cmd {
+        Cmd::Service => Some("/"),
+        Cmd::Types => Some("/-/types"),
+        Cmd::Operations => Some("/-/operations"),
+        Cmd::Capabilities => Some("/sys/capabilities"),
+        Cmd::Scope if matches!(mode, OutputMode::Markdown | OutputMode::Jsonl) => {
+            Some("/sys/capabilities")
+        }
+        _ => None,
+    };
+    if let Some(path) = discovery {
+        let Backend::Remote(remote) = &backend else {
+            anyhow::bail!("discovery pages require a remote scope")
+        };
+        let media = match mode {
+            OutputMode::Markdown => "text/markdown",
+            OutputMode::Jsonl if path.starts_with("/-/") => "application/jsonl",
+            OutputMode::Jsonl => anyhow::bail!("JSONL is only available for collections"),
+            _ => "application/json",
+        };
+        let bytes = remote.discovery_bytes(path, media).await.map_err(be)?;
+        if media == "application/json" {
+            return print_read(&serde_json::from_slice(&bytes)?, mode);
+        }
+        return write_bytes(&bytes);
+    }
+    if mode == OutputMode::Markdown {
+        if let (
+            Backend::Remote(remote),
+            Cmd::Show {
+                reference,
+                revision,
+                read,
+            },
+        ) = (&backend, &cli.cmd)
+        {
+            let pr = read.projection()?;
+            let sel = if pr.is_empty() {
+                None
+            } else {
+                Some(serde_json::from_slice(&pr.to_selector().0 .0)?)
+            };
+            let rid = rid_of(reference.trim_start_matches('/'), revision.clone());
+            let bytes = remote
+                .show_markdown(wire::WireResourceId::from_trait(&rid), sel.as_ref())
+                .await
+                .map_err(be)?;
+            return write_bytes(&bytes);
+        }
+        anyhow::bail!("Markdown requires remote show or discovery")
+    }
+    // Split Basis inventory returns an array and resumes after a resource ID.
+    // Legacy enumerate has a different page envelope and opaque cursors.
+    if let (Backend::Remote(remote), Cmd::List { r#where, limit, cursor, read }) = (&backend, &cli.cmd) {
+        if remote.offers_basis_list() && mode != OutputMode::Jsonl {
+            if r#where.is_some() || !read.projection()?.is_empty() {
+                anyhow::bail!("primitive list does not support filters or selectors. Use bdp reflected core list")
+            }
+            let bytes = remote.list_bytes("application/json", cursor.as_deref(), *limit).await.map_err(be)?;
+            let rows: Vec<serde_json::Value> = serde_json::from_slice(&bytes)?;
+            return print_read(&serde_json::Value::Array(rows), mode);
+        }
+    }
+    if mode == OutputMode::Jsonl {
+        let Cmd::List {
+            r#where,
+            limit,
+            cursor,
+            read,
+        } = &cli.cmd
+        else {
+            anyhow::bail!("JSONL requires a collection")
+        };
+        if let Backend::Remote(remote) = &backend {
+            if r#where.is_some() || !read.projection()?.is_empty() {
+                anyhow::bail!("direct JSONL list does not support filters or selectors")
+            }
+            return write_bytes(
+                &remote
+                    .list_lines(cursor.as_deref(), *limit)
+                    .await
+                    .map_err(be)?,
+            );
+        }
+    }
+
+    if let Cmd::Serve { bind, base_url, rc51, rc6, rc7, operations, presentation_fixture } = cli.cmd {
+        if presentation_fixture && !matches!(backend,Backend::InMem(_)){anyhow::bail!("presentation fixture requires in-memory store")}
+
+        let rc6 = rc7 || rc6 || std::env::var("BDP_RC6").as_deref()==Ok("1");
         if std::env::var("BDP_RC6_FIXTURE").is_ok() && !matches!(backend, Backend::InMem(_)) {
             anyhow::bail!("RC6 fixtures require an isolated in-memory store");
         }
@@ -624,21 +728,22 @@ async fn run() -> Result<()> {
             Backend::InMem(s) => {
                 let fixture = std::env::var("BDP_RC6_FIXTURE").unwrap_or_default();
                 let s = match fixture.as_str() {
+                    "" if presentation_fixture => s.with_types(presentation_types()),
                     "" => s,
                     "issues" if rc6 => s.with_types(issue_fixture()),
                     "empty" if rc6 => s,
                     _ => anyhow::bail!("expected --rc6 with fixture issues or empty"),
                 };
-                serve(s, &bind, base, rc51, rc6, operations).await
+                serve(s, &bind, base, rc51, rc6, rc7, operations).await
             },
-            Backend::Git(s) => serve(s, &bind, base, rc51, rc6, operations).await,
-            Backend::Issues(s) => serve(s, &bind, base, true, rc6, operations).await,
-            Backend::Fs(s) => serve(s, &bind, base, rc51, rc6, operations).await,
-            Backend::Pg(s) => serve(s, &bind, base, rc51, rc6, operations).await,
+            Backend::Git(s) => serve(s, &bind, base, rc51, rc6, rc7, operations).await,
+            Backend::Issues(s) => serve(s, &bind, base, true, rc6, rc7, operations).await,
+            Backend::Fs(s) => serve(s, &bind, base, rc51, rc6, rc7, operations).await,
+            Backend::Pg(s) => serve(s, &bind, base, rc51, rc6, rc7, operations).await,
             // Serving a remote store makes this a proxy. It works — `RemoteScope` is a `BdpScope`
             // like any other — and the grid's Mixed column is exactly that shape.
-            Backend::Remote(s) => serve(s, &bind, base, rc51, rc6, operations).await,
-            Backend::V0(s) => serve(s, &bind, base, rc51, rc6, operations).await,
+            Backend::Remote(s) => serve(s, &bind, base, rc51, rc6, rc7, operations).await,
+            Backend::V0(s) => serve(s, &bind, base, rc51, rc6, rc7, operations).await,
         };
     }
     // Dispatch is generic over the trait — one command implementation, any backend, local or
@@ -670,7 +775,7 @@ fn issue_fixture() -> Vec<p::TypeDecl> {
     }).collect()
 }
 
-async fn serve<S: BdpScope>(scope: S, bind: &str, base_url: Option<&str>, rc51: bool, rc6: bool, operations: bool) -> Result<()> {
+async fn serve<S: BdpScope>(scope: S, bind: &str, base_url: Option<&str>, rc51: bool, rc6: bool, rc7:bool, operations:bool) -> Result<()> {
     let listener = tokio::net::TcpListener::bind(bind)
         .await
         .with_context(|| format!("binding {bind}"))?;
@@ -681,7 +786,7 @@ async fn serve<S: BdpScope>(scope: S, bind: &str, base_url: Option<&str>, rc51: 
     // stderr, so stdout stays machine-readable for anything piping this process.
     eprintln!("serving BDP {} on http://{addr} (advertising {base})", bdp_protocol::server::BDP_VERSION);
     eprintln!("  discovery: GET {base}/  ·  capabilities: GET {base}/sys/capabilities");
-    bdp_protocol::Server::new(scope).with_standard_packages().with_rc51(rc51).with_rc6(rc6).with_operations(operations)
+    bdp_protocol::Server::new(scope).with_standard_packages().with_rc51(rc51).with_rc6(rc6).with_rc7(rc7).with_operations(operations)
         .with_discovery_experiment(rc6 && std::env::var("BDP_EXPERIMENTAL_DISCOVERY").as_deref()==Ok("1"),
             rc6 && std::env::var("BDP_RC6_FIXTURE").as_deref()==Ok("empty"))
         .with_public_base(base)
@@ -699,7 +804,7 @@ async fn run_cmd<S: BdpScope>(scope: &S, cmd: Cmd, store: &str, mode: OutputMode
     match cmd {
         // Both are handled in `main` before a store is opened; named rather than wildcarded so
         // that adding a variant fails to compile instead of falling into a catch-all.
-        Cmd::Connect { .. } | Cmd::Serve { .. } => {
+        Cmd::Service | Cmd::Types | Cmd::Operations | Cmd::Capabilities | Cmd::Connect { .. } | Cmd::Serve { .. } => {
             unreachable!("handled before the store is opened")
         }
         Cmd::Show { reference, revision, read } => {
@@ -1543,6 +1648,8 @@ struct ReadArgs {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
 enum OutputMode {
+    Markdown,
+    Jsonl,
     Json,
     Raw,
     #[default]
@@ -1774,16 +1881,37 @@ fn render_json(v: &serde_json::Value, indent: usize, compact: bool) -> String {
 
 /// §5.1 — render by the SHAPE of the response: a `Page` is a table, a single resource a property
 /// view. Text is the default. A downstream reader such as head may finish early.
+fn write_bytes(bytes: &[u8]) -> Result<()> {
+    use std::io::Write;
+    match std::io::stdout().lock().write_all(bytes) {
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
+        other => Ok(other?),
+    }
+}
+
 fn print_read(v: &serde_json::Value, mode: OutputMode) -> Result<()> {
     use std::io::{ErrorKind, Write};
     let mut out = std::io::stdout().lock();
     let result = match mode {
+        OutputMode::Markdown => anyhow::bail!("Markdown requires remote show or discovery"),
+        OutputMode::Jsonl => {
+            let items = v
+                .get("items")
+                .unwrap_or(v)
+                .as_array()
+                .context("JSONL requires a collection")?;
+            items.iter().try_for_each(|row| writeln!(out, "{row}"))
+        }
         OutputMode::Json => writeln!(out, "{}", render_json(v, 0, false)),
         OutputMode::Raw => writeln!(out, "{}", render_json(v, 0, true)),
         OutputMode::Text => {
             let text = render_text(v);
             // Keep terminal control sequences out of human-readable remote data.
-            write!(out, "{}", text.replace(|c: char| c.is_control() && c != '\n', " "))
+            write!(
+                out,
+                "{}",
+                text.replace(|c: char| c.is_control() && c != '\n', " ")
+            )
         }
     };
     match result {
@@ -2526,4 +2654,59 @@ mod import_resume {
         assert_eq!(next_import_step(4, 2, false, 0), ImportStep::Held { through: 2 });
         assert_eq!(next_import_step(4, 2, false, 9), ImportStep::Stuck { through: 2, credit: 9 });
     }
+}
+
+fn presentation_types() -> Vec<p::TypeDecl> {
+    use serde_json::json;
+    let mut types = Vec::new();
+    for (package, raw) in [
+        (
+            "memory",
+            include_str!("../../bdp-postgres/examples/rc7/memory.json"),
+        ),
+        (
+            "issue",
+            include_str!("../../bdp-postgres/examples/rc7/issue.json"),
+        ),
+    ] {
+        let catalog: serde_json::Value = serde_json::from_str(raw).unwrap();
+        let def = &catalog["definitions"][0];
+        let mut selectors = std::collections::BTreeMap::new();
+        for ty in def["types"].as_array().unwrap() {
+            let name = ty["type"].as_str().unwrap();
+            let parent = ty["parent"]["type"].as_str();
+            let mut props = parent
+                .and_then(|p| selectors.get(p))
+                .cloned()
+                .unwrap_or(json!({}));
+            for field in ty["fields"].as_array().unwrap() {
+                for role in ["title", "body"] {
+                    if field[format!("extern.bdp.{role}")] == true {
+                        props[format!("{role}Property")] = field["name"].clone();
+                    }
+                }
+            }
+            selectors.insert(name, props.clone());
+            types.push(p::TypeDecl {
+                address: Some(format!("sys/packages/{package}/{name}")),
+                package_authority: Some(p::ResourceId::head(
+                    p::Scope::Web,
+                    p::Id(def["authority"].as_str().unwrap().into()),
+                )),
+                member_name: format!("{package}/{name}"),
+                about: Some(format!("{name} presentation fixture")),
+                is_abstract: ty["abstract"].as_bool(),
+                refines: parent.map(|p| {
+                    p::RawJson(json!({"type":format!("{package}/{p}")}).to_string().into())
+                }),
+                body_schema: p::RawJson(
+                    json!({"kind":"record","open":true,"properties":[]})
+                        .to_string()
+                        .into(),
+                ),
+                metadata: Some(p::RawJson(json!({"rc7":props}).to_string().into())),
+            })
+        }
+    }
+    types
 }

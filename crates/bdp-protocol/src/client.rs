@@ -27,6 +27,7 @@ use crate::wire::{
 };
 
 pub struct RemoteScope {
+    basis_list: bool,
     inventories: (bool,bool),
     optional_key: bool,
     /// The scope's base, scheme and all — `https://host[:port][/prefix]`, no trailing slash.
@@ -72,12 +73,21 @@ fn remote_forwards(cap: &p::PrimitiveCapabilities) -> bool {
 }
 
 impl RemoteScope {
-    /// Core show is a singular GET, including when discovered under a different mount.
-    /// Projected results may omit fields required by a full WireRep.
-    pub async fn show_document(&self, target: WireResourceId, select: Option<&serde_json::Value>)
-        -> Result<serde_json::Value, p::BdpError> {
-        if target.scope.as_deref().is_some_and(|s| s != self.base) || target.id.split('/').any(|part| matches!(part, "" | "." | ".." | "-")) {
-            return Err(p::BdpError::InvalidParameter { param: "target".into(), detail: "expected a local resource".into() });
+    fn show_target(
+        &self,
+        target: WireResourceId,
+        select: Option<&serde_json::Value>,
+    ) -> Result<(p::ResourceId, String), p::BdpError> {
+        if target.scope.as_deref().is_some_and(|s| s != self.base)
+            || target
+                .id
+                .split('/')
+                .any(|part| matches!(part, "" | "." | ".." | "-"))
+        {
+            return Err(p::BdpError::InvalidParameter {
+                param: "target".into(),
+                detail: "expected a local resource".into(),
+            });
         }
         let mut r = target.to_trait();
         r.scope = p::Scope::This;
@@ -87,11 +97,98 @@ impl RemoteScope {
             path.push_str("select=");
             path.push_str(&pct_encode(&selection.to_string()));
         }
+        Ok((r, path))
+    }
+
+    /// Core show is a singular GET, including when discovered under a different mount.
+    /// Projected results may omit fields required by a full WireRep.
+    pub async fn show_document(
+        &self,
+        target: WireResourceId,
+        select: Option<&serde_json::Value>,
+    ) -> Result<serde_json::Value, p::BdpError> {
+        let (r, path) = self.show_target(target, select)?;
         let response = self.request("GET", &path, vec![], vec![]).await?;
         if response.status != 200 {
             return Err(error_from(response.status, &response.body, &r));
         }
-        serde_json::from_slice(&response.body).map_err(|e| p::BdpError::Backend(format!("bad show document: {e}")))
+        serde_json::from_slice(&response.body)
+            .map_err(|e| p::BdpError::Backend(format!("bad show document: {e}")))
+    }
+
+    /// Read an explicitly selected discovery representation without changing
+    /// its framing. Structured readers always select JSON separately.
+    pub async fn discovery_bytes(&self, path: &str, media: &str) -> Result<Vec<u8>, p::BdpError> {
+        if !matches!(
+            path,
+            "/" | "/sys/capabilities" | "/-/types" | "/-/operations"
+        ) {
+            return Err(p::BdpError::InvalidParameter {
+                param: "path".into(),
+                detail: "expected discovery route".into(),
+            });
+        }
+        self.read_bytes(path, media).await
+    }
+
+    pub fn offers_basis_list(&self) -> bool {
+        self.basis_list
+    }
+
+    pub async fn list_lines(
+        &self,
+        after: Option<&str>,
+        limit: Option<u32>,
+    ) -> Result<Vec<u8>, p::BdpError> {
+        self.list_bytes("application/jsonl", after, limit).await
+    }
+
+    pub async fn list_bytes(
+        &self,
+        media: &str,
+        after: Option<&str>,
+        limit: Option<u32>,
+    ) -> Result<Vec<u8>, p::BdpError> {
+        let mut query = Vec::new();
+        if let Some(after) = after {
+            query.push(format!("after={}", pct_encode(after)))
+        }
+        if let Some(limit) = limit {
+            query.push(format!("limit={limit}"))
+        }
+        self.read_bytes(&with_query("/-/list", &query), media)
+            .await
+    }
+
+    async fn read_bytes(&self, path: &str, media: &str) -> Result<Vec<u8>, p::BdpError> {
+        let response = self
+            .request("GET", path, vec![("Accept".into(), media.into())], vec![])
+            .await?;
+        if response.status != 200 {
+            return Err(p::BdpError::Backend(format!(
+                "{path}: HTTP {}",
+                response.status
+            )));
+        }
+        if !response.header_value("content-type").is_some_and(|v| {
+            v.split(';')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .eq_ignore_ascii_case(media)
+        }) {
+            return Err(p::BdpError::Backend(format!("expected {media}")));
+        }
+        Ok(response.body)
+    }
+
+    pub async fn show_markdown(
+        &self,
+        target: WireResourceId,
+        select: Option<&serde_json::Value>,
+    ) -> Result<Vec<u8>, p::BdpError> {
+        let (_, path) = self.show_target(target, select)?;
+        self.read_bytes(&path, "text/markdown").await
     }
 
     /// Opt in only for older services that read caller provenance from a header.
@@ -109,8 +206,8 @@ impl RemoteScope {
     pub async fn connect(target: impl Into<String>) -> Result<Self, p::BdpError> {
         let base = normalize_base(&target.into())?;
         let http = build_http_client()?;
-        let (caps, scope, inventories, optional_key) = fetch_capabilities(&http, &base).await?;
-        Ok(Self { optional_key, inventories, base, http, caps, scope, mirror_call_provenance: false })
+        let (caps, scope, inventories, optional_key, basis_list) = fetch_capabilities(&http, &base).await?;
+        Ok(Self { basis_list, optional_key, inventories, base, http, caps, scope, mirror_call_provenance: false })
     }
 
     /// Construct with a known advertisement and no discovery round-trip (tests / embedding).
@@ -124,7 +221,7 @@ impl RemoteScope {
         let raw = host.into();
         let base = normalize_base(&raw).unwrap_or(raw);
         let http = build_http_client().unwrap_or_default();
-        Self { optional_key:false, inventories:(false,false), base, http, caps, scope, mirror_call_provenance: false }
+        Self { basis_list:false, optional_key:false, inventories:(false,false), base, http, caps, scope, mirror_call_provenance: false }
     }
 
     /// The legacy Call binding requires a key, even for reads.
@@ -217,6 +314,10 @@ async fn request_via(
     let m = reqwest::Method::from_bytes(method.as_bytes())
         .map_err(|e| p::BdpError::Backend(format!("bad method {method:?}: {e}")))?;
     let mut req = http.request(m, url);
+    if method=="GET" && !headers.iter().any(|(k,_)|k.eq_ignore_ascii_case("accept")){
+        let media=if target.split('?').next()==Some("/-/export") {"application/jsonl"} else {"application/json"};
+        req=req.header("Accept",media);
+    }
     for (k, v) in &headers {
         req = req.header(k.as_str(), v.as_str());
     }
@@ -251,7 +352,7 @@ async fn request_via(
 async fn fetch_capabilities(
     http: &reqwest::Client,
     base: &str,
-) -> Result<(Vec<p::PrimitiveCapabilities>, p::ScopeCapabilities, (bool,bool), bool), p::BdpError> {
+) -> Result<(Vec<p::PrimitiveCapabilities>, p::ScopeCapabilities, (bool,bool), bool, bool), p::BdpError> {
     let resp = request_via(http, base, "GET", "/sys/capabilities", vec![], vec![]).await?;
     if resp.status != 200 {
         return Err(p::BdpError::Backend(format!("capabilities discovery failed: http {}", resp.status)));
@@ -279,6 +380,7 @@ async fn fetch_capabilities(
                 .into(),
         )
     })?;
+    let basis_list = doc.basis.as_ref().and_then(|b| b.get("list")).is_some_and(|v| v.is_object());
     let inventories=doc.basis.as_ref().map(|b|(b.get("operations").is_some_and(|v|v.is_object()),b.get("types").is_some_and(|v|v.is_object()))).unwrap_or_default();
     let primitives = match (doc.basis, doc.core) {
         (Some(mut basis), _) => {
@@ -292,7 +394,7 @@ async fn fetch_capabilities(
     };
     let frozen = rep.authority.as_ref().is_some_and(|a|
         a.rev.as_deref() == Some("71e0cc743517af5233f83bbafad309e82c92ad11"));
-    Ok((crate::wire::caps_from_wire(primitives), scope, inventories, inventories.0 && !frozen))
+    Ok((crate::wire::caps_from_wire(primitives), scope, inventories, inventories.0 && !frozen, basis_list))
 }
 
 fn target_for(id: &p::Id, rev: Option<&p::Rev>) -> String {

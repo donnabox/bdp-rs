@@ -113,6 +113,12 @@ jobs:
         run: |
           export PATH="$(pg_config --bindir):$PATH"
           python3 scripts/check-operations.py
+      - name: RC7 storage, presentation and Memory parity
+        run: |
+          export PATH="$(pg_config --bindir):$PATH"
+          cargo build --locked -p bdp-postgres --example rc7 -p bdp-fs --example rc7_memory
+          python3 scripts/check-rc7-postgres.py --both
+          python3 scripts/check-rc7-presentation.py
 
   # ── THE WIRE (headline) ───────────────────────────────────────────────────────────────────────
   # bdp-protocol is the crate a round-trip bug hides in. Its own tests drive BdpClient <-> BdpService

@@ -317,6 +317,25 @@ impl Catalog {
         }
         self
     }
+    /// The provider supplies the caller-visible installed catalog. Experimental
+    /// adapters may mark private or transient rows and supply effective selectors.
+    pub(crate) fn presented(mut self) -> Self {
+        self.0.retain(|m| {
+            m["metadata"]["rc7"]["hidden"] != true && m["metadata"]["rc7"]["transient"] != true
+        });
+        for m in &mut self.0 {
+            if m["type"] == "BeadType" {
+                for key in ["titleProperty", "bodyProperty"] {
+                    if let Some(name) = m["metadata"]["rc7"][key].as_str().map(str::to_string) {
+                        m["body"][key] = name.into();
+                    }
+                }
+                crate::server::stamp_intrinsic(m);
+            }
+        }
+        self
+    }
+
     pub(crate) fn into_values(self)->Vec<serde_json::Value>{self.0}
 
     pub fn of(scope: &impl p::BdpScope) -> Self {

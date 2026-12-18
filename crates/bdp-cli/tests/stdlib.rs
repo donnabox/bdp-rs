@@ -104,7 +104,7 @@ fn exercise(name: &str, url: &str) {
         assert!(o.status.success(), "{args:?}: {}", String::from_utf8_lossy(&o.stderr));
         serde_json::from_slice(&o.stdout).unwrap()
     };
-    let help = c.run(&["--help"]);
+    let help = c.run(&[]);
     assert!(String::from_utf8_lossy(&help.stdout).contains("stdlib/count"));
     let help = c.run(&["list", "--help"]);
     assert!(String::from_utf8_lossy(&help.stdout).contains("-n, --limit"));

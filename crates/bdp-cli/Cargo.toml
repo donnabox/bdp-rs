@@ -44,3 +44,7 @@ uuid = { version = "1", features = ["v4"] }
 bdp-protocol = { path = "../bdp-protocol", features = ["testing"] }
 bdp-inmem = { path = "../bdp-inmem" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net"] }
+
+# scripts/build-lumen-client.py sets this only for a separately built client.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(bdp_lumen)'] }

@@ -38,6 +38,8 @@ pub struct Call {
     /// Local output switches are consumed only when the operation leaves them free.
     pub json_output: bool,
     pub long_output: bool,
+    /// Client-only expression over a successful Stdlib query response.
+    pub eval: Option<String>,
     /// What the parse decided that a reader may want to know (a mode, an alias, a default).
     pub notes: Vec<String>,
 }
@@ -157,6 +159,8 @@ impl Param {
 
 #[derive(Debug, Clone)]
 struct Op {
+    standard: bool,
+    stdlib_query: bool,
     about: String,
     path: String,
     address: String,
@@ -250,11 +254,12 @@ impl Catalog {
             return refuse("reflect did not answer an array of members");
         };
         let mut c = Catalog::default();
+        let mut roots = BTreeMap::new();
         for m in list {
             let body = &m["body"];
             let Some(path) = body["memberName"].as_str() else {
                 if m.get("memberName").is_some() {
-                    return refuse("this service reflects bare member bodies. Typed commands need whole member beads with ids and CLI metadata");
+                    return refuse("this service reflects bare member bodies. Typed commands need whole member beads with ids and CLI metadata. Use bdp core list for primitive inventory");
                 }
                 continue;
             };
@@ -300,7 +305,18 @@ impl Catalog {
                             hints["mount"] = Value::String(binding.to_owned());
                         }
                     }
-                    c.ops.push(Op { about, path: path.to_string(), address, params, hints });
+                    // Package identity, not the installation name or a list of known verbs,
+                    // determines which packages the client also mounts at the root.
+                    let authority = &body["packageAuthority"];
+                    let standard = authority["scope"] == "uri"
+                        && matches!(authority["id"].as_str(), Some(
+                            "https://pkg.gastownhall.dev/core" | "https://pkg.gastownhall.dev/stdlib"
+                        ));
+                    #[cfg(bdp_lumen)]
+                    let stdlib_query = crate::query::installed(body);
+                    #[cfg(not(bdp_lumen))]
+                    let stdlib_query = false;
+                    c.ops.push(Op { standard, stdlib_query, about, path: path.to_string(), address, params, hints });
                 }
                 Some(kind) if is_bead_type(kind) => {
                     let props = body["bodySchema"]["properties"]
@@ -358,10 +374,16 @@ impl Catalog {
                 None if !op.path.contains('/') => vec![dashed(&op.path)],
                 None => derived_words(&op.path),
             };
+            let root = (op.standard && op.hints["hidden"] != true && !words.is_empty())
+                .then(|| words.clone());
             // Some catalogs propagate the package mount to each member.
             // Command aliases are already absolute and never inherit it.
             if let Some(mount) = op.hints["mount"].as_str() {
                 words.splice(0..0, mount.split('/').filter(|s| !s.is_empty()).map(str::to_owned));
+            }
+            if let Some(root) = root.filter(|r| *r != words) {
+                // Never pick between two installations by discovery order.
+                roots.entry(root).and_modify(|entry| *entry = None).or_insert(Some((i, words.clone())));
             }
             if words.is_empty() {
                 continue; // A package's own root has no command.
@@ -387,6 +409,21 @@ impl Catalog {
                 }
                 if aw != words { c.unlisted.push(aw); }
             }
+        }
+        // Keep explicit commands and aliases. Promote a unique standard member
+        // for both help and dispatch, retaining the mounted spelling as an alias.
+        for (root, candidate) in roots {
+            let Some((index, mounted)) = candidate else { continue };
+            if let Some(&owner) = c.commands.get(&root) {
+                if owner != index { continue; }
+                c.unlisted.retain(|w| w != &root);
+            } else {
+                if c.commands.iter().any(|(path, &owner)| owner != index && path.starts_with(&root)) {
+                    continue;
+                }
+                c.commands.insert(root, index);
+            }
+            c.unlisted.push(mounted);
         }
         Ok(c)
     }
@@ -451,7 +488,7 @@ impl Catalog {
             ("-h, --help".into(), "Show help for this command".into()),
             ("    --scope <URI>".into(), "Connect to this scope".into()),
             ("    --principal <ID>".into(), "Acting principal for this call".into()),
-            ("    --output-mode <text|json|raw>".into(), "Output format (default text)".into()),
+            ("    --output-mode <text|json|raw|markdown|jsonl>".into(), "Output format (default text)".into()),
         ]);
         Ok(sections.join("\n\n"))
     }
@@ -499,6 +536,10 @@ impl Catalog {
         if !op.about.is_empty() {
             sections.push(op.about.clone());
         }
+        if op.stdlib_query {
+            sections.push(r#"--where accepts a JSON QueryExpr or a quoted Lumen predicate.
+  Example: --where 'body.status == "open" && body.priority < 3'"#.to_owned());
+        }
         let usage = self.usage(&cmd, i, &spec);
         sections.push(format!("Usage:\n  {prefix} {usage}\nOperation: {}", op.address));
         let mut paths: Vec<_> = self.commands.iter().filter(|(_, idx)| **idx == base)
@@ -543,6 +584,11 @@ impl Catalog {
             if let Some(row) = row {
                 flags.insert(flag, row);
             }
+        }
+        let local_eval = String::from("eval");
+        if op.stdlib_query && !spec.flags.contains_key("eval") {
+            flags.insert(&local_eval, ("--eval EXPR".into(),
+                "Evaluate Lumen locally on rows after remote filtering, selection and limit".into()));
         }
         help_rows(&mut sections, "Flags", flags.into_values().collect());
         Ok(sections)
@@ -750,6 +796,7 @@ impl Catalog {
         let mut args: Map<String, Value> = Map::new();
         let mut positionals: Vec<String> = Vec::new();
         let (mut json_output, mut long_output) = (false, false);
+        let mut eval = None;
         let mut wheres: Vec<(String, Value)> = Vec::new();
         let mut selector = Map::new();
         let update = self.default_type.as_deref().and_then(|t| self.registered(t, "update")) == Some(op_i);
@@ -794,6 +841,12 @@ impl Catalog {
                 argv.get(*k).cloned().ok_or_else(|| Refusal(format!("--{name} needs a value")))
             };
             let Some(kind) = spec.flags.get(&name) else {
+                if op.stdlib_query && name == "eval" {
+                    if eval.is_some() { return refuse("--eval may only be supplied once"); }
+                    eval = Some(take(&mut k)?);
+                    k += 1;
+                    continue;
+                }
                 if inline.is_none() && matches!(name.as_str(), "json" | "long") {
                     if name == "json" { json_output = true; } else { long_output = true; }
                     k += 1;
@@ -831,7 +884,16 @@ impl Catalog {
                             k += 1;
                             continue;
                         }
-                        if p.name == "authority" && p.ty["kind"] == "record" && !raw.trim_start().starts_with('{') {
+                        if op.stdlib_query && p.name == "where" {
+                            if args.contains_key("where") {
+                                return refuse("duplicate --where");
+                            }
+                            if raw.trim_start().starts_with('{') {
+                                p.convert(&raw, &format!("--{name}"))?
+                            } else {
+                                crate::query::lower(&raw).map_err(|e| Refusal(format!("--{name}: {e}")))?
+                            }
+                        } else if p.name == "authority" && p.ty["kind"] == "record" && !raw.trim_start().starts_with('{') {
                             if raw.is_empty() { return refuse("--authority needs a reference"); }
                             json!({"id": raw})
                         } else {
@@ -981,7 +1043,7 @@ impl Catalog {
         if !missing.is_empty() {
             return refuse(format!("missing {} (usage: {})", missing.join(", "), self.usage(cmd, op_i, &spec)));
         }
-        Ok(Call { path: op.path.clone(), address: op.address.clone(), arguments: args, json_output, long_output, notes: std::mem::take(notes) })
+        Ok(Call { path: op.path.clone(), address: op.address.clone(), arguments: args, json_output, long_output, eval, notes: std::mem::take(notes) })
     }
 
     fn usage(&self, cmd: &str, op_i: usize, spec: &Spec) -> String {
@@ -1562,6 +1624,59 @@ mod tests {
 
     fn op(path: &str, params: Value, metadata: Value) -> Value {
         json!({ "id": {"id": path}, "type": "operation", "body": { "memberName": path, "signature": { "parameters": params } }, "metadata": metadata })
+    }
+
+    #[test]
+    fn standard_commands_mount_by_authority_and_keep_installed_addresses() {
+        for (package, member, command) in [
+            ("core", "create", "create"), ("core", "update", "update"),
+            ("core", "delete", "delete"), ("core", "show", "show"),
+            ("stdlib", "query", "query"), ("stdlib", "deleteMany", "delete-many"),
+            ("stdlib", "team/findAll", "team find-all"),
+        ] {
+            let mut row = op(member, json!([]), Value::Null);
+            let address = format!("sys/packages/alternate/{member}");
+            row["type"] = json!("Operation");
+            row["id"]["id"] = json!(address);
+            row["body"]["packageAuthority"] = json!({
+                "scope":"uri", "id":format!("https://pkg.gastownhall.dev/{package}"), "rev":"r1"
+            });
+            for mount in [None, Some("custom")] {
+                if let Some(m) = mount { row["metadata"] = json!({"extern":{"cli":{"mount":m}}}); }
+                let c = Catalog::from_members(&json!([row])).unwrap();
+                assert_eq!(c.listing()[0].0, command);
+                let direct = c.parse(&argv(command)).unwrap();
+                let qualified = format!("{} {command}", mount.unwrap_or("alternate"));
+                assert_eq!(direct.address, address);
+                assert_eq!(direct, c.parse(&argv(&qualified)).unwrap());
+            }
+        }
+    }
+
+    #[test]
+    fn standard_roots_respect_explicit_commands_hidden_members_and_conflicts() {
+        let mut row = op("list", json!([]), json!({"extern":{"cli":{"name":"list"}}}));
+        row["type"] = json!("package/Operation");
+        row["id"]["id"] = json!("sys/packages/core/list");
+        row["body"]["packageAuthority"] = json!({"scope":"uri","id":"https://pkg.gastownhall.dev/core","rev":"r1"});
+        let catalog = |m: &Value| Catalog::from_members(&json!([m])).unwrap();
+        let c = catalog(&row);
+        assert_eq!(c.listing(), vec![("list".into(), "core/list")]);
+        assert_eq!(c.parse(&argv("core list")).unwrap(), c.parse(&argv("list")).unwrap());
+        let explicit = op("app/list", json!([]), json!({"extern":{"cli":{"name":"list"}}}));
+        let c = Catalog::from_members(&json!([row, explicit])).unwrap();
+        assert!(c.listing().contains(&("list".into(), "app/list")));
+        let mut second = row.clone();
+        second["id"]["id"] = json!("sys/packages/other/list");
+        assert!(!Catalog::from_members(&json!([row, second])).unwrap().has_command("list"));
+        for (pointer, value) in [
+            ("/body/packageAuthority/id", json!("https://other.invalid/core")),
+            ("/metadata/extern/cli", json!({"hidden":true})),
+        ] {
+            let mut other = row.clone();
+            *other.pointer_mut(pointer).unwrap() = value;
+            assert!(!catalog(&other).has_command("list"));
+        }
     }
 
     fn argv(s: &str) -> Vec<String> {

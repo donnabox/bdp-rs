@@ -44,7 +44,7 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
             continue;
         }
         if words.is_empty() {
-            if matches!(s, "connect" | "serve" | "call" | "scope" | "changes") {
+            if matches!(s, "connect" | "serve" | "service" | "types" | "operations" | "capabilities" | "call" | "scope" | "changes") {
                 return client(raw);
             }
             if s == "core" {
@@ -54,6 +54,21 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
             }
         }
         words.push(s.to_owned());
+    }
+    // Explicit root help must work even when the remembered service is down.
+    // Bare bdp and reflected help still show the live catalog.
+    if let [flag] = words.as_slice() {
+        match flag.as_str() {
+            "help" | "-h" | "--help" => {
+                print_help_text(include_str!("help.txt"))?;
+                return Ok(None);
+            }
+            "-V" | "--version" => {
+                print_help_text(concat!("bdp ", env!("CARGO_PKG_VERSION")))?;
+                return Ok(None);
+            }
+            _ => {}
+        }
     }
     // This is a client namespace only. Its children use the connected scope's
     // current reflection and never fall back to a similarly named built-in.
@@ -76,7 +91,7 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
         return client(raw);
     }
     let mode = <OutputMode as clap::ValueEnum>::from_str(output.as_deref().unwrap_or("text"), false)
-        .map_err(|_| bdp_cli::project::Refusal("--output-mode expects text, json or raw".into()))?;
+        .map_err(|_| bdp_cli::project::Refusal("--output-mode expects text, json, raw, markdown or jsonl".into()))?;
     let Backend::Remote(remote) = open_store(&target).await? else { unreachable!() };
     // Reflection can itself settle before the catalog parses the JSON flag.
     let discovery_mode = if output.is_none() && words.iter().take_while(|w| *w != "--").any(|w| w == "--json") {
@@ -141,7 +156,7 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
                 println!("  {name}");
             }
         }
-        println!("\nClient commands\n  reflected <command>    Browse the reflected command tree (bdp reflected --help)\n  asdesired <command>    Browse the reflected command tree (bdp asdesired --help)\n  connect  serve  scope  call  changes\n  core <command>         Direct primitives (bdp core --help)\n\nUse bdp <command> --help for flags.");
+        println!("\nClient commands\n  reflected <command>    Browse the reflected command tree (bdp reflected --help)\n  asdesired <command>    Browse the reflected command tree (bdp asdesired --help)\n  connect  serve  scope  call  changes  service  capabilities  types  operations\n  core <command>         Direct primitives (bdp core --help)\n\nUse bdp <command> --help for flags.");
     } else if words[0] == "help" {
         println!("{}", catalog.help(&words[1..])?);
     } else if let Some(i) = help {
@@ -152,6 +167,10 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
             return Err(Refusal("--json conflicts with the selected --output-mode".into()).into());
         }
         let mode = if call.json_output || (call.long_output && output.is_none()) { OutputMode::Json } else { mode };
+        // Parse before sending the query. Only the installed parameters go on the wire.
+        #[cfg(bdp_lumen)]
+        let eval = call.eval.as_deref().map(lumen_parse::parse_expression).transpose()
+            .map_err(|e| Refusal(format!("--eval at byte {}: {}", e.at, e.msg)))?;
         let arguments = call.arguments;
         let member = members.as_array().into_iter().flatten()
             .find(|m| m["id"]["id"] == call.address);
@@ -162,22 +181,73 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
                 && body["packageAuthority"]["id"] == "https://pkg.gastownhall.dev/core"
         });
         if core_show {
-            if arguments.keys().any(|k| !matches!(k.as_str(), "target" | "select")) || principal.is_some() {
+            if arguments
+                .keys()
+                .any(|k| !matches!(k.as_str(), "target" | "select"))
+                || principal.is_some()
+            {
                 return Err(Refusal("Core show accepts only target and select".into()).into());
             }
             let target = arguments.get("target").context("missing target")?;
-            let target = serde_json::from_value(target.clone()).map_err(|_| Refusal("expected a resource reference".into()))?;
-            let value = remote.show_document(target, arguments.get("select")).await.map_err(be)?;
+            let target = serde_json::from_value(target.clone())
+                .map_err(|_| Refusal("expected a resource reference".into()))?;
+            if mode == OutputMode::Markdown {
+                let bytes = remote
+                    .show_markdown(target, arguments.get("select"))
+                    .await
+                    .map_err(be)?;
+                write_bytes(&bytes)?;
+                return Ok(None);
+            }
+            if mode == OutputMode::Jsonl {
+                return Err(Refusal("JSONL requires a collection".into()).into());
+            }
+            let value = remote
+                .show_document(target, arguments.get("select"))
+                .await
+                .map_err(be)?;
             print_read(&value, mode)?;
-        } else if let Some(value) = invoke(mode, &remote, &call.address, arguments, principal.as_deref(), legacy_keys).await? {
+        } else if mode == OutputMode::Markdown
+            || (mode == OutputMode::Jsonl
+                && !member.is_some_and(|m| {
+                    matches!(
+                        m["body"]["memberName"].as_str(),
+                        Some("list" | "query" | "search")
+                    ) && m["body"]["safe"] == true
+                }))
+        {
+            return Err(Refusal("unsupported output mode for this operation".into()).into());
+        } else if let Some(value) = invoke(
+            mode,
+            &remote,
+            &call.address,
+            arguments,
+            principal.as_deref(),
+            legacy_keys,
+        )
+        .await?
+        {
             if let Some(m) = member {
                 check_success(&m["body"]["signature"]["success"], &value)?;
             }
+            #[cfg(bdp_lumen)]
+            if let Some(expr) = eval {
+                if !value.is_array() {
+                    anyhow::bail!("--eval requires an array from Stdlib query");
+                }
+                let mut bindings = serde_json::Map::new();
+                bindings.insert("rows".into(), value);
+                let result = lumen_eval::evaluate(&expr, &bindings)
+                    .map_err(|e| Refusal(format!("--eval: {}", e.detail())))?;
+                print_read(&result, mode)?;
+                return Ok(None);
+            }
             print_read(&value, mode)?;
         }
+
     }
     if root || words[0] == "help" || help.is_some() {
-        println!("\nGlobal options\n  --scope <URI>\n  --principal <ID>       Acting principal for a projected call\n  --output-mode <text|json|raw>  (default text)");
+        println!("\nGlobal options\n  --scope <URI>\n  --principal <ID>       Acting principal for a projected call\n  --output-mode <text|json|raw|markdown|jsonl>  (default text)");
     }
     Ok(None)
 }
@@ -213,7 +283,13 @@ async fn invoke(mode: OutputMode, scope: &bdp_protocol::RemoteScope, op: &str, a
         }
         Ok(res) => res.value.context("scope returned no call reply")?.outcome,
         Err(e) => {
+            let legacy = op == bdp_protocol::reflect::REFLECT_OP && document.as_ref().is_some_and(|body|
+                body["code"] == "malformed-request" && body["detail"].as_str().is_some_and(|d|
+                    d.contains("arguments") && (d.contains("[]struct") || d.contains("array"))));
             if let Some(body) = document { print_read(&body, mode)?; }
+            if legacy {
+                return Err(be(e).context("Legacy reflection expects array arguments. Use bdp core list for primitive inventory or connect to a server with named Calls"));
+            }
             return Err(be(e));
         }
     };

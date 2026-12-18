@@ -1,0 +1,225 @@
+[
+  {
+    "source": "body.status == \"open\" && body.priority < 3",
+    "where": {
+      "kind": "all",
+      "of": [
+        {
+          "kind": "cond",
+          "condition": {
+            "kind": "compare",
+            "field": [
+              "body",
+              "status"
+            ],
+            "op": "eq",
+            "value": "open"
+          }
+        },
+        {
+          "kind": "cond",
+          "condition": {
+            "kind": "compare",
+            "field": [
+              "body",
+              "priority"
+            ],
+            "op": "lt",
+            "value": 3.0
+          }
+        }
+      ]
+    }
+  },
+  {
+    "source": "body.owner.name == \"Donna\"",
+    "where": {
+      "kind": "cond",
+      "condition": {
+        "kind": "compare",
+        "field": [
+          "body",
+          "owner",
+          "name"
+        ],
+        "op": "eq",
+        "value": "Donna"
+      }
+    }
+  },
+  {
+    "source": "metadata[\"a.b\"] == 1",
+    "where": {
+      "kind": "cond",
+      "condition": {
+        "kind": "compare",
+        "field": [
+          "metadata",
+          "a.b"
+        ],
+        "op": "eq",
+        "value": 1.0
+      }
+    }
+  },
+  {
+    "source": "\"bug\" in body.labels",
+    "where": {
+      "kind": "cond",
+      "condition": {
+        "kind": "contains",
+        "field": [
+          "body",
+          "labels"
+        ],
+        "value": "bug"
+      }
+    }
+  },
+  {
+    "source": "body.status in [\"open\",\"closed\"]",
+    "where": {
+      "kind": "cond",
+      "condition": {
+        "kind": "compare",
+        "field": [
+          "body",
+          "status"
+        ],
+        "op": "in",
+        "value": [
+          "open",
+          "closed"
+        ]
+      }
+    }
+  },
+  {
+    "source": "!has(body.owner)",
+    "where": {
+      "kind": "not",
+      "expr": {
+        "kind": "cond",
+        "condition": {
+          "kind": "has",
+          "field": [
+            "body",
+            "owner"
+          ]
+        }
+      }
+    }
+  },
+  {
+    "source": "body.owner != null",
+    "where": {
+      "kind": "cond",
+      "condition": {
+        "kind": "compare",
+        "field": [
+          "body",
+          "owner"
+        ],
+        "op": "ne",
+        "value": null
+      }
+    }
+  },
+  {
+    "source": "!(body.owner == \"Donna\")",
+    "where": {
+      "kind": "not",
+      "expr": {
+        "kind": "cond",
+        "condition": {
+          "kind": "compare",
+          "field": [
+            "body",
+            "owner"
+          ],
+          "op": "eq",
+          "value": "Donna"
+        }
+      }
+    }
+  },
+  {
+    "source": "body.priority < 3 || body.priority == 4",
+    "where": {
+      "kind": "any",
+      "of": [
+        {
+          "kind": "cond",
+          "condition": {
+            "kind": "compare",
+            "field": [
+              "body",
+              "priority"
+            ],
+            "op": "lt",
+            "value": 3.0
+          }
+        },
+        {
+          "kind": "cond",
+          "condition": {
+            "kind": "compare",
+            "field": [
+              "body",
+              "priority"
+            ],
+            "op": "eq",
+            "value": 4.0
+          }
+        }
+      ]
+    }
+  },
+  {
+    "source": "3 > body.priority",
+    "where": {
+      "kind": "cond",
+      "condition": {
+        "kind": "compare",
+        "field": [
+          "body",
+          "priority"
+        ],
+        "op": "lt",
+        "value": 3.0
+      }
+    }
+  },
+  {
+    "source": "body.labels[0] == \"bug\"",
+    "refuse": "expected a literal string"
+  },
+  {
+    "source": "body[key] == 7",
+    "refuse": "expected a literal string"
+  },
+  {
+    "source": "body.status == body.title",
+    "refuse": "field-to-field comparison has no listCondition representation"
+  },
+  {
+    "source": "body.priority + 1 > 2",
+    "refuse": "expected an envelope field path with static string keys"
+  },
+  {
+    "source": "body.priority <",
+    "refuse": "expected an expression"
+  },
+  {
+    "source": "body.status",
+    "refuse": "expected a query predicate, found ReferenceExpression"
+  },
+  {
+    "source": "body.unknownMethod()",
+    "refuse": "unsupported query call"
+  },
+  {
+    "source": "body.title == \"unfinished",
+    "refuse": "unterminated string"
+  }
+]
