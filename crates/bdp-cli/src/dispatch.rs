@@ -82,8 +82,21 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
     let discovery_mode = if output.is_none() && words.iter().take_while(|w| *w != "--").any(|w| w == "--json") {
         OutputMode::Json
     } else { mode };
-    let Some(members) = invoke(discovery_mode, &remote, bdp_protocol::reflect::REFLECT_OP, Default::default(), None).await? else {
+    let installed = remote.installed_members().await.map_err(be)?;
+    // Frozen Call requires a key. Set 1 leaves it optional, and an
+    // unsupported key must be refused even for a single safe read.
+    let legacy_keys = installed.as_ref().is_none_or(|rows| {
+        rows.as_array().into_iter().flatten().any(|m| {
+            let a = &m["body"]["packageAuthority"];
+            a["id"] == "https://pkg.gastownhall.dev/core" &&
+                a["rev"] == "71e0cc743517af5233f83bbafad309e82c92ad11"
+        })
+    });
+    let members = if let Some(rows) = installed { rows } else {
+        let Some(members) = invoke(discovery_mode, &remote, bdp_protocol::reflect::REFLECT_OP, Default::default(), None, true).await? else {
         return Ok(None);
+        };
+        members
     };
     if !surface && words == ["reflect"] {
         print_read(&members, mode)?;
@@ -156,7 +169,7 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
             let target = serde_json::from_value(target.clone()).map_err(|_| Refusal("expected a resource reference".into()))?;
             let value = remote.show_document(target, arguments.get("select")).await.map_err(be)?;
             print_read(&value, mode)?;
-        } else if let Some(value) = invoke(mode, &remote, &call.address, arguments, principal.as_deref()).await? {
+        } else if let Some(value) = invoke(mode, &remote, &call.address, arguments, principal.as_deref(), legacy_keys).await? {
             if let Some(m) = member {
                 check_success(&m["body"]["signature"]["success"], &value)?;
             }
@@ -182,8 +195,9 @@ fn print_help_text(text: &str) -> Result<()> {
 
 /// Only success projects to a value. None means cancellation was already
 /// rendered and dispatch must stop, including during the initial reflection.
-async fn invoke(mode: OutputMode, scope: &bdp_protocol::RemoteScope, op: &str, arguments: serde_json::Map<String, Value>, principal: Option<&str>) -> Result<Option<Value>> {
-    let mut req = json!({"arguments":arguments,"idempotencyKey":new_idempotency_key()});
+async fn invoke(mode: OutputMode, scope: &bdp_protocol::RemoteScope, op: &str, arguments: serde_json::Map<String, Value>, principal: Option<&str>, legacy_keys: bool) -> Result<Option<Value>> {
+    let mut req = json!({"arguments":arguments});
+    if legacy_keys { req["idempotencyKey"] = new_idempotency_key().into(); }
     if let Some(id) = principal {
         req["provenance"] = json!({"principals": [{"id": id}]});
     }

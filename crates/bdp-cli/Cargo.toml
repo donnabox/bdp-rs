@@ -22,7 +22,7 @@ path = "src/lib.rs"
 bdp-primitives = { path = "../bdp-primitives" }
 bdp-protocol = { path = "../bdp-protocol" }
 bdp-inmem = { path = "../bdp-inmem" }
-bdp-fs = { path = "../bdp-fs" }
+bdp-fs = { path = "../bdp-fs", features = ["issues"] }
 bdp-postgres = { path = "../bdp-postgres" }
 bdp-v0 = { path = "../bdp-v0" }
 clap = { version = "4", features = ["derive"] }

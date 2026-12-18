@@ -27,6 +27,8 @@ use crate::wire::{
 };
 
 pub struct RemoteScope {
+    inventories: (bool,bool),
+    optional_key: bool,
     /// The scope's base, scheme and all — `https://host[:port][/prefix]`, no trailing slash.
     ///
     /// It was a bare `"host:port"` dialed as a raw `TcpStream`, so this client could not reach ANY
@@ -107,8 +109,8 @@ impl RemoteScope {
     pub async fn connect(target: impl Into<String>) -> Result<Self, p::BdpError> {
         let base = normalize_base(&target.into())?;
         let http = build_http_client()?;
-        let (caps, scope) = fetch_capabilities(&http, &base).await?;
-        Ok(Self { base, http, caps, scope, mirror_call_provenance: false })
+        let (caps, scope, inventories, optional_key) = fetch_capabilities(&http, &base).await?;
+        Ok(Self { optional_key, inventories, base, http, caps, scope, mirror_call_provenance: false })
     }
 
     /// Construct with a known advertisement and no discovery round-trip (tests / embedding).
@@ -122,7 +124,24 @@ impl RemoteScope {
         let raw = host.into();
         let base = normalize_base(&raw).unwrap_or(raw);
         let http = build_http_client().unwrap_or_default();
-        Self { base, http, caps, scope, mirror_call_provenance: false }
+        Self { optional_key:false, inventories:(false,false), base, http, caps, scope, mirror_call_provenance: false }
+    }
+
+    /// The legacy Call binding requires a key, even for reads.
+    pub fn accepts_unkeyed_calls(&self) -> bool { self.optional_key }
+
+    /// Get the complete installed catalog when Basis advertises operations.
+    pub async fn installed_members(&self)->Result<Option<serde_json::Value>,p::BdpError>{
+        if !self.inventories.0 { return Ok(None) }
+        let mut members=Vec::new();
+        for target in ["/-/operations","/-/types"] {
+            if target=="/-/types" && !self.inventories.1 {continue}
+            let response=self.request("GET",target,vec![("accept".into(),"application/json".into())],vec![]).await?;
+            if response.status!=200 {return Err(p::BdpError::Backend(format!("{target} returned {}",response.status)))}
+            let rows:Vec<serde_json::Value>=serde_json::from_slice(&response.body).map_err(|e|p::BdpError::Backend(format!("{target}: {e}")))?;
+            members.extend(rows);
+        }
+        Ok(Some(serde_json::Value::Array(members)))
     }
 
     async fn request(
@@ -232,7 +251,7 @@ async fn request_via(
 async fn fetch_capabilities(
     http: &reqwest::Client,
     base: &str,
-) -> Result<(Vec<p::PrimitiveCapabilities>, p::ScopeCapabilities), p::BdpError> {
+) -> Result<(Vec<p::PrimitiveCapabilities>, p::ScopeCapabilities, (bool,bool), bool), p::BdpError> {
     let resp = request_via(http, base, "GET", "/sys/capabilities", vec![], vec![]).await?;
     if resp.status != 200 {
         return Err(p::BdpError::Backend(format!("capabilities discovery failed: http {}", resp.status)));
@@ -260,6 +279,7 @@ async fn fetch_capabilities(
                 .into(),
         )
     })?;
+    let inventories=doc.basis.as_ref().map(|b|(b.get("operations").is_some_and(|v|v.is_object()),b.get("types").is_some_and(|v|v.is_object()))).unwrap_or_default();
     let primitives = match (doc.basis, doc.core) {
         (Some(mut basis), _) => {
             // Only these transports carry over. Basis list is not legacy
@@ -270,7 +290,9 @@ async fn fetch_capabilities(
         (None, Some(core)) => core,
         _ => return Err(p::BdpError::Backend("missing basis or core capabilities".into())),
     };
-    Ok((crate::wire::caps_from_wire(primitives), scope))
+    let frozen = rep.authority.as_ref().is_some_and(|a|
+        a.rev.as_deref() == Some("71e0cc743517af5233f83bbafad309e82c92ad11"));
+    Ok((crate::wire::caps_from_wire(primitives), scope, inventories, inventories.0 && !frozen))
 }
 
 fn target_for(id: &p::Id, rev: Option<&p::Rev>) -> String {

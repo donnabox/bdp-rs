@@ -87,3 +87,14 @@ Review the changes to `third_party/bdp/bdp.pin` and the vendored files
 together. The lock records byte sizes, SHA-256, Git blob IDs and a digest of
 the inventory. The offline check catches added, changed and missing files.
 Only the checkout comparison verifies correspondence with upstream.
+
+### RC6 provider and sync jobs
+
+With the split RC6 provider installed, repeat the loop above with
+`inmem fs pg`. Each backend runs 23 required discovery, declaration and
+read checks plus four keyed body replays. The versioned stores also run
+82 identity and mutation checks with exact check and trace inventories.
+The archived upstream matrix command requires one historical binary
+hash. We invoke its individual exercises on the CI binary and record the
+actual digest instead. The independent adapters job covers GitHub Issues
+and pull requests on a local double, Markdown, PostgreSQL and sync recovery.

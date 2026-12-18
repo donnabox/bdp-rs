@@ -196,6 +196,154 @@
         }
       }
     ],
+    "showIssue": [
+      {
+        "name": "number",
+        "type": {
+          "kind": "scalar",
+          "of": "integer"
+        },
+        "required": true,
+        "metadata": {
+          "extern": {
+            "cli": {
+              "positional": 0
+            }
+          }
+        }
+      }
+    ],
+    "listIssues": [
+      {
+        "name": "state",
+        "type": {
+          "kind": "scalar",
+          "of": "string"
+        },
+        "required": false,
+        "metadata": {
+          "extern": {
+            "cli": {}
+          }
+        }
+      },
+      {
+        "name": "limit",
+        "type": {
+          "kind": "scalar",
+          "of": "integer"
+        },
+        "required": false,
+        "metadata": {
+          "extern": {
+            "cli": {
+              "short": "n",
+              "default": 50
+            }
+          }
+        }
+      },
+      {
+        "name": "label",
+        "type": {
+          "kind": "scalar",
+          "of": "string"
+        },
+        "required": false,
+        "metadata": {
+          "extern": {
+            "cli": {}
+          }
+        }
+      },
+      {
+        "name": "assignee",
+        "type": {
+          "kind": "scalar",
+          "of": "string"
+        },
+        "required": false,
+        "metadata": {
+          "extern": {
+            "cli": {}
+          }
+        }
+      }
+    ],
+    "listPullRequests": [
+      {
+        "name": "state",
+        "type": {
+          "kind": "scalar",
+          "of": "string"
+        },
+        "required": false,
+        "metadata": {
+          "extern": {
+            "cli": {}
+          }
+        }
+      },
+      {
+        "name": "limit",
+        "type": {
+          "kind": "scalar",
+          "of": "integer"
+        },
+        "required": false,
+        "metadata": {
+          "extern": {
+            "cli": {
+              "short": "n",
+              "default": 50
+            }
+          }
+        }
+      },
+      {
+        "name": "label",
+        "type": {
+          "kind": "scalar",
+          "of": "string"
+        },
+        "required": false,
+        "metadata": {
+          "extern": {
+            "cli": {}
+          }
+        }
+      },
+      {
+        "name": "assignee",
+        "type": {
+          "kind": "scalar",
+          "of": "string"
+        },
+        "required": false,
+        "metadata": {
+          "extern": {
+            "cli": {}
+          }
+        }
+      }
+    ],
+    "getPullRequest": [
+      {
+        "name": "number",
+        "type": {
+          "kind": "scalar",
+          "of": "integer"
+        },
+        "required": true,
+        "metadata": {
+          "extern": {
+            "cli": {
+              "positional": 0
+            }
+          }
+        }
+      }
+    ],
     "status": [],
     "state": [
       {

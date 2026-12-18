@@ -21,6 +21,7 @@ const PAGE: u32 = 500;
 pub struct Ctx<'a, S: BdpScope> {
     pub scope: &'a S,
     pub base: &'a str,
+    pub intrinsics: Option<&'a [Value]>,
 }
 
 /// A `ref<any>` argument: a bare id string, or a `ResourceRef` object.
@@ -173,14 +174,23 @@ impl<S: BdpScope> Ctx<'_, S> {
     }
 
     /// The resources `where` selects.
-    async fn select_where(&self, where_: &Option<Value>) -> Result<Vec<Value>, Fault> {
+    pub(super) async fn select_where(&self, where_: &Option<Value>) -> Result<Vec<Value>, Fault> {
         let expr = match where_ {
             None | Some(Value::Null) => None,
             Some(v) => Some(QueryExpr::parse(v, "where")?),
         };
         let pushdown = expr.as_ref().map(QueryExpr::pushdown).unwrap_or_default();
-        let types = super::cond::Hierarchy::of(&self.scope.types());
+        let types = super::cond::Hierarchy::of(&self.scope.types())
+            .with_catalog(self.intrinsics.unwrap_or_default());
         let mut docs = self.scan(&pushdown).await?;
+        if let Some(intrinsics) = self.intrinsics {
+            // Match Protocol list ownership of sys/ and evaluate the complete
+            // predicate on both sources before ordering, limits or projection.
+            docs.retain(|row| !row["id"]["id"].as_str().is_some_and(|id| id.starts_with("sys/")));
+            docs.extend_from_slice(intrinsics);
+            docs.sort_by(|a,b| a["id"]["id"].as_str().cmp(&b["id"]["id"].as_str()));
+            docs.dedup_by(|a,b| a["id"]["id"] == b["id"]["id"]);
+        }
         if let Some(e) = &expr {
             let mut kept = Vec::with_capacity(docs.len());
             for d in docs {
@@ -193,7 +203,7 @@ impl<S: BdpScope> Ctx<'_, S> {
         Ok(docs)
     }
 
-    pub async fn show(&self, a: args::Show) -> Result<Value, Fault> {
+    pub async fn show(&self, a: args::Show, mut catalog:Option<crate::reflect::Catalog>) -> Result<Value, Fault> {
         let sel = self.selector(&a.select)?;
         // `current` is issue meaning (asdesired, Still open item 7): only a scope that hosts the
         // issue package answers it, and this binding hosts none.
@@ -202,7 +212,7 @@ impl<S: BdpScope> Ctx<'_, S> {
         }
         let mut found = Vec::new();
         let mut missing = Vec::new();
-        let mut catalog = None;
+
         for given in a.refs.unwrap_or_default() {
             let mut r = rid(&given, "refs")?;
             if let Some(rev) = &a.as_of {
@@ -413,6 +423,15 @@ impl<S: BdpScope> Ctx<'_, S> {
                     continue;
                 }
             };
+            if dry && self.scope.primary_resource_type().is_some() {
+                let guards=p::Guards{if_revision:a.if_revision.as_deref().map(|s|p::Rev(s.into())),precondition:precondition.clone(),..Default::default()};
+                let result=self.scope.core_write(Some(&r),true,false,&guards,|_|Ok(p::Write::Delete{target:r.clone(),guards:guards.clone()})).await;
+                out.push(match result {
+                    Ok(_) => json!({"ref":given,"status":"would-delete","retired":[current["id"]]}),
+                    Err(e) => json!({"ref":given,"status":"blocked","reason":problem(&e)["code"]}),
+                });
+                continue;
+            }
             if dry {
                 let rev_ok = a.if_revision.as_deref().is_none_or(|want| current["id"]["rev"].as_str() == Some(want));
                 let pre_ok = match &precondition {

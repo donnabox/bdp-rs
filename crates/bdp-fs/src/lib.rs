@@ -28,6 +28,10 @@ use bdp_primitives::*;
 mod filter;
 mod git;
 pub use git::GitScope;
+#[cfg(feature = "issues")]
+mod issues;
+#[cfg(feature = "issues")]
+pub use issues::MarkdownIssues;
 mod markdown;
 mod store;
 mod util;

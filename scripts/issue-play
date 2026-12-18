@@ -1,0 +1,130 @@
+#!/usr/bin/env python3
+"""Start the private PostgreSQL ↔ Markdown playground and enter its bdp shell."""
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import subprocess as sp
+import sys
+import tempfile
+from contextlib import ExitStack
+from urllib.request import urlopen
+
+root = Path(__file__).resolve().parents[1]
+files = Path(sys.argv[1] if len(sys.argv) > 1 else root / "issues").resolve()
+bin_dir = root / "target/debug"
+examples = bin_dir / "examples"
+
+
+def stop(proc):
+    if proc.poll() is None:
+        proc.terminate()
+    try:
+        proc.wait(timeout=5)
+    except sp.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+
+
+def main():
+    os.umask(0o077)
+    os.environ.pop("BDP_SCOPE", None)
+    os.environ.setdefault("BDP_RC6", "1")
+    os.environ["PATH"] = f"{bin_dir}:/opt/homebrew/opt/postgresql@17/bin:" + os.environ["PATH"]
+    for package, args in [("bdp-cli", []), ("bdp-sync", ["--example", "postgres", "--example", "sync"])]:
+        sp.run(["cargo", "build", "--quiet", "--locked", "-p", package, *args], cwd=root, check=True)
+
+    state = files / ".bdp-sync"
+    if state.is_symlink() or (state / "play").is_symlink():
+        sys.exit("Expected a private local state directory")
+    play = state / "play"
+    play.mkdir(parents=True, exist_ok=True)
+    db, journal = play / "postgres", play / "pairs"
+    with ExitStack() as stack:
+        lock = stack.enter_context((play / "lock").open("a"))
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            sys.exit("This playground is already running.")
+        first = not db.exists()
+        if first != (not journal.exists()) or (not first and not (state / "scope").is_file()):
+            sys.exit("Incomplete playground state. Restore the original stores and pairing journal.")
+        socket = stack.enter_context(tempfile.TemporaryDirectory(dir="/tmp"))
+        if first:
+            sp.run(["initdb", "-D", db, "-U", "fixture", "-A", "trust", "-E", "UTF8",
+                    "--locale=C"], check=True, stdout=sp.DEVNULL)
+        ctl = ["pg_ctl", "-D", db, "-w", "-s"]
+        sp.run(ctl + ["-l", play / "postgres.log", "-o", f"-k {socket} -h ''", "start"], check=True)
+        stack.callback(sp.run, ctl + ["stop", "-m", "fast"], check=True)
+
+        def service(cmd, stream):
+            proc = sp.Popen(cmd, text=True, start_new_session=True, **{stream: sp.PIPE})
+            stack.callback(stop, proc)
+            pipe = getattr(proc, stream)
+            line = pipe.readline()
+            match = re.search(r"http://127.0.0.1:(\d+)", line)
+            if not match:
+                sys.exit("Service startup failed. " + line)
+            return proc, match[0], match[1]
+
+        md, markdown, mp = service(["bdp", "--scope", f"rust:issues:{files}", "serve",
+                                     "--bind", "127.0.0.1:0"], "stderr")
+        pg, postgres, pp = service([examples / "postgres", socket] + (["--init"] if first else []), "stdout")
+
+        def scope(url):
+            with urlopen(url + "/", timeout=5) as reply:
+                return json.load(reply)["scope"]
+
+        bridge = [examples / "sync", journal, pp, scope(postgres), mp, scope(markdown),
+                  "local-play", "--single-writer"]
+
+        def sync(*flags):
+            if md.poll() is not None or pg.poll() is not None:
+                sys.exit("An Issue service stopped.")
+            return int(sp.check_output(bridge + list(flags), timeout=60))
+
+        writes = sync("--init" if first else "--full")
+        issue = dict(kind="is-type", type=dict(type="issue/issue"), match="exact")
+        os.environ.update(ISSUE_FILTER=json.dumps([issue]), ISSUE_QUERY=json.dumps(dict(kind="cond", condition=issue)),
+                          BDP_HOME=socket, PG_ISSUES=postgres, MD_ISSUES=markdown,
+                          ISSUES_DIR=str(files), PS1="issue-play % ")
+        sp.run(["bdp", "connect", postgres], check=True)
+        print(f"""
+PostgreSQL  {postgres}  (connected)
+Markdown    {markdown}  {files}
+First pass  {writes} writes. Sync runs every 2 seconds. Edit one side at a time.
+
+  bdp create --body '{{"title":"Hello","description":"# First issue"}}'
+  bdp list --where "$ISSUE_FILTER"
+  bdp search Hello
+  bdp count --where "$ISSUE_QUERY"
+  bdp show 1
+  bdp update 1 --body '{{"kind":"merge","value":{{"status":"closed"}}}}'
+  bdp --scope "$MD_ISSUES" list --where "$ISSUE_FILTER"
+
+Unfiltered list and count include system resources.
+Use the ID returned by create. Close paired issues to sync their status.
+Deleting a paired issue stops sync for manual reconciliation.
+
+Type exit to sync once more and stop both stores.
+""", flush=True)
+        shell = sp.Popen(["/bin/zsh", "-f"], cwd=files)
+        stack.callback(stop, shell)
+        while True:
+            try:
+                shell.wait(timeout=2)
+            except sp.TimeoutExpired:
+                sync()
+                continue
+            sync("--full")
+            return shell.returncode
+
+
+if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    try:
+        sys.exit(main())
+    except (sp.SubprocessError, OSError) as error:
+        sys.exit(f"Playground stopped. {error}")

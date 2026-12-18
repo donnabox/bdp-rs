@@ -3,7 +3,7 @@
 //!
 //! Copied from `bdp-fs`'s `filter.rs` (2026-12-13), which evaluates the same grammar over the same
 //! document; the two should become one function in `bdp-primitives`. Here a regex is evaluated
-//! as unsupported, and `is-type` compares the authority id only.
+//! as unsupported, and installed type predicates use the reflected ancestor chain.
 
 use std::cmp::Ordering;
 
@@ -142,33 +142,47 @@ fn contains(field: Option<&Value>, needle: &Value) -> bool {
     }
 }
 
-/// Match the resource's type against a `TypeRef`: its authority when the reference names one, then
-/// its type path. Mirrors pg and inmem so the three backends cannot diverge.
-/// core.lumen#listCondition `isType`: IS-A reads the resource type's frozen `supertypes` — the
-/// type is the leaf or one of them — NOT a type-path prefix scan. A bare type matches under any
-/// authority, except that an ad-hoc resource never matches a reserved core type path.
+/// A qualified match is against the identity of the matched ancestor, which
+/// may belong to a different package than the leaf.
 fn is_type(doc: &Value, want: &TypeRef, mode: TypeMatch, types: &Hierarchy) -> bool {
     let Some(path) = doc.get("type").and_then(Value::as_str) else { return false };
-    let authority = doc.get("authority").filter(|a| !a.is_null());
-    let same_authority = want.authority.as_ref().is_none_or(|w| {
-        authority.is_some_and(|a| a.get("id").and_then(Value::as_str) == Some(w.id.0.as_ref()))
-    });
-    let want_path = want.r#type.0.as_str();
-    let ty = match mode {
-        TypeMatch::Exact => path == want_path,
-        TypeMatch::IsA => {
-            (authority.is_some() || ad_hoc_can_be_a(want_path))
-                && (path == want_path || types.supertypes(path).iter().any(|s| s == want_path))
-        }
+    let authority = &doc["authority"];
+    let wanted = want.authority.as_ref().map(crate::wire::WireResourceId::from_authority);
+    let matches = |name: &str, auth: &Value| {
+        name == want.r#type.0 && wanted.as_ref().is_none_or(|w| {
+            auth["id"] == w.id && auth["scope"].as_str() == w.scope.as_deref()
+                && w.rev.as_ref().is_none_or(|rev| auth["rev"] == *rev)
+        })
     };
-    same_authority && ty
+    if mode == TypeMatch::Exact {
+        return matches(path, authority);
+    }
+    if authority.is_null() && !ad_hoc_can_be_a(&want.r#type.0) {
+        return false;
+    }
+    if matches(path, authority) {
+        return true;
+    }
+    if let Some((_, chain)) = types.installed.get(path).and_then(|entries| {
+        entries.iter().find(|(owner, _)| owner == authority)
+    }) {
+        return chain.iter().any(|parent| {
+            parent["type"].as_str().is_some_and(|name| matches(name, &parent["authority"]))
+        });
+    }
+    // A same-named declaration from another authority grants no ancestry.
+    if !authority.is_null() && types.installed.contains_key(path) {
+        return false;
+    }
+    // Legacy declarations and the local unqualified issue fixture use wire paths.
+    types.supertypes(path).iter().any(|name| matches(name, authority))
 }
 
-/// Each type path the scope hosts, and its supertypes nearest first — from the scope's declared
-/// types (`BdpScope::types`), each `refines` followed upward. Paths are wire type paths: Core §2.1
-/// kebab-cases each segment of a declared name (`issue/Task` is `issue/task`).
 #[derive(Debug, Default, Clone)]
-pub struct Hierarchy(std::collections::HashMap<String, Vec<String>>);
+pub struct Hierarchy {
+    paths: std::collections::HashMap<String, Vec<String>>,
+    installed: std::collections::HashMap<String, Vec<(Value, Vec<Value>)>>,
+}
 
 /// A declared type name as its wire type path: each segment kebab-cased (Core §2.1).
 pub fn wire_path(declared: &str) -> String {
@@ -216,11 +230,22 @@ impl Hierarchy {
             }
             out.insert(path, chain);
         }
-        Hierarchy(out)
+        Hierarchy { paths: out, ..Default::default() }
+    }
+
+    pub fn with_catalog(mut self, rows: &[Value]) -> Self {
+        for row in rows.iter().filter(|r| r["type"] == "BeadType") {
+            let body = &row["body"];
+            if let (Some(name), Some(chain)) = (body["memberName"].as_str(), body["supertypes"].as_array()) {
+                self.installed.entry(name.to_owned()).or_default()
+                    .push((body["packageAuthority"].clone(), chain.clone()));
+            }
+        }
+        self
     }
 
     pub fn supertypes(&self, path: &str) -> &[String] {
-        self.0.get(path).map(Vec::as_slice).unwrap_or(&[])
+        self.paths.get(path).map(Vec::as_slice).unwrap_or(&[])
     }
 }
 

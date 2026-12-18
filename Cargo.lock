@@ -233,9 +233,11 @@ dependencies = [
  "base64 0.23.1",
  "bdp-jsonpatch",
  "bdp-primitives",
+ "bdp-sync",
  "bytes",
  "serde",
  "serde_json",
+ "serde_yaml",
  "time",
  "uuid",
 ]
@@ -306,6 +308,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "bdp-sync"
+version = "0.0.0"
+dependencies = [
+ "bdp-jsonpatch",
+ "bdp-primitives",
+ "bdp-protocol",
+ "jsonschema",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "time",
+ "tokio",
+ "tokio-postgres",
+ "uuid",
+]
+
+[[package]]
 name = "bdp-terminus"
 version = "0.0.0"
 dependencies = [
@@ -324,6 +343,9 @@ dependencies = [
  "bdp-inmem",
  "bdp-primitives",
  "bdp-protocol",
+ "bdp-sync",
+ "futures-util",
+ "jsonschema",
  "reqwest",
  "serde_json",
  "time",

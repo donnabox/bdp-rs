@@ -271,3 +271,5 @@ Protocol faults in the 4xx range exit `4`. Other failures exit `5`. Today `apply
 - Projected commands accept `--json` and `--long` for the full JSON value
   when those names are free. An operation's own flags take precedence.
   Use `--output-mode json` for the global spelling.
+
+For a file per issue, see [Markdown Issue sync](../../docs/markdown-issues.md) and the `rust:issues:<directory>` backend.
