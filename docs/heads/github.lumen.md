@@ -1,4 +1,4 @@
-# GitHub Issues · one repository
+# GitHub repository · issues and pull requests
 
 A connection fixes the repository owner and name. GitHub allocates one
 number sequence for issues and pull requests in that repository. That
@@ -39,6 +39,20 @@ module github {
   }
 
   fn getIssue(issue_number: integer) -> Issue | PullRequest
+  fn showIssue(number: integer) -> Issue
+  fn listIssues(state?: string, limit?: integer, label?: string, assignee?: string) -> IssuePage
+  fn listPullRequests(state?: string, limit?: integer, label?: string, assignee?: string) -> PullRequestPage
+  fn getPullRequest(number: integer) -> PullRequestDetail
+
+  type PullRequestPage = { items: [{ id: { id: string }, type: string, body: PullRequest }] }
+  type PullRequestDetail = {
+    number: integer,
+    title: string,
+    state: string,
+    merged: bool,
+    head: { ref: string, sha: string },
+    base: { ref: string, sha: string },
+  }
 
   fn status() -> StatusSummary
   fn state(id: string, dimension?: string) -> string | number | null
@@ -65,19 +79,55 @@ module github {
 }
 ```
 
-## getIssue
+## Try the read-only repository provider
 
-`bdp get-issue 885` invokes `sys/packages/github/getIssue` with a positive
-integer. It reads `GET /repos/{owner}/{repo}/issues/{issue_number}` and
-returns the REST body. A closed issue is still readable by number.
-`bdp show 885` returns the same body inside a BDP resource.
+Build both binaries from the repository root. An explicit owner and repository
+select the RC6 surface. The service binds only to loopback and requests
+public GitHub data without credentials.
+
+```sh
+cargo build --locked -p bdp-cli
+cargo build --locked -p bdp-trackers --example tracker
+target/debug/examples/tracker github gastownhall/bdp 47352
+```
+
+In another terminal in this checkout, define a helper for this endpoint.
+It leaves your default connection alone.
+
+```sh
+repo_bdp() { target/debug/bdp --scope http://127.0.0.1:47352 "$@"; }
+repo_bdp github --help
+repo_bdp github issue list --state open --limit 5
+repo_bdp github issue show 988
+repo_bdp github pr list --state closed --limit 5
+repo_bdp github pr show 987 --json
+repo_bdp show 987
+```
+
+The two lists accept `--state open|closed|all` (default `all`), `--label`,
+`--assignee` and `--limit` (default 50, zero for all). They filter each page
+of the shared repository inventory before applying the limit. A failed page
+fails the request. Large scans can exhaust GitHub's anonymous rate limit.
+
+`github pr show` reads native details from the repository's pulls endpoint,
+including head and base refs, draft and merge information when present.
+A fork head is allowed. The base repository and number must match.
+`github issue show` only accepts an issue number. The existing
+`github get-issue` reads either kind through the issues endpoint.
 
 ## List and count
 
-`GET /repos/{owner}/{repo}/issues` lists open rows. The adapter follows
-the next page in the Link header. The binding composes `stdlib/list` and
-`stdlib/count` over these rows. Counts include open pull requests.
-A list limit bounds the output page and can still require several requests.
+`bdp show NUMBER` returns the summary as a typed resource. Core list and
+Stdlib query, search and count include both kinds and visible system
+resources. To count only PRs, use an exact type predicate.
+
+```sh
+repo_bdp count --where '{"kind":"cond","condition":{"kind":"is-type","type":{"type":"github/pull-request"},"match":"exact"}}'
+```
+
+Issue sync is a separate, restricted writer. It excludes pull requests from
+sync and refuses to update them. Run `python3 scripts/check-github-repository.py`
+for a local replay without credentials or live traffic.
 
 ## Issue operations
 
@@ -106,7 +156,7 @@ current state. Its optional second argument selects a dimension such as
 These endpoints cannot modify tracker data. A missing source capability
 is omitted from discovery. Collection reads follow the provider's cursors.
 
-Issue collection commands scan open issues only, excluding pull requests.
+Issue workflow commands exclude pull requests. Ready and blocked select open issues.
 Readiness uses GitHub's open blocker count. `state ID` also accepts
 `stateReason`. Comments are issue comments, excluding review threads.
 Dependencies and children are restricted to this repository.

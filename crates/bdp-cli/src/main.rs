@@ -22,7 +22,7 @@ use bdp_protocol::wire;
 struct Cli {
     /// The target scope, by URI. ONE flag for any scope: an HTTP(S) service by URL
     /// (`http(s)://host[/prefix]`), or a local backend driven in-process by the `rust:` scheme
-    /// (`rust:inmem:` | `rust:git:<repo>` | `rust:fs:<path>` | `rust:pg[:<conn>]`). The two are isomorphic — the same
+    /// (`rust:inmem:` | `rust:git:<repo>` | `rust:issues:<directory>` | `rust:fs:<path>` | `rust:pg[:<conn>]`). The two are isomorphic — the same
     /// `BdpScope` trait, the same answers — so the scheme is the only thing that differs. BDP
     /// addresses scopes, not transports; a served scope and a local one are both scopes.
     #[arg(long, global = true)]
@@ -161,6 +161,7 @@ async fn run_connect(mode: OutputMode, url: Option<String>, show: bool, clear: b
     let (ops, scope) = match &backend {
         Backend::InMem(s) => (s.capabilities().len(), s.scope_capabilities()),
         Backend::Git(s) => (s.capabilities().len(), s.scope_capabilities()),
+        Backend::Issues(s) => (s.capabilities().len(), s.scope_capabilities()),
         Backend::Fs(s) => (s.capabilities().len(), s.scope_capabilities()),
         Backend::Pg(s) => (s.capabilities().len(), s.scope_capabilities()),
         Backend::Remote(s) => (s.capabilities().len(), s.scope_capabilities()),
@@ -231,7 +232,7 @@ enum Cmd {
     /// non-BDP URL fails HERE, once, rather than on every later command.
     Connect {
         /// The scope URI: a service (`https://host[/prefix]`) or a local backend
-        /// (`rust:inmem:` | `rust:git:<repo>` | `rust:fs:<path>` | `rust:pg[:<conn>]`).
+        /// (`rust:inmem:` | `rust:git:<repo>` | `rust:issues:<directory>` | `rust:fs:<path>` | `rust:pg[:<conn>]`).
         uri: Option<String>,
         /// Print the remembered scope instead of setting one. (`bdp connect` with no argument
         /// does the same — §1.)
@@ -248,9 +249,12 @@ enum Cmd {
     /// the two front ends being one trait is the claim this binary demonstrates. Flagged as a
     /// surface question rather than silently settled.
     Serve {
-        /// Use the opt-in installed Core profile (PostgreSQL or filesystem).
+        /// Use the installed Core profile for a local provider.
         #[arg(long)]
         rc51: bool,
+        /// Use installed Core and Stdlib from the RC6 nine-operation engineering cut.
+        #[arg(long, conflicts_with="rc51")]
+        rc6: bool,
         /// The socket to listen on.
         #[arg(long, default_value = "127.0.0.1:8080")]
         bind: String,
@@ -495,6 +499,7 @@ enum AliasCmd {
 enum Backend {
     InMem(bdp_inmem::InMemScope),
     Git(bdp_fs::GitScope),
+    Issues(bdp_fs::MarkdownIssues),
     Fs(bdp_fs::FsScope),
     Pg(bdp_postgres::PgScope),
     Remote(bdp_protocol::RemoteScope),
@@ -519,6 +524,10 @@ async fn open_store(spec: &str) -> Result<Backend> {
     match kind {
         "inmem" => Ok(Backend::InMem(bdp_inmem::InMemScope::new(rest.unwrap_or("bdp")))),
         "git" => Ok(Backend::Git(bdp_fs::GitScope::open(PathBuf::from(rest.unwrap_or("."))).map_err(be)?)),
+        "issues" => {
+            let path = rest.filter(|p| !p.is_empty()).ok_or_else(|| anyhow!("rust:issues: requires a directory"))?;
+            Ok(Backend::Issues(bdp_fs::MarkdownIssues::open(PathBuf::from(path)).map_err(be)?))
+        }
         "fs" => {
             let path = rest.unwrap_or("./bdp-store");
             Ok(Backend::Fs(bdp_fs::FsScope::open(PathBuf::from(path), p::Scope::This).map_err(be)?))
@@ -540,7 +549,7 @@ async fn open_store(spec: &str) -> Result<Backend> {
             Ok(Backend::V0(bdp_v0::V0Scope::new(url).map_err(be)?))
         }
         other => Err(anyhow!(
-            "unknown backend '{other}' (expected rust:inmem: | rust:git:<repo>` | `rust:fs:<path> | rust:pg[:<conn>] \
+            "unknown backend '{other}' (expected rust:inmem: | rust:git:<repo> | rust:issues:<directory> | rust:fs:<path> | rust:pg[:<conn>] \
              | rust:v0:<bd-serve-url> for a local store, or http(s)://<host> for a service)"
         )),
     }
@@ -599,34 +608,65 @@ async fn run() -> Result<()> {
     }
     let target = resolve_target(&cli.scope, &cli.store);
     let backend = open_store(&target).await?;
-    if let Cmd::Serve { bind, base_url, rc51 } = cli.cmd {
-        if rc51 && !matches!(backend,Backend::Fs(_)|Backend::Pg(_)) {anyhow::bail!("--rc51 requires a filesystem or PostgreSQL store")}
+    if let Cmd::Serve { bind, base_url, rc51, rc6 } = cli.cmd {
+        let rc6 = rc6 || std::env::var("BDP_RC6").as_deref()==Ok("1");
+        if std::env::var("BDP_RC6_FIXTURE").is_ok() && !matches!(backend, Backend::InMem(_)) {
+            anyhow::bail!("RC6 fixtures require an isolated in-memory store");
+        }
+        if rc6 && matches!(backend, Backend::V0(_)) { anyhow::bail!("v0 does not offer a Set 1 inventory") }
+        if (rc51 || rc6) && matches!(backend, Backend::Remote(_)) { anyhow::bail!("a remote scope controls its own installed profile") }
         let base = base_url.as_deref();
         return match backend {
-            Backend::InMem(s) => serve(s, &bind, base, rc51).await,
-            Backend::Git(s) => serve(s, &bind, base, rc51).await,
-            Backend::Fs(s) => serve(s, &bind, base, rc51).await,
-            Backend::Pg(s) => serve(s, &bind, base, rc51).await,
+            Backend::InMem(s) => {
+                let fixture = std::env::var("BDP_RC6_FIXTURE").unwrap_or_default();
+                let s = match fixture.as_str() {
+                    "" => s,
+                    "issues" if rc6 => s.with_types(issue_fixture()),
+                    "empty" if rc6 => s,
+                    _ => anyhow::bail!("expected --rc6 with fixture issues or empty"),
+                };
+                serve(s, &bind, base, rc51, rc6).await
+            },
+            Backend::Git(s) => serve(s, &bind, base, rc51, rc6).await,
+            Backend::Issues(s) => serve(s, &bind, base, true, rc6).await,
+            Backend::Fs(s) => serve(s, &bind, base, rc51, rc6).await,
+            Backend::Pg(s) => serve(s, &bind, base, rc51, rc6).await,
             // Serving a remote store makes this a proxy. It works — `RemoteScope` is a `BdpScope`
             // like any other — and the grid's Mixed column is exactly that shape.
-            Backend::Remote(s) => serve(s, &bind, base, rc51).await,
-            Backend::V0(s) => serve(s, &bind, base, rc51).await,
+            Backend::Remote(s) => serve(s, &bind, base, rc51, rc6).await,
+            Backend::V0(s) => serve(s, &bind, base, rc51, rc6).await,
         };
     }
     // Dispatch is generic over the trait — one command implementation, any backend, local or
     // remote. That a `remote:` target needs no special case here is the whole "drop-in over the
     // same trait" claim, demonstrated rather than asserted.
+    let auto_key = !matches!(&backend, Backend::Remote(s) if s.accepts_unkeyed_calls());
     match backend {
-        Backend::InMem(s) => run_cmd(&s, cli.cmd, &target, cli.output_mode).await,
-        Backend::Git(s) => run_cmd(&s, cli.cmd, &target, cli.output_mode).await,
-        Backend::Fs(s) => run_cmd(&s, cli.cmd, &target, cli.output_mode).await,
-        Backend::Pg(s) => run_cmd(&s, cli.cmd, &target, cli.output_mode).await,
-        Backend::Remote(s) => run_cmd(&s, cli.cmd, &target, cli.output_mode).await,
-        Backend::V0(s) => run_cmd(&s, cli.cmd, &target, cli.output_mode).await,
+        Backend::InMem(s) => run_cmd(&s, cli.cmd, &target, cli.output_mode, auto_key).await,
+        Backend::Git(s) => run_cmd(&s, cli.cmd, &target, cli.output_mode, auto_key).await,
+        Backend::Issues(s) => run_cmd(&s, cli.cmd, &target, cli.output_mode, auto_key).await,
+        Backend::Fs(s) => run_cmd(&s, cli.cmd, &target, cli.output_mode, auto_key).await,
+        Backend::Pg(s) => run_cmd(&s, cli.cmd, &target, cli.output_mode, auto_key).await,
+        Backend::Remote(s) => run_cmd(&s, cli.cmd, &target, cli.output_mode, auto_key).await,
+        Backend::V0(s) => run_cmd(&s, cli.cmd, &target, cli.output_mode, auto_key).await,
     }
 }
 
-async fn serve<S: BdpScope>(scope: S, bind: &str, base_url: Option<&str>, rc51: bool) -> Result<()> {
+// Synthetic declarations restricted to the disposable parity fixture.
+fn issue_fixture() -> Vec<p::TypeDecl> {
+    ["issue","task"].into_iter().map(|name| p::TypeDecl {
+        address: Some(format!("sys/packages/issue/{name}")),
+        package_authority: Some(p::ResourceId::head(p::Scope::Web, p::Id("urn:bdp:fixture:issue".into()))),
+        member_name: format!("issue/{name}"),
+        about: Some("Local Issue parity fixture".into()),
+        is_abstract: Some(false),
+        refines: (name=="task").then(||p::RawJson(r#"{"type":"issue/issue"}"#.into())),
+        body_schema: p::RawJson(r#"{"kind":"record","open":true,"properties":[]}"#.into()),
+        metadata: None,
+    }).collect()
+}
+
+async fn serve<S: BdpScope>(scope: S, bind: &str, base_url: Option<&str>, rc51: bool, rc6: bool) -> Result<()> {
     let listener = tokio::net::TcpListener::bind(bind)
         .await
         .with_context(|| format!("binding {bind}"))?;
@@ -637,7 +677,9 @@ async fn serve<S: BdpScope>(scope: S, bind: &str, base_url: Option<&str>, rc51: 
     // stderr, so stdout stays machine-readable for anything piping this process.
     eprintln!("serving BDP {} on http://{addr} (advertising {base})", bdp_protocol::server::BDP_VERSION);
     eprintln!("  discovery: GET {base}/  ·  capabilities: GET {base}/sys/capabilities");
-    bdp_protocol::Server::new(scope).with_rc51(rc51)
+    bdp_protocol::Server::new(scope).with_standard_packages().with_rc51(rc51).with_rc6(rc6)
+        .with_discovery_experiment(rc6 && std::env::var("BDP_EXPERIMENTAL_DISCOVERY").as_deref()==Ok("1"),
+            rc6 && std::env::var("BDP_RC6_FIXTURE").as_deref()==Ok("empty"))
         .with_public_base(base)
         .serve(listener)
         .await
@@ -649,7 +691,7 @@ async fn serve<S: BdpScope>(scope: S, bind: &str, base_url: Option<&str>, rc51: 
 
 /// `store` is the `--store` string, needed only by `export`: `ExportBegin.scope` is an absolute
 /// HTTP URL, and for a `remote:` store that URL is the address being driven.
-async fn run_cmd<S: BdpScope>(scope: &S, cmd: Cmd, store: &str, mode: OutputMode) -> Result<()> {
+async fn run_cmd<S: BdpScope>(scope: &S, cmd: Cmd, store: &str, mode: OutputMode, auto_key: bool) -> Result<()> {
     match cmd {
         // Both are handled in `main` before a store is opened; named rather than wildcarded so
         // that adding a variant fails to compile instead of falling into a catch-all.
@@ -939,13 +981,13 @@ async fn run_cmd<S: BdpScope>(scope: &S, cmd: Cmd, store: &str, mode: OutputMode
         }
         Cmd::Call { operation, args, json_args, principal, idempotency_key } => {
             let arguments = call_arguments(&args, &json_args)?;
-            let key = idempotency_key.unwrap_or_else(new_idempotency_key);
+            let key = idempotency_key.or_else(|| auto_key.then(new_idempotency_key));
             // Shaped from core.lumen#Request's declared members, and exercised end-to-end by the
             // `EchoScope`, which echoes the exact `Request` the binding delivered (tests/call.rs).
             let mut req = serde_json::json!({
                 "arguments": arguments,
-                "idempotencyKey": key,
             });
+            if let Some(key) = key { req["idempotencyKey"] = key.into(); }
             if let Some(who) = &principal {
                 // The caller's part ONLY. `basis`, `committedAt` and `inception` are the service's
                 // and are not sent: core is explicit that a caller cannot supply `basis`.
@@ -1772,7 +1814,7 @@ fn render_text(v: &serde_json::Value) -> String {
             for (kind, label) in [("beadtype", "BeadType"), ("operation", "Operation")] {
                 for row in rows.iter().filter(|r| match kind {
                     "beadtype" => r["type"].as_str().is_some_and(bdp_cli::project::is_bead_type),
-                    _ => r["type"] == kind,
+                    _ => matches!(r["type"].as_str(), Some("operation" | "package/Operation" | "Operation")),
                 }) {
                     let body = &row["body"];
                     let name = row["id"]["id"].as_str().unwrap_or_else(|| body["memberName"].as_str().unwrap());

@@ -6,7 +6,7 @@ use crate::{
 use bdp_primitives::{
     self as p, BdpError as Error, BdpScope, Guards, Id, RequestedId, ResourceId, Write,
 };
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::{collections::BTreeMap, sync::OnceLock};
 type Result<T> = std::result::Result<T, Error>;
 fn invalid(detail: impl ToString) -> Error {
@@ -90,7 +90,8 @@ pub(super) fn installed(scope: &impl BdpScope, name: &str) -> bool {
     match name {
         "show" => true,
         "list" => stdlib::supported("stdlib/list", &scope.capabilities()),
-        "create" | "update" | "delete" => scope.supports_core_write(),
+        "create" | "update" => scope.supports_core_write() || scope.external_core_writer(),
+        "delete" => scope.supports_core_write(),
         _ => false,
     }
 }
@@ -103,6 +104,60 @@ pub(super) fn operations(scope: &impl BdpScope) -> Vec<p::OperationDecl> {
             .filter(|op| installed(scope, &op.member_name))
             .cloned(),
     );
+    {
+        let kind = scope.primary_resource_type();
+        for op in ops
+            .iter_mut()
+            .filter(|op| op.call_address().starts_with(PREFIX))
+        {
+            op.metadata = Some(raw(
+                &json!({"extern":{"cli":{"mount":"","aliases":[format!("core/{}",op.member_name)]}}}),
+            ));
+            for param in &mut op.parameters {
+                let meta = match param.name.as_str() {
+                    "target" => {
+                        json!({"lumen":{"type":"ResourceRef"},"extern":{"cli":{"positional":0,"flag":"target"}}})
+                    }
+                    "type" if op.member_name == "create" && kind.is_some() => {
+                        json!({"lumen":{"type":"PathString"},"extern":{"cli":{"default":kind}}})
+                    }
+                    "type" => json!({"lumen":{"type":"PathString"}}),
+                    "dryRun" | "cascade" | "upsert" => json!({"lumen":{"type":"bool"}}),
+                    "ifRevision" => json!({"lumen":{"type":"Rev"}}),
+                    _ => continue,
+                };
+                param.metadata = Some(raw(&meta));
+            }
+        }
+    }
+    {
+        for mut member in crate::standard::stdlib_members() {
+            let Some(name) = member.member_name.strip_prefix("stdlib/") else {
+                continue;
+            };
+            if !stdlib::supported(&member.member_name, &scope.capabilities())
+                || ops
+                    .iter()
+                    .any(|d| d.call_address() == member.call_address())
+            {
+                continue;
+            }
+            member.parameters.retain(|p| p.name != "scope");
+            if member.response_format.is_none(){
+                member.metadata = Some(raw(&json!({"extern":{"cli":{"mount":"stdlib"}}})));
+                member.safe = Some(matches!(name, "show" | "list" | "versions"));
+            }
+            member.member_name = name.to_string();
+            ops.push(member);
+        }
+    }
+    if scope.external_core_writer() {
+        for op in &mut ops {
+            if matches!(op.member_name.as_str(), "create" | "update") {
+                op.atomic = None;
+            }
+        }
+    }
     ops
 }
 pub(super) fn check_parameter(name: &str, key: &str, v: &Value) -> Result<()> {
@@ -115,7 +170,7 @@ pub(super) fn check_parameter(name: &str, key: &str, v: &Value) -> Result<()> {
     }
     Ok(())
 }
-pub(super) fn validate(name: &str, a: &Value, base: &str) -> Result<()> {
+pub(super) fn validate(name: &str, a: &Value, base: &str, rc6: bool) -> Result<()> {
     let decl = catalog()
         .ops
         .iter()
@@ -147,7 +202,7 @@ pub(super) fn validate(name: &str, a: &Value, base: &str) -> Result<()> {
         for cond in a["where"].as_array().into_iter().flatten() {
             if !cond["kind"]
                 .as_str()
-                .is_some_and(|k| CONDITIONS.contains(&k))
+                .is_some_and(|k| CONDITIONS.contains(&k) || (rc6 && k == "missing"))
             {
                 return Err(invalid("unsupported condition"));
             }
@@ -187,6 +242,7 @@ pub(super) async fn run(
     base: &str,
     name: &str,
     mut a: Value,
+    intrinsics: Option<Vec<Value>>,
 ) -> Result<Value> {
     match name {
         "list" => {
@@ -205,13 +261,13 @@ pub(super) async fn run(
             a["scope"] = Value::Null;
             let req = serde_json::to_vec(&json!({"arguments":a})).map_err(be)?;
             let p::Outcome::Ok(p::CallValue::Reply(reply)) =
-                stdlib::answer(scope, base, "stdlib/list", &req)
+                stdlib::answer_with_catalog(scope, base, "stdlib/list", &req, None, intrinsics)
                     .await
                     .map_err(|e| *e.0)?
             else {
                 return Err(Error::Backend("list did not settle".into()));
             };
-            let rows: Vec<Value> = serde_json::from_slice(&reply.0.0).map_err(be)?;
+            let rows: Vec<Value> = serde_json::from_slice(&reply.0 .0).map_err(be)?;
             if rows.len() > MAX as usize {
                 return Err(Error::LimitExceeded {
                     capability: "core/list".into(),
@@ -221,7 +277,7 @@ pub(super) async fn run(
             }
             Ok(Value::Array(rows))
         }
-        "create" | "update" | "delete" => write(scope, base, name, &a).await,
+        "create" | "update" | "delete" => write(scope, base, name, &a, intrinsics.as_deref()).await,
         _ => Err(invalid("unknown Core operation")),
     }
 }
@@ -308,11 +364,11 @@ fn body(a: &Value, old: Option<&p::Resource>, create: bool) -> Result<p::CreateB
     })
 }
 
-async fn write(scope: &impl BdpScope, base: &str, name: &str, a: &Value) -> Result<Value> {
+async fn write(scope: &impl BdpScope, base: &str, name: &str, a: &Value, catalog: Option<&[Value]>) -> Result<Value> {
     let target = a.get("target").map(|t| local(t, base, true)).transpose()?;
     let preview = a["dryRun"] == true;
     let permanent = matches!(scope.scope_capabilities().id_model, p::IdModel::Permanent);
-    let guards = Guards {
+    let mut guards = Guards {
         if_revision: a["ifRevision"].as_str().map(|r| p::Rev(r.into())),
         precondition: a
             .get("precondition")
@@ -323,8 +379,35 @@ async fn write(scope: &impl BdpScope, base: &str, name: &str, a: &Value) -> Resu
     };
     let allow_missing =
         a["upsert"] == true && guards.if_revision.is_none() && guards.precondition.is_none();
+    // Keep revision precedence and all other conjuncts in the store. Evaluate
+    // type clauses against the very same locked head, including for previews.
+    let mut type_checks = p::Filter::default();
+    if let (Some(_), Some(filter)) = (catalog, guards.precondition.as_mut()) {
+        filter.0.retain(|c| {
+            if matches!(c.innermost(), p::ListCondition::IsType { .. }) {
+                type_checks.0.push(c.clone());
+                return false;
+            }
+            true
+        });
+        if filter.0.is_empty() {
+            guards.precondition = None;
+        }
+    }
+    let hierarchy = (!type_checks.0.is_empty()).then(|| {
+        stdlib::cond::Hierarchy::of(&scope.types()).with_catalog(catalog.unwrap_or_default())
+    });
     let (id, receipt) = scope
         .core_write(target.as_ref(), preview, allow_missing, &guards, |old| {
+            if let Some(types) = &hierarchy {
+                let old = old.ok_or_else(|| invalid("type guard requires a live resource"))?;
+                if !stdlib::cond::matches(&wire(old, base)?, &type_checks, types).map_err(invalid)? {
+                    return Err(Error::PreconditionFailed {
+                        id: old.id.clone(),
+                        detail: "current type does not satisfy precondition".into(),
+                    });
+                }
+            }
             let w = if name == "create" {
                 let requested = if let Some(req) = a.get("requestedId") {
                     let id = req["value"]

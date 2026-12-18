@@ -1969,6 +1969,23 @@ fn decimal(literal: &str) -> Option<(bool, String, i64)> {
 // =============================================================================
 
 pub trait BdpScope: Send + Sync {
+    /// Stable scope URI when continuity can be established across base URLs.
+    fn discovery_identity(&self) -> Option<String> { None }
+
+    /// Experimental external effects. Authenticate every attempt, including
+    /// replays, and persist the logical request fingerprint before dispatch.
+    fn external_core_writer(&self) -> bool { false }
+    /// Opt an installed operation into durable external reservation independently of Core.
+    fn reserve_externally(&self, _operation: &str) -> bool { false }
+    async fn reserve_external(&self, _key:&[u8;32], _fingerprint:&[u8;32], _op:&str,
+                              _args:&serde_json::Value) -> Result<CallReservation,BdpError> {
+        Err(BdpError::Backend("external reservation unavailable".into()))
+    }
+
+    /// A single-type installation may offer root CLI aliases for Core and
+    /// compose the Stdlib read operations on top of its resource view.
+    fn primary_resource_type(&self) -> Option<&'static str> { None }
+
     /// Opt-in installed Core operations. Plan the edit against the locked head,
     /// check guards and capture the receipt under the same store lock.
     fn supports_core_write(&self) -> bool { false }

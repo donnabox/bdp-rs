@@ -5,6 +5,7 @@
 pub mod args;
 pub mod cond;
 mod ops;
+mod standard_ops;
 pub mod query;
 pub mod select;
 
@@ -30,7 +31,8 @@ pub(crate) fn supported(member: &str, caps: &[p::PrimitiveCapabilities]) -> bool
     let get = caps.iter().any(|c| matches!(c, Get(_)));
     match member {
         "stdlib/show" => get,
-        "stdlib/list" | "stdlib/count" => caps.iter().any(|c| matches!(c, List(_))),
+        "stdlib/search" | "stdlib/graph" |
+        "stdlib/query" | "stdlib/list" | "stdlib/count" => caps.iter().any(|c| matches!(c, List(_))),
         "stdlib/create" => caps.iter().any(|c| matches!(c, Create(_))),
         "stdlib/update" => get && caps.iter().any(|c| matches!(c, Patch(_))),
         "stdlib/delete" => get && caps.iter().any(|c| matches!(c, Delete(_))),
@@ -48,6 +50,9 @@ pub fn address(member: &str) -> String {
 pub fn served(op: &str) -> Option<&'static str> {
     let op = op.trim_matches('/');
     let member = op.strip_prefix("sys/packages/").unwrap_or(op);
+    for name in ["stdlib/query","stdlib/search","stdlib/graph"] {
+        if member==name {return Some(name)}
+    }
     SERVED.iter().copied().find(|m| *m == member)
 }
 
@@ -69,7 +74,7 @@ pub fn members() -> Vec<p::OperationDecl> {
         .filter_map(|m| {
             let body = &m["body"];
             let name = body["memberName"].as_str()?;
-            served(name)?;
+            if !SERVED.contains(&name) { return None; }
             Some(p::OperationDecl {
                 package_authority: Some(authority.clone()),
                 member_name: name.to_string(),
@@ -167,11 +172,24 @@ pub async fn answer<S: p::BdpScope>(
     member: &str,
     request: &[u8],
 ) -> Result<p::Outcome<p::CallValue, p::Refusal>, Fault> {
+    answer_with_catalog(scope,base,member,request,None,None).await
+}
+
+pub(crate) async fn answer_with_catalog<S:p::BdpScope>(
+    scope:&S,base:&str,member:&str,request:&[u8],catalog:Option<crate::reflect::Catalog>,
+    intrinsics:Option<Vec<Value>>,
+)->Result<p::Outcome<p::CallValue,p::Refusal>,Fault>{
     let a = arguments(request)?;
     this_scope(a.get("scope"), base)?;
-    let ctx = ops::Ctx { scope, base };
+    let ctx = ops::Ctx { scope, base, intrinsics:intrinsics.as_deref() };
     let v = match member {
-        "stdlib/show" => ctx.show(args::parse(a)?).await?,
+        "stdlib/show" => ctx.show(args::parse(a)?,catalog).await?,
+        "stdlib/query" => {
+            if a.get("where").is_none_or(Value::is_null) {return Err(Fault::param("where","expected query predicate"))}
+            ctx.list(args::parse(a)?).await?
+        }
+        "stdlib/search" | "stdlib/graph" =>
+            standard_ops::read(&ctx,member,a).await?,
         "stdlib/list" => ctx.list(args::parse(a)?).await?,
         "stdlib/count" => ctx.count(args::parse(a)?).await?,
         "stdlib/create" => ctx.create(args::parse(a)?).await?,

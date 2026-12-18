@@ -52,7 +52,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        job: [client, kit-inmem, kit-pg]
+        job: [inmem, fs, pg, client, kit-inmem, kit-pg]
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@master
@@ -71,7 +71,7 @@ jobs:
         with:
           node-version: "24"
       - name: Locate PostgreSQL server tools
-        if: matrix.job == 'kit-pg'
+        if: matrix.job == 'pg' || matrix.job == 'kit-pg'
         run: |
           echo "$(pg_config --bindir)" >> "$GITHUB_PATH"
           test -x "$(pg_config --bindir)/initdb"
@@ -85,6 +85,30 @@ jobs:
           path: ${{ runner.temp }}/evidence
           if-no-files-found: error
           retention-days: 14
+
+  adapters:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.97.1"
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the sync examples and test the coordinator
+        run: |
+          cargo build --locked -p bdp-sync --examples
+          cargo test --locked -p bdp-sync
+      - name: GitHub Issues and PRs on loopback
+        run: python3 scripts/check-github-repository.py
+      - name: GitHub sync, failures and retry safety on loopback
+        run: python3 scripts/check-github-sync.py "$RUNNER_TEMP/sync.json"
+      - name: Markdown issues and two-store sync
+        run: python3 scripts/check-markdown-issues.py
+      - name: Disposable PostgreSQL and GitHub double
+        run: |
+          export PATH="$(pg_config --bindir):$PATH"
+          python3 scripts/check-sync-engine.py
 
   # ── THE WIRE (headline) ───────────────────────────────────────────────────────────────────────
   # bdp-protocol is the crate a round-trip bug hides in. Its own tests drive BdpClient <-> BdpService

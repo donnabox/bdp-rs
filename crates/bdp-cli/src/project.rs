@@ -94,7 +94,30 @@ fn unprefix<'a>(raw: &'a str, ty: &Value, prefix: Option<&str>) -> &'a str {
     raw
 }
 
+// Inline JSON Schema can carry a string or string enum behind a local
+// reference. Treat it like a string flag without guessing from its name.
+fn inline_string(ty: &Value) -> bool {
+    let schema = &ty["jsonSchema"];
+    if ty["kind"] != "json-type" || schema["kind"] != "inline" { return false; }
+    let Ok(root) = serde_json::from_str::<Value>(schema["text"].as_str().unwrap_or("")) else { return false };
+    let mut node = &root;
+    for _ in 0..32 {
+        if let Some(reference) = node["$ref"].as_str() {
+            let Some(next) = reference.strip_prefix('#').and_then(|path| root.pointer(path)) else { return false };
+            node = next;
+            continue;
+        }
+        return node["type"] == "string"
+            || node["enum"].as_array().is_some_and(|v| !v.is_empty() && v.iter().all(Value::is_string))
+            || node["anyOf"].as_array().is_some_and(|v| !v.is_empty() && v.iter().all(|a| a["const"].is_string()));
+    }
+    false
+}
+
 impl Param {
+    fn bool_flag(&self) -> bool {
+        is_bool(&self.ty) || (self.ty["kind"] == "json-type" && self.lumen_type.as_deref() == Some("bool"))
+    }
     fn connection_scope(&self) -> bool {
         const CORE: &str = "https://github.com/gastownhall/bdp/specs/generated/schema/core.schema.json";
         let schema = &self.ty["jsonSchema"];
@@ -122,6 +145,8 @@ impl Param {
     fn convert(&self, raw: &str, flag: &str) -> Result<Value, Refusal> {
         let raw = unprefix(raw, &self.ty, self.integer_prefix.as_deref());
         match self.lumen_type.as_deref() {
+            Some("ResourceRef") if !raw.trim_start().starts_with('{') && !raw.is_empty() => Ok(json!({"id":raw})),
+            Some("PathString" | "Rev") if !raw.starts_with('"') => Ok(json!(raw)),
             Some("FieldPath") => Ok(field_path(raw)),
             Some("[FieldPath]") => convert_list(raw, flag, |s| Ok(field_path(s))),
             Some("[SortKey]") => convert_list(raw, flag, |s| sort_key(s, flag)),
@@ -176,7 +201,7 @@ fn cli_of(metadata: Option<&Value>) -> Value {
 
 /// Core's RelationshipType refines BeadType and carries the same body schema.
 pub fn is_bead_type(kind: &str) -> bool {
-    matches!(kind, "beadtype" | "beadtype/relationship-type")
+    matches!(kind, "BeadType" | "beadtype" | "beadtype/relationship-type")
 }
 
 /// bdp-cli §6.2: a camelCase segment lowers to its dashed word (`addWaiter` → `add-waiter`).
@@ -241,7 +266,7 @@ impl Catalog {
                 .filter(|installed| installed.split_once('/').is_some_and(|(_, member)| member == path))
                 .unwrap_or(path);
             match m["type"].as_str() {
-                Some("operation" | "package/Operation") => {
+                Some("operation" | "package/Operation" | "Operation") => {
                     let params = body["signature"]["parameters"]
                         .as_array()
                         .map(|ps| {
@@ -267,7 +292,7 @@ impl Catalog {
                     let address = address.to_owned();
                     let about = body["about"].as_str().unwrap_or_default().to_owned();
                     let mut hints = cli_of(m.get("metadata"));
-                    if m["type"] == "package/Operation" && hints.get("mount").is_none() {
+                    if matches!(m["type"].as_str(), Some("package/Operation" | "Operation")) && hints.get("mount").is_none() {
                         if !hints.is_null() && !hints.is_object() {
                             return refuse(format!("{path}: expected object CLI metadata"));
                         }
@@ -793,7 +818,7 @@ impl Catalog {
             match kind {
                 FlagKind::Param { param, alias_of } => {
                     let p = &op.params[*param];
-                    let v = if is_bool(&p.ty) {
+                    let v = if p.bool_flag() {
                         match &inline {
                             None => Value::Bool(true),
                             Some(s) => p.convert(s, &format!("--{name}"))?,
@@ -1116,7 +1141,7 @@ impl FlagKind {
                 let value = if p.name == "authority" && p.ty["kind"] == "record" {
                     Some("id".into())
                 } else {
-                    (!is_bool(&p.ty)).then(|| p.lumen_type.clone().unwrap_or_else(|| help_value(&p.ty)))
+                    (!p.bool_flag()).then(|| p.lumen_type.clone().unwrap_or_else(|| help_value(&p.ty)))
                 };
                 let about = alias_of.as_ref().map_or_else(|| p.help_text(show_required), |other| format!("Alias for --{other}."));
                 (value, about)
@@ -1410,6 +1435,7 @@ pub fn convert(ty: &Value, raw: &str, flag: &str) -> Result<Value, Refusal> {
                 Ok(json!({"id": raw}))
             }
         }
+        "json-type" if inline_string(ty) && !raw.starts_with('"') => Ok(json!(raw)),
         "json-type" if is_cited(ty, "FieldPath") => Ok(field_path(raw)),
         "json-type" if is_cited(ty, "SortKey") => sort_key(raw, flag),
         _ => serde_json::from_str(raw).map_err(|_| Refusal(format!("{flag}: takes JSON, such as '{{\"key\": \"value\"}}'"))),
@@ -1738,6 +1764,12 @@ mod tests {
 
     #[test]
     fn values_follow_the_schema() {
+        let inline = |v: Value| json!({"kind":"json-type","jsonSchema":{"kind":"inline","text":v.to_string()}});
+        let mode = inline(json!({"$ref":"#/$defs/Mode","$defs":{"Mode":{"anyOf":[{"const":"lexical"},{"const":"semantic"}]}}}));
+        assert_eq!(convert(&mode, "lexical", "--mode").unwrap(), json!("lexical"));
+        assert_eq!(convert(&inline(json!({"type":"string"})), "false", "--text").unwrap(), json!("false"));
+        assert!(!inline_string(&inline(json!({"$ref":"#"}))));
+        assert!(!inline_string(&inline(json!({"anyOf":[{"const":"out"},{"const":false}]}))));
         let int = json!({"kind": "scalar", "of": "integer", "constraints": {"minimum": 0, "maximum": 4}});
         assert_eq!(convert(&int, "3", "-p").unwrap(), json!(3));
         assert!(convert(&int, "7", "-p").is_err());

@@ -439,10 +439,20 @@ async fn check_catalog(http: &reqwest::Client, base: &str, schema: &Value, repor
     validate(schema, "Reply", &reply, "reflect", report);
     let members = reply["outcome"]["value"].as_array().ok_or("expected a reflected member array")?;
     if members.is_empty() { return Err("reflect omitted its own operation".into()); }
+    // The compatibility catalog also exposes installed split declarations.
+    // Keep validating the outer Resource and legacy operations at the named
+    // pin. Only package/Operation uses the RC6 Model body schema.
+    let model: Value = serde_json::from_str(include_str!(
+        "../../../third_party/bdp/spec/conformance/v3/service/fixtures/rc6/set1.schema.json"
+    )).map_err(|e| e.to_string())?;
     for m in members {
         let name = m["id"]["id"].as_str().ok_or("missing member id")?;
         validate(schema, "Resource", m, name, report);
         let definition = match m["type"].as_str() {
+            Some("package/Operation") => {
+                validate(&model, "model.Operation", &m["body"], name, report);
+                continue;
+            }
             Some("operation") => "Operation",
             Some("beadtype") => "BeadType",
             Some("beadtype/relationship-type") => "RelationshipType",

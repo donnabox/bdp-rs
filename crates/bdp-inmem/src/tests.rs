@@ -778,6 +778,41 @@ async fn patch_updates_edges() {
 }
 
 #[tokio::test]
+async fn external_references_do_not_traverse_same_named_local_targets() {
+    let s = scope();
+    let id = |key: &str| ResourceId::head(Scope::This, Id(key.to_owned().into()));
+    for (scope, key) in [("https://remote.invalid/store", "B"), ("uri", "https://example.invalid/b")] {
+        let value = serde_json::json!({"dependsOn":{"scope":scope,"id":key,"rev":"r3"}});
+        s.put(id(key), dep("C"), Guards::default()).await.unwrap();
+        s.put(id("holder"), body("Task", &value.to_string()), Guards::default()).await.unwrap();
+        assert!(s.walk(&id("holder"), Some("dependsOn"), None, Direction::Forward, None).unwrap().is_empty());
+        assert!(s.walk(&id(key), Some("dependsOn"), None, Direction::Reverse, None).unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn retyping_replaces_owned_rows_and_preserves_incident_links() {
+    let s = scope();
+    let id = |key: &str| ResourceId::head(Scope::This, Id(key.to_owned().into()));
+    let link = |from: &str, to: &str| body("rel/link", &serde_json::json!({
+        "source":{"id":from},"target":{"id":to}
+    }).to_string());
+    s.put(id("incident"), link("owner","other"), Guards::default()).await.unwrap();
+    s.put(id("owner"), dep("B"), Guards::default()).await.unwrap();
+    assert_eq!(s.edges_from("owner").len(), 2);
+    s.put(id("owner"), link("X","Y"), Guards::default()).await.unwrap();
+    assert_eq!(s.edges_from("owner").len(), 1);
+    assert_eq!(s.edges_from("owner")[0].1, "other");
+    assert_eq!(s.edges_from("X")[0].1, "Y");
+    let err = s.put(id("owner"), link("X","X"), Guards::default()).await;
+    assert!(matches!(err, Err(BdpError::Conflict(ConstraintViolation::Cycle { .. }))));
+    assert_eq!(s.edges_from("X")[0].1, "Y");
+    s.put(id("owner"), body("Task", "{}"), Guards::default()).await.unwrap();
+    assert!(s.edges_from("X").is_empty());
+    assert_eq!(s.edges_from("owner")[0].1, "other");
+}
+
+#[tokio::test]
 async fn walk_forward_reverse_and_depth() {
     let s = scope();
     for (id, to) in [("a", "b"), ("b", "c"), ("c", "d")] {
