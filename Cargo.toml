@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/bdp-sync",
     "crates/bdp-primitives",
+    "crates/bdp-common",
     "crates/bdp-postgres",
     "crates/bdp-fs",
     "crates/bdp-protocol",
@@ -23,6 +24,7 @@ members = [
 # no CI command has to remember a --exclude.
 default-members = [
     "crates/bdp-primitives",
+    "crates/bdp-common",
     "crates/bdp-postgres",
     "crates/bdp-fs",
     "crates/bdp-protocol",

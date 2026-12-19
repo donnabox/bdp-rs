@@ -41,6 +41,7 @@ fn be<E: std::error::Error>(e: E) -> BdpError {
 /// An opened, postgres-backed BDP scope, bound to one scope name.
 pub struct PgScope<C = Client> {
     client: C,
+    common: bool,
     // Dedicated write connection. Readers must never join an in-flight transaction.
     importing: bool,
     changed: bool,
@@ -63,6 +64,11 @@ struct Head {
 }
 
 impl PgScope {
+    pub fn with_common_packages(mut self, enabled: bool) -> Self {
+        self.common = enabled;
+        self
+    }
+
     /// Connect and bind to `scope_name`. Spawns the connection driver on the current runtime.
     pub async fn connect(conn: &str, scope_name: impl Into<String>) -> Result<Self, BdpError> {
         let (client, connection) = tokio_postgres::connect(conn, NoTls).await.map_err(be)?;
@@ -74,7 +80,7 @@ impl PgScope {
         for connection in [&client, &writer] {
             connection.batch_execute("set time zone 'UTC'; set datestyle to ISO, YMD").await.map_err(be)?;
         }
-        let mut me = Self { importing: false, changed: false, client, scope_name: scope_name.into(), writer: Some(tokio::sync::Mutex::new(writer)) };
+        let mut me = Self { common: false, importing: false, changed: false, client, scope_name: scope_name.into(), writer: Some(tokio::sync::Mutex::new(writer)) };
         me.migrate().await?;
         Ok(me)
     }
@@ -103,7 +109,7 @@ impl PgScope {
         let mut writer = self.writer.as_ref().unwrap().lock().await;
         let tx = writer.transaction().await.map_err(be)?;
         tx.query_one("select pg_advisory_xact_lock(hashtextextended($1, 623))", &[&self.scope_name]).await.map_err(be)?;
-        let mut scoped = PgScope { importing, changed: false, client: tx, scope_name: self.scope_name.clone(), writer: None };
+        let mut scoped = PgScope { common: self.common, importing, changed: false, client: tx, scope_name: self.scope_name.clone(), writer: None };
         let txn = Uuid::new_v4().to_string();
         let mut out = Vec::with_capacity(writes.len());
         for w in writes {
@@ -115,6 +121,16 @@ impl PgScope {
 }
 
 impl<C: tokio_postgres::GenericClient + Sync> PgScope<C> {
+    async fn common_snapshot(&self) -> Result<bdp_common::Snapshot, BdpError> {
+        let sql = format!("with current as (select distinct on (id) * from resources
+            where scope=$1 order by id, ordinal desc)
+            select {ENVELOPE_COLS}, id from current where op <> 'delete' order by id");
+        let rows = self.client.query(&sql, &[&self.scope_name]).await.map_err(be)?;
+        bdp_common::Snapshot::new(rows.iter().map(|r| {
+            resource_from_row(&Scope::This, &Id(r.get::<_, String>(11).into()), r)
+        }).collect(), true)
+    }
+
     fn scope_str(&self, s: &Scope) -> String {
         match s {
             Scope::This => self.scope_name.clone(),
@@ -1269,6 +1285,33 @@ fn one(r: ResourceId, transaction: Option<Transaction>) -> BdpResult<ResourceId>
 }
 
 impl BdpScope for PgScope {
+    fn types(&self) -> Vec<TypeDecl> {
+        if self.common { bdp_common::types(true) } else { vec![] }
+    }
+
+    fn operations(&self) -> Vec<OperationDecl> {
+        if self.common { bdp_common::operations(true) } else { vec![] }
+    }
+
+    async fn call(&self, op: &ResourceId, req: Request) -> Result<BdpResult<CallReply>, BdpError> {
+        if !self.common { return Ok(BdpResult::not_implemented()); }
+        let mut writer = self.writer.as_ref().unwrap().lock().await;
+        let tx = writer.transaction().await.map_err(be)?;
+        tx.query_one("select pg_advisory_xact_lock(hashtextextended($1, 623))", &[&self.scope_name]).await.map_err(be)?;
+        let mut s = PgScope { common: self.common, importing:false, changed:false, client:tx, scope_name:self.scope_name.clone(), writer:None };
+        let before = s.common_snapshot().await?;
+        let plan = before.plan(op, &req)?;
+        let txn = Uuid::new_v4().to_string();
+        let mut last = None;
+        for write in &plan.writes {
+            last = Some(s.apply_one(write, &txn, EdgeMode::Installed).await?);
+        }
+        let after = if last.is_some() { s.common_snapshot().await? } else { before };
+        let result = plan.reply(&after, last.as_ref())?;
+        s.client.commit().await.map_err(be)?;
+        Ok(result)
+    }
+
     fn capabilities(&self) -> Vec<PrimitiveCapabilities> {
         let mut caps = vec![
             PrimitiveCapabilities::Get(GetCaps { selector: false }),
@@ -1342,7 +1385,7 @@ impl BdpScope for PgScope {
         let mut writer = self.writer.as_ref().unwrap().lock().await;
         let tx = writer.transaction().await.map_err(be)?;
         tx.query_one("select pg_advisory_xact_lock(hashtextextended($1, 623))", &[&self.scope_name]).await.map_err(be)?;
-        let mut s = PgScope { importing:false, changed:false, client:tx, scope_name:self.scope_name.clone(), writer:None };
+        let mut s = PgScope { common: self.common, importing:false, changed:false, client:tx, scope_name:self.scope_name.clone(), writer:None };
         let old = if let Some(r) = target {
             match s.head(&s.scope_name, &r.id.0).await? {
                 Some(h) if h.op != "delete" => {
@@ -1354,7 +1397,11 @@ impl BdpScope for PgScope {
                 _ => None,
             }
         } else { None };
-        let write = plan(old.as_ref())?;
+        let mut write = plan(old.as_ref())?;
+        if self.common {
+            bdp_common::prepare(&mut write, old.as_ref(), true)?;
+            s.common_snapshot().await?.validate_write(&write)?;
+        }
         if preview {
             let Write::Delete { target, .. } = write else {
                 return Err(BdpError::Backend("expected delete preview".into()));
@@ -1363,9 +1410,12 @@ impl BdpScope for PgScope {
             return Ok((target, None));
         }
         let id = s.apply_one(&write, &Uuid::new_v4().to_string(), EdgeMode::Installed).await?;
-        let receipt = if matches!(write, Write::Delete { .. }) { None } else {
+        let mut receipt = if matches!(write, Write::Delete { .. }) { None } else {
             Some(s.read_core_revision(&id.id, &id.rev.as_ref().unwrap().0).await?)
         };
+        if self.common {
+            if let Some(rep) = &mut receipt { s.common_snapshot().await?.decorate(rep); }
+        }
         s.client.commit().await.map_err(be)?;
         Ok((id, receipt))
     }
@@ -1404,7 +1454,10 @@ impl BdpScope for PgScope {
         if op == "delete" && r.rev.is_none() {
             return Err(BdpError::Erased { id: r.clone(), at: Rev(rev.into()) });
         }
-        let rep = resource_from_row(&r.scope, &r.id, &row);
+        let mut rep = resource_from_row(&r.scope, &r.id, &row);
+        if self.common && r.rev.is_none() && scope == self.scope_name {
+            self.common_snapshot().await?.decorate(&mut rep);
+        }
         Ok(BdpResult::ok(rep).with_protocol(ProtocolMeta { rev: Some(Rev(rev.into())), ..Default::default() }))
     }
 
@@ -1866,6 +1919,10 @@ impl BdpScope for PgScope {
                 resource_from_row(&scope_du, &Id(r.get::<_, String>(11).into()), r)
             })
             .collect();
+        if self.common && scope == self.scope_name {
+            let snapshot = self.common_snapshot().await?;
+            for rep in &mut out { snapshot.decorate(rep); }
+        }
         // The probe row is the EVIDENCE that more remains, so `truncated` is measured rather than
         // guessed; it is dropped before the page goes out. The cursor is the last id EMITTED
         // (after the drop), which is what `after` above resumes strictly past.
