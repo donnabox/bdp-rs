@@ -345,6 +345,7 @@ dependencies = [
  "bdp-primitives",
  "bdp-protocol",
  "bdp-sync",
+ "bytes",
  "futures-util",
  "jsonschema",
  "reqwest",
