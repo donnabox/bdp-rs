@@ -10,6 +10,7 @@ pub use related::{Detail, Details};
 pub struct Tracker<S> {
     details: Option<related::Fetch<S>>,
     inner: S,
+    repository_ids: bool,
     package: &'static str,
     authority: ResourceId,
     catalog: Value,
@@ -25,16 +26,30 @@ impl<S> Tracker<S> {
     }
 
     pub fn github(inner: S) -> Self {
+        Self { repository_ids: true, ..Self::github_native(inner) }
+    }
+
+    /// The independent Issue sync contract addresses native issue numbers.
+    pub fn github_native(inner: S) -> Self {
         Self::new(inner, "github", "https://docs.github.com/rest/issues/issues", include_str!("github.json"))
     }
 
     fn new(inner: S, package: &'static str, uri: &str, catalog: &str) -> Self {
         Self {
             inner,
+            repository_ids: false,
             package,
             details: None,
             authority: ResourceId::head(Scope::Web, Id(uri.into())),
             catalog: serde_json::from_str(catalog).expect("generated tracker declarations"),
+        }
+    }
+
+    fn public_id(&self, number: &str, pr: bool) -> String {
+        if self.repository_ids {
+            format!("{}/{number}", if pr { "pr" } else { "issue" })
+        } else {
+            number.to_owned()
         }
     }
 
@@ -44,6 +59,9 @@ impl<S> Tracker<S> {
             ("github", _) => "github/issue",
             _ => "linear/issue",
         };
+        if self.repository_ids {
+            resource.id.id = Id(self.public_id(&resource.id.id.0, kind == "github/pull-request").into());
+        }
         resource.r#type = Kind(kind.into());
         resource.authority = Some(self.authority.clone());
     }
@@ -99,7 +117,9 @@ impl<S: BdpScope> BdpScope for Tracker<S> {
                     ),
                     refines: None,
                     is_abstract: None,
-                    metadata: None,
+                    metadata: self.repository_ids.then(|| raw(&json!({
+                        "rc7": {"titleProperty": "title", "bodyProperty": "body"}
+                    }))),
                 }
             })
             .collect()
@@ -116,9 +136,25 @@ impl<S: BdpScope> BdpScope for Tracker<S> {
         if path == "sys" || path.starts_with("sys/") {
             return Err(BdpError::NotFound(id.clone()));
         }
-        let mut r = self.inner.get(id, selector).await?;
+        let mut native = id.clone();
+        if self.repository_ids {
+            let (prefix, number) = path.split_once('/').ok_or_else(|| BdpError::NotFound(id.clone()))?;
+            if !matches!(prefix, "issue" | "pr") || number.starts_with('0')
+                || !number.bytes().all(|b| b.is_ascii_digit()) || number.parse::<u64>().is_err()
+            {
+                return Err(BdpError::NotFound(id.clone()));
+            }
+            native.id = Id(number.into());
+        }
+        let mut r = self.inner.get(&native, selector).await.map_err(|err| match err {
+            BdpError::NotFound(_) if self.repository_ids => BdpError::NotFound(id.clone()),
+            other => other,
+        })?;
         if let Some(item) = &mut r.value {
             self.qualify(item);
+            if self.repository_ids && item.id.id.0.as_ref() != path {
+                return Err(BdpError::NotFound(id.clone()));
+            }
         }
         Ok(r)
     }
@@ -162,6 +198,7 @@ mod tests {
         ] {
             let tracker = Tracker {
                 inner: bdp_inmem::InMemScope::new("test"),
+                repository_ids: tracker.repository_ids,
                 details: None,
                 package: tracker.package,
                 authority: tracker.authority,

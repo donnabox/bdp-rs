@@ -189,7 +189,7 @@ impl BdpScope for IssueSync {
         id: &ResourceId,
         sel: Option<&Selector>,
     ) -> Result<BdpResult<Resource>, BdpError> {
-        let mut res = Tracker::github(self.source(false).await?)
+        let mut res = Tracker::github_native(self.source(false).await?)
             .get(id, sel)
             .await?;
         if let Some(row) = &mut res.value {
@@ -203,7 +203,7 @@ impl BdpScope for IssueSync {
         sel: Option<&Selector>,
         page: Page,
     ) -> Result<BdpResult<Vec<Resource>>, BdpError> {
-        let mut res = Tracker::github(self.source(false).await?)
+        let mut res = Tracker::github_native(self.source(false).await?)
             .list(f, sel, page)
             .await?;
         for row in res.value.iter_mut().flatten() {

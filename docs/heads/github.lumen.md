@@ -2,7 +2,8 @@
 
 A connection fixes the repository owner and name. GitHub allocates one
 number sequence for issues and pull requests in that repository. That
-number, rendered as a decimal string, is the BDP resource id. The numeric
+number becomes `issue/<number>` for issues and `pr/<number>` for pull
+requests. A bare number or the wrong prefix returns 404 on a resource GET. The numeric
 `id` inside the body is GitHub's database id and serves a different purpose.
 
 ## Issue and PullRequest
@@ -82,7 +83,7 @@ module github {
 ## Try the read-only repository provider
 
 Build both binaries from the repository root. An explicit owner and repository
-select the RC6 surface. The service binds only to loopback and requests
+select the repository. The service binds only to loopback and requests
 public GitHub data without credentials.
 
 ```sh
@@ -98,10 +99,11 @@ It leaves your default connection alone.
 repo_bdp() { target/debug/bdp --scope http://127.0.0.1:47352 "$@"; }
 repo_bdp github --help
 repo_bdp github issue list --state open --limit 5
-repo_bdp github issue show 988
+repo_bdp github issue show 997
 repo_bdp github pr list --state closed --limit 5
-repo_bdp github pr show 987 --json
-repo_bdp show 987
+repo_bdp github pr show 1002 --json
+repo_bdp show issue/997
+repo_bdp show pr/1002 --output-mode markdown
 ```
 
 The two lists accept `--state open|closed|all` (default `all`), `--label`,
@@ -117,7 +119,14 @@ A fork head is allowed. The base repository and number must match.
 
 ## List and count
 
-`bdp show NUMBER` returns the summary as a typed resource. Core list and
+For both types, `titleProperty` selects `title` and `bodyProperty` selects
+`body`. A resource GET without Accept returns Markdown with the remaining
+fields in front matter. A null description stays in front matter.
+Use `curl -H 'Accept:' http://127.0.0.1:47352/pr/1002` to omit curl's
+default wildcard. Explicit `*/*` and `application/json` return JSON.
+The CLI requests its chosen representation explicitly.
+
+`bdp show issue/997` or `bdp show pr/1002` returns the typed summary. Core list and
 Stdlib query, search and count include both kinds and visible system
 resources. To count only PRs, use an exact type predicate.
 

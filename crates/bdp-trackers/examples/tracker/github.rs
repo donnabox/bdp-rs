@@ -173,5 +173,5 @@ async fn repository_fixture() {
         http: reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).build().unwrap(),
         repo: format!("http://127.0.0.1:{port}/repos/test/repo"),
     };
-    serve(Tracker::github(source).with_details(), 0, true).await.unwrap();
+    serve(Tracker::github(source).with_details(), 0, true, true).await.unwrap();
 }
