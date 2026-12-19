@@ -105,7 +105,7 @@ repo_bdp github pr show 1002 --json
 repo_bdp show issue/997
 repo_bdp show pr/1002 --output-mode markdown
 repo_bdp show pr/1002 --output-mode json
-repo_bdp github pr list --output-mode jsonl
+repo_bdp list --output-mode jsonl
 ```
 
 The two lists accept `--state open|closed|all` (default `all`), `--label`,
@@ -129,9 +129,11 @@ default wildcard. Explicit `*/*` and `application/json` return JSON.
 The CLI defaults to `--output-mode markdown`, which requests Markdown for
 show and discovery and prints tables for lists. Use `json` for one JSON
 document or `jsonl` for one JSON value per line in a collection.
-The client sends the preference in `Accept` and in `metadata.outputMode`
-on Calls or `BDP-Metadata` on GETs. A JSON Reply remains acceptable for
-structured Calls. Internal command discovery always asks for JSON.
+An explicit mode sets only `Accept` on GET. Calls also carry
+`metadata.outputMode`. Omitting the flag leaves this key absent.
+Markdown is available for GET. Use JSON for GitHub commands returning
+page objects. Core list returns an array and also supports JSONL.
+Internal command discovery requests JSON.
 
 `bdp show issue/997` or `bdp show pr/1002` returns the typed summary. Core list and
 Stdlib query, search and count include both kinds and visible system

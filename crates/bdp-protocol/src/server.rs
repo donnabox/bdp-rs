@@ -246,6 +246,9 @@ impl<S: BdpScope> Server<S> {
     }
 
     async fn route(&self, req: HttpRequest) -> HttpResponse {
+        if self.rc7 && req.header("bdp-meta-outputmode").is_some() {
+            return bad_param("outputMode", "use Accept for outputMode");
+        }
         let route = crate::route::parse(&req.method, &req.raw_path);
         if self.rc7 && req.method=="GET" && (matches!(route,Route::ServiceDescriptor|Route::Capabilities|Route::Get(_))
             || matches!(req.raw_path.as_str(),"/-/list"|"/-/types"|"/-/operations")) {
@@ -306,6 +309,7 @@ impl<S: BdpScope> Server<S> {
                 .header("Vary", "Accept").header("Cache-Control", "no-store"),
 
             // ---- operations ----
+            Route::Call(op) if self.rc7 => self.negotiated_call(req, &op).await.header("Vary", "Accept"),
             Route::Call(op) => self.do_call(&req, &op).await.header("Vary", "Accept"),
 
             // ---- the OPTIONAL body-form spill ----

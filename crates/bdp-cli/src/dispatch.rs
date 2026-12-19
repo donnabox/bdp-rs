@@ -108,7 +108,7 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
         })
     });
     let members = if let Some(rows) = installed { rows } else {
-        let Some(members) = invoke(discovery_mode, &remote, bdp_protocol::reflect::REFLECT_OP, Default::default(), None, true).await? else {
+        let Some(members) = invoke(discovery_mode, None, &remote, bdp_protocol::reflect::REFLECT_OP, Default::default(), None, true).await? else {
         return Ok(None);
         };
         members
@@ -171,7 +171,10 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
         #[cfg(bdp_lumen)]
         let eval = call.eval.as_deref().map(lumen_parse::parse_expression).transpose()
             .map_err(|e| Refusal(format!("--eval at byte {}: {}", e.at, e.msg)))?;
-        remote.set_output_format(mode.format());
+        let selected = (output.is_some() || call.json_output).then(|| mode.format());
+        if let Some(format) = selected {
+            remote.set_output_format(format);
+        }
         let arguments = call.arguments;
         let member = members.as_array().into_iter().flatten()
             .find(|m| m["id"]["id"] == call.address);
@@ -209,6 +212,7 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
             return Err(Refusal("unsupported output mode for this operation".into()).into());
         } else if let Some(value) = invoke(
             mode,
+            selected,
             &remote,
             &call.address,
             arguments,
@@ -255,10 +259,10 @@ fn print_help_text(text: &str) -> Result<()> {
 
 /// Only success projects to a value. None means cancellation was already
 /// rendered and dispatch must stop, including during the initial reflection.
-async fn invoke(mode: OutputMode, scope: &bdp_protocol::RemoteScope, op: &str, arguments: serde_json::Map<String, Value>, principal: Option<&str>, legacy_keys: bool) -> Result<Option<Value>> {
+async fn invoke(mode: OutputMode, selected: Option<bdp_protocol::client::OutputFormat>, scope: &bdp_protocol::RemoteScope, op: &str, arguments: serde_json::Map<String, Value>, principal: Option<&str>, legacy_keys: bool) -> Result<Option<Value>> {
     let mut req = json!({"arguments":arguments});
-    if op != bdp_protocol::reflect::REFLECT_OP {
-        req["metadata"] = json!({"outputMode":mode.format().name()});
+    if let Some(format) = selected {
+        req["metadata"] = json!({"outputMode":format.name()});
     }
     if legacy_keys { req["idempotencyKey"] = new_idempotency_key().into(); }
     if let Some(id) = principal {

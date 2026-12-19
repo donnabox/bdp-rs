@@ -34,8 +34,8 @@ struct Cli {
     #[arg(long, global = true)]
     store: Option<String>,
     /// Markdown is the default. JSONL is for collections.
-    #[arg(long, global = true, value_enum, default_value = "markdown")]
-    output_mode: OutputMode,
+    #[arg(long, global = true, value_enum)]
+    output_mode: Option<OutputMode>,
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -621,15 +621,15 @@ async fn run() -> Result<()> {
     // `connect` must NOT open a store first: it decides what the target IS, and `--show`/`--clear`
     // have to work even when the remembered scope is unreachable.
     if let Cmd::Connect { uri, show, clear } = cli.cmd {
-        if cli.output_mode == OutputMode::Jsonl { anyhow::bail!("connect expects markdown or json") }
-        return run_connect(cli.output_mode, uri, show, clear).await;
+        if cli.output_mode == Some(OutputMode::Jsonl) { anyhow::bail!("connect expects markdown or json") }
+        return run_connect(cli.output_mode.unwrap_or_default(), uri, show, clear).await;
     }
     let target = resolve_target(&cli.scope, &cli.store);
     let mut backend = open_store(&target).await?;
-    let mode = cli.output_mode;
+    let mode = cli.output_mode.unwrap_or_default();
     if !matches!(cli.cmd, Cmd::Serve { .. }) {
-        if let Backend::Remote(remote) = &mut backend {
-            remote.set_output_format(mode.format());
+        if let (Backend::Remote(remote), Some(selected)) = (&mut backend, cli.output_mode) {
+            remote.set_output_format(selected.format());
         }
     }
     let discovery = match &cli.cmd {
@@ -683,6 +683,9 @@ async fn run() -> Result<()> {
     // Legacy enumerate has a different page envelope and opaque cursors.
     if let (Backend::Remote(remote), Cmd::List { r#where, limit, cursor, read }) = (&backend, &cli.cmd) {
         if remote.offers_basis_list() && mode != OutputMode::Jsonl {
+            if cli.output_mode == Some(OutputMode::Markdown) {
+                anyhow::bail!("Core list offers JSON and JSONL only")
+            }
             if r#where.is_some() || !read.projection()?.is_empty() {
                 anyhow::bail!("primitive list does not support filters or selectors. Use bdp reflected core list")
             }
@@ -801,7 +804,8 @@ async fn serve<S: BdpScope>(scope: S, bind: &str, base_url: Option<&str>, rc51: 
 
 /// `store` is the `--store` string, needed only by `export`: `ExportBegin.scope` is an absolute
 /// HTTP URL, and for a `remote:` store that URL is the address being driven.
-async fn run_cmd<S: BdpScope>(scope: &S, cmd: Cmd, store: &str, mode: OutputMode, auto_key: bool) -> Result<()> {
+async fn run_cmd<S: BdpScope>(scope: &S, cmd: Cmd, store: &str, selected: Option<OutputMode>, auto_key: bool) -> Result<()> {
+    let mode = selected.unwrap_or_default();
     match cmd {
         // Both are handled in `main` before a store is opened; named rather than wildcarded so
         // that adding a variant fails to compile instead of falling into a catch-all.
@@ -1096,8 +1100,10 @@ async fn run_cmd<S: BdpScope>(scope: &S, cmd: Cmd, store: &str, mode: OutputMode
             // `EchoScope`, which echoes the exact `Request` the binding delivered (tests/call.rs).
             let mut req = serde_json::json!({
                 "arguments": arguments,
-                "metadata": {"outputMode": mode.format().name()},
             });
+            if let Some(format) = selected {
+                req["metadata"] = serde_json::json!({"outputMode": format.format().name()});
+            }
             if let Some(key) = key { req["idempotencyKey"] = key.into(); }
             if let Some(who) = &principal {
                 // The caller's part ONLY. `basis`, `committedAt` and `inception` are the service's
