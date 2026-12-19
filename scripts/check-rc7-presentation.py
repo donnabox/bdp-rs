@@ -20,7 +20,7 @@ def server(flags, empty=False):
         sock.bind(("127.0.0.1", 0))
         host = "127.0.0.1:%d" % sock.getsockname()[1]
     mount = "/tenant/test"
-    base = "http://" + host + mount
+    base = "http://" + host + (mount if "--rc7" in flags else "")
     env = {"PATH": os.environ["PATH"]}
     if empty:
         env["BDP_RC6_FIXTURE"] = "empty"
@@ -77,7 +77,7 @@ with server(["--rc7", "--presentation-fixture"]) as (base, get, cli):
         assert jt != mt
         assert json.loads(cli("--output-mode", "json", cmd)) == json.loads(raw)
         assert json.loads(cli(cmd, "--output-mode", "raw")) == json.loads(raw)
-        assert cli(cmd, "--output-mode", "text")
+        assert cli(cmd, "--output-mode", "text") == cli(cmd) == md
         assert get(path, M, tag=mt, status=304)[0] == b""
         assert get(path, J, tag=mt, expected=J)[0] == raw
         assert get(path, "text/*;q=0.9, application/*;q=0.4", expected=M)[0] == md
@@ -114,15 +114,17 @@ with server(["--rc7", "--presentation-fixture"]) as (base, get, cli):
         assert cli("show", name, "--output-mode", "markdown") == md
         assert json.loads(cli("show", name, "--output-mode", "json")) == doc
         assert cli("core", "show", name, "--output-mode", "markdown") == md
-        assert cli("show", name)
+        assert cli("show", name) == cli("--output-mode=text", "show", name) == md
+        assert cli("core", "show", name, "--output-mode", "text") == md
     rows = list(map(json.loads, cli("list", "--output-mode", "jsonl").splitlines()))
     assert {"memo", "work"}.issubset({row["id"]["id"] for row in rows})
     print("PASS mounted discovery, indexes, projected reads, validators and CLI modes")
 
-with server(["--rc6"]) as (_, get, _):
+with server(["--rc6"]) as (_, get, cli):
     for path in ["/", "/sys/capabilities", "/-/types", "/-/operations", "/sys/packages/core/show"]:
         get(path, expected=J)
-    print("PASS original RC6 JSON defaults")
+    assert cli("show", "sys/packages/core/show") and cli("types")
+    print("PASS original RC6 JSON defaults and text rendering")
 
 with server(["--rc7"], empty=True) as (_, get, cli):
     for name in ["types", "operations"]:
@@ -160,6 +162,8 @@ with server(["--rc7", "--presentation-fixture"]) as (base, get, cli):
         try:
             for argv, expected in [
                     (["types", "--output-mode", "jsonl"], L),
+                    (["show", "sys/packages/core/show"], M + ", application/json;q=0.5"),
+                    (["operations", "--output-mode", "text"], M + ", application/json;q=0.5"),
                     (["core", "list", "--output-mode", "jsonl", "--limit", "1"], L),
                     (["operations", "--output-mode", "markdown"], M),
                     (["show", "sys/packages/core/show", "--output-mode", "raw"], J),

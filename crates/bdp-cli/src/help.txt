@@ -24,6 +24,6 @@ Connected HTTP scope
 
 Options
       --scope URI        Override the connection for one command
-      --output-mode MODE Select text, json, raw, markdown or jsonl where supported
+      --output-mode MODE text (Markdown for show and discovery), json or jsonl (collections)
   -h, --help             Show this help offline
   -V, --version          Show the client version

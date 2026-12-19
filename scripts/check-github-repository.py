@@ -83,7 +83,7 @@ def check(url, api):
             assert "accept" in response.headers["Vary"].lower()
             markdown = response.read().decode()
             rendered = subprocess.check_output(
-                ["target/debug/bdp", "--scope", url, "show", key, "--output-mode", "markdown"],
+                ["target/debug/bdp", "--scope", url, "show", key, "--output-mode", "text"],
                 text=True, timeout=15)
             assert rendered.rstrip("\n") == markdown.rstrip("\n")
             _, front, text = markdown.split("---\n", 2)
@@ -103,6 +103,11 @@ def check(url, api):
         items = cli("github", command, "list", *args)["items"]
         assert all(row["id"]["id"] == f'{command}/{row["body"]["number"]}' for row in items)
         return [r["body"]["number"] for r in items]
+    for kind in ["issue", "pr"]:
+        lines = subprocess.check_output(
+            ["target/debug/bdp", "--scope", url, "github", kind, "list", "--output-mode=jsonl"],
+            text=True, timeout=15)
+        assert list(map(json.loads, lines.splitlines())) == cli("github", kind, "list")["items"]
     assert numbers("issue") == [1, 3]
     assert numbers("pr") == [2, 4]
     assert numbers("pr", "--state", "closed", "--label", "bug", "--assignee", "ada") == [4]
