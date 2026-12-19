@@ -1,0 +1,2012 @@
+{
+  "eval": {
+    "parameters": [
+      {
+        "name": "expr",
+        "type": {
+          "kind": "d-u",
+          "arms": [
+            {
+              "tag": "literal",
+              "payload": {
+                "kind": "record",
+                "properties": [
+                  {
+                    "name": "value",
+                    "type": {
+                      "kind": "any"
+                    },
+                    "required": true
+                  }
+                ],
+                "open": false
+              }
+            },
+            {
+              "tag": "bindingRef",
+              "payload": {
+                "kind": "record",
+                "properties": [
+                  {
+                    "name": "name",
+                    "type": {
+                      "kind": "scalar",
+                      "of": "string",
+                      "constraints": {
+                        "pattern": "^[A-Za-z][A-Za-z0-9_-]*$"
+                      }
+                    },
+                    "required": true
+                  },
+                  {
+                    "name": "path",
+                    "type": {
+                      "kind": "array",
+                      "element": {
+                        "kind": "scalar",
+                        "of": "string"
+                      }
+                    },
+                    "required": false
+                  }
+                ],
+                "open": false
+              }
+            },
+            {
+              "tag": "record",
+              "payload": {
+                "kind": "record",
+                "properties": [
+                  {
+                    "name": "fields",
+                    "type": {
+                      "kind": "json-type",
+                      "jsonSchema": {
+                        "kind": "inline",
+                        "text": "{\"$defs\":{\"Expression\":{\"oneOf\":[{\"type\":\"object\",\"properties\":{\"value\":{},\"kind\":{\"const\":\"literal\"}},\"required\":[\"kind\",\"value\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"name\":{\"$ref\":\"#/$defs/LocalName\"},\"path\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"kind\":{\"const\":\"bindingRef\"}},\"required\":[\"kind\",\"name\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"fields\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"record\"}},\"required\":[\"kind\",\"fields\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"items\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"list\"}},\"required\":[\"kind\",\"items\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"left\":{\"$ref\":\"#/$defs/Expression\"},\"right\":{\"$ref\":\"#/$defs/Expression\"},\"kind\":{\"const\":\"lessThan\"}},\"required\":[\"kind\",\"left\",\"right\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"op\":{\"$ref\":\"#/$defs/ResourceRef\"},\"arguments\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"call\"}},\"required\":[\"kind\",\"op\",\"arguments\"],\"additionalProperties\":false}],\"discriminator\":{\"propertyName\":\"kind\"}},\"LocalName\":{\"type\":\"string\",\"pattern\":\"^[A-Za-z][A-Za-z0-9_-]*$\"},\"ResourceRef\":{\"$ref\":\"#/$defs/ResourceId\"},\"ResourceId\":{\"type\":\"object\",\"properties\":{\"scope\":{\"$ref\":\"#/$defs/Scope\"},\"id\":{\"type\":\"string\"},\"rev\":{\"$ref\":\"#/$defs/Rev\"}},\"required\":[\"id\"],\"additionalProperties\":false},\"Scope\":{\"description\":\"The decoder ring for every id \\u2014 the namespace an `id` resolves in, and so how to read the `id`.\",\"oneOf\":[{\"type\":\"null\"},{\"$ref\":\"#/$defs/BdpScope\"},{\"const\":\"uri\"}]},\"BdpScope\":{\"$ref\":\"#/$defs/AbsoluteUri\"},\"AbsoluteUri\":{\"type\":\"string\",\"format\":\"uri\"},\"Rev\":{\"type\":\"string\"}},\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}}"
+                      }
+                    },
+                    "required": true
+                  }
+                ],
+                "open": false
+              }
+            },
+            {
+              "tag": "list",
+              "payload": {
+                "kind": "record",
+                "properties": [
+                  {
+                    "name": "items",
+                    "type": {
+                      "kind": "array",
+                      "element": {
+                        "kind": "json-type",
+                        "jsonSchema": {
+                          "kind": "inline",
+                          "text": "{\"$defs\":{\"Expression\":{\"oneOf\":[{\"type\":\"object\",\"properties\":{\"value\":{},\"kind\":{\"const\":\"literal\"}},\"required\":[\"kind\",\"value\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"name\":{\"$ref\":\"#/$defs/LocalName\"},\"path\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"kind\":{\"const\":\"bindingRef\"}},\"required\":[\"kind\",\"name\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"fields\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"record\"}},\"required\":[\"kind\",\"fields\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"items\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"list\"}},\"required\":[\"kind\",\"items\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"left\":{\"$ref\":\"#/$defs/Expression\"},\"right\":{\"$ref\":\"#/$defs/Expression\"},\"kind\":{\"const\":\"lessThan\"}},\"required\":[\"kind\",\"left\",\"right\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"op\":{\"$ref\":\"#/$defs/ResourceRef\"},\"arguments\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"call\"}},\"required\":[\"kind\",\"op\",\"arguments\"],\"additionalProperties\":false}],\"discriminator\":{\"propertyName\":\"kind\"}},\"LocalName\":{\"type\":\"string\",\"pattern\":\"^[A-Za-z][A-Za-z0-9_-]*$\"},\"ResourceRef\":{\"$ref\":\"#/$defs/ResourceId\"},\"ResourceId\":{\"type\":\"object\",\"properties\":{\"scope\":{\"$ref\":\"#/$defs/Scope\"},\"id\":{\"type\":\"string\"},\"rev\":{\"$ref\":\"#/$defs/Rev\"}},\"required\":[\"id\"],\"additionalProperties\":false},\"Scope\":{\"description\":\"The decoder ring for every id \\u2014 the namespace an `id` resolves in, and so how to read the `id`.\",\"oneOf\":[{\"type\":\"null\"},{\"$ref\":\"#/$defs/BdpScope\"},{\"const\":\"uri\"}]},\"BdpScope\":{\"$ref\":\"#/$defs/AbsoluteUri\"},\"AbsoluteUri\":{\"type\":\"string\",\"format\":\"uri\"},\"Rev\":{\"type\":\"string\"}},\"$ref\":\"#/$defs/Expression\"}"
+                        }
+                      }
+                    },
+                    "required": true
+                  }
+                ],
+                "open": false
+              }
+            },
+            {
+              "tag": "lessThan",
+              "payload": {
+                "kind": "record",
+                "properties": [
+                  {
+                    "name": "left",
+                    "type": {
+                      "kind": "json-type",
+                      "jsonSchema": {
+                        "kind": "inline",
+                        "text": "{\"$defs\":{\"Expression\":{\"oneOf\":[{\"type\":\"object\",\"properties\":{\"value\":{},\"kind\":{\"const\":\"literal\"}},\"required\":[\"kind\",\"value\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"name\":{\"$ref\":\"#/$defs/LocalName\"},\"path\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"kind\":{\"const\":\"bindingRef\"}},\"required\":[\"kind\",\"name\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"fields\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"record\"}},\"required\":[\"kind\",\"fields\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"items\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"list\"}},\"required\":[\"kind\",\"items\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"left\":{\"$ref\":\"#/$defs/Expression\"},\"right\":{\"$ref\":\"#/$defs/Expression\"},\"kind\":{\"const\":\"lessThan\"}},\"required\":[\"kind\",\"left\",\"right\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"op\":{\"$ref\":\"#/$defs/ResourceRef\"},\"arguments\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"call\"}},\"required\":[\"kind\",\"op\",\"arguments\"],\"additionalProperties\":false}],\"discriminator\":{\"propertyName\":\"kind\"}},\"LocalName\":{\"type\":\"string\",\"pattern\":\"^[A-Za-z][A-Za-z0-9_-]*$\"},\"ResourceRef\":{\"$ref\":\"#/$defs/ResourceId\"},\"ResourceId\":{\"type\":\"object\",\"properties\":{\"scope\":{\"$ref\":\"#/$defs/Scope\"},\"id\":{\"type\":\"string\"},\"rev\":{\"$ref\":\"#/$defs/Rev\"}},\"required\":[\"id\"],\"additionalProperties\":false},\"Scope\":{\"description\":\"The decoder ring for every id \\u2014 the namespace an `id` resolves in, and so how to read the `id`.\",\"oneOf\":[{\"type\":\"null\"},{\"$ref\":\"#/$defs/BdpScope\"},{\"const\":\"uri\"}]},\"BdpScope\":{\"$ref\":\"#/$defs/AbsoluteUri\"},\"AbsoluteUri\":{\"type\":\"string\",\"format\":\"uri\"},\"Rev\":{\"type\":\"string\"}},\"$ref\":\"#/$defs/Expression\"}"
+                      }
+                    },
+                    "required": true
+                  },
+                  {
+                    "name": "right",
+                    "type": {
+                      "kind": "json-type",
+                      "jsonSchema": {
+                        "kind": "inline",
+                        "text": "{\"$defs\":{\"Expression\":{\"oneOf\":[{\"type\":\"object\",\"properties\":{\"value\":{},\"kind\":{\"const\":\"literal\"}},\"required\":[\"kind\",\"value\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"name\":{\"$ref\":\"#/$defs/LocalName\"},\"path\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"kind\":{\"const\":\"bindingRef\"}},\"required\":[\"kind\",\"name\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"fields\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"record\"}},\"required\":[\"kind\",\"fields\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"items\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"list\"}},\"required\":[\"kind\",\"items\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"left\":{\"$ref\":\"#/$defs/Expression\"},\"right\":{\"$ref\":\"#/$defs/Expression\"},\"kind\":{\"const\":\"lessThan\"}},\"required\":[\"kind\",\"left\",\"right\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"op\":{\"$ref\":\"#/$defs/ResourceRef\"},\"arguments\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"call\"}},\"required\":[\"kind\",\"op\",\"arguments\"],\"additionalProperties\":false}],\"discriminator\":{\"propertyName\":\"kind\"}},\"LocalName\":{\"type\":\"string\",\"pattern\":\"^[A-Za-z][A-Za-z0-9_-]*$\"},\"ResourceRef\":{\"$ref\":\"#/$defs/ResourceId\"},\"ResourceId\":{\"type\":\"object\",\"properties\":{\"scope\":{\"$ref\":\"#/$defs/Scope\"},\"id\":{\"type\":\"string\"},\"rev\":{\"$ref\":\"#/$defs/Rev\"}},\"required\":[\"id\"],\"additionalProperties\":false},\"Scope\":{\"description\":\"The decoder ring for every id \\u2014 the namespace an `id` resolves in, and so how to read the `id`.\",\"oneOf\":[{\"type\":\"null\"},{\"$ref\":\"#/$defs/BdpScope\"},{\"const\":\"uri\"}]},\"BdpScope\":{\"$ref\":\"#/$defs/AbsoluteUri\"},\"AbsoluteUri\":{\"type\":\"string\",\"format\":\"uri\"},\"Rev\":{\"type\":\"string\"}},\"$ref\":\"#/$defs/Expression\"}"
+                      }
+                    },
+                    "required": true
+                  }
+                ],
+                "open": false
+              }
+            },
+            {
+              "tag": "call",
+              "payload": {
+                "kind": "record",
+                "properties": [
+                  {
+                    "name": "op",
+                    "type": {
+                      "kind": "ref",
+                      "to": {
+                        "type": "Operation"
+                      }
+                    },
+                    "required": true
+                  },
+                  {
+                    "name": "arguments",
+                    "type": {
+                      "kind": "json-type",
+                      "jsonSchema": {
+                        "kind": "inline",
+                        "text": "{\"$defs\":{\"Expression\":{\"oneOf\":[{\"type\":\"object\",\"properties\":{\"value\":{},\"kind\":{\"const\":\"literal\"}},\"required\":[\"kind\",\"value\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"name\":{\"$ref\":\"#/$defs/LocalName\"},\"path\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"kind\":{\"const\":\"bindingRef\"}},\"required\":[\"kind\",\"name\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"fields\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"record\"}},\"required\":[\"kind\",\"fields\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"items\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"list\"}},\"required\":[\"kind\",\"items\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"left\":{\"$ref\":\"#/$defs/Expression\"},\"right\":{\"$ref\":\"#/$defs/Expression\"},\"kind\":{\"const\":\"lessThan\"}},\"required\":[\"kind\",\"left\",\"right\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"op\":{\"$ref\":\"#/$defs/ResourceRef\"},\"arguments\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"call\"}},\"required\":[\"kind\",\"op\",\"arguments\"],\"additionalProperties\":false}],\"discriminator\":{\"propertyName\":\"kind\"}},\"LocalName\":{\"type\":\"string\",\"pattern\":\"^[A-Za-z][A-Za-z0-9_-]*$\"},\"ResourceRef\":{\"$ref\":\"#/$defs/ResourceId\"},\"ResourceId\":{\"type\":\"object\",\"properties\":{\"scope\":{\"$ref\":\"#/$defs/Scope\"},\"id\":{\"type\":\"string\"},\"rev\":{\"$ref\":\"#/$defs/Rev\"}},\"required\":[\"id\"],\"additionalProperties\":false},\"Scope\":{\"description\":\"The decoder ring for every id \\u2014 the namespace an `id` resolves in, and so how to read the `id`.\",\"oneOf\":[{\"type\":\"null\"},{\"$ref\":\"#/$defs/BdpScope\"},{\"const\":\"uri\"}]},\"BdpScope\":{\"$ref\":\"#/$defs/AbsoluteUri\"},\"AbsoluteUri\":{\"type\":\"string\",\"format\":\"uri\"},\"Rev\":{\"type\":\"string\"}},\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}}"
+                      }
+                    },
+                    "required": true
+                  }
+                ],
+                "open": false
+              }
+            }
+          ]
+        },
+        "required": true
+      },
+      {
+        "name": "args",
+        "type": {
+          "kind": "json-type",
+          "jsonSchema": {
+            "kind": "inline",
+            "text": "{\"$defs\":{\"LocalName\":{\"type\":\"string\",\"pattern\":\"^[A-Za-z][A-Za-z0-9_-]*$\"}},\"type\":\"object\",\"properties\":{},\"additionalProperties\":true,\"propertyNames\":{\"$ref\":\"#/$defs/LocalName\"}}"
+          }
+        },
+        "required": false
+      }
+    ],
+    "success": {
+      "kind": "any"
+    }
+  },
+  "exec": {
+    "parameters": [
+      {
+        "name": "body",
+        "type": {
+          "kind": "record",
+          "properties": [
+            {
+              "name": "steps",
+              "type": {
+                "kind": "array",
+                "element": {
+                  "kind": "record",
+                  "properties": [
+                    {
+                      "name": "label",
+                      "type": {
+                        "kind": "scalar",
+                        "of": "string",
+                        "constraints": {
+                          "pattern": "^[A-Za-z][A-Za-z0-9_-]*$"
+                        }
+                      },
+                      "required": false
+                    },
+                    {
+                      "name": "call",
+                      "type": {
+                        "kind": "record",
+                        "properties": [
+                          {
+                            "name": "op",
+                            "type": {
+                              "kind": "ref",
+                              "to": {
+                                "type": "Operation"
+                              }
+                            },
+                            "required": true
+                          },
+                          {
+                            "name": "arguments",
+                            "type": {
+                              "kind": "json-type",
+                              "jsonSchema": {
+                                "kind": "inline",
+                                "text": "{\"$defs\":{\"Expression\":{\"oneOf\":[{\"type\":\"object\",\"properties\":{\"value\":{},\"kind\":{\"const\":\"literal\"}},\"required\":[\"kind\",\"value\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"name\":{\"$ref\":\"#/$defs/LocalName\"},\"path\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"kind\":{\"const\":\"bindingRef\"}},\"required\":[\"kind\",\"name\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"fields\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"record\"}},\"required\":[\"kind\",\"fields\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"items\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"list\"}},\"required\":[\"kind\",\"items\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"left\":{\"$ref\":\"#/$defs/Expression\"},\"right\":{\"$ref\":\"#/$defs/Expression\"},\"kind\":{\"const\":\"lessThan\"}},\"required\":[\"kind\",\"left\",\"right\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"op\":{\"$ref\":\"#/$defs/ResourceRef\"},\"arguments\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"call\"}},\"required\":[\"kind\",\"op\",\"arguments\"],\"additionalProperties\":false}],\"discriminator\":{\"propertyName\":\"kind\"}},\"LocalName\":{\"type\":\"string\",\"pattern\":\"^[A-Za-z][A-Za-z0-9_-]*$\"},\"ResourceRef\":{\"$ref\":\"#/$defs/ResourceId\"},\"ResourceId\":{\"type\":\"object\",\"properties\":{\"scope\":{\"$ref\":\"#/$defs/Scope\"},\"id\":{\"type\":\"string\"},\"rev\":{\"$ref\":\"#/$defs/Rev\"}},\"required\":[\"id\"],\"additionalProperties\":false},\"Scope\":{\"description\":\"The decoder ring for every id \\u2014 the namespace an `id` resolves in, and so how to read the `id`.\",\"oneOf\":[{\"type\":\"null\"},{\"$ref\":\"#/$defs/BdpScope\"},{\"const\":\"uri\"}]},\"BdpScope\":{\"$ref\":\"#/$defs/AbsoluteUri\"},\"AbsoluteUri\":{\"type\":\"string\",\"format\":\"uri\"},\"Rev\":{\"type\":\"string\"}},\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}}"
+                              }
+                            },
+                            "required": true
+                          }
+                        ],
+                        "open": false
+                      },
+                      "required": true
+                    }
+                  ],
+                  "open": false
+                }
+              },
+              "required": true
+            },
+            {
+              "name": "result",
+              "type": {
+                "kind": "d-u",
+                "arms": [
+                  {
+                    "tag": "literal",
+                    "payload": {
+                      "kind": "record",
+                      "properties": [
+                        {
+                          "name": "value",
+                          "type": {
+                            "kind": "any"
+                          },
+                          "required": true
+                        }
+                      ],
+                      "open": false
+                    }
+                  },
+                  {
+                    "tag": "bindingRef",
+                    "payload": {
+                      "kind": "record",
+                      "properties": [
+                        {
+                          "name": "name",
+                          "type": {
+                            "kind": "scalar",
+                            "of": "string",
+                            "constraints": {
+                              "pattern": "^[A-Za-z][A-Za-z0-9_-]*$"
+                            }
+                          },
+                          "required": true
+                        },
+                        {
+                          "name": "path",
+                          "type": {
+                            "kind": "array",
+                            "element": {
+                              "kind": "scalar",
+                              "of": "string"
+                            }
+                          },
+                          "required": false
+                        }
+                      ],
+                      "open": false
+                    }
+                  },
+                  {
+                    "tag": "record",
+                    "payload": {
+                      "kind": "record",
+                      "properties": [
+                        {
+                          "name": "fields",
+                          "type": {
+                            "kind": "json-type",
+                            "jsonSchema": {
+                              "kind": "inline",
+                              "text": "{\"$defs\":{\"Expression\":{\"oneOf\":[{\"type\":\"object\",\"properties\":{\"value\":{},\"kind\":{\"const\":\"literal\"}},\"required\":[\"kind\",\"value\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"name\":{\"$ref\":\"#/$defs/LocalName\"},\"path\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"kind\":{\"const\":\"bindingRef\"}},\"required\":[\"kind\",\"name\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"fields\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"record\"}},\"required\":[\"kind\",\"fields\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"items\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"list\"}},\"required\":[\"kind\",\"items\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"left\":{\"$ref\":\"#/$defs/Expression\"},\"right\":{\"$ref\":\"#/$defs/Expression\"},\"kind\":{\"const\":\"lessThan\"}},\"required\":[\"kind\",\"left\",\"right\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"op\":{\"$ref\":\"#/$defs/ResourceRef\"},\"arguments\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"call\"}},\"required\":[\"kind\",\"op\",\"arguments\"],\"additionalProperties\":false}],\"discriminator\":{\"propertyName\":\"kind\"}},\"LocalName\":{\"type\":\"string\",\"pattern\":\"^[A-Za-z][A-Za-z0-9_-]*$\"},\"ResourceRef\":{\"$ref\":\"#/$defs/ResourceId\"},\"ResourceId\":{\"type\":\"object\",\"properties\":{\"scope\":{\"$ref\":\"#/$defs/Scope\"},\"id\":{\"type\":\"string\"},\"rev\":{\"$ref\":\"#/$defs/Rev\"}},\"required\":[\"id\"],\"additionalProperties\":false},\"Scope\":{\"description\":\"The decoder ring for every id \\u2014 the namespace an `id` resolves in, and so how to read the `id`.\",\"oneOf\":[{\"type\":\"null\"},{\"$ref\":\"#/$defs/BdpScope\"},{\"const\":\"uri\"}]},\"BdpScope\":{\"$ref\":\"#/$defs/AbsoluteUri\"},\"AbsoluteUri\":{\"type\":\"string\",\"format\":\"uri\"},\"Rev\":{\"type\":\"string\"}},\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}}"
+                            }
+                          },
+                          "required": true
+                        }
+                      ],
+                      "open": false
+                    }
+                  },
+                  {
+                    "tag": "list",
+                    "payload": {
+                      "kind": "record",
+                      "properties": [
+                        {
+                          "name": "items",
+                          "type": {
+                            "kind": "array",
+                            "element": {
+                              "kind": "json-type",
+                              "jsonSchema": {
+                                "kind": "inline",
+                                "text": "{\"$defs\":{\"Expression\":{\"oneOf\":[{\"type\":\"object\",\"properties\":{\"value\":{},\"kind\":{\"const\":\"literal\"}},\"required\":[\"kind\",\"value\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"name\":{\"$ref\":\"#/$defs/LocalName\"},\"path\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"kind\":{\"const\":\"bindingRef\"}},\"required\":[\"kind\",\"name\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"fields\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"record\"}},\"required\":[\"kind\",\"fields\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"items\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"list\"}},\"required\":[\"kind\",\"items\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"left\":{\"$ref\":\"#/$defs/Expression\"},\"right\":{\"$ref\":\"#/$defs/Expression\"},\"kind\":{\"const\":\"lessThan\"}},\"required\":[\"kind\",\"left\",\"right\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"op\":{\"$ref\":\"#/$defs/ResourceRef\"},\"arguments\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"call\"}},\"required\":[\"kind\",\"op\",\"arguments\"],\"additionalProperties\":false}],\"discriminator\":{\"propertyName\":\"kind\"}},\"LocalName\":{\"type\":\"string\",\"pattern\":\"^[A-Za-z][A-Za-z0-9_-]*$\"},\"ResourceRef\":{\"$ref\":\"#/$defs/ResourceId\"},\"ResourceId\":{\"type\":\"object\",\"properties\":{\"scope\":{\"$ref\":\"#/$defs/Scope\"},\"id\":{\"type\":\"string\"},\"rev\":{\"$ref\":\"#/$defs/Rev\"}},\"required\":[\"id\"],\"additionalProperties\":false},\"Scope\":{\"description\":\"The decoder ring for every id \\u2014 the namespace an `id` resolves in, and so how to read the `id`.\",\"oneOf\":[{\"type\":\"null\"},{\"$ref\":\"#/$defs/BdpScope\"},{\"const\":\"uri\"}]},\"BdpScope\":{\"$ref\":\"#/$defs/AbsoluteUri\"},\"AbsoluteUri\":{\"type\":\"string\",\"format\":\"uri\"},\"Rev\":{\"type\":\"string\"}},\"$ref\":\"#/$defs/Expression\"}"
+                              }
+                            }
+                          },
+                          "required": true
+                        }
+                      ],
+                      "open": false
+                    }
+                  },
+                  {
+                    "tag": "lessThan",
+                    "payload": {
+                      "kind": "record",
+                      "properties": [
+                        {
+                          "name": "left",
+                          "type": {
+                            "kind": "json-type",
+                            "jsonSchema": {
+                              "kind": "inline",
+                              "text": "{\"$defs\":{\"Expression\":{\"oneOf\":[{\"type\":\"object\",\"properties\":{\"value\":{},\"kind\":{\"const\":\"literal\"}},\"required\":[\"kind\",\"value\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"name\":{\"$ref\":\"#/$defs/LocalName\"},\"path\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"kind\":{\"const\":\"bindingRef\"}},\"required\":[\"kind\",\"name\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"fields\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"record\"}},\"required\":[\"kind\",\"fields\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"items\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"list\"}},\"required\":[\"kind\",\"items\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"left\":{\"$ref\":\"#/$defs/Expression\"},\"right\":{\"$ref\":\"#/$defs/Expression\"},\"kind\":{\"const\":\"lessThan\"}},\"required\":[\"kind\",\"left\",\"right\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"op\":{\"$ref\":\"#/$defs/ResourceRef\"},\"arguments\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"call\"}},\"required\":[\"kind\",\"op\",\"arguments\"],\"additionalProperties\":false}],\"discriminator\":{\"propertyName\":\"kind\"}},\"LocalName\":{\"type\":\"string\",\"pattern\":\"^[A-Za-z][A-Za-z0-9_-]*$\"},\"ResourceRef\":{\"$ref\":\"#/$defs/ResourceId\"},\"ResourceId\":{\"type\":\"object\",\"properties\":{\"scope\":{\"$ref\":\"#/$defs/Scope\"},\"id\":{\"type\":\"string\"},\"rev\":{\"$ref\":\"#/$defs/Rev\"}},\"required\":[\"id\"],\"additionalProperties\":false},\"Scope\":{\"description\":\"The decoder ring for every id \\u2014 the namespace an `id` resolves in, and so how to read the `id`.\",\"oneOf\":[{\"type\":\"null\"},{\"$ref\":\"#/$defs/BdpScope\"},{\"const\":\"uri\"}]},\"BdpScope\":{\"$ref\":\"#/$defs/AbsoluteUri\"},\"AbsoluteUri\":{\"type\":\"string\",\"format\":\"uri\"},\"Rev\":{\"type\":\"string\"}},\"$ref\":\"#/$defs/Expression\"}"
+                            }
+                          },
+                          "required": true
+                        },
+                        {
+                          "name": "right",
+                          "type": {
+                            "kind": "json-type",
+                            "jsonSchema": {
+                              "kind": "inline",
+                              "text": "{\"$defs\":{\"Expression\":{\"oneOf\":[{\"type\":\"object\",\"properties\":{\"value\":{},\"kind\":{\"const\":\"literal\"}},\"required\":[\"kind\",\"value\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"name\":{\"$ref\":\"#/$defs/LocalName\"},\"path\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"kind\":{\"const\":\"bindingRef\"}},\"required\":[\"kind\",\"name\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"fields\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"record\"}},\"required\":[\"kind\",\"fields\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"items\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"list\"}},\"required\":[\"kind\",\"items\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"left\":{\"$ref\":\"#/$defs/Expression\"},\"right\":{\"$ref\":\"#/$defs/Expression\"},\"kind\":{\"const\":\"lessThan\"}},\"required\":[\"kind\",\"left\",\"right\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"op\":{\"$ref\":\"#/$defs/ResourceRef\"},\"arguments\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"call\"}},\"required\":[\"kind\",\"op\",\"arguments\"],\"additionalProperties\":false}],\"discriminator\":{\"propertyName\":\"kind\"}},\"LocalName\":{\"type\":\"string\",\"pattern\":\"^[A-Za-z][A-Za-z0-9_-]*$\"},\"ResourceRef\":{\"$ref\":\"#/$defs/ResourceId\"},\"ResourceId\":{\"type\":\"object\",\"properties\":{\"scope\":{\"$ref\":\"#/$defs/Scope\"},\"id\":{\"type\":\"string\"},\"rev\":{\"$ref\":\"#/$defs/Rev\"}},\"required\":[\"id\"],\"additionalProperties\":false},\"Scope\":{\"description\":\"The decoder ring for every id \\u2014 the namespace an `id` resolves in, and so how to read the `id`.\",\"oneOf\":[{\"type\":\"null\"},{\"$ref\":\"#/$defs/BdpScope\"},{\"const\":\"uri\"}]},\"BdpScope\":{\"$ref\":\"#/$defs/AbsoluteUri\"},\"AbsoluteUri\":{\"type\":\"string\",\"format\":\"uri\"},\"Rev\":{\"type\":\"string\"}},\"$ref\":\"#/$defs/Expression\"}"
+                            }
+                          },
+                          "required": true
+                        }
+                      ],
+                      "open": false
+                    }
+                  },
+                  {
+                    "tag": "call",
+                    "payload": {
+                      "kind": "record",
+                      "properties": [
+                        {
+                          "name": "op",
+                          "type": {
+                            "kind": "ref",
+                            "to": {
+                              "type": "Operation"
+                            }
+                          },
+                          "required": true
+                        },
+                        {
+                          "name": "arguments",
+                          "type": {
+                            "kind": "json-type",
+                            "jsonSchema": {
+                              "kind": "inline",
+                              "text": "{\"$defs\":{\"Expression\":{\"oneOf\":[{\"type\":\"object\",\"properties\":{\"value\":{},\"kind\":{\"const\":\"literal\"}},\"required\":[\"kind\",\"value\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"name\":{\"$ref\":\"#/$defs/LocalName\"},\"path\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"kind\":{\"const\":\"bindingRef\"}},\"required\":[\"kind\",\"name\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"fields\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"record\"}},\"required\":[\"kind\",\"fields\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"items\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"list\"}},\"required\":[\"kind\",\"items\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"left\":{\"$ref\":\"#/$defs/Expression\"},\"right\":{\"$ref\":\"#/$defs/Expression\"},\"kind\":{\"const\":\"lessThan\"}},\"required\":[\"kind\",\"left\",\"right\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"op\":{\"$ref\":\"#/$defs/ResourceRef\"},\"arguments\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"call\"}},\"required\":[\"kind\",\"op\",\"arguments\"],\"additionalProperties\":false}],\"discriminator\":{\"propertyName\":\"kind\"}},\"LocalName\":{\"type\":\"string\",\"pattern\":\"^[A-Za-z][A-Za-z0-9_-]*$\"},\"ResourceRef\":{\"$ref\":\"#/$defs/ResourceId\"},\"ResourceId\":{\"type\":\"object\",\"properties\":{\"scope\":{\"$ref\":\"#/$defs/Scope\"},\"id\":{\"type\":\"string\"},\"rev\":{\"$ref\":\"#/$defs/Rev\"}},\"required\":[\"id\"],\"additionalProperties\":false},\"Scope\":{\"description\":\"The decoder ring for every id \\u2014 the namespace an `id` resolves in, and so how to read the `id`.\",\"oneOf\":[{\"type\":\"null\"},{\"$ref\":\"#/$defs/BdpScope\"},{\"const\":\"uri\"}]},\"BdpScope\":{\"$ref\":\"#/$defs/AbsoluteUri\"},\"AbsoluteUri\":{\"type\":\"string\",\"format\":\"uri\"},\"Rev\":{\"type\":\"string\"}},\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}}"
+                            }
+                          },
+                          "required": true
+                        }
+                      ],
+                      "open": false
+                    }
+                  }
+                ]
+              },
+              "required": false
+            }
+          ],
+          "open": false
+        },
+        "required": true
+      },
+      {
+        "name": "args",
+        "type": {
+          "kind": "json-type",
+          "jsonSchema": {
+            "kind": "inline",
+            "text": "{\"$defs\":{\"LocalName\":{\"type\":\"string\",\"pattern\":\"^[A-Za-z][A-Za-z0-9_-]*$\"}},\"type\":\"object\",\"properties\":{},\"additionalProperties\":true,\"propertyNames\":{\"$ref\":\"#/$defs/LocalName\"}}"
+          }
+        },
+        "required": false
+      }
+    ],
+    "success": {
+      "kind": "any"
+    }
+  },
+  "lambda": {
+    "parameters": [
+      {
+        "name": "signature",
+        "type": {
+          "kind": "json-type",
+          "jsonSchema": {
+            "kind": "inline",
+            "text": "{\"$defs\":{\"Signature\":{\"type\":\"object\",\"properties\":{\"parameters\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/ParameterDeclaration\"}},\"success\":{\"$ref\":\"#/$defs/BeadSchema\"},\"failure\":{\"$ref\":\"#/$defs/BeadSchema\"},\"returns\":{\"type\":\"object\",\"properties\":{\"about\":{\"$ref\":\"#/$defs/Markdown\"},\"metadata\":{\"$ref\":\"#/$defs/Metadata\"}},\"additionalProperties\":false},\"creates\":{\"type\":\"boolean\"}},\"additionalProperties\":false},\"ParameterDeclaration\":{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"},\"type\":{\"$ref\":\"#/$defs/BeadSchema\"},\"required\":{\"type\":\"boolean\"},\"about\":{\"$ref\":\"#/$defs/Markdown\"},\"metadata\":{\"$ref\":\"#/$defs/Metadata\"}},\"required\":[\"name\",\"type\"],\"additionalProperties\":false},\"BeadSchema\":{\"oneOf\":[{\"type\":\"object\",\"properties\":{\"of\":{\"enum\":[\"string\",\"number\",\"integer\",\"bool\",\"bytes\"]},\"constraints\":{\"type\":\"object\",\"properties\":{\"minimum\":{\"type\":\"number\"},\"maximum\":{\"type\":\"number\"},\"exclusiveMinimum\":{\"type\":\"number\"},\"exclusiveMaximum\":{\"type\":\"number\"},\"multipleOf\":{\"type\":\"number\"},\"minLength\":{\"type\":\"integer\"},\"maxLength\":{\"type\":\"integer\"},\"pattern\":{\"type\":\"string\"},\"format\":{\"type\":\"string\"}},\"additionalProperties\":false},\"kind\":{\"const\":\"scalar\"}},\"required\":[\"kind\",\"of\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"kind\":{\"const\":\"any\"}},\"additionalProperties\":false,\"required\":[\"kind\"]},{\"type\":\"object\",\"properties\":{\"value\":{},\"kind\":{\"const\":\"literal\"}},\"required\":[\"kind\",\"value\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"properties\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"},\"type\":{\"$ref\":\"#/$defs/BeadSchema\"},\"required\":{\"type\":\"boolean\"},\"access\":{\"enum\":[\"computed\",\"readonly\"]},\"about\":{\"$ref\":\"#/$defs/Markdown\"},\"metadata\":{\"$ref\":\"#/$defs/Metadata\"}},\"required\":[\"name\",\"type\",\"required\"],\"additionalProperties\":false}},\"open\":{\"type\":\"boolean\"},\"kind\":{\"const\":\"record\"}},\"required\":[\"kind\",\"properties\",\"open\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"arms\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"tag\":{\"type\":\"string\"},\"payload\":{\"$ref\":\"#/$defs/BeadSchema\"}},\"required\":[\"tag\"],\"additionalProperties\":false}},\"kind\":{\"const\":\"d-u\"}},\"required\":[\"kind\",\"arms\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"options\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/BeadSchema\"}},\"kind\":{\"const\":\"union\"}},\"required\":[\"kind\",\"options\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"element\":{\"$ref\":\"#/$defs/BeadSchema\"},\"constraints\":{\"type\":\"object\",\"properties\":{\"minItems\":{\"type\":\"integer\"},\"maxItems\":{\"type\":\"integer\"},\"uniqueItems\":{\"type\":\"boolean\"}},\"additionalProperties\":false},\"kind\":{\"const\":\"array\"}},\"required\":[\"kind\",\"element\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"element\":{\"$ref\":\"#/$defs/BeadSchema\"},\"on\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/LocalName\"}},\"kind\":{\"const\":\"set\"}},\"required\":[\"kind\",\"element\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"to\":{\"$ref\":\"#/$defs/TypeRef\"},\"kind\":{\"const\":\"ref\"}},\"additionalProperties\":false,\"required\":[\"kind\"]},{\"type\":\"object\",\"properties\":{\"jsonSchema\":{\"$ref\":\"#/$defs/JsonSchemaSource\"},\"id\":{\"type\":\"string\"},\"kind\":{\"const\":\"json-type\"}},\"required\":[\"kind\",\"jsonSchema\"],\"additionalProperties\":false}],\"discriminator\":{\"propertyName\":\"kind\"}},\"Markdown\":{\"type\":\"string\"},\"Metadata\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":true},\"LocalName\":{\"type\":\"string\",\"pattern\":\"^[A-Za-z][A-Za-z0-9_-]*$\"},\"TypeRef\":{\"type\":\"object\",\"properties\":{\"authority\":{\"$ref\":\"#/$defs/Authority\"},\"type\":{\"$ref\":\"#/$defs/PathString\"}},\"required\":[\"type\"],\"additionalProperties\":false},\"Authority\":{\"$ref\":\"#/$defs/AbsoluteUri\"},\"AbsoluteUri\":{\"type\":\"string\",\"format\":\"uri\"},\"PathString\":{\"type\":\"string\"},\"JsonSchemaSource\":{\"oneOf\":[{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"},\"kind\":{\"const\":\"inline\"}},\"required\":[\"kind\",\"text\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"url\":{\"type\":\"string\"},\"kind\":{\"const\":\"url\"}},\"required\":[\"kind\",\"url\"],\"additionalProperties\":false}],\"discriminator\":{\"propertyName\":\"kind\"}}},\"$ref\":\"#/$defs/Signature\"}"
+          }
+        },
+        "required": true
+      },
+      {
+        "name": "body",
+        "type": {
+          "kind": "d-u",
+          "arms": [
+            {
+              "tag": "expression",
+              "payload": {
+                "kind": "record",
+                "properties": [
+                  {
+                    "name": "expr",
+                    "type": {
+                      "kind": "d-u",
+                      "arms": [
+                        {
+                          "tag": "literal",
+                          "payload": {
+                            "kind": "record",
+                            "properties": [
+                              {
+                                "name": "value",
+                                "type": {
+                                  "kind": "any"
+                                },
+                                "required": true
+                              }
+                            ],
+                            "open": false
+                          }
+                        },
+                        {
+                          "tag": "bindingRef",
+                          "payload": {
+                            "kind": "record",
+                            "properties": [
+                              {
+                                "name": "name",
+                                "type": {
+                                  "kind": "scalar",
+                                  "of": "string",
+                                  "constraints": {
+                                    "pattern": "^[A-Za-z][A-Za-z0-9_-]*$"
+                                  }
+                                },
+                                "required": true
+                              },
+                              {
+                                "name": "path",
+                                "type": {
+                                  "kind": "array",
+                                  "element": {
+                                    "kind": "scalar",
+                                    "of": "string"
+                                  }
+                                },
+                                "required": false
+                              }
+                            ],
+                            "open": false
+                          }
+                        },
+                        {
+                          "tag": "record",
+                          "payload": {
+                            "kind": "record",
+                            "properties": [
+                              {
+                                "name": "fields",
+                                "type": {
+                                  "kind": "json-type",
+                                  "jsonSchema": {
+                                    "kind": "inline",
+                                    "text": "{\"$defs\":{\"Expression\":{\"oneOf\":[{\"type\":\"object\",\"properties\":{\"value\":{},\"kind\":{\"const\":\"literal\"}},\"required\":[\"kind\",\"value\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"name\":{\"$ref\":\"#/$defs/LocalName\"},\"path\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"kind\":{\"const\":\"bindingRef\"}},\"required\":[\"kind\",\"name\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"fields\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"record\"}},\"required\":[\"kind\",\"fields\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"items\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"list\"}},\"required\":[\"kind\",\"items\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"left\":{\"$ref\":\"#/$defs/Expression\"},\"right\":{\"$ref\":\"#/$defs/Expression\"},\"kind\":{\"const\":\"lessThan\"}},\"required\":[\"kind\",\"left\",\"right\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"op\":{\"$ref\":\"#/$defs/ResourceRef\"},\"arguments\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"call\"}},\"required\":[\"kind\",\"op\",\"arguments\"],\"additionalProperties\":false}],\"discriminator\":{\"propertyName\":\"kind\"}},\"LocalName\":{\"type\":\"string\",\"pattern\":\"^[A-Za-z][A-Za-z0-9_-]*$\"},\"ResourceRef\":{\"$ref\":\"#/$defs/ResourceId\"},\"ResourceId\":{\"type\":\"object\",\"properties\":{\"scope\":{\"$ref\":\"#/$defs/Scope\"},\"id\":{\"type\":\"string\"},\"rev\":{\"$ref\":\"#/$defs/Rev\"}},\"required\":[\"id\"],\"additionalProperties\":false},\"Scope\":{\"description\":\"The decoder ring for every id \\u2014 the namespace an `id` resolves in, and so how to read the `id`.\",\"oneOf\":[{\"type\":\"null\"},{\"$ref\":\"#/$defs/BdpScope\"},{\"const\":\"uri\"}]},\"BdpScope\":{\"$ref\":\"#/$defs/AbsoluteUri\"},\"AbsoluteUri\":{\"type\":\"string\",\"format\":\"uri\"},\"Rev\":{\"type\":\"string\"}},\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}}"
+                                  }
+                                },
+                                "required": true
+                              }
+                            ],
+                            "open": false
+                          }
+                        },
+                        {
+                          "tag": "list",
+                          "payload": {
+                            "kind": "record",
+                            "properties": [
+                              {
+                                "name": "items",
+                                "type": {
+                                  "kind": "array",
+                                  "element": {
+                                    "kind": "json-type",
+                                    "jsonSchema": {
+                                      "kind": "inline",
+                                      "text": "{\"$defs\":{\"Expression\":{\"oneOf\":[{\"type\":\"object\",\"properties\":{\"value\":{},\"kind\":{\"const\":\"literal\"}},\"required\":[\"kind\",\"value\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"name\":{\"$ref\":\"#/$defs/LocalName\"},\"path\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"kind\":{\"const\":\"bindingRef\"}},\"required\":[\"kind\",\"name\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"fields\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"record\"}},\"required\":[\"kind\",\"fields\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"items\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"list\"}},\"required\":[\"kind\",\"items\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"left\":{\"$ref\":\"#/$defs/Expression\"},\"right\":{\"$ref\":\"#/$defs/Expression\"},\"kind\":{\"const\":\"lessThan\"}},\"required\":[\"kind\",\"left\",\"right\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"op\":{\"$ref\":\"#/$defs/ResourceRef\"},\"arguments\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"call\"}},\"required\":[\"kind\",\"op\",\"arguments\"],\"additionalProperties\":false}],\"discriminator\":{\"propertyName\":\"kind\"}},\"LocalName\":{\"type\":\"string\",\"pattern\":\"^[A-Za-z][A-Za-z0-9_-]*$\"},\"ResourceRef\":{\"$ref\":\"#/$defs/ResourceId\"},\"ResourceId\":{\"type\":\"object\",\"properties\":{\"scope\":{\"$ref\":\"#/$defs/Scope\"},\"id\":{\"type\":\"string\"},\"rev\":{\"$ref\":\"#/$defs/Rev\"}},\"required\":[\"id\"],\"additionalProperties\":false},\"Scope\":{\"description\":\"The decoder ring for every id \\u2014 the namespace an `id` resolves in, and so how to read the `id`.\",\"oneOf\":[{\"type\":\"null\"},{\"$ref\":\"#/$defs/BdpScope\"},{\"const\":\"uri\"}]},\"BdpScope\":{\"$ref\":\"#/$defs/AbsoluteUri\"},\"AbsoluteUri\":{\"type\":\"string\",\"format\":\"uri\"},\"Rev\":{\"type\":\"string\"}},\"$ref\":\"#/$defs/Expression\"}"
+                                    }
+                                  }
+                                },
+                                "required": true
+                              }
+                            ],
+                            "open": false
+                          }
+                        },
+                        {
+                          "tag": "lessThan",
+                          "payload": {
+                            "kind": "record",
+                            "properties": [
+                              {
+                                "name": "left",
+                                "type": {
+                                  "kind": "json-type",
+                                  "jsonSchema": {
+                                    "kind": "inline",
+                                    "text": "{\"$defs\":{\"Expression\":{\"oneOf\":[{\"type\":\"object\",\"properties\":{\"value\":{},\"kind\":{\"const\":\"literal\"}},\"required\":[\"kind\",\"value\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"name\":{\"$ref\":\"#/$defs/LocalName\"},\"path\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"kind\":{\"const\":\"bindingRef\"}},\"required\":[\"kind\",\"name\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"fields\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"record\"}},\"required\":[\"kind\",\"fields\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"items\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"list\"}},\"required\":[\"kind\",\"items\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"left\":{\"$ref\":\"#/$defs/Expression\"},\"right\":{\"$ref\":\"#/$defs/Expression\"},\"kind\":{\"const\":\"lessThan\"}},\"required\":[\"kind\",\"left\",\"right\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"op\":{\"$ref\":\"#/$defs/ResourceRef\"},\"arguments\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"call\"}},\"required\":[\"kind\",\"op\",\"arguments\"],\"additionalProperties\":false}],\"discriminator\":{\"propertyName\":\"kind\"}},\"LocalName\":{\"type\":\"string\",\"pattern\":\"^[A-Za-z][A-Za-z0-9_-]*$\"},\"ResourceRef\":{\"$ref\":\"#/$defs/ResourceId\"},\"ResourceId\":{\"type\":\"object\",\"properties\":{\"scope\":{\"$ref\":\"#/$defs/Scope\"},\"id\":{\"type\":\"string\"},\"rev\":{\"$ref\":\"#/$defs/Rev\"}},\"required\":[\"id\"],\"additionalProperties\":false},\"Scope\":{\"description\":\"The decoder ring for every id \\u2014 the namespace an `id` resolves in, and so how to read the `id`.\",\"oneOf\":[{\"type\":\"null\"},{\"$ref\":\"#/$defs/BdpScope\"},{\"const\":\"uri\"}]},\"BdpScope\":{\"$ref\":\"#/$defs/AbsoluteUri\"},\"AbsoluteUri\":{\"type\":\"string\",\"format\":\"uri\"},\"Rev\":{\"type\":\"string\"}},\"$ref\":\"#/$defs/Expression\"}"
+                                  }
+                                },
+                                "required": true
+                              },
+                              {
+                                "name": "right",
+                                "type": {
+                                  "kind": "json-type",
+                                  "jsonSchema": {
+                                    "kind": "inline",
+                                    "text": "{\"$defs\":{\"Expression\":{\"oneOf\":[{\"type\":\"object\",\"properties\":{\"value\":{},\"kind\":{\"const\":\"literal\"}},\"required\":[\"kind\",\"value\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"name\":{\"$ref\":\"#/$defs/LocalName\"},\"path\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"kind\":{\"const\":\"bindingRef\"}},\"required\":[\"kind\",\"name\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"fields\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"record\"}},\"required\":[\"kind\",\"fields\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"items\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"list\"}},\"required\":[\"kind\",\"items\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"left\":{\"$ref\":\"#/$defs/Expression\"},\"right\":{\"$ref\":\"#/$defs/Expression\"},\"kind\":{\"const\":\"lessThan\"}},\"required\":[\"kind\",\"left\",\"right\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"op\":{\"$ref\":\"#/$defs/ResourceRef\"},\"arguments\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"call\"}},\"required\":[\"kind\",\"op\",\"arguments\"],\"additionalProperties\":false}],\"discriminator\":{\"propertyName\":\"kind\"}},\"LocalName\":{\"type\":\"string\",\"pattern\":\"^[A-Za-z][A-Za-z0-9_-]*$\"},\"ResourceRef\":{\"$ref\":\"#/$defs/ResourceId\"},\"ResourceId\":{\"type\":\"object\",\"properties\":{\"scope\":{\"$ref\":\"#/$defs/Scope\"},\"id\":{\"type\":\"string\"},\"rev\":{\"$ref\":\"#/$defs/Rev\"}},\"required\":[\"id\"],\"additionalProperties\":false},\"Scope\":{\"description\":\"The decoder ring for every id \\u2014 the namespace an `id` resolves in, and so how to read the `id`.\",\"oneOf\":[{\"type\":\"null\"},{\"$ref\":\"#/$defs/BdpScope\"},{\"const\":\"uri\"}]},\"BdpScope\":{\"$ref\":\"#/$defs/AbsoluteUri\"},\"AbsoluteUri\":{\"type\":\"string\",\"format\":\"uri\"},\"Rev\":{\"type\":\"string\"}},\"$ref\":\"#/$defs/Expression\"}"
+                                  }
+                                },
+                                "required": true
+                              }
+                            ],
+                            "open": false
+                          }
+                        },
+                        {
+                          "tag": "call",
+                          "payload": {
+                            "kind": "record",
+                            "properties": [
+                              {
+                                "name": "op",
+                                "type": {
+                                  "kind": "ref",
+                                  "to": {
+                                    "type": "Operation"
+                                  }
+                                },
+                                "required": true
+                              },
+                              {
+                                "name": "arguments",
+                                "type": {
+                                  "kind": "json-type",
+                                  "jsonSchema": {
+                                    "kind": "inline",
+                                    "text": "{\"$defs\":{\"Expression\":{\"oneOf\":[{\"type\":\"object\",\"properties\":{\"value\":{},\"kind\":{\"const\":\"literal\"}},\"required\":[\"kind\",\"value\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"name\":{\"$ref\":\"#/$defs/LocalName\"},\"path\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"kind\":{\"const\":\"bindingRef\"}},\"required\":[\"kind\",\"name\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"fields\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"record\"}},\"required\":[\"kind\",\"fields\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"items\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"list\"}},\"required\":[\"kind\",\"items\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"left\":{\"$ref\":\"#/$defs/Expression\"},\"right\":{\"$ref\":\"#/$defs/Expression\"},\"kind\":{\"const\":\"lessThan\"}},\"required\":[\"kind\",\"left\",\"right\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"op\":{\"$ref\":\"#/$defs/ResourceRef\"},\"arguments\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"call\"}},\"required\":[\"kind\",\"op\",\"arguments\"],\"additionalProperties\":false}],\"discriminator\":{\"propertyName\":\"kind\"}},\"LocalName\":{\"type\":\"string\",\"pattern\":\"^[A-Za-z][A-Za-z0-9_-]*$\"},\"ResourceRef\":{\"$ref\":\"#/$defs/ResourceId\"},\"ResourceId\":{\"type\":\"object\",\"properties\":{\"scope\":{\"$ref\":\"#/$defs/Scope\"},\"id\":{\"type\":\"string\"},\"rev\":{\"$ref\":\"#/$defs/Rev\"}},\"required\":[\"id\"],\"additionalProperties\":false},\"Scope\":{\"description\":\"The decoder ring for every id \\u2014 the namespace an `id` resolves in, and so how to read the `id`.\",\"oneOf\":[{\"type\":\"null\"},{\"$ref\":\"#/$defs/BdpScope\"},{\"const\":\"uri\"}]},\"BdpScope\":{\"$ref\":\"#/$defs/AbsoluteUri\"},\"AbsoluteUri\":{\"type\":\"string\",\"format\":\"uri\"},\"Rev\":{\"type\":\"string\"}},\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}}"
+                                  }
+                                },
+                                "required": true
+                              }
+                            ],
+                            "open": false
+                          }
+                        }
+                      ]
+                    },
+                    "required": true
+                  }
+                ],
+                "open": false
+              }
+            },
+            {
+              "tag": "block",
+              "payload": {
+                "kind": "record",
+                "properties": [
+                  {
+                    "name": "body",
+                    "type": {
+                      "kind": "record",
+                      "properties": [
+                        {
+                          "name": "steps",
+                          "type": {
+                            "kind": "array",
+                            "element": {
+                              "kind": "record",
+                              "properties": [
+                                {
+                                  "name": "label",
+                                  "type": {
+                                    "kind": "scalar",
+                                    "of": "string",
+                                    "constraints": {
+                                      "pattern": "^[A-Za-z][A-Za-z0-9_-]*$"
+                                    }
+                                  },
+                                  "required": false
+                                },
+                                {
+                                  "name": "call",
+                                  "type": {
+                                    "kind": "record",
+                                    "properties": [
+                                      {
+                                        "name": "op",
+                                        "type": {
+                                          "kind": "ref",
+                                          "to": {
+                                            "type": "Operation"
+                                          }
+                                        },
+                                        "required": true
+                                      },
+                                      {
+                                        "name": "arguments",
+                                        "type": {
+                                          "kind": "json-type",
+                                          "jsonSchema": {
+                                            "kind": "inline",
+                                            "text": "{\"$defs\":{\"Expression\":{\"oneOf\":[{\"type\":\"object\",\"properties\":{\"value\":{},\"kind\":{\"const\":\"literal\"}},\"required\":[\"kind\",\"value\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"name\":{\"$ref\":\"#/$defs/LocalName\"},\"path\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"kind\":{\"const\":\"bindingRef\"}},\"required\":[\"kind\",\"name\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"fields\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"record\"}},\"required\":[\"kind\",\"fields\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"items\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"list\"}},\"required\":[\"kind\",\"items\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"left\":{\"$ref\":\"#/$defs/Expression\"},\"right\":{\"$ref\":\"#/$defs/Expression\"},\"kind\":{\"const\":\"lessThan\"}},\"required\":[\"kind\",\"left\",\"right\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"op\":{\"$ref\":\"#/$defs/ResourceRef\"},\"arguments\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"call\"}},\"required\":[\"kind\",\"op\",\"arguments\"],\"additionalProperties\":false}],\"discriminator\":{\"propertyName\":\"kind\"}},\"LocalName\":{\"type\":\"string\",\"pattern\":\"^[A-Za-z][A-Za-z0-9_-]*$\"},\"ResourceRef\":{\"$ref\":\"#/$defs/ResourceId\"},\"ResourceId\":{\"type\":\"object\",\"properties\":{\"scope\":{\"$ref\":\"#/$defs/Scope\"},\"id\":{\"type\":\"string\"},\"rev\":{\"$ref\":\"#/$defs/Rev\"}},\"required\":[\"id\"],\"additionalProperties\":false},\"Scope\":{\"description\":\"The decoder ring for every id \\u2014 the namespace an `id` resolves in, and so how to read the `id`.\",\"oneOf\":[{\"type\":\"null\"},{\"$ref\":\"#/$defs/BdpScope\"},{\"const\":\"uri\"}]},\"BdpScope\":{\"$ref\":\"#/$defs/AbsoluteUri\"},\"AbsoluteUri\":{\"type\":\"string\",\"format\":\"uri\"},\"Rev\":{\"type\":\"string\"}},\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}}"
+                                          }
+                                        },
+                                        "required": true
+                                      }
+                                    ],
+                                    "open": false
+                                  },
+                                  "required": true
+                                }
+                              ],
+                              "open": false
+                            }
+                          },
+                          "required": true
+                        },
+                        {
+                          "name": "result",
+                          "type": {
+                            "kind": "d-u",
+                            "arms": [
+                              {
+                                "tag": "literal",
+                                "payload": {
+                                  "kind": "record",
+                                  "properties": [
+                                    {
+                                      "name": "value",
+                                      "type": {
+                                        "kind": "any"
+                                      },
+                                      "required": true
+                                    }
+                                  ],
+                                  "open": false
+                                }
+                              },
+                              {
+                                "tag": "bindingRef",
+                                "payload": {
+                                  "kind": "record",
+                                  "properties": [
+                                    {
+                                      "name": "name",
+                                      "type": {
+                                        "kind": "scalar",
+                                        "of": "string",
+                                        "constraints": {
+                                          "pattern": "^[A-Za-z][A-Za-z0-9_-]*$"
+                                        }
+                                      },
+                                      "required": true
+                                    },
+                                    {
+                                      "name": "path",
+                                      "type": {
+                                        "kind": "array",
+                                        "element": {
+                                          "kind": "scalar",
+                                          "of": "string"
+                                        }
+                                      },
+                                      "required": false
+                                    }
+                                  ],
+                                  "open": false
+                                }
+                              },
+                              {
+                                "tag": "record",
+                                "payload": {
+                                  "kind": "record",
+                                  "properties": [
+                                    {
+                                      "name": "fields",
+                                      "type": {
+                                        "kind": "json-type",
+                                        "jsonSchema": {
+                                          "kind": "inline",
+                                          "text": "{\"$defs\":{\"Expression\":{\"oneOf\":[{\"type\":\"object\",\"properties\":{\"value\":{},\"kind\":{\"const\":\"literal\"}},\"required\":[\"kind\",\"value\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"name\":{\"$ref\":\"#/$defs/LocalName\"},\"path\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"kind\":{\"const\":\"bindingRef\"}},\"required\":[\"kind\",\"name\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"fields\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"record\"}},\"required\":[\"kind\",\"fields\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"items\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"list\"}},\"required\":[\"kind\",\"items\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"left\":{\"$ref\":\"#/$defs/Expression\"},\"right\":{\"$ref\":\"#/$defs/Expression\"},\"kind\":{\"const\":\"lessThan\"}},\"required\":[\"kind\",\"left\",\"right\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"op\":{\"$ref\":\"#/$defs/ResourceRef\"},\"arguments\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"call\"}},\"required\":[\"kind\",\"op\",\"arguments\"],\"additionalProperties\":false}],\"discriminator\":{\"propertyName\":\"kind\"}},\"LocalName\":{\"type\":\"string\",\"pattern\":\"^[A-Za-z][A-Za-z0-9_-]*$\"},\"ResourceRef\":{\"$ref\":\"#/$defs/ResourceId\"},\"ResourceId\":{\"type\":\"object\",\"properties\":{\"scope\":{\"$ref\":\"#/$defs/Scope\"},\"id\":{\"type\":\"string\"},\"rev\":{\"$ref\":\"#/$defs/Rev\"}},\"required\":[\"id\"],\"additionalProperties\":false},\"Scope\":{\"description\":\"The decoder ring for every id \\u2014 the namespace an `id` resolves in, and so how to read the `id`.\",\"oneOf\":[{\"type\":\"null\"},{\"$ref\":\"#/$defs/BdpScope\"},{\"const\":\"uri\"}]},\"BdpScope\":{\"$ref\":\"#/$defs/AbsoluteUri\"},\"AbsoluteUri\":{\"type\":\"string\",\"format\":\"uri\"},\"Rev\":{\"type\":\"string\"}},\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}}"
+                                        }
+                                      },
+                                      "required": true
+                                    }
+                                  ],
+                                  "open": false
+                                }
+                              },
+                              {
+                                "tag": "list",
+                                "payload": {
+                                  "kind": "record",
+                                  "properties": [
+                                    {
+                                      "name": "items",
+                                      "type": {
+                                        "kind": "array",
+                                        "element": {
+                                          "kind": "json-type",
+                                          "jsonSchema": {
+                                            "kind": "inline",
+                                            "text": "{\"$defs\":{\"Expression\":{\"oneOf\":[{\"type\":\"object\",\"properties\":{\"value\":{},\"kind\":{\"const\":\"literal\"}},\"required\":[\"kind\",\"value\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"name\":{\"$ref\":\"#/$defs/LocalName\"},\"path\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"kind\":{\"const\":\"bindingRef\"}},\"required\":[\"kind\",\"name\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"fields\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"record\"}},\"required\":[\"kind\",\"fields\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"items\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"list\"}},\"required\":[\"kind\",\"items\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"left\":{\"$ref\":\"#/$defs/Expression\"},\"right\":{\"$ref\":\"#/$defs/Expression\"},\"kind\":{\"const\":\"lessThan\"}},\"required\":[\"kind\",\"left\",\"right\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"op\":{\"$ref\":\"#/$defs/ResourceRef\"},\"arguments\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"call\"}},\"required\":[\"kind\",\"op\",\"arguments\"],\"additionalProperties\":false}],\"discriminator\":{\"propertyName\":\"kind\"}},\"LocalName\":{\"type\":\"string\",\"pattern\":\"^[A-Za-z][A-Za-z0-9_-]*$\"},\"ResourceRef\":{\"$ref\":\"#/$defs/ResourceId\"},\"ResourceId\":{\"type\":\"object\",\"properties\":{\"scope\":{\"$ref\":\"#/$defs/Scope\"},\"id\":{\"type\":\"string\"},\"rev\":{\"$ref\":\"#/$defs/Rev\"}},\"required\":[\"id\"],\"additionalProperties\":false},\"Scope\":{\"description\":\"The decoder ring for every id \\u2014 the namespace an `id` resolves in, and so how to read the `id`.\",\"oneOf\":[{\"type\":\"null\"},{\"$ref\":\"#/$defs/BdpScope\"},{\"const\":\"uri\"}]},\"BdpScope\":{\"$ref\":\"#/$defs/AbsoluteUri\"},\"AbsoluteUri\":{\"type\":\"string\",\"format\":\"uri\"},\"Rev\":{\"type\":\"string\"}},\"$ref\":\"#/$defs/Expression\"}"
+                                          }
+                                        }
+                                      },
+                                      "required": true
+                                    }
+                                  ],
+                                  "open": false
+                                }
+                              },
+                              {
+                                "tag": "lessThan",
+                                "payload": {
+                                  "kind": "record",
+                                  "properties": [
+                                    {
+                                      "name": "left",
+                                      "type": {
+                                        "kind": "json-type",
+                                        "jsonSchema": {
+                                          "kind": "inline",
+                                          "text": "{\"$defs\":{\"Expression\":{\"oneOf\":[{\"type\":\"object\",\"properties\":{\"value\":{},\"kind\":{\"const\":\"literal\"}},\"required\":[\"kind\",\"value\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"name\":{\"$ref\":\"#/$defs/LocalName\"},\"path\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"kind\":{\"const\":\"bindingRef\"}},\"required\":[\"kind\",\"name\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"fields\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"record\"}},\"required\":[\"kind\",\"fields\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"items\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"list\"}},\"required\":[\"kind\",\"items\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"left\":{\"$ref\":\"#/$defs/Expression\"},\"right\":{\"$ref\":\"#/$defs/Expression\"},\"kind\":{\"const\":\"lessThan\"}},\"required\":[\"kind\",\"left\",\"right\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"op\":{\"$ref\":\"#/$defs/ResourceRef\"},\"arguments\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"call\"}},\"required\":[\"kind\",\"op\",\"arguments\"],\"additionalProperties\":false}],\"discriminator\":{\"propertyName\":\"kind\"}},\"LocalName\":{\"type\":\"string\",\"pattern\":\"^[A-Za-z][A-Za-z0-9_-]*$\"},\"ResourceRef\":{\"$ref\":\"#/$defs/ResourceId\"},\"ResourceId\":{\"type\":\"object\",\"properties\":{\"scope\":{\"$ref\":\"#/$defs/Scope\"},\"id\":{\"type\":\"string\"},\"rev\":{\"$ref\":\"#/$defs/Rev\"}},\"required\":[\"id\"],\"additionalProperties\":false},\"Scope\":{\"description\":\"The decoder ring for every id \\u2014 the namespace an `id` resolves in, and so how to read the `id`.\",\"oneOf\":[{\"type\":\"null\"},{\"$ref\":\"#/$defs/BdpScope\"},{\"const\":\"uri\"}]},\"BdpScope\":{\"$ref\":\"#/$defs/AbsoluteUri\"},\"AbsoluteUri\":{\"type\":\"string\",\"format\":\"uri\"},\"Rev\":{\"type\":\"string\"}},\"$ref\":\"#/$defs/Expression\"}"
+                                        }
+                                      },
+                                      "required": true
+                                    },
+                                    {
+                                      "name": "right",
+                                      "type": {
+                                        "kind": "json-type",
+                                        "jsonSchema": {
+                                          "kind": "inline",
+                                          "text": "{\"$defs\":{\"Expression\":{\"oneOf\":[{\"type\":\"object\",\"properties\":{\"value\":{},\"kind\":{\"const\":\"literal\"}},\"required\":[\"kind\",\"value\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"name\":{\"$ref\":\"#/$defs/LocalName\"},\"path\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"kind\":{\"const\":\"bindingRef\"}},\"required\":[\"kind\",\"name\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"fields\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"record\"}},\"required\":[\"kind\",\"fields\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"items\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"list\"}},\"required\":[\"kind\",\"items\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"left\":{\"$ref\":\"#/$defs/Expression\"},\"right\":{\"$ref\":\"#/$defs/Expression\"},\"kind\":{\"const\":\"lessThan\"}},\"required\":[\"kind\",\"left\",\"right\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"op\":{\"$ref\":\"#/$defs/ResourceRef\"},\"arguments\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"call\"}},\"required\":[\"kind\",\"op\",\"arguments\"],\"additionalProperties\":false}],\"discriminator\":{\"propertyName\":\"kind\"}},\"LocalName\":{\"type\":\"string\",\"pattern\":\"^[A-Za-z][A-Za-z0-9_-]*$\"},\"ResourceRef\":{\"$ref\":\"#/$defs/ResourceId\"},\"ResourceId\":{\"type\":\"object\",\"properties\":{\"scope\":{\"$ref\":\"#/$defs/Scope\"},\"id\":{\"type\":\"string\"},\"rev\":{\"$ref\":\"#/$defs/Rev\"}},\"required\":[\"id\"],\"additionalProperties\":false},\"Scope\":{\"description\":\"The decoder ring for every id \\u2014 the namespace an `id` resolves in, and so how to read the `id`.\",\"oneOf\":[{\"type\":\"null\"},{\"$ref\":\"#/$defs/BdpScope\"},{\"const\":\"uri\"}]},\"BdpScope\":{\"$ref\":\"#/$defs/AbsoluteUri\"},\"AbsoluteUri\":{\"type\":\"string\",\"format\":\"uri\"},\"Rev\":{\"type\":\"string\"}},\"$ref\":\"#/$defs/Expression\"}"
+                                        }
+                                      },
+                                      "required": true
+                                    }
+                                  ],
+                                  "open": false
+                                }
+                              },
+                              {
+                                "tag": "call",
+                                "payload": {
+                                  "kind": "record",
+                                  "properties": [
+                                    {
+                                      "name": "op",
+                                      "type": {
+                                        "kind": "ref",
+                                        "to": {
+                                          "type": "Operation"
+                                        }
+                                      },
+                                      "required": true
+                                    },
+                                    {
+                                      "name": "arguments",
+                                      "type": {
+                                        "kind": "json-type",
+                                        "jsonSchema": {
+                                          "kind": "inline",
+                                          "text": "{\"$defs\":{\"Expression\":{\"oneOf\":[{\"type\":\"object\",\"properties\":{\"value\":{},\"kind\":{\"const\":\"literal\"}},\"required\":[\"kind\",\"value\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"name\":{\"$ref\":\"#/$defs/LocalName\"},\"path\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"kind\":{\"const\":\"bindingRef\"}},\"required\":[\"kind\",\"name\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"fields\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"record\"}},\"required\":[\"kind\",\"fields\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"items\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"list\"}},\"required\":[\"kind\",\"items\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"left\":{\"$ref\":\"#/$defs/Expression\"},\"right\":{\"$ref\":\"#/$defs/Expression\"},\"kind\":{\"const\":\"lessThan\"}},\"required\":[\"kind\",\"left\",\"right\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"op\":{\"$ref\":\"#/$defs/ResourceRef\"},\"arguments\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"call\"}},\"required\":[\"kind\",\"op\",\"arguments\"],\"additionalProperties\":false}],\"discriminator\":{\"propertyName\":\"kind\"}},\"LocalName\":{\"type\":\"string\",\"pattern\":\"^[A-Za-z][A-Za-z0-9_-]*$\"},\"ResourceRef\":{\"$ref\":\"#/$defs/ResourceId\"},\"ResourceId\":{\"type\":\"object\",\"properties\":{\"scope\":{\"$ref\":\"#/$defs/Scope\"},\"id\":{\"type\":\"string\"},\"rev\":{\"$ref\":\"#/$defs/Rev\"}},\"required\":[\"id\"],\"additionalProperties\":false},\"Scope\":{\"description\":\"The decoder ring for every id \\u2014 the namespace an `id` resolves in, and so how to read the `id`.\",\"oneOf\":[{\"type\":\"null\"},{\"$ref\":\"#/$defs/BdpScope\"},{\"const\":\"uri\"}]},\"BdpScope\":{\"$ref\":\"#/$defs/AbsoluteUri\"},\"AbsoluteUri\":{\"type\":\"string\",\"format\":\"uri\"},\"Rev\":{\"type\":\"string\"}},\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}}"
+                                        }
+                                      },
+                                      "required": true
+                                    }
+                                  ],
+                                  "open": false
+                                }
+                              }
+                            ]
+                          },
+                          "required": false
+                        }
+                      ],
+                      "open": false
+                    },
+                    "required": true
+                  }
+                ],
+                "open": false
+              }
+            }
+          ]
+        },
+        "required": true
+      }
+    ],
+    "success": {
+      "kind": "ref",
+      "to": {
+        "type": "Operation"
+      }
+    }
+  },
+  "cond": {
+    "parameters": [
+      {
+        "name": "test",
+        "type": {
+          "kind": "d-u",
+          "arms": [
+            {
+              "tag": "literal",
+              "payload": {
+                "kind": "record",
+                "properties": [
+                  {
+                    "name": "value",
+                    "type": {
+                      "kind": "any"
+                    },
+                    "required": true
+                  }
+                ],
+                "open": false
+              }
+            },
+            {
+              "tag": "bindingRef",
+              "payload": {
+                "kind": "record",
+                "properties": [
+                  {
+                    "name": "name",
+                    "type": {
+                      "kind": "scalar",
+                      "of": "string",
+                      "constraints": {
+                        "pattern": "^[A-Za-z][A-Za-z0-9_-]*$"
+                      }
+                    },
+                    "required": true
+                  },
+                  {
+                    "name": "path",
+                    "type": {
+                      "kind": "array",
+                      "element": {
+                        "kind": "scalar",
+                        "of": "string"
+                      }
+                    },
+                    "required": false
+                  }
+                ],
+                "open": false
+              }
+            },
+            {
+              "tag": "record",
+              "payload": {
+                "kind": "record",
+                "properties": [
+                  {
+                    "name": "fields",
+                    "type": {
+                      "kind": "json-type",
+                      "jsonSchema": {
+                        "kind": "inline",
+                        "text": "{\"$defs\":{\"Expression\":{\"oneOf\":[{\"type\":\"object\",\"properties\":{\"value\":{},\"kind\":{\"const\":\"literal\"}},\"required\":[\"kind\",\"value\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"name\":{\"$ref\":\"#/$defs/LocalName\"},\"path\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"kind\":{\"const\":\"bindingRef\"}},\"required\":[\"kind\",\"name\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"fields\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"record\"}},\"required\":[\"kind\",\"fields\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"items\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"list\"}},\"required\":[\"kind\",\"items\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"left\":{\"$ref\":\"#/$defs/Expression\"},\"right\":{\"$ref\":\"#/$defs/Expression\"},\"kind\":{\"const\":\"lessThan\"}},\"required\":[\"kind\",\"left\",\"right\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"op\":{\"$ref\":\"#/$defs/ResourceRef\"},\"arguments\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"call\"}},\"required\":[\"kind\",\"op\",\"arguments\"],\"additionalProperties\":false}],\"discriminator\":{\"propertyName\":\"kind\"}},\"LocalName\":{\"type\":\"string\",\"pattern\":\"^[A-Za-z][A-Za-z0-9_-]*$\"},\"ResourceRef\":{\"$ref\":\"#/$defs/ResourceId\"},\"ResourceId\":{\"type\":\"object\",\"properties\":{\"scope\":{\"$ref\":\"#/$defs/Scope\"},\"id\":{\"type\":\"string\"},\"rev\":{\"$ref\":\"#/$defs/Rev\"}},\"required\":[\"id\"],\"additionalProperties\":false},\"Scope\":{\"description\":\"The decoder ring for every id \\u2014 the namespace an `id` resolves in, and so how to read the `id`.\",\"oneOf\":[{\"type\":\"null\"},{\"$ref\":\"#/$defs/BdpScope\"},{\"const\":\"uri\"}]},\"BdpScope\":{\"$ref\":\"#/$defs/AbsoluteUri\"},\"AbsoluteUri\":{\"type\":\"string\",\"format\":\"uri\"},\"Rev\":{\"type\":\"string\"}},\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}}"
+                      }
+                    },
+                    "required": true
+                  }
+                ],
+                "open": false
+              }
+            },
+            {
+              "tag": "list",
+              "payload": {
+                "kind": "record",
+                "properties": [
+                  {
+                    "name": "items",
+                    "type": {
+                      "kind": "array",
+                      "element": {
+                        "kind": "json-type",
+                        "jsonSchema": {
+                          "kind": "inline",
+                          "text": "{\"$defs\":{\"Expression\":{\"oneOf\":[{\"type\":\"object\",\"properties\":{\"value\":{},\"kind\":{\"const\":\"literal\"}},\"required\":[\"kind\",\"value\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"name\":{\"$ref\":\"#/$defs/LocalName\"},\"path\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"kind\":{\"const\":\"bindingRef\"}},\"required\":[\"kind\",\"name\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"fields\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"record\"}},\"required\":[\"kind\",\"fields\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"items\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"list\"}},\"required\":[\"kind\",\"items\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"left\":{\"$ref\":\"#/$defs/Expression\"},\"right\":{\"$ref\":\"#/$defs/Expression\"},\"kind\":{\"const\":\"lessThan\"}},\"required\":[\"kind\",\"left\",\"right\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"op\":{\"$ref\":\"#/$defs/ResourceRef\"},\"arguments\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"call\"}},\"required\":[\"kind\",\"op\",\"arguments\"],\"additionalProperties\":false}],\"discriminator\":{\"propertyName\":\"kind\"}},\"LocalName\":{\"type\":\"string\",\"pattern\":\"^[A-Za-z][A-Za-z0-9_-]*$\"},\"ResourceRef\":{\"$ref\":\"#/$defs/ResourceId\"},\"ResourceId\":{\"type\":\"object\",\"properties\":{\"scope\":{\"$ref\":\"#/$defs/Scope\"},\"id\":{\"type\":\"string\"},\"rev\":{\"$ref\":\"#/$defs/Rev\"}},\"required\":[\"id\"],\"additionalProperties\":false},\"Scope\":{\"description\":\"The decoder ring for every id \\u2014 the namespace an `id` resolves in, and so how to read the `id`.\",\"oneOf\":[{\"type\":\"null\"},{\"$ref\":\"#/$defs/BdpScope\"},{\"const\":\"uri\"}]},\"BdpScope\":{\"$ref\":\"#/$defs/AbsoluteUri\"},\"AbsoluteUri\":{\"type\":\"string\",\"format\":\"uri\"},\"Rev\":{\"type\":\"string\"}},\"$ref\":\"#/$defs/Expression\"}"
+                        }
+                      }
+                    },
+                    "required": true
+                  }
+                ],
+                "open": false
+              }
+            },
+            {
+              "tag": "lessThan",
+              "payload": {
+                "kind": "record",
+                "properties": [
+                  {
+                    "name": "left",
+                    "type": {
+                      "kind": "json-type",
+                      "jsonSchema": {
+                        "kind": "inline",
+                        "text": "{\"$defs\":{\"Expression\":{\"oneOf\":[{\"type\":\"object\",\"properties\":{\"value\":{},\"kind\":{\"const\":\"literal\"}},\"required\":[\"kind\",\"value\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"name\":{\"$ref\":\"#/$defs/LocalName\"},\"path\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"kind\":{\"const\":\"bindingRef\"}},\"required\":[\"kind\",\"name\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"fields\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"record\"}},\"required\":[\"kind\",\"fields\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"items\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"list\"}},\"required\":[\"kind\",\"items\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"left\":{\"$ref\":\"#/$defs/Expression\"},\"right\":{\"$ref\":\"#/$defs/Expression\"},\"kind\":{\"const\":\"lessThan\"}},\"required\":[\"kind\",\"left\",\"right\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"op\":{\"$ref\":\"#/$defs/ResourceRef\"},\"arguments\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"call\"}},\"required\":[\"kind\",\"op\",\"arguments\"],\"additionalProperties\":false}],\"discriminator\":{\"propertyName\":\"kind\"}},\"LocalName\":{\"type\":\"string\",\"pattern\":\"^[A-Za-z][A-Za-z0-9_-]*$\"},\"ResourceRef\":{\"$ref\":\"#/$defs/ResourceId\"},\"ResourceId\":{\"type\":\"object\",\"properties\":{\"scope\":{\"$ref\":\"#/$defs/Scope\"},\"id\":{\"type\":\"string\"},\"rev\":{\"$ref\":\"#/$defs/Rev\"}},\"required\":[\"id\"],\"additionalProperties\":false},\"Scope\":{\"description\":\"The decoder ring for every id \\u2014 the namespace an `id` resolves in, and so how to read the `id`.\",\"oneOf\":[{\"type\":\"null\"},{\"$ref\":\"#/$defs/BdpScope\"},{\"const\":\"uri\"}]},\"BdpScope\":{\"$ref\":\"#/$defs/AbsoluteUri\"},\"AbsoluteUri\":{\"type\":\"string\",\"format\":\"uri\"},\"Rev\":{\"type\":\"string\"}},\"$ref\":\"#/$defs/Expression\"}"
+                      }
+                    },
+                    "required": true
+                  },
+                  {
+                    "name": "right",
+                    "type": {
+                      "kind": "json-type",
+                      "jsonSchema": {
+                        "kind": "inline",
+                        "text": "{\"$defs\":{\"Expression\":{\"oneOf\":[{\"type\":\"object\",\"properties\":{\"value\":{},\"kind\":{\"const\":\"literal\"}},\"required\":[\"kind\",\"value\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"name\":{\"$ref\":\"#/$defs/LocalName\"},\"path\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"kind\":{\"const\":\"bindingRef\"}},\"required\":[\"kind\",\"name\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"fields\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"record\"}},\"required\":[\"kind\",\"fields\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"items\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"list\"}},\"required\":[\"kind\",\"items\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"left\":{\"$ref\":\"#/$defs/Expression\"},\"right\":{\"$ref\":\"#/$defs/Expression\"},\"kind\":{\"const\":\"lessThan\"}},\"required\":[\"kind\",\"left\",\"right\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"op\":{\"$ref\":\"#/$defs/ResourceRef\"},\"arguments\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"call\"}},\"required\":[\"kind\",\"op\",\"arguments\"],\"additionalProperties\":false}],\"discriminator\":{\"propertyName\":\"kind\"}},\"LocalName\":{\"type\":\"string\",\"pattern\":\"^[A-Za-z][A-Za-z0-9_-]*$\"},\"ResourceRef\":{\"$ref\":\"#/$defs/ResourceId\"},\"ResourceId\":{\"type\":\"object\",\"properties\":{\"scope\":{\"$ref\":\"#/$defs/Scope\"},\"id\":{\"type\":\"string\"},\"rev\":{\"$ref\":\"#/$defs/Rev\"}},\"required\":[\"id\"],\"additionalProperties\":false},\"Scope\":{\"description\":\"The decoder ring for every id \\u2014 the namespace an `id` resolves in, and so how to read the `id`.\",\"oneOf\":[{\"type\":\"null\"},{\"$ref\":\"#/$defs/BdpScope\"},{\"const\":\"uri\"}]},\"BdpScope\":{\"$ref\":\"#/$defs/AbsoluteUri\"},\"AbsoluteUri\":{\"type\":\"string\",\"format\":\"uri\"},\"Rev\":{\"type\":\"string\"}},\"$ref\":\"#/$defs/Expression\"}"
+                      }
+                    },
+                    "required": true
+                  }
+                ],
+                "open": false
+              }
+            },
+            {
+              "tag": "call",
+              "payload": {
+                "kind": "record",
+                "properties": [
+                  {
+                    "name": "op",
+                    "type": {
+                      "kind": "ref",
+                      "to": {
+                        "type": "Operation"
+                      }
+                    },
+                    "required": true
+                  },
+                  {
+                    "name": "arguments",
+                    "type": {
+                      "kind": "json-type",
+                      "jsonSchema": {
+                        "kind": "inline",
+                        "text": "{\"$defs\":{\"Expression\":{\"oneOf\":[{\"type\":\"object\",\"properties\":{\"value\":{},\"kind\":{\"const\":\"literal\"}},\"required\":[\"kind\",\"value\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"name\":{\"$ref\":\"#/$defs/LocalName\"},\"path\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"kind\":{\"const\":\"bindingRef\"}},\"required\":[\"kind\",\"name\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"fields\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"record\"}},\"required\":[\"kind\",\"fields\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"items\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"list\"}},\"required\":[\"kind\",\"items\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"left\":{\"$ref\":\"#/$defs/Expression\"},\"right\":{\"$ref\":\"#/$defs/Expression\"},\"kind\":{\"const\":\"lessThan\"}},\"required\":[\"kind\",\"left\",\"right\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"op\":{\"$ref\":\"#/$defs/ResourceRef\"},\"arguments\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"call\"}},\"required\":[\"kind\",\"op\",\"arguments\"],\"additionalProperties\":false}],\"discriminator\":{\"propertyName\":\"kind\"}},\"LocalName\":{\"type\":\"string\",\"pattern\":\"^[A-Za-z][A-Za-z0-9_-]*$\"},\"ResourceRef\":{\"$ref\":\"#/$defs/ResourceId\"},\"ResourceId\":{\"type\":\"object\",\"properties\":{\"scope\":{\"$ref\":\"#/$defs/Scope\"},\"id\":{\"type\":\"string\"},\"rev\":{\"$ref\":\"#/$defs/Rev\"}},\"required\":[\"id\"],\"additionalProperties\":false},\"Scope\":{\"description\":\"The decoder ring for every id \\u2014 the namespace an `id` resolves in, and so how to read the `id`.\",\"oneOf\":[{\"type\":\"null\"},{\"$ref\":\"#/$defs/BdpScope\"},{\"const\":\"uri\"}]},\"BdpScope\":{\"$ref\":\"#/$defs/AbsoluteUri\"},\"AbsoluteUri\":{\"type\":\"string\",\"format\":\"uri\"},\"Rev\":{\"type\":\"string\"}},\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}}"
+                      }
+                    },
+                    "required": true
+                  }
+                ],
+                "open": false
+              }
+            }
+          ]
+        },
+        "required": true
+      },
+      {
+        "name": "then",
+        "type": {
+          "kind": "d-u",
+          "arms": [
+            {
+              "tag": "operation",
+              "payload": {
+                "kind": "record",
+                "properties": [
+                  {
+                    "name": "op",
+                    "type": {
+                      "kind": "ref",
+                      "to": {
+                        "type": "Operation"
+                      }
+                    },
+                    "required": true
+                  }
+                ],
+                "open": false
+              }
+            },
+            {
+              "tag": "block",
+              "payload": {
+                "kind": "record",
+                "properties": [
+                  {
+                    "name": "body",
+                    "type": {
+                      "kind": "record",
+                      "properties": [
+                        {
+                          "name": "steps",
+                          "type": {
+                            "kind": "array",
+                            "element": {
+                              "kind": "record",
+                              "properties": [
+                                {
+                                  "name": "label",
+                                  "type": {
+                                    "kind": "scalar",
+                                    "of": "string",
+                                    "constraints": {
+                                      "pattern": "^[A-Za-z][A-Za-z0-9_-]*$"
+                                    }
+                                  },
+                                  "required": false
+                                },
+                                {
+                                  "name": "call",
+                                  "type": {
+                                    "kind": "record",
+                                    "properties": [
+                                      {
+                                        "name": "op",
+                                        "type": {
+                                          "kind": "ref",
+                                          "to": {
+                                            "type": "Operation"
+                                          }
+                                        },
+                                        "required": true
+                                      },
+                                      {
+                                        "name": "arguments",
+                                        "type": {
+                                          "kind": "json-type",
+                                          "jsonSchema": {
+                                            "kind": "inline",
+                                            "text": "{\"$defs\":{\"Expression\":{\"oneOf\":[{\"type\":\"object\",\"properties\":{\"value\":{},\"kind\":{\"const\":\"literal\"}},\"required\":[\"kind\",\"value\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"name\":{\"$ref\":\"#/$defs/LocalName\"},\"path\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"kind\":{\"const\":\"bindingRef\"}},\"required\":[\"kind\",\"name\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"fields\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"record\"}},\"required\":[\"kind\",\"fields\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"items\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"list\"}},\"required\":[\"kind\",\"items\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"left\":{\"$ref\":\"#/$defs/Expression\"},\"right\":{\"$ref\":\"#/$defs/Expression\"},\"kind\":{\"const\":\"lessThan\"}},\"required\":[\"kind\",\"left\",\"right\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"op\":{\"$ref\":\"#/$defs/ResourceRef\"},\"arguments\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"call\"}},\"required\":[\"kind\",\"op\",\"arguments\"],\"additionalProperties\":false}],\"discriminator\":{\"propertyName\":\"kind\"}},\"LocalName\":{\"type\":\"string\",\"pattern\":\"^[A-Za-z][A-Za-z0-9_-]*$\"},\"ResourceRef\":{\"$ref\":\"#/$defs/ResourceId\"},\"ResourceId\":{\"type\":\"object\",\"properties\":{\"scope\":{\"$ref\":\"#/$defs/Scope\"},\"id\":{\"type\":\"string\"},\"rev\":{\"$ref\":\"#/$defs/Rev\"}},\"required\":[\"id\"],\"additionalProperties\":false},\"Scope\":{\"description\":\"The decoder ring for every id \\u2014 the namespace an `id` resolves in, and so how to read the `id`.\",\"oneOf\":[{\"type\":\"null\"},{\"$ref\":\"#/$defs/BdpScope\"},{\"const\":\"uri\"}]},\"BdpScope\":{\"$ref\":\"#/$defs/AbsoluteUri\"},\"AbsoluteUri\":{\"type\":\"string\",\"format\":\"uri\"},\"Rev\":{\"type\":\"string\"}},\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}}"
+                                          }
+                                        },
+                                        "required": true
+                                      }
+                                    ],
+                                    "open": false
+                                  },
+                                  "required": true
+                                }
+                              ],
+                              "open": false
+                            }
+                          },
+                          "required": true
+                        },
+                        {
+                          "name": "result",
+                          "type": {
+                            "kind": "d-u",
+                            "arms": [
+                              {
+                                "tag": "literal",
+                                "payload": {
+                                  "kind": "record",
+                                  "properties": [
+                                    {
+                                      "name": "value",
+                                      "type": {
+                                        "kind": "any"
+                                      },
+                                      "required": true
+                                    }
+                                  ],
+                                  "open": false
+                                }
+                              },
+                              {
+                                "tag": "bindingRef",
+                                "payload": {
+                                  "kind": "record",
+                                  "properties": [
+                                    {
+                                      "name": "name",
+                                      "type": {
+                                        "kind": "scalar",
+                                        "of": "string",
+                                        "constraints": {
+                                          "pattern": "^[A-Za-z][A-Za-z0-9_-]*$"
+                                        }
+                                      },
+                                      "required": true
+                                    },
+                                    {
+                                      "name": "path",
+                                      "type": {
+                                        "kind": "array",
+                                        "element": {
+                                          "kind": "scalar",
+                                          "of": "string"
+                                        }
+                                      },
+                                      "required": false
+                                    }
+                                  ],
+                                  "open": false
+                                }
+                              },
+                              {
+                                "tag": "record",
+                                "payload": {
+                                  "kind": "record",
+                                  "properties": [
+                                    {
+                                      "name": "fields",
+                                      "type": {
+                                        "kind": "json-type",
+                                        "jsonSchema": {
+                                          "kind": "inline",
+                                          "text": "{\"$defs\":{\"Expression\":{\"oneOf\":[{\"type\":\"object\",\"properties\":{\"value\":{},\"kind\":{\"const\":\"literal\"}},\"required\":[\"kind\",\"value\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"name\":{\"$ref\":\"#/$defs/LocalName\"},\"path\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"kind\":{\"const\":\"bindingRef\"}},\"required\":[\"kind\",\"name\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"fields\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"record\"}},\"required\":[\"kind\",\"fields\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"items\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"list\"}},\"required\":[\"kind\",\"items\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"left\":{\"$ref\":\"#/$defs/Expression\"},\"right\":{\"$ref\":\"#/$defs/Expression\"},\"kind\":{\"const\":\"lessThan\"}},\"required\":[\"kind\",\"left\",\"right\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"op\":{\"$ref\":\"#/$defs/ResourceRef\"},\"arguments\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"call\"}},\"required\":[\"kind\",\"op\",\"arguments\"],\"additionalProperties\":false}],\"discriminator\":{\"propertyName\":\"kind\"}},\"LocalName\":{\"type\":\"string\",\"pattern\":\"^[A-Za-z][A-Za-z0-9_-]*$\"},\"ResourceRef\":{\"$ref\":\"#/$defs/ResourceId\"},\"ResourceId\":{\"type\":\"object\",\"properties\":{\"scope\":{\"$ref\":\"#/$defs/Scope\"},\"id\":{\"type\":\"string\"},\"rev\":{\"$ref\":\"#/$defs/Rev\"}},\"required\":[\"id\"],\"additionalProperties\":false},\"Scope\":{\"description\":\"The decoder ring for every id \\u2014 the namespace an `id` resolves in, and so how to read the `id`.\",\"oneOf\":[{\"type\":\"null\"},{\"$ref\":\"#/$defs/BdpScope\"},{\"const\":\"uri\"}]},\"BdpScope\":{\"$ref\":\"#/$defs/AbsoluteUri\"},\"AbsoluteUri\":{\"type\":\"string\",\"format\":\"uri\"},\"Rev\":{\"type\":\"string\"}},\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}}"
+                                        }
+                                      },
+                                      "required": true
+                                    }
+                                  ],
+                                  "open": false
+                                }
+                              },
+                              {
+                                "tag": "list",
+                                "payload": {
+                                  "kind": "record",
+                                  "properties": [
+                                    {
+                                      "name": "items",
+                                      "type": {
+                                        "kind": "array",
+                                        "element": {
+                                          "kind": "json-type",
+                                          "jsonSchema": {
+                                            "kind": "inline",
+                                            "text": "{\"$defs\":{\"Expression\":{\"oneOf\":[{\"type\":\"object\",\"properties\":{\"value\":{},\"kind\":{\"const\":\"literal\"}},\"required\":[\"kind\",\"value\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"name\":{\"$ref\":\"#/$defs/LocalName\"},\"path\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"kind\":{\"const\":\"bindingRef\"}},\"required\":[\"kind\",\"name\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"fields\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"record\"}},\"required\":[\"kind\",\"fields\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"items\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"list\"}},\"required\":[\"kind\",\"items\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"left\":{\"$ref\":\"#/$defs/Expression\"},\"right\":{\"$ref\":\"#/$defs/Expression\"},\"kind\":{\"const\":\"lessThan\"}},\"required\":[\"kind\",\"left\",\"right\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"op\":{\"$ref\":\"#/$defs/ResourceRef\"},\"arguments\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"call\"}},\"required\":[\"kind\",\"op\",\"arguments\"],\"additionalProperties\":false}],\"discriminator\":{\"propertyName\":\"kind\"}},\"LocalName\":{\"type\":\"string\",\"pattern\":\"^[A-Za-z][A-Za-z0-9_-]*$\"},\"ResourceRef\":{\"$ref\":\"#/$defs/ResourceId\"},\"ResourceId\":{\"type\":\"object\",\"properties\":{\"scope\":{\"$ref\":\"#/$defs/Scope\"},\"id\":{\"type\":\"string\"},\"rev\":{\"$ref\":\"#/$defs/Rev\"}},\"required\":[\"id\"],\"additionalProperties\":false},\"Scope\":{\"description\":\"The decoder ring for every id \\u2014 the namespace an `id` resolves in, and so how to read the `id`.\",\"oneOf\":[{\"type\":\"null\"},{\"$ref\":\"#/$defs/BdpScope\"},{\"const\":\"uri\"}]},\"BdpScope\":{\"$ref\":\"#/$defs/AbsoluteUri\"},\"AbsoluteUri\":{\"type\":\"string\",\"format\":\"uri\"},\"Rev\":{\"type\":\"string\"}},\"$ref\":\"#/$defs/Expression\"}"
+                                          }
+                                        }
+                                      },
+                                      "required": true
+                                    }
+                                  ],
+                                  "open": false
+                                }
+                              },
+                              {
+                                "tag": "lessThan",
+                                "payload": {
+                                  "kind": "record",
+                                  "properties": [
+                                    {
+                                      "name": "left",
+                                      "type": {
+                                        "kind": "json-type",
+                                        "jsonSchema": {
+                                          "kind": "inline",
+                                          "text": "{\"$defs\":{\"Expression\":{\"oneOf\":[{\"type\":\"object\",\"properties\":{\"value\":{},\"kind\":{\"const\":\"literal\"}},\"required\":[\"kind\",\"value\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"name\":{\"$ref\":\"#/$defs/LocalName\"},\"path\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"kind\":{\"const\":\"bindingRef\"}},\"required\":[\"kind\",\"name\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"fields\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"record\"}},\"required\":[\"kind\",\"fields\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"items\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"list\"}},\"required\":[\"kind\",\"items\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"left\":{\"$ref\":\"#/$defs/Expression\"},\"right\":{\"$ref\":\"#/$defs/Expression\"},\"kind\":{\"const\":\"lessThan\"}},\"required\":[\"kind\",\"left\",\"right\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"op\":{\"$ref\":\"#/$defs/ResourceRef\"},\"arguments\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"call\"}},\"required\":[\"kind\",\"op\",\"arguments\"],\"additionalProperties\":false}],\"discriminator\":{\"propertyName\":\"kind\"}},\"LocalName\":{\"type\":\"string\",\"pattern\":\"^[A-Za-z][A-Za-z0-9_-]*$\"},\"ResourceRef\":{\"$ref\":\"#/$defs/ResourceId\"},\"ResourceId\":{\"type\":\"object\",\"properties\":{\"scope\":{\"$ref\":\"#/$defs/Scope\"},\"id\":{\"type\":\"string\"},\"rev\":{\"$ref\":\"#/$defs/Rev\"}},\"required\":[\"id\"],\"additionalProperties\":false},\"Scope\":{\"description\":\"The decoder ring for every id \\u2014 the namespace an `id` resolves in, and so how to read the `id`.\",\"oneOf\":[{\"type\":\"null\"},{\"$ref\":\"#/$defs/BdpScope\"},{\"const\":\"uri\"}]},\"BdpScope\":{\"$ref\":\"#/$defs/AbsoluteUri\"},\"AbsoluteUri\":{\"type\":\"string\",\"format\":\"uri\"},\"Rev\":{\"type\":\"string\"}},\"$ref\":\"#/$defs/Expression\"}"
+                                        }
+                                      },
+                                      "required": true
+                                    },
+                                    {
+                                      "name": "right",
+                                      "type": {
+                                        "kind": "json-type",
+                                        "jsonSchema": {
+                                          "kind": "inline",
+                                          "text": "{\"$defs\":{\"Expression\":{\"oneOf\":[{\"type\":\"object\",\"properties\":{\"value\":{},\"kind\":{\"const\":\"literal\"}},\"required\":[\"kind\",\"value\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"name\":{\"$ref\":\"#/$defs/LocalName\"},\"path\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"kind\":{\"const\":\"bindingRef\"}},\"required\":[\"kind\",\"name\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"fields\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"record\"}},\"required\":[\"kind\",\"fields\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"items\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"list\"}},\"required\":[\"kind\",\"items\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"left\":{\"$ref\":\"#/$defs/Expression\"},\"right\":{\"$ref\":\"#/$defs/Expression\"},\"kind\":{\"const\":\"lessThan\"}},\"required\":[\"kind\",\"left\",\"right\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"op\":{\"$ref\":\"#/$defs/ResourceRef\"},\"arguments\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"call\"}},\"required\":[\"kind\",\"op\",\"arguments\"],\"additionalProperties\":false}],\"discriminator\":{\"propertyName\":\"kind\"}},\"LocalName\":{\"type\":\"string\",\"pattern\":\"^[A-Za-z][A-Za-z0-9_-]*$\"},\"ResourceRef\":{\"$ref\":\"#/$defs/ResourceId\"},\"ResourceId\":{\"type\":\"object\",\"properties\":{\"scope\":{\"$ref\":\"#/$defs/Scope\"},\"id\":{\"type\":\"string\"},\"rev\":{\"$ref\":\"#/$defs/Rev\"}},\"required\":[\"id\"],\"additionalProperties\":false},\"Scope\":{\"description\":\"The decoder ring for every id \\u2014 the namespace an `id` resolves in, and so how to read the `id`.\",\"oneOf\":[{\"type\":\"null\"},{\"$ref\":\"#/$defs/BdpScope\"},{\"const\":\"uri\"}]},\"BdpScope\":{\"$ref\":\"#/$defs/AbsoluteUri\"},\"AbsoluteUri\":{\"type\":\"string\",\"format\":\"uri\"},\"Rev\":{\"type\":\"string\"}},\"$ref\":\"#/$defs/Expression\"}"
+                                        }
+                                      },
+                                      "required": true
+                                    }
+                                  ],
+                                  "open": false
+                                }
+                              },
+                              {
+                                "tag": "call",
+                                "payload": {
+                                  "kind": "record",
+                                  "properties": [
+                                    {
+                                      "name": "op",
+                                      "type": {
+                                        "kind": "ref",
+                                        "to": {
+                                          "type": "Operation"
+                                        }
+                                      },
+                                      "required": true
+                                    },
+                                    {
+                                      "name": "arguments",
+                                      "type": {
+                                        "kind": "json-type",
+                                        "jsonSchema": {
+                                          "kind": "inline",
+                                          "text": "{\"$defs\":{\"Expression\":{\"oneOf\":[{\"type\":\"object\",\"properties\":{\"value\":{},\"kind\":{\"const\":\"literal\"}},\"required\":[\"kind\",\"value\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"name\":{\"$ref\":\"#/$defs/LocalName\"},\"path\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"kind\":{\"const\":\"bindingRef\"}},\"required\":[\"kind\",\"name\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"fields\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"record\"}},\"required\":[\"kind\",\"fields\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"items\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"list\"}},\"required\":[\"kind\",\"items\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"left\":{\"$ref\":\"#/$defs/Expression\"},\"right\":{\"$ref\":\"#/$defs/Expression\"},\"kind\":{\"const\":\"lessThan\"}},\"required\":[\"kind\",\"left\",\"right\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"op\":{\"$ref\":\"#/$defs/ResourceRef\"},\"arguments\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"call\"}},\"required\":[\"kind\",\"op\",\"arguments\"],\"additionalProperties\":false}],\"discriminator\":{\"propertyName\":\"kind\"}},\"LocalName\":{\"type\":\"string\",\"pattern\":\"^[A-Za-z][A-Za-z0-9_-]*$\"},\"ResourceRef\":{\"$ref\":\"#/$defs/ResourceId\"},\"ResourceId\":{\"type\":\"object\",\"properties\":{\"scope\":{\"$ref\":\"#/$defs/Scope\"},\"id\":{\"type\":\"string\"},\"rev\":{\"$ref\":\"#/$defs/Rev\"}},\"required\":[\"id\"],\"additionalProperties\":false},\"Scope\":{\"description\":\"The decoder ring for every id \\u2014 the namespace an `id` resolves in, and so how to read the `id`.\",\"oneOf\":[{\"type\":\"null\"},{\"$ref\":\"#/$defs/BdpScope\"},{\"const\":\"uri\"}]},\"BdpScope\":{\"$ref\":\"#/$defs/AbsoluteUri\"},\"AbsoluteUri\":{\"type\":\"string\",\"format\":\"uri\"},\"Rev\":{\"type\":\"string\"}},\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}}"
+                                        }
+                                      },
+                                      "required": true
+                                    }
+                                  ],
+                                  "open": false
+                                }
+                              }
+                            ]
+                          },
+                          "required": false
+                        }
+                      ],
+                      "open": false
+                    },
+                    "required": true
+                  }
+                ],
+                "open": false
+              }
+            }
+          ]
+        },
+        "required": true
+      },
+      {
+        "name": "else",
+        "type": {
+          "kind": "d-u",
+          "arms": [
+            {
+              "tag": "operation",
+              "payload": {
+                "kind": "record",
+                "properties": [
+                  {
+                    "name": "op",
+                    "type": {
+                      "kind": "ref",
+                      "to": {
+                        "type": "Operation"
+                      }
+                    },
+                    "required": true
+                  }
+                ],
+                "open": false
+              }
+            },
+            {
+              "tag": "block",
+              "payload": {
+                "kind": "record",
+                "properties": [
+                  {
+                    "name": "body",
+                    "type": {
+                      "kind": "record",
+                      "properties": [
+                        {
+                          "name": "steps",
+                          "type": {
+                            "kind": "array",
+                            "element": {
+                              "kind": "record",
+                              "properties": [
+                                {
+                                  "name": "label",
+                                  "type": {
+                                    "kind": "scalar",
+                                    "of": "string",
+                                    "constraints": {
+                                      "pattern": "^[A-Za-z][A-Za-z0-9_-]*$"
+                                    }
+                                  },
+                                  "required": false
+                                },
+                                {
+                                  "name": "call",
+                                  "type": {
+                                    "kind": "record",
+                                    "properties": [
+                                      {
+                                        "name": "op",
+                                        "type": {
+                                          "kind": "ref",
+                                          "to": {
+                                            "type": "Operation"
+                                          }
+                                        },
+                                        "required": true
+                                      },
+                                      {
+                                        "name": "arguments",
+                                        "type": {
+                                          "kind": "json-type",
+                                          "jsonSchema": {
+                                            "kind": "inline",
+                                            "text": "{\"$defs\":{\"Expression\":{\"oneOf\":[{\"type\":\"object\",\"properties\":{\"value\":{},\"kind\":{\"const\":\"literal\"}},\"required\":[\"kind\",\"value\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"name\":{\"$ref\":\"#/$defs/LocalName\"},\"path\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"kind\":{\"const\":\"bindingRef\"}},\"required\":[\"kind\",\"name\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"fields\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"record\"}},\"required\":[\"kind\",\"fields\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"items\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"list\"}},\"required\":[\"kind\",\"items\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"left\":{\"$ref\":\"#/$defs/Expression\"},\"right\":{\"$ref\":\"#/$defs/Expression\"},\"kind\":{\"const\":\"lessThan\"}},\"required\":[\"kind\",\"left\",\"right\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"op\":{\"$ref\":\"#/$defs/ResourceRef\"},\"arguments\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"call\"}},\"required\":[\"kind\",\"op\",\"arguments\"],\"additionalProperties\":false}],\"discriminator\":{\"propertyName\":\"kind\"}},\"LocalName\":{\"type\":\"string\",\"pattern\":\"^[A-Za-z][A-Za-z0-9_-]*$\"},\"ResourceRef\":{\"$ref\":\"#/$defs/ResourceId\"},\"ResourceId\":{\"type\":\"object\",\"properties\":{\"scope\":{\"$ref\":\"#/$defs/Scope\"},\"id\":{\"type\":\"string\"},\"rev\":{\"$ref\":\"#/$defs/Rev\"}},\"required\":[\"id\"],\"additionalProperties\":false},\"Scope\":{\"description\":\"The decoder ring for every id \\u2014 the namespace an `id` resolves in, and so how to read the `id`.\",\"oneOf\":[{\"type\":\"null\"},{\"$ref\":\"#/$defs/BdpScope\"},{\"const\":\"uri\"}]},\"BdpScope\":{\"$ref\":\"#/$defs/AbsoluteUri\"},\"AbsoluteUri\":{\"type\":\"string\",\"format\":\"uri\"},\"Rev\":{\"type\":\"string\"}},\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}}"
+                                          }
+                                        },
+                                        "required": true
+                                      }
+                                    ],
+                                    "open": false
+                                  },
+                                  "required": true
+                                }
+                              ],
+                              "open": false
+                            }
+                          },
+                          "required": true
+                        },
+                        {
+                          "name": "result",
+                          "type": {
+                            "kind": "d-u",
+                            "arms": [
+                              {
+                                "tag": "literal",
+                                "payload": {
+                                  "kind": "record",
+                                  "properties": [
+                                    {
+                                      "name": "value",
+                                      "type": {
+                                        "kind": "any"
+                                      },
+                                      "required": true
+                                    }
+                                  ],
+                                  "open": false
+                                }
+                              },
+                              {
+                                "tag": "bindingRef",
+                                "payload": {
+                                  "kind": "record",
+                                  "properties": [
+                                    {
+                                      "name": "name",
+                                      "type": {
+                                        "kind": "scalar",
+                                        "of": "string",
+                                        "constraints": {
+                                          "pattern": "^[A-Za-z][A-Za-z0-9_-]*$"
+                                        }
+                                      },
+                                      "required": true
+                                    },
+                                    {
+                                      "name": "path",
+                                      "type": {
+                                        "kind": "array",
+                                        "element": {
+                                          "kind": "scalar",
+                                          "of": "string"
+                                        }
+                                      },
+                                      "required": false
+                                    }
+                                  ],
+                                  "open": false
+                                }
+                              },
+                              {
+                                "tag": "record",
+                                "payload": {
+                                  "kind": "record",
+                                  "properties": [
+                                    {
+                                      "name": "fields",
+                                      "type": {
+                                        "kind": "json-type",
+                                        "jsonSchema": {
+                                          "kind": "inline",
+                                          "text": "{\"$defs\":{\"Expression\":{\"oneOf\":[{\"type\":\"object\",\"properties\":{\"value\":{},\"kind\":{\"const\":\"literal\"}},\"required\":[\"kind\",\"value\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"name\":{\"$ref\":\"#/$defs/LocalName\"},\"path\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"kind\":{\"const\":\"bindingRef\"}},\"required\":[\"kind\",\"name\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"fields\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"record\"}},\"required\":[\"kind\",\"fields\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"items\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"list\"}},\"required\":[\"kind\",\"items\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"left\":{\"$ref\":\"#/$defs/Expression\"},\"right\":{\"$ref\":\"#/$defs/Expression\"},\"kind\":{\"const\":\"lessThan\"}},\"required\":[\"kind\",\"left\",\"right\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"op\":{\"$ref\":\"#/$defs/ResourceRef\"},\"arguments\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"call\"}},\"required\":[\"kind\",\"op\",\"arguments\"],\"additionalProperties\":false}],\"discriminator\":{\"propertyName\":\"kind\"}},\"LocalName\":{\"type\":\"string\",\"pattern\":\"^[A-Za-z][A-Za-z0-9_-]*$\"},\"ResourceRef\":{\"$ref\":\"#/$defs/ResourceId\"},\"ResourceId\":{\"type\":\"object\",\"properties\":{\"scope\":{\"$ref\":\"#/$defs/Scope\"},\"id\":{\"type\":\"string\"},\"rev\":{\"$ref\":\"#/$defs/Rev\"}},\"required\":[\"id\"],\"additionalProperties\":false},\"Scope\":{\"description\":\"The decoder ring for every id \\u2014 the namespace an `id` resolves in, and so how to read the `id`.\",\"oneOf\":[{\"type\":\"null\"},{\"$ref\":\"#/$defs/BdpScope\"},{\"const\":\"uri\"}]},\"BdpScope\":{\"$ref\":\"#/$defs/AbsoluteUri\"},\"AbsoluteUri\":{\"type\":\"string\",\"format\":\"uri\"},\"Rev\":{\"type\":\"string\"}},\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}}"
+                                        }
+                                      },
+                                      "required": true
+                                    }
+                                  ],
+                                  "open": false
+                                }
+                              },
+                              {
+                                "tag": "list",
+                                "payload": {
+                                  "kind": "record",
+                                  "properties": [
+                                    {
+                                      "name": "items",
+                                      "type": {
+                                        "kind": "array",
+                                        "element": {
+                                          "kind": "json-type",
+                                          "jsonSchema": {
+                                            "kind": "inline",
+                                            "text": "{\"$defs\":{\"Expression\":{\"oneOf\":[{\"type\":\"object\",\"properties\":{\"value\":{},\"kind\":{\"const\":\"literal\"}},\"required\":[\"kind\",\"value\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"name\":{\"$ref\":\"#/$defs/LocalName\"},\"path\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"kind\":{\"const\":\"bindingRef\"}},\"required\":[\"kind\",\"name\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"fields\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"record\"}},\"required\":[\"kind\",\"fields\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"items\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"list\"}},\"required\":[\"kind\",\"items\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"left\":{\"$ref\":\"#/$defs/Expression\"},\"right\":{\"$ref\":\"#/$defs/Expression\"},\"kind\":{\"const\":\"lessThan\"}},\"required\":[\"kind\",\"left\",\"right\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"op\":{\"$ref\":\"#/$defs/ResourceRef\"},\"arguments\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"call\"}},\"required\":[\"kind\",\"op\",\"arguments\"],\"additionalProperties\":false}],\"discriminator\":{\"propertyName\":\"kind\"}},\"LocalName\":{\"type\":\"string\",\"pattern\":\"^[A-Za-z][A-Za-z0-9_-]*$\"},\"ResourceRef\":{\"$ref\":\"#/$defs/ResourceId\"},\"ResourceId\":{\"type\":\"object\",\"properties\":{\"scope\":{\"$ref\":\"#/$defs/Scope\"},\"id\":{\"type\":\"string\"},\"rev\":{\"$ref\":\"#/$defs/Rev\"}},\"required\":[\"id\"],\"additionalProperties\":false},\"Scope\":{\"description\":\"The decoder ring for every id \\u2014 the namespace an `id` resolves in, and so how to read the `id`.\",\"oneOf\":[{\"type\":\"null\"},{\"$ref\":\"#/$defs/BdpScope\"},{\"const\":\"uri\"}]},\"BdpScope\":{\"$ref\":\"#/$defs/AbsoluteUri\"},\"AbsoluteUri\":{\"type\":\"string\",\"format\":\"uri\"},\"Rev\":{\"type\":\"string\"}},\"$ref\":\"#/$defs/Expression\"}"
+                                          }
+                                        }
+                                      },
+                                      "required": true
+                                    }
+                                  ],
+                                  "open": false
+                                }
+                              },
+                              {
+                                "tag": "lessThan",
+                                "payload": {
+                                  "kind": "record",
+                                  "properties": [
+                                    {
+                                      "name": "left",
+                                      "type": {
+                                        "kind": "json-type",
+                                        "jsonSchema": {
+                                          "kind": "inline",
+                                          "text": "{\"$defs\":{\"Expression\":{\"oneOf\":[{\"type\":\"object\",\"properties\":{\"value\":{},\"kind\":{\"const\":\"literal\"}},\"required\":[\"kind\",\"value\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"name\":{\"$ref\":\"#/$defs/LocalName\"},\"path\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"kind\":{\"const\":\"bindingRef\"}},\"required\":[\"kind\",\"name\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"fields\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"record\"}},\"required\":[\"kind\",\"fields\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"items\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"list\"}},\"required\":[\"kind\",\"items\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"left\":{\"$ref\":\"#/$defs/Expression\"},\"right\":{\"$ref\":\"#/$defs/Expression\"},\"kind\":{\"const\":\"lessThan\"}},\"required\":[\"kind\",\"left\",\"right\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"op\":{\"$ref\":\"#/$defs/ResourceRef\"},\"arguments\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"call\"}},\"required\":[\"kind\",\"op\",\"arguments\"],\"additionalProperties\":false}],\"discriminator\":{\"propertyName\":\"kind\"}},\"LocalName\":{\"type\":\"string\",\"pattern\":\"^[A-Za-z][A-Za-z0-9_-]*$\"},\"ResourceRef\":{\"$ref\":\"#/$defs/ResourceId\"},\"ResourceId\":{\"type\":\"object\",\"properties\":{\"scope\":{\"$ref\":\"#/$defs/Scope\"},\"id\":{\"type\":\"string\"},\"rev\":{\"$ref\":\"#/$defs/Rev\"}},\"required\":[\"id\"],\"additionalProperties\":false},\"Scope\":{\"description\":\"The decoder ring for every id \\u2014 the namespace an `id` resolves in, and so how to read the `id`.\",\"oneOf\":[{\"type\":\"null\"},{\"$ref\":\"#/$defs/BdpScope\"},{\"const\":\"uri\"}]},\"BdpScope\":{\"$ref\":\"#/$defs/AbsoluteUri\"},\"AbsoluteUri\":{\"type\":\"string\",\"format\":\"uri\"},\"Rev\":{\"type\":\"string\"}},\"$ref\":\"#/$defs/Expression\"}"
+                                        }
+                                      },
+                                      "required": true
+                                    },
+                                    {
+                                      "name": "right",
+                                      "type": {
+                                        "kind": "json-type",
+                                        "jsonSchema": {
+                                          "kind": "inline",
+                                          "text": "{\"$defs\":{\"Expression\":{\"oneOf\":[{\"type\":\"object\",\"properties\":{\"value\":{},\"kind\":{\"const\":\"literal\"}},\"required\":[\"kind\",\"value\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"name\":{\"$ref\":\"#/$defs/LocalName\"},\"path\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"kind\":{\"const\":\"bindingRef\"}},\"required\":[\"kind\",\"name\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"fields\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"record\"}},\"required\":[\"kind\",\"fields\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"items\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"list\"}},\"required\":[\"kind\",\"items\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"left\":{\"$ref\":\"#/$defs/Expression\"},\"right\":{\"$ref\":\"#/$defs/Expression\"},\"kind\":{\"const\":\"lessThan\"}},\"required\":[\"kind\",\"left\",\"right\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"op\":{\"$ref\":\"#/$defs/ResourceRef\"},\"arguments\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"call\"}},\"required\":[\"kind\",\"op\",\"arguments\"],\"additionalProperties\":false}],\"discriminator\":{\"propertyName\":\"kind\"}},\"LocalName\":{\"type\":\"string\",\"pattern\":\"^[A-Za-z][A-Za-z0-9_-]*$\"},\"ResourceRef\":{\"$ref\":\"#/$defs/ResourceId\"},\"ResourceId\":{\"type\":\"object\",\"properties\":{\"scope\":{\"$ref\":\"#/$defs/Scope\"},\"id\":{\"type\":\"string\"},\"rev\":{\"$ref\":\"#/$defs/Rev\"}},\"required\":[\"id\"],\"additionalProperties\":false},\"Scope\":{\"description\":\"The decoder ring for every id \\u2014 the namespace an `id` resolves in, and so how to read the `id`.\",\"oneOf\":[{\"type\":\"null\"},{\"$ref\":\"#/$defs/BdpScope\"},{\"const\":\"uri\"}]},\"BdpScope\":{\"$ref\":\"#/$defs/AbsoluteUri\"},\"AbsoluteUri\":{\"type\":\"string\",\"format\":\"uri\"},\"Rev\":{\"type\":\"string\"}},\"$ref\":\"#/$defs/Expression\"}"
+                                        }
+                                      },
+                                      "required": true
+                                    }
+                                  ],
+                                  "open": false
+                                }
+                              },
+                              {
+                                "tag": "call",
+                                "payload": {
+                                  "kind": "record",
+                                  "properties": [
+                                    {
+                                      "name": "op",
+                                      "type": {
+                                        "kind": "ref",
+                                        "to": {
+                                          "type": "Operation"
+                                        }
+                                      },
+                                      "required": true
+                                    },
+                                    {
+                                      "name": "arguments",
+                                      "type": {
+                                        "kind": "json-type",
+                                        "jsonSchema": {
+                                          "kind": "inline",
+                                          "text": "{\"$defs\":{\"Expression\":{\"oneOf\":[{\"type\":\"object\",\"properties\":{\"value\":{},\"kind\":{\"const\":\"literal\"}},\"required\":[\"kind\",\"value\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"name\":{\"$ref\":\"#/$defs/LocalName\"},\"path\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"kind\":{\"const\":\"bindingRef\"}},\"required\":[\"kind\",\"name\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"fields\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"record\"}},\"required\":[\"kind\",\"fields\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"items\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"list\"}},\"required\":[\"kind\",\"items\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"left\":{\"$ref\":\"#/$defs/Expression\"},\"right\":{\"$ref\":\"#/$defs/Expression\"},\"kind\":{\"const\":\"lessThan\"}},\"required\":[\"kind\",\"left\",\"right\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"op\":{\"$ref\":\"#/$defs/ResourceRef\"},\"arguments\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"call\"}},\"required\":[\"kind\",\"op\",\"arguments\"],\"additionalProperties\":false}],\"discriminator\":{\"propertyName\":\"kind\"}},\"LocalName\":{\"type\":\"string\",\"pattern\":\"^[A-Za-z][A-Za-z0-9_-]*$\"},\"ResourceRef\":{\"$ref\":\"#/$defs/ResourceId\"},\"ResourceId\":{\"type\":\"object\",\"properties\":{\"scope\":{\"$ref\":\"#/$defs/Scope\"},\"id\":{\"type\":\"string\"},\"rev\":{\"$ref\":\"#/$defs/Rev\"}},\"required\":[\"id\"],\"additionalProperties\":false},\"Scope\":{\"description\":\"The decoder ring for every id \\u2014 the namespace an `id` resolves in, and so how to read the `id`.\",\"oneOf\":[{\"type\":\"null\"},{\"$ref\":\"#/$defs/BdpScope\"},{\"const\":\"uri\"}]},\"BdpScope\":{\"$ref\":\"#/$defs/AbsoluteUri\"},\"AbsoluteUri\":{\"type\":\"string\",\"format\":\"uri\"},\"Rev\":{\"type\":\"string\"}},\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}}"
+                                        }
+                                      },
+                                      "required": true
+                                    }
+                                  ],
+                                  "open": false
+                                }
+                              }
+                            ]
+                          },
+                          "required": false
+                        }
+                      ],
+                      "open": false
+                    },
+                    "required": true
+                  }
+                ],
+                "open": false
+              }
+            }
+          ]
+        },
+        "required": false
+      },
+      {
+        "name": "args",
+        "type": {
+          "kind": "json-type",
+          "jsonSchema": {
+            "kind": "inline",
+            "text": "{\"$defs\":{\"LocalName\":{\"type\":\"string\",\"pattern\":\"^[A-Za-z][A-Za-z0-9_-]*$\"}},\"type\":\"object\",\"properties\":{},\"additionalProperties\":true,\"propertyNames\":{\"$ref\":\"#/$defs/LocalName\"}}"
+          }
+        },
+        "required": false
+      }
+    ],
+    "success": {
+      "kind": "any"
+    }
+  },
+  "map": {
+    "parameters": [
+      {
+        "name": "items",
+        "type": {
+          "kind": "d-u",
+          "arms": [
+            {
+              "tag": "literal",
+              "payload": {
+                "kind": "record",
+                "properties": [
+                  {
+                    "name": "value",
+                    "type": {
+                      "kind": "any"
+                    },
+                    "required": true
+                  }
+                ],
+                "open": false
+              }
+            },
+            {
+              "tag": "bindingRef",
+              "payload": {
+                "kind": "record",
+                "properties": [
+                  {
+                    "name": "name",
+                    "type": {
+                      "kind": "scalar",
+                      "of": "string",
+                      "constraints": {
+                        "pattern": "^[A-Za-z][A-Za-z0-9_-]*$"
+                      }
+                    },
+                    "required": true
+                  },
+                  {
+                    "name": "path",
+                    "type": {
+                      "kind": "array",
+                      "element": {
+                        "kind": "scalar",
+                        "of": "string"
+                      }
+                    },
+                    "required": false
+                  }
+                ],
+                "open": false
+              }
+            },
+            {
+              "tag": "record",
+              "payload": {
+                "kind": "record",
+                "properties": [
+                  {
+                    "name": "fields",
+                    "type": {
+                      "kind": "json-type",
+                      "jsonSchema": {
+                        "kind": "inline",
+                        "text": "{\"$defs\":{\"Expression\":{\"oneOf\":[{\"type\":\"object\",\"properties\":{\"value\":{},\"kind\":{\"const\":\"literal\"}},\"required\":[\"kind\",\"value\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"name\":{\"$ref\":\"#/$defs/LocalName\"},\"path\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"kind\":{\"const\":\"bindingRef\"}},\"required\":[\"kind\",\"name\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"fields\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"record\"}},\"required\":[\"kind\",\"fields\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"items\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"list\"}},\"required\":[\"kind\",\"items\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"left\":{\"$ref\":\"#/$defs/Expression\"},\"right\":{\"$ref\":\"#/$defs/Expression\"},\"kind\":{\"const\":\"lessThan\"}},\"required\":[\"kind\",\"left\",\"right\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"op\":{\"$ref\":\"#/$defs/ResourceRef\"},\"arguments\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"call\"}},\"required\":[\"kind\",\"op\",\"arguments\"],\"additionalProperties\":false}],\"discriminator\":{\"propertyName\":\"kind\"}},\"LocalName\":{\"type\":\"string\",\"pattern\":\"^[A-Za-z][A-Za-z0-9_-]*$\"},\"ResourceRef\":{\"$ref\":\"#/$defs/ResourceId\"},\"ResourceId\":{\"type\":\"object\",\"properties\":{\"scope\":{\"$ref\":\"#/$defs/Scope\"},\"id\":{\"type\":\"string\"},\"rev\":{\"$ref\":\"#/$defs/Rev\"}},\"required\":[\"id\"],\"additionalProperties\":false},\"Scope\":{\"description\":\"The decoder ring for every id \\u2014 the namespace an `id` resolves in, and so how to read the `id`.\",\"oneOf\":[{\"type\":\"null\"},{\"$ref\":\"#/$defs/BdpScope\"},{\"const\":\"uri\"}]},\"BdpScope\":{\"$ref\":\"#/$defs/AbsoluteUri\"},\"AbsoluteUri\":{\"type\":\"string\",\"format\":\"uri\"},\"Rev\":{\"type\":\"string\"}},\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}}"
+                      }
+                    },
+                    "required": true
+                  }
+                ],
+                "open": false
+              }
+            },
+            {
+              "tag": "list",
+              "payload": {
+                "kind": "record",
+                "properties": [
+                  {
+                    "name": "items",
+                    "type": {
+                      "kind": "array",
+                      "element": {
+                        "kind": "json-type",
+                        "jsonSchema": {
+                          "kind": "inline",
+                          "text": "{\"$defs\":{\"Expression\":{\"oneOf\":[{\"type\":\"object\",\"properties\":{\"value\":{},\"kind\":{\"const\":\"literal\"}},\"required\":[\"kind\",\"value\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"name\":{\"$ref\":\"#/$defs/LocalName\"},\"path\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"kind\":{\"const\":\"bindingRef\"}},\"required\":[\"kind\",\"name\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"fields\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"record\"}},\"required\":[\"kind\",\"fields\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"items\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"list\"}},\"required\":[\"kind\",\"items\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"left\":{\"$ref\":\"#/$defs/Expression\"},\"right\":{\"$ref\":\"#/$defs/Expression\"},\"kind\":{\"const\":\"lessThan\"}},\"required\":[\"kind\",\"left\",\"right\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"op\":{\"$ref\":\"#/$defs/ResourceRef\"},\"arguments\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"call\"}},\"required\":[\"kind\",\"op\",\"arguments\"],\"additionalProperties\":false}],\"discriminator\":{\"propertyName\":\"kind\"}},\"LocalName\":{\"type\":\"string\",\"pattern\":\"^[A-Za-z][A-Za-z0-9_-]*$\"},\"ResourceRef\":{\"$ref\":\"#/$defs/ResourceId\"},\"ResourceId\":{\"type\":\"object\",\"properties\":{\"scope\":{\"$ref\":\"#/$defs/Scope\"},\"id\":{\"type\":\"string\"},\"rev\":{\"$ref\":\"#/$defs/Rev\"}},\"required\":[\"id\"],\"additionalProperties\":false},\"Scope\":{\"description\":\"The decoder ring for every id \\u2014 the namespace an `id` resolves in, and so how to read the `id`.\",\"oneOf\":[{\"type\":\"null\"},{\"$ref\":\"#/$defs/BdpScope\"},{\"const\":\"uri\"}]},\"BdpScope\":{\"$ref\":\"#/$defs/AbsoluteUri\"},\"AbsoluteUri\":{\"type\":\"string\",\"format\":\"uri\"},\"Rev\":{\"type\":\"string\"}},\"$ref\":\"#/$defs/Expression\"}"
+                        }
+                      }
+                    },
+                    "required": true
+                  }
+                ],
+                "open": false
+              }
+            },
+            {
+              "tag": "lessThan",
+              "payload": {
+                "kind": "record",
+                "properties": [
+                  {
+                    "name": "left",
+                    "type": {
+                      "kind": "json-type",
+                      "jsonSchema": {
+                        "kind": "inline",
+                        "text": "{\"$defs\":{\"Expression\":{\"oneOf\":[{\"type\":\"object\",\"properties\":{\"value\":{},\"kind\":{\"const\":\"literal\"}},\"required\":[\"kind\",\"value\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"name\":{\"$ref\":\"#/$defs/LocalName\"},\"path\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"kind\":{\"const\":\"bindingRef\"}},\"required\":[\"kind\",\"name\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"fields\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"record\"}},\"required\":[\"kind\",\"fields\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"items\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"list\"}},\"required\":[\"kind\",\"items\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"left\":{\"$ref\":\"#/$defs/Expression\"},\"right\":{\"$ref\":\"#/$defs/Expression\"},\"kind\":{\"const\":\"lessThan\"}},\"required\":[\"kind\",\"left\",\"right\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"op\":{\"$ref\":\"#/$defs/ResourceRef\"},\"arguments\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"call\"}},\"required\":[\"kind\",\"op\",\"arguments\"],\"additionalProperties\":false}],\"discriminator\":{\"propertyName\":\"kind\"}},\"LocalName\":{\"type\":\"string\",\"pattern\":\"^[A-Za-z][A-Za-z0-9_-]*$\"},\"ResourceRef\":{\"$ref\":\"#/$defs/ResourceId\"},\"ResourceId\":{\"type\":\"object\",\"properties\":{\"scope\":{\"$ref\":\"#/$defs/Scope\"},\"id\":{\"type\":\"string\"},\"rev\":{\"$ref\":\"#/$defs/Rev\"}},\"required\":[\"id\"],\"additionalProperties\":false},\"Scope\":{\"description\":\"The decoder ring for every id \\u2014 the namespace an `id` resolves in, and so how to read the `id`.\",\"oneOf\":[{\"type\":\"null\"},{\"$ref\":\"#/$defs/BdpScope\"},{\"const\":\"uri\"}]},\"BdpScope\":{\"$ref\":\"#/$defs/AbsoluteUri\"},\"AbsoluteUri\":{\"type\":\"string\",\"format\":\"uri\"},\"Rev\":{\"type\":\"string\"}},\"$ref\":\"#/$defs/Expression\"}"
+                      }
+                    },
+                    "required": true
+                  },
+                  {
+                    "name": "right",
+                    "type": {
+                      "kind": "json-type",
+                      "jsonSchema": {
+                        "kind": "inline",
+                        "text": "{\"$defs\":{\"Expression\":{\"oneOf\":[{\"type\":\"object\",\"properties\":{\"value\":{},\"kind\":{\"const\":\"literal\"}},\"required\":[\"kind\",\"value\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"name\":{\"$ref\":\"#/$defs/LocalName\"},\"path\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"kind\":{\"const\":\"bindingRef\"}},\"required\":[\"kind\",\"name\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"fields\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"record\"}},\"required\":[\"kind\",\"fields\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"items\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"list\"}},\"required\":[\"kind\",\"items\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"left\":{\"$ref\":\"#/$defs/Expression\"},\"right\":{\"$ref\":\"#/$defs/Expression\"},\"kind\":{\"const\":\"lessThan\"}},\"required\":[\"kind\",\"left\",\"right\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"op\":{\"$ref\":\"#/$defs/ResourceRef\"},\"arguments\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"call\"}},\"required\":[\"kind\",\"op\",\"arguments\"],\"additionalProperties\":false}],\"discriminator\":{\"propertyName\":\"kind\"}},\"LocalName\":{\"type\":\"string\",\"pattern\":\"^[A-Za-z][A-Za-z0-9_-]*$\"},\"ResourceRef\":{\"$ref\":\"#/$defs/ResourceId\"},\"ResourceId\":{\"type\":\"object\",\"properties\":{\"scope\":{\"$ref\":\"#/$defs/Scope\"},\"id\":{\"type\":\"string\"},\"rev\":{\"$ref\":\"#/$defs/Rev\"}},\"required\":[\"id\"],\"additionalProperties\":false},\"Scope\":{\"description\":\"The decoder ring for every id \\u2014 the namespace an `id` resolves in, and so how to read the `id`.\",\"oneOf\":[{\"type\":\"null\"},{\"$ref\":\"#/$defs/BdpScope\"},{\"const\":\"uri\"}]},\"BdpScope\":{\"$ref\":\"#/$defs/AbsoluteUri\"},\"AbsoluteUri\":{\"type\":\"string\",\"format\":\"uri\"},\"Rev\":{\"type\":\"string\"}},\"$ref\":\"#/$defs/Expression\"}"
+                      }
+                    },
+                    "required": true
+                  }
+                ],
+                "open": false
+              }
+            },
+            {
+              "tag": "call",
+              "payload": {
+                "kind": "record",
+                "properties": [
+                  {
+                    "name": "op",
+                    "type": {
+                      "kind": "ref",
+                      "to": {
+                        "type": "Operation"
+                      }
+                    },
+                    "required": true
+                  },
+                  {
+                    "name": "arguments",
+                    "type": {
+                      "kind": "json-type",
+                      "jsonSchema": {
+                        "kind": "inline",
+                        "text": "{\"$defs\":{\"Expression\":{\"oneOf\":[{\"type\":\"object\",\"properties\":{\"value\":{},\"kind\":{\"const\":\"literal\"}},\"required\":[\"kind\",\"value\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"name\":{\"$ref\":\"#/$defs/LocalName\"},\"path\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"kind\":{\"const\":\"bindingRef\"}},\"required\":[\"kind\",\"name\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"fields\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"record\"}},\"required\":[\"kind\",\"fields\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"items\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"list\"}},\"required\":[\"kind\",\"items\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"left\":{\"$ref\":\"#/$defs/Expression\"},\"right\":{\"$ref\":\"#/$defs/Expression\"},\"kind\":{\"const\":\"lessThan\"}},\"required\":[\"kind\",\"left\",\"right\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"op\":{\"$ref\":\"#/$defs/ResourceRef\"},\"arguments\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"call\"}},\"required\":[\"kind\",\"op\",\"arguments\"],\"additionalProperties\":false}],\"discriminator\":{\"propertyName\":\"kind\"}},\"LocalName\":{\"type\":\"string\",\"pattern\":\"^[A-Za-z][A-Za-z0-9_-]*$\"},\"ResourceRef\":{\"$ref\":\"#/$defs/ResourceId\"},\"ResourceId\":{\"type\":\"object\",\"properties\":{\"scope\":{\"$ref\":\"#/$defs/Scope\"},\"id\":{\"type\":\"string\"},\"rev\":{\"$ref\":\"#/$defs/Rev\"}},\"required\":[\"id\"],\"additionalProperties\":false},\"Scope\":{\"description\":\"The decoder ring for every id \\u2014 the namespace an `id` resolves in, and so how to read the `id`.\",\"oneOf\":[{\"type\":\"null\"},{\"$ref\":\"#/$defs/BdpScope\"},{\"const\":\"uri\"}]},\"BdpScope\":{\"$ref\":\"#/$defs/AbsoluteUri\"},\"AbsoluteUri\":{\"type\":\"string\",\"format\":\"uri\"},\"Rev\":{\"type\":\"string\"}},\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}}"
+                      }
+                    },
+                    "required": true
+                  }
+                ],
+                "open": false
+              }
+            }
+          ]
+        },
+        "required": true
+      },
+      {
+        "name": "apply",
+        "type": {
+          "kind": "d-u",
+          "arms": [
+            {
+              "tag": "operation",
+              "payload": {
+                "kind": "record",
+                "properties": [
+                  {
+                    "name": "op",
+                    "type": {
+                      "kind": "ref",
+                      "to": {
+                        "type": "Operation"
+                      }
+                    },
+                    "required": true
+                  }
+                ],
+                "open": false
+              }
+            },
+            {
+              "tag": "block",
+              "payload": {
+                "kind": "record",
+                "properties": [
+                  {
+                    "name": "body",
+                    "type": {
+                      "kind": "record",
+                      "properties": [
+                        {
+                          "name": "steps",
+                          "type": {
+                            "kind": "array",
+                            "element": {
+                              "kind": "record",
+                              "properties": [
+                                {
+                                  "name": "label",
+                                  "type": {
+                                    "kind": "scalar",
+                                    "of": "string",
+                                    "constraints": {
+                                      "pattern": "^[A-Za-z][A-Za-z0-9_-]*$"
+                                    }
+                                  },
+                                  "required": false
+                                },
+                                {
+                                  "name": "call",
+                                  "type": {
+                                    "kind": "record",
+                                    "properties": [
+                                      {
+                                        "name": "op",
+                                        "type": {
+                                          "kind": "ref",
+                                          "to": {
+                                            "type": "Operation"
+                                          }
+                                        },
+                                        "required": true
+                                      },
+                                      {
+                                        "name": "arguments",
+                                        "type": {
+                                          "kind": "json-type",
+                                          "jsonSchema": {
+                                            "kind": "inline",
+                                            "text": "{\"$defs\":{\"Expression\":{\"oneOf\":[{\"type\":\"object\",\"properties\":{\"value\":{},\"kind\":{\"const\":\"literal\"}},\"required\":[\"kind\",\"value\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"name\":{\"$ref\":\"#/$defs/LocalName\"},\"path\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"kind\":{\"const\":\"bindingRef\"}},\"required\":[\"kind\",\"name\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"fields\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"record\"}},\"required\":[\"kind\",\"fields\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"items\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"list\"}},\"required\":[\"kind\",\"items\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"left\":{\"$ref\":\"#/$defs/Expression\"},\"right\":{\"$ref\":\"#/$defs/Expression\"},\"kind\":{\"const\":\"lessThan\"}},\"required\":[\"kind\",\"left\",\"right\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"op\":{\"$ref\":\"#/$defs/ResourceRef\"},\"arguments\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"call\"}},\"required\":[\"kind\",\"op\",\"arguments\"],\"additionalProperties\":false}],\"discriminator\":{\"propertyName\":\"kind\"}},\"LocalName\":{\"type\":\"string\",\"pattern\":\"^[A-Za-z][A-Za-z0-9_-]*$\"},\"ResourceRef\":{\"$ref\":\"#/$defs/ResourceId\"},\"ResourceId\":{\"type\":\"object\",\"properties\":{\"scope\":{\"$ref\":\"#/$defs/Scope\"},\"id\":{\"type\":\"string\"},\"rev\":{\"$ref\":\"#/$defs/Rev\"}},\"required\":[\"id\"],\"additionalProperties\":false},\"Scope\":{\"description\":\"The decoder ring for every id \\u2014 the namespace an `id` resolves in, and so how to read the `id`.\",\"oneOf\":[{\"type\":\"null\"},{\"$ref\":\"#/$defs/BdpScope\"},{\"const\":\"uri\"}]},\"BdpScope\":{\"$ref\":\"#/$defs/AbsoluteUri\"},\"AbsoluteUri\":{\"type\":\"string\",\"format\":\"uri\"},\"Rev\":{\"type\":\"string\"}},\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}}"
+                                          }
+                                        },
+                                        "required": true
+                                      }
+                                    ],
+                                    "open": false
+                                  },
+                                  "required": true
+                                }
+                              ],
+                              "open": false
+                            }
+                          },
+                          "required": true
+                        },
+                        {
+                          "name": "result",
+                          "type": {
+                            "kind": "d-u",
+                            "arms": [
+                              {
+                                "tag": "literal",
+                                "payload": {
+                                  "kind": "record",
+                                  "properties": [
+                                    {
+                                      "name": "value",
+                                      "type": {
+                                        "kind": "any"
+                                      },
+                                      "required": true
+                                    }
+                                  ],
+                                  "open": false
+                                }
+                              },
+                              {
+                                "tag": "bindingRef",
+                                "payload": {
+                                  "kind": "record",
+                                  "properties": [
+                                    {
+                                      "name": "name",
+                                      "type": {
+                                        "kind": "scalar",
+                                        "of": "string",
+                                        "constraints": {
+                                          "pattern": "^[A-Za-z][A-Za-z0-9_-]*$"
+                                        }
+                                      },
+                                      "required": true
+                                    },
+                                    {
+                                      "name": "path",
+                                      "type": {
+                                        "kind": "array",
+                                        "element": {
+                                          "kind": "scalar",
+                                          "of": "string"
+                                        }
+                                      },
+                                      "required": false
+                                    }
+                                  ],
+                                  "open": false
+                                }
+                              },
+                              {
+                                "tag": "record",
+                                "payload": {
+                                  "kind": "record",
+                                  "properties": [
+                                    {
+                                      "name": "fields",
+                                      "type": {
+                                        "kind": "json-type",
+                                        "jsonSchema": {
+                                          "kind": "inline",
+                                          "text": "{\"$defs\":{\"Expression\":{\"oneOf\":[{\"type\":\"object\",\"properties\":{\"value\":{},\"kind\":{\"const\":\"literal\"}},\"required\":[\"kind\",\"value\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"name\":{\"$ref\":\"#/$defs/LocalName\"},\"path\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"kind\":{\"const\":\"bindingRef\"}},\"required\":[\"kind\",\"name\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"fields\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"record\"}},\"required\":[\"kind\",\"fields\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"items\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"list\"}},\"required\":[\"kind\",\"items\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"left\":{\"$ref\":\"#/$defs/Expression\"},\"right\":{\"$ref\":\"#/$defs/Expression\"},\"kind\":{\"const\":\"lessThan\"}},\"required\":[\"kind\",\"left\",\"right\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"op\":{\"$ref\":\"#/$defs/ResourceRef\"},\"arguments\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"call\"}},\"required\":[\"kind\",\"op\",\"arguments\"],\"additionalProperties\":false}],\"discriminator\":{\"propertyName\":\"kind\"}},\"LocalName\":{\"type\":\"string\",\"pattern\":\"^[A-Za-z][A-Za-z0-9_-]*$\"},\"ResourceRef\":{\"$ref\":\"#/$defs/ResourceId\"},\"ResourceId\":{\"type\":\"object\",\"properties\":{\"scope\":{\"$ref\":\"#/$defs/Scope\"},\"id\":{\"type\":\"string\"},\"rev\":{\"$ref\":\"#/$defs/Rev\"}},\"required\":[\"id\"],\"additionalProperties\":false},\"Scope\":{\"description\":\"The decoder ring for every id \\u2014 the namespace an `id` resolves in, and so how to read the `id`.\",\"oneOf\":[{\"type\":\"null\"},{\"$ref\":\"#/$defs/BdpScope\"},{\"const\":\"uri\"}]},\"BdpScope\":{\"$ref\":\"#/$defs/AbsoluteUri\"},\"AbsoluteUri\":{\"type\":\"string\",\"format\":\"uri\"},\"Rev\":{\"type\":\"string\"}},\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}}"
+                                        }
+                                      },
+                                      "required": true
+                                    }
+                                  ],
+                                  "open": false
+                                }
+                              },
+                              {
+                                "tag": "list",
+                                "payload": {
+                                  "kind": "record",
+                                  "properties": [
+                                    {
+                                      "name": "items",
+                                      "type": {
+                                        "kind": "array",
+                                        "element": {
+                                          "kind": "json-type",
+                                          "jsonSchema": {
+                                            "kind": "inline",
+                                            "text": "{\"$defs\":{\"Expression\":{\"oneOf\":[{\"type\":\"object\",\"properties\":{\"value\":{},\"kind\":{\"const\":\"literal\"}},\"required\":[\"kind\",\"value\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"name\":{\"$ref\":\"#/$defs/LocalName\"},\"path\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"kind\":{\"const\":\"bindingRef\"}},\"required\":[\"kind\",\"name\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"fields\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"record\"}},\"required\":[\"kind\",\"fields\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"items\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"list\"}},\"required\":[\"kind\",\"items\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"left\":{\"$ref\":\"#/$defs/Expression\"},\"right\":{\"$ref\":\"#/$defs/Expression\"},\"kind\":{\"const\":\"lessThan\"}},\"required\":[\"kind\",\"left\",\"right\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"op\":{\"$ref\":\"#/$defs/ResourceRef\"},\"arguments\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"call\"}},\"required\":[\"kind\",\"op\",\"arguments\"],\"additionalProperties\":false}],\"discriminator\":{\"propertyName\":\"kind\"}},\"LocalName\":{\"type\":\"string\",\"pattern\":\"^[A-Za-z][A-Za-z0-9_-]*$\"},\"ResourceRef\":{\"$ref\":\"#/$defs/ResourceId\"},\"ResourceId\":{\"type\":\"object\",\"properties\":{\"scope\":{\"$ref\":\"#/$defs/Scope\"},\"id\":{\"type\":\"string\"},\"rev\":{\"$ref\":\"#/$defs/Rev\"}},\"required\":[\"id\"],\"additionalProperties\":false},\"Scope\":{\"description\":\"The decoder ring for every id \\u2014 the namespace an `id` resolves in, and so how to read the `id`.\",\"oneOf\":[{\"type\":\"null\"},{\"$ref\":\"#/$defs/BdpScope\"},{\"const\":\"uri\"}]},\"BdpScope\":{\"$ref\":\"#/$defs/AbsoluteUri\"},\"AbsoluteUri\":{\"type\":\"string\",\"format\":\"uri\"},\"Rev\":{\"type\":\"string\"}},\"$ref\":\"#/$defs/Expression\"}"
+                                          }
+                                        }
+                                      },
+                                      "required": true
+                                    }
+                                  ],
+                                  "open": false
+                                }
+                              },
+                              {
+                                "tag": "lessThan",
+                                "payload": {
+                                  "kind": "record",
+                                  "properties": [
+                                    {
+                                      "name": "left",
+                                      "type": {
+                                        "kind": "json-type",
+                                        "jsonSchema": {
+                                          "kind": "inline",
+                                          "text": "{\"$defs\":{\"Expression\":{\"oneOf\":[{\"type\":\"object\",\"properties\":{\"value\":{},\"kind\":{\"const\":\"literal\"}},\"required\":[\"kind\",\"value\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"name\":{\"$ref\":\"#/$defs/LocalName\"},\"path\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"kind\":{\"const\":\"bindingRef\"}},\"required\":[\"kind\",\"name\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"fields\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"record\"}},\"required\":[\"kind\",\"fields\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"items\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"list\"}},\"required\":[\"kind\",\"items\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"left\":{\"$ref\":\"#/$defs/Expression\"},\"right\":{\"$ref\":\"#/$defs/Expression\"},\"kind\":{\"const\":\"lessThan\"}},\"required\":[\"kind\",\"left\",\"right\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"op\":{\"$ref\":\"#/$defs/ResourceRef\"},\"arguments\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"call\"}},\"required\":[\"kind\",\"op\",\"arguments\"],\"additionalProperties\":false}],\"discriminator\":{\"propertyName\":\"kind\"}},\"LocalName\":{\"type\":\"string\",\"pattern\":\"^[A-Za-z][A-Za-z0-9_-]*$\"},\"ResourceRef\":{\"$ref\":\"#/$defs/ResourceId\"},\"ResourceId\":{\"type\":\"object\",\"properties\":{\"scope\":{\"$ref\":\"#/$defs/Scope\"},\"id\":{\"type\":\"string\"},\"rev\":{\"$ref\":\"#/$defs/Rev\"}},\"required\":[\"id\"],\"additionalProperties\":false},\"Scope\":{\"description\":\"The decoder ring for every id \\u2014 the namespace an `id` resolves in, and so how to read the `id`.\",\"oneOf\":[{\"type\":\"null\"},{\"$ref\":\"#/$defs/BdpScope\"},{\"const\":\"uri\"}]},\"BdpScope\":{\"$ref\":\"#/$defs/AbsoluteUri\"},\"AbsoluteUri\":{\"type\":\"string\",\"format\":\"uri\"},\"Rev\":{\"type\":\"string\"}},\"$ref\":\"#/$defs/Expression\"}"
+                                        }
+                                      },
+                                      "required": true
+                                    },
+                                    {
+                                      "name": "right",
+                                      "type": {
+                                        "kind": "json-type",
+                                        "jsonSchema": {
+                                          "kind": "inline",
+                                          "text": "{\"$defs\":{\"Expression\":{\"oneOf\":[{\"type\":\"object\",\"properties\":{\"value\":{},\"kind\":{\"const\":\"literal\"}},\"required\":[\"kind\",\"value\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"name\":{\"$ref\":\"#/$defs/LocalName\"},\"path\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"kind\":{\"const\":\"bindingRef\"}},\"required\":[\"kind\",\"name\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"fields\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"record\"}},\"required\":[\"kind\",\"fields\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"items\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"list\"}},\"required\":[\"kind\",\"items\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"left\":{\"$ref\":\"#/$defs/Expression\"},\"right\":{\"$ref\":\"#/$defs/Expression\"},\"kind\":{\"const\":\"lessThan\"}},\"required\":[\"kind\",\"left\",\"right\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"op\":{\"$ref\":\"#/$defs/ResourceRef\"},\"arguments\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"call\"}},\"required\":[\"kind\",\"op\",\"arguments\"],\"additionalProperties\":false}],\"discriminator\":{\"propertyName\":\"kind\"}},\"LocalName\":{\"type\":\"string\",\"pattern\":\"^[A-Za-z][A-Za-z0-9_-]*$\"},\"ResourceRef\":{\"$ref\":\"#/$defs/ResourceId\"},\"ResourceId\":{\"type\":\"object\",\"properties\":{\"scope\":{\"$ref\":\"#/$defs/Scope\"},\"id\":{\"type\":\"string\"},\"rev\":{\"$ref\":\"#/$defs/Rev\"}},\"required\":[\"id\"],\"additionalProperties\":false},\"Scope\":{\"description\":\"The decoder ring for every id \\u2014 the namespace an `id` resolves in, and so how to read the `id`.\",\"oneOf\":[{\"type\":\"null\"},{\"$ref\":\"#/$defs/BdpScope\"},{\"const\":\"uri\"}]},\"BdpScope\":{\"$ref\":\"#/$defs/AbsoluteUri\"},\"AbsoluteUri\":{\"type\":\"string\",\"format\":\"uri\"},\"Rev\":{\"type\":\"string\"}},\"$ref\":\"#/$defs/Expression\"}"
+                                        }
+                                      },
+                                      "required": true
+                                    }
+                                  ],
+                                  "open": false
+                                }
+                              },
+                              {
+                                "tag": "call",
+                                "payload": {
+                                  "kind": "record",
+                                  "properties": [
+                                    {
+                                      "name": "op",
+                                      "type": {
+                                        "kind": "ref",
+                                        "to": {
+                                          "type": "Operation"
+                                        }
+                                      },
+                                      "required": true
+                                    },
+                                    {
+                                      "name": "arguments",
+                                      "type": {
+                                        "kind": "json-type",
+                                        "jsonSchema": {
+                                          "kind": "inline",
+                                          "text": "{\"$defs\":{\"Expression\":{\"oneOf\":[{\"type\":\"object\",\"properties\":{\"value\":{},\"kind\":{\"const\":\"literal\"}},\"required\":[\"kind\",\"value\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"name\":{\"$ref\":\"#/$defs/LocalName\"},\"path\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"kind\":{\"const\":\"bindingRef\"}},\"required\":[\"kind\",\"name\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"fields\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"record\"}},\"required\":[\"kind\",\"fields\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"items\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"list\"}},\"required\":[\"kind\",\"items\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"left\":{\"$ref\":\"#/$defs/Expression\"},\"right\":{\"$ref\":\"#/$defs/Expression\"},\"kind\":{\"const\":\"lessThan\"}},\"required\":[\"kind\",\"left\",\"right\"],\"additionalProperties\":false},{\"type\":\"object\",\"properties\":{\"op\":{\"$ref\":\"#/$defs/ResourceRef\"},\"arguments\":{\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}},\"kind\":{\"const\":\"call\"}},\"required\":[\"kind\",\"op\",\"arguments\"],\"additionalProperties\":false}],\"discriminator\":{\"propertyName\":\"kind\"}},\"LocalName\":{\"type\":\"string\",\"pattern\":\"^[A-Za-z][A-Za-z0-9_-]*$\"},\"ResourceRef\":{\"$ref\":\"#/$defs/ResourceId\"},\"ResourceId\":{\"type\":\"object\",\"properties\":{\"scope\":{\"$ref\":\"#/$defs/Scope\"},\"id\":{\"type\":\"string\"},\"rev\":{\"$ref\":\"#/$defs/Rev\"}},\"required\":[\"id\"],\"additionalProperties\":false},\"Scope\":{\"description\":\"The decoder ring for every id \\u2014 the namespace an `id` resolves in, and so how to read the `id`.\",\"oneOf\":[{\"type\":\"null\"},{\"$ref\":\"#/$defs/BdpScope\"},{\"const\":\"uri\"}]},\"BdpScope\":{\"$ref\":\"#/$defs/AbsoluteUri\"},\"AbsoluteUri\":{\"type\":\"string\",\"format\":\"uri\"},\"Rev\":{\"type\":\"string\"}},\"type\":\"object\",\"properties\":{},\"additionalProperties\":{\"$ref\":\"#/$defs/Expression\"}}"
+                                        }
+                                      },
+                                      "required": true
+                                    }
+                                  ],
+                                  "open": false
+                                }
+                              }
+                            ]
+                          },
+                          "required": false
+                        }
+                      ],
+                      "open": false
+                    },
+                    "required": true
+                  }
+                ],
+                "open": false
+              }
+            }
+          ]
+        },
+        "required": true
+      },
+      {
+        "name": "item",
+        "type": {
+          "kind": "scalar",
+          "of": "string",
+          "constraints": {
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]*$"
+          }
+        },
+        "required": false
+      },
+      {
+        "name": "args",
+        "type": {
+          "kind": "json-type",
+          "jsonSchema": {
+            "kind": "inline",
+            "text": "{\"$defs\":{\"LocalName\":{\"type\":\"string\",\"pattern\":\"^[A-Za-z][A-Za-z0-9_-]*$\"}},\"type\":\"object\",\"properties\":{},\"additionalProperties\":true,\"propertyNames\":{\"$ref\":\"#/$defs/LocalName\"}}"
+          }
+        },
+        "required": false
+      }
+    ],
+    "success": {
+      "kind": "array",
+      "element": {
+        "kind": "any"
+      }
+    }
+  }
+}

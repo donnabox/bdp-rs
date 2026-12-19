@@ -109,6 +109,10 @@ jobs:
         run: |
           export PATH="$(pg_config --bindir):$PATH"
           python3 scripts/check-sync-engine.py
+      - name: Operation package on PostgreSQL, filesystem and GitHub doubles
+        run: |
+          export PATH="$(pg_config --bindir):$PATH"
+          python3 scripts/check-operations.py
 
   # ── THE WIRE (headline) ───────────────────────────────────────────────────────────────────────
   # bdp-protocol is the crate a round-trip bug hides in. Its own tests drive BdpClient <-> BdpService

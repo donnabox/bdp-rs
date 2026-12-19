@@ -255,6 +255,9 @@ enum Cmd {
         /// Use installed Core and Stdlib from the RC6 nine-operation engineering cut.
         #[arg(long, conflicts_with="rc51")]
         rc6: bool,
+        /// Install the draft operation package in this server session.
+        #[arg(long)]
+        operations: bool,
         /// The socket to listen on.
         #[arg(long, default_value = "127.0.0.1:8080")]
         bind: String,
@@ -608,11 +611,12 @@ async fn run() -> Result<()> {
     }
     let target = resolve_target(&cli.scope, &cli.store);
     let backend = open_store(&target).await?;
-    if let Cmd::Serve { bind, base_url, rc51, rc6 } = cli.cmd {
+    if let Cmd::Serve { bind, base_url, rc51, rc6, operations } = cli.cmd {
         let rc6 = rc6 || std::env::var("BDP_RC6").as_deref()==Ok("1");
         if std::env::var("BDP_RC6_FIXTURE").is_ok() && !matches!(backend, Backend::InMem(_)) {
             anyhow::bail!("RC6 fixtures require an isolated in-memory store");
         }
+        if operations && matches!(backend, Backend::Remote(_) | Backend::V0(_)) { anyhow::bail!("operation requires a local provider") }
         if rc6 && matches!(backend, Backend::V0(_)) { anyhow::bail!("v0 does not offer a Set 1 inventory") }
         if (rc51 || rc6) && matches!(backend, Backend::Remote(_)) { anyhow::bail!("a remote scope controls its own installed profile") }
         let base = base_url.as_deref();
@@ -625,16 +629,16 @@ async fn run() -> Result<()> {
                     "empty" if rc6 => s,
                     _ => anyhow::bail!("expected --rc6 with fixture issues or empty"),
                 };
-                serve(s, &bind, base, rc51, rc6).await
+                serve(s, &bind, base, rc51, rc6, operations).await
             },
-            Backend::Git(s) => serve(s, &bind, base, rc51, rc6).await,
-            Backend::Issues(s) => serve(s, &bind, base, true, rc6).await,
-            Backend::Fs(s) => serve(s, &bind, base, rc51, rc6).await,
-            Backend::Pg(s) => serve(s, &bind, base, rc51, rc6).await,
+            Backend::Git(s) => serve(s, &bind, base, rc51, rc6, operations).await,
+            Backend::Issues(s) => serve(s, &bind, base, true, rc6, operations).await,
+            Backend::Fs(s) => serve(s, &bind, base, rc51, rc6, operations).await,
+            Backend::Pg(s) => serve(s, &bind, base, rc51, rc6, operations).await,
             // Serving a remote store makes this a proxy. It works — `RemoteScope` is a `BdpScope`
             // like any other — and the grid's Mixed column is exactly that shape.
-            Backend::Remote(s) => serve(s, &bind, base, rc51, rc6).await,
-            Backend::V0(s) => serve(s, &bind, base, rc51, rc6).await,
+            Backend::Remote(s) => serve(s, &bind, base, rc51, rc6, operations).await,
+            Backend::V0(s) => serve(s, &bind, base, rc51, rc6, operations).await,
         };
     }
     // Dispatch is generic over the trait — one command implementation, any backend, local or
@@ -666,7 +670,7 @@ fn issue_fixture() -> Vec<p::TypeDecl> {
     }).collect()
 }
 
-async fn serve<S: BdpScope>(scope: S, bind: &str, base_url: Option<&str>, rc51: bool, rc6: bool) -> Result<()> {
+async fn serve<S: BdpScope>(scope: S, bind: &str, base_url: Option<&str>, rc51: bool, rc6: bool, operations: bool) -> Result<()> {
     let listener = tokio::net::TcpListener::bind(bind)
         .await
         .with_context(|| format!("binding {bind}"))?;
@@ -677,7 +681,7 @@ async fn serve<S: BdpScope>(scope: S, bind: &str, base_url: Option<&str>, rc51: 
     // stderr, so stdout stays machine-readable for anything piping this process.
     eprintln!("serving BDP {} on http://{addr} (advertising {base})", bdp_protocol::server::BDP_VERSION);
     eprintln!("  discovery: GET {base}/  ·  capabilities: GET {base}/sys/capabilities");
-    bdp_protocol::Server::new(scope).with_standard_packages().with_rc51(rc51).with_rc6(rc6)
+    bdp_protocol::Server::new(scope).with_standard_packages().with_rc51(rc51).with_rc6(rc6).with_operations(operations)
         .with_discovery_experiment(rc6 && std::env::var("BDP_EXPERIMENTAL_DISCOVERY").as_deref()==Ok("1"),
             rc6 && std::env::var("BDP_RC6_FIXTURE").as_deref()==Ok("empty"))
         .with_public_base(base)

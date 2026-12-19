@@ -638,6 +638,7 @@ impl BdpScope for MarkdownIssues {
     }
     fn reserve_externally(&self, operation: &str) -> bool {
         operation.starts_with(PREFIX) || resources::core_mutation(operation)
+            || operation.starts_with("sys/packages/operation/") || operation.starts_with("sys/lambdas/")
     }
     async fn reserve_external(
         &self,
@@ -646,7 +647,7 @@ impl BdpScope for MarkdownIssues {
         op: &str,
         a: &Value,
     ) -> Result<CallReservation> {
-        if !resources::core_mutation(op) {
+        if !resources::core_mutation(op) && !op.starts_with("sys/packages/operation/") && !op.starts_with("sys/lambdas/") {
             validate(op.strip_prefix(PREFIX).ok_or_else(unsupported)?, a)?;
         }
         let _guard = self.lock()?;

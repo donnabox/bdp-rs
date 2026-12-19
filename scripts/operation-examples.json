@@ -1,0 +1,150 @@
+{
+  "eval": {
+    "expr": {
+      "kind": "lessThan",
+      "left": {
+        "kind": "bindingRef",
+        "name": "values",
+        "path": [
+          "1"
+        ]
+      },
+      "right": {
+        "kind": "literal",
+        "value": 3
+      }
+    },
+    "args": {
+      "values": [
+        4,
+        2
+      ]
+    }
+  },
+  "exec": {
+    "body": {
+      "steps": [
+        {
+          "label": "first",
+          "call": {
+            "op": {
+              "id": "sys/packages/operation/eval"
+            },
+            "arguments": {
+              "expr": {
+                "kind": "literal",
+                "value": {
+                  "kind": "literal",
+                  "value": false
+                }
+              }
+            }
+          }
+        }
+      ],
+      "result": {
+        "kind": "record",
+        "fields": {
+          "seen": {
+            "kind": "list",
+            "items": [
+              {
+                "kind": "bindingRef",
+                "name": "first"
+              },
+              {
+                "kind": "literal",
+                "value": null
+              }
+            ]
+          }
+        }
+      }
+    }
+  },
+  "lambda": {
+    "signature": {
+      "parameters": [
+        {
+          "name": "x",
+          "type": {
+            "kind": "scalar",
+            "of": "integer"
+          },
+          "required": true
+        }
+      ],
+      "success": {
+        "kind": "scalar",
+        "of": "bool"
+      }
+    },
+    "body": {
+      "kind": "expression",
+      "expr": {
+        "kind": "lessThan",
+        "left": {
+          "kind": "bindingRef",
+          "name": "x"
+        },
+        "right": {
+          "kind": "literal",
+          "value": 3
+        }
+      }
+    }
+  },
+  "cond": {
+    "args": {
+      "row": {}
+    },
+    "test": {
+      "kind": "literal",
+      "value": false
+    },
+    "then": {
+      "kind": "block",
+      "body": {
+        "steps": [],
+        "result": {
+          "kind": "bindingRef",
+          "name": "row",
+          "path": [
+            "absent"
+          ]
+        }
+      }
+    },
+    "else": {
+      "kind": "block",
+      "body": {
+        "steps": []
+      }
+    }
+  },
+  "map": {
+    "items": {
+      "kind": "literal",
+      "value": [
+        false,
+        null,
+        false,
+        0,
+        {
+          "kind": "bindingRef",
+          "name": "x"
+        }
+      ]
+    },
+    "apply": {
+      "kind": "block",
+      "body": {
+        "steps": [],
+        "result": {
+          "kind": "bindingRef",
+          "name": "item"
+        }
+      }
+    }
+  }
+}

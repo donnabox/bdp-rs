@@ -24,7 +24,9 @@ use crate::wire::{
 /// The protocol version this server speaks, as reported by `GET /`.
 pub const BDP_VERSION: &str = "0.2.3";
 
+mod operation;
 pub struct Server<S: BdpScope> {
+    operations: Option<operation::Session>,
     rc51: bool,
     rc6: bool,
     discovery_calls: bool,
@@ -76,7 +78,13 @@ struct CutExport {
 
 impl<S: BdpScope> Server<S> {
     pub fn new(scope: S) -> Self {
-        Self { scope, local_bearer:None, rc51:false, rc6:false, discovery_calls:false, empty_inventory:false, standard_packages:false, replays: Default::default(), public_base: None, cuts: Default::default(), cut_exports: Default::default() }
+        Self { scope, operations:None, local_bearer:None, rc51:false, rc6:false, discovery_calls:false, empty_inventory:false, standard_packages:false, replays: Default::default(), public_base: None, cuts: Default::default(), cut_exports: Default::default() }
+    }
+
+    /// Install the draft operation package in this serving session.
+    pub fn with_operations(mut self, enabled: bool) -> Self {
+        self.operations = enabled.then(operation::Session::default);
+        self
     }
 
     /// Authenticate a private loopback service. Never forward the local credential.
@@ -369,6 +377,15 @@ impl<S: BdpScope> Server<S> {
         if req.query.get("mode").is_some_and(|m| m != "sync") {
             return bad_param("mode", "this service has no asynchronous call");
         }
+        if self.operations.is_some() && !self.empty_inventory && operation::handles(op) {
+            if !operation::unique_names(&req.body) {
+                return bad_param("arguments", "duplicate object member");
+            }
+            if !obj.contains_key("idempotencyKey") {
+                return self.run_operation(req, op, &body).await;
+            }
+            return self.once(req, op, &body).await;
+        }
         if self.rc6 {
             if self.discovery_calls && matches!(op,"sys/packages/core/types" | "sys/packages/core/operations") {
                 if !body["arguments"].as_object().is_some_and(|args| args.is_empty()) {
@@ -522,7 +539,11 @@ impl<S: BdpScope> Server<S> {
             }
             return HttpResponse { status: saved.status, headers: saved.headers, body: saved.body.into_bytes() };
         }
-        let result = self.dispatch_call(req, op, body).await;
+        let result = if self.operations.is_some() && operation::handles(op) {
+            self.run_operation(req, op, body).await
+        } else {
+            self.dispatch_call(req, op, body).await
+        };
         // A transport failure cannot establish whether the upstream committed.
         // Leave the durable intent unresolved. Retries must stop before dispatch.
         if external && result.status >= 500 { return result; }
@@ -852,6 +873,12 @@ impl<S: BdpScope> Server<S> {
             return refused;
         }
         let rid = resource_id_from(id, req.query.get("revision").map(|s| s.as_str()));
+        if self.operations.is_some() && operation::lambda_id(id) {
+            return match self.lambda_resource(&rid) {
+                Ok(v)=>intrinsic_show(req,v),
+                Err(e)=>problem_response(&e),
+            }
+        }
         if id.starts_with("sys/packages/") || (self.rc51 && id.starts_with("sys/")) {
             return match self.installed_catalog().lookup(&rid) {
                 Ok(Some(member)) => intrinsic_show(req, member.clone()),
@@ -2603,13 +2630,15 @@ impl<S: BdpScope> Server<S> {
 
     fn installed_ops(&self) -> Vec<p::OperationDecl> {
         if self.empty_inventory { return Vec::new() }
-        if self.rc6 { crate::standard::installed(&self.scope) } else if self.rc51 {
+        let mut ops = if self.rc6 { crate::standard::installed(&self.scope) } else if self.rc51 {
             crate::rc51::operations(&self.scope)
         } else if self.standard_packages {
             crate::standard::legacy_ops(&self.scope)
         } else {
             crate::reflect::operations(&self.scope)
-        }
+        };
+        if self.operations.is_some() { ops.extend(operation::declarations()); }
+        ops
     }
 
     fn installed_catalog(&self)->crate::reflect::Catalog {

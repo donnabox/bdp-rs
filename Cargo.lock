@@ -305,6 +305,7 @@ dependencies = [
  "sha2",
  "tokio",
  "url",
+ "uuid",
 ]
 
 [[package]]
