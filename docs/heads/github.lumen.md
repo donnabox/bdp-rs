@@ -103,9 +103,9 @@ repo_bdp github issue show 997
 repo_bdp github pr list --state closed --limit 5
 repo_bdp github pr show 1002 --json
 repo_bdp show issue/997
-repo_bdp show pr/1002 --output-mode text
+repo_bdp show pr/1002 --output-mode markdown
 repo_bdp show pr/1002 --output-mode json
-repo_bdp github pr list --output-mode jsonl
+repo_bdp list --output-mode jsonl
 ```
 
 The two lists accept `--state open|closed|all` (default `all`), `--label`,
@@ -126,9 +126,14 @@ For both types, `titleProperty` selects `title` and `bodyProperty` selects
 fields in front matter. A null description stays in front matter.
 Use `curl -H 'Accept:' http://127.0.0.1:47352/pr/1002` to omit curl's
 default wildcard. Explicit `*/*` and `application/json` return JSON.
-The CLI defaults to `--output-mode text`, which requests Markdown for
+The CLI defaults to `--output-mode markdown`, which requests Markdown for
 show and discovery and prints tables for lists. Use `json` for one JSON
 document or `jsonl` for one JSON value per line in a collection.
+An explicit mode sets only `Accept` on GET. Calls also carry
+`metadata.outputMode`. Omitting the flag leaves this key absent.
+Markdown is available for GET. Use JSON for GitHub commands returning
+page objects. Core list returns an array and also supports JSONL.
+Internal command discovery requests JSON.
 
 `bdp show issue/997` or `bdp show pr/1002` returns the typed summary. Core list and
 Stdlib query, search and count include both kinds and visible system

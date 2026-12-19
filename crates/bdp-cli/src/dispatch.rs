@@ -90,9 +90,9 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
         && std::env::var("BDP_SCOPE").unwrap_or_default().trim().is_empty() {
         return client(raw);
     }
-    let mode = <OutputMode as clap::ValueEnum>::from_str(output.as_deref().unwrap_or("text"), false)
-        .map_err(|_| bdp_cli::project::Refusal("--output-mode expects text, json or jsonl".into()))?;
-    let Backend::Remote(remote) = open_store(&target).await? else { unreachable!() };
+    let mode = <OutputMode as clap::ValueEnum>::from_str(output.as_deref().unwrap_or("markdown"), false)
+        .map_err(|_| bdp_cli::project::Refusal("--output-mode expects markdown, json or jsonl".into()))?;
+    let Backend::Remote(mut remote) = open_store(&target).await? else { unreachable!() };
     // Reflection can itself settle before the catalog parses the JSON flag.
     let discovery_mode = if output.is_none() && words.iter().take_while(|w| *w != "--").any(|w| w == "--json") {
         OutputMode::Json
@@ -108,7 +108,7 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
         })
     });
     let members = if let Some(rows) = installed { rows } else {
-        let Some(members) = invoke(discovery_mode, &remote, bdp_protocol::reflect::REFLECT_OP, Default::default(), None, true).await? else {
+        let Some(members) = invoke(discovery_mode, None, &remote, bdp_protocol::reflect::REFLECT_OP, Default::default(), None, true).await? else {
         return Ok(None);
         };
         members
@@ -171,6 +171,10 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
         #[cfg(bdp_lumen)]
         let eval = call.eval.as_deref().map(lumen_parse::parse_expression).transpose()
             .map_err(|e| Refusal(format!("--eval at byte {}: {}", e.at, e.msg)))?;
+        let selected = (output.is_some() || call.json_output).then(|| mode.format());
+        if let Some(format) = selected {
+            remote.set_output_format(format);
+        }
         let arguments = call.arguments;
         let member = members.as_array().into_iter().flatten()
             .find(|m| m["id"]["id"] == call.address);
@@ -191,16 +195,8 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
             let target = arguments.get("target").context("missing target")?;
             let target = serde_json::from_value(target.clone())
                 .map_err(|_| Refusal("expected a resource reference".into()))?;
-            if mode == OutputMode::Text {
-                print_text_read(remote.show_text(target, arguments.get("select")).await.map_err(be)?)?;
-                return Ok(None);
-            }
             if mode == OutputMode::Markdown {
-                let bytes = remote
-                    .show_markdown(target, arguments.get("select"))
-                    .await
-                    .map_err(be)?;
-                write_bytes(&bytes)?;
+                print_text_read(remote.show_text(target, arguments.get("select")).await.map_err(be)?)?;
                 return Ok(None);
             }
             if mode == OutputMode::Jsonl {
@@ -211,13 +207,12 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
                 .await
                 .map_err(be)?;
             print_read(&value, mode)?;
-        } else if mode == OutputMode::Markdown
-            // Only safe Calls may be inspected for collection shape after dispatch.
-            || (mode == OutputMode::Jsonl && !member.is_some_and(|m| m["body"]["safe"] == true))
+        } else if mode == OutputMode::Jsonl && !member.is_some_and(|m| m["body"]["safe"] == true)
         {
             return Err(Refusal("unsupported output mode for this operation".into()).into());
         } else if let Some(value) = invoke(
             mode,
+            selected,
             &remote,
             &call.address,
             arguments,
@@ -246,7 +241,7 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
 
     }
     if root || words[0] == "help" || help.is_some() {
-        println!("\nGlobal options\n  --scope <URI>\n  --principal <ID>       Acting principal for a projected call\n  --output-mode <text|json|jsonl>  (default text, Markdown for show)");
+        println!("\nGlobal options\n  --scope <URI>\n  --principal <ID>       Acting principal for a projected call\n  --output-mode <markdown|json|jsonl>  (default markdown)");
     }
     Ok(None)
 }
@@ -264,8 +259,11 @@ fn print_help_text(text: &str) -> Result<()> {
 
 /// Only success projects to a value. None means cancellation was already
 /// rendered and dispatch must stop, including during the initial reflection.
-async fn invoke(mode: OutputMode, scope: &bdp_protocol::RemoteScope, op: &str, arguments: serde_json::Map<String, Value>, principal: Option<&str>, legacy_keys: bool) -> Result<Option<Value>> {
+async fn invoke(mode: OutputMode, selected: Option<bdp_protocol::client::OutputFormat>, scope: &bdp_protocol::RemoteScope, op: &str, arguments: serde_json::Map<String, Value>, principal: Option<&str>, legacy_keys: bool) -> Result<Option<Value>> {
     let mut req = json!({"arguments":arguments});
+    if let Some(format) = selected {
+        req["metadata"] = json!({"outputMode":format.name()});
+    }
     if legacy_keys { req["idempotencyKey"] = new_idempotency_key().into(); }
     if let Some(id) = principal {
         req["provenance"] = json!({"principals": [{"id": id}]});

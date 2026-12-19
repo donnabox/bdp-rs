@@ -26,7 +26,32 @@ use crate::wire::{
     JSON_PATCH_MEDIA_TYPE,
 };
 
+/// Client presentation preference for the user's request. Internal discovery
+/// and ordinary library calls keep their independent machine formats.
+#[derive(Clone, Copy)]
+pub enum OutputFormat { Markdown, Json, Jsonl }
+
+impl OutputFormat {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Markdown => "markdown",
+            Self::Json => "json",
+            Self::Jsonl => "jsonl",
+        }
+    }
+
+    // An explicit output mode selects exactly one offered representation.
+    fn accept(self) -> &'static str {
+        match self {
+            Self::Markdown => "text/markdown",
+            Self::Json => "application/json",
+            Self::Jsonl => "application/jsonl",
+        }
+    }
+}
+
 pub struct RemoteScope {
+    output: Option<OutputFormat>,
     basis_list: bool,
     inventories: (bool,bool),
     optional_key: bool,
@@ -79,6 +104,10 @@ pub enum TextRead {
 }
 
 impl RemoteScope {
+    pub fn set_output_format(&mut self, output: OutputFormat) {
+        self.output = Some(output);
+    }
+
     fn show_target(
         &self,
         target: WireResourceId,
@@ -196,6 +225,11 @@ impl RemoteScope {
     /// Prefer the server's designated title/body. A JSON-only service can
     /// supply its ordinary document for local rendering in the same request.
     async fn text_read(&self, path: &str, id: &p::ResourceId) -> Result<TextRead, p::BdpError> {
+        if let Some(format) = self.output {
+            let bytes = self.read_bytes(path, format.accept()).await?;
+            return String::from_utf8(bytes).map(TextRead::Markdown)
+                .map_err(|_| p::BdpError::Backend("invalid Markdown encoding".into()));
+        }
         let accept = "text/markdown, application/json;q=0.5";
         let response = self.request("GET", path, vec![("Accept".into(), accept.into())], vec![]).await?;
         if response.status != 200 {
@@ -249,7 +283,7 @@ impl RemoteScope {
         let base = normalize_base(&target.into())?;
         let http = build_http_client()?;
         let (caps, scope, inventories, optional_key, basis_list) = fetch_capabilities(&http, &base).await?;
-        Ok(Self { basis_list, optional_key, inventories, base, http, caps, scope, mirror_call_provenance: false })
+        Ok(Self { output: None, basis_list, optional_key, inventories, base, http, caps, scope, mirror_call_provenance: false })
     }
 
     /// Construct with a known advertisement and no discovery round-trip (tests / embedding).
@@ -263,7 +297,7 @@ impl RemoteScope {
         let raw = host.into();
         let base = normalize_base(&raw).unwrap_or(raw);
         let http = build_http_client().unwrap_or_default();
-        Self { basis_list:false, optional_key:false, inventories:(false,false), base, http, caps, scope, mirror_call_provenance: false }
+        Self { output: None, basis_list:false, optional_key:false, inventories:(false,false), base, http, caps, scope, mirror_call_provenance: false }
     }
 
     /// The legacy Call binding requires a key, even for reads.
@@ -290,6 +324,17 @@ impl RemoteScope {
         headers: Vec<(String, String)>,
         body: Vec<u8>,
     ) -> Result<crate::http::HttpResponse, p::BdpError> {
+        let mut headers = headers;
+        if method == "POST" && target.ends_with("/-/call") && self.output.is_none() {
+            headers.push(("Accept".into(), "application/json".into()));
+        }
+        if let Some(output) = self.output {
+            if !headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("accept"))
+                && target.split('?').next() != Some("/-/export")
+            {
+                headers.push(("Accept".into(), output.accept().into()));
+            }
+        }
         request_via(&self.http, &self.base, method, target, headers, body).await
     }
 }
@@ -371,12 +416,14 @@ async fn request_via(
         .await
         .map_err(|e| p::BdpError::Backend(format!("transport: {e}")))?;
     let status = resp.status().as_u16();
-    if status == 200 && target.split('?').next() == Some("/-/changes")
+    let stream = target.ends_with("/-/call") && resp.headers().get("content-type")
+        .and_then(|v| v.to_str().ok()).is_some_and(|v| v.split(';').next() == Some("application/jsonl"));
+    if status == 200 && (target.split('?').next() == Some("/-/changes") || stream)
         && matches!(resp.version(), reqwest::Version::HTTP_10 | reqwest::Version::HTTP_11)
         && !resp.headers().contains_key("content-length")
         && !resp.headers().contains_key("transfer-encoding")
     {
-        return Err(p::BdpError::Backend("changes requires explicit HTTP completion framing".into()));
+        return Err(p::BdpError::Backend("stream requires explicit HTTP completion framing".into()));
     }
     // Collected BEFORE the body, which consumes the response.
     let hdrs: Vec<(String, String)> = resp
@@ -1071,6 +1118,26 @@ impl BdpScope for RemoteScope {
     }
 }
 
+// Only the unterminated final record can settle a JSONL Call. Buffer items
+// until then so a missing Reply cannot be mistaken for a successful result.
+fn decode_call_lines(bytes: &[u8]) -> Result<Vec<u8>, p::BdpError> {
+    use serde_json::Value;
+    let invalid = || p::BdpError::Backend("invalid or incomplete JSONL Call Reply".into());
+    let mut lines = bytes.split(|b| *b == b'\n');
+    let mut reply: Value = serde_json::from_slice(lines.next_back().ok_or_else(invalid)?)
+        .map_err(|_| invalid())?;
+    let items = lines.map(serde_json::from_slice).collect::<Result<Vec<Value>, _>>()
+        .map_err(|_| invalid())?;
+    if !reply["callId"].is_string() || !reply["cause"].is_string() || !reply["outcome"]["kind"].is_string() {
+        return Err(invalid());
+    }
+    if reply["outcome"]["kind"] == "success" {
+        if reply.pointer("/outcome/value") != Some(&Value::Null) { return Err(invalid()); }
+        reply["outcome"]["value"] = Value::Array(items);
+    }
+    serde_json::to_vec(&reply).map_err(|_| invalid())
+}
+
 impl RemoteScope {
     /// Call once, retaining the peer's JSON for lossless CLI rendering even
     /// when the typed result is a Problem or an unknown open-union arm.
@@ -1093,7 +1160,12 @@ impl RemoteScope {
                 headers.push(("BDP-Provenance".into(), provenance.to_string()));
             }
         }
-        let resp = self.request("POST", &target, headers, request.0 .0.to_vec()).await?;
+        let mut resp = self.request("POST", &target, headers, request.0 .0.to_vec()).await?;
+        if resp.header_value("content-type").is_some_and(|v| v.split(';').next() == Some("application/jsonl")) {
+            resp.body = decode_call_lines(&resp.body)?;
+        } else if resp.status == 200 && matches!(self.output, Some(OutputFormat::Jsonl | OutputFormat::Markdown)) {
+            return Err(p::BdpError::Backend("Call did not honor the requested output mode".into()));
+        }
         let parsed = serde_json::from_slice(&resp.body);
         if is_unoffered(&resp) {
             *document = parsed.ok();

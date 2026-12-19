@@ -33,9 +33,9 @@ struct Cli {
     /// removal once callers and this crate's tests migrate to `--scope`.
     #[arg(long, global = true)]
     store: Option<String>,
-    /// Text uses Markdown for remote show and discovery. JSONL is for collections.
-    #[arg(long, global = true, value_enum, default_value = "text")]
-    output_mode: OutputMode,
+    /// Markdown is the default. JSONL is for collections.
+    #[arg(long, global = true, value_enum)]
+    output_mode: Option<OutputMode>,
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -621,18 +621,23 @@ async fn run() -> Result<()> {
     // `connect` must NOT open a store first: it decides what the target IS, and `--show`/`--clear`
     // have to work even when the remembered scope is unreachable.
     if let Cmd::Connect { uri, show, clear } = cli.cmd {
-        if matches!(cli.output_mode,OutputMode::Markdown|OutputMode::Jsonl){anyhow::bail!("connect expects text, json or raw")}
-        return run_connect(cli.output_mode, uri, show, clear).await;
+        if cli.output_mode == Some(OutputMode::Jsonl) { anyhow::bail!("connect expects markdown or json") }
+        return run_connect(cli.output_mode.unwrap_or_default(), uri, show, clear).await;
     }
     let target = resolve_target(&cli.scope, &cli.store);
-    let backend = open_store(&target).await?;
-    let mode = cli.output_mode;
+    let mut backend = open_store(&target).await?;
+    let mode = cli.output_mode.unwrap_or_default();
+    if !matches!(cli.cmd, Cmd::Serve { .. }) {
+        if let (Backend::Remote(remote), Some(selected)) = (&mut backend, cli.output_mode) {
+            remote.set_output_format(selected.format());
+        }
+    }
     let discovery = match &cli.cmd {
         Cmd::Service => Some("/"),
         Cmd::Types => Some("/-/types"),
         Cmd::Operations => Some("/-/operations"),
         Cmd::Capabilities => Some("/sys/capabilities"),
-        Cmd::Scope if matches!(mode, OutputMode::Markdown | OutputMode::Jsonl) => {
+        Cmd::Scope if mode == OutputMode::Jsonl => {
             Some("/sys/capabilities")
         }
         _ => None,
@@ -642,8 +647,7 @@ async fn run() -> Result<()> {
             anyhow::bail!("discovery pages require a remote scope")
         };
         let media = match mode {
-            OutputMode::Text => return print_text_read(remote.discovery_text(path).await.map_err(be)?),
-            OutputMode::Markdown => "text/markdown",
+            OutputMode::Markdown => return print_text_read(remote.discovery_text(path).await.map_err(be)?),
             OutputMode::Jsonl if path.starts_with("/-/") => "application/jsonl",
             OutputMode::Jsonl => anyhow::bail!("JSONL is only available for collections"),
             _ => "application/json",
@@ -654,7 +658,7 @@ async fn run() -> Result<()> {
         }
         return write_bytes(&bytes);
     }
-    if matches!(mode, OutputMode::Text | OutputMode::Markdown) {
+    if mode == OutputMode::Markdown {
         if let (
             Backend::Remote(remote),
             Cmd::Show {
@@ -672,21 +676,16 @@ async fn run() -> Result<()> {
             };
             let rid = rid_of(reference.trim_start_matches('/'), revision.clone());
             let target = wire::WireResourceId::from_trait(&rid);
-            if mode == OutputMode::Text {
-                return print_text_read(remote.show_text(target, sel.as_ref()).await.map_err(be)?);
-            }
-            let bytes = remote
-                .show_markdown(target, sel.as_ref())
-                .await
-                .map_err(be)?;
-            return write_bytes(&bytes);
+            return print_text_read(remote.show_text(target, sel.as_ref()).await.map_err(be)?);
         }
-        if mode == OutputMode::Markdown { anyhow::bail!("Markdown requires remote show or discovery") }
     }
     // Split Basis inventory returns an array and resumes after a resource ID.
     // Legacy enumerate has a different page envelope and opaque cursors.
     if let (Backend::Remote(remote), Cmd::List { r#where, limit, cursor, read }) = (&backend, &cli.cmd) {
         if remote.offers_basis_list() && mode != OutputMode::Jsonl {
+            if cli.output_mode == Some(OutputMode::Markdown) {
+                anyhow::bail!("Core list offers JSON and JSONL only")
+            }
             if r#where.is_some() || !read.projection()?.is_empty() {
                 anyhow::bail!("primitive list does not support filters or selectors. Use bdp reflected core list")
             }
@@ -805,7 +804,8 @@ async fn serve<S: BdpScope>(scope: S, bind: &str, base_url: Option<&str>, rc51: 
 
 /// `store` is the `--store` string, needed only by `export`: `ExportBegin.scope` is an absolute
 /// HTTP URL, and for a `remote:` store that URL is the address being driven.
-async fn run_cmd<S: BdpScope>(scope: &S, cmd: Cmd, store: &str, mode: OutputMode, auto_key: bool) -> Result<()> {
+async fn run_cmd<S: BdpScope>(scope: &S, cmd: Cmd, store: &str, selected: Option<OutputMode>, auto_key: bool) -> Result<()> {
+    let mode = selected.unwrap_or_default();
     match cmd {
         // Both are handled in `main` before a store is opened; named rather than wildcarded so
         // that adding a variant fails to compile instead of falling into a catch-all.
@@ -1101,6 +1101,9 @@ async fn run_cmd<S: BdpScope>(scope: &S, cmd: Cmd, store: &str, mode: OutputMode
             let mut req = serde_json::json!({
                 "arguments": arguments,
             });
+            if let Some(format) = selected {
+                req["metadata"] = serde_json::json!({"outputMode": format.format().name()});
+            }
             if let Some(key) = key { req["idempotencyKey"] = key.into(); }
             if let Some(who) = &principal {
                 // The caller's part ONLY. `basis`, `committedAt` and `inception` are the service's
@@ -1654,13 +1657,23 @@ struct ReadArgs {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
 enum OutputMode {
     #[default]
-    Text,
+    #[value(alias = "text")]
+    Markdown,
     Json,
     Jsonl,
     #[value(hide = true)]
-    Markdown,
-    #[value(hide = true)]
     Raw,
+}
+
+impl OutputMode {
+    fn format(self) -> bdp_protocol::client::OutputFormat {
+        use bdp_protocol::client::OutputFormat;
+        match self {
+            Self::Markdown => OutputFormat::Markdown,
+            Self::Json | Self::Raw => OutputFormat::Json,
+            Self::Jsonl => OutputFormat::Jsonl,
+        }
+    }
 }
 
 /// The read projection this invocation asks for, with `--select` lowered into the three lists.
@@ -1899,7 +1912,7 @@ fn write_bytes(bytes: &[u8]) -> Result<()> {
 fn print_text_read(read: bdp_protocol::client::TextRead) -> Result<()> {
     use bdp_protocol::client::TextRead;
     match read {
-        TextRead::Json(value) => print_read(&value, OutputMode::Text),
+        TextRead::Json(value) => print_read(&value, OutputMode::Markdown),
         TextRead::Markdown(text) => {
             let safe = text.replace(|c: char| c.is_control() && !matches!(c, '\n' | '\t'), " ");
             write_bytes(safe.as_bytes())
@@ -1911,7 +1924,6 @@ fn print_read(v: &serde_json::Value, mode: OutputMode) -> Result<()> {
     use std::io::{ErrorKind, Write};
     let mut out = std::io::stdout().lock();
     let result = match mode {
-        OutputMode::Markdown => anyhow::bail!("Markdown requires remote show or discovery"),
         OutputMode::Jsonl => {
             let items = v
                 .get("items")
@@ -1922,7 +1934,7 @@ fn print_read(v: &serde_json::Value, mode: OutputMode) -> Result<()> {
         }
         OutputMode::Json => writeln!(out, "{}", render_json(v, 0, false)),
         OutputMode::Raw => writeln!(out, "{}", render_json(v, 0, true)),
-        OutputMode::Text => {
+        OutputMode::Markdown => {
             let text = render_text(v);
             // Keep terminal control sequences out of human-readable remote data.
             write!(

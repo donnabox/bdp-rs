@@ -130,7 +130,7 @@ async fn installed_list_uses_one_unkeyed_call_with_empty_type_inventory() {
                 "/-/operations" => json!([operation("list", json!([]))]),
                 "/-/types" => json!([]),
                 _ => {
-                    assert_eq!(serde_json::from_slice::<Value>(&request.body).unwrap(),json!({"arguments":{}}));
+                    assert_eq!(serde_json::from_slice::<Value>(&request.body).unwrap(),json!({"arguments":{},"metadata":{"outputMode":"json"}}));
                     reply(json!([]))
                 }
             };

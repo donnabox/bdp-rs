@@ -217,6 +217,51 @@ impl<S: BdpScope> Server<S> {
         }
     }
 
+    // Only installed operations returning a top-level array can stream.
+    // Negotiate before dispatch and frame the same settled Reply afterwards.
+    pub(super) async fn negotiated_call(&self, mut req: HttpRequest, op: &str) -> HttpResponse {
+        let sequence = matches!(op.trim_start_matches('/'),
+            "sys/packages/core/list" | "sys/packages/stdlib/query" | "sys/packages/stdlib/search");
+        let body = serde_json::from_slice::<Value>(&req.body).unwrap_or_default();
+        let requested = match body.pointer("/metadata/outputMode") {
+            None => None,
+            Some(mode) if mode == "json" => Some(JSON),
+            Some(mode) if mode == "jsonl" => Some(LINES),
+            Some(mode) if mode == "markdown" => Some(MD),
+            Some(mode) if mode == "sse" => Some("text/event-stream"),
+            Some(_) => return bad_param("outputMode", "unknown output mode"),
+        };
+        if req.header("accept").is_none() {
+            req.headers.push(("accept".into(), requested.unwrap_or(JSON).into()));
+        }
+        let Some(media) = negotiate(&req, sequence, true) else { return not_acceptable() };
+        if requested.is_some_and(|value| value != media) {
+            return bad_param("outputMode", "output mode disagrees with Accept");
+        }
+        req.headers.retain(|(name, _)| !name.eq_ignore_ascii_case("accept"));
+        req.headers.push(("accept".into(), JSON.into()));
+        let mut response = self.do_call(&req, op).await;
+        if media == LINES {
+            let Ok(mut reply) = serde_json::from_slice::<Value>(&response.body) else { return response };
+            if !reply["outcome"].is_object() { return response; }
+            let mut bytes = Vec::new();
+            if reply["outcome"]["kind"] == "success" {
+                let Value::Array(rows) = reply["outcome"]["value"].take() else {
+                    return problem_response(&p::BdpError::Backend("expected array result".into()));
+                };
+                for row in rows {
+                    serde_json::to_writer(&mut bytes, &row).unwrap();
+                    bytes.push(b'\n');
+                }
+            }
+            serde_json::to_writer(&mut bytes, &reply).unwrap();
+            response.body = bytes;
+            response.headers.retain(|(k,_)| !k.eq_ignore_ascii_case("content-type"));
+            response.headers.push(("content-type".into(), LINES.into()));
+        }
+        response
+    }
+
     pub(super) async fn negotiated_get(&self, mut req: HttpRequest, route: Route) -> HttpResponse {
         let index_path = matches!(req.raw_path.as_str(), "/-/types" | "/-/operations");
         let list = req.raw_path == "/-/list";

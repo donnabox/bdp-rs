@@ -116,6 +116,13 @@ with server(["--rc7", "--presentation-fixture"]) as (base, get, cli):
         assert cli("core", "show", name, "--output-mode", "markdown") == md
         assert cli("show", name) == cli("--output-mode=text", "show", name) == md
         assert cli("core", "show", name, "--output-mode", "text") == md
+    route = "/sys/packages/core/list/-/call"
+    request = {"arguments":{"limit":1}, "metadata":{"outputMode":"jsonl"}}
+    stream, _ = get(route, data=request, expected=L)
+    item, terminal = stream.split(b"\n")
+    assert json.loads(item)["id"] and json.loads(terminal)["outcome"] == {"kind":"success","value":None}
+    get(route, J, data=request, status=400)
+    get(route, M, data={"arguments":{}, "metadata":{"outputMode":"markdown"}}, status=406)
     rows = list(map(json.loads, cli("list", "--output-mode", "jsonl").splitlines()))
     assert {"memo", "work"}.issubset({row["id"]["id"] for row in rows})
     print("PASS mounted discovery, indexes, projected reads, validators and CLI modes")
@@ -140,17 +147,41 @@ from urllib.parse import urlsplit
 
 with server(["--rc7", "--presentation-fixture"]) as (base, get, cli):
     seen = []
+    context = []
 
     class Capture(BaseHTTPRequestHandler):
         def do_GET(self):
             seen.append((self.path, self.headers.get_all("Accept")))
+            assert not self.headers.get_all("BDP-Metadata") and not self.headers.get_all("BDP-Meta-outputMode")
+            context.append(None)
             upstream = HTTPConnection(urlsplit(base).netloc, timeout=10)
             upstream.request("GET", urlsplit(base).path + self.path, headers={"Accept": self.headers.get("Accept", "")})
             reply = upstream.getresponse()
             self.send_response(reply.status)
             self.send_header("Content-Type", reply.getheader("Content-Type"))
+            data = reply.read()
+            self.send_header("Content-Length", str(len(data)))
             self.end_headers()
-            self.wfile.write(reply.read())
+            self.wfile.write(data)
+            upstream.close()
+
+        def do_POST(self):
+            data = self.rfile.read(int(self.headers["Content-Length"]))
+            request = json.loads(data)
+            seen.append((self.path, self.headers.get_all("Accept")))
+            assert not self.headers.get_all("BDP-Metadata") and not self.headers.get_all("BDP-Meta-outputMode")
+            context.append(request.get("metadata"))
+            assert "outputMode" not in request["arguments"]
+            upstream = HTTPConnection(urlsplit(base).netloc, timeout=10)
+            upstream.request("POST", urlsplit(base).path + self.path, data,
+                             {"Accept": self.headers["Accept"], "Content-Type": J})
+            reply = upstream.getresponse()
+            self.send_response(reply.status)
+            self.send_header("Content-Type", reply.getheader("Content-Type"))
+            data = reply.read()
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
             upstream.close()
 
         def log_message(self, *args):
@@ -163,18 +194,27 @@ with server(["--rc7", "--presentation-fixture"]) as (base, get, cli):
             for argv, expected in [
                     (["types", "--output-mode", "jsonl"], L),
                     (["show", "sys/packages/core/show"], M + ", application/json;q=0.5"),
-                    (["operations", "--output-mode", "text"], M + ", application/json;q=0.5"),
+                    (["operations", "--output-mode", "text"], M),
                     (["core", "list", "--output-mode", "jsonl", "--limit", "1"], L),
                     (["operations", "--output-mode", "markdown"], M),
+                    (["show", "sys/packages/core/show", "--output-mode", "markdown"], M),
+                    (["list"], J),
+                    (["list", "--output-mode", "jsonl"], L),
+                    (["list", "--json"], J),
+                    (["call", "sys/packages/core/list", "--output-mode", "json"], J),
                     (["show", "sys/packages/core/show", "--output-mode", "raw"], J),
                     (["core", "show", "sys/packages/core/show", "--output-mode", "json"], J)]:
                 seen.clear()
+                context.clear()
                 subprocess.run([binary, "--scope", f"http://127.0.0.1:{proxy.server_port}", *argv],
                                stdout=subprocess.DEVNULL, check=True, timeout=12)
                 assert seen[0] == ("/sys/capabilities", [J]), seen
                 assert seen[-1][1] == [expected], seen
+                mode = {J:"json", L:"jsonl", M:"markdown"}[expected.split(",")[0]]
+                last = {"outputMode":mode} if seen[-1][0].endswith("/-/call") and argv != ["list"] else None
+                assert context == [None] * (len(seen)-1) + [last], (argv, context)
                 assert all(header == [J] for _, header in seen[:-1]), seen
         finally:
             proxy.shutdown()
             worker.join()
-    print("PASS captured explicit machine and Markdown Accept headers")
+    print("PASS captured Accept and outputMode metadata for GET, projected and direct Calls")
