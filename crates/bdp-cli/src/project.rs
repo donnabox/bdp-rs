@@ -159,6 +159,7 @@ impl Param {
 
 #[derive(Debug, Clone)]
 struct Op {
+    asbuilt: bool,
     standard: bool,
     stdlib_query: bool,
     about: String,
@@ -255,6 +256,7 @@ impl Catalog {
         };
         let mut c = Catalog::default();
         let mut roots = BTreeMap::new();
+        let mut qualified_v0 = Vec::new();
         for m in list {
             let body = &m["body"];
             let Some(path) = body["memberName"].as_str() else {
@@ -316,7 +318,10 @@ impl Catalog {
                     let stdlib_query = crate::query::installed(body);
                     #[cfg(not(bdp_lumen))]
                     let stdlib_query = false;
-                    c.ops.push(Op { standard, stdlib_query, about, path: path.to_string(), address, params, hints });
+                    let asbuilt = authority["scope"] == "uri"
+                        && authority["id"] == bdp_v0::V0_AUTHORITY_URL
+                        && address.starts_with(bdp_v0::OP_PREFIX);
+                    c.ops.push(Op { asbuilt, standard, stdlib_query, about, path: path.to_string(), address, params, hints });
                 }
                 Some(kind) if is_bead_type(kind) => {
                     let props = body["bodySchema"]["properties"]
@@ -391,6 +396,10 @@ impl Catalog {
             if op.hints["hidden"] == true {
                 c.unlisted.push(words.clone());
             }
+            if op.asbuilt && op.hints.get("mount").is_none() && op.hints["hidden"] != true {
+                let qualified = std::iter::once("asbuilt".to_string()).chain(words.clone()).collect();
+                qualified_v0.push((qualified, i));
+            }
             if let Some(other) = c.commands.insert(words.clone(), i) {
                 return refuse(format!(
                     "`{}` is the command of both {} and {}",
@@ -412,6 +421,10 @@ impl Catalog {
         }
         // Keep explicit commands and aliases. Promote a unique standard member
         // for both help and dispatch, retaining the mounted spelling as an alias.
+        // Preserve v0's qualified spelling without shadowing an explicit command.
+        for (qualified, index) in qualified_v0 {
+            c.commands.entry(qualified).or_insert(index);
+        }
         for (root, candidate) in roots {
             let Some((index, mounted)) = candidate else { continue };
             if let Some(&owner) = c.commands.get(&root) {
@@ -1624,6 +1637,26 @@ mod tests {
 
     fn op(path: &str, params: Value, metadata: Value) -> Value {
         json!({ "id": {"id": path}, "type": "operation", "body": { "memberName": path, "signature": { "parameters": params } }, "metadata": metadata })
+    }
+
+    #[test]
+    fn asbuilt_commands_keep_installed_addresses_and_root_names() {
+        let mut rows = vec![];
+        for member in bdp_v0::operation_decls() {
+            let mut row = op(&member.member_name, json!([]), Value::Null);
+            row["id"]["id"] = json!(member.address.unwrap());
+            row["body"]["packageAuthority"] = json!({"scope":"uri","id":bdp_v0::V0_AUTHORITY_URL});
+            rows.push(row);
+        }
+        let catalog = Catalog::from_members(&Value::Array(rows)).unwrap();
+        let help = catalog.help(&["asbuilt".into()]).unwrap();
+        for member in bdp_v0::operation_decls() {
+            let command = dashed(&member.member_name);
+            let root = catalog.commands[&vec![command.clone()]];
+            assert_eq!(catalog.commands[&vec!["asbuilt".into(), command.clone()]], root);
+            assert_eq!(catalog.ops[root].address, member.address.unwrap());
+            assert!(help.contains(&format!("asbuilt {command}")));
+        }
     }
 
     #[test]
