@@ -1386,10 +1386,17 @@ impl BdpScope for PgScope {
         let tx = writer.transaction().await.map_err(be)?;
         tx.query_one("select pg_advisory_xact_lock(hashtextextended($1, 623))", &[&self.scope_name]).await.map_err(be)?;
         let mut s = PgScope { common: self.common, importing:false, changed:false, client:tx, scope_name:self.scope_name.clone(), writer:None };
+        let snapshot = if self.common { Some(s.common_snapshot().await?) } else { None };
         let old = if let Some(r) = target {
             match s.head(&s.scope_name, &r.id.0).await? {
                 Some(h) if h.op != "delete" => {
-                    s.check_guards(&s.scope_name, &r.id.0, r, Some(&h.rev), guards).await?;
+                    if let Some(view) = &snapshot {
+                        let stored = view.stored_guards(r, guards);
+                        s.check_guards(&s.scope_name, &r.id.0, r, Some(&h.rev), &stored).await?;
+                        view.check_body(r, guards)?;
+                    } else {
+                        s.check_guards(&s.scope_name, &r.id.0, r, Some(&h.rev), guards).await?;
+                    }
                     Some(s.read_core_revision(&r.id, &h.rev).await?)
                 }
                 Some(h) if !allow_missing => return Err(BdpError::Erased {id:r.clone(), at:Rev(h.rev.into())}),
@@ -1398,9 +1405,9 @@ impl BdpScope for PgScope {
             }
         } else { None };
         let mut write = plan(old.as_ref())?;
-        if self.common {
+        if let Some(view) = snapshot {
             bdp_common::prepare(&mut write, old.as_ref(), true)?;
-            s.common_snapshot().await?.validate_write(&write)?;
+            view.validate_core_write(&mut write)?;
         }
         if preview {
             let Write::Delete { target, .. } = write else {
@@ -1853,11 +1860,12 @@ impl BdpScope for PgScope {
         // name an addressable root. Faults `invalid-parameter` rather than silently no-matching or
         // falling through to the body.
         filter.validate_roots()?;
+        let (stored, body) = bdp_common::split_filter(filter, self.common);
         let scope = self.scope_name.clone();
         let cols = ENVELOPE_COLS;
         let mut params: Vec<String> = vec![scope.clone()]; // $1 = scope; conditions append $2..
         let mut where_sql = String::new();
-        for cond in &filter.0 {
+        for cond in &stored.0 {
             where_sql.push_str(" and ");
             where_sql.push_str(&list_condition_sql(cond, &mut params)?);
         }
@@ -1880,7 +1888,7 @@ impl BdpScope for PgScope {
         // how this learns whether anything REMAINS, instead of inferring it from a filled limit.
         // A final page that exactly fills `limit` is indistinguishable from a truncated one, so the
         // heuristic reported `head: false` at the end of every exact-fit walk.
-        let limit_sql = page.limit.map(|n| format!(" limit {}", n as u64 + 1)).unwrap_or_default();
+        let limit_sql = page.limit.filter(|_| body.0.is_empty()).map(|n| format!(" limit {}", n as u64 + 1)).unwrap_or_default();
         let sql = format!(
             // `*`, NOT AN EXPLICIT COLUMN LIST, and that is the fix for a bug this query has now
             // had twice. A filter condition becomes SQL over whatever columns `pg_path` lowers the
@@ -1920,8 +1928,7 @@ impl BdpScope for PgScope {
             })
             .collect();
         if self.common && scope == self.scope_name {
-            let snapshot = self.common_snapshot().await?;
-            for rep in &mut out { snapshot.decorate(rep); }
+            bdp_common::decorate_page(&self.common_snapshot().await?, &mut out, &body)?;
         }
         // The probe row is the EVIDENCE that more remains, so `truncated` is measured rather than
         // guessed; it is dropped before the page goes out. The cursor is the last id EMITTED

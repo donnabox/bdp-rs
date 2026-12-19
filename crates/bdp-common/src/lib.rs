@@ -442,6 +442,54 @@ impl Snapshot {
             result: Answer::Owner(key.into()),
         })
     }
+    /// The store checks revision and envelope guards. Body conditions on
+    /// package resources need the same computed view as list. Keep the raw
+    /// stored document as the edit base so an edit cannot persist that view.
+    pub fn stored_guards(&self, target: &ResourceId, guards: &Guards) -> Guards {
+        let mut stored = guards.clone();
+        if self.computed.contains_key(target.id.0.as_ref()) {
+            if let Some(filter) = &mut stored.precondition {
+                filter.0.retain(|c| !body_condition(c));
+                if filter.0.is_empty() {
+                    stored.precondition = None;
+                }
+            }
+        }
+        stored
+    }
+
+    pub fn check_body(&self, target: &ResourceId, guards: &Guards) -> Result<()> {
+        let key = target.id.0.as_ref();
+        let Some(filter) = &guards.precondition else {
+            return Ok(());
+        };
+        if !self.computed.contains_key(key) || !filter.0.iter().any(body_condition) {
+            return Ok(());
+        }
+        let current = self.wire(key)?;
+        for condition in filter.0.iter().filter(|c| body_condition(c)) {
+            if !bdp_protocol::stdlib::cond::eval(&current, condition, &Default::default())
+                .map_err(invalid)?
+            {
+                return Err(BdpError::PreconditionFailed {
+                    id: target.clone(),
+                    detail: "current body does not satisfy precondition".into(),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// The planner carries the original guards into commit. Verify those
+    /// under the same lock before handing the remaining checks to storage.
+    pub fn validate_core_write(&self, write: &mut Write) -> Result<()> {
+        if let Write::Put { target, guards, .. } | Write::Delete { target, guards } = write {
+            self.check_body(target, guards)?;
+            *guards = self.stored_guards(target, guards);
+        }
+        self.validate_write(write)
+    }
+
     pub fn validate_write(&self, w: &Write) -> Result<()> {
         let mut next = self.rows.clone();
         let (key, b) = match w {
@@ -478,4 +526,39 @@ impl Snapshot {
         Self::new(next.into_values().collect(), self.issues)?;
         Ok(())
     }
+}
+
+fn body_condition(c: &ListCondition) -> bool {
+    c.field()
+        .is_some_and(|path| path.0.first().is_some_and(|root| root == "body"))
+}
+
+/// Only predicates on stored fields are safe to push below decoration.
+/// A body condition can also compare the entire body, including derived fields.
+pub fn split_filter(filter: &Filter, common: bool) -> (Filter, Filter) {
+    let (body, stored) = filter
+        .0
+        .iter()
+        .cloned()
+        .partition(|c| common && body_condition(c));
+    (Filter(stored), Filter(body))
+}
+
+pub fn decorate_page(snapshot: &Snapshot, rows: &mut Vec<Resource>, body: &Filter) -> Result<()> {
+    let mut kept = 0;
+    for i in 0..rows.len() {
+        snapshot.decorate(&mut rows[i]);
+        if !body.0.is_empty() {
+            let doc = serde_json::to_value(WireRep::from_trait(&rows[i])).map_err(invalid)?;
+            if !bdp_protocol::stdlib::cond::matches(&doc, body, &Default::default())
+                .map_err(invalid)?
+            {
+                continue;
+            }
+        }
+        rows.swap(i, kept);
+        kept += 1;
+    }
+    rows.truncate(kept);
+    Ok(())
 }
