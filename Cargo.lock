@@ -187,6 +187,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "bdp-common"
+version = "0.0.0"
+dependencies = [
+ "bdp-primitives",
+ "bdp-protocol",
+ "serde_json",
+ "time",
+ "uuid",
+]
+
+[[package]]
 name = "bdp-conformance"
 version = "0.0.0"
 dependencies = [
@@ -231,6 +242,7 @@ name = "bdp-fs"
 version = "0.0.0"
 dependencies = [
  "base64 0.23.1",
+ "bdp-common",
  "bdp-jsonpatch",
  "bdp-primitives",
  "bdp-sync",
@@ -266,6 +278,7 @@ dependencies = [
 name = "bdp-postgres"
 version = "0.0.0"
 dependencies = [
+ "bdp-common",
  "bdp-jsonpatch",
  "bdp-primitives",
  "bytes",

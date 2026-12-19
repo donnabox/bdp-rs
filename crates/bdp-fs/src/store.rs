@@ -1029,7 +1029,14 @@ fn md_rep_from_str(content: &str, id: &str, default_type: &str, fallback_ts: &st
             ),
         };
 
-    if !body.is_empty() {
+    if type_path.starts_with("memory/") && authority.as_ref().is_some_and(|a| bdp_common::is_memory_authority(&a.id)) {
+        // Memory requires a body even when empty. Remove just the emitter's
+        // final newline and preserve Markdown indentation and blank lines.
+        let exact = content.split_once("\n---\n").map(|(_, text)| {
+            text.strip_suffix('\n').unwrap_or(text)
+        }).unwrap_or(&body);
+        props.insert("body".into(), Value::String(exact.to_owned()));
+    } else if !body.is_empty() {
         props.insert("body".to_string(), Value::String(body));
     }
 

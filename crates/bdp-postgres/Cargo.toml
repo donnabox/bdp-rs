@@ -5,6 +5,7 @@ edition.workspace = true
 publish = false
 
 [dependencies]
+bdp-common = { path = "../bdp-common" }
 bdp-primitives = { path = "../bdp-primitives" }
 bdp-jsonpatch = { path = "../bdp-jsonpatch" }
 bytes = "1"

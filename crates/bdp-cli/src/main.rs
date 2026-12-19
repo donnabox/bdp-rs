@@ -742,8 +742,8 @@ async fn run() -> Result<()> {
             },
             Backend::Git(s) => serve(s, &bind, base, rc51, rc6, rc7, operations).await,
             Backend::Issues(s) => serve(s, &bind, base, true, rc6, rc7, operations).await,
-            Backend::Fs(s) => serve(s, &bind, base, rc51, rc6, rc7, operations).await,
-            Backend::Pg(s) => serve(s, &bind, base, rc51, rc6, rc7, operations).await,
+            Backend::Fs(s) => serve(s.with_common_packages(rc7), &bind, base, rc51, rc6, rc7, operations).await,
+            Backend::Pg(s) => serve(s.with_common_packages(rc7), &bind, base, rc51, rc6, rc7, operations).await,
             // Serving a remote store makes this a proxy. It works — `RemoteScope` is a `BdpScope`
             // like any other — and the grid's Mixed column is exactly that shape.
             Backend::Remote(s) => serve(s, &bind, base, rc51, rc6, rc7, operations).await,

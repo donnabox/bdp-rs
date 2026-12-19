@@ -47,9 +47,15 @@ pub struct FsScope {
     pub root: PathBuf,
     pub scope: Scope,
     inner: Mutex<Inner>,
+    common: bool,
 }
 
 impl FsScope {
+    pub fn with_common_packages(mut self, enabled: bool) -> Self {
+        self.common = enabled;
+        self
+    }
+
     /// Open (or create) the on-disk store for `scope` under `root`, with markdown projection ON.
     pub fn open(root: PathBuf, scope: Scope) -> Result<Self, BdpError> {
         Self::open_with(root, scope, FsOptions::default())
@@ -58,7 +64,7 @@ impl FsScope {
     /// Open with explicit [`FsOptions`] (e.g. to turn markdown projection off).
     pub fn open_with(root: PathBuf, scope: Scope, opts: FsOptions) -> Result<Self, BdpError> {
         let inner = Inner::open(&root, scope.clone(), opts)?;
-        Ok(Self { root, scope, inner: Mutex::new(inner) })
+        Ok(Self { root, scope, common: false, inner: Mutex::new(inner) })
     }
 
     /// Back-compat constructor; panics if the store cannot be opened. Prefer [`FsScope::open`].
@@ -92,7 +98,31 @@ impl FsScope {
     }
 }
 
+fn common_snapshot(store: &Inner) -> Result<bdp_common::Snapshot, BdpError> {
+    bdp_common::Snapshot::new(store.list(&Filter::default(), &Page::default())?, false)
+}
+
 impl BdpScope for FsScope {
+    fn types(&self) -> Vec<TypeDecl> {
+        if self.common { bdp_common::types(false) } else { vec![] }
+    }
+
+    fn operations(&self) -> Vec<OperationDecl> {
+        if self.common { bdp_common::operations(false) } else { vec![] }
+    }
+
+    async fn call(&self, op: &ResourceId, req: Request) -> Result<BdpResult<CallReply>, BdpError> {
+        if !self.common { return Ok(BdpResult::not_implemented()); }
+        let mut store = self.lock();
+        let before = common_snapshot(&store)?;
+        let plan = before.plan(op, &req)?;
+        if plan.writes.is_empty() { return plan.reply(&before, None); }
+        for write in &plan.writes { before.validate_write(write)?; }
+        let (mut results, _) = store.commit(&plan.writes)?;
+        let last = results.pop().map(|r| r.reference);
+        plan.reply(&common_snapshot(&store)?, last.as_ref())
+    }
+
     fn capabilities(&self) -> Vec<PrimitiveCapabilities> {
         use ConditionKind::*;
         vec![
@@ -170,7 +200,9 @@ impl BdpScope for FsScope {
         // and returned the full representation with a 200 — the exact "silently ignore the
         // parameter and return an unqualified success" the rule names a conformance defect.
         reject_unsupported_selector(SelectorSite::Get, selector, &self.capabilities())?;
-        let rep = self.lock().get(r)?;
+        let store = self.lock();
+        let mut rep = store.get(r)?;
+        if self.common { common_snapshot(&store)?.decorate(&mut rep); }
         Ok(BdpResult::ok(rep))
     }
 
@@ -209,7 +241,12 @@ impl BdpScope for FsScope {
         // makes the extra row the EVIDENCE that something remains; it never leaves this function.
         // Found by `query/list-walks-to-exhaustion`; the single-page case could not see it.
         let probe = Page { limit: page.limit.map(|n| n + 1), ..page.clone() };
-        let mut reps = self.lock().list(filter, &probe)?;
+        let store = self.lock();
+        let mut reps = store.list(filter, &probe)?;
+        if self.common {
+            let snapshot = common_snapshot(&store)?;
+            for rep in &mut reps { snapshot.decorate(rep); }
+        }
         // THIS STORE ALREADY HONORED `after` (store.rs `page_start` resumes after the cursor's id,
         // and it picked the same last-id encoding the versioned stores have only just adopted) --
         // but it emitted no cursor, so a caller could resume only from a position it had no way to
@@ -243,7 +280,11 @@ impl BdpScope for FsScope {
         if let Some(target) = target.filter(|_| old.is_some()) {
             store.check_core_guards(target, guards)?;
         }
-        let write = plan(old.as_ref())?;
+        let mut write = plan(old.as_ref())?;
+        if self.common {
+            bdp_common::prepare(&mut write, old.as_ref(), false)?;
+            common_snapshot(&store)?.validate_write(&write)?;
+        }
         if preview {
             let Write::Delete { target, .. } = write else {
                 return Err(BdpError::Backend("expected delete preview".into()));
@@ -253,7 +294,10 @@ impl BdpScope for FsScope {
         let deleting = matches!(write, Write::Delete { .. });
         let (mut results, _) = store.commit(&[write])?;
         let id = results.remove(0).reference;
-        let receipt = if deleting { None } else { Some(store.get(&id)?) };
+        let mut receipt = if deleting { None } else { Some(store.get(&id)?) };
+        if self.common {
+            if let Some(rep) = &mut receipt { common_snapshot(&store)?.decorate(rep); }
+        }
         Ok((id, receipt))
     }
 

@@ -8,6 +8,7 @@ publish = false
 issues = ["dep:bdp-sync", "dep:serde_yaml", "dep:uuid"]
 
 [dependencies]
+bdp-common = { path = "../bdp-common" }
 bdp-sync = { path = "../bdp-sync", optional = true }
 serde_yaml = { version = "0.9", optional = true }
 uuid = { version = "1", features = ["v4"], optional = true }

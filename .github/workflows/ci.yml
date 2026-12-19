@@ -119,6 +119,7 @@ jobs:
           cargo build --locked -p bdp-postgres --example rc7 -p bdp-fs --example rc7_memory
           python3 scripts/check-rc7-postgres.py --both
           python3 scripts/check-rc7-presentation.py
+          python3 scripts/check-common-packages.py
 
   # ── THE WIRE (headline) ───────────────────────────────────────────────────────────────────────
   # bdp-protocol is the crate a round-trip bug hides in. Its own tests drive BdpClient <-> BdpService

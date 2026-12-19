@@ -1,0 +1,1658 @@
+{
+  "memory": {
+    "selectors": {
+      "titleProperty": "title",
+      "bodyProperty": "body"
+    },
+    "types": {
+      "Memory": {
+        "parent": "Bead",
+        "abstract": false,
+        "fields": [
+          {
+            "name": "title",
+            "ty": "string",
+            "required": false,
+            "readonly": false,
+            "cli": {
+              "flag": "title"
+            }
+          },
+          {
+            "name": "body",
+            "ty": "Markdown",
+            "required": true,
+            "readonly": false,
+            "cli": {
+              "flag": "body"
+            }
+          },
+          {
+            "name": "status",
+            "ty": "string",
+            "required": false,
+            "readonly": false,
+            "cli": {
+              "flag": "status"
+            }
+          },
+          {
+            "name": "supersededBy",
+            "ty": "ref<Memory>",
+            "required": false,
+            "readonly": false,
+            "cli": {}
+          },
+          {
+            "name": "references",
+            "ty": "set<ResourceRef>",
+            "required": false,
+            "readonly": false,
+            "cli": {}
+          },
+          {
+            "name": "externalSources",
+            "ty": "set<ResourceRef>",
+            "required": false,
+            "readonly": false,
+            "cli": {}
+          },
+          {
+            "name": "subjectTo",
+            "ty": "set<ref<Constraint>>",
+            "required": false,
+            "readonly": false,
+            "cli": {}
+          }
+        ]
+      },
+      "Constraint": {
+        "parent": "Memory",
+        "abstract": true,
+        "fields": [
+          {
+            "name": "requirements",
+            "ty": "set<ref<Constraint>>",
+            "required": false,
+            "readonly": false,
+            "cli": {}
+          },
+          {
+            "name": "subrequirementOf",
+            "ty": "ref<Constraint>",
+            "required": false,
+            "readonly": false,
+            "cli": {}
+          }
+        ]
+      },
+      "Policy": {
+        "parent": "Constraint",
+        "abstract": false,
+        "fields": []
+      },
+      "Requirement": {
+        "parent": "Constraint",
+        "abstract": false,
+        "fields": []
+      },
+      "Scenario": {
+        "parent": "Constraint",
+        "abstract": false,
+        "fields": []
+      },
+      "Specification": {
+        "parent": "Constraint",
+        "abstract": false,
+        "fields": []
+      }
+    },
+    "operations": {
+      "createReference": {
+        "path": "memory/reference",
+        "cli": {
+          "name": "reference",
+          "mount": "memory"
+        },
+        "safe": false,
+        "args": [
+          {
+            "name": "source",
+            "ty": "ResourceRef",
+            "required": true,
+            "readonly": false,
+            "cli": {
+              "positional": 0
+            }
+          },
+          {
+            "name": "referent",
+            "ty": "ResourceRef",
+            "required": true,
+            "readonly": false,
+            "cli": {
+              "positional": 1
+            }
+          }
+        ],
+        "result": "Result<rep<Memory>, ReferenceError>",
+        "about": "Record a context reference and return the Memory that stores it."
+      },
+      "supersedeMemory": {
+        "path": "memory/supersede",
+        "cli": {
+          "name": "supersede",
+          "mount": "memory"
+        },
+        "safe": false,
+        "args": [
+          {
+            "name": "old",
+            "ty": "ref<Memory>",
+            "required": true,
+            "readonly": false,
+            "cli": {
+              "positional": 0
+            }
+          },
+          {
+            "name": "new",
+            "ty": "ref<Memory>",
+            "required": true,
+            "readonly": false,
+            "cli": {
+              "positional": 1
+            }
+          }
+        ],
+        "result": "Result<rep<Memory>, SupersedeError>",
+        "about": "Set the successor and return the Memory being replaced."
+      },
+      "createRequires": {
+        "path": "memory/requires",
+        "cli": {
+          "name": "requires",
+          "mount": "memory"
+        },
+        "safe": false,
+        "args": [
+          {
+            "name": "dependent",
+            "ty": "ref<Constraint>",
+            "required": true,
+            "readonly": false,
+            "cli": {
+              "positional": 0
+            }
+          },
+          {
+            "name": "dependency",
+            "ty": "ref<Constraint>",
+            "required": true,
+            "readonly": false,
+            "cli": {
+              "positional": 1
+            }
+          }
+        ],
+        "result": "Result<rep<Constraint>, RequiresError>",
+        "about": "Add an obligation and return the dependent Constraint."
+      },
+      "createSubrequirement": {
+        "path": "memory/subrequirement",
+        "cli": {
+          "name": "subrequirement",
+          "mount": "memory"
+        },
+        "safe": false,
+        "args": [
+          {
+            "name": "parent",
+            "ty": "ref<Constraint>",
+            "required": true,
+            "readonly": false,
+            "cli": {
+              "positional": 0
+            }
+          },
+          {
+            "name": "child",
+            "ty": "ref<Constraint>",
+            "required": true,
+            "readonly": false,
+            "cli": {
+              "positional": 1
+            }
+          }
+        ],
+        "result": "Result<rep<Constraint>, SubrequirementError>",
+        "about": "Set the parent and return the child Constraint."
+      },
+      "createSubjectTo": {
+        "path": "memory/subject-to",
+        "cli": {
+          "name": "subject-to",
+          "mount": "memory"
+        },
+        "safe": false,
+        "args": [
+          {
+            "name": "subject",
+            "ty": "ref<Bead>",
+            "required": true,
+            "readonly": false,
+            "cli": {
+              "positional": 0
+            }
+          },
+          {
+            "name": "constraint",
+            "ty": "ref<Constraint>",
+            "required": true,
+            "readonly": false,
+            "cli": {
+              "positional": 1
+            }
+          }
+        ],
+        "result": "Result<rep<Bead>, SubjectToError>",
+        "about": "Attach a governing constraint and return the governed bead."
+      },
+      "listReferences": {
+        "path": "memory/references",
+        "cli": {
+          "name": "references",
+          "mount": "memory"
+        },
+        "safe": true,
+        "args": [
+          {
+            "name": "root",
+            "ty": "ResourceRef",
+            "required": true,
+            "readonly": false,
+            "cli": {
+              "positional": 0
+            }
+          },
+          {
+            "name": "depth",
+            "ty": "integer",
+            "required": false,
+            "readonly": false,
+            "cli": {
+              "flag": "depth"
+            }
+          }
+        ],
+        "result": "[ Resource ]",
+        "about": "Follow outgoing context references."
+      },
+      "listReferencedBy": {
+        "path": "memory/referenced-by",
+        "cli": {
+          "name": "referenced-by",
+          "mount": "memory"
+        },
+        "safe": true,
+        "args": [
+          {
+            "name": "root",
+            "ty": "ResourceRef",
+            "required": true,
+            "readonly": false,
+            "cli": {
+              "positional": 0
+            }
+          }
+        ],
+        "result": "[ Resource ]",
+        "about": "List sources that refer to the requested resource."
+      },
+      "getSuccessorChain": {
+        "path": "memory/successor",
+        "cli": {
+          "name": "successor",
+          "mount": "memory"
+        },
+        "safe": true,
+        "args": [
+          {
+            "name": "root",
+            "ty": "ref<Memory>",
+            "required": true,
+            "readonly": false,
+            "cli": {
+              "positional": 0
+            }
+          },
+          {
+            "name": "depth",
+            "ty": "integer",
+            "required": false,
+            "readonly": false,
+            "cli": {
+              "flag": "depth"
+            }
+          }
+        ],
+        "result": "[ MemorySummary ]",
+        "about": "Follow replacements in order, excluding the starting Memory."
+      },
+      "listSupersedes": {
+        "path": "memory/supersedes",
+        "cli": {
+          "name": "supersedes",
+          "mount": "memory"
+        },
+        "safe": true,
+        "args": [
+          {
+            "name": "root",
+            "ty": "ref<Memory>",
+            "required": true,
+            "readonly": false,
+            "cli": {
+              "positional": 0
+            }
+          }
+        ],
+        "result": "[ MemorySummary ]",
+        "about": "List immediate predecessors of a Memory."
+      },
+      "listRequirements": {
+        "path": "memory/requirements",
+        "cli": {
+          "name": "requirements",
+          "mount": "memory"
+        },
+        "safe": true,
+        "args": [
+          {
+            "name": "root",
+            "ty": "ref<Constraint>",
+            "required": true,
+            "readonly": false,
+            "cli": {
+              "positional": 0
+            }
+          },
+          {
+            "name": "depth",
+            "ty": "integer",
+            "required": false,
+            "readonly": false,
+            "cli": {
+              "flag": "depth"
+            }
+          }
+        ],
+        "result": "[ MemorySummary ]",
+        "about": "Expand explicit and nested requirements."
+      },
+      "listRequiredBy": {
+        "path": "memory/required-by",
+        "cli": {
+          "name": "required-by",
+          "mount": "memory"
+        },
+        "safe": true,
+        "args": [
+          {
+            "name": "root",
+            "ty": "ref<Constraint>",
+            "required": true,
+            "readonly": false,
+            "cli": {
+              "positional": 0
+            }
+          }
+        ],
+        "result": "[ MemorySummary ]",
+        "about": "Expand dependents and enclosing constraints."
+      },
+      "getSubrequirements": {
+        "path": "memory/subrequirements",
+        "cli": {
+          "name": "subrequirements",
+          "mount": "memory"
+        },
+        "safe": true,
+        "args": [
+          {
+            "name": "root",
+            "ty": "ref<Constraint>",
+            "required": true,
+            "readonly": false,
+            "cli": {
+              "positional": 0
+            }
+          },
+          {
+            "name": "depth",
+            "ty": "integer",
+            "required": false,
+            "readonly": false,
+            "cli": {
+              "flag": "depth"
+            }
+          }
+        ],
+        "result": "[ MemorySummary ]",
+        "about": "List nested constraints through containment alone."
+      },
+      "getParent": {
+        "path": "memory/parent",
+        "cli": {
+          "name": "parent",
+          "mount": "memory"
+        },
+        "safe": true,
+        "args": [
+          {
+            "name": "root",
+            "ty": "ref<Constraint>",
+            "required": true,
+            "readonly": false,
+            "cli": {
+              "positional": 0
+            }
+          }
+        ],
+        "result": "[ MemorySummary ]",
+        "about": "Return the immediate parent if present."
+      },
+      "listConstraints": {
+        "path": "memory/constraints",
+        "cli": {
+          "name": "constraints",
+          "mount": "memory"
+        },
+        "safe": true,
+        "args": [
+          {
+            "name": "subject",
+            "ty": "ref<Bead>",
+            "required": true,
+            "readonly": false,
+            "cli": {
+              "positional": 0
+            }
+          }
+        ],
+        "result": "[ MemorySummary ]",
+        "about": "List the obligations of a subject and their requirements."
+      },
+      "listSubjects": {
+        "path": "memory/subjects",
+        "cli": {
+          "name": "subjects",
+          "mount": "memory"
+        },
+        "safe": true,
+        "args": [
+          {
+            "name": "constraint",
+            "ty": "ref<Constraint>",
+            "required": true,
+            "readonly": false,
+            "cli": {
+              "positional": 0
+            }
+          }
+        ],
+        "result": "[ rep<Bead> ]",
+        "about": "List direct subjects of a constraint."
+      },
+      "remember": {
+        "path": "memory/remember",
+        "cli": {
+          "name": "remember",
+          "mount": "memory",
+          "aliases": [
+            "remember"
+          ]
+        },
+        "safe": false,
+        "args": [
+          {
+            "name": "title",
+            "ty": "string",
+            "required": true,
+            "readonly": false,
+            "cli": {
+              "positional": 0
+            }
+          },
+          {
+            "name": "key",
+            "ty": "ref<Memory>",
+            "required": false,
+            "readonly": false,
+            "cli": {
+              "flag": "key"
+            }
+          },
+          {
+            "name": "body",
+            "ty": "Markdown",
+            "required": false,
+            "readonly": false,
+            "cli": {
+              "flag": "body"
+            }
+          }
+        ],
+        "result": "MemoryView",
+        "about": "Create or update a Memory by key."
+      },
+      "recall": {
+        "path": "memory/recall",
+        "cli": {
+          "name": "recall",
+          "mount": "memory",
+          "aliases": [
+            "recall"
+          ]
+        },
+        "safe": true,
+        "args": [
+          {
+            "name": "key",
+            "ty": "ref<Memory>",
+            "required": true,
+            "readonly": false,
+            "cli": {
+              "positional": 0
+            }
+          }
+        ],
+        "result": "MemoryView",
+        "about": "Read a Memory by key without following replacements."
+      },
+      "forget": {
+        "path": "memory/forget",
+        "cli": {
+          "name": "forget",
+          "mount": "memory",
+          "aliases": [
+            "forget"
+          ]
+        },
+        "safe": false,
+        "args": [
+          {
+            "name": "key",
+            "ty": "ref<Memory>",
+            "required": true,
+            "readonly": false,
+            "cli": {
+              "positional": 0
+            }
+          }
+        ],
+        "result": "Rev",
+        "about": "Retire a Memory and return its tombstone revision."
+      },
+      "memories": {
+        "path": "memory/memories",
+        "cli": {
+          "name": "memories",
+          "mount": "memory",
+          "aliases": [
+            "memories"
+          ]
+        },
+        "safe": true,
+        "args": [
+          {
+            "name": "searchText",
+            "ty": "string",
+            "required": false,
+            "readonly": false,
+            "cli": {
+              "positional": 0
+            }
+          }
+        ],
+        "result": "[ MemorySummary ]",
+        "about": "List matching Memory summaries."
+      }
+    }
+  },
+  "issue": {
+    "selectors": {
+      "titleProperty": "title",
+      "bodyProperty": "description"
+    },
+    "types": {
+      "Issue": {
+        "parent": "Bead",
+        "abstract": false,
+        "fields": [
+          {
+            "name": "title",
+            "ty": "string",
+            "required": true,
+            "readonly": false,
+            "cli": {
+              "positional": 0
+            }
+          },
+          {
+            "name": "status",
+            "ty": "string",
+            "required": true,
+            "readonly": false,
+            "cli": {
+              "short": "s",
+              "default": "open"
+            }
+          },
+          {
+            "name": "priority",
+            "ty": "integer",
+            "required": true,
+            "readonly": false,
+            "cli": {
+              "short": "p",
+              "default": 2
+            }
+          },
+          {
+            "name": "description",
+            "ty": "Markdown",
+            "required": false,
+            "readonly": false,
+            "cli": {
+              "short": "d"
+            }
+          },
+          {
+            "name": "acceptanceCriteria",
+            "ty": "text",
+            "required": false,
+            "readonly": false,
+            "cli": {
+              "flag": "acceptance"
+            }
+          },
+          {
+            "name": "design",
+            "ty": "text",
+            "required": false,
+            "readonly": false,
+            "cli": {}
+          },
+          {
+            "name": "notes",
+            "ty": "text",
+            "required": false,
+            "readonly": false,
+            "cli": {}
+          },
+          {
+            "name": "owner",
+            "ty": "string",
+            "required": false,
+            "readonly": false,
+            "cli": {}
+          },
+          {
+            "name": "assignee",
+            "ty": "string",
+            "required": false,
+            "readonly": false,
+            "cli": {
+              "short": "a"
+            }
+          },
+          {
+            "name": "estimatedMinutes",
+            "ty": "integer",
+            "required": false,
+            "readonly": false,
+            "cli": {
+              "short": "e",
+              "flag": "estimate"
+            }
+          },
+          {
+            "name": "specId",
+            "ty": "text",
+            "required": false,
+            "readonly": false,
+            "cli": {
+              "flag": "spec-id"
+            }
+          },
+          {
+            "name": "externalRef",
+            "ty": "string",
+            "required": false,
+            "readonly": false,
+            "cli": {
+              "flag": "external-ref"
+            }
+          },
+          {
+            "name": "sourceSystem",
+            "ty": "text",
+            "required": false,
+            "readonly": false,
+            "cli": {}
+          },
+          {
+            "name": "startedAt",
+            "ty": "Timestamp",
+            "required": false,
+            "readonly": false,
+            "cli": {}
+          },
+          {
+            "name": "closedAt",
+            "ty": "Timestamp",
+            "required": false,
+            "readonly": false,
+            "cli": {}
+          },
+          {
+            "name": "closeReason",
+            "ty": "text",
+            "required": false,
+            "readonly": false,
+            "cli": {}
+          },
+          {
+            "name": "deferUntil",
+            "ty": "Timestamp",
+            "required": false,
+            "readonly": false,
+            "cli": {
+              "flag": "defer"
+            }
+          },
+          {
+            "name": "dueAt",
+            "ty": "Timestamp",
+            "required": false,
+            "readonly": false,
+            "cli": {
+              "flag": "due"
+            }
+          },
+          {
+            "name": "pinned",
+            "ty": "bool",
+            "required": false,
+            "readonly": false,
+            "cli": {}
+          },
+          {
+            "name": "parent",
+            "ty": "ref<Issue>",
+            "required": false,
+            "readonly": false,
+            "cli": {}
+          },
+          {
+            "name": "dependencies",
+            "ty": "set<Dependency>",
+            "required": true,
+            "readonly": true,
+            "cli": {}
+          },
+          {
+            "name": "closedBySession",
+            "ty": "text",
+            "required": false,
+            "readonly": true,
+            "cli": {}
+          },
+          {
+            "name": "arrivalSeq",
+            "ty": "integer",
+            "required": false,
+            "readonly": true,
+            "cli": {}
+          },
+          {
+            "name": "leaseExpiresAt",
+            "ty": "Timestamp",
+            "required": false,
+            "readonly": true,
+            "cli": {}
+          },
+          {
+            "name": "heartbeatAt",
+            "ty": "Timestamp",
+            "required": false,
+            "readonly": true,
+            "cli": {}
+          },
+          {
+            "name": "leaseGrantedNode",
+            "ty": "text",
+            "required": false,
+            "readonly": true,
+            "cli": {}
+          },
+          {
+            "name": "compactionLevel",
+            "ty": "integer",
+            "required": false,
+            "readonly": true,
+            "cli": {}
+          },
+          {
+            "name": "compactedAt",
+            "ty": "Timestamp",
+            "required": false,
+            "readonly": true,
+            "cli": {}
+          }
+        ]
+      },
+      "Bug": {
+        "parent": "Issue",
+        "abstract": false,
+        "fields": []
+      },
+      "Feature": {
+        "parent": "Issue",
+        "abstract": false,
+        "fields": []
+      },
+      "Task": {
+        "parent": "Issue",
+        "abstract": false,
+        "fields": []
+      },
+      "Chore": {
+        "parent": "Issue",
+        "abstract": false,
+        "fields": []
+      },
+      "Decision": {
+        "parent": "Issue",
+        "abstract": false,
+        "fields": []
+      },
+      "Spike": {
+        "parent": "Issue",
+        "abstract": false,
+        "fields": []
+      },
+      "Story": {
+        "parent": "Issue",
+        "abstract": false,
+        "fields": []
+      },
+      "Epic": {
+        "parent": "Issue",
+        "abstract": false,
+        "fields": []
+      },
+      "Milestone": {
+        "parent": "Issue",
+        "abstract": false,
+        "fields": []
+      },
+      "Message": {
+        "parent": "Issue",
+        "abstract": false,
+        "fields": [
+          {
+            "name": "sender",
+            "ty": "text",
+            "required": false,
+            "readonly": false,
+            "cli": {}
+          }
+        ]
+      },
+      "Molecule": {
+        "parent": "Issue",
+        "abstract": false,
+        "fields": [
+          {
+            "name": "molType",
+            "ty": "MolType",
+            "required": false,
+            "readonly": false,
+            "cli": {}
+          },
+          {
+            "name": "workType",
+            "ty": "WorkType",
+            "required": false,
+            "readonly": false,
+            "cli": {}
+          },
+          {
+            "name": "isTemplate",
+            "ty": "bool",
+            "required": false,
+            "readonly": false,
+            "cli": {}
+          },
+          {
+            "name": "bondedFrom",
+            "ty": "[ BondRef ]",
+            "required": false,
+            "readonly": false,
+            "cli": {}
+          }
+        ]
+      },
+      "Gate": {
+        "parent": "Issue",
+        "abstract": false,
+        "fields": [
+          {
+            "name": "awaitType",
+            "ty": "text",
+            "required": false,
+            "readonly": false,
+            "cli": {}
+          },
+          {
+            "name": "awaitId",
+            "ty": "text",
+            "required": false,
+            "readonly": false,
+            "cli": {}
+          },
+          {
+            "name": "timeout",
+            "ty": "Duration",
+            "required": false,
+            "readonly": false,
+            "cli": {}
+          },
+          {
+            "name": "waiters",
+            "ty": "[ text ]",
+            "required": false,
+            "readonly": false,
+            "cli": {}
+          },
+          {
+            "name": "sourceFormula",
+            "ty": "text",
+            "required": false,
+            "readonly": false,
+            "cli": {}
+          },
+          {
+            "name": "sourceLocation",
+            "ty": "text",
+            "required": false,
+            "readonly": false,
+            "cli": {}
+          }
+        ]
+      },
+      "Event": {
+        "parent": "Issue",
+        "abstract": false,
+        "fields": [
+          {
+            "name": "eventKind",
+            "ty": "text",
+            "required": false,
+            "readonly": false,
+            "cli": {}
+          },
+          {
+            "name": "actor",
+            "ty": "text",
+            "required": false,
+            "readonly": false,
+            "cli": {}
+          },
+          {
+            "name": "target",
+            "ty": "text",
+            "required": false,
+            "readonly": false,
+            "cli": {}
+          },
+          {
+            "name": "payload",
+            "ty": "text",
+            "required": false,
+            "readonly": false,
+            "cli": {}
+          }
+        ]
+      }
+    },
+    "operations": {
+      "listReadyWork": {
+        "path": "issue/ready",
+        "cli": {
+          "name": "ready",
+          "mount": ""
+        },
+        "safe": true,
+        "args": [
+          {
+            "name": "type",
+            "ty": "PathString",
+            "required": false,
+            "readonly": false,
+            "cli": {
+              "flag": "type"
+            }
+          },
+          {
+            "name": "excludeType",
+            "ty": "PathString",
+            "required": false,
+            "readonly": false,
+            "cli": {
+              "flag": "exclude-type"
+            }
+          },
+          {
+            "name": "assignee",
+            "ty": "string",
+            "required": false,
+            "readonly": false,
+            "cli": {
+              "short": "a"
+            }
+          },
+          {
+            "name": "limit",
+            "ty": "integer",
+            "required": false,
+            "readonly": false,
+            "cli": {
+              "short": "n"
+            }
+          }
+        ],
+        "result": "[ rep<Issue> ]",
+        "about": "List ready issues that match the filters."
+      },
+      "countReadyWork": {
+        "path": "issue/ready-count",
+        "cli": {
+          "name": "ready-count",
+          "mount": ""
+        },
+        "safe": true,
+        "args": [
+          {
+            "name": "type",
+            "ty": "PathString",
+            "required": false,
+            "readonly": false,
+            "cli": {}
+          },
+          {
+            "name": "excludeType",
+            "ty": "PathString",
+            "required": false,
+            "readonly": false,
+            "cli": {}
+          }
+        ],
+        "result": "integer",
+        "about": "Count ready issues that match the filters."
+      },
+      "listBlockedIssues": {
+        "path": "issue/blocked",
+        "cli": {
+          "name": "blocked",
+          "mount": ""
+        },
+        "safe": true,
+        "args": [
+          {
+            "name": "type",
+            "ty": "PathString",
+            "required": false,
+            "readonly": false,
+            "cli": {
+              "flag": "type"
+            }
+          },
+          {
+            "name": "limit",
+            "ty": "integer",
+            "required": false,
+            "readonly": false,
+            "cli": {
+              "short": "n"
+            }
+          }
+        ],
+        "result": "[ rep<Issue> ]",
+        "about": "List directly or indirectly blocked issues."
+      },
+      "getContext": {
+        "path": "issue/context",
+        "cli": {
+          "name": "context",
+          "mount": ""
+        },
+        "safe": true,
+        "args": [
+          {
+            "name": "assignee",
+            "ty": "string",
+            "required": false,
+            "readonly": false,
+            "cli": {
+              "short": "a"
+            }
+          }
+        ],
+        "result": "rep<any>",
+        "about": "Read the working context for an actor."
+      },
+      "getStats": {
+        "path": "issue/stats",
+        "cli": {
+          "name": "stats",
+          "mount": ""
+        },
+        "safe": true,
+        "args": [],
+        "result": "rep<any>",
+        "about": "Summarize issue status and workload."
+      },
+      "claimIssue": {
+        "path": "issue/claim",
+        "cli": {
+          "name": "claim",
+          "mount": ""
+        },
+        "safe": false,
+        "args": [
+          {
+            "name": "issue",
+            "ty": "ref<Issue>",
+            "required": true,
+            "readonly": false,
+            "cli": {
+              "positional": 0
+            }
+          }
+        ],
+        "result": "Result<rep<Issue>, ClaimError>",
+        "about": "Claim an issue for the caller."
+      },
+      "claimNextIssue": {
+        "path": "issue/claim-next",
+        "cli": {
+          "name": "claim-next",
+          "mount": ""
+        },
+        "safe": false,
+        "args": [
+          {
+            "name": "type",
+            "ty": "PathString",
+            "required": false,
+            "readonly": false,
+            "cli": {
+              "flag": "type"
+            }
+          }
+        ],
+        "result": "Result<rep<Issue>, ClaimNextError>",
+        "about": "Claim the next matching ready issue."
+      },
+      "releaseIssue": {
+        "path": "issue/unclaim",
+        "cli": {
+          "name": "unclaim",
+          "mount": ""
+        },
+        "safe": false,
+        "args": [
+          {
+            "name": "issue",
+            "ty": "ref<Issue>",
+            "required": true,
+            "readonly": false,
+            "cli": {
+              "positional": 0
+            }
+          },
+          {
+            "name": "ifAssignee",
+            "ty": "string",
+            "required": false,
+            "readonly": false,
+            "cli": {
+              "flag": "if-assignee"
+            }
+          }
+        ],
+        "result": "Result<rep<Issue>, ReleaseError>",
+        "about": "Release the current claim."
+      },
+      "heartbeatIssue": {
+        "path": "issue/heartbeat",
+        "cli": {
+          "name": "heartbeat",
+          "mount": ""
+        },
+        "safe": false,
+        "args": [
+          {
+            "name": "issue",
+            "ty": "ref<Issue>",
+            "required": true,
+            "readonly": false,
+            "cli": {
+              "positional": 0
+            }
+          }
+        ],
+        "result": "Result<rep<Issue>, HeartbeatError>",
+        "about": "Renew the current claim lease."
+      },
+      "closeIssue": {
+        "path": "issue/close",
+        "cli": {
+          "name": "close",
+          "mount": ""
+        },
+        "safe": false,
+        "args": [
+          {
+            "name": "issue",
+            "ty": "ref<Issue>",
+            "required": true,
+            "readonly": false,
+            "cli": {
+              "positional": 0
+            }
+          },
+          {
+            "name": "closeReason",
+            "ty": "text",
+            "required": false,
+            "readonly": false,
+            "cli": {
+              "short": "r",
+              "flag": "reason"
+            }
+          },
+          {
+            "name": "force",
+            "ty": "bool",
+            "required": false,
+            "readonly": false,
+            "cli": {
+              "flag": "force"
+            }
+          }
+        ],
+        "result": "Result<rep<Issue>, CloseError>",
+        "about": "Close an issue after checking blockers, children and claims."
+      },
+      "reopenIssue": {
+        "path": "issue/reopen",
+        "cli": {
+          "name": "reopen",
+          "mount": ""
+        },
+        "safe": false,
+        "args": [
+          {
+            "name": "issue",
+            "ty": "ref<Issue>",
+            "required": true,
+            "readonly": false,
+            "cli": {
+              "positional": 0
+            }
+          },
+          {
+            "name": "reason",
+            "ty": "text",
+            "required": false,
+            "readonly": false,
+            "cli": {
+              "short": "r",
+              "flag": "reason"
+            }
+          }
+        ],
+        "result": "Result<rep<Issue>, ReopenError>",
+        "about": "Reopen a closed issue."
+      },
+      "deferIssue": {
+        "path": "issue/defer",
+        "cli": {
+          "name": "defer",
+          "mount": ""
+        },
+        "safe": false,
+        "args": [
+          {
+            "name": "issue",
+            "ty": "ref<Issue>",
+            "required": true,
+            "readonly": false,
+            "cli": {
+              "positional": 0
+            }
+          },
+          {
+            "name": "until",
+            "ty": "Timestamp",
+            "required": false,
+            "readonly": false,
+            "cli": {
+              "positional": 1
+            }
+          }
+        ],
+        "result": "rep<Issue>",
+        "about": "Defer work until the requested time."
+      },
+      "reclaimIssues": {
+        "path": "issue/reclaim",
+        "cli": {
+          "name": "reclaim",
+          "mount": ""
+        },
+        "safe": false,
+        "args": [
+          {
+            "name": "where",
+            "ty": "Filter",
+            "required": false,
+            "readonly": false,
+            "cli": {}
+          }
+        ],
+        "result": "[ rep<Issue> ]",
+        "about": "Reclaim issues with expired leases."
+      },
+      "compareAndSetMetadata": {
+        "path": "issue/metadata/compare-and-set",
+        "cli": {
+          "name": "metadata compare-and-set",
+          "mount": ""
+        },
+        "safe": false,
+        "args": [
+          {
+            "name": "issue",
+            "ty": "ref<Issue>",
+            "required": true,
+            "readonly": false,
+            "cli": {}
+          },
+          {
+            "name": "key",
+            "ty": "string",
+            "required": true,
+            "readonly": false,
+            "cli": {}
+          },
+          {
+            "name": "expected",
+            "ty": "any",
+            "required": false,
+            "readonly": false,
+            "cli": {}
+          },
+          {
+            "name": "value",
+            "ty": "any",
+            "required": true,
+            "readonly": false,
+            "cli": {}
+          }
+        ],
+        "result": "Result<rep<Issue>, CasError>",
+        "about": "Update one metadata key if its current value matches."
+      },
+      "addDependency": {
+        "path": "issue/dep/add",
+        "cli": {
+          "name": "dep add",
+          "mount": ""
+        },
+        "safe": false,
+        "args": [
+          {
+            "name": "source",
+            "ty": "ref<Issue>",
+            "required": true,
+            "readonly": false,
+            "cli": {
+              "positional": 0
+            }
+          },
+          {
+            "name": "target",
+            "ty": "ref<Issue>",
+            "required": true,
+            "readonly": false,
+            "cli": {
+              "positional": 1
+            }
+          },
+          {
+            "name": "type",
+            "ty": "DependencyKind",
+            "required": false,
+            "readonly": false,
+            "cli": {
+              "short": "t",
+              "flag": "type"
+            }
+          },
+          {
+            "name": "threadId",
+            "ty": "text",
+            "required": false,
+            "readonly": false,
+            "cli": {}
+          },
+          {
+            "name": "metadata",
+            "ty": "Metadata",
+            "required": false,
+            "readonly": false,
+            "cli": {}
+          }
+        ],
+        "result": "Result<rep<Issue>, DepAddError>",
+        "about": "Add an outgoing dependency and return the source Issue."
+      },
+      "removeDependency": {
+        "path": "issue/dep/remove",
+        "cli": {
+          "name": "dep remove",
+          "mount": ""
+        },
+        "safe": false,
+        "args": [
+          {
+            "name": "source",
+            "ty": "ref<Issue>",
+            "required": true,
+            "readonly": false,
+            "cli": {
+              "positional": 0
+            }
+          },
+          {
+            "name": "target",
+            "ty": "ref<Issue>",
+            "required": true,
+            "readonly": false,
+            "cli": {
+              "positional": 1
+            }
+          }
+        ],
+        "result": "rep<Issue>",
+        "about": "Remove a dependency by its endpoints and return the source Issue."
+      },
+      "listDependencies": {
+        "path": "issue/dep/edges",
+        "cli": {
+          "name": "dep edges",
+          "mount": ""
+        },
+        "safe": true,
+        "args": [
+          {
+            "name": "source",
+            "ty": "ref<Issue>",
+            "required": false,
+            "readonly": false,
+            "cli": {
+              "positional": 0
+            }
+          },
+          {
+            "name": "type",
+            "ty": "DependencyKind",
+            "required": false,
+            "readonly": false,
+            "cli": {
+              "short": "t",
+              "flag": "type"
+            }
+          }
+        ],
+        "result": "[DependencyEntry]",
+        "about": "List dependency values together with their source references."
+      },
+      "countDependencyEdges": {
+        "path": "issue/dep/count",
+        "cli": {
+          "name": "dep count",
+          "mount": ""
+        },
+        "safe": true,
+        "args": [
+          {
+            "name": "source",
+            "ty": "ref<Issue>",
+            "required": false,
+            "readonly": false,
+            "cli": {}
+          },
+          {
+            "name": "type",
+            "ty": "DependencyKind",
+            "required": false,
+            "readonly": false,
+            "cli": {}
+          }
+        ],
+        "result": "integer",
+        "about": "Count matching outgoing dependency entries."
+      },
+      "listRelatedIssues": {
+        "path": "issue/dep/list",
+        "cli": {
+          "name": "dep list",
+          "mount": ""
+        },
+        "safe": true,
+        "args": [
+          {
+            "name": "source",
+            "ty": "ref<Issue>",
+            "required": true,
+            "readonly": false,
+            "cli": {
+              "positional": 0
+            }
+          },
+          {
+            "name": "type",
+            "ty": "DependencyKind",
+            "required": false,
+            "readonly": false,
+            "cli": {
+              "short": "t",
+              "flag": "type"
+            }
+          }
+        ],
+        "result": "[ rep<Issue> ]",
+        "about": "List target issues reached through matching dependencies."
+      },
+      "getDependencyTree": {
+        "path": "issue/dep/tree",
+        "cli": {
+          "name": "dep tree",
+          "mount": ""
+        },
+        "safe": true,
+        "args": [
+          {
+            "name": "root",
+            "ty": "ref<Issue>",
+            "required": true,
+            "readonly": false,
+            "cli": {
+              "positional": 0
+            }
+          },
+          {
+            "name": "maxDepth",
+            "ty": "integer",
+            "required": false,
+            "readonly": false,
+            "cli": {
+              "short": "d",
+              "flag": "max-depth"
+            }
+          }
+        ],
+        "result": "[ rep<Issue> ]",
+        "about": "Walk outgoing dependencies in breadth-first order."
+      },
+      "listDependencyCycles": {
+        "path": "issue/dep/cycles",
+        "cli": {
+          "name": "dep cycles",
+          "mount": ""
+        },
+        "safe": true,
+        "args": [],
+        "result": "[ [ rep<Issue> ] ]",
+        "about": "Find cycles in the scheduling graph."
+      },
+      "listBlockingAnnotations": {
+        "path": "issue/blocking-annotations",
+        "cli": {
+          "name": "blocking-annotations",
+          "mount": ""
+        },
+        "safe": true,
+        "args": [
+          {
+            "name": "issue",
+            "ty": "ref<Issue>",
+            "required": false,
+            "readonly": false,
+            "cli": {
+              "flag": "issue"
+            }
+          }
+        ],
+        "result": "[DependencyEntry]",
+        "about": "List the entries that directly block an issue."
+      }
+    }
+  }
+}
