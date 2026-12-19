@@ -1,7 +1,9 @@
 # bdp-cli — the `bdp` CLI
 
-The Rust client reads the connected service's catalog on every invocation.
-Use `bdp --help` to see its commands and BeadTypes. `bdp reflect` lists the
+Root help (`bdp --help`, `bdp -h`, `bdp help`) and version (`bdp --version`,
+`bdp -V`) work offline. With an HTTP scope, run `bdp` for live commands and
+BeadTypes or `bdp reflected --help` for the service's command tree.
+`bdp reflect` lists the
 BeadType and Operation beads together. For the complete schemas, run
 `bdp reflect --member-type type --output-mode json`.
 

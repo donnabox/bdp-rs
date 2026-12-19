@@ -30,9 +30,9 @@ The [Linear](docs/heads/linear.lumen.md) and [GitHub](docs/heads/github.lumen.md
 packages declare the tracker types and lookups. Run `python3 scripts/tracker-members.py`
 with `lumen` on PATH to regenerate their embedded declarations, or add `--check` to verify them.
 
-For HTTP scopes the CLI fetches the operation catalog from `sys/packages/stdlib/reflect`
-on each invocation. Run `bdp --help` to discover commands and `bdp list --help` for the
-connected service's flags. Projected commands print the operation result. For example,
+Run `bdp --help` for local client help. With an HTTP scope, run `bdp` to
+list live commands and types or `bdp reflected --help` to browse the command tree.
+Use `bdp <command> --help` for a projected command's flags. Projected commands print the operation result. For example,
 `bdp show ID` returns `found` and `missing` arrays. Use `bdp call` for the full reply envelope
 or `bdp core show ID` to read a single resource directly. In-process stores keep their
 direct primitive commands. See [backend URLs](crates/bdp-cli/README.md).

@@ -631,7 +631,7 @@ impl<S: BdpScope> Run<'_, S> {
                 req.query.insert("select".into(), select.to_string());
             }
             self.server
-                .installed_show(req, Route::Get(r.id.0.to_string()))
+                .installed_show(req, Route::Get(r.id.0.to_string()), false)
                 .await
         } else {
             let mut call = json!({"arguments":input,"idempotencyKey":Uuid::new_v4().to_string()});

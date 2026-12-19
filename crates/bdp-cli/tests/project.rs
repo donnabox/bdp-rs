@@ -243,7 +243,7 @@ fn reconnect_changes_projected_commands_and_dispatches_to_the_declared_address()
     }]);
     let url = serve(MembersScope::from_members(&members));
     ok_json(&bdp(&home, &["connect".into(), url]), "connect");
-    let help = || String::from_utf8(bdp(&home, &["--help".into()]).stdout).unwrap();
+    let help = || String::from_utf8(bdp(&home, &[]).stdout).unwrap();
     assert!(help().contains("demo/lookup"));
     assert!(help().contains("demo/Item"));
     let listing = Command::new(env!("CARGO_BIN_EXE_bdp"))

@@ -1,0 +1,29 @@
+Usage: bdp [OPTIONS] <COMMAND> [ARGUMENTS]
+
+Client commands
+  bdp connect URI        Remember a scope
+  bdp connect --show     Show the current connection
+  bdp core --help        Browse direct primitives
+  bdp serve --help       Serve a local scope over HTTP
+  bdp call --help        Invoke an operation by address
+  bdp scope              Inspect the scope
+  bdp service            Read the service overview
+  bdp capabilities       Show service capabilities
+  bdp types              List installed types
+  bdp operations         List installed operations
+  bdp changes            Read the changefeed
+
+Connected HTTP scope
+  Installed Core and Stdlib commands run at the root, for example
+  bdp list, bdp show ID, bdp create, bdp update, bdp delete and bdp query.
+
+  bdp                    List live commands and bead types
+  bdp reflected --help   Browse the service's command tree
+  bdp reflect            Inspect member descriptors
+  bdp <command> --help   Show flags for a projected command
+
+Options
+      --scope URI        Override the connection for one command
+      --output-mode MODE Select text, json, raw, markdown or jsonl where supported
+  -h, --help             Show this help offline
+  -V, --version          Show the client version

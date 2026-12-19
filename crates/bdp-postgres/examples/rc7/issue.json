@@ -1,0 +1,17 @@
+{
+  "op":"install","scope":"issue","viewer":"reader",
+  "definitions":[{
+    "authority":"urn:fixture:issue:v1","root":"issue-local-v1","includes":{},"imports":[],"requirements":[],
+    "types":[{"type":"Issue","fields":[
+      {"name":"title","type":"string","stored":true,"extern.bdp.title":true},
+      {"name":"description","type":"string","stored":true,"extern.bdp.body":true},
+      {"name":"status","type":"string","stored":true},
+      {"name":"priority","type":"integer","stored":true},
+      {"name":"issueType","type":"string","stored":true},
+      {"name":"parent","type":"ref<Issue>","stored":true,"optional":true},
+      {"name":"assignee","type":"string","stored":true,"optional":true},
+      {"name":"labels","type":"set<string>","stored":true}
+    ]}]
+  }],
+  "bindings":[{"binding":"issue","kind":"type","viewers":["*"],"id":"/sys/packages/issue/Issue","member":{"authority":"urn:fixture:issue:v1","type":"Issue"}}]
+}

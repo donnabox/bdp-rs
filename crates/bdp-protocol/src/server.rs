@@ -24,9 +24,11 @@ use crate::wire::{
 /// The protocol version this server speaks, as reported by `GET /`.
 pub const BDP_VERSION: &str = "0.2.3";
 
+mod presentation;
 mod operation;
 pub struct Server<S: BdpScope> {
     operations: Option<operation::Session>,
+    rc7: bool,
     rc51: bool,
     rc6: bool,
     discovery_calls: bool,
@@ -78,7 +80,7 @@ struct CutExport {
 
 impl<S: BdpScope> Server<S> {
     pub fn new(scope: S) -> Self {
-        Self { scope, operations:None, local_bearer:None, rc51:false, rc6:false, discovery_calls:false, empty_inventory:false, standard_packages:false, replays: Default::default(), public_base: None, cuts: Default::default(), cut_exports: Default::default() }
+        Self { scope, operations:None, rc7:false, local_bearer:None, rc51:false, rc6:false, discovery_calls:false, empty_inventory:false, standard_packages:false, replays: Default::default(), public_base: None, cuts: Default::default(), cut_exports: Default::default() }
     }
 
     /// Install the draft operation package in this serving session.
@@ -218,6 +220,17 @@ impl<S: BdpScope> Server<S> {
     /// Route one request and encode the outcome. Routing goes through `route::parse` on the RAW
     /// path, because the action fence is matched pre-decode.
     pub async fn handle(&self, mut req: HttpRequest) -> HttpResponse {
+        if self.rc7 {
+            if let Some(base)=self.public_base.as_deref().and_then(|b|url::Url::parse(b).ok()) {
+                let mount=base.path().trim_end_matches('/');
+                if !mount.is_empty() {
+                    if let Some(path)=req.raw_path.strip_prefix(mount).filter(|p|p.is_empty() || p.starts_with('/')){
+                        req.raw_path=if path.is_empty(){"/".into()}else{path.into()};
+                        req.path=crate::http::pct_decode(&req.raw_path);
+                    }
+                }
+            }
+        }
         if let Some(expected) = &self.local_bearer {
             let public_descriptor = self.rc51 && req.method == "GET"
                 && matches!(crate::route::parse(&req.method, &req.raw_path), Route::ServiceDescriptor);
@@ -234,13 +247,17 @@ impl<S: BdpScope> Server<S> {
 
     async fn route(&self, req: HttpRequest) -> HttpResponse {
         let route = crate::route::parse(&req.method, &req.raw_path);
+        if self.rc7 && req.method=="GET" && (matches!(route,Route::ServiceDescriptor|Route::Capabilities|Route::Get(_))
+            || matches!(req.raw_path.as_str(),"/-/list"|"/-/types"|"/-/operations")) {
+            return self.negotiated_get(req,route).await;
+        }
         if self.standard_packages && !self.rc51 && req.method == "GET"
             && matches!(req.raw_path.as_str(), "/-/types" | "/-/operations") {
             return self.installed_read(&req).await;
         }
         if self.rc51 {
             if matches!(route, Route::Get(_) | Route::Capabilities) {
-                return self.installed_show(req, route).await;
+                return self.installed_show(req, route, false).await;
             }
             if req.method == "GET"
                 && matches!(req.raw_path.as_str(), "/-/list" | "/-/types" | "/-/operations")
@@ -877,6 +894,14 @@ impl<S: BdpScope> Server<S> {
             return match self.lambda_resource(&rid) {
                 Ok(v)=>intrinsic_show(req,v),
                 Err(e)=>problem_response(&e),
+            };
+        }
+        if self.rc7 && !id.starts_with("sys/") {
+            // An installation may have a provider-chosen address. Only exact IDs
+            // in the visible inventory take priority over ordinary resources.
+            if let Some(member)=self.installed_catalog().into_values().into_iter().find(|m|m["id"]["id"]==id) {
+                if rid.rev.is_some(){return bad_param("revision","an installed member has no revisions")}
+                return intrinsic_show(req,member);
             }
         }
         if id.starts_with("sys/packages/") || (self.rc51 && id.starts_with("sys/")) {
@@ -2559,7 +2584,7 @@ mod tests {
     }
 }
 impl<S: BdpScope> Server<S> {
-    async fn installed_show(&self, mut req: HttpRequest, route: Route) -> HttpResponse {
+    async fn installed_show(&self, mut req: HttpRequest, route: Route, markdown: bool) -> HttpResponse {
         use crate::stdlib::select::Selector;
         if !accepts(&req, "application/json") {
             return not_acceptable();
@@ -2593,6 +2618,7 @@ impl<S: BdpScope> Server<S> {
         let condition = req.header("if-none-match").map(str::to_owned);
         req.headers
             .retain(|(k, _)| !k.eq_ignore_ascii_case("if-none-match"));
+        let caps=route==Route::Capabilities;
         let mut result = match route {
             Route::Capabilities => self.do_capabilities(&req),
             Route::Get(id) => self.do_get(&req, &id).await,
@@ -2601,11 +2627,18 @@ impl<S: BdpScope> Server<S> {
         if result.status != 200 {
             return result;
         }
-        if let Some(sel) = select {
-            let Ok(doc) = serde_json::from_slice(&result.body) else {
+        if markdown || select.is_some() {
+            let Ok(doc)=serde_json::from_slice::<serde_json::Value>(&result.body) else {
                 return problem_response(&p::BdpError::Backend("invalid resource".into()));
             };
-            result.body = sel.project(&doc).to_string().into_bytes();
+            let visible = select.as_ref().map(|s| s.project(&doc));
+            if markdown && (caps || doc["body"].is_object()) {
+                result.body = self.render_point(&doc, visible.as_ref().unwrap_or(&doc), caps).into_bytes();
+                result.headers.retain(|(k,_)| !k.eq_ignore_ascii_case("content-type"));
+                result.headers.push(("Content-Type".into(), "text/markdown".into()));
+            } else if let Some(value) = visible {
+                result.body = value.to_string().into_bytes();
+            }
         }
         let tag = format!("\"{}\"", content_validator(&result.body));
         if condition.is_some_and(|s| {
@@ -2643,7 +2676,8 @@ impl<S: BdpScope> Server<S> {
 
     fn installed_catalog(&self)->crate::reflect::Catalog {
         let catalog=crate::reflect::Catalog::from_ops(&self.installed_ops(), &self.installed_types());
-        if self.rc6 { catalog.into_set1() } else { catalog }
+        if self.rc7 { catalog.into_set1().presented() }
+        else if self.rc6 { catalog.into_set1() } else { catalog }
     }
 
     fn profile_caps(&self) -> serde_json::Value {

@@ -1,0 +1,32 @@
+{
+  "op": "install",
+  "scope": "sample",
+  "definitions": [
+    {
+      "authority": "urn:demo:base", "root": "base-v1", "includes": {}, "imports": [], "requirements": [],
+      "types": [
+        {"type":"Card","fields":[{"name":"summary","type":"string","stored":true,"optional":true,"nullable":true,"extern.bdp.title":true}]},
+        {"type":"Card/extra","fields":[]}
+      ]
+    },
+    {
+      "authority": "urn:demo:one", "root": "review-v1", "includes": {}, "imports": ["urn:demo:base"], "requirements": [],
+      "types": [
+        {"type":"Entry","parent":{"authority":"urn:demo:base","type":"Card"},
+         "fields":[{"name":"text","type":"string","stored":true,"optional":true,"nullable":true,"extern.bdp.body":true}]},
+        {"type":"review/Foo","parent":{"authority":"urn:demo:one","type":"Entry"},"fields":[]}
+      ]
+    },
+    {
+      "authority": "https://example.org/two", "root": "other-v1", "includes": {}, "imports": [], "requirements": [],
+      "types": [{"type":"review/Foo","fields":[]}]
+    }
+  ],
+  "bindings": [
+    {"binding":"core","id":"/sys/types/1","kind":"type","viewers":["*"],"member":{"authority":"urn:demo:base","type":"Card"}},
+    {"binding":"core","id":"/sys/types/2","kind":"type","viewers":["*"],"member":{"authority":"urn:demo:base","type":"Card/extra"}},
+    {"binding":"acme","id":"/sys/types/3","kind":"type","viewers":["*"],"member":{"authority":"urn:demo:one","type":"review/Foo"}},
+    {"binding":"team","id":"/sys/types/4","kind":"type","viewers":["*"],"member":{"authority":"urn:demo:one","type":"review/Foo"}},
+    {"binding":"tools","id":"/sys/actions/5","kind":"operation","viewers":["*"],"member":{"authority":"urn:demo:one","type":"run"}}
+  ]
+}

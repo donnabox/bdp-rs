@@ -1,0 +1,194 @@
+{
+  "op": "install",
+  "scope": "memory",
+  "definitions": [
+    {
+      "authority": "urn:fixture:memory:v1",
+      "root": "memory-local-v1",
+      "includes": {},
+      "imports": [],
+      "requirements": [],
+      "types": [
+        {
+          "type": "Bead",
+          "fields": []
+        },
+        {
+          "type": "Memory",
+          "parent": {
+            "authority": "urn:fixture:memory:v1",
+            "type": "Bead"
+          },
+          "fields": [
+            {
+              "name": "title",
+              "type": "string",
+              "stored": true,
+              "optional": true,
+              "minLength": 1,
+              "extern.bdp.title": true
+            },
+            {
+              "name": "body",
+              "type": "string",
+              "stored": true,
+              "extern.bdp.body": true
+            },
+            {
+              "name": "status",
+              "type": "string",
+              "stored": true,
+              "optional": true
+            },
+            {
+              "name": "supersededBy",
+              "type": "ref<Memory>",
+              "stored": true,
+              "optional": true
+            }
+          ]
+        },
+        {
+          "type": "Constraint",
+          "parent": {
+            "authority": "urn:fixture:memory:v1",
+            "type": "Memory"
+          },
+          "fields": [
+            {
+              "name": "requirements",
+              "type": "set<ref<Constraint>>",
+              "stored": true,
+              "optional": true
+            },
+            {
+              "name": "subrequirementOf",
+              "type": "ref<Constraint>",
+              "stored": true,
+              "optional": true
+            }
+          ],
+          "abstract": true
+        },
+        {
+          "type": "Policy",
+          "parent": {
+            "authority": "urn:fixture:memory:v1",
+            "type": "Constraint"
+          },
+          "fields": []
+        },
+        {
+          "type": "Requirement",
+          "parent": {
+            "authority": "urn:fixture:memory:v1",
+            "type": "Constraint"
+          },
+          "fields": []
+        },
+        {
+          "type": "Scenario",
+          "parent": {
+            "authority": "urn:fixture:memory:v1",
+            "type": "Constraint"
+          },
+          "fields": []
+        },
+        {
+          "type": "Specification",
+          "parent": {
+            "authority": "urn:fixture:memory:v1",
+            "type": "Constraint"
+          },
+          "fields": []
+        }
+      ]
+    }
+  ],
+  "bindings": [
+    {
+      "binding": "memory",
+      "kind": "type",
+      "viewers": [
+        "*"
+      ],
+      "member": {
+        "authority": "urn:fixture:memory:v1",
+        "type": "Bead"
+      },
+      "id": "/sys/memory/Bead"
+    },
+    {
+      "binding": "memory",
+      "kind": "type",
+      "viewers": [
+        "*"
+      ],
+      "member": {
+        "authority": "urn:fixture:memory:v1",
+        "type": "Memory"
+      },
+      "id": "/sys/memory/Memory"
+    },
+    {
+      "binding": "memory",
+      "kind": "type",
+      "viewers": [
+        "*"
+      ],
+      "member": {
+        "authority": "urn:fixture:memory:v1",
+        "type": "Constraint"
+      },
+      "id": "/sys/memory/Constraint"
+    },
+    {
+      "binding": "memory",
+      "kind": "type",
+      "viewers": [
+        "*"
+      ],
+      "member": {
+        "authority": "urn:fixture:memory:v1",
+        "type": "Policy"
+      },
+      "id": "/sys/memory/Policy"
+    },
+    {
+      "binding": "memory",
+      "kind": "type",
+      "viewers": [
+        "*"
+      ],
+      "member": {
+        "authority": "urn:fixture:memory:v1",
+        "type": "Requirement"
+      },
+      "id": "/sys/memory/Requirement"
+    },
+    {
+      "binding": "memory",
+      "kind": "type",
+      "viewers": [
+        "*"
+      ],
+      "member": {
+        "authority": "urn:fixture:memory:v1",
+        "type": "Scenario"
+      },
+      "id": "/sys/memory/Scenario"
+    },
+    {
+      "binding": "memory",
+      "kind": "type",
+      "viewers": [
+        "*"
+      ],
+      "member": {
+        "authority": "urn:fixture:memory:v1",
+        "type": "Specification"
+      },
+      "id": "/sys/memory/Specification"
+    }
+  ]
+}

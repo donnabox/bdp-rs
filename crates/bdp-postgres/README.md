@@ -15,14 +15,13 @@ so a bare database is brought up to date automatically.
 - **Append-only log is the source of truth.** The `resources` table is an append-only revision log
   (one row per revision, ordered by a global `ordinal`). The current state of a resource is simply
   its latest revision.
-- **Edges are a materialized projection.** The `edges` table derives every ref-property (and every
-  relationship resource's `source -> target` adjacency) from the log. A write is one atomic
-  transaction: append the new revision and re-derive the holder's edge rows together, so a reader
-  never observes the projection lagging behind the log.
-- **Versioned and permanent.** Every change mints a new revision; deletion is terminal — a
-  tombstone revision is kept and a retired id is never reused or revived. Reads distinguish
-  `NotFound` (404, never existed) from `Erased` (410, retired), and a tombstone stays reachable by
-  pinning its revision.
+- **Edges are a materialized projection.** The log and local adjacency change in one
+  transaction. Installed Core recognizes relationship bodies. Native writes also derive
+  top-level property edges. HTTP graph separately scans visible relationship documents.
+  See the [RC7 storage plan](rc7-storage-plan.md) for coverage and proposed changes.
+- **Versioned and permanent.** Deletion records a tombstone. Reads distinguish
+  `NotFound` (404, never existed) from `Erased` (410, retired). Explicit revival retains
+  prior history. A retired ID cannot be reassigned to an unrelated resource.
 - **Graph constraints enforced on write.** Acyclicity is checked per write via an iterative,
   breadth-first reachability pass over the indexed `edges` projection (O(V+E), one indexed probe
   per level), and uniqueness clashes surface as a conflict. A `walk` traversal (forward or reverse,
