@@ -240,12 +240,19 @@ impl BdpScope for FsScope {
         // `head` asked again for a page it had already finished. Asking the store for `limit + 1`
         // makes the extra row the EVIDENCE that something remains; it never leaves this function.
         // Found by `query/list-walks-to-exhaustion`; the single-page case could not see it.
-        let probe = Page { limit: page.limit.map(|n| n + 1), ..page.clone() };
+        let (stored, body) = bdp_common::split_filter(filter, self.common);
+        if !body.0.is_empty() {
+            filter.validate_roots()?;
+            if let Some(detail) = crate::filter::unsupported_condition(filter) {
+                return Err(BdpError::InvalidParameter { param: "where".into(), detail });
+            }
+        }
+        let limit = page.limit.filter(|_| body.0.is_empty()).and_then(|n| n.checked_add(1));
+        let probe = Page { limit, ..page.clone() };
         let store = self.lock();
-        let mut reps = store.list(filter, &probe)?;
+        let mut reps = store.list(&stored, &probe)?;
         if self.common {
-            let snapshot = common_snapshot(&store)?;
-            for rep in &mut reps { snapshot.decorate(rep); }
+            bdp_common::decorate_page(&common_snapshot(&store)?, &mut reps, &body)?;
         }
         // THIS STORE ALREADY HONORED `after` (store.rs `page_start` resumes after the cursor's id,
         // and it picked the same last-id encoding the versioned stores have only just adopted) --
@@ -277,13 +284,19 @@ impl BdpScope for FsScope {
             Err(BdpError::NotFound(_)) if allow_missing => None,
             other => other?,
         };
+        let snapshot = self.common.then(|| common_snapshot(&store)).transpose()?;
         if let Some(target) = target.filter(|_| old.is_some()) {
-            store.check_core_guards(target, guards)?;
+            if let Some(view) = &snapshot {
+                store.check_core_guards(target, &view.stored_guards(target, guards))?;
+                view.check_body(target, guards)?;
+            } else {
+                store.check_core_guards(target, guards)?;
+            }
         }
         let mut write = plan(old.as_ref())?;
-        if self.common {
+        if let Some(view) = snapshot {
             bdp_common::prepare(&mut write, old.as_ref(), false)?;
-            common_snapshot(&store)?.validate_write(&write)?;
+            view.validate_core_write(&mut write)?;
         }
         if preview {
             let Write::Delete { target, .. } = write else {

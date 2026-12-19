@@ -63,6 +63,34 @@ def cli(*args):
     return subprocess.check_output([binary, "--scope", f"remote:http://127.0.0.1:{port}", *args], text=True)
 
 
+def computed_guards(target, field):
+    original = request(target["id"])
+    present = dict(kind="compare", field=["body", field], op="eq", value=original["body"][field])
+    absent = {"kind": "missing", "field": ["body", field]}
+    edit = {"kind": "merge", "value": {"title": "guard passed"}}
+    assert field in original["body"]
+    kind = {"kind": "is-type", "type": {"type": original["type"]}, "match": "exact"}
+    for condition, expected in [(absent, []), (present, [original])]:
+        where = {"kind": "all", "of": [dict(kind="cond", condition=c) for c in (kind, condition)]}
+        assert call("core/list", where=[kind, condition], limit=1) == expected
+        assert call("stdlib/query", where=where, limit=1) == expected
+        assert call("stdlib/count", where=where) == len(expected)
+    for op, extra in [("update", {"body": edit}), ("delete", {"dryRun": True}),
+                      ("delete", {"dryRun": False})]:
+        for condition in ([absent], [present, {"kind": "missing", "field": ["body", "title"]}]):
+            failure = request(f"sys/packages/core/{op}/-/call", {
+                "idempotencyKey": str(uuid4()),
+                "arguments": dict(target=target, precondition=condition, **extra)
+            }, expected=412)
+            assert failure["outcome"]["problem"]["code"] == "precondition-failed", failure
+            assert request(target["id"]) == original
+    assert call("core/delete", target=target, dryRun=True, precondition=[present])["dryRun"]
+    assert request(target["id"]) == original
+    updated = call("core/update", target=target, body=edit, precondition=[present])
+    assert updated["body"]["title"] == "guard passed"
+    assert updated["body"][field] == original["body"][field]
+
+
 def stores(scope, pg):
     with serve(scope):
         for typ, body in [("memory/Memory", "body"), ("memory/Policy", "body")] + (
@@ -94,6 +122,7 @@ def stores(scope, pg):
             call("core/create", requestedId={"kind": "exact", "value": key}, type=kind, body=body)
             return {"id": key}
 
+        computed_guards(create("guard", "memory/memory", title="Guard", body="Original"), "current")
         x = create("x", "memory/policy", body="Policy")
         y = create("y", "memory/requirement", body="Requirement")
         call("memory/requires", dependent=x, dependency=y)
@@ -114,6 +143,7 @@ def stores(scope, pg):
             assert len(json.loads(cli("ready", "--json"))) == 2
             cli("dep", "add", "t", "u")
             assert len(call("issue/blocking-annotations", issue=t)) == 1
+            computed_guards(t, "blockedBy")
             original = request("t")
             call("issue/dep/add", source=t, target=u)
             assert request("t") == original
