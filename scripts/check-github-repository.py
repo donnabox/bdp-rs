@@ -83,7 +83,7 @@ def check(url, api):
             assert "accept" in response.headers["Vary"].lower()
             markdown = response.read().decode()
             rendered = subprocess.check_output(
-                ["target/debug/bdp", "--scope", url, "show", key, "--output-mode", "text"],
+                ["target/debug/bdp", "--scope", url, "show", key, "--output-mode", "markdown"],
                 text=True, timeout=15)
             assert rendered.rstrip("\n") == markdown.rstrip("\n")
             _, front, text = markdown.split("---\n", 2)

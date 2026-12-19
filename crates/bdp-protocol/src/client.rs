@@ -26,7 +26,33 @@ use crate::wire::{
     JSON_PATCH_MEDIA_TYPE,
 };
 
+/// Client presentation preference for the user's request. Internal discovery
+/// and ordinary library calls keep their independent machine formats.
+#[derive(Clone, Copy)]
+pub enum OutputFormat { Markdown, Json, Jsonl }
+
+impl OutputFormat {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Markdown => "markdown",
+            Self::Json => "json",
+            Self::Jsonl => "jsonl",
+        }
+    }
+
+    // A Call can always settle with a JSON Reply. Prefer the requested
+    // representation without forcing a second (possibly mutating) request.
+    fn accept(self) -> &'static str {
+        match self {
+            Self::Markdown => "text/markdown, application/json;q=0.5",
+            Self::Json => "application/json",
+            Self::Jsonl => "application/jsonl, application/json;q=0.5",
+        }
+    }
+}
+
 pub struct RemoteScope {
+    output: Option<OutputFormat>,
     basis_list: bool,
     inventories: (bool,bool),
     optional_key: bool,
@@ -79,6 +105,10 @@ pub enum TextRead {
 }
 
 impl RemoteScope {
+    pub fn set_output_format(&mut self, output: OutputFormat) {
+        self.output = Some(output);
+    }
+
     fn show_target(
         &self,
         target: WireResourceId,
@@ -172,8 +202,13 @@ impl RemoteScope {
     }
 
     async fn read_bytes(&self, path: &str, media: &str) -> Result<Vec<u8>, p::BdpError> {
+        let accept = match self.output {
+            Some(OutputFormat::Markdown) if path.split('?').next() == Some("/-/list") =>
+                OutputFormat::Markdown.accept(),
+            _ => media,
+        };
         let response = self
-            .request("GET", path, vec![("Accept".into(), media.into())], vec![])
+            .request("GET", path, vec![("Accept".into(), accept.into())], vec![])
             .await?;
         if response.status != 200 {
             return Err(p::BdpError::Backend(format!(
@@ -196,7 +231,7 @@ impl RemoteScope {
     /// Prefer the server's designated title/body. A JSON-only service can
     /// supply its ordinary document for local rendering in the same request.
     async fn text_read(&self, path: &str, id: &p::ResourceId) -> Result<TextRead, p::BdpError> {
-        let accept = "text/markdown, application/json;q=0.5";
+        let accept = OutputFormat::Markdown.accept();
         let response = self.request("GET", path, vec![("Accept".into(), accept.into())], vec![]).await?;
         if response.status != 200 {
             return Err(error_from(response.status, &response.body, id));
@@ -249,7 +284,7 @@ impl RemoteScope {
         let base = normalize_base(&target.into())?;
         let http = build_http_client()?;
         let (caps, scope, inventories, optional_key, basis_list) = fetch_capabilities(&http, &base).await?;
-        Ok(Self { basis_list, optional_key, inventories, base, http, caps, scope, mirror_call_provenance: false })
+        Ok(Self { output: None, basis_list, optional_key, inventories, base, http, caps, scope, mirror_call_provenance: false })
     }
 
     /// Construct with a known advertisement and no discovery round-trip (tests / embedding).
@@ -263,7 +298,7 @@ impl RemoteScope {
         let raw = host.into();
         let base = normalize_base(&raw).unwrap_or(raw);
         let http = build_http_client().unwrap_or_default();
-        Self { basis_list:false, optional_key:false, inventories:(false,false), base, http, caps, scope, mirror_call_provenance: false }
+        Self { output: None, basis_list:false, optional_key:false, inventories:(false,false), base, http, caps, scope, mirror_call_provenance: false }
     }
 
     /// The legacy Call binding requires a key, even for reads.
@@ -290,6 +325,18 @@ impl RemoteScope {
         headers: Vec<(String, String)>,
         body: Vec<u8>,
     ) -> Result<crate::http::HttpResponse, p::BdpError> {
+        let mut headers = headers;
+        if let Some(output) = self.output {
+            if !headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("accept"))
+                && target.split('?').next() != Some("/-/export")
+            {
+                headers.push(("Accept".into(), output.accept().into()));
+            }
+            if !target.ends_with("/-/call") {
+                let metadata = serde_json::json!({"outputMode": output.name()});
+                headers.push(("BDP-Metadata".into(), metadata.to_string()));
+            }
+        }
         request_via(&self.http, &self.base, method, target, headers, body).await
     }
 }
