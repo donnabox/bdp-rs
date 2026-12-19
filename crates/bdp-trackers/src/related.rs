@@ -57,14 +57,16 @@ impl<S: BdpScope> Tracker<S> {
         }
         let mut seen = HashSet::from([id.clone()]);
         let mut edges = HashSet::new();
-        let mut pending = VecDeque::from([(id, 1)]);
+        let mut pending = VecDeque::from([(id, !row["pull_request"].is_null(), 1)]);
         let mut result = vec![];
-        while let Some((current, level)) = pending.pop_front() {
+        while let Some((current, current_pr, level)) = pending.pop_front() {
             for &direction in directions {
                 for target in fetch(&self.inner, current.clone(), direction).await? {
                     let key = self.local_key(&target)?;
-                    let (from, to) =
-                        if direction == Detail::Blockers { (&current, &key) } else { (&key, &current) };
+                    let target_pr = !target["pull_request"].is_null();
+                    let here = self.public_id(&current, current_pr);
+                    let there = self.public_id(&key, target_pr);
+                    let (from, to) = if direction == Detail::Blockers { (here, there) } else { (there, here) };
                     if edges.insert((from.clone(), to.clone())) {
                         result.push(json!({"from":from,"to":to,"title":target["title"],"depth":level}));
                     }
@@ -72,7 +74,7 @@ impl<S: BdpScope> Tracker<S> {
                         if seen.len() > 50 {
                             return Err(bad("depth", "tree exceeds 50 issues, reduce depth"));
                         }
-                        pending.push_back((key, level + 1));
+                        pending.push_back((key, target_pr, level + 1));
                     }
                 }
             }

@@ -5,7 +5,8 @@ import subprocess
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
-from urllib.request import urlopen
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
 
 
 class Repository(BaseHTTPRequestHandler):
@@ -18,7 +19,7 @@ class Repository(BaseHTTPRequestHandler):
         repo = f"http://127.0.0.1:{self.server.server_port}{root}"
         rows = []
         for n in range(1, 5):
-            row = dict(number=n, id=500+n, title=f"Item {n}", body=None,
+            row = dict(number=n, id=500+n, title=f"Item {n}", body=f"**Details** for {n}" if n < 3 else None,
                        created_at="2026-01-01T00:00:00Z", updated_at="2026-01-01T00:00:00Z",
                        html_url=f"https://example.invalid/{n}", repository_url=repo,
                        labels=[dict(name="bug")], assignees=[dict(login="Ada")],
@@ -49,8 +50,8 @@ class Repository(BaseHTTPRequestHandler):
 
 
 def check(url, api):
-    def get(path):
-        with urlopen(url+path, timeout=10) as response:
+    def get(path, accept="application/json"):
+        with urlopen(Request(url+path, headers={"Accept": accept}), timeout=10) as response:
             return json.load(response)
 
     def cli(*args, fails=False):
@@ -70,11 +71,38 @@ def check(url, api):
     assert {"sys/packages/github/Issue", "sys/packages/github/PullRequest"} <= {t["id"]["id"] for t in types}
     rows = [r for r in cli("list") if r["storageClass"] != "intrinsic"]
     assert len(rows) == 4
+    assert {r["id"]["id"] for r in rows} == {"issue/1", "issue/3", "pr/2", "pr/4"}
+    for t in types:
+        if t["id"]["id"].startswith("sys/packages/github/"):
+            assert t["body"]["titleProperty"] == "title" and t["body"]["bodyProperty"] == "body"
     for r in rows:
-        assert r == cli("show", r["id"]["id"])
+        key = r["id"]["id"]
+        assert r == cli("show", key) == get("/"+key) == get("/"+key, "*/*")
+        with urlopen(url+"/"+key, timeout=10) as response:
+            assert response.headers.get_content_type() == "text/markdown"
+            assert "accept" in response.headers["Vary"].lower()
+            markdown = response.read().decode()
+            rendered = subprocess.check_output(
+                ["target/debug/bdp", "--scope", url, "show", key, "--output-mode", "markdown"],
+                text=True, timeout=15)
+            assert rendered.rstrip("\n") == markdown.rstrip("\n")
+            _, front, text = markdown.split("---\n", 2)
+            rest = dict(r["body"])
+            expected = "# " + rest.pop("title")
+            if rest["body"] is not None:
+                expected += "\n\n" + rest.pop("body")
+            assert text == expected and json.loads(front) == rest, (text, expected)
         assert r["type"] == ("github/issue" if r["body"]["number"] % 2 else "github/pull-request")
+    for key in ("issue/2", "pr/1", "1", "pr/02", "issue/0", "issue/1/2"):
+        try:
+            get("/"+key)
+            raise AssertionError(key)
+        except HTTPError as e:
+            assert e.code == 404, (key, e.code)
     def numbers(command, *args):
-        return [r["body"]["number"] for r in cli("github", command, "list", *args)["items"]]
+        items = cli("github", command, "list", *args)["items"]
+        assert all(row["id"]["id"] == f'{command}/{row["body"]["number"]}' for row in items)
+        return [r["body"]["number"] for r in items]
     assert numbers("issue") == [1, 3]
     assert numbers("pr") == [2, 4]
     assert numbers("pr", "--state", "closed", "--label", "bug", "--assignee", "ada") == [4]

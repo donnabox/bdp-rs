@@ -89,14 +89,14 @@ async fn github_skips_pull_requests_and_follows_pages() {
         json!({"id":"3","number":3,"title":"search  INDEX","labels":["bug","docs"],"assignees":[{"login":"Alice"}],"state":"open","updated_at":"2099-01-01T00:00:00Z","issue_dependencies_summary":{"blocked_by":0}}),
     ]));
     assert_eq!(t.run("status", json!({})).await, json!({"byStatus":{"open":2},"total":2,"ready":1,"blocked":1}));
-    assert_eq!(t.run("ready", json!({"assignee":"alice"})).await["items"][0]["id"]["id"], "3");
-    assert_eq!(t.run("blocked", json!({})).await["items"][0]["id"]["id"], "2");
+    assert_eq!(t.run("ready", json!({"assignee":"alice"})).await["items"][0]["id"]["id"], "issue/3");
+    assert_eq!(t.run("blocked", json!({})).await["items"][0]["id"]["id"], "issue/2");
     assert_eq!(t.run("stale", json!({"days":90})).await["items"].as_array().unwrap().len(), 1);
     assert_eq!(
         t.run("labelListAll", json!({})).await,
         json!([{"label":"bug","count":2},{"label":"docs","count":1}])
     );
-    assert_eq!(t.run("findDuplicates", json!({})).await[0]["ids"], json!(["2", "3"]));
+    assert_eq!(t.run("findDuplicates", json!({})).await[0]["ids"], json!(["issue/2", "issue/3"]));
     assert_eq!(t.run("search", json!({"text":"index","limit":1})).await["items"].as_array().unwrap().len(), 1);
     assert_eq!(t.run("search", json!({"text":"INDEX","limit":0})).await["items"].as_array().unwrap().len(), 2);
     assert!(!t.operations().iter().any(|o| o.member_name.ends_with("comments")));
@@ -146,7 +146,8 @@ async fn malformed_calls_are_refused_before_source_access() {
 async fn installed_core_reads_all_pages_but_never_exposes_tracker_writes() {
     use bdp_protocol::http::HttpRequest;
     for (name, id) in [("github", "956"), ("linear", "BDP-1")] {
-        let rows = Source(vec![json!({"id":id,"title":"tracker-probe"}), json!({"id":"other"})]);
+        let rows = Source(vec![json!({"id":id,"title":"tracker-probe"}), json!({"id":"957"})]);
+        let id = if name == "github" { "issue/956" } else { id };
         let tracker = if name == "github" {
             Tracker::github(rows)
         } else {

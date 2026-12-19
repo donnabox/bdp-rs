@@ -172,7 +172,12 @@ impl<S: BdpScope> Tracker<S> {
             return self.issue_body(&value.as_str().map(str::to_owned).unwrap_or_else(|| value.to_string())).await;
         }
         if let Some(key) = args.get("id").or_else(|| args.get("parent")).and_then(Value::as_str) {
-            let row = self.issue_body(key).await?;
+            let row = if self.repository_ids && key.contains('/') {
+                let id = ResourceId::head(Scope::This, Id(key.into()));
+                body(&self.get(&id, None).await?.value.ok_or(BdpError::NotFound(id))?)?
+            } else {
+                self.issue_body(key).await?
+            };
             return match op {
                 "state" => self.dimension(&row, args.get("dimension").and_then(Value::as_str).unwrap_or("state")),
                 "labelList" => Ok(json!(labels(&row)?)),
@@ -190,7 +195,7 @@ impl<S: BdpScope> Tracker<S> {
             return Err(bad("id", "expected a local tracker issue id"));
         }
         let id = ResourceId::head(Scope::This, Id(key.into()));
-        let resource = self.get(&id, None).await?.value.ok_or(BdpError::NotFound(id))?;
+        let resource = self.inner.get(&id, None).await?.value.ok_or(BdpError::NotFound(id))?;
         body(&resource)
     }
 
@@ -260,12 +265,13 @@ impl<S: BdpScope> Tracker<S> {
                     }
                 }
                 let title = row["title"].as_str().unwrap_or("");
-                let id = item.id.id.0.to_string();
+                let id = self.public_id(&item.id.id.0, pr);
                 let matches = match op {
                     "listIssues" | "listPullRequests" => true,
                     "search" => {
                         title.to_lowercase().contains(&needle)
                             || id.to_lowercase().starts_with(&needle)
+                            || (gh && item.id.id.0.starts_with(&needle))
                             || row["identifier"].as_str().is_some_and(|v| v.to_lowercase().starts_with(&needle))
                     }
                     "stale" => {

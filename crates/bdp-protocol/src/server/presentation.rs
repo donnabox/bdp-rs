@@ -195,7 +195,7 @@ impl<S: BdpScope> Server<S> {
             let Some(name) = body["memberName"].as_str() else {
                 continue;
             };
-            if doc["type"] != name {
+            if doc["type"] != name && doc["type"] != crate::stdlib::cond::wire_path(name) {
                 continue;
             }
             if !doc["authority"].is_null() && doc["authority"] != body["packageAuthority"] {
