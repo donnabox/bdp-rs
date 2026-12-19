@@ -91,7 +91,7 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
         return client(raw);
     }
     let mode = <OutputMode as clap::ValueEnum>::from_str(output.as_deref().unwrap_or("text"), false)
-        .map_err(|_| bdp_cli::project::Refusal("--output-mode expects text, json, raw, markdown or jsonl".into()))?;
+        .map_err(|_| bdp_cli::project::Refusal("--output-mode expects text, json or jsonl".into()))?;
     let Backend::Remote(remote) = open_store(&target).await? else { unreachable!() };
     // Reflection can itself settle before the catalog parses the JSON flag.
     let discovery_mode = if output.is_none() && words.iter().take_while(|w| *w != "--").any(|w| w == "--json") {
@@ -191,6 +191,10 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
             let target = arguments.get("target").context("missing target")?;
             let target = serde_json::from_value(target.clone())
                 .map_err(|_| Refusal("expected a resource reference".into()))?;
+            if mode == OutputMode::Text {
+                print_text_read(remote.show_text(target, arguments.get("select")).await.map_err(be)?)?;
+                return Ok(None);
+            }
             if mode == OutputMode::Markdown {
                 let bytes = remote
                     .show_markdown(target, arguments.get("select"))
@@ -208,13 +212,8 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
                 .map_err(be)?;
             print_read(&value, mode)?;
         } else if mode == OutputMode::Markdown
-            || (mode == OutputMode::Jsonl
-                && !member.is_some_and(|m| {
-                    matches!(
-                        m["body"]["memberName"].as_str(),
-                        Some("list" | "query" | "search")
-                    ) && m["body"]["safe"] == true
-                }))
+            // Only safe Calls may be inspected for collection shape after dispatch.
+            || (mode == OutputMode::Jsonl && !member.is_some_and(|m| m["body"]["safe"] == true))
         {
             return Err(Refusal("unsupported output mode for this operation".into()).into());
         } else if let Some(value) = invoke(
@@ -247,7 +246,7 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
 
     }
     if root || words[0] == "help" || help.is_some() {
-        println!("\nGlobal options\n  --scope <URI>\n  --principal <ID>       Acting principal for a projected call\n  --output-mode <text|json|raw|markdown|jsonl>  (default text)");
+        println!("\nGlobal options\n  --scope <URI>\n  --principal <ID>       Acting principal for a projected call\n  --output-mode <text|json|jsonl>  (default text, Markdown for show)");
     }
     Ok(None)
 }

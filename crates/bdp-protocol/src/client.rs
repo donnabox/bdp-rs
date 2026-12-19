@@ -72,6 +72,12 @@ fn remote_forwards(cap: &p::PrimitiveCapabilities) -> bool {
     )
 }
 
+/// The best human-readable representation returned by a single GET.
+pub enum TextRead {
+    Markdown(String),
+    Json(serde_json::Value),
+}
+
 impl RemoteScope {
     fn show_target(
         &self,
@@ -119,6 +125,11 @@ impl RemoteScope {
     /// Read an explicitly selected discovery representation without changing
     /// its framing. Structured readers always select JSON separately.
     pub async fn discovery_bytes(&self, path: &str, media: &str) -> Result<Vec<u8>, p::BdpError> {
+        Self::check_discovery_path(path)?;
+        self.read_bytes(path, media).await
+    }
+
+    fn check_discovery_path(path: &str) -> Result<(), p::BdpError> {
         if !matches!(
             path,
             "/" | "/sys/capabilities" | "/-/types" | "/-/operations"
@@ -128,7 +139,7 @@ impl RemoteScope {
                 detail: "expected discovery route".into(),
             });
         }
-        self.read_bytes(path, media).await
+        Ok(())
     }
 
     pub fn offers_basis_list(&self) -> bool {
@@ -180,6 +191,37 @@ impl RemoteScope {
             return Err(p::BdpError::Backend(format!("expected {media}")));
         }
         Ok(response.body)
+    }
+
+    /// Prefer the server's designated title/body. A JSON-only service can
+    /// supply its ordinary document for local rendering in the same request.
+    async fn text_read(&self, path: &str, id: &p::ResourceId) -> Result<TextRead, p::BdpError> {
+        let accept = "text/markdown, application/json;q=0.5";
+        let response = self.request("GET", path, vec![("Accept".into(), accept.into())], vec![]).await?;
+        if response.status != 200 {
+            return Err(error_from(response.status, &response.body, id));
+        }
+        let media = response.header_value("content-type").unwrap_or("")
+            .split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+        match media.as_str() {
+            "text/markdown" => String::from_utf8(response.body).map(TextRead::Markdown)
+                .map_err(|_| p::BdpError::Backend("invalid Markdown encoding".into())),
+            "application/json" => serde_json::from_slice(&response.body).map(TextRead::Json)
+                .map_err(|e| p::BdpError::Backend(format!("bad JSON document: {e}"))),
+            _ => Err(p::BdpError::Backend("expected Markdown or JSON".into())),
+        }
+    }
+
+    pub async fn show_text(&self, target: WireResourceId, select: Option<&serde_json::Value>)
+        -> Result<TextRead, p::BdpError> {
+        let (id, path) = self.show_target(target, select)?;
+        self.text_read(&path, &id).await
+    }
+
+    pub async fn discovery_text(&self, path: &str) -> Result<TextRead, p::BdpError> {
+        Self::check_discovery_path(path)?;
+        let id = p::ResourceId::head(p::Scope::This, p::Id(path.trim_start_matches('/').into()));
+        self.text_read(path, &id).await
     }
 
     pub async fn show_markdown(

@@ -33,7 +33,7 @@ struct Cli {
     /// removal once callers and this crate's tests migrate to `--scope`.
     #[arg(long, global = true)]
     store: Option<String>,
-    /// Display results as text, pretty JSON, or compact JSON. Export keeps its JSONL framing.
+    /// Text uses Markdown for remote show and discovery. JSONL is for collections.
     #[arg(long, global = true, value_enum, default_value = "text")]
     output_mode: OutputMode,
     #[command(subcommand)]
@@ -642,6 +642,7 @@ async fn run() -> Result<()> {
             anyhow::bail!("discovery pages require a remote scope")
         };
         let media = match mode {
+            OutputMode::Text => return print_text_read(remote.discovery_text(path).await.map_err(be)?),
             OutputMode::Markdown => "text/markdown",
             OutputMode::Jsonl if path.starts_with("/-/") => "application/jsonl",
             OutputMode::Jsonl => anyhow::bail!("JSONL is only available for collections"),
@@ -653,7 +654,7 @@ async fn run() -> Result<()> {
         }
         return write_bytes(&bytes);
     }
-    if mode == OutputMode::Markdown {
+    if matches!(mode, OutputMode::Text | OutputMode::Markdown) {
         if let (
             Backend::Remote(remote),
             Cmd::Show {
@@ -670,13 +671,17 @@ async fn run() -> Result<()> {
                 Some(serde_json::from_slice(&pr.to_selector().0 .0)?)
             };
             let rid = rid_of(reference.trim_start_matches('/'), revision.clone());
+            let target = wire::WireResourceId::from_trait(&rid);
+            if mode == OutputMode::Text {
+                return print_text_read(remote.show_text(target, sel.as_ref()).await.map_err(be)?);
+            }
             let bytes = remote
-                .show_markdown(wire::WireResourceId::from_trait(&rid), sel.as_ref())
+                .show_markdown(target, sel.as_ref())
                 .await
                 .map_err(be)?;
             return write_bytes(&bytes);
         }
-        anyhow::bail!("Markdown requires remote show or discovery")
+        if mode == OutputMode::Markdown { anyhow::bail!("Markdown requires remote show or discovery") }
     }
     // Split Basis inventory returns an array and resumes after a resource ID.
     // Legacy enumerate has a different page envelope and opaque cursors.
@@ -1648,12 +1653,14 @@ struct ReadArgs {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
 enum OutputMode {
-    Markdown,
-    Jsonl,
-    Json,
-    Raw,
     #[default]
     Text,
+    Json,
+    Jsonl,
+    #[value(hide = true)]
+    Markdown,
+    #[value(hide = true)]
+    Raw,
 }
 
 /// The read projection this invocation asks for, with `--select` lowered into the three lists.
@@ -1886,6 +1893,17 @@ fn write_bytes(bytes: &[u8]) -> Result<()> {
     match std::io::stdout().lock().write_all(bytes) {
         Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
         other => Ok(other?),
+    }
+}
+
+fn print_text_read(read: bdp_protocol::client::TextRead) -> Result<()> {
+    use bdp_protocol::client::TextRead;
+    match read {
+        TextRead::Json(value) => print_read(&value, OutputMode::Text),
+        TextRead::Markdown(text) => {
+            let safe = text.replace(|c: char| c.is_control() && !matches!(c, '\n' | '\t'), " ");
+            write_bytes(safe.as_bytes())
+        }
     }
 }
 
