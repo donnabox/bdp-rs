@@ -24,6 +24,8 @@ Connected HTTP scope
 
 Options
       --scope URI        Override the connection for one command
+                         stdio:/program args, usp:/program args or uds:/socket
+                         USP and UDS require Unix. Quote the entire scope.
       --output-mode MODE markdown (default), json or jsonl (collections)
   -h, --help             Show this help offline
   -V, --version          Show the client version

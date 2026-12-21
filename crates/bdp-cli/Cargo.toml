@@ -19,6 +19,7 @@ name = "bdp_cli"
 path = "src/lib.rs"
 
 [dependencies]
+shlex = "2"
 bdp-primitives = { path = "../bdp-primitives" }
 bdp-protocol = { path = "../bdp-protocol" }
 bdp-inmem = { path = "../bdp-inmem" }
@@ -27,7 +28,7 @@ bdp-postgres = { path = "../bdp-postgres" }
 bdp-v0 = { path = "../bdp-v0" }
 clap = { version = "4", features = ["derive"] }
 serde = "1"
-tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "process"] }
 serde_json = { version = "1", features = ["raw_value"] }
 bytes = "1"
 anyhow = "1"

@@ -77,12 +77,12 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
     if surface {
         words.remove(0);
     }
-    let target = resolve_target(&scope, &store);
-    if surface && !target.starts_with("remote:") {
+    let destination = Destination::resolve(&scope, &store)?;
+    if surface && !destination.target.starts_with("remote:") {
         let namespace = if reflected { "reflected" } else { "asdesired" };
         return Err(Refusal(format!("{namespace} requires an HTTP scope with reflection")).into());
     }
-    if !target.starts_with("remote:") {
+    if !destination.target.starts_with("remote:") {
         return client(raw);
     }
     let root = words.is_empty() || matches!(words.as_slice(), [w] if matches!(w.as_str(), "help" | "-h" | "--help"));
@@ -92,9 +92,32 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
     }
     let mode = <OutputMode as clap::ValueEnum>::from_str(output.as_deref().unwrap_or("markdown"), false)
         .map_err(|_| bdp_cli::project::Refusal("--output-mode expects markdown, json or jsonl".into()))?;
-    let Backend::Remote(mut remote) = open_store(&target).await? else { unreachable!() };
+    let Backend::Remote(mut remote) = destination.open().await? else { unreachable!() };
+    let invocation = Invocation {
+        raw, words, principal, mode, explicit_output: output.is_some(), target: destination.target,
+        root, reflected, surface, child: destination.provider.is_some(),
+    };
+    let result = project(&mut remote, invocation).await;
+    finish_remote(remote, result).await
+}
+
+struct Invocation {
+    raw: Vec<std::ffi::OsString>,
+    words: Vec<String>,
+    principal: Option<String>,
+    mode: OutputMode,
+    explicit_output: bool,
+    target: String,
+    root: bool,
+    reflected: bool,
+    surface: bool,
+    child: bool,
+}
+
+async fn project(remote: &mut bdp_protocol::RemoteScope, invocation: Invocation) -> Result<Option<Cli>> {
+    let Invocation { raw, words, principal, mode, explicit_output, target, root, reflected, surface, child } = invocation;
     // Reflection can itself settle before the catalog parses the JSON flag.
-    let discovery_mode = if output.is_none() && words.iter().take_while(|w| *w != "--").any(|w| w == "--json") {
+    let discovery_mode = if !explicit_output && words.iter().take_while(|w| *w != "--").any(|w| w == "--json") {
         OutputMode::Json
     } else { mode };
     let installed = remote.installed_members().await.map_err(be)?;
@@ -108,7 +131,7 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
         })
     });
     let members = if let Some(rows) = installed { rows } else {
-        let Some(members) = invoke(discovery_mode, None, &remote, bdp_protocol::reflect::REFLECT_OP, Default::default(), None, true).await? else {
+        let Some(members) = invoke(discovery_mode, None, remote, bdp_protocol::reflect::REFLECT_OP, Default::default(), None, true).await? else {
         return Ok(None);
         };
         members
@@ -123,6 +146,13 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
     // Import and export are facade operations when advertised. The direct
     // variants remain reachable through core even when the facade owns them.
     if !surface && matches!(words.first().map(String::as_str), Some("import" | "export")) && !catalog.has_command(&words[0]) {
+        // Direct import/export must continue on the already activated child.
+        if child {
+            if let Some(cli) = client(raw)? {
+                run_cmd(remote, cli.cmd, &target, cli.output_mode, !remote.accepts_unkeyed_calls()).await?;
+            }
+            return Ok(None);
+        }
         return client(raw);
     }
     let help = words.iter().take_while(|w| *w != "--").position(|w| w == "-h" || w == "--help");
@@ -163,15 +193,15 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
         println!("{}", catalog.help(&words[..i])?);
     } else {
         let call = catalog.parse(&words)?;
-        if call.json_output && output.is_some() && mode != OutputMode::Json {
+        if call.json_output && explicit_output && mode != OutputMode::Json {
             return Err(Refusal("--json conflicts with the selected --output-mode".into()).into());
         }
-        let mode = if call.json_output || (call.long_output && output.is_none()) { OutputMode::Json } else { mode };
+        let mode = if call.json_output || (call.long_output && !explicit_output) { OutputMode::Json } else { mode };
         // Parse before sending the query. Only the installed parameters go on the wire.
         #[cfg(bdp_lumen)]
         let eval = call.eval.as_deref().map(lumen_parse::parse_expression).transpose()
             .map_err(|e| Refusal(format!("--eval at byte {}: {}", e.at, e.msg)))?;
-        let selected = (output.is_some() || call.json_output).then(|| mode.format());
+        let selected = (explicit_output || call.json_output).then(|| mode.format());
         if let Some(format) = selected {
             remote.set_output_format(format);
         }
@@ -213,7 +243,7 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
         } else if let Some(value) = invoke(
             mode,
             selected,
-            &remote,
+            remote,
             &call.address,
             arguments,
             principal.as_deref(),
