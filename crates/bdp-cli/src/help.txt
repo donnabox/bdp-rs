@@ -1,5 +1,11 @@
 Usage: bdp [OPTIONS] <COMMAND> [ARGUMENTS]
 
+Personal remotes
+  bdp remote add NAME ENDPOINT [--default]
+  bdp remote default [--local] NAME
+  bdp -R NAME COMMAND    Same as bdp remote NAME COMMAND
+  bdp show //NAME/ID[@REV] ...
+
 Client commands
   bdp connect URI        Remember a scope
   bdp connect --show     Show the current connection

@@ -41,9 +41,29 @@ To use a separately managed service, supply its socket path directly.
 "$bdp" --scope uds:/run/user/1000/bdp.sock service
 ```
 
+## Named remotes
+
+From the Rust checkout, use a temporary personal registry to try both transports.
+
+```sh
+export BDP_HOME="$(mktemp -d)"
+bdp="$PWD/target/debug/bdp"
+"$bdp" remote add myextension "usp:'$bdp' serve --rc7"
+"$bdp" remote add pipes "stdio:'$bdp' serve --stdio --rc7"
+"$bdp" -R myextension list --limit 2
+"$bdp" remote myextension --help
+"$bdp" show //myextension/sys/capabilities //pipes/sys/capabilities --output-mode json
+```
+
+Adding a name is offline. The registry also accepts `uds:/absolute/socket` and HTTP(S) service roots. Use `remote list`, `remote show NAME`, `remote rename OLD NEW` and `remote remove NAME` to manage it. Clear an active default before removal or use `--force`.
+
+A qualified Show operand chooses its own service. For relative operands use `-R NAME`, `--remote NAME` or `remote NAME COMMAND`. The fallback order is BDP_REMOTE, BDP_SCOPE, nearest personal `remote default --local NAME`, remembered connection, then `remote default NAME`. Explicit scope and store bypass defaults. BDP_REMOTE can select a registered name or HTTP(S) URL. It cannot supply an executable. The registry lives next to connection.json in the personal configuration directory.
+
+Append `@REV` for an exact revision or `@current` or `@unpinned` for a current read. Mixed Show results are buffered in operand order. A missing revision fails the command without partial output. A reference in an operation may expand a named HTTP(S) scope. Local launch specifications and socket paths cannot be sent as reference scopes.
+
 ## Activation and trust
 
-Only the explicit scope flag activates these local transports. They conflict with `--store`. Executable specifications use shell-style quoting for individual words. The launcher performs no shell expansion, substitution, pipeline processing or PATH lookup. It clears the child's environment and inherits the working directory. Run only trusted executables. The program runs with the caller's privileges. Keep secrets out of arguments. A future named remote would need to save a trusted launch specification, never an inherited descriptor.
+Activate local transports with an explicit scope flag or a saved personal remote. They conflict with `--store`. Executable specifications use shell-style quoting for individual words. The launcher performs no shell expansion, substitution, pipeline processing or PATH lookup. It clears the child's environment and inherits the working directory. Run only trusted executables. The program runs with the caller's privileges. Keep secrets out of arguments. Treat the personal registry as executable configuration. Keep it in a trusted user-owned directory outside shared projects.
 
 On Unix the `pipe:` launcher creates a fresh connected socket pair, makes the child endpoint inheritable only in the forked child and tells it the descriptor number through `BDP_USP_FD`. There is no listening socket or rendezvous. The reference `serve` command automatically detects this variable, rejects conflicting listener flags and checks the descriptor. Other implementations should adopt the connected stream and mark it close-on-exec before spawning descendants. There is no user-facing FD option.
 

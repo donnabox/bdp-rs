@@ -20,40 +20,79 @@ fn client(args: Vec<std::ffi::OsString>) -> Result<Option<Cli>> {
 /// reflect answers. Only client-owned global options are removed from those words.
 pub(super) async fn parse() -> Result<Option<Cli>> {
     let mut raw: Vec<_> = std::env::args_os().collect();
+    let mut named = None;
     let mut scope = None;
     let mut store = None;
     let mut output = None;
     let mut principal = None;
     let mut words = Vec::new();
     let mut args = raw.iter().enumerate().skip(1);
-    while let Some((i, arg)) = args.next() {
+    while let Some((_, arg)) = args.next() {
         let s = arg.to_str().context("command arguments must be UTF-8")?;
         if s == "--" {
             words.push(s.to_owned());
             for (_, rest) in args {
-                words.push(rest.to_str().context("operation arguments must be UTF-8")?.to_owned());
+                words.push(
+                    rest.to_str()
+                        .context("operation arguments must be UTF-8")?
+                        .to_owned(),
+                );
             }
             break;
         }
-        let (key, inline) = s.split_once('=').map_or((s, None), |(k,v)| (k,Some(v)));
-        if matches!(key, "--scope" | "--store" | "--output-mode" | "--principal") {
-            let value = inline.or_else(|| args.next()?.1.to_str().filter(|v| !v.starts_with('-')))
-                .filter(|s| !s.is_empty()).ok_or_else(|| Refusal(format!("{key} needs a value")))?;
-            let slot = match key { "--scope" => &mut scope, "--store" => &mut store, "--principal" => &mut principal, _ => &mut output };
-            if slot.replace(value.to_owned()).is_some() { return Err(Refusal(format!("duplicate {key}")).into()); }
+        let (key, inline) = s.split_once('=').map_or((s, None), |(k, v)| (k, Some(v)));
+        if matches!(
+            key,
+            "--remote" | "-R" | "--scope" | "--store" | "--output-mode" | "--principal"
+        ) {
+            let value = inline
+                .or_else(|| args.next()?.1.to_str().filter(|v| !v.starts_with('-')))
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| Refusal(format!("{key} needs a value")))?;
+            let slot = match key {
+                "-R" | "--remote" => &mut named,
+                "--scope" => &mut scope,
+                "--store" => &mut store,
+                "--principal" => &mut principal,
+                _ => &mut output,
+            };
+            if slot.replace(value.to_owned()).is_some() {
+                return Err(Refusal(format!("duplicate {key}")).into());
+            }
             continue;
         }
-        if words.is_empty() {
-            if matches!(s, "connect" | "serve" | "service" | "types" | "operations" | "capabilities" | "call" | "scope" | "changes") {
-                return client(raw);
-            }
-            if s == "core" {
-                raw.remove(i);
-                raw[0] = "bdp core".into();
-                return client(raw);
-            }
+        if words.is_empty() && matches!(s, "connect" | "serve") {
+            return client(raw);
         }
         words.push(s.to_owned());
+    }
+    let requested_mode = || {
+        <OutputMode as clap::ValueEnum>::from_str(output.as_deref().unwrap_or("markdown"), false)
+            .map_err(|_| Refusal("expected markdown, json or jsonl".into()))
+    };
+    if words.first().is_some_and(|s| s == "remote") {
+        if named.is_some() || scope.is_some() || store.is_some() {
+            return Err(Refusal("conflicting remote selectors".into()).into());
+        }
+        if remotes::management(&words) {
+            if principal.is_some() {
+                return Err(Refusal("unsupported remote management flag".into()).into());
+            }
+            remotes::manage(words, requested_mode()?)?;
+            return Ok(None);
+        }
+        words.remove(0);
+        named = Some(words.remove(0));
+    }
+    if named.is_some() {
+        if scope.is_some() || store.is_some() {
+            return Err(Refusal("conflicting remote selectors".into()).into());
+        }
+        if words.is_empty()
+            || matches!(words.as_slice(),[w] if matches!(w.as_str(),"help"|"-h"|"--help"))
+        {
+            words = vec!["reflected".into(), "--help".into()];
+        }
     }
     // Explicit root help must work even when the remembered service is down.
     // Bare bdp and reflected help still show the live catalog.
@@ -68,6 +107,63 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
                 return Ok(None);
             }
             _ => {}
+        }
+    }
+    if words.iter().any(|w| w.starts_with("//"))
+        && (words.first().is_some_and(|w| w == "show") || words.get(2).is_some_and(|w| w == "show"))
+    {
+        if principal.is_some() {
+            return Err(Refusal("qualified show does not accept principal".into()).into());
+        }
+        if remotes::mixed(&words, &scope, &store, named.as_deref(), requested_mode()?).await? {
+            return Ok(None);
+        }
+    }
+    if scope.is_none() && store.is_none() && (named.is_some() || connection_path().is_ok()) {
+        scope = remotes::Registry::load()?.select(named.as_deref())?;
+    }
+    if matches!(words.first().map(String::as_str), Some("connect" | "serve")) {
+        return Err(Refusal("remote selection cannot serve or connect".into()).into());
+    }
+    // Rebuild direct primitive argv with the resolved destination, keeping literal operands.
+    let direct = words.first().is_some_and(|s| {
+        matches!(
+            s.as_str(),
+            "core"
+                | "service"
+                | "types"
+                | "operations"
+                | "capabilities"
+                | "call"
+                | "scope"
+                | "changes"
+        )
+    });
+    if direct || matches!(words.first().map(String::as_str), Some("import" | "export")) {
+        raw.truncate(1);
+        for (key, v) in [
+            ("--scope", &scope),
+            ("--store", &store),
+            ("--output-mode", &output),
+        ] {
+            if let Some(value) = v {
+                raw.push(format!("{key}={value}").into());
+            }
+        }
+        if words[0] == "core" {
+            words.remove(0);
+            raw[0] = "bdp core".into();
+        }
+        let mut direct_words = words.clone();
+        if let Some(id) = &principal {
+            if direct_words.first().is_none_or(|w| w != "call") {
+                return Err(Refusal("--principal requires a Call".into()).into());
+            }
+            direct_words.insert(1, format!("--principal={id}"));
+        }
+        raw.extend(direct_words.into_iter().map(std::ffi::OsString::from));
+        if direct {
+            return client(raw);
         }
     }
     // This is a client namespace only. Its children use the connected scope's
@@ -205,15 +301,11 @@ async fn project(remote: &mut bdp_protocol::RemoteScope, invocation: Invocation)
         if let Some(format) = selected {
             remote.set_output_format(format);
         }
-        let arguments = call.arguments;
+        let mut arguments = call.arguments;
         let member = members.as_array().into_iter().flatten()
             .find(|m| m["id"]["id"] == call.address);
-        let core_show = member.is_some_and(|m| {
-            let body = &m["body"];
-            body["memberName"] == "show"
-                && body["packageAuthority"]["scope"] == "uri"
-                && body["packageAuthority"]["id"] == "https://pkg.gastownhall.dev/core"
-        });
+        if let Some(m)=member {remotes::qualify(m,&mut arguments)?;}
+        let core_show = member.is_some_and(core_show);
         if core_show {
             if arguments
                 .keys()
@@ -271,7 +363,7 @@ async fn project(remote: &mut bdp_protocol::RemoteScope, invocation: Invocation)
 
     }
     if root || words[0] == "help" || help.is_some() {
-        println!("\nGlobal options\n  --scope <URI>\n  --principal <ID>       Acting principal for a projected call\n  --output-mode <markdown|json|jsonl>  (default markdown)");
+        println!("\nGlobal options\n  -R, --remote NAME\n  --scope <URI>\n  --principal <ID>       Acting principal for a projected call\n  --output-mode <markdown|json|jsonl>  (default markdown)");
     }
     Ok(None)
 }
@@ -376,4 +468,11 @@ mod success_tests {
         assert!(check_success(&ty(json!({"type":"boolean"})), &json!(false)).is_ok());
         assert!(check_success(&ty(json!({"$ref":"https://other.invalid/#/$defs/ShowResult"})), &json!(false)).is_ok());
     }
+}
+
+pub(super) fn core_show(m: &Value) -> bool {
+    let body = &m["body"];
+    body["memberName"] == "show"
+        && body["packageAuthority"]["scope"] == "uri"
+        && body["packageAuthority"]["id"] == "https://pkg.gastownhall.dev/core"
 }

@@ -184,6 +184,7 @@ dependencies = [
  "shlex",
  "time",
  "tokio",
+ "url",
  "uuid",
 ]
 

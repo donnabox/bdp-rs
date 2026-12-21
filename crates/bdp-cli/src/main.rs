@@ -3,6 +3,7 @@
 
 mod dispatch;
 mod destination;
+mod remotes;
 use destination::Destination;
 
 use std::collections::BTreeMap;

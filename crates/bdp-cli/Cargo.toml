@@ -19,6 +19,7 @@ name = "bdp_cli"
 path = "src/lib.rs"
 
 [dependencies]
+url = "2"
 shlex = "2"
 bdp-primitives = { path = "../bdp-primitives" }
 bdp-protocol = { path = "../bdp-protocol" }
