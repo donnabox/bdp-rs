@@ -324,6 +324,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "bdp-remotes-postgres"
+version = "0.0.0"
+dependencies = [
+ "bdp-primitives",
+ "bdp-protocol",
+ "serde",
+ "serde_json",
+ "shlex",
+ "tokio",
+ "tokio-postgres",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "bdp-sync"
 version = "0.0.0"
 dependencies = [
