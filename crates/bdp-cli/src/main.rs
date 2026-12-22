@@ -1,6 +1,8 @@
 //! Connected HTTP scopes project operation commands from reflection.
 //! `bdp core` and in-process stores use the direct primitive interface.
 
+mod authn;
+mod discovery;
 mod dispatch;
 mod destination;
 mod remotes;
@@ -23,6 +25,8 @@ use bdp_protocol::wire;
 #[derive(Parser)]
 #[command(name = "bdp", about = "Connect to a BDP scope or run direct primitives")]
 struct Cli {
+    #[arg(skip)]
+    login: Option<authn::Binding>,
     /// Use stdio:/program or, on Unix, pipe:/program or uds:/socket. Quote the whole scope with its arguments.
     /// The target scope, by URI. ONE flag for any scope: an HTTP(S) service by URL
     /// (`http(s)://host[/prefix]`), or a local backend driven in-process by the `rust:` scheme
@@ -261,6 +265,9 @@ enum Cmd {
     /// the two front ends being one trait is the claim this binary demonstrates. Flagged as a
     /// surface question rather than silently settled.
     Serve {
+        /// Require a bearer from an owner-only file (at least 32 characters).
+        #[arg(long)]
+        bearer_file: Option<PathBuf>,
         /// Use stdin/stdout for one HTTP/2 session. Defaults to an in-memory store.
         #[arg(long, conflicts_with_all=["bind","base_url"])]
         stdio: bool,
@@ -640,9 +647,9 @@ async fn run() -> Result<()> {
     } else {
         Destination::resolve(&cli.scope, &cli.store)?
     };
-    let mut backend = destination.open().await?;
+    let mut backend = destination.open(cli.login.as_ref()).await?;
     let target = destination.target;
-    if let Cmd::Serve { stdio, bind, base_url, rc51, rc6, rc7, operations, presentation_fixture } = cli.cmd {
+    if let Cmd::Serve { bearer_file, stdio, bind, base_url, rc51, rc6, rc7, operations, presentation_fixture } = cli.cmd {
         if presentation_fixture && !matches!(backend,Backend::InMem(_)){anyhow::bail!("presentation fixture requires in-memory store")}
 
         let rc6 = rc7 || rc6 || std::env::var("BDP_RC6").as_deref()==Ok("1");
@@ -652,6 +659,7 @@ async fn run() -> Result<()> {
         if operations && matches!(backend, Backend::Remote(_) | Backend::V0(_)) { anyhow::bail!("operation requires a local provider") }
         if rc6 && matches!(backend, Backend::V0(_)) { anyhow::bail!("v0 does not offer a Set 1 inventory") }
         if (rc51 || rc6) && matches!(backend, Backend::Remote(_)) { anyhow::bail!("a remote scope controls its own installed profile") }
+        let bearer = bearer_file.map(read_bearer).transpose()?;
         let base = base_url.as_deref();
         let bind = (!stdio && !usp).then_some(bind.as_deref().unwrap_or("127.0.0.1:8080"));
         return match backend {
@@ -664,16 +672,16 @@ async fn run() -> Result<()> {
                     "empty" if rc6 => s,
                     _ => anyhow::bail!("expected --rc6 with fixture issues or empty"),
                 };
-                serve(s, bind, base, rc51, rc6, rc7, operations).await
+                serve(s, bind, base, bearer, rc51, rc6, rc7, operations).await
             },
-            Backend::Git(s) => serve(s, bind, base, rc51, rc6, rc7, operations).await,
-            Backend::Issues(s) => serve(s, bind, base, true, rc6, rc7, operations).await,
-            Backend::Fs(s) => serve(s.with_common_packages(rc7), bind, base, rc51, rc6, rc7, operations).await,
-            Backend::Pg(s) => serve(s.with_common_packages(rc7), bind, base, rc51, rc6, rc7, operations).await,
+            Backend::Git(s) => serve(s, bind, base, bearer, rc51, rc6, rc7, operations).await,
+            Backend::Issues(s) => serve(s, bind, base, bearer, true, rc6, rc7, operations).await,
+            Backend::Fs(s) => serve(s.with_common_packages(rc7), bind, base, bearer, rc51, rc6, rc7, operations).await,
+            Backend::Pg(s) => serve(s.with_common_packages(rc7), bind, base, bearer, rc51, rc6, rc7, operations).await,
             // Serving a remote store makes this a proxy. It works — `RemoteScope` is a `BdpScope`
             // like any other — and the grid's Mixed column is exactly that shape.
-            Backend::Remote(s) => serve(s, bind, base, rc51, rc6, rc7, operations).await,
-            Backend::V0(s) => serve(s, bind, base, rc51, rc6, rc7, operations).await,
+            Backend::Remote(s) => serve(s, bind, base, bearer, rc51, rc6, rc7, operations).await,
+            Backend::V0(s) => serve(s, bind, base, bearer, rc51, rc6, rc7, operations).await,
         };
     }
     if let (Backend::Remote(remote), Some(selected)) = (&mut backend, cli.output_mode) {
@@ -812,10 +820,24 @@ fn issue_fixture() -> Vec<p::TypeDecl> {
     }).collect()
 }
 
-async fn serve<S: BdpScope + 'static>(scope: S, bind: Option<&str>, base_url: Option<&str>, rc51: bool, rc6: bool, rc7:bool, operations:bool) -> Result<()> {
+fn read_bearer(path: PathBuf) -> Result<String> {
+    let info = path.symlink_metadata()?;
+    anyhow::ensure!(info.is_file() && info.len() <= 8192, "expected a regular bearer file");
+    #[cfg(unix)] {
+        use std::os::unix::fs::PermissionsExt;
+        anyhow::ensure!(info.permissions().mode() & 0o077 == 0, "bearer file must be private");
+    }
+    let mut token = std::fs::read_to_string(path)?;
+    if token.ends_with('\n') { token.pop(); }
+    anyhow::ensure!(token.len() >= 32 && token.bytes().all(|b| b.is_ascii_graphic()), "invalid bearer file");
+    Ok(token)
+}
+
+async fn serve<S: BdpScope + 'static>(scope: S, bind: Option<&str>, base_url: Option<&str>, bearer: Option<String>, rc51: bool, rc6: bool, rc7:bool, operations:bool) -> Result<()> {
     let server = bdp_protocol::Server::new(scope).with_standard_packages().with_rc51(rc51).with_rc6(rc6).with_rc7(rc7).with_operations(operations)
         .with_discovery_experiment(rc6 && std::env::var("BDP_EXPERIMENTAL_DISCOVERY").as_deref()==Ok("1"),
             rc6 && std::env::var("BDP_RC6_FIXTURE").as_deref()==Ok("empty"));
+    let server = if let Some(token) = bearer { server.with_local_bearer(token) } else { server };
     let Some(bind) = bind else {
         #[cfg(unix)]
         if std::env::var_os(bdp_protocol::usp::USP_FD).is_some() {

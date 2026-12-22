@@ -70,8 +70,20 @@ impl Destination {
         })
     }
 
-    pub async fn open(&self) -> Result<Backend> {
+    pub async fn open(&self, login: Option<&authn::Binding>) -> Result<Backend> {
         use bdp_protocol::RemoteScope;
+        if let Some(login) = login {
+            let base = self
+                .target
+                .strip_prefix("remote:")
+                .context("expected HTTP service")?;
+            let auth = login.activate(base).await?;
+            return Ok(Backend::Remote(
+                RemoteScope::connect_protected(base, Box::new(auth))
+                    .await
+                    .map_err(be)?,
+            ));
+        }
         let Some(provider) = &self.provider else {
             return open_store(&self.target).await;
         };

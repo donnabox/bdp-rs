@@ -1,6 +1,6 @@
 # PostgreSQL provider for the private remotes registry
 
-[Package draft](../../docs/extensions/remotes.lumen.md) · [CLI design](../../docs/extensions/remote-cli.md)
+[Rust client and extension references](../../docs/extensions/README.md)
 
 This crate builds a separate executable. It exports no Rust library. A client uses the BDP transport and never imports this provider. The registry has no public listener. It is independent of the normal Postgres data scope, migrations, resource log and exports.
 
@@ -19,7 +19,9 @@ stdio:/opt/bdp/bin/bdp-remotes-postgres /var/run/postgresql settings donna 5432
 
 The provider adopts BDP_USP_FD when present, otherwise it uses stdio. The host owns executable approval, path canonicalization, workspace conflicts and endpoint trust. Never put secrets in arguments, labels, account handles or endpoint URIs. This store cannot detect arbitrary secrets in free text.
 
-## Calls
+## Private storage calls
+
+These implementation-specific addresses belong only to this optional executable. The public client command package is singular `remote`.
 
 Use named arguments at sys/packages/remotes/snapshot and sys/packages/remotes/apply. Tags use the Lumen kind discriminator. Request a snapshot with empty arguments. Submit an edit with the revision you received.
 

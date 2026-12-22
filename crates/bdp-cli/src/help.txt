@@ -1,8 +1,13 @@
 Usage: bdp [OPTIONS] <COMMAND> [ARGUMENTS]
 
 Personal remotes
-  bdp remote add NAME ENDPOINT [--default]
-  bdp remote default [--local] NAME
+  bdp remote add NAME URI [--default user|directory]
+  bdp remote list | show NAME | remove NAME [--force]
+  bdp remote default [NAME] [--clear] [--for user|directory]
+  bdp remote providers [NAME]
+  bdp remote login [NAME...] [--all] [--provider ID] [--browser|--device|--with-token]
+  bdp remote logout [NAME...] [--all] [--revoke]
+  bdp remote whoami [NAME...] [--all]
   bdp -R NAME COMMAND    Same as bdp remote NAME COMMAND
   bdp show //NAME/ID[@REV] ...
 

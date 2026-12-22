@@ -1,4 +1,4 @@
-//! Private, opt-in implementation of docs/extensions/remotes.lumen.md.
+//! Optional private storage adapter, separate from the client command package.
 //! Never registered on a normal data scope. The host supplies a dedicated
 //! connection and validates filesystem, launch and credential trust.
 use bdp_primitives::*;

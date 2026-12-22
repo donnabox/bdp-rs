@@ -55,9 +55,9 @@ bdp="$PWD/target/debug/bdp"
 "$bdp" show //myextension/sys/capabilities //pipes/sys/capabilities --output-mode json
 ```
 
-Adding a name is offline. The registry also accepts `uds:/absolute/socket` and HTTP(S) service roots. Use `remote list`, `remote show NAME`, `remote rename OLD NEW` and `remote remove NAME` to manage it. Clear an active default before removal or use `--force`.
+Adding a child is offline. HTTP services are probed anonymously. See [private login examples](extensions/README.md). The registry also accepts `uds:/absolute/socket` and HTTP(S) service roots. Use `remote list`, `remote show NAME` and `remote remove NAME` to manage it. Clear an active default before removal or use `--force`.
 
-A qualified Show operand chooses its own service. For relative operands use `-R NAME`, `--remote NAME` or `remote NAME COMMAND`. The fallback order is BDP_REMOTE, BDP_SCOPE, nearest personal `remote default --local NAME`, remembered connection, then `remote default NAME`. Explicit scope and store bypass defaults. BDP_REMOTE can select a registered name or HTTP(S) URL. It cannot supply an executable. The registry lives next to connection.json in the personal configuration directory.
+A qualified Show operand chooses its own service. For relative operands use `-R NAME`, `--remote NAME` or `remote NAME COMMAND`. The fallback order is BDP_REMOTE, BDP_SCOPE, nearest personal `remote default NAME --for directory`, remembered connection, then `remote default NAME`. Explicit scope and store bypass defaults. BDP_REMOTE can select a registered name or HTTP(S) URL. It cannot supply an executable. The registry lives next to connection.json in the personal configuration directory.
 
 Append `@REV` for an exact revision or `@current` or `@unpinned` for a current read. Mixed Show results are buffered in operand order. A missing revision fails the command without partial output. A reference in an operation may expand a named HTTP(S) scope. Local launch specifications and socket paths cannot be sent as reference scopes.
 

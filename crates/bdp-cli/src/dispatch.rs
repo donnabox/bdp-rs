@@ -78,7 +78,7 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
             if principal.is_some() {
                 return Err(Refusal("unsupported remote management flag".into()).into());
             }
-            remotes::manage(words, requested_mode()?)?;
+            remotes::manage(words, requested_mode()?).await?;
             return Ok(None);
         }
         words.remove(0);
@@ -119,8 +119,9 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
             return Ok(None);
         }
     }
+    let mut login = None;
     if scope.is_none() && store.is_none() && (named.is_some() || connection_path().is_ok()) {
-        scope = remotes::Registry::load()?.select(named.as_deref())?;
+        (scope, login) = remotes::Registry::load()?.select(named.as_deref()).await?;
     }
     if matches!(words.first().map(String::as_str), Some("connect" | "serve")) {
         return Err(Refusal("remote selection cannot serve or connect".into()).into());
@@ -163,7 +164,9 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
         }
         raw.extend(direct_words.into_iter().map(std::ffi::OsString::from));
         if direct {
-            return client(raw);
+            let mut parsed = client(raw)?;
+            if let Some(c) = &mut parsed { c.login = login; }
+            return Ok(parsed);
         }
     }
     // This is a client namespace only. Its children use the connected scope's
@@ -188,10 +191,10 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
     }
     let mode = <OutputMode as clap::ValueEnum>::from_str(output.as_deref().unwrap_or("markdown"), false)
         .map_err(|_| bdp_cli::project::Refusal("--output-mode expects markdown, json or jsonl".into()))?;
-    let Backend::Remote(mut remote) = destination.open().await? else { unreachable!() };
+    let Backend::Remote(mut remote) = destination.open(login.as_ref()).await? else { unreachable!() };
     let invocation = Invocation {
         raw, words, principal, mode, explicit_output: output.is_some(), target: destination.target,
-        root, reflected, surface, child: destination.provider.is_some(),
+        root, reflected, surface, child: destination.provider.is_some() || login.is_some(),
     };
     let result = project(&mut remote, invocation).await;
     finish_remote(remote, result).await

@@ -170,3 +170,95 @@ fn local_aliases_share_storage_without_sending_the_launch_spec() {
     assert_eq!(pair[0]["body"]["title"], "via pipe");
     assert!(!String::from_utf8(out.stdout).unwrap().contains(BIN));
 }
+
+#[test]
+fn public_entries_hide_private_arguments_and_track_both_placements() {
+    let h = Home::new();
+    let result = h.run(&[
+        "remote",
+        "add",
+        "Dev",
+        "pipe:/bin/echo private-marker",
+        "--default",
+        "directory",
+        "--json",
+    ]);
+    let row: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(row["uri"], "pipe:");
+    assert_eq!(row["directoryDefault"], true);
+    assert_eq!(row["userDefault"], false);
+    h.run(&["remote", "default", "Dev", "--for", "user"]);
+    for args in [vec!["remote", "show", "Dev"], vec!["remote", "list"]] {
+        let row = h.run(&args);
+        assert!(!String::from_utf8(row.stdout)
+            .unwrap()
+            .contains("private-marker"));
+    }
+    let output = h.run(&["remote", "remove", "Dev", "--force", "--json"]);
+    let removal: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(removal["userDefault"], true);
+    assert_eq!(removal["directories"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn invalid_destinations_and_untrusted_provider_inputs_are_refused() {
+    let h = Home::new();
+    for uri in [
+        "https://example.test/a%2Fb",
+        "https://example.test/a/../b",
+        "https://user:secret@example.test",
+        "https://example.test?access_token=secret",
+    ] {
+        let o = h
+            .cli()
+            .args(["remote", "add", "bad", uri])
+            .output()
+            .unwrap();
+        assert!(!o.status.success());
+        assert!(!String::from_utf8(o.stderr).unwrap().contains("secret"));
+    }
+    h.run(&["remote", "add", "west", "pipe:/bin/false"]);
+    for args in [
+        vec!["remote", "login", "west", "--token-env", "HOME"],
+        vec!["remote", "login", "--all", "--with-token"],
+        vec!["remote", "login", "west", "--device", "--browser"],
+        vec!["remote", "login", "west", "--all"],
+        vec![
+            "remote",
+            "login",
+            "west",
+            "--provider",
+            "bearer",
+            "--with-token",
+        ],
+        vec!["-R", "west", "remote", "whoami"],
+    ] {
+        assert!(!h.cli().args(args).output().unwrap().status.success());
+    }
+}
+
+#[test]
+fn private_provider_enumeration_does_not_launch_or_accept_network_channels() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = Home::new();
+    let path = h.0.join("authn.json");
+    let marker = h.0.join("marker");
+    for endpoint in [
+        format!("pipe:/usr/bin/touch {}", marker.display()),
+        "uds:/tmp/provider".into(),
+        "https://example.test".into(),
+    ] {
+        let data = serde_json::json!([{"id":"work","endpoint":endpoint,"sha256":"untrusted",
+            "methods":["provision"],"resources":["https://example.test"]}]);
+        std::fs::write(&path, data.to_string()).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let o = h
+            .cli()
+            .args(["remote", "providers", "--json"])
+            .output()
+            .unwrap();
+        assert_eq!(o.status.success(), endpoint.starts_with("pipe:"));
+        assert!(!String::from_utf8(o.stdout).unwrap().contains("touch"));
+        assert!(!marker.exists());
+    }
+}

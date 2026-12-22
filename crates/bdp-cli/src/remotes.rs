@@ -4,15 +4,27 @@ use bdp_cli::project::Refusal;
 use serde_json::{json, Value};
 use std::{fs, io::Write, path::Path};
 
-const VERBS: &[&str] = &["add", "list", "show", "rename", "remove", "default", "help"];
+const VERBS: &[&str] = &[
+    "add",
+    "list",
+    "show",
+    "rename",
+    "remove",
+    "default",
+    "providers",
+    "login",
+    "logout",
+    "whoami",
+    "help",
+];
 fn name_ok(name: &str) -> bool {
     (1..=63).contains(&name.len())
         && !VERBS.contains(&name)
         && name.bytes().enumerate().all(|(i, c)| {
-            c.is_ascii_lowercase() || c.is_ascii_digit() || (i != 0 && matches!(c, b'-' | b'_'))
+            c.is_ascii_alphabetic() || c.is_ascii_digit() || (i != 0 && matches!(c, b'-' | b'_'))
         })
 }
-fn endpoint(raw: &str) -> Result<String> {
+pub(super) fn endpoint(raw: &str) -> Result<String> {
     if raw.starts_with("pipe:") || raw.starts_with("stdio:") || raw.starts_with("uds:") {
         if raw.chars().any(char::is_control) {
             return Err(Refusal("invalid endpoint".into()).into());
@@ -27,6 +39,8 @@ fn endpoint(raw: &str) -> Result<String> {
     };
     if !raw.starts_with("http://") && !raw.starts_with("https://")
         || raw.contains('\\')
+        || raw.contains('%')
+        || raw.split('/').any(|p| matches!(p, "." | ".."))
         || raw.chars().any(|c| c.is_control() || c.is_whitespace())
         || raw
             .split_once("://")
@@ -43,11 +57,19 @@ fn endpoint(raw: &str) -> Result<String> {
     {
         return Err(invalid().into());
     }
-    Ok(url.as_str().trim_end_matches('/').into())
+    Ok(if url.path() == "/" {
+        url.as_str().trim_end_matches('/').into()
+    } else {
+        url.to_string()
+    })
 }
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Registry {
+    #[serde(default)]
+    bindings: BTreeMap<String, authn::Binding>,
+    #[serde(default)]
+    pins: BTreeMap<String, discovery::Pins>,
     endpoints: BTreeMap<String, String>,
     default: Option<String>,
     directories: BTreeMap<PathBuf, String>,
@@ -83,6 +105,9 @@ impl Registry {
                 return Err(Refusal("invalid saved remote".into()).into());
             }
         }
+        for (alias, binding) in &r.bindings {
+            anyhow::ensure!(r.lookup(alias)? == binding.resource, "login target changed");
+        }
         for alias in r.directories.values().chain(r.default.iter()) {
             r.lookup(alias)?;
         }
@@ -98,12 +123,34 @@ impl Registry {
             .into()
         })
     }
+    fn entry(&self, name: &str) -> Result<Value> {
+        let uri = self.lookup(name)?;
+        let public = if uri.starts_with("http") {
+            uri.to_owned()
+        } else {
+            format!("{}:", uri.split(':').next().unwrap())
+        };
+        let mut v = json!({"name":name,"uri":public,"protocol":"bdp","userDefault":self.default.as_deref()==Some(name),
+            "directoryDefault":self.nearest()?.is_some_and(|(_,n)|n==name)});
+        if let Some(pins) = self.pins.get(name) {
+            if let Some(scope) = &pins.scope {
+                v["scope"] = json!(scope)
+            }
+            if let Some(project) = &pins.project_id {
+                v["projectId"] = json!(project)
+            }
+        }
+        if let Some(b) = self.bindings.get(name) {
+            v["provider"] = json!(b.provider);
+        }
+        Ok(v)
+    }
     fn free(&self, n: &str) -> Result<()> {
         if !name_ok(n) {
             return Err(Refusal("invalid or reserved remote name".into()).into());
         }
-        if let Some(url) = self.endpoints.get(n) {
-            return Err(Refusal(format!("remote {n} already names {url}")).into());
+        if self.endpoints.contains_key(n) {
+            return Err(Refusal(format!("remote {n} already exists")).into());
         }
         Ok(())
     }
@@ -112,17 +159,10 @@ impl Registry {
             .ancestors()
             .find_map(|d| self.directories.get_key_value(d)))
     }
-    pub fn select(&self, explicit: Option<&str>) -> Result<Option<String>> {
-        if let Some(raw) = explicit {
-            if raw.starts_with("http://") || raw.starts_with("https://") {
-                return Ok(Some(endpoint(raw)?));
-            }
-            return Ok(Some(self.lookup(raw)?.into()));
-        }
-        if let Some(n) = std::env::var_os("BDP_REMOTE") {
-            let raw = n.to_str().context("BDP_REMOTE must be UTF-8")?;
-            if !raw.is_empty() {
-                return self.select(Some(raw));
+    fn ambient(&self) -> Result<Option<String>> {
+        if let Ok(n) = std::env::var("BDP_REMOTE") {
+            if !n.is_empty() {
+                return Ok(Some(n));
             }
         }
         if std::env::var("BDP_SCOPE").is_ok_and(|s| !s.trim().is_empty()) {
@@ -130,13 +170,36 @@ impl Registry {
         }
         if !self.directories.is_empty() {
             if let Some((_, n)) = self.nearest()? {
-                return Ok(Some(self.lookup(n)?.into()));
+                return Ok(Some(n.clone()));
             }
         }
-        if self.default.is_some() && read_connection().is_none() {
-            return self.select(self.default.as_deref());
+        Ok(self.default.clone().filter(|_| read_connection().is_none()))
+    }
+    async fn verify(&self, n: &str) -> Result<()> {
+        if let Some(pins) = self.pins.get(n) {
+            pins.verify(self.lookup(n)?).await?;
         }
-        Ok(None)
+        Ok(())
+    }
+    pub async fn select(
+        &self,
+        explicit: Option<&str>,
+    ) -> Result<(Option<String>, Option<authn::Binding>)> {
+        let raw = match explicit {
+            Some(n) => n.to_owned(),
+            None => match self.ambient()? {
+                Some(n) => n,
+                None => return Ok((None, None)),
+            },
+        };
+        if raw.starts_with("http://") || raw.starts_with("https://") {
+            return Ok((Some(endpoint(&raw)?), None));
+        }
+        self.verify(&raw).await?;
+        Ok((
+            Some(self.lookup(&raw)?.into()),
+            self.bindings.get(&raw).cloned(),
+        ))
     }
     fn save(&self, path: &Path) -> Result<()> {
         let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
@@ -175,16 +238,45 @@ struct Manage {
 enum Command {
     Add {
         name: String,
+        #[arg(value_name = "URI")]
         url: String,
-        #[arg(long)]
-        default: bool,
+        #[arg(long,value_parser=["user","directory"],num_args=0..=1,default_missing_value="user")]
+        default: Option<String>,
         #[arg(long,value_parser=["bdp"])]
         protocol: Option<String>,
+    },
+    Providers {
+        name: Option<String>,
+    },
+    Login {
+        #[command(flatten)]
+        targets: Targets,
+        #[arg(long)]
+        provider: Option<String>,
+        #[arg(long, group = "method")]
+        browser: bool,
+        #[arg(long, group = "method")]
+        device: bool,
+        #[arg(long, group = "method")]
+        with_token: bool,
+        #[arg(long, group = "method")]
+        token_env: Option<String>,
+    },
+    Whoami {
+        #[command(flatten)]
+        targets: Targets,
+    },
+    Logout {
+        #[command(flatten)]
+        targets: Targets,
+        #[arg(long)]
+        revoke: bool,
     },
     List,
     Show {
         name: String,
     },
+    #[command(hide = true)]
     Rename {
         old: String,
         new: String,
@@ -196,11 +288,37 @@ enum Command {
     },
     Default {
         name: Option<String>,
-        #[arg(long)]
+        #[arg(long, hide = true, conflicts_with = "placement")]
         local: bool,
+        #[arg(long="for",value_parser=["user","directory"])]
+        placement: Option<String>,
         #[arg(long, conflicts_with = "name")]
         clear: bool,
     },
+}
+#[derive(clap::Args)]
+struct Targets {
+    #[arg(conflicts_with = "all")]
+    names: Vec<String>,
+    #[arg(long)]
+    all: bool,
+}
+impl Targets {
+    fn resolve(self, r: &Registry) -> Result<Vec<String>> {
+        let mut names = if self.all {
+            r.endpoints.keys().cloned().collect()
+        } else if self.names.is_empty() {
+            vec![r.ambient()?.context("select a named remote")?]
+        } else {
+            self.names
+        };
+        let mut seen = std::collections::BTreeSet::new();
+        names.retain(|n| seen.insert(n.clone()));
+        for n in &names {
+            r.lookup(n)?;
+        }
+        Ok(names)
+    }
 }
 pub fn management(words: &[String]) -> bool {
     words.first().is_some_and(|s| s == "remote")
@@ -208,7 +326,7 @@ pub fn management(words: &[String]) -> bool {
             .get(1)
             .is_none_or(|v| VERBS.contains(&v.as_str()) || v.starts_with('-'))
 }
-pub fn manage(words: Vec<String>, mode: OutputMode) -> Result<()> {
+pub async fn manage(words: Vec<String>, mode: OutputMode) -> Result<()> {
     let cli = match Manage::try_parse_from(words) {
         Ok(c) => c,
         Err(e) if e.use_stderr() => return Err(Refusal(e.to_string()).into()),
@@ -221,10 +339,16 @@ pub fn manage(words: Vec<String>, mode: OutputMode) -> Result<()> {
     if mode == OutputMode::Jsonl && !matches!(cli.command, Command::List) {
         return Err(Refusal("JSONL requires remote list".into()).into());
     }
+    if matches!(cli.command, Command::Providers { name: None }) {
+        return print_read(&authn::catalog(None, None)?, mode);
+    }
     let location = path()?;
     let write = !matches!(
         cli.command,
         Command::List
+            | Command::Providers { .. }
+            | Command::Whoami { .. }
+            | Command::Logout { .. }
             | Command::Show { .. }
             | Command::Default {
                 name: None,
@@ -232,6 +356,7 @@ pub fn manage(words: Vec<String>, mode: OutputMode) -> Result<()> {
                 ..
             }
     );
+    let save_once = write && !matches!(cli.command, Command::Login { .. });
     let _lock = if write {
         fs::create_dir_all(location.parent().unwrap())?;
         let f = fs::OpenOptions::new()
@@ -245,34 +370,162 @@ pub fn manage(words: Vec<String>, mode: OutputMode) -> Result<()> {
         None
     };
     let mut r = Registry::load()?;
-    let entry = |name: &str| -> Result<Value> {
-        Ok(
-            json!({"name":name,"url":r.lookup(name)?,"protocol":"bdp","default":r.default.as_deref()==Some(name),
-   "directories":r.directories.iter().filter(|(_,n)|n.as_str()==name).map(|(d,_)|d).collect::<Vec<_>>() }),
-        )
-    };
+    let mut failed = false;
     let value = match cli.command {
+        Command::Providers { name } => {
+            let name = name.context("missing name")?;
+            let resource = r.lookup(&name)?;
+            r.verify(&name).await?;
+            let info = if resource.starts_with("http") {
+                Some(discovery::public(resource).await?)
+            } else {
+                None
+            };
+            authn::catalog(Some(resource), info.and_then(|d| d.issuers))?
+        }
+        Command::Login {
+            targets,
+            provider,
+            browser,
+            device,
+            with_token,
+            token_env,
+        } => {
+            anyhow::ensure!(
+                !with_token || (!targets.all && targets.names.len() <= 1),
+                "one destination per token"
+            );
+            anyhow::ensure!(
+                token_env.is_none(),
+                "external providers do not inherit token variables"
+            );
+            let method = if with_token {
+                "provision"
+            } else if device {
+                "device"
+            } else if browser {
+                "browser"
+            } else {
+                ""
+            };
+            let mut plans = vec![];
+            for n in targets.resolve(&r)? {
+                let saved = r.bindings.get(&n).map(|b| b.provider.as_str());
+                let plan = authn::choose(r.lookup(&n)?, provider.as_deref().or(saved), method)?;
+                r.verify(&n).await?;
+                plan.verify_issuer().await?;
+                plans.push((n, plan));
+            }
+            let mut rows = vec![];
+            for (n, plan) in plans {
+                match plan.login().await {
+                    Ok(binding) => {
+                        rows.push(json!({"name":n,"provider":binding.provider}));
+                        r.bindings.insert(n, binding);
+                        r.save(&location)?;
+                    }
+                    Err(_) => {
+                        failed = true;
+                        rows.push(json!({"name":n,"error":{"code":"unavailable","message":"private login failed"}}));
+                    }
+                }
+            }
+            Value::Array(rows)
+        }
+        Command::Whoami { targets } => {
+            let mut rows = vec![];
+            for n in targets.resolve(&r)? {
+                let mut row=match r.bindings.get(&n){
+                    Some(b)=>b.identity().await.unwrap_or_else(|_|{
+                        failed=true;
+                        json!({"kind":"unavailable","error":{"code":"unavailable","message":"identity unavailable"}})
+                    }),
+                    None=>json!({"kind":"unknown"}),
+                };
+                row["name"] = json!(n);
+                row["state"] = row.as_object_mut().unwrap().remove("kind").unwrap();
+                rows.push(row);
+            }
+            Value::Array(rows)
+        }
+        Command::Logout { targets, revoke } => {
+            let mut rows = vec![];
+            let mut completed: Vec<(&authn::Binding, Value)> = vec![];
+            for n in targets.resolve(&r)? {
+                let binding = r.bindings.get(&n);
+                let aliases: Vec<_> = r
+                    .bindings
+                    .iter()
+                    .filter(|(_, v)| Some(*v) == binding)
+                    .map(|(k, _)| k)
+                    .collect();
+                let directories: Vec<_> = r
+                    .directories
+                    .iter()
+                    .filter(|(_, v)| aliases.contains(v))
+                    .map(|(k, _)| k)
+                    .collect();
+                let mut row = if let Some(b) = binding {
+                    if let Some((_, v)) = completed.iter().find(|(prev, _)| *prev == b) {
+                        v.clone()
+                    } else {
+                        let v = b
+                            .logout(revoke)
+                            .await
+                            .unwrap_or_else(|_| json!({"removed":false,"revocation":"failed"}));
+                        completed.push((b, v.clone()));
+                        v
+                    }
+                } else {
+                    json!({"removed":true,"revocation":if revoke{"unsupported"}else{"notRequested"}})
+                };
+                if row["removed"] != true || (revoke && row["revocation"] != "revoked") {
+                    failed = true;
+                    row["error"] =
+                        json!({"code":"unavailable","message":"logout or revocation incomplete"});
+                }
+                row["name"] = json!(n);
+                row["aliases"] = json!(aliases);
+                row["directories"] = json!(directories);
+                rows.push(row);
+            }
+            Value::Array(rows)
+        }
         Command::List => Value::Array(
             r.endpoints
                 .keys()
-                .map(|n| entry(n))
+                .map(|n| r.entry(n))
                 .collect::<Result<_>>()?,
         ),
-        Command::Show { name } => entry(&name)?,
+        Command::Show { name } => r.entry(&name)?,
         Command::Add {
             name, url, default, ..
         } => {
             r.free(&name)?;
             let url = endpoint(&url)?;
-            r.endpoints.insert(name.clone(), url.clone());
-            if default {
-                r.default = Some(name.clone())
+            if url.starts_with("http") {
+                let info = discovery::public(&url).await?;
+                r.pins.insert(name.clone(), info.pins);
             }
-            json!({"name":name,"url":url,"default":default})
+            r.endpoints.insert(name.clone(), url);
+            match default.as_deref() {
+                Some("user") => r.default = Some(name.clone()),
+                Some("directory") => {
+                    r.directories.insert(std::env::current_dir()?, name.clone());
+                }
+                _ => {}
+            }
+            r.entry(&name)?
         }
         Command::Rename { old, new } => {
             r.free(&new)?;
             r.lookup(&old)?;
+            if let Some(b) = r.bindings.remove(&old) {
+                r.bindings.insert(new.clone(), b);
+            }
+            if let Some(pins) = r.pins.remove(&old) {
+                r.pins.insert(new.clone(), pins);
+            }
             let url = r.endpoints.remove(&old).unwrap();
             r.endpoints.insert(new.clone(), url);
             for label in r.directories.values_mut().chain(r.default.iter_mut()) {
@@ -284,6 +537,13 @@ pub fn manage(words: Vec<String>, mode: OutputMode) -> Result<()> {
         }
         Command::Remove { name, force } => {
             r.lookup(&name)?;
+            let directories: Vec<_> = r
+                .directories
+                .iter()
+                .filter(|(_, v)| *v == &name)
+                .map(|(k, _)| k.clone())
+                .collect();
+            let user = r.default.as_ref() == Some(&name);
             if !force
                 && r.default
                     .iter()
@@ -291,7 +551,7 @@ pub fn manage(words: Vec<String>, mode: OutputMode) -> Result<()> {
                     .any(|n| n == &name)
             {
                 return Err(Refusal(
-                    "remote in use as a default, clear it or specify --force".into(),
+                    format!("remote in use, user default {user}, directories {directories:?}, clear or specify --force"),
                 )
                 .into());
             }
@@ -299,14 +559,21 @@ pub fn manage(words: Vec<String>, mode: OutputMode) -> Result<()> {
                 r.default = None
             }
             r.directories.retain(|_, v| v != &name);
+            r.pins.remove(&name);
+            r.bindings.remove(&name);
             r.endpoints.remove(&name);
-            json!(name)
+            json!({"name":name,"userDefault":user,"directories":directories})
         }
-        Command::Default { name, local, clear } => {
+        Command::Default {
+            name,
+            local,
+            placement,
+            clear,
+        } => {
             if let Some(n) = &name {
                 r.lookup(n)?;
             }
-            if local {
+            if local || placement.as_deref() == Some("directory") {
                 let dir = std::env::current_dir()?;
                 if let Some(n) = name {
                     r.directories.insert(dir, n);
@@ -319,20 +586,27 @@ pub fn manage(words: Vec<String>, mode: OutputMode) -> Result<()> {
                         .into());
                     }
                 }
-                r.nearest()?
-                    .map_or(Value::Null, |(dir, n)| json!({"directory":dir,"name":n}))
+                r.nearest()?.map_or(
+                    json!({"placement":"directory"}),
+                    |(_, n)| json!({"placement":"directory","name":n}),
+                )
             } else {
                 if clear || name.is_some() {
                     r.default = name
                 }
-                json!(r.default)
+                r.default.as_ref().map_or(
+                    json!({"placement":"user"}),
+                    |n| json!({"placement":"user","name":n}),
+                )
             }
         }
     };
-    if write {
+    if save_once {
         r.save(&location)?;
     }
-    print_read(&value, mode)
+    print_read(&value, mode)?;
+    anyhow::ensure!(!failed, "one or more remote operations failed");
+    Ok(())
 }
 
 fn reference<'a>(text: &'a str) -> Result<(Option<&'a str>, wire::WireResourceId)> {
@@ -472,17 +746,18 @@ pub async fn mixed(
     let registry = Registry::load()?;
     // A fully addressed read needs no implicit fallback. Explicit selectors
     // must still be validated, even when no operand uses their destination.
-    let fallback = if store.is_none()
+    let (fallback, binding) = if store.is_none()
         && scope.is_none()
         && (named.is_some() || operands.iter().any(|(alias, _)| alias.is_none()))
     {
-        registry.select(named)?
+        registry.select(named).await?
     } else {
-        scope.clone()
+        (scope.clone(), None)
     };
     let mut plan = Vec::new();
     for (alias, r) in operands {
         let dest = if let Some(n) = alias {
+            registry.verify(n).await?;
             Destination::resolve(&Some(registry.lookup(n)?.into()), &None)?
         } else {
             Destination::resolve(&fallback, store)?
@@ -499,7 +774,13 @@ pub async fn mixed(
     for (dest, r, alias) in plan {
         let target = alias;
         if !backends.contains_key(&target) {
-            let Backend::Remote(mut remote) = dest.open().await? else {
+            let Backend::Remote(mut remote) = dest
+                .open(match alias {
+                    Some(n) => registry.bindings.get(n),
+                    None => binding.as_ref(),
+                })
+                .await?
+            else {
                 unreachable!()
             };
             let members = remote
