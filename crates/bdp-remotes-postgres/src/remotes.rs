@@ -162,7 +162,7 @@ fn endpoint_ok(e: &Endpoint) -> bool {
     }
     if let Some(cmd) = e
         .uri
-        .strip_prefix("usp:")
+        .strip_prefix("pipe:")
         .or_else(|| e.uri.strip_prefix("stdio:"))
     {
         return e.protocol == Protocol::Bdp

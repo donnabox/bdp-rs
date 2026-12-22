@@ -1,6 +1,6 @@
 # Remote management and authentication · client design review
 
-Proposed interfaces for bd in Go and bdp in Rust. The two packages are [remotes](remotes.lumen.md) for private configuration and [authn](authn.lumen.md) for provider operations. The Rust client loads neither provider implementation into its process. It binds both interfaces to trusted external programs through USP or private stdio. Go may also implement them in process. No public BDP service has to implement either one. This document does not describe installed commands.
+Proposed interfaces for bd in Go and bdp in Rust. The two packages are [remotes](remotes.lumen.md) for private configuration and [authn](authn.lumen.md) for provider operations. The Rust client loads neither provider implementation into its process. It binds both interfaces to trusted external programs through `pipe:` or private stdio. Go may also implement them in process. No public BDP service has to implement either one. This document does not describe installed commands.
 
 ## Discover and choose a provider
 
@@ -34,7 +34,7 @@ bd remote whoami [NAME...] [--all]
 
 - Bare providers reads the local catalog offline. With NAME, resolve that registration and consult public discovery for compatible methods. Never load a credential or start a provider for enumeration. Report unavailable discovery separately from an empty match. JSON rows expose id, implementation, methods, eligibility and selection reason. Omit executable arguments and secret values.
 - Enumerate approved installation manifests. Rust has no built-in provider implementations. A user can additionally install a reviewed manifest in personal configuration. Each entry supplies a unique ID, implementation (trusted launch descriptor, or linked in Go only), supported methods, approved resources and issuers, expected package authority and compatible version. Reserve any Go built-in IDs. Duplicate entries fail configuration validation. Trust an external program separately from its manifest. Never accept provider registrations from a repository, environment supplied by a workspace, discovery document or ordinary remote registration.
-- The host owns this catalog and the bootstrap choice of registry. It is intentionally available even if the registry is down. A registry implementation cannot install providers. A USP registry is selected by a trusted local setting before any destination lookup. No remote gets to override either package through reflection.
+- The host owns this catalog and the bootstrap choice of registry. It is intentionally available even if the registry is down. A registry implementation cannot install providers. A `pipe:` registry is selected by a trusted local setting before any destination lookup. No remote gets to override either package through reflection.
 
 ### Local bootstrap example
 
@@ -43,12 +43,12 @@ Illustrative personal configuration for both native clients. The example identif
 ```yaml
 registry:
   implementation: usp
-  endpoint: "usp:/opt/example/bin/settings serve"
+  endpoint: "pipe:/opt/example/bin/settings serve"
   installation: personal-settings
 providers:
   - id: company
     implementation: usp
-    endpoint: "usp:/opt/example/bin/company-auth serve"
+    endpoint: "pipe:/opt/example/bin/company-auth serve"
     installation: company-auth
     resources: ["https://beads.example.com/tasks"]
     issuers: ["https://login.example.com"]
@@ -145,10 +145,10 @@ trait AuthProvider {
 }
 ```
 
-Go exports the operation name. Rust uses snake case. Both preserve Lumen parameter names in named wire arguments. The USP adapter uses the selected provider's BdpScope and the installed operation at sys/packages/PACKAGE/OPERATION, never the data service's command tree. A Go built-in can use these values directly. Rust traits describe transport adapters only. Keep each Rust provider in a separate executable-only crate outside the client dependency graph.
+Go exports the operation name. Rust uses snake case. Both preserve Lumen parameter names in named wire arguments. The `pipe:` adapter uses the selected provider's BdpScope and the installed operation at sys/packages/PACKAGE/OPERATION, never the data service's command tree. A Go built-in can use these values directly. Rust traits describe transport adapters only. Keep each Rust provider in a separate executable-only crate outside the client dependency graph.
 
 [Julian’s existing Go CredentialProvider](https://github.com/gastownhall/beads/blob/d021f43ba033056bf87a02768f85747f418f96b8/internal/httpclient/wire/credential.go#L22-L49) remains usable for bearer requests through ProvidedCredential. Its Authorize mutates the HTTP request. The adapter extracts the typed inputs and applies only approved presentation headers. Refresh can request one safe retry. The parameterless Refresh cannot correlate concurrent attempts or successful nonce updates. Add a per-transmission hook to the HTTP client before enabling request-bound proofs. Never store the last request globally.
 
 ## Review gates
 
-Exercise USP and private stdio implementations, plus linked Go implementations with concurrent edits, offline inspection, stale revisions and forced removal. Run each provider fixture from both clients. Include two issuers on one host, two names sharing credentials, a second account, ambiguous selection, missing configured provider, cancellation, nonce correlation and a rejected write with no unsafe replay. Verify private sentinels cannot enter ordinary output, logs, generic Calls or replay storage. Until those gates pass, these are proposed interfaces only.
+Exercise `pipe:` and private stdio implementations, plus linked Go implementations with concurrent edits, offline inspection, stale revisions and forced removal. Run each provider fixture from both clients. Include two issuers on one host, two names sharing credentials, a second account, ambiguous selection, missing configured provider, cancellation, nonce correlation and a rejected write with no unsafe replay. Verify private sentinels cannot enter ordinary output, logs, generic Calls or replay storage. Until those gates pass, these are proposed interfaces only.

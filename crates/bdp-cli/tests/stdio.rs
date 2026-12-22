@@ -105,13 +105,13 @@ async fn early_exit_is_a_transport_error() {
 
 #[cfg(unix)]
 #[test]
-fn usp_keeps_noisy_stdout_and_stdin_off_the_wire() {
+fn pipe_keeps_noisy_stdout_and_stdin_off_the_wire() {
     use std::io::Write;
     use std::process::Stdio;
     // A deliberately noisy provider reads a line, checks literal argv and
     // execs the real server. Only this fixture explicitly asks for a shell.
     let endpoint = format!(
-        r#"usp:/bin/sh -c 'read line && echo "banner $line $1" && exec "$2" serve --rc7' fixture "two words" "{BIN}""#
+        r#"pipe:/bin/sh -c 'read line && echo "banner $line $1" && exec "$2" serve --rc7' fixture "two words" "{BIN}""#
     );
     let mut child = Command::new(BIN)
         .args([
@@ -187,10 +187,20 @@ async fn uds_attaches_to_existing_listener() {
     assert_eq!(doc["base"], bdp_protocol::usp::UDS_BASE);
 }
 
+#[test]
+fn prototype_spelling_reports_the_replacement() {
+    let out = Command::new(BIN)
+        .args(["--scope", "usp:/unused", "service"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("use pipe:"));
+}
+
 #[cfg(unix)]
 #[test]
-fn usp_is_only_activated_explicitly() {
-    let scope = format!("usp:'{BIN}' serve");
+fn pipe_is_only_activated_explicitly() {
+    let scope = format!("pipe:'{BIN}' serve");
     let out = Command::new(BIN)
         .env("BDP_SCOPE", scope)
         .arg("service")
@@ -198,7 +208,7 @@ fn usp_is_only_activated_explicitly() {
         .unwrap();
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("explicit --scope"));
-    for scope in ["usp:3", "usp:relative --flag", "uds:relative"] {
+    for scope in ["pipe:3", "pipe:relative --flag", "uds:relative"] {
         let out = Command::new(BIN)
             .args(["--scope", scope, "service"])
             .output()

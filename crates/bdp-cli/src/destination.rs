@@ -18,10 +18,13 @@ pub(super) enum Provider {
 impl Destination {
     pub fn resolve(scope: &Option<String>, store: &Option<String>) -> Result<Self> {
         use bdp_cli::project::Refusal;
+        if scope.as_deref().is_some_and(|s| s.starts_with("usp:")) {
+            return Err(Refusal("use pipe: instead of the prototype usp: spelling".into()).into());
+        }
         let Some((scheme, value)) = scope
             .as_deref()
             .and_then(|s| s.split_once(':'))
-            .filter(|(k, _)| matches!(*k, "usp" | "stdio" | "uds"))
+            .filter(|(k, _)| matches!(*k, "pipe" | "stdio" | "uds"))
         else {
             return Ok(Self {
                 target: resolve_target(scope, store),
@@ -55,7 +58,7 @@ impl Destination {
             return Err(Refusal(format!("{scheme}: requires an absolute executable path")).into());
         }
         #[cfg(unix)]
-        if scheme == "usp" {
+        if scheme == "pipe" {
             return Ok(Self {
                 target: store_spelling(bdp_protocol::usp::USP_BASE),
                 provider: Some(Provider::Pair(argv)),
@@ -89,7 +92,7 @@ impl Destination {
                 RemoteScope::connect_usp(child)
                     .await
                     .map_err(be)
-                    .with_context(|| format!("starting USP provider {}", argv[0]))?
+                    .with_context(|| format!("starting pipe: provider {}", argv[0]))?
             }
             #[cfg(unix)]
             Provider::Socket(path) => RemoteScope::connect_uds(path)

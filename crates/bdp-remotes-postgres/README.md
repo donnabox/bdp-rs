@@ -13,7 +13,7 @@ Use a local PostgreSQL socket with peer authentication. Arguments in order are t
 Example launch descriptors for a client using the private BDP child transports on Unix:
 
 ```text
-usp:/opt/bdp/bin/bdp-remotes-postgres /var/run/postgresql settings donna 5432
+pipe:/opt/bdp/bin/bdp-remotes-postgres /var/run/postgresql settings donna 5432
 stdio:/opt/bdp/bin/bdp-remotes-postgres /var/run/postgresql settings donna 5432
 ```
 
@@ -33,4 +33,4 @@ The reference provider uses this branch's RC6 transport mode and open record des
 
 ## Verification
 
-Run `python3 scripts/check-remotes-postgres.py` as a non-root user with PostgreSQL utilities, Python 3 and Cargo on PATH. It creates and removes a private temporary cluster with Unix sockets only. Tests cover registry edits, persistence, two competing writers and separate PostgreSQL logins. An independent Rust process test writes over USP and reads the same snapshot from a fresh stdio child. The harness also runs ordinary PostgreSQL data-scope tests. For the pure edit cases alone use `cargo test --locked -p bdp-remotes-postgres`.
+Run `python3 scripts/check-remotes-postgres.py` as a non-root user with PostgreSQL utilities, Python 3 and Cargo on PATH. It creates and removes a private temporary cluster with Unix sockets only. Tests cover registry edits, persistence, two competing writers and separate PostgreSQL logins. An independent Rust process test writes over `pipe:` and reads the same snapshot from a fresh stdio child. The harness also runs ordinary PostgreSQL data-scope tests. For the pure edit cases alone use `cargo test --locked -p bdp-remotes-postgres`.

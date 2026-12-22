@@ -117,12 +117,29 @@ fn directory_connections_keep_login_only_on_exact_match() {
 }
 
 #[test]
+fn child_endpoints_preserve_the_requested_channel() {
+    for uri in [
+        "pipe:/opt/bin/provider serve",
+        "stdio:/opt/bin/provider serve --stdio",
+    ] {
+        let mut e = add("extension");
+        if let Edit::Add { remote, .. } = &mut e {
+            remote.destination.endpoint.uri = uri.into();
+        }
+        let registry = Registry::default().edited(e).unwrap();
+        assert_eq!(registry.remotes[0].destination.endpoint.uri, uri);
+    }
+}
+
+#[test]
 fn invalid_input_is_rejected() {
     for uri in [
         "https://a:b@example.org",
         "https://example.org/?token=x",
         "https://example.org/#x",
-        "usp:relative",
+        "pipe:relative",
+        "stdio:relative",
+        "usp:/opt/bin/provider",
         "file:///tmp/db",
     ] {
         let mut e = add("bad");

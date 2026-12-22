@@ -15,7 +15,7 @@ pub(crate) fn launch(mut command: Command) -> io::Result<(Child, tokio::net::Uni
     let parent = tokio::net::UnixStream::from_std(parent)?;
     let fd = peer.as_raw_fd();
     if fd < 3 {
-        return Err(io::Error::other("USP needs open standard descriptors"));
+        return Err(io::Error::other("pipe: requires open standard descriptors"));
     }
     command.env(USP_FD, fd.to_string()).kill_on_drop(true);
     // SAFETY: only async-signal-safe fcntl in the forked process. Move the

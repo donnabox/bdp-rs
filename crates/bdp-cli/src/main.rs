@@ -22,7 +22,7 @@ use bdp_protocol::wire;
 #[derive(Parser)]
 #[command(name = "bdp", about = "Connect to a BDP scope or run direct primitives")]
 struct Cli {
-    /// Use stdio:/program or, on Unix, usp:/program or uds:/socket. Quote the whole scope with its arguments.
+    /// Use stdio:/program or, on Unix, pipe:/program or uds:/socket. Quote the whole scope with its arguments.
     /// The target scope, by URI. ONE flag for any scope: an HTTP(S) service by URL
     /// (`http(s)://host[/prefix]`), or a local backend driven in-process by the `rust:` scheme
     /// (`rust:inmem:` | `rust:git:<repo>` | `rust:issues:<directory>` | `rust:fs:<path>` | `rust:pg[:<conn>]`). The two are isomorphic — the same
@@ -278,7 +278,7 @@ enum Cmd {
         /// Install local Memory and Issue presentation fixtures in a disposable memory store.
         #[arg(long, requires="rc7")]
         presentation_fixture: bool,
-        /// TCP address (default 127.0.0.1:8080). USP children use their inherited socket.
+        /// TCP address (default 127.0.0.1:8080). pipe: children use their inherited socket.
         #[arg(long)]
         bind: Option<String>,
         /// The public base URL to advertise in self-links, `Location`, and the service descriptor.
@@ -632,7 +632,7 @@ async fn run() -> Result<()> {
     }
     let usp = matches!(cli.cmd, Cmd::Serve{..}) && std::env::var_os("BDP_USP_FD").is_some();
     if usp && matches!(&cli.cmd, Cmd::Serve{stdio,bind,base_url,..} if *stdio || bind.is_some() || base_url.is_some()) {
-        anyhow::bail!("inherited USP transport conflicts with --stdio, --bind and --base-url");
+        anyhow::bail!("inherited pipe: transport conflicts with --stdio, --bind and --base-url");
     }
     let destination = if (usp || matches!(cli.cmd, Cmd::Serve{stdio:true,..})) && cli.scope.is_none() && cli.store.is_none() {
         Destination { target: "rust:inmem:".to_owned(), provider: None }
@@ -818,7 +818,7 @@ async fn serve<S: BdpScope + 'static>(scope: S, bind: Option<&str>, base_url: Op
     let Some(bind) = bind else {
         #[cfg(unix)]
         if std::env::var_os(bdp_protocol::usp::USP_FD).is_some() {
-            return server.serve_usp().await.context("serving BDP over USP");
+            return server.serve_usp().await.context("serving BDP over pipe:");
         }
         return server.serve_stdio().await.context("serving BDP over stdio");
     };

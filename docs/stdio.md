@@ -4,11 +4,15 @@ Use `--scope` to select a private provider or attach to a Unix socket. Quote the
 
 | Scope | Action | Wire |
 |---|---|---|
-| `usp:/absolute/program --flag1 do it` | Launch a provider on a private Unix socket pair | HTTP/2 |
+| `pipe:/absolute/program --flag1 do it` | Launch a provider on a dedicated bidirectional channel | HTTP/2 |
 | `stdio:/absolute/program --flag1 do it` | Launch a provider on stdin and stdout | HTTP/2 |
 | `uds:/absolute/path/to/socket` | Attach to a service that already listens at this path | HTTP/1.1 |
 
-USP and UDS require Unix. Prefer USP for a local extension that may print messages. The CLI forwards the child's stdout to stderr so the parent's JSON remains clean. The child inherits stdin and stderr. With stdio, reserve stdout for HTTP and write diagnostics to stderr.
+`pipe:` carries HTTP independently of the child’s standard streams. It never falls back to `stdio:`. The name describes one logical channel. The reference implementation currently supports `pipe:` and `uds:` on Unix only. Replace the prototype prefix `usp:` with `pipe:` in saved commands.
+
+The proposed Windows mapping uses two anonymous pipes, one per direction. The launcher passes only the child’s read and write ends for this channel through an explicit handle inheritance list. This mapping is unimplemented.
+
+Prefer `pipe:` for a local extension that may print messages. The CLI forwards the child's stdout to stderr so the parent's JSON remains clean. The child inherits stdin and stderr. With stdio, reserve stdout for HTTP and write diagnostics to stderr.
 
 ## Try it
 
@@ -17,8 +21,8 @@ Build the reference CLI. The first two calls use the same binary as client and p
 ```sh
 cargo build --locked -p bdp-cli
 bdp="$PWD/target/debug/bdp"
-"$bdp" --scope "usp:'$bdp' serve --rc7" service
-"$bdp" --scope "usp:'$bdp' serve --rc7" list --output-mode json
+"$bdp" --scope "pipe:'$bdp' serve --rc7" service
+"$bdp" --scope "pipe:'$bdp' serve --rc7" list --output-mode json
 "$bdp" --scope "stdio:'$bdp' serve --stdio --rc7" show sys/capabilities --output-mode json
 ```
 
@@ -26,7 +30,7 @@ The client starts one child for the entire command. The provider defaults to a f
 
 ```sh
 store=$(mktemp -d)
-scope="usp:'$bdp' --scope 'rust:fs:$store' serve"
+scope="pipe:'$bdp' --scope 'rust:fs:$store' serve"
 "$bdp" --scope "$scope" core put note-1 --type issue/task --authority pkg:test --body '{"n":77}'
 "$bdp" --scope "$scope" core show note-1 --output-mode json
 ```
@@ -41,7 +45,7 @@ To use a separately managed service, supply its socket path directly.
 
 Only the explicit scope flag activates these local transports. They conflict with `--store`. Executable specifications use shell-style quoting for individual words. The launcher performs no shell expansion, substitution, pipeline processing or PATH lookup. It clears the child's environment and inherits the working directory. Run only trusted executables. The program runs with the caller's privileges. Keep secrets out of arguments. A future named remote would need to save a trusted launch specification, never an inherited descriptor.
 
-For USP the launcher creates a fresh connected socket pair, makes the child endpoint inheritable only in the forked child and tells it the descriptor number through `BDP_USP_FD`. There is no listening socket or rendezvous. The reference `serve` command automatically detects this variable, rejects conflicting listener flags and checks the descriptor. Other implementations should adopt the connected stream and mark it close-on-exec before spawning descendants. There is no user-facing FD option.
+On Unix the `pipe:` launcher creates a fresh connected socket pair, makes the child endpoint inheritable only in the forked child and tells it the descriptor number through `BDP_USP_FD`. There is no listening socket or rendezvous. The reference `serve` command automatically detects this variable, rejects conflicting listener flags and checks the descriptor. Other implementations should adopt the connected stream and mark it close-on-exec before spawning descendants. There is no user-facing FD option.
 
 For UDS, the owner of the listener controls directory permissions, access and cleanup. The reference client uses a Unix socket exclusively. It refuses redirects and does not use HTTP proxies or fall back to TCP.
 

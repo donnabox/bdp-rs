@@ -314,7 +314,7 @@ impl RemoteScope {
         tokio::time::timeout(std::time::Duration::from_secs(30), async {
             let session = crate::stdio::Session::spawn_usp(command).await?;
             Self::discover(crate::usp::USP_BASE.into(), Transport::Child(session)).await
-        }).await.map_err(|_| p::BdpError::Backend("USP provider discovery timed out after 30 seconds".into()))?
+        }).await.map_err(|_| p::BdpError::Backend("pipe: provider discovery timed out after 30 seconds".into()))?
     }
 
     /// Close the transport, waiting for an activated child to exit and reporting its status.
@@ -392,7 +392,7 @@ impl RemoteScope {
 /// A bare `host:port` means `http://` — that is what the grid passes. The trailing slash is
 /// stripped because every request target in this file already begins with one.
 fn normalize_base(target: &str) -> Result<String, p::BdpError> {
-    if ["usp:", "stdio:", "uds:"].iter().any(|scheme|target.starts_with(scheme)) {
+    if ["pipe:", "stdio:", "uds:", "usp:"].iter().any(|scheme|target.starts_with(scheme)) {
         return Err(p::BdpError::Backend("local transports require an explicit --scope".into()));
     }
     let with_scheme = if target.contains("://") {
