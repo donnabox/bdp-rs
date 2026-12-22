@@ -1,6 +1,6 @@
 # Personal remotes in the Rust CLI
 
-The BDP repository owns the [remote command appendix](https://github.com/gastownhall/bdp/blob/dc7cbc3238adb678e2677e87ba95629de08aa5bf/extensions/packages/remote/v0.1.0/generated/cli.md), [authn draft](https://github.com/gastownhall/bdp/blob/dc7cbc3238adb678e2677e87ba95629de08aa5bf/extensions/packages/authn/v0.1.0/src/authn.lumen.md) and [local transport draft](https://github.com/gastownhall/bdp/tree/dc7cbc3238adb678e2677e87ba95629de08aa5bf/extensions/local-transports). These experimental extensions are separate from the core conformance pin.
+The BDP repository owns the [remote command appendix](https://github.com/gastownhall/bdp/blob/dc7cbc3238adb678e2677e87ba95629de08aa5bf/extensions/packages/remote/v0.1.0/generated/cli.md), [authn draft](https://github.com/gastownhall/bdp/blob/dc7cbc3238adb678e2677e87ba95629de08aa5bf/extensions/packages/authn/v0.1.0/src/authn.lumen.md) and [local transport draft](https://github.com/gastownhall/bdp/tree/dc7cbc3238adb678e2677e87ba95629de08aa5bf/extensions/local-transports). These experimental extensions are separate from the core conformance pin. The [current Rust selection commands](../../crates/bdp-cli/README.md#directory-connections-and-the-user-fallback) supersede the earlier placement flags in the pinned appendix.
 
 ## Run the checks
 
@@ -30,12 +30,14 @@ bdp="$PWD/target/debug/bdp"
 server=$!
 url=http://127.0.0.1:18787
 target/auth-venv/bin/python scripts/authn-fixture.py install "$url"
-"$bdp" remote add west "$url" --default directory
+"$bdp" remote add west "$url"
+"$bdp" connect west
 "$bdp" remote providers west
 "$bdp" remote login west --provider bearer --with-token <"$BDP_HOME/token"
-"$bdp" -R west list --limit 1
+"$bdp" list --limit 1
 "$bdp" remote whoami west
 "$bdp" remote logout west
+"$bdp" disconnect
 kill "$server"
 ```
 

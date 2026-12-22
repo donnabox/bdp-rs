@@ -61,7 +61,7 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
             }
             continue;
         }
-        if words.is_empty() && matches!(s, "connect" | "serve") {
+        if words.is_empty() && matches!(s, "connect" | "disconnect" | "serve") {
             return client(raw);
         }
         words.push(s.to_owned());
@@ -123,7 +123,7 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
     if scope.is_none() && store.is_none() && (named.is_some() || connection_path().is_ok()) {
         (scope, login) = remotes::Registry::load()?.select(named.as_deref()).await?;
     }
-    if matches!(words.first().map(String::as_str), Some("connect" | "serve")) {
+    if matches!(words.first().map(String::as_str), Some("connect" | "disconnect" | "serve")) {
         return Err(Refusal("remote selection cannot serve or connect".into()).into());
     }
     // Rebuild direct primitive argv with the resolved destination, keeping literal operands.
@@ -182,10 +182,12 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
         return Err(Refusal(format!("{namespace} requires an HTTP scope with reflection")).into());
     }
     if !destination.target.starts_with("remote:") {
-        return client(raw);
+        let mut parsed = client(raw)?;
+        if let Some(c) = &mut parsed { c.scope = scope; }
+        return Ok(parsed);
     }
     let root = words.is_empty() || matches!(words.as_slice(), [w] if matches!(w.as_str(), "help" | "-h" | "--help"));
-    if !surface && root && scope.is_none() && store.is_none() && read_connection().is_none()
+    if !surface && root && scope.is_none() && store.is_none() && read_connection()?.is_none()
         && std::env::var("BDP_SCOPE").unwrap_or_default().trim().is_empty() {
         return client(raw);
     }
@@ -285,7 +287,7 @@ async fn project(remote: &mut bdp_protocol::RemoteScope, invocation: Invocation)
                 println!("  {name}");
             }
         }
-        println!("\nClient commands\n  reflected <command>    Browse the reflected command tree (bdp reflected --help)\n  asdesired <command>    Browse the reflected command tree (bdp asdesired --help)\n  connect  serve  scope  call  changes  service  capabilities  types  operations\n  core <command>         Direct primitives (bdp core --help)\n\nUse bdp <command> --help for flags.");
+        println!("\nClient commands\n  reflected <command>    Browse the reflected command tree (bdp reflected --help)\n  asdesired <command>    Browse the reflected command tree (bdp asdesired --help)\n  connect  disconnect  serve  scope  call  changes  service  capabilities  types  operations\n  core <command>         Direct primitives (bdp core --help)\n\nUse bdp <command> --help for flags.");
     } else if words[0] == "help" {
         println!("{}", catalog.help(&words[1..])?);
     } else if let Some(i) = help {

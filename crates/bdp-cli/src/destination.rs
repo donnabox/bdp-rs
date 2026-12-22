@@ -27,7 +27,7 @@ impl Destination {
             .filter(|(k, _)| matches!(*k, "pipe" | "stdio" | "uds"))
         else {
             return Ok(Self {
-                target: resolve_target(scope, store),
+                target: resolve_target(scope, store)?,
                 provider: None,
             });
         };

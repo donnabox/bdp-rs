@@ -179,15 +179,14 @@ fn public_entries_hide_private_arguments_and_track_both_placements() {
         "add",
         "Dev",
         "pipe:/bin/echo private-marker",
-        "--default",
-        "directory",
         "--json",
     ]);
     let row: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
     assert_eq!(row["uri"], "pipe:");
-    assert_eq!(row["directoryDefault"], true);
+    assert_eq!(row["directoryDefault"], false);
+    h.run(&["connect", "Dev"]);
     assert_eq!(row["userDefault"], false);
-    h.run(&["remote", "default", "Dev", "--for", "user"]);
+    h.run(&["remote", "default", "Dev"]);
     for args in [vec!["remote", "show", "Dev"], vec!["remote", "list"]] {
         let row = h.run(&args);
         assert!(!String::from_utf8(row.stdout)
@@ -282,63 +281,98 @@ fn ambient_connection_is_independent_of_same_url_aliases() {
 }
 
 #[test]
-fn directory_selection_is_exact_and_does_not_replace_a_connection() {
+fn directory_selection_is_exact_and_keeps_user_and_legacy_fallbacks() {
     let h = Home::new();
     let child = h.0.join("child");
     std::fs::create_dir(&child).unwrap();
-    for name in ["Work", "work"] {
-        h.run(&["remote", "add", name, "pipe:/bin/false"]);
-    }
     let run = |dir: &std::path::Path, args: &[&str]| {
-        h.cli().current_dir(dir).args(args).output().unwrap()
+        let o = h.cli().current_dir(dir).args(args).output().unwrap();
+        assert!(
+            o.status.success(),
+            "{args:?} {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+        String::from_utf8(o.stdout).unwrap()
     };
-    assert!(
-        run(&h.0, &["remote", "default", "Work", "--for", "directory"])
-            .status
-            .success()
-    );
-    let clear = [
-        "remote",
-        "default",
-        "--clear",
-        "--for",
-        "directory",
-        "--json",
-    ];
-    let result = run(&child, &clear);
-    assert!(result.status.success());
-    assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(&result.stdout).unwrap(),
-        serde_json::json!({"placement":"directory"})
-    );
-    let list = run(&h.0, &["remote", "list", "--json"]);
-    let rows: serde_json::Value = serde_json::from_slice(&list.stdout).unwrap();
+    for name in ["Work", "work"] {
+        run(&h.0, &["remote", "add", name, "pipe:/bin/false"]);
+    }
+    for args in [
+        &["remote", "add", "More", "pipe:/bin/false", "--default"][..],
+        &["remote", "default", "Work", "--local"],
+        &["remote", "default", "Work", "--for", "directory"],
+        &["remote", "default", "Work", "--for", "user"],
+    ] {
+        assert!(!h.cli().args(args).output().unwrap().status.success());
+    }
+    run(&h.0, &["remote", "default", "work"]);
+    run(&h.0, &["connect", "Work"]);
+    let show = ["connect", "--show", "--output-mode=json"];
+    let selected = |dir: &std::path::Path| {
+        serde_json::from_str::<serde_json::Value>(&run(dir, &show)).unwrap()
+    };
+    assert_eq!(selected(&child)["name"], "Work");
+    run(&child, &["connect", "work"]);
+    assert_eq!(selected(&child)["name"], "work");
+    assert_eq!(selected(&h.0)["name"], "Work");
+    assert!(!h
+        .cli()
+        .current_dir(&child)
+        .args(["connect", "missing"])
+        .output()
+        .unwrap()
+        .status
+        .success());
+    assert_eq!(selected(&child)["name"], "work");
+    run(&child, &["disconnect"]);
+    assert_eq!(selected(&child)["name"], "Work");
+    let rows: serde_json::Value =
+        serde_json::from_str(&run(&h.0, &["remote", "list", "--json"])).unwrap();
     assert_eq!(rows[0]["name"], "Work");
     assert_eq!(rows[0]["directoryDefault"], true);
     assert_eq!(rows[1]["name"], "work");
-    assert_eq!(rows[1]["directoryDefault"], false);
-    std::fs::write(
-        h.0.join("connection.json"),
-        r#"{"store":"remote:http://127.0.0.1:1","connectedAt":"now"}"#,
-    )
-    .unwrap();
-    for args in [
-        &clear[..],
-        &["remote", "default", "work", "--for", "directory"],
-        &[
-            "remote",
-            "add",
-            "More",
-            "pipe:/bin/false",
-            "--default",
-            "directory",
-        ],
-    ] {
-        let out = run(&child, args);
-        assert!(!out.status.success());
-        assert!(String::from_utf8_lossy(&out.stderr).contains("connect --clear"));
+    assert_eq!(rows[1]["userDefault"], true);
+    let legacy = h.0.join("connection.json");
+    let saved = r#"{"store":"inmem:previous","connectedAt":"now"}"#;
+    std::fs::write(&legacy, saved).unwrap();
+    run(&h.0, &["disconnect"]);
+    assert_eq!(selected(&h.0)["store"], "inmem:previous");
+    assert_eq!(std::fs::read_to_string(&legacy).unwrap(), saved);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&run(&child, &["remote", "default", "--json"]))
+            .unwrap()["name"],
+        "work"
+    );
+    std::fs::write(&legacy, "{").unwrap();
+    assert!(!h
+        .cli()
+        .current_dir(&child)
+        .arg("scope")
+        .output()
+        .unwrap()
+        .status
+        .success());
+}
+
+#[test]
+fn failed_directory_target_never_falls_through_to_a_working_default() {
+    let h = Home::new();
+    h.run(&[
+        "remote",
+        "add",
+        "good",
+        &format!("pipe:'{BIN}' serve --rc7"),
+    ]);
+    h.run(&["remote", "add", "bad", "pipe:/bin/false"]);
+    h.run(&["remote", "default", "good"]);
+    h.run(&["connect", "bad"]);
+    for args in [&["service"][..], &["list"], &["-R", "missing", "service"]] {
+        assert!(!h.cli().args(args).output().unwrap().status.success());
     }
-    assert!(!run(&child, &["remote", "show", "More"]).status.success());
+    h.run(&["-R", "good", "service"]);
+    h.run(&["disconnect"]);
+    h.run(&["service"]);
+    h.run(&["remote", "default", "--clear"]);
 }
 
 #[test]
@@ -355,4 +389,79 @@ fn invalid_private_arguments_are_not_echoed() {
         assert!(!String::from_utf8_lossy(&out.stdout).contains("PRIVATE_MARKER"));
         assert!(!String::from_utf8_lossy(&out.stderr).contains("PRIVATE_MARKER"));
     }
+}
+
+#[test]
+fn directory_boundaries_conflicts_and_explicit_overrides() {
+    let h = Home::new();
+    h.run(&[
+        "remote",
+        "add",
+        "fallback",
+        &format!("pipe:'{BIN}' serve --rc7"),
+    ]);
+    h.run(&["remote", "add", "broken", "pipe:/bin/false"]);
+    h.run(&["remote", "default", "fallback"]);
+    let run = |cwd: &std::path::Path, args: &[&str]| {
+        h.cli().current_dir(cwd).args(args).output().unwrap()
+    };
+    assert!(run(&h.0, &["connect", "broken"]).status.success());
+    let out = run(&h.0, &["connect", "http://127.0.0.1:1"]);
+    assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("disconnect"));
+    for marker in [".git", ".beads"] {
+        let nested = h.0.join(&marker[1..]);
+        std::fs::create_dir(&nested).unwrap();
+        assert!(!run(&nested, &["service"]).status.success());
+        assert!(h
+            .cli()
+            .current_dir(&nested)
+            .env("BDP_REMOTE", "fallback")
+            .arg("service")
+            .output()
+            .unwrap()
+            .status
+            .success());
+        assert!(!h
+            .cli()
+            .current_dir(&nested)
+            .env("BDP_REMOTE", "fallback")
+            .args(["-R", "broken", "service"])
+            .output()
+            .unwrap()
+            .status
+            .success());
+        std::fs::create_dir(nested.join(marker)).unwrap();
+        assert!(run(&nested, &["service"]).status.success());
+    }
+}
+
+#[test]
+fn inherited_relative_store_stays_at_its_original_root() {
+    let h = Home::new();
+    let child = h.0.join("nested");
+    std::fs::create_dir(&child).unwrap();
+    let run = |cwd: &std::path::Path, args: &[&str]| {
+        let o = h.cli().current_dir(cwd).args(args).output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    };
+    run(&h.0, &["connect", "rust:fs:store"]);
+    run(&child, &["list"]);
+    assert!(h.0.join("store").exists());
+    assert!(!child.join("store").exists());
+}
+
+#[test]
+fn simplified_help_has_no_placement_flags() {
+    let h = Home::new();
+    for args in [
+        &["--help"][..],
+        &["remote", "add", "--help"],
+        &["remote", "default", "--help"],
+    ] {
+        let help = String::from_utf8(h.run(args).stdout).unwrap();
+        for flag in ["--default", "--for ", "--local"] {
+            assert!(!help.contains(flag), "{help}");
+        }
+    }
+    h.run(&["disconnect", "--help"]);
 }

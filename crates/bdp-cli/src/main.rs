@@ -84,16 +84,20 @@ struct Connection {
     connected_at: String,
 }
 
-fn read_connection() -> Option<Connection> {
-    let p = connection_path().ok()?;
-    let text = std::fs::read_to_string(p).ok()?;
-    serde_json::from_str(&text).ok()
+// Legacy personal fallback. An unreadable record must not select another service.
+fn read_connection() -> Result<Option<Connection>> {
+    let Ok(path) = connection_path() else { return Ok(None) };
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes).context("invalid legacy connection")?)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
 }
 
-/// Resolve the target, `bdp-cli.md` §1:
+/// Dispatch has already resolved named and directory choices into the scope flag.
 ///
 /// ```text
-/// --scope <uri>  ›  $BDP_SCOPE  ›  the saved default (bdp connect <uri>)  ›  http://127.0.0.1:8787
+/// --scope <uri>  ›  $BDP_SCOPE  ›  legacy saved connection  ›  http://127.0.0.1:8787
 /// ```
 ///
 /// `--store` sits AHEAD of all of it, as the more specific instruction ("drive exactly this
@@ -101,22 +105,22 @@ fn read_connection() -> Option<Connection> {
 /// SERVICE URL, not a local directory: the old default was `fs:./bdp-store`, which silently made
 /// every unconfigured invocation create a store in the working directory instead of talking to the
 /// scope the spec says to assume.
-fn resolve_target(scope_flag: &Option<String>, store_flag: &Option<String>) -> String {
+fn resolve_target(scope_flag: &Option<String>, store_flag: &Option<String>) -> Result<String> {
     if let Some(s) = store_flag {
-        return s.clone();
+        return Ok(s.clone());
     }
     if let Some(s) = scope_flag {
-        return store_spelling(s);
+        return Ok(store_spelling(s));
     }
     if let Ok(s) = std::env::var("BDP_SCOPE") {
         if !s.trim().is_empty() {
-            return store_spelling(s.trim());
+            return Ok(store_spelling(s.trim()));
         }
     }
-    if let Some(c) = read_connection() {
-        return c.store;
+    if let Some(c) = read_connection()? {
+        return Ok(c.store);
     }
-    store_spelling(DEFAULT_SCOPE)
+    Ok(store_spelling(DEFAULT_SCOPE))
 }
 
 /// §1's final fallback. A service URL, not a path.
@@ -138,57 +142,6 @@ fn store_spelling(target: &str) -> String {
         // A bare host:port is the other thing a person reasonably types.
         format!("remote:{target}")
     }
-}
-
-async fn run_connect(mode: OutputMode, url: Option<String>, show: bool, clear: bool) -> Result<()> {
-    let path = connection_path()?;
-    if clear {
-        match std::fs::remove_file(&path) {
-            Ok(()) => return print_value(mode, &format!("cleared; the scope now resolves to {DEFAULT_SCOPE}")),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return print_value(mode, &"no scope was remembered"),
-            Err(e) => return Err(e).with_context(|| format!("removing {}", path.display())),
-        }
-    }
-    if show || url.is_none() {
-        match read_connection() {
-            Some(c) => print_value(mode, &serde_json::json!({
-                "store": c.store, "connectedAt": c.connected_at, "path": path.display().to_string()
-            }))?,
-            None => return ok_null(),
-        }
-        return Ok(());
-    }
-    let target = url.expect("checked above");
-    let store = store_spelling(&target);
-    // PROBE BEFORE REMEMBERING. `open_store` on a `remote:` runs discovery, so a typo, a dead host
-    // or a URL that is not a BDP service fails right here with that error — rather than being
-    // written down and failing identically on every command afterwards.
-    let backend = open_store(&store)
-        .await
-        .with_context(|| format!("{target} does not answer as a BDP scope, so it was not remembered"))?;
-    let (ops, scope) = match &backend {
-        Backend::InMem(s) => (s.capabilities().len(), s.scope_capabilities()),
-        Backend::Git(s) => (s.capabilities().len(), s.scope_capabilities()),
-        Backend::Issues(s) => (s.capabilities().len(), s.scope_capabilities()),
-        Backend::Fs(s) => (s.capabilities().len(), s.scope_capabilities()),
-        Backend::Pg(s) => (s.capabilities().len(), s.scope_capabilities()),
-        Backend::Remote(s) => (s.capabilities().len(), s.scope_capabilities()),
-        Backend::V0(s) => (s.capabilities().len(), s.scope_capabilities()),
-    };
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
-    }
-    let conn = Connection { store: store.clone(), connected_at: now_utc() };
-    std::fs::write(&path, serde_json::to_vec_pretty(&conn)?)
-        .with_context(|| format!("writing {}", path.display()))?;
-    // To stderr: stdout stays machine-readable for the JSON below.
-    eprintln!("connected to {store} ({ops} primitives advertised); remembered in {}", path.display());
-    print_value(mode, &serde_json::json!({
-        "store": store,
-        "revisionModel": format!("{:?}", scope.revision_model).to_lowercase(),
-        "idModel": format!("{:?}", scope.id_model).to_lowercase(),
-        "primitives": ops,
-    }))
 }
 
 /// An RFC 3339 stamp for the connection record, from the `time` crate.
@@ -240,22 +193,19 @@ enum Cmd {
     Operations,
     /// Read the complete capabilities resource.
     Capabilities,
-    /// connect — remember a scope so later commands need no `--scope` flag.
-    ///
-    /// Probes the scope's discovery floor and records it only if that succeeds, so a typo or a
-    /// non-BDP URL fails HERE, once, rather than on every later command.
+    /// Select a registered name or anonymous URL for this directory and its descendants.
     Connect {
-        /// The scope URI: a service (`https://host[/prefix]`) or a local backend
-        /// (`rust:inmem:` | `rust:git:<repo>` | `rust:issues:<directory>` | `rust:fs:<path>` | `rust:pg[:<conn>]`).
+        #[arg(value_name="NAME_OR_URI", conflicts_with_all=["show","clear"])]
         uri: Option<String>,
-        /// Print the remembered scope instead of setting one. (`bdp connect` with no argument
-        /// does the same — §1.)
-        #[arg(long)]
+        /// Inspect the directory connection or legacy saved connection.
+        #[arg(long, conflicts_with="clear")]
         show: bool,
-        /// Forget the remembered scope. §1 spells this `--clear`.
+        /// Compatibility spelling for disconnect.
         #[arg(long)]
         clear: bool,
     },
+    /// Remove this directory's connection without signing out.
+    Disconnect,
     /// Serve the `--scope` as a BDP service over HTTP.
     ///
     /// NOT in the CLI spec: §9 sketches a separate service binary (`bdpd serve`) so the client
@@ -630,11 +580,10 @@ impl std::error::Error for Faulted {}
 
 async fn run() -> Result<()> {
     let Some(cli) = dispatch::parse().await? else { return Ok(()) };
-    // `connect` must NOT open a store first: it decides what the target IS, and `--show`/`--clear`
-    // have to work even when the remembered scope is unreachable.
-    if let Cmd::Connect { uri, show, clear } = cli.cmd {
-        if cli.output_mode == Some(OutputMode::Jsonl) { anyhow::bail!("connect expects markdown or json") }
-        return run_connect(cli.output_mode.unwrap_or_default(), uri, show, clear).await;
+    match cli.cmd {
+        Cmd::Connect { uri, clear, .. } => return remotes::connect(cli.output_mode.unwrap_or_default(), uri, clear).await,
+        Cmd::Disconnect => return remotes::connect(cli.output_mode.unwrap_or_default(), None, true).await,
+        _ => {}
     }
     let usp = matches!(cli.cmd, Cmd::Serve{..}) && std::env::var_os("BDP_USP_FD").is_some();
     if usp && matches!(&cli.cmd, Cmd::Serve{stdio,bind,base_url,..} if *stdio || bind.is_some() || base_url.is_some()) {
@@ -870,7 +819,7 @@ async fn run_cmd<S: BdpScope>(scope: &S, cmd: Cmd, store: &str, selected: Option
     match cmd {
         // Both are handled in `main` before a store is opened; named rather than wildcarded so
         // that adding a variant fails to compile instead of falling into a catch-all.
-        Cmd::Service | Cmd::Types | Cmd::Operations | Cmd::Capabilities | Cmd::Connect { .. } | Cmd::Serve { .. } => {
+        Cmd::Service | Cmd::Types | Cmd::Operations | Cmd::Capabilities | Cmd::Connect { .. } | Cmd::Disconnect | Cmd::Serve { .. } => {
             unreachable!("handled before the store is opened")
         }
         Cmd::Show { reference, revision, read } => {

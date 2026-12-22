@@ -147,7 +147,8 @@ of scope it is: an HTTP(S) **service** by URL, or a **local backend** driven in-
 the scheme is the only thing that differs. Resolution order is
 
 ```
---scope <uri>  ›  $BDP_SCOPE  ›  the saved default (bdp connect <uri>)  ›  http://127.0.0.1:8787
+explicit scope or -R NAME  ›  BDP_REMOTE  ›  BDP_SCOPE  ›  directory connection
+  ›  legacy saved connection  ›  user fallback  ›  http://127.0.0.1:8787
 ```
 
 `--store <spelling>` is a **deprecated** alias for the local backends, kept for compatibility; it
@@ -172,23 +173,27 @@ Always read `bdp scope` first. It prints both levels: the per-primitive set unde
 scope-wide traits under `scope`. Those traits decide how every other answer must be read — whether
 refs come back pinned, and whether a retired id answers `410` or `404`.
 
-## `bdp connect` — stop retyping `--scope`
+## Directory connections and the user fallback
 
+```sh
+bdp remote add work https://bdp.example.com
+bdp connect work
+bdp list --limit 2
+bdp connect --show
+bdp disconnect
+bdp connect https://bdp.example.com
+bdp disconnect
+
+bdp remote default work
+bdp remote default
+bdp remote default --clear
 ```
-bdp connect https://bdp.example.com               # probe a service, then remember
-bdp connect rust:fs:/tmp/bdp                      # or a local backend
-bdp list --limit 2                                # no --scope needed
-bdp connect --show                                # what am I pointed at?
-bdp connect --clear                               # back to http://127.0.0.1:8787
-```
 
-`connect` **probes before remembering**, so a typo or a non-BDP URL fails once, here, instead of
-failing on every later command with an error that names the store rather than the mistake.
+Registration leaves your selection unchanged. A named connection uses that registration's login. A URL starts an independent anonymous connection, even if a name points to the same URL. You can log in to the connection with `bdp remote login` without naming a remote. Disconnect before switching between named and anonymous connections in the same directory. Disconnecting never calls logout.
 
-It remembers the **address only, never the advertisement**. `/sys/capabilities` is live
-per-deployment (core.lumen:1655), so capabilities are re-read on each command; caching them would
-mean enforcing yesterday's guarantees. The record lives at `$BDP_HOME/connection.json`, else
-`$XDG_CONFIG_HOME/bdp/`, else `~/.config/bdp/`. An explicit `--scope` always wins.
+The nearest directory connection applies down to the next Git or Beads workspace. `bdp disconnect` (also `bdp connect --clear`) removes only the current directory's selection. An inherited connection becomes visible again when you remove a nearer one. A broken selection fails the command. Use `-R NAME` or `--scope URI` to override it for one command.
+
+`bdp connect rust:fs:/tmp/bdp` also selects a local backend. Existing `connection.json` records remain a fallback ahead of the user default. New directory selections do not overwrite that record. Use `bdp remote default` to inspect the user fallback independently of the current directory.
 
 ## Direct primitives
 

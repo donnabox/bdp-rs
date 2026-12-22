@@ -1,9 +1,9 @@
 Usage: bdp [OPTIONS] <COMMAND> [ARGUMENTS]
 
 Personal remotes
-  bdp remote add NAME URI [--default user|directory]
+  bdp remote add NAME URI    Register without selecting
   bdp remote list | show NAME | remove NAME [--force]
-  bdp remote default [NAME] [--clear] [--for user|directory]
+  bdp remote default [NAME] [--clear]    User fallback
   bdp remote providers [NAME]
   bdp remote login [NAME...] [--all] [--provider ID] [--browser|--device|--with-token]
   bdp remote logout [NAME...] [--all] [--revoke]
@@ -12,8 +12,9 @@ Personal remotes
   bdp show //NAME/ID[@REV] ...
 
 Client commands
-  bdp connect URI        Remember a scope
+  bdp connect NAME|URI   Select a scope for this directory
   bdp connect --show     Show the current connection
+  bdp disconnect         Clear this directory’s selection
   bdp core --help        Browse direct primitives
   bdp serve --help       Serve a local scope over HTTP
   bdp call --help        Invoke an operation by address

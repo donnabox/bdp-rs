@@ -75,6 +75,20 @@ pub struct Registry {
     endpoints: BTreeMap<String, String>,
     default: Option<String>,
     directories: BTreeMap<PathBuf, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    anonymous: BTreeMap<PathBuf, Anonymous>,
+}
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Anonymous {
+    store: String,
+    stamp: String,
+    pins: discovery::Pins,
+    binding: Option<authn::Binding>,
+}
+enum Selection<'a> {
+    Named(&'a str),
+    Anonymous(&'a Anonymous),
 }
 fn path() -> Result<PathBuf> {
     let path = connection_path()?.with_file_name("remotes.json");
@@ -110,6 +124,25 @@ impl Registry {
         for (alias, binding) in &r.bindings {
             anyhow::ensure!(r.lookup(alias)? == binding.resource, "login target changed");
         }
+        for (dir, c) in &r.anonymous {
+            anyhow::ensure!(
+                dir.is_absolute() && !r.directories.contains_key(dir),
+                "ambiguous directory connection"
+            );
+            if let Some(uri) = c.store.strip_prefix("remote:") {
+                anyhow::ensure!(
+                    uri.starts_with("http")
+                        && endpoint(uri)? == uri
+                        && c.binding.as_ref().is_none_or(|b| b.resource == uri),
+                    "invalid anonymous service"
+                );
+            } else {
+                anyhow::ensure!(
+                    local_store(&c.store) && c.binding.is_none(),
+                    "invalid local connection"
+                );
+            }
+        }
         for alias in r.directories.values().chain(r.default.iter()) {
             r.lookup(alias)?;
         }
@@ -133,7 +166,7 @@ impl Registry {
             format!("{}:", uri.split(':').next().unwrap())
         };
         let mut v = json!({"name":name,"uri":public,"protocol":"bdp","userDefault":self.default.as_deref()==Some(name),
-            "directoryDefault":self.nearest()?.is_some_and(|(_,n)|n==name)});
+            "directoryDefault":matches!(self.nearest()?,Some((_,Selection::Named(n))) if n==name)});
         if let Some(pins) = self.pins.get(name) {
             if let Some(scope) = &pins.scope {
                 v["scope"] = json!(scope)
@@ -156,17 +189,28 @@ impl Registry {
         }
         Ok(())
     }
-    fn check_directory_edit(&self) -> Result<()> {
-        anyhow::ensure!(
-            read_connection().is_none() || self.directories.contains_key(&std::env::current_dir()?),
-            "unnamed connection in use, disconnect with bdp connect --clear first"
-        );
-        Ok(())
-    }
-    fn nearest(&self) -> Result<Option<(&PathBuf, &String)>> {
-        Ok(std::env::current_dir()?
-            .ancestors()
-            .find_map(|d| self.directories.get_key_value(d)))
+    fn nearest(&self) -> Result<Option<(PathBuf, Selection<'_>)>> {
+        if self.directories.is_empty() && self.anonymous.is_empty() {
+            return Ok(None);
+        }
+        for d in std::env::current_dir()?.ancestors() {
+            if let Some(n) = self.directories.get(d) {
+                return Ok(Some((d.to_owned(), Selection::Named(n))));
+            }
+            if let Some(c) = self.anonymous.get(d) {
+                return Ok(Some((d.to_owned(), Selection::Anonymous(c))));
+            }
+            // A connection at the workspace root applies inside it. Never cross
+            // the root to inherit a different project's connection.
+            for marker in [".git", ".beads"] {
+                match d.join(marker).symlink_metadata() {
+                    Ok(_) => return Ok(None),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(e.into()),
+                }
+            }
+        }
+        Ok(None)
     }
     fn ambient(&self) -> Result<Option<String>> {
         if let Ok(n) = std::env::var("BDP_REMOTE") {
@@ -177,12 +221,15 @@ impl Registry {
         if std::env::var("BDP_SCOPE").is_ok_and(|s| !s.trim().is_empty()) {
             return Ok(None);
         }
-        if !self.directories.is_empty() {
-            if let Some((_, n)) = self.nearest()? {
-                return Ok(Some(n.clone()));
-            }
+        match self.nearest()? {
+            Some((_, Selection::Named(n))) => Ok(Some(n.to_owned())),
+            Some((_, Selection::Anonymous(_))) => Ok(None),
+            None => Ok(if read_connection()?.is_some() {
+                None
+            } else {
+                self.default.clone()
+            }),
         }
-        Ok(self.default.clone().filter(|_| read_connection().is_none()))
     }
     async fn verify(&self, n: &str) -> Result<()> {
         if let Some(pins) = self.pins.get(n) {
@@ -199,6 +246,15 @@ impl Registry {
             None => match self.ambient()? {
                 Some(n) => n,
                 None => {
+                    if !std::env::var("BDP_SCOPE").is_ok_and(|s| !s.trim().is_empty()) {
+                        if let Some((_, Selection::Anonymous(c))) = self.nearest()? {
+                            if let Some(uri) = c.store.strip_prefix("remote:") {
+                                c.pins.verify(uri).await?;
+                                return Ok((Some(uri.into()), c.binding.clone()));
+                            }
+                            return Ok((Some(c.store.clone()), None));
+                        }
+                    }
                     if let Some(t) = self.connection_target()? {
                         if let Some(binding) = t.binding {
                             return Ok((Some(t.resource), Some(binding)));
@@ -223,13 +279,25 @@ impl Registry {
         if std::env::var("BDP_SCOPE").is_ok_and(|s| !s.trim().is_empty()) {
             return Ok(None);
         }
-        let Some(c) = read_connection() else {
+        if let Some((_, Selection::Anonymous(c))) = self.nearest()? {
+            return Ok(c.store.strip_prefix("remote:").map(|uri| LoginTarget {
+                name: None,
+                resource: uri.into(),
+                binding: c.binding.clone(),
+                stamp: Some(c.stamp.clone()),
+            }));
+        }
+        let Some(c) = read_connection()? else {
             return Ok(None);
         };
         let Some(uri) = c.store.strip_prefix("remote:") else {
             return Ok(None);
         };
-        let resource = endpoint(uri)?;
+        let resource = if uri.contains("://") {
+            endpoint(uri)?
+        } else {
+            endpoint(&format!("http://{uri}"))?
+        };
         let binding = self
             .connection
             .as_ref()
@@ -264,6 +332,144 @@ impl Registry {
     }
 }
 
+fn lock(location: &Path) -> Result<fs::File> {
+    fs::create_dir_all(location.parent().unwrap())?;
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(location.with_extension("lock"))?;
+    file.lock()?;
+    Ok(file)
+}
+fn local_store(store: &str) -> bool {
+    let backend = store.strip_prefix("rust:").unwrap_or(store);
+    ["inmem:", "git:", "fs:", "issues:", "pg:", "v0:"]
+        .iter()
+        .any(|prefix| backend.starts_with(prefix))
+}
+
+// Resolve relative paths once so a descendant never opens a different store.
+fn absolute_store(store: String, dir: &Path) -> Result<String> {
+    let spec = store.strip_prefix("rust:").unwrap_or(&store);
+    let (kind, raw) = spec.split_once(':').context("invalid local store")?;
+    match kind {
+        "git" | "issues" | "fs" => {
+            let raw = match (kind, raw) {
+                ("git", "") => ".",
+                ("fs", "") => "bdp-store",
+                ("issues", "") => anyhow::bail!("issues requires a directory"),
+                _ => raw,
+            };
+            let path = dir.join(raw);
+            Ok(format!(
+                "rust:{kind}:{}",
+                path.to_str().context("non-UTF-8 store path")?
+            ))
+        }
+        "pg" if raw.to_ascii_lowercase().contains("password") || raw.contains('@') => {
+            anyhow::bail!("cannot remember database credentials")
+        }
+        "v0" => Ok(format!("rust:v0:{}", endpoint(raw)?)),
+        _ => Ok(store),
+    }
+}
+
+fn public_store(store: &str) -> &str {
+    let backend = store.strip_prefix("rust:").unwrap_or(store);
+    // Older connection files could contain inline database or URL credentials.
+    if backend.starts_with("pg:") {
+        "pg:"
+    } else if (backend.starts_with("remote:") || backend.starts_with("v0:"))
+        && store.contains(['@', '?', '#'])
+    {
+        "[private endpoint]"
+    } else {
+        store
+    }
+}
+
+pub async fn connect(mode: OutputMode, target: Option<String>, clear: bool) -> Result<()> {
+    anyhow::ensure!(
+        mode != OutputMode::Jsonl,
+        "connect expects markdown or json"
+    );
+    let location = path()?;
+    let write = clear || target.is_some();
+    let _lock = write.then(|| lock(&location)).transpose()?;
+    let mut r = Registry::load()?;
+    let dir = std::env::current_dir()?;
+    if clear {
+        r.directories.remove(&dir);
+        r.anonymous.remove(&dir);
+    } else if let Some(text) = target {
+        if !text.contains(':') {
+            r.lookup(&text)?;
+            r.verify(&text).await?;
+            anyhow::ensure!(
+                !r.anonymous.contains_key(&dir),
+                "run bdp disconnect before selecting a name"
+            );
+            r.directories.insert(dir.clone(), text);
+        } else {
+            anyhow::ensure!(
+                !r.directories.contains_key(&dir),
+                "run bdp disconnect before attaching a URL or local store"
+            );
+            let (store, pins) = if local_store(&text) {
+                let text = absolute_store(text, &dir)?;
+                open_store(&text)
+                    .await
+                    .map_err(|_| anyhow!("cannot open local scope"))?;
+                (text, discovery::Pins::default())
+            } else {
+                let raw = text.strip_prefix("remote:").unwrap_or(&text);
+                let uri = if raw.starts_with("https://") || raw.starts_with("http://") {
+                    endpoint(raw)?
+                } else if raw
+                    .rsplit_once(':')
+                    .is_some_and(|(_, port)| port.parse::<u16>().is_ok())
+                    && !raw.contains('/')
+                {
+                    endpoint(&format!("http://{raw}"))?
+                } else {
+                    anyhow::bail!("connect expects a registered name or HTTP(S) URL")
+                };
+                let info = discovery::public(&uri).await?;
+                (format!("remote:{uri}"), info.pins)
+            };
+            r.anonymous.insert(
+                dir.clone(),
+                Anonymous {
+                    store,
+                    stamp: now_utc(),
+                    pins,
+                    binding: None,
+                },
+            );
+        }
+    }
+    let value = match r.nearest()? {
+        Some((root, Selection::Named(n))) => json!({"name":n,"directory":root}),
+        Some((root, Selection::Anonymous(c))) => {
+            json!({"store":public_store(&c.store),"connectedAt":c.stamp,"directory":root})
+        }
+        None => match read_connection()? {
+            Some(c) => {
+                json!({"store":public_store(&c.store),"connectedAt":c.connected_at,"path":connection_path()?})
+            }
+            None => Value::Null,
+        },
+    };
+    if write {
+        r.save(&location)?;
+    }
+    if value.is_null() {
+        return ok_null();
+    }
+    print_value(mode, &value)
+}
+
 #[derive(Parser)]
 #[command(
     name = "bdp remote",
@@ -281,8 +487,6 @@ enum Command {
         name: String,
         #[arg(value_name = "URI")]
         url: String,
-        #[arg(long,value_parser=["user","directory"],num_args=0..=1,default_missing_value="user")]
-        default: Option<String>,
         #[arg(long,value_parser=["bdp"])]
         protocol: Option<String>,
     },
@@ -329,10 +533,6 @@ enum Command {
     },
     Default {
         name: Option<String>,
-        #[arg(long, hide = true, conflicts_with = "placement")]
-        local: bool,
-        #[arg(long="for",value_parser=["user","directory"])]
-        placement: Option<String>,
         #[arg(long, conflicts_with = "name")]
         clear: bool,
     },
@@ -425,18 +625,7 @@ pub async fn manage(words: Vec<String>, mode: OutputMode) -> Result<()> {
             }
     );
     let save_once = write && !matches!(cli.command, Command::Login { .. });
-    let _lock = if write {
-        fs::create_dir_all(location.parent().unwrap())?;
-        let f = fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(location.with_extension("lock"))?;
-        f.lock()?;
-        Some(f)
-    } else {
-        None
-    };
+    let _lock = write.then(|| lock(&location)).transpose()?;
     let mut r = Registry::load()?;
     let mut failed = false;
     let value = match cli.command {
@@ -505,7 +694,12 @@ pub async fn manage(words: Vec<String>, mode: OutputMode) -> Result<()> {
                                         && current.resource == target.resource,
                                     "connection changed, login unbound"
                                 );
-                                r.connection = Some((target.stamp.unwrap(), binding));
+                                if let Some((dir, Selection::Anonymous(c))) = r.nearest()? {
+                                    c.pins.verify(&target.resource).await?;
+                                    r.anonymous.get_mut(&dir).unwrap().binding = Some(binding);
+                                } else {
+                                    r.connection = Some((target.stamp.unwrap(), binding));
+                                }
                             }
                             r.save(&location)?;
                             rows.push(row);
@@ -585,9 +779,7 @@ pub async fn manage(words: Vec<String>, mode: OutputMode) -> Result<()> {
                 .collect::<Result<_>>()?,
         ),
         Command::Show { name } => r.entry(&name)?,
-        Command::Add {
-            name, url, default, ..
-        } => {
+        Command::Add { name, url, .. } => {
             r.free(&name)?;
             let url = endpoint(&url)?;
             if url.starts_with("http") {
@@ -595,14 +787,6 @@ pub async fn manage(words: Vec<String>, mode: OutputMode) -> Result<()> {
                 r.pins.insert(name.clone(), info.pins);
             }
             r.endpoints.insert(name.clone(), url);
-            match default.as_deref() {
-                Some("user") => r.default = Some(name.clone()),
-                Some("directory") => {
-                    r.check_directory_edit()?;
-                    r.directories.insert(std::env::current_dir()?, name.clone());
-                }
-                _ => {}
-            }
             r.entry(&name)?
         }
         Command::Rename { old, new } => {
@@ -652,38 +836,17 @@ pub async fn manage(words: Vec<String>, mode: OutputMode) -> Result<()> {
             r.endpoints.remove(&name);
             json!({"name":name,"userDefault":user,"directories":directories})
         }
-        Command::Default {
-            name,
-            local,
-            placement,
-            clear,
-        } => {
+        Command::Default { name, clear } => {
             if let Some(n) = &name {
                 r.lookup(n)?;
             }
-            if local || placement.as_deref() == Some("directory") {
-                let dir = std::env::current_dir()?;
-                if name.is_some() || clear {
-                    r.check_directory_edit()?;
-                }
-                if let Some(n) = name {
-                    r.directories.insert(dir.clone(), n);
-                } else if clear {
-                    r.directories.remove(&dir);
-                }
-                r.directories.get(&dir).map_or(
-                    json!({"placement":"directory"}),
-                    |n| json!({"placement":"directory","name":n}),
-                )
-            } else {
-                if clear || name.is_some() {
-                    r.default = name
-                }
-                r.default.as_ref().map_or(
-                    json!({"placement":"user"}),
-                    |n| json!({"placement":"user","name":n}),
-                )
+            if clear || name.is_some() {
+                r.default = name
             }
+            r.default.as_ref().map_or(
+                json!({"placement":"user"}),
+                |n| json!({"placement":"user","name":n}),
+            )
         }
     };
     if save_once {
