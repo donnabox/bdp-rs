@@ -416,6 +416,9 @@ enum Cmd {
     Call {
         /// The operation's path.
         operation: String,
+        /// Encode arguments as legacy name/value rows for this Call only. No fallback or retry.
+        #[arg(long)]
+        legacy_array: bool,
         /// One text argument, `name=value`. The value is always sent as a string.
         #[arg(long = "arg")]
         args: Vec<String>,
@@ -1103,8 +1106,15 @@ async fn run_cmd<S: BdpScope>(scope: &S, cmd: Cmd, store: &str, selected: Option
             print_read(&out, mode)?;
             Ok(())
         }
-        Cmd::Call { operation, args, json_args, principal, idempotency_key } => {
-            let arguments = call_arguments(&args, &json_args)?;
+        Cmd::Call { operation, args, json_args, principal, idempotency_key, legacy_array } => {
+            let args = call_arguments(&args, &json_args)?;
+            let arguments = if legacy_array {
+                serde_json::Value::Array(args.into_iter().map(|(name, value)| {
+                    serde_json::json!({"name":name,"value":value})
+                }).collect())
+            } else {
+                serde_json::Value::Object(args)
+            };
             let key = idempotency_key.or_else(|| auto_key.then(new_idempotency_key));
             // Shaped from core.lumen#Request's declared members, and exercised end-to-end by the
             // `EchoScope`, which echoes the exact `Request` the binding delivered (tests/call.rs).

@@ -189,3 +189,84 @@ fn changes_accepts_an_exclusive_ordinal_and_refuses_zero_limits() {
         assert!(!bdp(&h, &[op]).status.success());
     }
 }
+
+#[test]
+fn legacy_array_is_opt_in_and_an_error_never_retries() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/v-bdp", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        let mut requests = Vec::new();
+        for _ in 0..4 {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut input = BufReader::new(&stream);
+            let mut line = String::new();
+            input.read_line(&mut line).unwrap();
+            let post = line.starts_with("POST /v-bdp/sys/packages/asbuilt/createIssue/-/call ");
+            assert!(post || line.starts_with("GET /v-bdp/sys/capabilities "));
+            let mut len = 0;
+            loop {
+                line.clear();
+                assert!(input.read_line(&mut line).unwrap() > 0);
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some(v) = line.to_lowercase().strip_prefix("content-length:") {
+                    len = v.trim().parse().unwrap();
+                }
+            }
+            let (status, body) = if post {
+                let mut body = vec![0; len];
+                input.read_exact(&mut body).unwrap();
+                requests.push(serde_json::from_slice::<Value>(&body).unwrap());
+                (
+                    "400 Bad Request",
+                    json!({"type":"about:blank","retry":"never","title":"Bad Request","status":400,"code":"malformed-request","detail":"refused"}),
+                )
+            } else {
+                (
+                    "200 OK",
+                    json!({"id":{"id":"sys/capabilities"},"type":"capabilities","body":{"core":{"call":{}},"scope":{"revisionModel":"unversioned","idModel":"reusable","storageClasses":[]}}}),
+                )
+            };
+            write!(stream,"HTTP/1.1 {status}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",body.to_string().len()).unwrap();
+        }
+        requests
+    });
+    let h = home("legacy-array");
+    for legacy in [false, true] {
+        let mut args = vec![
+            "--scope",
+            &url,
+            "call",
+            "sys/packages/asbuilt/createIssue",
+            "--arg",
+            "title=from-Rust",
+            "--arg-json",
+            "priority=2",
+            "--idempotency-key",
+            "once",
+        ];
+        if legacy {
+            args.push("--legacy-array");
+        }
+        let o = bdp(&h, &args);
+        assert_eq!(
+            o.status.code(),
+            Some(4),
+            "{}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+    }
+    let requests = server.join().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(
+        requests[0]["arguments"],
+        json!({"title":"from-Rust","priority":2})
+    );
+    assert_eq!(
+        requests[1]["arguments"],
+        json!([{"name":"priority","value":2},{"name":"title","value":"from-Rust"}])
+    );
+    assert_eq!(requests[1]["idempotencyKey"], "once");
+}
