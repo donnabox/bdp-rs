@@ -150,6 +150,8 @@ impl Param {
             Some("ResourceRef") if !raw.trim_start().starts_with('{') && !raw.is_empty() => Ok(json!({"id":raw})),
             Some("PathString" | "Rev") if !raw.starts_with('"') => Ok(json!(raw)),
             Some("FieldPath") => Ok(field_path(raw)),
+            Some("[ResourceRef]") if !raw.trim_start().starts_with('[') =>
+                convert_list(raw, flag, |id| convert(&json!({"kind":"ref"}), id, flag)),
             Some("[FieldPath]") => convert_list(raw, flag, |s| Ok(field_path(s))),
             Some("[SortKey]") => convert_list(raw, flag, |s| sort_key(s, flag)),
             _ => convert(&self.ty, raw, flag),
@@ -972,7 +974,13 @@ impl Catalog {
             let stdin_ok = p.hints.pointer("/source/stdin") == Some(&Value::Bool(true));
             // A positional value is one element, never a comma list (asdesired "Array arguments at
             // the CLI", bdp#871 56a64765): `close "a,b"` is the one ref `a,b`. Only flags split.
-            let v = if is_array(&p.ty) && last {
+            let ref_list = p.lumen_type.as_deref() == Some("[ResourceRef]");
+            let v = if ref_list {
+                let count = if last { queue.len() } else { 1 };
+                let refs = queue.drain(..count).map(|id| convert(&json!({"kind":"ref"}), &id, &p.name))
+                    .collect::<Result<Vec<_>,_>>()?;
+                Value::Array(refs)
+            } else if is_array(&p.ty) && last {
                 let vals: Vec<String> = queue.drain(..).collect();
                 convert_each(&p.ty, &vals, &format!("<{}>", dashed(&p.name)))?
             } else {
@@ -1790,6 +1798,16 @@ mod tests {
         assert!(!help.contains("(required)"));
         let help = c.surface_help(&argv("load --batch")).unwrap();
         assert!(help.contains("bdp asdesired load --batch") && help.contains("(required)"));
+    }
+
+    #[test]
+    fn lumen_reference_lists_combine_positional_and_repeated_flags() {
+        let c = Catalog::from_members(&json!([
+            op("pkg/link", json!([{"name":"refs","type":{"kind":"json-type"},
+                "metadata":{"lumen":{"type":"[ResourceRef]"},"extern":{"cli":{"positional":0,"flag":"refs"}}}}]), Value::Null)
+        ])).unwrap();
+        let call = c.parse(&argv("link a b --refs c,d --refs //there/e@r")).unwrap();
+        assert_eq!(call.arguments["refs"], json!([{"id":"a"},{"id":"b"},{"id":"c"},{"id":"d"},{"id":"//there/e@r"}]));
     }
 
     #[test]

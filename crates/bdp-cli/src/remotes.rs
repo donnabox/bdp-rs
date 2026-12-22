@@ -911,33 +911,55 @@ pub fn qualify(member: &Value, arguments: &mut serde_json::Map<String, Value>) -
         let Some(v) = d["name"].as_str().and_then(|key| arguments.get_mut(key)) else {
             continue;
         };
-        let reference_kind = match d["type"]["kind"].as_str() {
-            Some("ref") => Some("ResourceRef"),
-            Some("array" | "set") if d["type"]["element"]["kind"] == "ref" => Some("[ResourceRef]"),
-            _ => d.pointer("/metadata/lumen/type").and_then(Value::as_str),
-        };
-        let refs: &mut [Value] = match reference_kind {
-            Some("ResourceRef") => std::slice::from_mut(v),
-            Some("[ResourceRef]") => {
-                if let Some(a) = v.as_array_mut() {
-                    a
-                } else {
-                    continue;
-                }
-            }
-            _ => continue,
+        let ty = &d["type"];
+        let lumen = d
+            .pointer("/metadata/lumen/type")
+            .and_then(Value::as_str)
+            .map(|t| t.split_whitespace().collect::<String>());
+        let list = matches!(ty["kind"].as_str(), Some("array" | "set"))
+            && ty["element"]["kind"] == "ref"
+            || lumen.as_deref() == Some("[ResourceRef]");
+        if !list && ty["kind"] != "ref" && lumen.as_deref() != Some("ResourceRef") {
+            continue;
+        }
+        let element = if list { &ty["element"] } else { ty };
+        let refs: &mut [Value] = if list {
+            v.as_array_mut()
+                .ok_or_else(|| Refusal("expected a resource reference collection".into()))?
+        } else {
+            std::slice::from_mut(v)
         };
         for obj in refs {
-            let Some(id) = obj["id"].as_str() else {
-                continue;
-            };
-            if !id.starts_with("//") && !id.contains('@') {
-                continue;
-            }
-            if obj.as_object().is_none_or(|o| o.len() != 1) {
+            let id = obj["id"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| Refusal("expected a resource reference".into()))?;
+            let shorthand = id.starts_with("//") || id.contains('@');
+            if shorthand && obj.as_object().is_none_or(|o| o.len() != 1) {
                 return Err(Refusal("conflicting resource reference components".into()).into());
             }
-            let (alias, mut r) = reference(id)?;
+            let (alias, mut r) = if shorthand {
+                reference(id)?
+            } else {
+                (
+                    None,
+                    serde_json::from_value::<wire::WireResourceId>(obj.clone())
+                        .map_err(|_| Refusal("invalid resource reference".into()))?,
+                )
+            };
+            if (ty["localOnly"] == true || element["localOnly"] == true)
+                && (alias.is_some() || r.scope.is_some())
+            {
+                return Err(Refusal("expected a local reference".into()).into());
+            }
+            if (ty["pinned"] == true || element["pinned"] == true)
+                && r.rev.as_deref().is_none_or(str::is_empty)
+            {
+                return Err(Refusal("expected a pinned reference".into()).into());
+            }
+            if !shorthand {
+                continue;
+            }
             if let Some(alias) = alias {
                 let registry = Registry::load()?;
                 let url = registry.lookup(alias)?;
@@ -950,6 +972,12 @@ pub fn qualify(member: &Value, arguments: &mut serde_json::Map<String, Value>) -
                 r.scope = Some(url.into())
             }
             *obj = serde_json::to_value(r)?;
+        }
+        if list && ty["kind"] == "set" {
+            let mut seen = std::collections::HashSet::new();
+            v.as_array_mut()
+                .unwrap()
+                .retain(|item| seen.insert(item.clone()));
         }
     }
     Ok(())
@@ -1133,6 +1161,28 @@ mod tests {
             "//west/a@b/c",
         ] {
             assert!(reference(raw).is_err())
+        }
+    }
+    #[test]
+    fn constrained_references_and_set_uniqueness() {
+        let member = json!({"body":{"signature":{"parameters":[
+          {"name":"links","type":{"kind":"set","element":{"kind":"ref","pinned":true}}},
+          {"name":"parent","type":{"kind":"ref","localOnly":true}}
+        ]}}});
+        let mut good = json!({"links":[{"id":"a@r1"},{"id":"a","rev":"r1"},{"id":"b@r2"}]});
+        qualify(&member, good.as_object_mut().unwrap()).unwrap();
+        assert_eq!(
+            good["links"],
+            json!([{"id":"a","rev":"r1"},{"id":"b","rev":"r2"}])
+        );
+        for mut invalid in [
+            json!({"links":[{"id":"a@current"}]}),
+            json!({"links":[{"id":"a"}]}),
+            json!({"links":[{"id":"a@r","rev":"r"}]}),
+            json!({"links":["doc"]}),
+            json!({"parent":{"scope":"https://remote.invalid","id":"a"}}),
+        ] {
+            assert!(qualify(&member, invalid.as_object_mut().unwrap()).is_err());
         }
     }
     #[test]
