@@ -72,6 +72,8 @@ pub struct Registry {
     bindings: BTreeMap<String, authn::Binding>,
     #[serde(default)]
     pins: BTreeMap<String, discovery::Pins>,
+    #[serde(default)]
+    generations: BTreeMap<String, String>,
     endpoints: BTreeMap<String, String>,
     default: Option<String>,
     directories: BTreeMap<PathBuf, String>,
@@ -165,8 +167,11 @@ impl Registry {
         } else {
             format!("{}:", uri.split(':').next().unwrap())
         };
-        let mut v = json!({"name":name,"uri":public,"protocol":"bdp","userDefault":self.default.as_deref()==Some(name),
+        let mut v = json!({"name":name,"uri":public,"userDefault":self.default.as_deref()==Some(name),
             "directoryDefault":matches!(self.nearest()?,Some((_,Selection::Named(n))) if n==name)});
+        if !uri.starts_with("http") || self.pins.contains_key(name) {
+            v["protocol"] = json!("bdp");
+        }
         if let Some(pins) = self.pins.get(name) {
             if let Some(scope) = &pins.scope {
                 v["scope"] = json!(scope)
@@ -231,9 +236,40 @@ impl Registry {
             }),
         }
     }
-    async fn verify(&self, n: &str) -> Result<()> {
+    // The registry snapshot used for anonymous discovery must still describe
+    // this registration before any pin or login can be committed.
+    fn unchanged(&self, current: &Self, n: &str) -> Result<()> {
+        anyhow::ensure!(
+            self.lookup(n)? == current.lookup(n)?
+                && self.generations.get(n) == current.generations.get(n)
+                && self.bindings.get(n) == current.bindings.get(n)
+                && self.pins.get(n) == current.pins.get(n),
+            "remote changed during verification"
+        );
+        Ok(())
+    }
+    async fn observe(&self, n: &str) -> Result<Option<discovery::Discovery>> {
+        let url = self.lookup(n)?;
+        if !url.starts_with("http") {
+            return Ok(None);
+        }
+        let info = discovery::public(url).await?;
         if let Some(pins) = self.pins.get(n) {
-            pins.verify(self.lookup(n)?).await?;
+            pins.check(&info.pins)?;
+        }
+        Ok(Some(info))
+    }
+    async fn verify(&self, n: &str) -> Result<()> {
+        let Some(info) = self.observe(n).await? else {
+            return Ok(());
+        };
+        if self.pins.get(n) != Some(&info.pins) {
+            let location = path()?;
+            let _lock = lock(&location)?;
+            let mut current = Self::load()?;
+            self.unchanged(&current, n)?;
+            current.pins.insert(n.into(), info.pins);
+            current.save(&location)?;
         }
         Ok(())
     }
@@ -405,7 +441,9 @@ pub async fn connect(mode: OutputMode, target: Option<String>, clear: bool) -> R
     } else if let Some(text) = target {
         if !text.contains(':') {
             r.lookup(&text)?;
-            r.verify(&text).await?;
+            if let Some(info) = r.observe(&text).await? {
+                r.pins.insert(text.clone(), info.pins);
+            }
             anyhow::ensure!(
                 !r.anonymous.contains_key(&dir),
                 "run bdp disconnect before selecting a name"
@@ -625,19 +663,14 @@ pub async fn manage(words: Vec<String>, mode: OutputMode) -> Result<()> {
             }
     );
     let save_once = write && !matches!(cli.command, Command::Login { .. });
-    let _lock = write.then(|| lock(&location)).transpose()?;
+    let _lock = save_once.then(|| lock(&location)).transpose()?;
     let mut r = Registry::load()?;
     let mut failed = false;
     let value = match cli.command {
         Command::Providers { name } => {
             let name = name.context("missing name")?;
             let resource = r.lookup(&name)?;
-            r.verify(&name).await?;
-            let info = if resource.starts_with("http") {
-                Some(discovery::public(resource).await?)
-            } else {
-                None
-            };
+            let info = r.observe(&name).await?;
             authn::catalog(Some(resource), info.and_then(|d| d.issuers))?
         }
         Command::Login {
@@ -669,39 +702,49 @@ pub async fn manage(words: Vec<String>, mode: OutputMode) -> Result<()> {
             for target in targets.resolve(&r)? {
                 let saved = target.binding.as_ref().map(|b| b.provider.as_str());
                 let plan = authn::choose(&target.resource, provider.as_deref().or(saved), method)?;
-                if let Some(n) = &target.name {
-                    r.verify(n).await?;
-                }
+                let observed = match &target.name {
+                    Some(n) => r.observe(n).await?.map(|info| info.pins),
+                    None => None,
+                };
                 plan.verify_issuer().await?;
-                plans.push((target, plan));
+                plans.push((target, plan, observed));
             }
             let mut rows = vec![];
             let mut cancelled = false;
-            for (target, plan) in plans {
+            for (target, plan, observed) in plans {
                 if !cancelled {
                     match plan.login().await {
                         Ok(binding) => {
                             let row = target.row(json!({"provider":binding.provider}));
+                            if let (Some(n), Some(pins)) = (&target.name, &observed) {
+                                pins.verify(r.lookup(n)?).await?;
+                            }
+                            let _guard = lock(&location)?;
+                            let mut fresh = Registry::load()?;
                             if let Some(n) = &target.name {
-                                r.verify(n).await?;
-                                r.bindings.insert(n.clone(), binding);
+                                r.unchanged(&fresh, n)?;
+                                if let Some(pins) = observed {
+                                    fresh.pins.insert(n.clone(), pins);
+                                }
+                                fresh.bindings.insert(n.clone(), binding);
                             } else {
-                                let current = r
+                                let current = fresh
                                     .connection_target()?
                                     .context("connection removed, login unbound")?;
                                 anyhow::ensure!(
                                     current.stamp == target.stamp
-                                        && current.resource == target.resource,
+                                        && current.resource == target.resource
+                                        && current.binding == target.binding,
                                     "connection changed, login unbound"
                                 );
-                                if let Some((dir, Selection::Anonymous(c))) = r.nearest()? {
+                                if let Some((dir, Selection::Anonymous(c))) = fresh.nearest()? {
                                     c.pins.verify(&target.resource).await?;
-                                    r.anonymous.get_mut(&dir).unwrap().binding = Some(binding);
+                                    fresh.anonymous.get_mut(&dir).unwrap().binding = Some(binding);
                                 } else {
-                                    r.connection = Some((target.stamp.unwrap(), binding));
+                                    fresh.connection = Some((target.stamp.unwrap(), binding));
                                 }
                             }
-                            r.save(&location)?;
+                            fresh.save(&location)?;
                             rows.push(row);
                             continue;
                         }
@@ -782,10 +825,7 @@ pub async fn manage(words: Vec<String>, mode: OutputMode) -> Result<()> {
         Command::Add { name, url, .. } => {
             r.free(&name)?;
             let url = endpoint(&url)?;
-            if url.starts_with("http") {
-                let info = discovery::public(&url).await?;
-                r.pins.insert(name.clone(), info.pins);
-            }
+            r.generations.insert(name.clone(), new_idempotency_key());
             r.endpoints.insert(name.clone(), url);
             r.entry(&name)?
         }
@@ -794,6 +834,9 @@ pub async fn manage(words: Vec<String>, mode: OutputMode) -> Result<()> {
             r.lookup(&old)?;
             if let Some(b) = r.bindings.remove(&old) {
                 r.bindings.insert(new.clone(), b);
+            }
+            if let Some(generation) = r.generations.remove(&old) {
+                r.generations.insert(new.clone(), generation);
             }
             if let Some(pins) = r.pins.remove(&old) {
                 r.pins.insert(new.clone(), pins);
@@ -831,6 +874,7 @@ pub async fn manage(words: Vec<String>, mode: OutputMode) -> Result<()> {
                 r.default = None
             }
             r.directories.retain(|_, v| v != &name);
+            r.generations.remove(&name);
             r.pins.remove(&name);
             r.bindings.remove(&name);
             r.endpoints.remove(&name);
@@ -1054,10 +1098,14 @@ pub async fn mixed(
     } else {
         (scope.clone(), None)
     };
+    let registry = Registry::load()?;
+    let mut verified = std::collections::BTreeSet::new();
     let mut plan = Vec::new();
     for (alias, r) in operands {
         let dest = if let Some(n) = alias {
-            registry.verify(n).await?;
+            if verified.insert(n) {
+                registry.verify(n).await?;
+            }
             Destination::resolve(&Some(registry.lookup(n)?.into()), &None)?
         } else {
             Destination::resolve(&fallback, store)?

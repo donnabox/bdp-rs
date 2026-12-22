@@ -64,14 +64,17 @@ pub async fn public(base: &str) -> Result<Discovery> {
     Ok(Discovery { pins, issuers })
 }
 impl Pins {
+    pub fn check(&self, current: &Self) -> Result<()> {
+        anyhow::ensure!(
+            (self.scope.is_none() || self.scope == current.scope)
+                && (self.project_id.is_none() || self.project_id == current.project_id),
+            "remote identity changed, remove and re-add explicitly"
+        );
+        Ok(())
+    }
     pub async fn verify(&self, resource: &str) -> Result<()> {
         if self != &Self::default() {
-            let current = public(resource).await?.pins;
-            anyhow::ensure!(
-                (self.scope.is_none() || self.scope == current.scope)
-                    && (self.project_id.is_none() || self.project_id == current.project_id),
-                "remote identity changed, remove and re-add explicitly"
-            );
+            self.check(&public(resource).await?.pins)?;
         }
         Ok(())
     }
