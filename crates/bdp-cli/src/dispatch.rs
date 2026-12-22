@@ -109,7 +109,7 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
             _ => {}
         }
     }
-    if words.iter().any(|w| w.starts_with("//"))
+    if words.iter().any(|w| w.starts_with("//") || w.starts_with("--target=//"))
         && (words.first().is_some_and(|w| w == "show") || words.get(2).is_some_and(|w| w == "show"))
     {
         if principal.is_some() {
@@ -119,6 +119,55 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
             return Ok(None);
         }
     }
+    let explicit = scope.is_some() || store.is_some();
+    if matches!(words.as_slice(), [core, verb, ..] if core=="core" && matches!(verb.as_str(),"update"|"delete"|"show"))
+        && words.iter().any(|w| w.starts_with("//"))
+    {
+        let mut argv = vec!["bdp core".into()];
+        if let Some(mode) = &output {
+            argv.push(format!("--output-mode={mode}").into());
+        }
+        argv.extend(words[1..].iter().map(std::ffi::OsString::from));
+        let Some(mut cli) = client(argv)? else {
+            return Ok(None);
+        };
+        let (id, pin) = match &mut cli.cmd {
+            Cmd::Show {
+                reference,
+                revision,
+                ..
+            } => (reference, Some(revision)),
+            Cmd::Update { id, .. } | Cmd::Delete { id, .. } => (id, None),
+            _ => unreachable!(),
+        };
+        if id.starts_with("//") {
+            let (alias, r) = remotes::reference(id)?;
+            if principal.is_some() || explicit || named.is_some() && named.as_deref() != alias {
+                return Err(Refusal("conflicting qualified target".into()).into());
+            }
+            match pin {
+                Some(revision) if revision.is_none() => *revision = r.rev,
+                _ if id.contains('@') => {
+                    return Err(Refusal("unsupported target revision".into()).into())
+                }
+                _ => {}
+            }
+            (cli.scope, cli.login) = remotes::Registry::load()?.select(alias).await?;
+            *id = r.id;
+            return Ok(Some(cli));
+        }
+    }
+    let route = write_target(&words)?;
+    if let Some((_, raw)) = &route {
+        let (alias, _) = remotes::reference(raw)?;
+        if explicit || named.is_some() && named.as_deref() != alias || raw.contains('@') {
+            return Err(
+                Refusal("conflicting qualified write or unsupported revision".into()).into(),
+            );
+        }
+        named = alias.map(str::to_owned);
+    }
+
     let mut login = None;
     if scope.is_none() && store.is_none() && (named.is_some() || connection_path().is_ok()) {
         (scope, login) = remotes::Registry::load()?.select(named.as_deref()).await?;
@@ -195,14 +244,66 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
         .map_err(|_| bdp_cli::project::Refusal("--output-mode expects markdown, json or jsonl".into()))?;
     let Backend::Remote(mut remote) = destination.open(login.as_ref()).await? else { unreachable!() };
     let invocation = Invocation {
-        raw, words, principal, mode, explicit_output: output.is_some(), target: destination.target,
+        raw, words, principal, mode, route, explicit_output: output.is_some(), target: destination.target,
         root, reflected, surface, child: destination.provider.is_some() || login.is_some(),
     };
     let result = project(&mut remote, invocation).await;
     finish_remote(remote, result).await
 }
 
+// Only Core target slots select a service. Confirm the interpretation against
+// the installed signature before dispatch, even if a service shadows the verb.
+fn write_target(words: &[String]) -> Result<Option<(String, String)>> {
+    let (verb, args) = match words {
+        [surface, core, v, args @ ..]
+            if matches!(surface.as_str(), "asdesired" | "reflected") && core == "core" =>
+        {
+            (v, args)
+        }
+        [v, args @ ..] => (v, args),
+        _ => return Ok(None),
+    };
+    if !matches!(verb.as_str(), "update" | "delete")
+        || !args
+            .iter()
+            .any(|s| s.starts_with("//") || s.starts_with("--target=//"))
+    {
+        return Ok(None);
+    }
+    let mut tokens = args.iter();
+    let mut targets = Vec::new();
+    while let Some(word) = tokens.next() {
+        match word.as_str() {
+            "--" => {
+                targets.extend(tokens.map(String::as_str));
+                break;
+            }
+            "--json" | "--upsert" | "--cascade" | "--dry-run" => {}
+            "--target" => targets.push(
+                tokens
+                    .next()
+                    .ok_or_else(|| Refusal("missing target".into()))?
+                    .as_str(),
+            ),
+            w if w.starts_with("--target=") => targets.push(&w[9..]),
+            w if w.starts_with("--") && w.contains('=') => {}
+            w if w.starts_with("--") => {
+                tokens.next();
+            }
+            w => targets.push(w),
+        }
+    }
+    if !targets.iter().any(|t| t.starts_with("//")) {
+        return Ok(None);
+    }
+    if targets.len() != 1 {
+        return Err(Refusal("expected one qualified write target".into()).into());
+    }
+    Ok(Some((verb.clone(), targets[0].to_owned())))
+}
+
 struct Invocation {
+    route: Option<(String,String)>,
     raw: Vec<std::ffi::OsString>,
     words: Vec<String>,
     principal: Option<String>,
@@ -216,7 +317,7 @@ struct Invocation {
 }
 
 async fn project(remote: &mut bdp_protocol::RemoteScope, invocation: Invocation) -> Result<Option<Cli>> {
-    let Invocation { raw, words, principal, mode, explicit_output, target, root, reflected, surface, child } = invocation;
+    let Invocation { raw, words, principal, mode, route, explicit_output, target, root, reflected, surface, child } = invocation;
     // Reflection can itself settle before the catalog parses the JSON flag.
     let discovery_mode = if !explicit_output && words.iter().take_while(|w| *w != "--").any(|w| w == "--json") {
         OutputMode::Json
@@ -309,7 +410,29 @@ async fn project(remote: &mut bdp_protocol::RemoteScope, invocation: Invocation)
         let mut arguments = call.arguments;
         let member = members.as_array().into_iter().flatten()
             .find(|m| m["id"]["id"] == call.address);
-        if let Some(m)=member {remotes::qualify(m,&mut arguments)?;}
+        if let Some((verb, raw)) = route {
+            if !member.is_some_and(|m| core_member(m, &verb))
+                || arguments.get("target") != Some(&json!({"id":raw}))
+            {
+                return Err(Refusal("qualified target does not match Core operation".into()).into());
+            }
+            arguments.insert(
+                "target".into(),
+                json!({"id":remotes::reference(&raw)?.1.id}),
+            );
+        } else if member.is_some_and(|m| core_member(m, "delete") || core_member(m, "update"))
+            && arguments.get("target").is_some_and(|t| {
+                t["id"]
+                    .as_str()
+                    .is_some_and(|id| id.starts_with("//") || id.contains('@'))
+            })
+        {
+            return Err(Refusal("unsupported Core write target".into()).into());
+        }
+        if let Some(m) = member {
+            remotes::qualify(m, &mut arguments)?;
+        }
+
         let core_show = member.is_some_and(core_show);
         if core_show {
             if arguments
@@ -475,9 +598,11 @@ mod success_tests {
     }
 }
 
-pub(super) fn core_show(m: &Value) -> bool {
+pub(super) fn core_show(m: &Value) -> bool { core_member(m,"show") }
+
+fn core_member(m: &Value, verb:&str) -> bool {
     let body = &m["body"];
-    body["memberName"] == "show"
+    body["memberName"] == verb
         && body["packageAuthority"]["scope"] == "uri"
         && body["packageAuthority"]["id"] == "https://pkg.gastownhall.dev/core"
 }

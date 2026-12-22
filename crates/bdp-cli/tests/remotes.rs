@@ -465,3 +465,122 @@ fn simplified_help_has_no_placement_flags() {
     }
     h.run(&["disconnect", "--help"]);
 }
+
+#[test]
+fn qualified_writes_are_single_target_and_ignore_ambient_selection() {
+    let h = Home::new();
+    for name in ["west", "east"] {
+        let dir = h.0.join(name);
+        std::fs::create_dir(&dir).unwrap();
+        h.run(&[
+            "remote",
+            "add",
+            name,
+            &format!(
+                "pipe:'{BIN}' --scope 'rust:fs:{}' serve --rc7",
+                dir.display()
+            ),
+        ]);
+        h.run(&[
+            "-R",
+            name,
+            "create",
+            "--type",
+            "note",
+            "--requested-id",
+            r#"{"kind":"exact","value":"folder/doc"}"#,
+            "--body",
+            r#"{"title":"old"}"#,
+            "--json",
+        ]);
+    }
+    let read = |name: &str| {
+        let out = h
+            .cli()
+            .env("BDP_REMOTE", "absent")
+            .args(["show", &format!("//{name}/folder/doc"), "--json"])
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()["body"]["title"].clone()
+    };
+    let target = "//west/folder/doc";
+    let body = r#"{"kind":"replace","value":{"title":"edited"}}"#;
+    for args in [
+        &["-R", "east", "update", target, "--body", body][..],
+        &["delete", target, "//east/folder/doc"],
+        &["delete", "//west/folder/doc@missing"],
+        &[
+            "delete",
+            "--target=//west/folder/doc",
+            "--target=//east/folder/doc",
+        ],
+        &[
+            "update",
+            "--target",
+            "//east/folder/doc",
+            target,
+            "--body",
+            body,
+        ],
+        &["--scope", "rust:inmem:", "delete", target],
+    ] {
+        assert!(
+            !h.cli().args(args).output().unwrap().status.success(),
+            "{args:?}"
+        );
+    }
+    assert_eq!(read("west"), "old");
+    assert_eq!(read("east"), "old");
+    let out = h
+        .cli()
+        .env("BDP_REMOTE", "absent")
+        .args(["update", "--body", body, target, "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(read("west"), "edited");
+    assert_eq!(read("east"), "old");
+    h.run(&["remote", "default", "east"]);
+    let out = h.run(&[
+        "show",
+        "--target=//west/folder/doc",
+        "folder/doc",
+        target,
+        "--json",
+    ]);
+    let mixed: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(mixed[0]["body"]["title"], "edited");
+    assert_eq!(mixed[1]["body"]["title"], "old");
+    assert_eq!(mixed[2], mixed[0]);
+    assert!(!h
+        .cli()
+        .args(["core", "delete", target])
+        .output()
+        .unwrap()
+        .status
+        .success());
+    assert!(!h
+        .cli()
+        .args(["core", "delete", "//west/folder/doc@r1", "--force"])
+        .output()
+        .unwrap()
+        .status
+        .success());
+    assert!(String::from_utf8(h.run(&["show", target]).stdout)
+        .unwrap()
+        .contains("edited"));
+    h.run(&["delete", "--target=//west/folder/doc", "--json"]);
+    assert!(!h
+        .cli()
+        .args(["show", target, "--json"])
+        .output()
+        .unwrap()
+        .status
+        .success());
+    assert_eq!(read("east"), "old");
+}

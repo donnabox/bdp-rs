@@ -144,7 +144,7 @@ impl Registry {
             }
         }
         for alias in r.directories.values().chain(r.default.iter()) {
-            r.lookup(alias)?;
+            anyhow::ensure!(name_ok(alias), "invalid saved alias");
         }
         Ok(r)
     }
@@ -857,7 +857,7 @@ pub async fn manage(words: Vec<String>, mode: OutputMode) -> Result<()> {
     Ok(())
 }
 
-fn reference<'a>(text: &'a str) -> Result<(Option<&'a str>, wire::WireResourceId)> {
+pub(super) fn reference<'a>(text: &'a str) -> Result<(Option<&'a str>, wire::WireResourceId)> {
     let (alias, path) = match text.strip_prefix("//") {
         Some(s) => {
             let (alias, id) = s
@@ -870,9 +870,18 @@ fn reference<'a>(text: &'a str) -> Result<(Option<&'a str>, wire::WireResourceId
         }
         None => (None, text),
     };
+    let normalized = path.to_ascii_lowercase();
+    if path.chars().any(char::is_control)
+        || path.contains('\\')
+        || ["%2f", "%5c", "%40", "%2e", "%25"]
+            .iter()
+            .any(|sep| normalized.contains(sep))
+    {
+        return Err(Refusal("ambiguous resource path".into()).into());
+    }
     let (id, rev) = match path.split_once('@') {
         None => (path, None),
-        Some((_, r)) if r.is_empty() || r.contains('@') => {
+        Some((_, r)) if r.is_empty() || r.contains(['@', '/']) => {
             return Err(Refusal("expected one nonempty revision".into()).into())
         }
         Some((id, "current" | "unpinned")) => (id, None),
@@ -966,14 +975,29 @@ pub async fn mixed(
         }
         _ => return Ok(false),
     };
-    if !args.iter().any(|x| x.starts_with("//")) {
+    if !args
+        .iter()
+        .any(|x| x.starts_with("//") || x.starts_with("--target=//"))
+    {
         return Ok(false);
     }
     let mut mode = mode;
     let mut operands = vec![];
     let mut json_flag = false;
     let mut literal = false;
-    for word in args {
+    let mut args = args.iter();
+    while let Some(word) = args.next() {
+        if !literal && word == "--target" {
+            operands.push(reference(
+                args.next()
+                    .ok_or_else(|| Refusal("missing target".into()))?,
+            )?);
+            continue;
+        }
+        if let Some(id) = word.strip_prefix("--target=").filter(|_| !literal) {
+            operands.push(reference(id)?);
+            continue;
+        }
         if !literal && word == "--" {
             literal = true;
             continue;
@@ -1044,38 +1068,28 @@ pub async fn mixed(
             {
                 return Err(Refusal("selected scope does not project Core show".into()).into());
             }
-            remote.set_output_format(if mode == OutputMode::Markdown {
-                mode.format()
-            } else {
-                OutputMode::Json.format()
-            });
+            // Require the response identity even for human-readable output.
+            remote.set_output_format(OutputMode::Json.format());
             backends.insert(target, remote);
         }
         let remote = &backends[&target];
+        let v = remote
+            .show_document(r.clone(), None)
+            .await
+            .map_err(be)
+            .with_context(|| format!("show {} from {}", r.id, alias.unwrap_or("selected scope")))?;
+        if v["id"]["id"] != r.id || r.rev.is_some_and(|rev| v["id"]["rev"] != rev) {
+            anyhow::bail!("response does not match requested resource or revision")
+        }
         if mode == OutputMode::Markdown {
             let label = alias.unwrap_or("selected scope");
-            let bytes = remote
-                .show_markdown(r, None)
-                .await
-                .map_err(be)
-                .with_context(|| format!("show from {label}"))?;
-            let text = String::from_utf8(bytes)?;
+            let text = render_text(&v);
             blocks.push(if plural {
                 format!("## {label}\n\n{text}")
             } else {
                 text
             });
         } else {
-            let v = remote
-                .show_document(r.clone(), None)
-                .await
-                .map_err(be)
-                .with_context(|| {
-                    format!("show {} from {}", r.id, alias.unwrap_or("selected scope"))
-                })?;
-            if v["id"]["id"] != r.id || r.rev.is_some_and(|rev| v["id"]["rev"] != rev) {
-                anyhow::bail!("response does not match requested resource or revision")
-            }
             documents.push(v);
         }
     }
@@ -1114,6 +1128,9 @@ mod tests {
             "doc@",
             "doc@one@two",
             "//east/../foo",
+            "//west/a%2Fb",
+            "//west/a%40rev",
+            "//west/a@b/c",
         ] {
             assert!(reference(raw).is_err())
         }
