@@ -1,12 +1,16 @@
 """Fault injection on a private copy. Run with the same venv as check-authn.py."""
+import fcntl
 import json
 import os
 from pathlib import Path
+import pty
 import secrets
+import select
 import signal
 import subprocess
 import sys
 import tempfile
+import termios
 import time
 
 BDP = Path('target/debug/bdp').absolute()
@@ -19,6 +23,18 @@ HOOK = '''
         with (root/'cancelled').open('a') as f:
             print('cancel', file=f)
         return {}
+    if fault == 'late':
+        if op == 'login':
+            import datetime as dt
+            deadline = dt.datetime.now(dt.timezone.utc) + dt.timedelta(seconds=3)
+            return dict(kind='pending', flow='private-sentinel',
+                        verificationUri=issuer+'/verify', retryAfterSeconds=1,
+                        expiresAt=deadline.isoformat())
+        if op == 'continueLogin':
+            import time
+            time.sleep(3)
+            (root/'continued').touch()
+            return dict(kind='complete', account='late-account')
     if op == 'login':
         if fault == 'slow':
             (root/'started').write_text(str(os.getpid()))
@@ -43,7 +59,7 @@ def exercise(root, url, secret):
     fixture = root/'fixture.py'
     marker = 'def call(op, args):'
     fixture.write_text(FIXTURE.read_text().replace(marker, marker+HOOK))
-    subprocess.run([sys.executable, fixture, 'install', url], env=env, check=True)
+    subprocess.run([sys.executable, fixture, 'install', url], env=dict(env, TEST_ISSUER=url), check=True)
     mode = home/'mode'
     mode.write_text('ok')
 
@@ -68,6 +84,37 @@ def exercise(root, url, secret):
         cli(*login, fail=True, data=secret)
         assert registry.read_bytes() == prior
     assert (home/'cancelled').read_text() == 'cancel\n'
+    # Give the interaction a disposable controlling terminal. Keep both
+    # public streams separate so a leaked flow handle fails the test.
+    mode.write_text('late')
+    master, slave = pty.openpty()
+
+    def terminal():
+        os.setsid()
+        fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+
+    try:
+        late = subprocess.Popen([BDP, 'remote', 'login', 'test', '--provider', 'oauth',
+                                 '--device', '--json'], stdin=slave, preexec_fn=terminal,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+        try:
+            # Drain the private terminal before waiting for macOS to close it.
+            if select.select([master], [], [], 6)[0]:
+                os.read(master, 4096)
+            out, err = late.communicate(timeout=10)
+        finally:
+            if late.poll() is None:
+                late.kill()
+    finally:
+        os.close(slave)
+        os.close(master)
+    safe(out + err)
+    assert (home/'continued').exists(), 'did not reach continueLogin'
+    assert late.returncode > 0 and 'error' in json.loads(out)[0]
+    assert registry.read_bytes() == prior
+    mode.write_text('ok')
+    cli(*read)
+    print('PASS late continuation rejected and previous account still authorized')
     mode.write_text('malformed')
     cli(*read, fail=True)
     mode.write_text('invalid')

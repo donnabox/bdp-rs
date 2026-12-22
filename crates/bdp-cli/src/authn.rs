@@ -353,6 +353,7 @@ impl Plan {
                 return Err(Cancelled.into());
             }
         };
+        let mut deadline: Option<time::OffsetDateTime> = None;
         while step["kind"] == "pending" {
             let handle = step["flow"]
                 .as_str()
@@ -368,6 +369,9 @@ impl Plan {
                 &time::format_description::well_known::Rfc3339,
             )
             .map_err(|_| anyhow!("invalid expiry"))?;
+            // A continuation cannot extend the lifetime of the original flow.
+            let expiry = deadline.map_or(expiry, |prior| prior.min(expiry));
+            deadline = Some(expiry);
             if (expiry - time::OffsetDateTime::now_utc()).whole_seconds() <= wait as i64
                 || wait > 3600
             {
@@ -393,6 +397,9 @@ impl Plan {
                     return Err(Cancelled.into());
                 }
             };
+            // Polling may have started in time but finished after expiry.
+            // Reject even a successful reply before accepting the new account.
+            anyhow::ensure!(time::OffsetDateTime::now_utc() < expiry, "login expired");
         }
         anyhow::ensure!(step["kind"] == "complete", "login incomplete");
         let account = step["account"]
