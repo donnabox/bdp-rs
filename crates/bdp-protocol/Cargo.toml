@@ -29,12 +29,12 @@ bdp-jsonpatch = { path = "../bdp-jsonpatch" }
 bdp-primitives = { path = "../bdp-primitives" }
 bytes = "1"
 http-body-util = "0.1.5"
-hyper = { version = "1.13.0", default-features = false, features = ["server", "http1"] }
+hyper = { version = "1.13.0", default-features = false, features = ["server", "client", "http1", "http2"] }
 hyper-util = { version = "0.1.21", default-features = false, features = ["tokio"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "http2", "charset"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value", "float_roundtrip"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "io-std", "process", "sync", "time"] }
 url = "2.5.9"
 
 [features]
@@ -49,3 +49,6 @@ bdp-inmem = { path = "../bdp-inmem" }
 # The v0 bridge's fault table, so the fault census samples every Core code it can emit.
 bdp-v0 = { path = "../bdp-v0" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

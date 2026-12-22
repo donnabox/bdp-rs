@@ -1,8 +1,20 @@
 Usage: bdp [OPTIONS] <COMMAND> [ARGUMENTS]
 
+Personal remotes
+  bdp remote add NAME URI    Register without selecting
+  bdp remote list | show NAME | remove NAME [--force]
+  bdp remote default [NAME] [--clear]    User fallback
+  bdp remote providers [NAME]
+  bdp remote login [NAME...] [--all] [--provider ID] [--browser|--device|--with-token]
+  bdp remote logout [NAME...] [--all] [--revoke]
+  bdp remote whoami [NAME...] [--all]
+  bdp -R NAME COMMAND    Same as bdp remote NAME COMMAND
+  bdp show //NAME/ID[@REV] ...
+
 Client commands
-  bdp connect URI        Remember a scope
+  bdp connect NAME|URI   Select a scope for this directory
   bdp connect --show     Show the current connection
+  bdp disconnect         Clear this directory’s selection
   bdp core --help        Browse direct primitives
   bdp serve --help       Serve a local scope over HTTP
   bdp call --help        Invoke an operation by address
@@ -24,6 +36,8 @@ Connected HTTP scope
 
 Options
       --scope URI        Override the connection for one command
+                         stdio:/program args, pipe:/program args or uds:/socket
+                         pipe: and uds: currently require Unix. Quote the entire scope.
       --output-mode MODE markdown (default), json or jsonl (collections)
   -h, --help             Show this help offline
   -V, --version          Show the client version

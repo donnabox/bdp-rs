@@ -20,40 +20,79 @@ fn client(args: Vec<std::ffi::OsString>) -> Result<Option<Cli>> {
 /// reflect answers. Only client-owned global options are removed from those words.
 pub(super) async fn parse() -> Result<Option<Cli>> {
     let mut raw: Vec<_> = std::env::args_os().collect();
+    let mut named = None;
     let mut scope = None;
     let mut store = None;
     let mut output = None;
     let mut principal = None;
     let mut words = Vec::new();
     let mut args = raw.iter().enumerate().skip(1);
-    while let Some((i, arg)) = args.next() {
+    while let Some((_, arg)) = args.next() {
         let s = arg.to_str().context("command arguments must be UTF-8")?;
         if s == "--" {
             words.push(s.to_owned());
             for (_, rest) in args {
-                words.push(rest.to_str().context("operation arguments must be UTF-8")?.to_owned());
+                words.push(
+                    rest.to_str()
+                        .context("operation arguments must be UTF-8")?
+                        .to_owned(),
+                );
             }
             break;
         }
-        let (key, inline) = s.split_once('=').map_or((s, None), |(k,v)| (k,Some(v)));
-        if matches!(key, "--scope" | "--store" | "--output-mode" | "--principal") {
-            let value = inline.or_else(|| args.next()?.1.to_str().filter(|v| !v.starts_with('-')))
-                .filter(|s| !s.is_empty()).ok_or_else(|| Refusal(format!("{key} needs a value")))?;
-            let slot = match key { "--scope" => &mut scope, "--store" => &mut store, "--principal" => &mut principal, _ => &mut output };
-            if slot.replace(value.to_owned()).is_some() { return Err(Refusal(format!("duplicate {key}")).into()); }
+        let (key, inline) = s.split_once('=').map_or((s, None), |(k, v)| (k, Some(v)));
+        if matches!(
+            key,
+            "--remote" | "-R" | "--scope" | "--store" | "--output-mode" | "--principal"
+        ) {
+            let value = inline
+                .or_else(|| args.next()?.1.to_str().filter(|v| !v.starts_with('-')))
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| Refusal(format!("{key} needs a value")))?;
+            let slot = match key {
+                "-R" | "--remote" => &mut named,
+                "--scope" => &mut scope,
+                "--store" => &mut store,
+                "--principal" => &mut principal,
+                _ => &mut output,
+            };
+            if slot.replace(value.to_owned()).is_some() {
+                return Err(Refusal(format!("duplicate {key}")).into());
+            }
             continue;
         }
-        if words.is_empty() {
-            if matches!(s, "connect" | "serve" | "service" | "types" | "operations" | "capabilities" | "call" | "scope" | "changes") {
-                return client(raw);
-            }
-            if s == "core" {
-                raw.remove(i);
-                raw[0] = "bdp core".into();
-                return client(raw);
-            }
+        if words.is_empty() && matches!(s, "connect" | "disconnect" | "serve") {
+            return client(raw);
         }
         words.push(s.to_owned());
+    }
+    let requested_mode = || {
+        <OutputMode as clap::ValueEnum>::from_str(output.as_deref().unwrap_or("markdown"), false)
+            .map_err(|_| Refusal("expected markdown, json or jsonl".into()))
+    };
+    if words.first().is_some_and(|s| s == "remote") {
+        if named.is_some() || scope.is_some() || store.is_some() {
+            return Err(Refusal("conflicting remote selectors".into()).into());
+        }
+        if remotes::management(&words) {
+            if principal.is_some() {
+                return Err(Refusal("unsupported remote management flag".into()).into());
+            }
+            remotes::manage(words, requested_mode()?).await?;
+            return Ok(None);
+        }
+        words.remove(0);
+        named = Some(words.remove(0));
+    }
+    if named.is_some() {
+        if scope.is_some() || store.is_some() {
+            return Err(Refusal("conflicting remote selectors".into()).into());
+        }
+        if words.is_empty()
+            || matches!(words.as_slice(),[w] if matches!(w.as_str(),"help"|"-h"|"--help"))
+        {
+            words = vec!["reflected".into(), "--help".into()];
+        }
     }
     // Explicit root help must work even when the remembered service is down.
     // Bare bdp and reflected help still show the live catalog.
@@ -70,6 +109,66 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
             _ => {}
         }
     }
+    if words.iter().any(|w| w.starts_with("//"))
+        && (words.first().is_some_and(|w| w == "show") || words.get(2).is_some_and(|w| w == "show"))
+    {
+        if principal.is_some() {
+            return Err(Refusal("qualified show does not accept principal".into()).into());
+        }
+        if remotes::mixed(&words, &scope, &store, named.as_deref(), requested_mode()?).await? {
+            return Ok(None);
+        }
+    }
+    let mut login = None;
+    if scope.is_none() && store.is_none() && (named.is_some() || connection_path().is_ok()) {
+        (scope, login) = remotes::Registry::load()?.select(named.as_deref()).await?;
+    }
+    if matches!(words.first().map(String::as_str), Some("connect" | "disconnect" | "serve")) {
+        return Err(Refusal("remote selection cannot serve or connect".into()).into());
+    }
+    // Rebuild direct primitive argv with the resolved destination, keeping literal operands.
+    let direct = words.first().is_some_and(|s| {
+        matches!(
+            s.as_str(),
+            "core"
+                | "service"
+                | "types"
+                | "operations"
+                | "capabilities"
+                | "call"
+                | "scope"
+                | "changes"
+        )
+    });
+    if direct || matches!(words.first().map(String::as_str), Some("import" | "export")) {
+        raw.truncate(1);
+        for (key, v) in [
+            ("--scope", &scope),
+            ("--store", &store),
+            ("--output-mode", &output),
+        ] {
+            if let Some(value) = v {
+                raw.push(format!("{key}={value}").into());
+            }
+        }
+        if words[0] == "core" {
+            words.remove(0);
+            raw[0] = "bdp core".into();
+        }
+        let mut direct_words = words.clone();
+        if let Some(id) = &principal {
+            if direct_words.first().is_none_or(|w| w != "call") {
+                return Err(Refusal("--principal requires a Call".into()).into());
+            }
+            direct_words.insert(1, format!("--principal={id}"));
+        }
+        raw.extend(direct_words.into_iter().map(std::ffi::OsString::from));
+        if direct {
+            let mut parsed = client(raw)?;
+            if let Some(c) = &mut parsed { c.login = login; }
+            return Ok(parsed);
+        }
+    }
     // This is a client namespace only. Its children use the connected scope's
     // current reflection and never fall back to a similarly named built-in.
     let reflected = words.first().is_some_and(|w| w == "reflected");
@@ -77,24 +176,49 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
     if surface {
         words.remove(0);
     }
-    let target = resolve_target(&scope, &store);
-    if surface && !target.starts_with("remote:") {
+    let destination = Destination::resolve(&scope, &store)?;
+    if surface && !destination.target.starts_with("remote:") {
         let namespace = if reflected { "reflected" } else { "asdesired" };
         return Err(Refusal(format!("{namespace} requires an HTTP scope with reflection")).into());
     }
-    if !target.starts_with("remote:") {
-        return client(raw);
+    if !destination.target.starts_with("remote:") {
+        let mut parsed = client(raw)?;
+        if let Some(c) = &mut parsed { c.scope = scope; }
+        return Ok(parsed);
     }
     let root = words.is_empty() || matches!(words.as_slice(), [w] if matches!(w.as_str(), "help" | "-h" | "--help"));
-    if !surface && root && scope.is_none() && store.is_none() && read_connection().is_none()
+    if !surface && root && scope.is_none() && store.is_none() && read_connection()?.is_none()
         && std::env::var("BDP_SCOPE").unwrap_or_default().trim().is_empty() {
         return client(raw);
     }
     let mode = <OutputMode as clap::ValueEnum>::from_str(output.as_deref().unwrap_or("markdown"), false)
         .map_err(|_| bdp_cli::project::Refusal("--output-mode expects markdown, json or jsonl".into()))?;
-    let Backend::Remote(mut remote) = open_store(&target).await? else { unreachable!() };
+    let Backend::Remote(mut remote) = destination.open(login.as_ref()).await? else { unreachable!() };
+    let invocation = Invocation {
+        raw, words, principal, mode, explicit_output: output.is_some(), target: destination.target,
+        root, reflected, surface, child: destination.provider.is_some() || login.is_some(),
+    };
+    let result = project(&mut remote, invocation).await;
+    finish_remote(remote, result).await
+}
+
+struct Invocation {
+    raw: Vec<std::ffi::OsString>,
+    words: Vec<String>,
+    principal: Option<String>,
+    mode: OutputMode,
+    explicit_output: bool,
+    target: String,
+    root: bool,
+    reflected: bool,
+    surface: bool,
+    child: bool,
+}
+
+async fn project(remote: &mut bdp_protocol::RemoteScope, invocation: Invocation) -> Result<Option<Cli>> {
+    let Invocation { raw, words, principal, mode, explicit_output, target, root, reflected, surface, child } = invocation;
     // Reflection can itself settle before the catalog parses the JSON flag.
-    let discovery_mode = if output.is_none() && words.iter().take_while(|w| *w != "--").any(|w| w == "--json") {
+    let discovery_mode = if !explicit_output && words.iter().take_while(|w| *w != "--").any(|w| w == "--json") {
         OutputMode::Json
     } else { mode };
     let installed = remote.installed_members().await.map_err(be)?;
@@ -108,7 +232,7 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
         })
     });
     let members = if let Some(rows) = installed { rows } else {
-        let Some(members) = invoke(discovery_mode, None, &remote, bdp_protocol::reflect::REFLECT_OP, Default::default(), None, true).await? else {
+        let Some(members) = invoke(discovery_mode, None, remote, bdp_protocol::reflect::REFLECT_OP, Default::default(), None, true).await? else {
         return Ok(None);
         };
         members
@@ -123,6 +247,13 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
     // Import and export are facade operations when advertised. The direct
     // variants remain reachable through core even when the facade owns them.
     if !surface && matches!(words.first().map(String::as_str), Some("import" | "export")) && !catalog.has_command(&words[0]) {
+        // Direct import/export must continue on the already activated child.
+        if child {
+            if let Some(cli) = client(raw)? {
+                run_cmd(remote, cli.cmd, &target, cli.output_mode, !remote.accepts_unkeyed_calls()).await?;
+            }
+            return Ok(None);
+        }
         return client(raw);
     }
     let help = words.iter().take_while(|w| *w != "--").position(|w| w == "-h" || w == "--help");
@@ -156,34 +287,30 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
                 println!("  {name}");
             }
         }
-        println!("\nClient commands\n  reflected <command>    Browse the reflected command tree (bdp reflected --help)\n  asdesired <command>    Browse the reflected command tree (bdp asdesired --help)\n  connect  serve  scope  call  changes  service  capabilities  types  operations\n  core <command>         Direct primitives (bdp core --help)\n\nUse bdp <command> --help for flags.");
+        println!("\nClient commands\n  reflected <command>    Browse the reflected command tree (bdp reflected --help)\n  asdesired <command>    Browse the reflected command tree (bdp asdesired --help)\n  connect  disconnect  serve  scope  call  changes  service  capabilities  types  operations\n  core <command>         Direct primitives (bdp core --help)\n\nUse bdp <command> --help for flags.");
     } else if words[0] == "help" {
         println!("{}", catalog.help(&words[1..])?);
     } else if let Some(i) = help {
         println!("{}", catalog.help(&words[..i])?);
     } else {
         let call = catalog.parse(&words)?;
-        if call.json_output && output.is_some() && mode != OutputMode::Json {
+        if call.json_output && explicit_output && mode != OutputMode::Json {
             return Err(Refusal("--json conflicts with the selected --output-mode".into()).into());
         }
-        let mode = if call.json_output || (call.long_output && output.is_none()) { OutputMode::Json } else { mode };
+        let mode = if call.json_output || (call.long_output && !explicit_output) { OutputMode::Json } else { mode };
         // Parse before sending the query. Only the installed parameters go on the wire.
         #[cfg(bdp_lumen)]
         let eval = call.eval.as_deref().map(lumen_parse::parse_expression).transpose()
             .map_err(|e| Refusal(format!("--eval at byte {}: {}", e.at, e.msg)))?;
-        let selected = (output.is_some() || call.json_output).then(|| mode.format());
+        let selected = (explicit_output || call.json_output).then(|| mode.format());
         if let Some(format) = selected {
             remote.set_output_format(format);
         }
-        let arguments = call.arguments;
+        let mut arguments = call.arguments;
         let member = members.as_array().into_iter().flatten()
             .find(|m| m["id"]["id"] == call.address);
-        let core_show = member.is_some_and(|m| {
-            let body = &m["body"];
-            body["memberName"] == "show"
-                && body["packageAuthority"]["scope"] == "uri"
-                && body["packageAuthority"]["id"] == "https://pkg.gastownhall.dev/core"
-        });
+        if let Some(m)=member {remotes::qualify(m,&mut arguments)?;}
+        let core_show = member.is_some_and(core_show);
         if core_show {
             if arguments
                 .keys()
@@ -213,7 +340,7 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
         } else if let Some(value) = invoke(
             mode,
             selected,
-            &remote,
+            remote,
             &call.address,
             arguments,
             principal.as_deref(),
@@ -241,7 +368,7 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
 
     }
     if root || words[0] == "help" || help.is_some() {
-        println!("\nGlobal options\n  --scope <URI>\n  --principal <ID>       Acting principal for a projected call\n  --output-mode <markdown|json|jsonl>  (default markdown)");
+        println!("\nGlobal options\n  -R, --remote NAME\n  --scope <URI>\n  --principal <ID>       Acting principal for a projected call\n  --output-mode <markdown|json|jsonl>  (default markdown)");
     }
     Ok(None)
 }
@@ -346,4 +473,11 @@ mod success_tests {
         assert!(check_success(&ty(json!({"type":"boolean"})), &json!(false)).is_ok());
         assert!(check_success(&ty(json!({"$ref":"https://other.invalid/#/$defs/ShowResult"})), &json!(false)).is_ok());
     }
+}
+
+pub(super) fn core_show(m: &Value) -> bool {
+    let body = &m["body"];
+    body["memberName"] == "show"
+        && body["packageAuthority"]["scope"] == "uri"
+        && body["packageAuthority"]["id"] == "https://pkg.gastownhall.dev/core"
 }

@@ -66,3 +66,9 @@ pub mod testing;
 pub use bdp_primitives::BdpScope;
 pub use client::RemoteScope;
 pub use server::Server;
+
+mod stdio;
+pub use stdio::STDIO_BASE;
+
+#[cfg(unix)]
+pub mod usp;

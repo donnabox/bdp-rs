@@ -1,7 +1,12 @@
 //! Connected HTTP scopes project operation commands from reflection.
 //! `bdp core` and in-process stores use the direct primitive interface.
 
+mod authn;
+mod discovery;
 mod dispatch;
+mod destination;
+mod remotes;
+use destination::Destination;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -20,6 +25,9 @@ use bdp_protocol::wire;
 #[derive(Parser)]
 #[command(name = "bdp", about = "Connect to a BDP scope or run direct primitives")]
 struct Cli {
+    #[arg(skip)]
+    login: Option<authn::Binding>,
+    /// Use stdio:/program or, on Unix, pipe:/program or uds:/socket. Quote the whole scope with its arguments.
     /// The target scope, by URI. ONE flag for any scope: an HTTP(S) service by URL
     /// (`http(s)://host[/prefix]`), or a local backend driven in-process by the `rust:` scheme
     /// (`rust:inmem:` | `rust:git:<repo>` | `rust:issues:<directory>` | `rust:fs:<path>` | `rust:pg[:<conn>]`). The two are isomorphic — the same
@@ -76,16 +84,20 @@ struct Connection {
     connected_at: String,
 }
 
-fn read_connection() -> Option<Connection> {
-    let p = connection_path().ok()?;
-    let text = std::fs::read_to_string(p).ok()?;
-    serde_json::from_str(&text).ok()
+// Legacy personal fallback. An unreadable record must not select another service.
+fn read_connection() -> Result<Option<Connection>> {
+    let Ok(path) = connection_path() else { return Ok(None) };
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes).context("invalid legacy connection")?)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
 }
 
-/// Resolve the target, `bdp-cli.md` §1:
+/// Dispatch has already resolved named and directory choices into the scope flag.
 ///
 /// ```text
-/// --scope <uri>  ›  $BDP_SCOPE  ›  the saved default (bdp connect <uri>)  ›  http://127.0.0.1:8787
+/// --scope <uri>  ›  $BDP_SCOPE  ›  legacy saved connection  ›  http://127.0.0.1:8787
 /// ```
 ///
 /// `--store` sits AHEAD of all of it, as the more specific instruction ("drive exactly this
@@ -93,22 +105,22 @@ fn read_connection() -> Option<Connection> {
 /// SERVICE URL, not a local directory: the old default was `fs:./bdp-store`, which silently made
 /// every unconfigured invocation create a store in the working directory instead of talking to the
 /// scope the spec says to assume.
-fn resolve_target(scope_flag: &Option<String>, store_flag: &Option<String>) -> String {
+fn resolve_target(scope_flag: &Option<String>, store_flag: &Option<String>) -> Result<String> {
     if let Some(s) = store_flag {
-        return s.clone();
+        return Ok(s.clone());
     }
     if let Some(s) = scope_flag {
-        return store_spelling(s);
+        return Ok(store_spelling(s));
     }
     if let Ok(s) = std::env::var("BDP_SCOPE") {
         if !s.trim().is_empty() {
-            return store_spelling(s.trim());
+            return Ok(store_spelling(s.trim()));
         }
     }
-    if let Some(c) = read_connection() {
-        return c.store;
+    if let Some(c) = read_connection()? {
+        return Ok(c.store);
     }
-    store_spelling(DEFAULT_SCOPE)
+    Ok(store_spelling(DEFAULT_SCOPE))
 }
 
 /// §1's final fallback. A service URL, not a path.
@@ -132,63 +144,10 @@ fn store_spelling(target: &str) -> String {
     }
 }
 
-async fn run_connect(mode: OutputMode, url: Option<String>, show: bool, clear: bool) -> Result<()> {
-    let path = connection_path()?;
-    if clear {
-        match std::fs::remove_file(&path) {
-            Ok(()) => return print_value(mode, &format!("cleared; the scope now resolves to {DEFAULT_SCOPE}")),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return print_value(mode, &"no scope was remembered"),
-            Err(e) => return Err(e).with_context(|| format!("removing {}", path.display())),
-        }
-    }
-    if show || url.is_none() {
-        match read_connection() {
-            Some(c) => print_value(mode, &serde_json::json!({
-                "store": c.store, "connectedAt": c.connected_at, "path": path.display().to_string()
-            }))?,
-            None => return ok_null(),
-        }
-        return Ok(());
-    }
-    let target = url.expect("checked above");
-    let store = store_spelling(&target);
-    // PROBE BEFORE REMEMBERING. `open_store` on a `remote:` runs discovery, so a typo, a dead host
-    // or a URL that is not a BDP service fails right here with that error — rather than being
-    // written down and failing identically on every command afterwards.
-    let backend = open_store(&store)
-        .await
-        .with_context(|| format!("{target} does not answer as a BDP scope, so it was not remembered"))?;
-    let (ops, scope) = match &backend {
-        Backend::InMem(s) => (s.capabilities().len(), s.scope_capabilities()),
-        Backend::Git(s) => (s.capabilities().len(), s.scope_capabilities()),
-        Backend::Issues(s) => (s.capabilities().len(), s.scope_capabilities()),
-        Backend::Fs(s) => (s.capabilities().len(), s.scope_capabilities()),
-        Backend::Pg(s) => (s.capabilities().len(), s.scope_capabilities()),
-        Backend::Remote(s) => (s.capabilities().len(), s.scope_capabilities()),
-        Backend::V0(s) => (s.capabilities().len(), s.scope_capabilities()),
-    };
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
-    }
-    let conn = Connection { store: store.clone(), connected_at: now_utc() };
-    std::fs::write(&path, serde_json::to_vec_pretty(&conn)?)
-        .with_context(|| format!("writing {}", path.display()))?;
-    // To stderr: stdout stays machine-readable for the JSON below.
-    eprintln!("connected to {store} ({ops} primitives advertised); remembered in {}", path.display());
-    print_value(mode, &serde_json::json!({
-        "store": store,
-        "revisionModel": format!("{:?}", scope.revision_model).to_lowercase(),
-        "idModel": format!("{:?}", scope.id_model).to_lowercase(),
-        "primitives": ops,
-    }))
-}
-
 /// An RFC 3339 stamp for the connection record, from the `time` crate.
 fn now_utc() -> String {
     time::OffsetDateTime::now_utc()
-        .replace_nanosecond(0)
-        .ok()
-        .and_then(|t| t.format(&time::format_description::well_known::Rfc3339).ok())
+        .format(&time::format_description::well_known::Rfc3339).ok()
         .unwrap_or_else(|| "1970-01-01T00:00:00Z".to_string())
 }
 
@@ -234,22 +193,19 @@ enum Cmd {
     Operations,
     /// Read the complete capabilities resource.
     Capabilities,
-    /// connect — remember a scope so later commands need no `--scope` flag.
-    ///
-    /// Probes the scope's discovery floor and records it only if that succeeds, so a typo or a
-    /// non-BDP URL fails HERE, once, rather than on every later command.
+    /// Select a registered name or anonymous URL for this directory and its descendants.
     Connect {
-        /// The scope URI: a service (`https://host[/prefix]`) or a local backend
-        /// (`rust:inmem:` | `rust:git:<repo>` | `rust:issues:<directory>` | `rust:fs:<path>` | `rust:pg[:<conn>]`).
+        #[arg(value_name="NAME_OR_URI", conflicts_with_all=["show","clear"])]
         uri: Option<String>,
-        /// Print the remembered scope instead of setting one. (`bdp connect` with no argument
-        /// does the same — §1.)
-        #[arg(long)]
+        /// Inspect the directory connection or legacy saved connection.
+        #[arg(long, conflicts_with="clear")]
         show: bool,
-        /// Forget the remembered scope. §1 spells this `--clear`.
+        /// Compatibility spelling for disconnect.
         #[arg(long)]
         clear: bool,
     },
+    /// Remove this directory's connection without signing out.
+    Disconnect,
     /// Serve the `--scope` as a BDP service over HTTP.
     ///
     /// NOT in the CLI spec: §9 sketches a separate service binary (`bdpd serve`) so the client
@@ -257,6 +213,12 @@ enum Cmd {
     /// the two front ends being one trait is the claim this binary demonstrates. Flagged as a
     /// surface question rather than silently settled.
     Serve {
+        /// Require a bearer from an owner-only file (at least 32 characters).
+        #[arg(long)]
+        bearer_file: Option<PathBuf>,
+        /// Use stdin/stdout for one HTTP/2 session. Defaults to an in-memory store.
+        #[arg(long, conflicts_with_all=["bind","base_url"])]
+        stdio: bool,
         /// Use the installed Core profile for a local provider.
         #[arg(long)]
         rc51: bool,
@@ -272,9 +234,9 @@ enum Cmd {
         /// Install local Memory and Issue presentation fixtures in a disposable memory store.
         #[arg(long, requires="rc7")]
         presentation_fixture: bool,
-        /// The socket to listen on.
-        #[arg(long, default_value = "127.0.0.1:8080")]
-        bind: String,
+        /// TCP address (default 127.0.0.1:8080). pipe: children use their inherited socket.
+        #[arg(long)]
+        bind: Option<String>,
         /// The public base URL to advertise in self-links, `Location`, and the service descriptor.
         /// Defaults to `http://<bind>`; set it when the service sits behind TLS or a proxy and the
         /// URL clients use differs from the bind address.
@@ -618,20 +580,79 @@ impl std::error::Error for Faulted {}
 
 async fn run() -> Result<()> {
     let Some(cli) = dispatch::parse().await? else { return Ok(()) };
-    // `connect` must NOT open a store first: it decides what the target IS, and `--show`/`--clear`
-    // have to work even when the remembered scope is unreachable.
-    if let Cmd::Connect { uri, show, clear } = cli.cmd {
-        if cli.output_mode == Some(OutputMode::Jsonl) { anyhow::bail!("connect expects markdown or json") }
-        return run_connect(cli.output_mode.unwrap_or_default(), uri, show, clear).await;
+    match cli.cmd {
+        Cmd::Connect { uri, clear, .. } => return remotes::connect(cli.output_mode.unwrap_or_default(), uri, clear).await,
+        Cmd::Disconnect => return remotes::connect(cli.output_mode.unwrap_or_default(), None, true).await,
+        _ => {}
     }
-    let target = resolve_target(&cli.scope, &cli.store);
-    let mut backend = open_store(&target).await?;
-    let mode = cli.output_mode.unwrap_or_default();
-    if !matches!(cli.cmd, Cmd::Serve { .. }) {
-        if let (Backend::Remote(remote), Some(selected)) = (&mut backend, cli.output_mode) {
-            remote.set_output_format(selected.format());
+    let usp = matches!(cli.cmd, Cmd::Serve{..}) && std::env::var_os("BDP_USP_FD").is_some();
+    if usp && matches!(&cli.cmd, Cmd::Serve{stdio,bind,base_url,..} if *stdio || bind.is_some() || base_url.is_some()) {
+        anyhow::bail!("inherited pipe: transport conflicts with --stdio, --bind and --base-url");
+    }
+    let destination = if (usp || matches!(cli.cmd, Cmd::Serve{stdio:true,..})) && cli.scope.is_none() && cli.store.is_none() {
+        Destination { target: "rust:inmem:".to_owned(), provider: None }
+    } else {
+        Destination::resolve(&cli.scope, &cli.store)?
+    };
+    let mut backend = destination.open(cli.login.as_ref()).await?;
+    let target = destination.target;
+    if let Cmd::Serve { bearer_file, stdio, bind, base_url, rc51, rc6, rc7, operations, presentation_fixture } = cli.cmd {
+        if presentation_fixture && !matches!(backend,Backend::InMem(_)){anyhow::bail!("presentation fixture requires in-memory store")}
+
+        let rc6 = rc7 || rc6 || std::env::var("BDP_RC6").as_deref()==Ok("1");
+        if std::env::var("BDP_RC6_FIXTURE").is_ok() && !matches!(backend, Backend::InMem(_)) {
+            anyhow::bail!("RC6 fixtures require an isolated in-memory store");
         }
+        if operations && matches!(backend, Backend::Remote(_) | Backend::V0(_)) { anyhow::bail!("operation requires a local provider") }
+        if rc6 && matches!(backend, Backend::V0(_)) { anyhow::bail!("v0 does not offer a Set 1 inventory") }
+        if (rc51 || rc6) && matches!(backend, Backend::Remote(_)) { anyhow::bail!("a remote scope controls its own installed profile") }
+        let bearer = bearer_file.map(read_bearer).transpose()?;
+        let base = base_url.as_deref();
+        let bind = (!stdio && !usp).then_some(bind.as_deref().unwrap_or("127.0.0.1:8080"));
+        return match backend {
+            Backend::InMem(s) => {
+                let fixture = std::env::var("BDP_RC6_FIXTURE").unwrap_or_default();
+                let s = match fixture.as_str() {
+                    "" if presentation_fixture => s.with_types(presentation_types()),
+                    "" => s,
+                    "issues" if rc6 => s.with_types(issue_fixture()),
+                    "empty" if rc6 => s,
+                    _ => anyhow::bail!("expected --rc6 with fixture issues or empty"),
+                };
+                serve(s, bind, base, bearer, rc51, rc6, rc7, operations).await
+            },
+            Backend::Git(s) => serve(s, bind, base, bearer, rc51, rc6, rc7, operations).await,
+            Backend::Issues(s) => serve(s, bind, base, bearer, true, rc6, rc7, operations).await,
+            Backend::Fs(s) => serve(s.with_common_packages(rc7), bind, base, bearer, rc51, rc6, rc7, operations).await,
+            Backend::Pg(s) => serve(s.with_common_packages(rc7), bind, base, bearer, rc51, rc6, rc7, operations).await,
+            // Serving a remote store makes this a proxy. It works — `RemoteScope` is a `BdpScope`
+            // like any other — and the grid's Mixed column is exactly that shape.
+            Backend::Remote(s) => serve(s, bind, base, bearer, rc51, rc6, rc7, operations).await,
+            Backend::V0(s) => serve(s, bind, base, bearer, rc51, rc6, rc7, operations).await,
+        };
     }
+    if let (Backend::Remote(remote), Some(selected)) = (&mut backend, cli.output_mode) {
+        remote.set_output_format(selected.format());
+    }
+    let result = run_client(cli, &backend, &target).await;
+    if let Backend::Remote(remote) = backend {
+        finish_remote(remote, result).await
+    } else {
+        result
+    }
+}
+
+// Preserve the original command error if shutdown also failed.
+async fn finish_remote<T>(remote: bdp_protocol::RemoteScope, result: Result<T>) -> Result<T> {
+    let closed = remote.close().await;
+    let value = result?;
+    closed.map_err(be)?;
+    Ok(value)
+}
+
+async fn run_client(cli: Cli, backend: &Backend, target: &str) -> Result<()> {
+    let mode = cli.output_mode.unwrap_or_default();
+
     let discovery = match &cli.cmd {
         Cmd::Service => Some("/"),
         Cmd::Types => Some("/-/types"),
@@ -643,7 +664,7 @@ async fn run() -> Result<()> {
         _ => None,
     };
     if let Some(path) = discovery {
-        let Backend::Remote(remote) = &backend else {
+        let Backend::Remote(remote) = backend else {
             anyhow::bail!("discovery pages require a remote scope")
         };
         let media = match mode {
@@ -666,7 +687,7 @@ async fn run() -> Result<()> {
                 revision,
                 read,
             },
-        ) = (&backend, &cli.cmd)
+        ) = (backend, &cli.cmd)
         {
             let pr = read.projection()?;
             let sel = if pr.is_empty() {
@@ -681,7 +702,7 @@ async fn run() -> Result<()> {
     }
     // Split Basis inventory returns an array and resumes after a resource ID.
     // Legacy enumerate has a different page envelope and opaque cursors.
-    if let (Backend::Remote(remote), Cmd::List { r#where, limit, cursor, read }) = (&backend, &cli.cmd) {
+    if let (Backend::Remote(remote), Cmd::List { r#where, limit, cursor, read }) = (backend, &cli.cmd) {
         if remote.offers_basis_list() && mode != OutputMode::Jsonl {
             if cli.output_mode == Some(OutputMode::Markdown) {
                 anyhow::bail!("Core list offers JSON and JSONL only")
@@ -704,7 +725,7 @@ async fn run() -> Result<()> {
         else {
             anyhow::bail!("JSONL requires a collection")
         };
-        if let Backend::Remote(remote) = &backend {
+        if let Backend::Remote(remote) = backend {
             if r#where.is_some() || !read.projection()?.is_empty() {
                 anyhow::bail!("direct JSONL list does not support filters or selectors")
             }
@@ -717,51 +738,18 @@ async fn run() -> Result<()> {
         }
     }
 
-    if let Cmd::Serve { bind, base_url, rc51, rc6, rc7, operations, presentation_fixture } = cli.cmd {
-        if presentation_fixture && !matches!(backend,Backend::InMem(_)){anyhow::bail!("presentation fixture requires in-memory store")}
-
-        let rc6 = rc7 || rc6 || std::env::var("BDP_RC6").as_deref()==Ok("1");
-        if std::env::var("BDP_RC6_FIXTURE").is_ok() && !matches!(backend, Backend::InMem(_)) {
-            anyhow::bail!("RC6 fixtures require an isolated in-memory store");
-        }
-        if operations && matches!(backend, Backend::Remote(_) | Backend::V0(_)) { anyhow::bail!("operation requires a local provider") }
-        if rc6 && matches!(backend, Backend::V0(_)) { anyhow::bail!("v0 does not offer a Set 1 inventory") }
-        if (rc51 || rc6) && matches!(backend, Backend::Remote(_)) { anyhow::bail!("a remote scope controls its own installed profile") }
-        let base = base_url.as_deref();
-        return match backend {
-            Backend::InMem(s) => {
-                let fixture = std::env::var("BDP_RC6_FIXTURE").unwrap_or_default();
-                let s = match fixture.as_str() {
-                    "" if presentation_fixture => s.with_types(presentation_types()),
-                    "" => s,
-                    "issues" if rc6 => s.with_types(issue_fixture()),
-                    "empty" if rc6 => s,
-                    _ => anyhow::bail!("expected --rc6 with fixture issues or empty"),
-                };
-                serve(s, &bind, base, rc51, rc6, rc7, operations).await
-            },
-            Backend::Git(s) => serve(s, &bind, base, rc51, rc6, rc7, operations).await,
-            Backend::Issues(s) => serve(s, &bind, base, true, rc6, rc7, operations).await,
-            Backend::Fs(s) => serve(s.with_common_packages(rc7), &bind, base, rc51, rc6, rc7, operations).await,
-            Backend::Pg(s) => serve(s.with_common_packages(rc7), &bind, base, rc51, rc6, rc7, operations).await,
-            // Serving a remote store makes this a proxy. It works — `RemoteScope` is a `BdpScope`
-            // like any other — and the grid's Mixed column is exactly that shape.
-            Backend::Remote(s) => serve(s, &bind, base, rc51, rc6, rc7, operations).await,
-            Backend::V0(s) => serve(s, &bind, base, rc51, rc6, rc7, operations).await,
-        };
-    }
     // Dispatch is generic over the trait — one command implementation, any backend, local or
     // remote. That a `remote:` target needs no special case here is the whole "drop-in over the
     // same trait" claim, demonstrated rather than asserted.
-    let auto_key = !matches!(&backend, Backend::Remote(s) if s.accepts_unkeyed_calls());
+    let auto_key = !matches!(backend, Backend::Remote(s) if s.accepts_unkeyed_calls());
     match backend {
-        Backend::InMem(s) => run_cmd(&s, cli.cmd, &target, cli.output_mode, auto_key).await,
-        Backend::Git(s) => run_cmd(&s, cli.cmd, &target, cli.output_mode, auto_key).await,
-        Backend::Issues(s) => run_cmd(&s, cli.cmd, &target, cli.output_mode, auto_key).await,
-        Backend::Fs(s) => run_cmd(&s, cli.cmd, &target, cli.output_mode, auto_key).await,
-        Backend::Pg(s) => run_cmd(&s, cli.cmd, &target, cli.output_mode, auto_key).await,
-        Backend::Remote(s) => run_cmd(&s, cli.cmd, &target, cli.output_mode, auto_key).await,
-        Backend::V0(s) => run_cmd(&s, cli.cmd, &target, cli.output_mode, auto_key).await,
+        Backend::InMem(s) => run_cmd(s, cli.cmd, target, cli.output_mode, auto_key).await,
+        Backend::Git(s) => run_cmd(s, cli.cmd, target, cli.output_mode, auto_key).await,
+        Backend::Issues(s) => run_cmd(s, cli.cmd, target, cli.output_mode, auto_key).await,
+        Backend::Fs(s) => run_cmd(s, cli.cmd, target, cli.output_mode, auto_key).await,
+        Backend::Pg(s) => run_cmd(s, cli.cmd, target, cli.output_mode, auto_key).await,
+        Backend::Remote(s) => run_cmd(s, cli.cmd, target, cli.output_mode, auto_key).await,
+        Backend::V0(s) => run_cmd(s, cli.cmd, target, cli.output_mode, auto_key).await,
     }
 }
 
@@ -779,7 +767,31 @@ fn issue_fixture() -> Vec<p::TypeDecl> {
     }).collect()
 }
 
-async fn serve<S: BdpScope>(scope: S, bind: &str, base_url: Option<&str>, rc51: bool, rc6: bool, rc7:bool, operations:bool) -> Result<()> {
+fn read_bearer(path: PathBuf) -> Result<String> {
+    let info = path.symlink_metadata()?;
+    anyhow::ensure!(info.is_file() && info.len() <= 8192, "expected a regular bearer file");
+    #[cfg(unix)] {
+        use std::os::unix::fs::PermissionsExt;
+        anyhow::ensure!(info.permissions().mode() & 0o077 == 0, "bearer file must be private");
+    }
+    let mut token = std::fs::read_to_string(path)?;
+    if token.ends_with('\n') { token.pop(); }
+    anyhow::ensure!(token.len() >= 32 && token.bytes().all(|b| b.is_ascii_graphic()), "invalid bearer file");
+    Ok(token)
+}
+
+async fn serve<S: BdpScope + 'static>(scope: S, bind: Option<&str>, base_url: Option<&str>, bearer: Option<String>, rc51: bool, rc6: bool, rc7:bool, operations:bool) -> Result<()> {
+    let server = bdp_protocol::Server::new(scope).with_standard_packages().with_rc51(rc51).with_rc6(rc6).with_rc7(rc7).with_operations(operations)
+        .with_discovery_experiment(rc6 && std::env::var("BDP_EXPERIMENTAL_DISCOVERY").as_deref()==Ok("1"),
+            rc6 && std::env::var("BDP_RC6_FIXTURE").as_deref()==Ok("empty"));
+    let server = if let Some(token) = bearer { server.with_local_bearer(token) } else { server };
+    let Some(bind) = bind else {
+        #[cfg(unix)]
+        if std::env::var_os(bdp_protocol::usp::USP_FD).is_some() {
+            return server.serve_usp().await.context("serving BDP over pipe:");
+        }
+        return server.serve_stdio().await.context("serving BDP over stdio");
+    };
     let listener = tokio::net::TcpListener::bind(bind)
         .await
         .with_context(|| format!("binding {bind}"))?;
@@ -790,9 +802,7 @@ async fn serve<S: BdpScope>(scope: S, bind: &str, base_url: Option<&str>, rc51: 
     // stderr, so stdout stays machine-readable for anything piping this process.
     eprintln!("serving BDP {} on http://{addr} (advertising {base})", bdp_protocol::server::BDP_VERSION);
     eprintln!("  discovery: GET {base}/  ·  capabilities: GET {base}/sys/capabilities");
-    bdp_protocol::Server::new(scope).with_standard_packages().with_rc51(rc51).with_rc6(rc6).with_rc7(rc7).with_operations(operations)
-        .with_discovery_experiment(rc6 && std::env::var("BDP_EXPERIMENTAL_DISCOVERY").as_deref()==Ok("1"),
-            rc6 && std::env::var("BDP_RC6_FIXTURE").as_deref()==Ok("empty"))
+    server
         .with_public_base(base)
         .serve(listener)
         .await
@@ -809,7 +819,7 @@ async fn run_cmd<S: BdpScope>(scope: &S, cmd: Cmd, store: &str, selected: Option
     match cmd {
         // Both are handled in `main` before a store is opened; named rather than wildcarded so
         // that adding a variant fails to compile instead of falling into a catch-all.
-        Cmd::Service | Cmd::Types | Cmd::Operations | Cmd::Capabilities | Cmd::Connect { .. } | Cmd::Serve { .. } => {
+        Cmd::Service | Cmd::Types | Cmd::Operations | Cmd::Capabilities | Cmd::Connect { .. } | Cmd::Disconnect | Cmd::Serve { .. } => {
             unreachable!("handled before the store is opened")
         }
         Cmd::Show { reference, revision, read } => {

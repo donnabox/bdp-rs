@@ -6,7 +6,7 @@ Any discrepancies between the BDP spec and this repo are defects that need to be
 
 The reference implementation is organized around a single Rust trait, **`BdpScope`**, which is the conformance boundary: every storage backend implements it, and the two front ends — a command-line client and an HTTP service — are thin facades over it. A local read and a remote read of the same resource return the same answer, because both run the same trait. That isomorphism — the trait and the HTTP wire being two faces of one surface — is the spine of the whole repo.
 
-[Try Memory and Issue on RC7](docs/common-packages.md)
+[Try Memory and Issue on RC7](docs/common-packages.md) · [Run a BDP scope over private pipes or Unix sockets](docs/stdio.md)
 
 ## What's in this repo?
 

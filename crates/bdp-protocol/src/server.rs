@@ -151,18 +151,67 @@ impl<S: BdpScope> Server<S> {
     pub async fn serve(&self, listener: tokio::net::TcpListener) -> std::io::Result<()> {
         loop {
             let (stream, _peer) = listener.accept().await?;
-            let io = hyper_util::rt::TokioIo::new(stream);
-            let svc = hyper::service::service_fn(|req: hyper::Request<hyper::body::Incoming>| async {
-                Ok::<_, std::convert::Infallible>(self.serve_one(req).await)
-            });
-            // Errors here are transport-level (a client that hung up, a malformed request line).
-            // The old loop dropped those connections silently; so does this.
-            // The accept loop is sequential. An idle pooled connection must not hold
-            // the listener while a second client waits to discover or call the scope.
-            let _ = hyper::server::conn::http1::Builder::new()
-                .keep_alive(false)
-                .serve_connection(io, svc).await;
+            self.serve_http1(stream).await;
         }
+    }
+
+    /// Serve a caller-owned Unix listener. The owner manages permissions and cleanup.
+    #[cfg(unix)]
+    pub async fn serve_uds(mut self, listener: tokio::net::UnixListener) -> std::io::Result<()> {
+        self.public_base.get_or_insert_with(|| crate::usp::UDS_BASE.into());
+        loop {
+            let (stream, _) = listener.accept().await?;
+            self.serve_http1(stream).await;
+        }
+    }
+
+    async fn serve_http1<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(&self, stream: T) {
+        let io = hyper_util::rt::TokioIo::new(stream);
+        let svc = hyper::service::service_fn(|req: hyper::Request<hyper::body::Incoming>| async {
+            Ok::<_, std::convert::Infallible>(self.serve_one(req).await)
+        });
+        // Errors here are transport-level (a client that hung up, a malformed request line).
+        // The old loop dropped those connections silently; so does this.
+        // The accept loop is sequential. An idle pooled connection must not hold
+        // the listener while a second client waits to discover or call the scope.
+        let _ = hyper::server::conn::http1::Builder::new()
+            .keep_alive(false)
+            .serve_connection(io, svc).await;
+    }
+
+    /// Serve one multiplexed HTTP/2 connection on stdin/stdout until EOF.
+    /// Reserve stdout for the wire. Diagnostics belong on stderr.
+    pub async fn serve_stdio(self) -> std::io::Result<()> where S: 'static {
+        let pipes = tokio::io::join(tokio::io::stdin(), tokio::io::stdout());
+        self.serve_channel(pipes, crate::STDIO_BASE).await
+    }
+
+    /// Serve the private socket inherited via BDP_USP_FD.
+    #[cfg(unix)]
+    pub async fn serve_usp(self) -> std::io::Result<()> where S: 'static {
+        let stream = tokio::net::UnixStream::from_std(crate::usp::inherited_socket()?)?;
+        self.serve_channel(stream, crate::usp::USP_BASE).await
+    }
+
+    async fn serve_channel<T>(mut self, pipes:T, base:&str) -> std::io::Result<()>
+    where S:'static, T:tokio::io::AsyncRead+tokio::io::AsyncWrite+Unpin+'static {
+        self.public_base = Some(base.into());
+        let server = std::sync::Arc::new(self);
+        let svc = hyper::service::service_fn(move |req| {
+            let server = server.clone();
+            async move { Ok::<_, std::convert::Infallible>(server.serve_one(req).await) }
+        });
+        // BdpScope futures need not be Send. Keep concurrent streams on this task's thread.
+        #[derive(Clone)]
+        struct Local;
+        impl<F: std::future::Future<Output = ()> + 'static> hyper::rt::Executor<F> for Local {
+            fn execute(&self, future: F) { tokio::task::spawn_local(future); }
+        }
+        tokio::task::LocalSet::new().run_until(async move {
+            hyper::server::conn::http2::Builder::new(Local)
+                .serve_connection(hyper_util::rt::TokioIo::new(pipes), svc)
+                .await.map_err(std::io::Error::other)
+        }).await
     }
 
     /// Adapt one hyper request to [`HttpRequest`], route it, and adapt the answer back.
@@ -234,7 +283,8 @@ impl<S: BdpScope> Server<S> {
         if let Some(expected) = &self.local_bearer {
             let public_descriptor = self.rc51 && req.method == "GET"
                 && matches!(crate::route::parse(&req.method, &req.raw_path), Route::ServiceDescriptor);
-            if !public_descriptor && req.header("authorization") != Some(expected.as_str()) {
+            let mut presented = req.headers.iter().filter(|(key,_)|key.eq_ignore_ascii_case("authorization"));
+            if !public_descriptor && (presented.next().map(|(_,v)|v) != Some(expected) || presented.next().is_some()) {
                 return HttpResponse::new(401).header("WWW-Authenticate", "Bearer");
             }
             req.headers.retain(|(key,_)| !key.eq_ignore_ascii_case("authorization"));

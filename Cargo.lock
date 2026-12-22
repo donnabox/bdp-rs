@@ -179,10 +179,14 @@ dependencies = [
  "bdp-v0",
  "bytes",
  "clap",
+ "reqwest",
  "serde",
  "serde_json",
+ "sha2",
+ "shlex",
  "time",
  "tokio",
+ "url",
  "uuid",
 ]
 
@@ -312,11 +316,27 @@ dependencies = [
  "hyper",
  "hyper-util",
  "jsonschema",
+ "libc",
  "reqwest",
  "serde",
  "serde_json",
  "sha2",
  "tokio",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "bdp-remotes-postgres"
+version = "0.0.0"
+dependencies = [
+ "bdp-primitives",
+ "bdp-protocol",
+ "serde",
+ "serde_json",
+ "shlex",
+ "tokio",
+ "tokio-postgres",
  "url",
  "uuid",
 ]

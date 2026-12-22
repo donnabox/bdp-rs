@@ -62,9 +62,8 @@ pub struct RemoteScope {
     /// them in a reference implementation.
     base: String,
     mirror_call_provenance: bool,
-    /// Built once per scope and cloned per request — `reqwest::Client` is a connection pool, and
-    /// constructing one per call throws away keep-alive and re-does the TLS handshake every time.
-    http: reqwest::Client,
+    /// Reuse the network pool or one private child for the lifetime of this scope.
+    http: Transport,
     /// The backing scope's advertised capabilities, fetched once at `connect`. `capabilities()`
     /// returns these filtered to what this client forwards.
     caps: Vec<p::PrimitiveCapabilities>,
@@ -101,6 +100,18 @@ fn remote_forwards(cap: &p::PrimitiveCapabilities) -> bool {
 pub enum TextRead {
     Markdown(String),
     Json(serde_json::Value),
+}
+
+/// Supplies one presentation per transmission. Implementations own private IPC.
+pub trait Authorizer: Send + Sync {
+    fn authorize<'a>(&'a self, method: &'a str, proof_uri: &'a str)
+        -> std::pin::Pin<Box<dyn std::future::Future<Output=Result<String,p::BdpError>> + Send + 'a>>;
+}
+
+enum Transport {
+    Protected(reqwest::Client, Box<dyn Authorizer>),
+    Network(reqwest::Client),
+    Child(crate::stdio::Session),
 }
 
 impl RemoteScope {
@@ -281,7 +292,56 @@ impl RemoteScope {
     /// reference client should still reach a plain local server without ceremony.
     pub async fn connect(target: impl Into<String>) -> Result<Self, p::BdpError> {
         let base = normalize_base(&target.into())?;
-        let http = build_http_client()?;
+        Self::discover(base, Transport::Network(build_http_client()?)).await
+    }
+
+    /// Bind credentials before discovery. Never follow redirects or retry a request.
+    pub async fn connect_protected(base: &str, auth: Box<dyn Authorizer>) -> Result<Self,p::BdpError> {
+        let client = reqwest::Client::builder().no_proxy()
+            .retry(reqwest::retry::never()).redirect(reqwest::redirect::Policy::none())
+            .build().map_err(|_| p::BdpError::Backend("cannot build protected client".into()))?;
+        Self::discover(normalize_base(base)?, Transport::Protected(client, auth)).await
+    }
+
+    /// Launch one trusted HTTP/2 provider. The caller controls argv, environment and stderr.
+    /// The command must speak BDP on its pipes. There is no network fallback or respawn.
+    pub async fn connect_stdio(command: tokio::process::Command) -> Result<Self, p::BdpError> {
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            let session = crate::stdio::Session::spawn(command).await?;
+            Self::discover(crate::STDIO_BASE.into(), Transport::Child(session)).await
+        }).await.map_err(|_| p::BdpError::Backend("stdio provider discovery timed out after 30 seconds".into()))?
+    }
+
+    /// Attach to an existing Unix socket, with no TCP or proxy fallback.
+    #[cfg(unix)]
+    pub async fn connect_uds(path: &std::path::Path) -> Result<Self, p::BdpError> {
+        if !path.is_absolute() { return Err(p::BdpError::Backend("uds: requires an absolute socket path".into())); }
+        let client = reqwest::Client::builder().no_proxy().unix_socket(path.to_path_buf())
+            .redirect(reqwest::redirect::Policy::none()).build()
+            .map_err(|e| p::BdpError::Backend(format!("Unix socket transport: {e}")))?;
+        Self::discover(crate::usp::UDS_BASE.into(), Transport::Network(client)).await
+    }
+
+    /// Launch a trusted provider on an inherited Unix socket pair. The caller
+    /// chooses stdin, stdout, stderr and the environment. No shell is involved.
+    #[cfg(unix)]
+    pub async fn connect_usp(command: tokio::process::Command) -> Result<Self, p::BdpError> {
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            let session = crate::stdio::Session::spawn_usp(command).await?;
+            Self::discover(crate::usp::USP_BASE.into(), Transport::Child(session)).await
+        }).await.map_err(|_| p::BdpError::Backend("pipe: provider discovery timed out after 30 seconds".into()))?
+    }
+
+    /// Close the transport, waiting for an activated child to exit and reporting its status.
+    /// Dropping the scope instead initiates best-effort cleanup on the Tokio runtime.
+    pub async fn close(self) -> Result<(), p::BdpError> {
+        match self.http {
+            Transport::Network(_) | Transport::Protected(..) => Ok(()),
+            Transport::Child(session) => session.close().await,
+        }
+    }
+
+    async fn discover(base: String, http: Transport) -> Result<Self, p::BdpError> {
         let (caps, scope, inventories, optional_key, basis_list) = fetch_capabilities(&http, &base).await?;
         Ok(Self { output: None, basis_list, optional_key, inventories, base, http, caps, scope, mirror_call_provenance: false })
     }
@@ -296,7 +356,7 @@ impl RemoteScope {
         // panicking in a test helper; the first request then fails with a URL error that names it.
         let raw = host.into();
         let base = normalize_base(&raw).unwrap_or(raw);
-        let http = build_http_client().unwrap_or_default();
+        let http = Transport::Network(build_http_client().unwrap_or_default());
         Self { output: None, basis_list:false, optional_key:false, inventories:(false,false), base, http, caps, scope, mirror_call_provenance: false }
     }
 
@@ -347,6 +407,9 @@ impl RemoteScope {
 /// A bare `host:port` means `http://` — that is what the grid passes. The trailing slash is
 /// stripped because every request target in this file already begins with one.
 fn normalize_base(target: &str) -> Result<String, p::BdpError> {
+    if ["pipe:", "stdio:", "uds:", "usp:"].iter().any(|scheme|target.starts_with(scheme)) {
+        return Err(p::BdpError::Backend("local transports require an explicit --scope".into()));
+    }
     let with_scheme = if target.contains("://") {
         target.to_string()
     } else {
@@ -385,7 +448,7 @@ fn build_http_client() -> Result<reqwest::Client, p::BdpError> {
 /// this crate's own choice. The dependency buys the TRANSPORT (TLS, connection reuse, chunked
 /// bodies); it does not get to decide protocol semantics.
 async fn request_via(
-    http: &reqwest::Client,
+    http: &Transport,
     base: &str,
     method: &str,
     target: &str,
@@ -400,21 +463,43 @@ async fn request_via(
         .map_err(|e| p::BdpError::Backend(format!("bad request URL {base}{target}: {e}")))?;
     let m = reqwest::Method::from_bytes(method.as_bytes())
         .map_err(|e| p::BdpError::Backend(format!("bad method {method:?}: {e}")))?;
-    let mut req = http.request(m, url);
+    let mut headers = headers;
     if method=="GET" && !headers.iter().any(|(k,_)|k.eq_ignore_ascii_case("accept")){
         let media=if target.split('?').next()==Some("/-/export") {"application/jsonl"} else {"application/json"};
-        req=req.header("Accept",media);
+        headers.push(("Accept".into(), media.into()));
     }
-    for (k, v) in &headers {
-        req = req.header(k.as_str(), v.as_str());
-    }
-    if !body.is_empty() {
-        req = req.body(body);
-    }
-    let resp = req
-        .send()
-        .await
-        .map_err(|e| p::BdpError::Backend(format!("transport: {e}")))?;
+    let resp = match http {
+        Transport::Child(session) => {
+            let mut req = hyper::Request::builder().method(m).uri(url.as_str());
+            for (k, v) in headers { req = req.header(k, v); }
+            let request = req.body(body).map_err(|e| p::BdpError::Backend(format!("request: {e}")))?;
+            session.send(request).await?
+        }
+        Transport::Network(client) | Transport::Protected(client, _) => {
+            let mut req = client.request(m, url.clone());
+            if let Transport::Protected(_, auth) = http {
+                let mut proof = url;
+                proof.set_query(None);
+                proof.set_fragment(None);
+                let denied = || p::BdpError::Backend("invalid protected request".into());
+                if !proof.as_str().starts_with(&format!("{base}/"))
+                    || headers.iter().any(|(k,_)| k.eq_ignore_ascii_case("authorization")) {
+                    return Err(denied());
+                }
+                let token = auth.authorize(method, proof.as_str()).await?;
+                if token.is_empty() || !token.bytes().all(|b| b.is_ascii_graphic()) {
+                    return Err(denied());
+                }
+                let mut value = reqwest::header::HeaderValue::from_str(&format!("Bearer {token}"))
+                    .map_err(|_| denied())?;
+                value.set_sensitive(true);
+                req = req.header(reqwest::header::AUTHORIZATION, value);
+            }
+            for (k, v) in headers { req = req.header(k, v); }
+            if !body.is_empty() { req = req.body(body); }
+            req.send().await.map_err(|e| p::BdpError::Backend(format!("transport: {e}")))?
+        }
+    };
     let status = resp.status().as_u16();
     let stream = target.ends_with("/-/call") && resp.headers().get("content-type")
         .and_then(|v| v.to_str().ok()).is_some_and(|v| v.split(';').next() == Some("application/jsonl"));
@@ -439,7 +524,7 @@ async fn request_via(
 }
 
 async fn fetch_capabilities(
-    http: &reqwest::Client,
+    http: &Transport,
     base: &str,
 ) -> Result<(Vec<p::PrimitiveCapabilities>, p::ScopeCapabilities, (bool,bool), bool, bool), p::BdpError> {
     let resp = request_via(http, base, "GET", "/sys/capabilities", vec![], vec![]).await?;
@@ -1147,6 +1232,26 @@ impl RemoteScope {
         request: p::Request,
         document: &mut Option<serde_json::Value>,
     ) -> Result<p::BdpResult<p::CallReply>, p::BdpError> {
+        if operation.id.0.starts_with("sys/packages/authn/") {
+            return Err(p::BdpError::Backend("authn requires a dedicated private session".into()));
+        }
+        self.send_call(operation, request, document).await
+    }
+
+    /// Dedicated provider calls may never run over a network or attached socket.
+    /// Discard raw errors and response envelopes before returning to the caller.
+    pub async fn private_authn(&self, operation: &p::ResourceId, request: p::Request)
+        -> Result<p::BdpResult<p::CallReply>, p::BdpError> {
+        let refused = || p::BdpError::Backend("private provider call failed".into());
+        if !matches!(self.http, Transport::Child(_)) || !self.accepts_unkeyed_calls()
+            || !operation.id.0.starts_with("sys/packages/authn/") {
+            return Err(refused());
+        }
+        self.send_call(operation,request,&mut None).await.map_err(|_|refused())
+    }
+
+    async fn send_call(&self, operation:&p::ResourceId, request:p::Request,
+        document:&mut Option<serde_json::Value>) -> Result<p::BdpResult<p::CallReply>,p::BdpError> {
         *document = None;
         if !self.caps.iter().any(|c| matches!(c, p::PrimitiveCapabilities::Call(_))) {
             return not_implemented();
