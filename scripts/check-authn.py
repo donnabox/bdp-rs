@@ -1,8 +1,6 @@
 """Disposable PostgreSQL and OAuth integration test. Run with the fixture venv."""
-import base64
-import hashlib
 import http.client
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from authn_issuer import Issuer, PrivateServer
 import json
 import os
 from pathlib import Path
@@ -11,60 +9,10 @@ import subprocess
 import sys
 import tempfile
 import threading
-from urllib.parse import parse_qsl, urlencode, urlsplit
+from urllib.parse import urlsplit
 
 BDP = Path('target/debug/bdp').absolute()
 FIXTURE = Path(__file__).with_name('authn-fixture.py').absolute()
-
-
-class Issuer(BaseHTTPRequestHandler):
-    def log_message(self, *args):
-        pass
-
-    def send(self, **data):
-        self.send_response(400 if 'error' in data else 200)
-        self.end_headers()
-        self.wfile.write(json.dumps(data).encode())
-
-    def do_GET(self):
-        s = self.server
-        args = dict(parse_qsl(urlsplit(self.path).query))
-        assert args['resource'] == s.resource and args['code_challenge_method'] == 'S256'
-        s.challenge = args['code_challenge']
-        s.redirect = args['redirect_uri']
-        s.code = secrets.token_urlsafe()
-        self.send_response(302)
-        self.send_header('Location', s.redirect+'?'+urlencode(dict(state=args['state'], code=s.code, iss=s.issuer)))
-        self.end_headers()
-
-    def do_POST(self):
-        args = dict(parse_qsl(self.rfile.read(int(self.headers['Content-Length'])).decode()))
-        s = self.server
-        if self.path == '/verify':
-            s.approved = args['user_code'] == s.user_code
-            return self.send(ok=s.approved)
-        assert args['resource'] == s.resource and args['client_id'] == 'test'
-        if self.path == '/device':
-            s.approved = False
-            s.user_code, s.device_code = secrets.token_urlsafe(), secrets.token_urlsafe()
-            return self.send(device_code=s.device_code, user_code=s.user_code,
-                             interval=1, expires_in=60, verification_uri=s.issuer+'/verify')
-        assert self.path == '/token'
-        grant = args['grant_type']
-        if grant == 'authorization_code':
-            assert args['code'] == s.code and args['redirect_uri'] == s.redirect
-            s.code = None
-            proof = hashlib.sha256(args['code_verifier'].encode()).digest()
-            assert base64.urlsafe_b64encode(proof).decode().rstrip('=') == s.challenge
-        elif grant.endswith(':device_code'):
-            assert args['device_code'] == s.device_code
-            if not s.approved:
-                return self.send(error='authorization_pending')
-            s.device_code = None
-        else:
-            assert grant == 'client_credentials' and args['client_secret'] == s.workload
-        s.grants.append(grant)
-        self.send(access_token=s.token, token_type='Bearer', expires_in=120)
 
 
 def exercise(root, dsn, issuer):
@@ -111,6 +59,13 @@ def exercise(root, dsn, issuer):
             cli('remote', 'whoami', alias)
             print(alias, 'authenticated read and isolation passed', flush=True)
         assert len(issuer.grants) == 3
+        issuer.deny = True
+        for alias, method in [('web', ['--browser']), ('code', ['--device']), ('bot', [])]:
+            cli('remote', 'login', alias, *method, fail=True)
+            cli('-R', alias, 'capabilities')
+        assert len(issuer.grants) == 3
+        issuer.deny = False
+        print('denied browser, device and machine replacement preserved previous accounts')
         cli('show', '//web/sys/capabilities', '//code/sys/capabilities', '--output-mode', 'json')
         cli('remote', 'logout', 'web')
         cli('-R', 'web', 'list', fail=True)
@@ -185,7 +140,7 @@ def exercise(root, dsn, issuer):
 
 if __name__ == '__main__':
     os.umask(0o077)
-    with tempfile.TemporaryDirectory(dir='/tmp') as tmp, HTTPServer(('127.0.0.1', 0), Issuer) as issuer:
+    with tempfile.TemporaryDirectory(dir='/tmp') as tmp, PrivateServer(('127.0.0.1', 0), Issuer) as issuer:
         root = Path(tmp)
         data = root/'data'
         subprocess.run(['initdb', '-D', data, '--no-locale', '-E', 'UTF8', '-A', 'trust'], check=True)
