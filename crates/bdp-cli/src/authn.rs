@@ -344,9 +344,21 @@ impl Plan {
         if let Some(issuer) = &i.issuer {
             args["issuer"] = json!(issuer);
         }
-        let mut step = invoke(&scope, "login", args).await?;
+        let mut step = tokio::select! {
+            result=invoke(&scope,"login",args)=>result?,
+            _=tokio::signal::ctrl_c()=>{
+                // No flow handle exists yet. Stop the private child without
+                // replaying an uncertain login or changing the saved account.
+                let _=scope.close().await;
+                return Err(Cancelled.into());
+            }
+        };
         while step["kind"] == "pending" {
-            let flow = json!({"flow":step["flow"]});
+            let handle = step["flow"]
+                .as_str()
+                .filter(|f| !f.is_empty())
+                .context("missing pending flow")?;
+            let flow = json!({"flow":handle});
             let wait = step["retryAfterSeconds"]
                 .as_u64()
                 .filter(|v| *v > 0)
@@ -374,7 +386,13 @@ impl Plan {
                 _=tokio::time::sleep(std::time::Duration::from_secs(wait))=>{}
             }
             anyhow::ensure!(time::OffsetDateTime::now_utc() < expiry, "login expired");
-            step = invoke(&scope, "continueLogin", flow).await?;
+            step = tokio::select! {
+                result=invoke(&scope,"continueLogin",flow.clone())=>result?,
+                _=tokio::signal::ctrl_c()=>{
+                    let _=invoke(&scope,"cancelLogin",flow).await;
+                    return Err(Cancelled.into());
+                }
+            };
         }
         anyhow::ensure!(step["kind"] == "complete", "login incomplete");
         let account = step["account"]
@@ -419,10 +437,24 @@ impl Binding {
         let v = invoke(&s.scope, "identity", json!({"target":s.target})).await?;
         Ok(match v["kind"].as_str() {
             Some("identified") => {
+                for field in ["issuer", "subject", "observedAt"] {
+                    anyhow::ensure!(
+                        v[field]
+                            .as_str()
+                            .is_some_and(|s| !s.is_empty() && !s.chars().any(char::is_control)),
+                        "invalid identity evidence"
+                    );
+                }
+                time::OffsetDateTime::parse(
+                    v["observedAt"].as_str().unwrap(),
+                    &time::format_description::well_known::Rfc3339,
+                )
+                .map_err(|_| anyhow!("invalid identity timestamp"))?;
                 json!({"kind":"identified","issuer":v["issuer"],"subject":v["subject"],"observedAt":v["observedAt"]})
             }
             Some("signedOut") => json!({"kind":"signedOut"}),
-            _ => json!({"kind":"unknown"}),
+            Some("unknown") => json!({"kind":"unknown"}),
+            _ => anyhow::bail!("invalid identity reply"),
         })
     }
     pub async fn logout(&self, revoke: bool) -> Result<Value> {
