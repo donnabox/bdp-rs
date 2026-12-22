@@ -542,7 +542,7 @@ async fn main() -> std::process::ExitCode {
     match run().await {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("Error: {e:#}");
+            if !e.is::<remotes::Reported>() { eprintln!("Error: {e:#}"); }
             std::process::ExitCode::from(exit_status_for(&e))
         }
     }

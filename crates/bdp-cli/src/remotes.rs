@@ -4,6 +4,29 @@ use bdp_cli::project::Refusal;
 use serde_json::{json, Value};
 use std::{fs, io::Write, path::Path};
 
+// Keep stable machine errors independent of human diagnostics. Only put
+// explicitly public fields here, never clap output, provider text or argv.
+#[derive(Debug)]
+struct PublicError(Value);
+impl std::fmt::Display for PublicError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0["message"].as_str().unwrap_or("remote error"))
+    }
+}
+
+fn refusal(code: &str, message: &str) -> anyhow::Error {
+    anyhow::Error::new(Refusal(message.into()))
+        .context(PublicError(json!({"code":code,"message":message})))
+}
+
+#[derive(Debug)]
+pub(super) struct Reported;
+impl std::fmt::Display for Reported {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("remote result already printed")
+    }
+}
+
 const VERBS: &[&str] = &[
     "add",
     "list",
@@ -152,12 +175,11 @@ impl Registry {
     }
     fn lookup(&self, n: &str) -> Result<&str> {
         self.endpoints.get(n).map(String::as_str).ok_or_else(|| {
-            Refusal(if name_ok(n) {
-                "unknown remote (see bdp remote list)".to_owned()
+            if name_ok(n) {
+                refusal("missing", "unknown remote (see bdp remote list)")
             } else {
-                "invalid remote name".into()
-            })
-            .into()
+                refusal("invalid", "invalid remote name")
+            }
         })
     }
     fn entry(&self, name: &str) -> Result<Value> {
@@ -190,7 +212,7 @@ impl Registry {
             return Err(Refusal("invalid or reserved remote name".into()).into());
         }
         if self.endpoints.contains_key(n) {
-            return Err(Refusal(format!("remote {n} already exists")).into());
+            return Err(refusal("duplicate", "remote already exists"));
         }
         Ok(())
     }
@@ -630,6 +652,28 @@ pub fn management(words: &[String]) -> bool {
             .is_none_or(|v| VERBS.contains(&v.as_str()) || v.starts_with('-'))
 }
 pub async fn manage(words: Vec<String>, mode: OutputMode) -> Result<()> {
+    let json = mode == OutputMode::Json
+        || words
+            .iter()
+            .take_while(|s| *s != "--")
+            .any(|s| s == "--json");
+    match manage_inner(words, mode).await {
+        Err(e) if json && !e.is::<Reported>() => {
+            let error = match e.downcast_ref::<PublicError>() {
+                Some(public) => public.0.clone(),
+                None if e.is::<Refusal>() => {
+                    json!({"code":"invalid","message":"invalid remote arguments"})
+                }
+                None => json!({"code":"unavailable","message":"remote operation unavailable"}),
+            };
+            print_read(&json!({"error":error}), OutputMode::Json)?;
+            Err(e.context(Reported))
+        }
+        result => result,
+    }
+}
+
+async fn manage_inner(words: Vec<String>, mode: OutputMode) -> Result<()> {
     let cli = match Manage::try_parse_from(words) {
         Ok(c) => c,
         // Clap diagnostics can include invalid credential values or private launch arguments.
@@ -865,10 +909,13 @@ pub async fn manage(words: Vec<String>, mode: OutputMode) -> Result<()> {
                     .chain(r.directories.values())
                     .any(|n| n == &name)
             {
-                return Err(Refusal(
-                    format!("remote in use, user default {user}, directories {directories:?}, clear or specify --force"),
-                )
-                .into());
+                return Err(anyhow::Error::new(Refusal(format!(
+                    "user default {user}, directories {directories:?}, clear or specify --force"
+                )))
+                .context(PublicError(json!({
+                    "code":"referenced","message":"remote in use",
+                    "directories":directories,"userDefault":user
+                }))));
             }
             if r.default.as_ref() == Some(&name) {
                 r.default = None
@@ -887,17 +934,21 @@ pub async fn manage(words: Vec<String>, mode: OutputMode) -> Result<()> {
             if clear || name.is_some() {
                 r.default = name
             }
-            r.default.as_ref().map_or(
-                json!({"placement":"user"}),
-                |n| json!({"placement":"user","name":n}),
-            )
+            r.default.as_ref().map_or(json!({}), |n| json!({"name":n}))
         }
     };
     if save_once {
         r.save(&location)?;
     }
     print_read(&value, mode)?;
-    anyhow::ensure!(!failed, "one or more remote operations failed");
+    if failed {
+        let err = anyhow::anyhow!("one or more remote operations failed");
+        return Err(if mode == OutputMode::Json {
+            err.context(Reported)
+        } else {
+            err
+        });
+    }
     Ok(())
 }
 

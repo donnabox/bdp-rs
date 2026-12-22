@@ -584,3 +584,41 @@ fn qualified_writes_are_single_target_and_ignore_ambient_selection() {
         .success());
     assert_eq!(read("east"), "old");
 }
+
+#[test]
+fn offline_json_defaults_and_preflight_errors_are_single_public_documents() {
+    use serde_json::{json, Value};
+    let h = Home::new();
+    let run = |args: &[&str], ok: bool| {
+        let out = h
+            .cli()
+            .arg("remote")
+            .args(args)
+            .arg("--json")
+            .output()
+            .unwrap();
+        assert_eq!(out.status.success(), ok);
+        assert!(out.stderr.is_empty());
+        assert!(!String::from_utf8_lossy(&out.stdout).contains("private-marker"));
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let add = ["add", "Work", "http://127.0.0.1:1"];
+    run(&add, true);
+    assert_eq!(run(&add, false)["error"]["code"], "duplicate");
+    assert_eq!(run(&["show", "work"], false)["error"]["code"], "missing");
+    assert_eq!(
+        run(&["default", "Work", "--clear"], false)["error"]["code"],
+        "invalid"
+    );
+    assert_eq!(
+        run(&["add", "Other", "https://private-marker@invalid"], false)["error"]["code"],
+        "invalid"
+    );
+    assert_eq!(run(&["default"], true), json!({}));
+    assert_eq!(run(&["default", "Work"], true), json!({"name":"Work"}));
+    let refused = run(&["remove", "Work"], false);
+    assert_eq!(refused["error"]["code"], "referenced");
+    assert_eq!(refused["error"]["userDefault"], true);
+    assert_eq!(refused["error"]["directories"], json!([]));
+    assert_eq!(run(&["default", "--clear"], true), json!({}));
+}
