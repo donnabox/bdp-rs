@@ -368,6 +368,27 @@ impl Registry {
             stamp: Some(c.connected_at),
         }))
     }
+    fn uses_account(&self, candidate: &authn::Binding) -> bool {
+        self.bindings
+            .values()
+            .chain(self.anonymous.values().filter_map(|c| c.binding.as_ref()))
+            .chain(self.connection.iter().map(|(_, b)| b))
+            .any(|b| b.same_account(candidate))
+    }
+
+    // Cleanup is local to the external provider. Never revoke, or remove
+    // an account used before login or bound while verification was in flight.
+    async fn discard_rejected(&self, location: &Path, candidate: &authn::Binding) -> Result<()> {
+        if self.uses_account(candidate) {
+            return Ok(());
+        }
+        let _guard = lock(location)?;
+        if !Self::load()?.uses_account(candidate) {
+            candidate.logout(false).await?;
+        }
+        Ok(())
+    }
+
     fn save(&self, path: &Path) -> Result<()> {
         let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
         let mut opts = fs::OpenOptions::new();
@@ -757,11 +778,36 @@ async fn manage_inner(words: Vec<String>, mode: OutputMode) -> Result<()> {
             let mut cancelled = false;
             for (target, plan, observed) in plans {
                 if !cancelled {
+                    let fresh_accounts = plan.creates_fresh_accounts();
                     match plan.login().await {
                         Ok(binding) => {
                             let row = target.row(json!({"provider":binding.provider}));
                             if let (Some(n), Some(pins)) = (&target.name, &observed) {
                                 pins.verify(r.lookup(n)?).await?;
+                            }
+                            if target.name.is_none() {
+                                if let Some((_, Selection::Anonymous(c))) = r.nearest()? {
+                                    c.pins.verify(&target.resource).await?;
+                                }
+                            }
+                            if binding.verify_access(&target.resource).await.is_err() {
+                                // A handle absent from this registry can still belong
+                                // to another client. Require a local freshness guarantee.
+                                let cleanup = if fresh_accounts {
+                                    r.discard_rejected(&location, &binding).await
+                                } else {
+                                    Ok(())
+                                };
+                                let message = if cleanup.is_err() {
+                                    "login verification failed, provider cleanup incomplete"
+                                } else {
+                                    "login verification failed"
+                                };
+                                failed = true;
+                                rows.push(target.row(
+                                    json!({"error":{"code":"unavailable","message":message}}),
+                                ));
+                                continue;
                             }
                             let _guard = lock(&location)?;
                             let mut fresh = Registry::load()?;

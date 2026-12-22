@@ -23,6 +23,11 @@ HOOK = '''
         with (root/'cancelled').open('a') as f:
             print('cancel', file=f)
         return {}
+    if fault == 'reuse':
+        if op == 'login':
+            return dict(kind='complete', account=next(store.iterdir()).name)
+        if op == 'authorize':
+            return dict(attempt='a', presentation=dict(kind='bearer', token='refused'))
     if fault == 'late':
         if op == 'login':
             import datetime as dt
@@ -60,11 +65,18 @@ def exercise(root, url, secret):
     marker = 'def call(op, args):'
     fixture.write_text(FIXTURE.read_text().replace(marker, marker+HOOK))
     subprocess.run([sys.executable, fixture, 'install', url], env=dict(env, TEST_ISSUER=url), check=True)
+    catalog = home/'authn.json'
+    original = catalog.read_text()
+    entries = json.loads(original)
+    entries[0]['freshAccounts'] = True
+    catalog.write_text(json.dumps(entries))
     mode = home/'mode'
     mode.write_text('ok')
 
+    rejected = secrets.token_hex(32)
+
     def safe(out):
-        assert secret not in out and 'private-sentinel' not in out
+        assert secret not in out and rejected not in out and 'private-sentinel' not in out
 
     def cli(*args, fail=False, data=None):
         proc = subprocess.run([BDP, *args], input=data, text=True, env=env,
@@ -79,6 +91,19 @@ def exercise(root, url, secret):
     cli(*read)
     registry = home/'remotes.json'
     prior = registry.read_bytes()
+    accounts = set((home/'bearer').iterdir())
+    cli(*login, fail=True, data=rejected)
+    assert registry.read_bytes() == prior and set((home/'bearer').iterdir()) == accounts
+    cli(*read)
+    cli('remote', 'add', 'second', url)
+    prior = registry.read_bytes()
+    mode.write_text('reuse')
+    cli('remote', 'login', 'second', '--provider', 'bearer', '--with-token', fail=True, data=rejected)
+    cli(*login, fail=True, data=rejected)
+    assert registry.read_bytes() == prior and set((home/'bearer').iterdir()) == accounts
+    mode.write_text('ok')
+    cli(*read)
+    print('PASS rejected fresh and reused accounts preserve working access')
     for problem in ('bad', 'pending'):
         mode.write_text(problem)
         cli(*login, fail=True, data=secret)
@@ -159,6 +184,12 @@ def exercise(root, url, secret):
                 proc.kill()
                 proc.wait()
     mode.write_text('ok')
+    cli(*read)
+    # Without the local freshness guarantee, even an unknown handle
+    # may be shared outside this registry. Do not ask the provider to delete it.
+    catalog.write_text(original)
+    cli(*login, fail=True, data=rejected)
+    assert registry.read_bytes() == prior and accounts < set((home/'bearer').iterdir())
     cli(*read)
     print('PASS interrupted login, provider exit and preserved account')
 

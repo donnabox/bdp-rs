@@ -30,6 +30,9 @@ struct Installation {
     issuer: Option<String>,
     #[serde(default)]
     files: BTreeMap<PathBuf, String>,
+    // Trusted local installation policy, never inferred from wire data.
+    #[serde(default, rename = "freshAccounts")]
+    fresh_accounts: bool,
 }
 fn digest(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
@@ -318,6 +321,9 @@ impl Plan {
         }
         Ok(())
     }
+    pub fn creates_fresh_accounts(&self) -> bool {
+        self.installation.fresh_accounts
+    }
     pub async fn login(self) -> Result<Binding> {
         let i = self.installation;
         let scope = i.start(&self.resource).await?;
@@ -424,6 +430,26 @@ pub struct Session {
     target: Value,
 }
 impl Binding {
+    pub fn same_account(&self, other: &Self) -> bool {
+        self.provider == other.provider
+            && self.resource == other.resource
+            && self.account == other.account
+    }
+
+    // Use the same protected discovery as a normal open. This exercises
+    // authorize on the candidate, never an ambient or previously saved login.
+    pub async fn verify_access(&self, resource: &str) -> Result<()> {
+        let auth = self.activate(resource).await?;
+        tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            RemoteScope::connect_protected(resource, Box::new(auth)),
+        )
+        .await
+        .map_err(|_| anyhow!("login verification timed out"))?
+        .map_err(|_| anyhow!("login verification failed"))?;
+        Ok(())
+    }
+
     pub async fn activate(&self, base: &str) -> Result<Session> {
         let i = installations()?
             .into_iter()

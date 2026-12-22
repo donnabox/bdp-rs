@@ -23,9 +23,10 @@ def exercise(root, dsn, issuer):
     secret = root/'token'
     secret.write_text(issuer.token)
     env = dict(BDP_HOME=str(root/'home'), TEST_ISSUER=issuer.issuer)
+    rejected = secrets.token_hex(32)
     def cli(*args, fail=False, data=None):
         p = subprocess.run([BDP, *args], capture_output=True, env=env, text=True, input=data, timeout=20)
-        for value in (issuer.token, issuer.workload):
+        for value in (issuer.token, issuer.workload, rejected):
             assert value not in p.stdout + p.stderr
         assert bool(p.returncode) == fail, (args, p.returncode, p.stderr)
         return p.stdout
@@ -36,6 +37,11 @@ def exercise(root, dsn, issuer):
         assert 'serving BDP' in line, line
         url = issuer.resource = line.split()[4]
         subprocess.run([sys.executable, FIXTURE, 'install', url], env=env, check=True)
+        # The disposable bearer provider creates a unique file for each login.
+        catalog = root/'home/authn.json'
+        entries = json.loads(catalog.read_text())
+        entries[0]['freshAccounts'] = True
+        catalog.write_text(json.dumps(entries))
         (root/'home/machine/workload').write_text(issuer.workload)
         cli('--scope', url, 'capabilities', fail=True)
         for values in [['wrong'], [issuer.token, 'wrong'], ['wrong', issuer.token]]:
@@ -58,6 +64,21 @@ def exercise(root, dsn, issuer):
             cli('-R', 'other', 'list', fail=True)
             cli('remote', 'whoami', alias)
             print(alias, 'authenticated read and isolation passed', flush=True)
+        registry = root/'home/remotes.json'
+        before = registry.read_bytes()
+        accounts = set((root/'home/bearer').iterdir())
+        for name in ('other', 'human'):
+            rows = json.loads(cli('remote', 'login', name, '--provider', 'bearer',
+                                  '--with-token', '--json', fail=True, data=rejected))
+            assert rows[0]['name'] == name and 'error' in rows[0]
+            assert registry.read_bytes() == before
+            assert set((root/'home/bearer').iterdir()) == accounts
+            cli('-R', 'human', 'capabilities')
+            cli('-R', 'other', 'capabilities', fail=True)
+        cli('remote', 'login', 'human', '--provider', 'bearer', '--with-token', data=issuer.token)
+        assert registry.read_bytes() != before
+        cli('-R', 'human', 'capabilities')
+        print('service refused initial and replacement logins, accepted valid replacement')
         assert len(issuer.grants) == 3
         issuer.deny = True
         for alias, method in [('web', ['--browser']), ('code', ['--device']), ('bot', [])]:
@@ -85,6 +106,10 @@ def exercise(root, dsn, issuer):
         cli('capabilities', fail=True)
         cli('remote', 'login', '--provider', 'bearer', '--with-token', data=issuer.token)
         cli('capabilities')
+        connected = registry.read_bytes()
+        cli('remote', 'login', '--provider', 'bearer', '--with-token', fail=True, data=rejected)
+        assert registry.read_bytes() == connected
+        cli('capabilities')
         cli('remote', 'logout')
         cli('capabilities', fail=True)
         cli('disconnect')
@@ -95,7 +120,7 @@ def exercise(root, dsn, issuer):
         print('named and anonymous connections, conflicts and fallback passed', flush=True)
         # Removing a name does not invoke logout, even with --force.
         credentials = set((root/'home/bearer').iterdir())
-        assert len(credentials) == 1
+        assert len(credentials) == 2 and accounts < credentials
         cli('remote', 'default', 'human')
         cli('remote', 'remove', 'human', fail=True)
         cli('remote', 'remove', 'human', '--force')
@@ -122,7 +147,7 @@ def exercise(root, dsn, issuer):
         entries[0]['sha256'] = '0' * 64
         catalog.write_text(json.dumps(entries))
         cli('remote', 'login', 'human', '--provider', 'bearer', '--with-token', data=issuer.token, fail=True)
-        assert len(list((root/'home/bearer').iterdir())) == 2
+        assert len(list((root/'home/bearer').iterdir())) == 3
         catalog.write_text(good)
         cli('remote', 'logout', 'code', '--revoke', fail=True)
         cli('-R', 'code', 'list', fail=True)
