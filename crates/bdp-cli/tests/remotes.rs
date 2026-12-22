@@ -36,7 +36,7 @@ impl Drop for Home {
 fn named_child_help_list_and_ordered_reads() {
     let h = Home::new();
     for (name, endpoint) in [
-        ("one", format!("usp:'{BIN}' serve --rc7")),
+        ("one", format!("pipe:'{BIN}' serve --rc7")),
         ("two", format!("stdio:'{BIN}' serve --stdio --rc7")),
     ] {
         h.run(&["remote", "add", name, &endpoint]);
@@ -95,7 +95,7 @@ fn named_child_help_list_and_ordered_reads() {
 fn activation_requires_a_personal_entry_or_explicit_scope() {
     let h = Home::new();
     let marker = h.0.join("invoked");
-    let endpoint = format!("usp:/usr/bin/touch '{}'", marker.display());
+    let endpoint = format!("pipe:/usr/bin/touch '{}'", marker.display());
     h.run(&["remote", "add", "local", &endpoint]);
     h.run(&["remote", "rename", "local", "ext"]);
     h.run(&["remote", "default", "ext"]);
@@ -138,7 +138,7 @@ fn local_aliases_share_storage_without_sending_the_launch_spec() {
     let h = Home::new();
     let root = h.0.join("test store");
     std::fs::create_dir(&root).unwrap();
-    for (alias, scheme, mode) in [("ext", "usp", ""), ("pipe", "stdio", "--stdio")] {
+    for (alias, scheme, mode) in [("ext", "pipe", ""), ("pipe", "stdio", "--stdio")] {
         let endpoint = format!(
             "{scheme}:'{BIN}' --scope 'rust:fs:{}' serve --rc7 {mode}",
             root.display()
@@ -154,7 +154,7 @@ fn local_aliases_share_storage_without_sending_the_launch_spec() {
         "--requested-id",
         r#"{"kind":"exact","value":"foo/bar"}"#,
         "--body",
-        r#"{"title":"via usp"}"#,
+        r#"{"title":"via pipe"}"#,
         "--output-mode",
         "json",
     ]);
@@ -167,6 +167,6 @@ fn local_aliases_share_storage_without_sending_the_launch_spec() {
     ]);
     let pair: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(pair[0], pair[1]);
-    assert_eq!(pair[0]["body"]["title"], "via usp");
+    assert_eq!(pair[0]["body"]["title"], "via pipe");
     assert!(!String::from_utf8(out.stdout).unwrap().contains(BIN));
 }

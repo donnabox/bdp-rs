@@ -48,7 +48,7 @@ From the Rust checkout, use a temporary personal registry to try both transports
 ```sh
 export BDP_HOME="$(mktemp -d)"
 bdp="$PWD/target/debug/bdp"
-"$bdp" remote add myextension "usp:'$bdp' serve --rc7"
+"$bdp" remote add myextension "pipe:'$bdp' serve --rc7"
 "$bdp" remote add pipes "stdio:'$bdp' serve --stdio --rc7"
 "$bdp" -R myextension list --limit 2
 "$bdp" remote myextension --help

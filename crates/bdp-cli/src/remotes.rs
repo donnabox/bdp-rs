@@ -13,7 +13,7 @@ fn name_ok(name: &str) -> bool {
         })
 }
 fn endpoint(raw: &str) -> Result<String> {
-    if raw.starts_with("usp:") || raw.starts_with("stdio:") || raw.starts_with("uds:") {
+    if raw.starts_with("pipe:") || raw.starts_with("stdio:") || raw.starts_with("uds:") {
         if raw.chars().any(char::is_control) {
             return Err(Refusal("invalid endpoint".into()).into());
         }
@@ -163,7 +163,7 @@ impl Registry {
 #[derive(Parser)]
 #[command(
     name = "bdp remote",
-    about = "Personal HTTP(S), usp:, stdio: and uds: services. Use bdp remote NAME COMMAND to project one."
+    about = "Personal HTTP(S), pipe:, stdio: and uds: services. Use bdp remote NAME COMMAND to project one."
 )]
 struct Manage {
     #[arg(long, global = true)]
