@@ -66,6 +66,8 @@ pub(super) fn endpoint(raw: &str) -> Result<String> {
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Registry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    connection: Option<(String, authn::Binding)>,
     #[serde(default)]
     bindings: BTreeMap<String, authn::Binding>,
     #[serde(default)]
@@ -116,7 +118,7 @@ impl Registry {
     fn lookup(&self, n: &str) -> Result<&str> {
         self.endpoints.get(n).map(String::as_str).ok_or_else(|| {
             Refusal(if name_ok(n) {
-                format!("unknown remote {n} (see bdp remote list)")
+                "unknown remote (see bdp remote list)".to_owned()
             } else {
                 "invalid remote name".into()
             })
@@ -154,6 +156,13 @@ impl Registry {
         }
         Ok(())
     }
+    fn check_directory_edit(&self) -> Result<()> {
+        anyhow::ensure!(
+            read_connection().is_none() || self.directories.contains_key(&std::env::current_dir()?),
+            "unnamed connection in use, disconnect with bdp connect --clear first"
+        );
+        Ok(())
+    }
     fn nearest(&self) -> Result<Option<(&PathBuf, &String)>> {
         Ok(std::env::current_dir()?
             .ancestors()
@@ -189,7 +198,14 @@ impl Registry {
             Some(n) => n.to_owned(),
             None => match self.ambient()? {
                 Some(n) => n,
-                None => return Ok((None, None)),
+                None => {
+                    if let Some(t) = self.connection_target()? {
+                        if let Some(binding) = t.binding {
+                            return Ok((Some(t.resource), Some(binding)));
+                        }
+                    }
+                    return Ok((None, None));
+                }
             },
         };
         if raw.starts_with("http://") || raw.starts_with("https://") {
@@ -200,6 +216,31 @@ impl Registry {
             Some(self.lookup(&raw)?.into()),
             self.bindings.get(&raw).cloned(),
         ))
+    }
+    // The same URL can be reconnected or used by several names. Bind an
+    // unnamed login only to the exact remembered connection generation.
+    fn connection_target(&self) -> Result<Option<LoginTarget>> {
+        if std::env::var("BDP_SCOPE").is_ok_and(|s| !s.trim().is_empty()) {
+            return Ok(None);
+        }
+        let Some(c) = read_connection() else {
+            return Ok(None);
+        };
+        let Some(uri) = c.store.strip_prefix("remote:") else {
+            return Ok(None);
+        };
+        let resource = endpoint(uri)?;
+        let binding = self
+            .connection
+            .as_ref()
+            .filter(|(stamp, b)| *stamp == c.connected_at && b.resource == resource)
+            .map(|(_, b)| b.clone());
+        Ok(Some(LoginTarget {
+            name: None,
+            resource,
+            binding,
+            stamp: Some(c.connected_at),
+        }))
     }
     fn save(&self, path: &Path) -> Result<()> {
         let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
@@ -303,21 +344,45 @@ struct Targets {
     #[arg(long)]
     all: bool,
 }
+struct LoginTarget {
+    name: Option<String>,
+    resource: String,
+    binding: Option<authn::Binding>,
+    stamp: Option<String>,
+}
+impl LoginTarget {
+    fn row(&self, mut value: Value) -> Value {
+        if let Some(n) = &self.name {
+            value["name"] = json!(n);
+        }
+        value
+    }
+}
 impl Targets {
-    fn resolve(self, r: &Registry) -> Result<Vec<String>> {
+    fn resolve(self, r: &Registry) -> Result<Vec<LoginTarget>> {
         let mut names = if self.all {
             r.endpoints.keys().cloned().collect()
         } else if self.names.is_empty() {
-            vec![r.ambient()?.context("select a named remote")?]
+            match r.ambient()? {
+                Some(n) => vec![n],
+                None => return Ok(vec![r.connection_target()?.context("select a remote")?]),
+            }
         } else {
             self.names
         };
         let mut seen = std::collections::BTreeSet::new();
         names.retain(|n| seen.insert(n.clone()));
-        for n in &names {
-            r.lookup(n)?;
-        }
-        Ok(names)
+        names
+            .into_iter()
+            .map(|n| {
+                Ok(LoginTarget {
+                    resource: r.lookup(&n)?.to_owned(),
+                    binding: r.bindings.get(&n).cloned(),
+                    name: Some(n),
+                    stamp: None,
+                })
+            })
+            .collect()
     }
 }
 pub fn management(words: &[String]) -> bool {
@@ -329,7 +394,10 @@ pub fn management(words: &[String]) -> bool {
 pub async fn manage(words: Vec<String>, mode: OutputMode) -> Result<()> {
     let cli = match Manage::try_parse_from(words) {
         Ok(c) => c,
-        Err(e) if e.use_stderr() => return Err(Refusal(e.to_string()).into()),
+        // Clap diagnostics can include invalid credential values or private launch arguments.
+        Err(e) if e.use_stderr() => {
+            return Err(Refusal("invalid remote arguments, see bdp remote --help".into()).into())
+        }
         Err(e) => {
             e.print()?;
             return Ok(());
@@ -409,50 +477,70 @@ pub async fn manage(words: Vec<String>, mode: OutputMode) -> Result<()> {
                 ""
             };
             let mut plans = vec![];
-            for n in targets.resolve(&r)? {
-                let saved = r.bindings.get(&n).map(|b| b.provider.as_str());
-                let plan = authn::choose(r.lookup(&n)?, provider.as_deref().or(saved), method)?;
-                r.verify(&n).await?;
+            for target in targets.resolve(&r)? {
+                let saved = target.binding.as_ref().map(|b| b.provider.as_str());
+                let plan = authn::choose(&target.resource, provider.as_deref().or(saved), method)?;
+                if let Some(n) = &target.name {
+                    r.verify(n).await?;
+                }
                 plan.verify_issuer().await?;
-                plans.push((n, plan));
+                plans.push((target, plan));
             }
             let mut rows = vec![];
-            for (n, plan) in plans {
-                match plan.login().await {
-                    Ok(binding) => {
-                        rows.push(json!({"name":n,"provider":binding.provider}));
-                        r.bindings.insert(n, binding);
-                        r.save(&location)?;
-                    }
-                    Err(_) => {
-                        failed = true;
-                        rows.push(json!({"name":n,"error":{"code":"unavailable","message":"private login failed"}}));
+            let mut cancelled = false;
+            for (target, plan) in plans {
+                if !cancelled {
+                    match plan.login().await {
+                        Ok(binding) => {
+                            let row = target.row(json!({"provider":binding.provider}));
+                            if let Some(n) = &target.name {
+                                r.verify(n).await?;
+                                r.bindings.insert(n.clone(), binding);
+                            } else {
+                                let current = r
+                                    .connection_target()?
+                                    .context("connection removed, login unbound")?;
+                                anyhow::ensure!(
+                                    current.stamp == target.stamp
+                                        && current.resource == target.resource,
+                                    "connection changed, login unbound"
+                                );
+                                r.connection = Some((target.stamp.unwrap(), binding));
+                            }
+                            r.save(&location)?;
+                            rows.push(row);
+                            continue;
+                        }
+                        Err(e) => cancelled = e.is::<authn::Cancelled>(),
                     }
                 }
+                failed = true;
+                rows.push(target.row(json!({"error":{"code":if cancelled{"cancelled"}else{"unavailable"},"message":"private login incomplete"}})));
             }
             Value::Array(rows)
         }
         Command::Whoami { targets } => {
             let mut rows = vec![];
-            for n in targets.resolve(&r)? {
-                let mut row=match r.bindings.get(&n){
-                    Some(b)=>b.identity().await.unwrap_or_else(|_|{
-                        failed=true;
-                        json!({"kind":"unavailable","error":{"code":"unavailable","message":"identity unavailable"}})
+            for target in targets.resolve(&r)? {
+                let mut row = match &target.binding {
+                    Some(b) => b.identity().await.unwrap_or_else(|_| {
+                        failed = true;
+                        json!({"kind":"unavailable","error":{
+                            "code":"unavailable","message":"identity unavailable"
+                        }})
                     }),
-                    None=>json!({"kind":"unknown"}),
+                    None => json!({"kind":"unknown"}),
                 };
-                row["name"] = json!(n);
                 row["state"] = row.as_object_mut().unwrap().remove("kind").unwrap();
-                rows.push(row);
+                rows.push(target.row(row));
             }
             Value::Array(rows)
         }
         Command::Logout { targets, revoke } => {
             let mut rows = vec![];
-            let mut completed: Vec<(&authn::Binding, Value)> = vec![];
-            for n in targets.resolve(&r)? {
-                let binding = r.bindings.get(&n);
+            let mut completed: Vec<(authn::Binding, Value)> = vec![];
+            for target in targets.resolve(&r)? {
+                let binding = target.binding.as_ref();
                 let aliases: Vec<_> = r
                     .bindings
                     .iter()
@@ -466,14 +554,14 @@ pub async fn manage(words: Vec<String>, mode: OutputMode) -> Result<()> {
                     .map(|(k, _)| k)
                     .collect();
                 let mut row = if let Some(b) = binding {
-                    if let Some((_, v)) = completed.iter().find(|(prev, _)| *prev == b) {
+                    if let Some((_, v)) = completed.iter().find(|(prev, _)| prev == b) {
                         v.clone()
                     } else {
                         let v = b
                             .logout(revoke)
                             .await
                             .unwrap_or_else(|_| json!({"removed":false,"revocation":"failed"}));
-                        completed.push((b, v.clone()));
+                        completed.push((b.clone(), v.clone()));
                         v
                     }
                 } else {
@@ -484,10 +572,9 @@ pub async fn manage(words: Vec<String>, mode: OutputMode) -> Result<()> {
                     row["error"] =
                         json!({"code":"unavailable","message":"logout or revocation incomplete"});
                 }
-                row["name"] = json!(n);
                 row["aliases"] = json!(aliases);
                 row["directories"] = json!(directories);
-                rows.push(row);
+                rows.push(target.row(row));
             }
             Value::Array(rows)
         }
@@ -511,6 +598,7 @@ pub async fn manage(words: Vec<String>, mode: OutputMode) -> Result<()> {
             match default.as_deref() {
                 Some("user") => r.default = Some(name.clone()),
                 Some("directory") => {
+                    r.check_directory_edit()?;
                     r.directories.insert(std::env::current_dir()?, name.clone());
                 }
                 _ => {}
@@ -575,20 +663,17 @@ pub async fn manage(words: Vec<String>, mode: OutputMode) -> Result<()> {
             }
             if local || placement.as_deref() == Some("directory") {
                 let dir = std::env::current_dir()?;
-                if let Some(n) = name {
-                    r.directories.insert(dir, n);
-                } else if clear && r.directories.remove(&dir).is_none() {
-                    if let Some((root, _)) = r.nearest()? {
-                        return Err(Refusal(format!(
-                            "inherited default, clear it in {}",
-                            root.display()
-                        ))
-                        .into());
-                    }
+                if name.is_some() || clear {
+                    r.check_directory_edit()?;
                 }
-                r.nearest()?.map_or(
+                if let Some(n) = name {
+                    r.directories.insert(dir.clone(), n);
+                } else if clear {
+                    r.directories.remove(&dir);
+                }
+                r.directories.get(&dir).map_or(
                     json!({"placement":"directory"}),
-                    |(_, n)| json!({"placement":"directory","name":n}),
+                    |n| json!({"placement":"directory","name":n}),
                 )
             } else {
                 if clear || name.is_some() {

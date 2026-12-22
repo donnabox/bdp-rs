@@ -41,8 +41,11 @@ fn trusted_resource(s: &str) -> bool {
     remotes::endpoint(s).is_ok_and(|v| v == s)
         && !s.contains('%')
         && url::Url::parse(s).is_ok_and(|u| {
-            u.scheme() == "https"
-                || (u.scheme() == "http" && matches!(u.host_str(), Some("127.0.0.1" | "[::1]")))
+            !matches!(
+                u.host_str(),
+                Some("usp.invalid" | "stdio.invalid" | "uds.invalid")
+            ) && (u.scheme() == "https"
+                || (u.scheme() == "http" && matches!(u.host_str(), Some("127.0.0.1" | "[::1]"))))
         })
 }
 fn installations() -> Result<Vec<Installation>> {
@@ -104,6 +107,14 @@ pub fn catalog(resource: Option<&str>, issuers: Option<Vec<String>>) -> Result<V
     }
     Ok(Value::Array(rows))
 }
+#[derive(Debug)]
+pub struct Cancelled;
+impl std::fmt::Display for Cancelled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("login cancelled")
+    }
+}
+impl std::error::Error for Cancelled {}
 pub struct Plan {
     installation: Installation,
     resource: String,
@@ -358,7 +369,7 @@ impl Plan {
             tokio::select! {
                 _=tokio::signal::ctrl_c()=>{
                     let _=invoke(&scope,"cancelLogin",flow).await;
-                    anyhow::bail!("cancelled");
+                    return Err(Cancelled.into());
                 }
                 _=tokio::time::sleep(std::time::Duration::from_secs(wait))=>{}
             }
@@ -449,7 +460,19 @@ impl bdp_protocol::client::Authorizer for Session {
             )
             .await
             .map_err(|_| denied())?;
-            if v["presentation"]["kind"] != "bearer" || !v["attempt"].is_string() {
+            if let Some(expiry) = v.get("expiresAt") {
+                let deadline = time::OffsetDateTime::parse(
+                    expiry.as_str().ok_or_else(denied)?,
+                    &time::format_description::well_known::Rfc3339,
+                )
+                .map_err(|_| denied())?;
+                if deadline <= time::OffsetDateTime::now_utc() {
+                    return Err(denied());
+                }
+            }
+            if v["presentation"]["kind"] != "bearer"
+                || v["attempt"].as_str().is_none_or(str::is_empty)
+            {
                 return Err(denied());
             }
             v["presentation"]["token"]

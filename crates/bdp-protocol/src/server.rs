@@ -283,7 +283,8 @@ impl<S: BdpScope> Server<S> {
         if let Some(expected) = &self.local_bearer {
             let public_descriptor = self.rc51 && req.method == "GET"
                 && matches!(crate::route::parse(&req.method, &req.raw_path), Route::ServiceDescriptor);
-            if !public_descriptor && req.header("authorization") != Some(expected.as_str()) {
+            let mut presented = req.headers.iter().filter(|(key,_)|key.eq_ignore_ascii_case("authorization"));
+            if !public_descriptor && (presented.next().map(|(_,v)|v) != Some(expected) || presented.next().is_some()) {
                 return HttpResponse::new(401).header("WWW-Authenticate", "Bearer");
             }
             req.headers.retain(|(key,_)| !key.eq_ignore_ascii_case("authorization"));

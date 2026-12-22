@@ -194,9 +194,7 @@ async fn run_connect(mode: OutputMode, url: Option<String>, show: bool, clear: b
 /// An RFC 3339 stamp for the connection record, from the `time` crate.
 fn now_utc() -> String {
     time::OffsetDateTime::now_utc()
-        .replace_nanosecond(0)
-        .ok()
-        .and_then(|t| t.format(&time::format_description::well_known::Rfc3339).ok())
+        .format(&time::format_description::well_known::Rfc3339).ok()
         .unwrap_or_else(|| "1970-01-01T00:00:00Z".to_string())
 }
 

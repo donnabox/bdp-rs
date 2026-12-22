@@ -262,3 +262,97 @@ fn private_provider_enumeration_does_not_launch_or_accept_network_channels() {
         assert!(!marker.exists());
     }
 }
+
+#[test]
+fn ambient_connection_is_independent_of_same_url_aliases() {
+    let h = Home::new();
+    std::fs::write(
+        h.0.join("connection.json"),
+        r#"{"store":"remote:http://127.0.0.1:1","connectedAt":"2026-01-01T00:00:00Z"}"#,
+    )
+    .unwrap();
+    let out = h.run(&["remote", "whoami", "--json"]);
+    let rows: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(rows, serde_json::json!([{"state":"unknown"}]));
+    let out = h.run(&["remote", "whoami", "--all", "--json"]);
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap(),
+        serde_json::json!([])
+    );
+}
+
+#[test]
+fn directory_selection_is_exact_and_does_not_replace_a_connection() {
+    let h = Home::new();
+    let child = h.0.join("child");
+    std::fs::create_dir(&child).unwrap();
+    for name in ["Work", "work"] {
+        h.run(&["remote", "add", name, "pipe:/bin/false"]);
+    }
+    let run = |dir: &std::path::Path, args: &[&str]| {
+        h.cli().current_dir(dir).args(args).output().unwrap()
+    };
+    assert!(
+        run(&h.0, &["remote", "default", "Work", "--for", "directory"])
+            .status
+            .success()
+    );
+    let clear = [
+        "remote",
+        "default",
+        "--clear",
+        "--for",
+        "directory",
+        "--json",
+    ];
+    let result = run(&child, &clear);
+    assert!(result.status.success());
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&result.stdout).unwrap(),
+        serde_json::json!({"placement":"directory"})
+    );
+    let list = run(&h.0, &["remote", "list", "--json"]);
+    let rows: serde_json::Value = serde_json::from_slice(&list.stdout).unwrap();
+    assert_eq!(rows[0]["name"], "Work");
+    assert_eq!(rows[0]["directoryDefault"], true);
+    assert_eq!(rows[1]["name"], "work");
+    assert_eq!(rows[1]["directoryDefault"], false);
+    std::fs::write(
+        h.0.join("connection.json"),
+        r#"{"store":"remote:http://127.0.0.1:1","connectedAt":"now"}"#,
+    )
+    .unwrap();
+    for args in [
+        &clear[..],
+        &["remote", "default", "work", "--for", "directory"],
+        &[
+            "remote",
+            "add",
+            "More",
+            "pipe:/bin/false",
+            "--default",
+            "directory",
+        ],
+    ] {
+        let out = run(&child, args);
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("connect --clear"));
+    }
+    assert!(!run(&child, &["remote", "show", "More"]).status.success());
+}
+
+#[test]
+fn invalid_private_arguments_are_not_echoed() {
+    let h = Home::new();
+    for args in [
+        vec!["remote", "login", "work", "--with-token=PRIVATE_MARKER"],
+        vec!["remote", "login", "work", "--token", "PRIVATE_MARKER"],
+        vec!["remote", "login", "PRIVATE_MARKER", "--with-token"],
+        vec!["remote", "add", "work", "pipe:/bin/false", "PRIVATE_MARKER"],
+    ] {
+        let out = h.cli().args(args).output().unwrap();
+        assert!(!out.status.success());
+        assert!(!String::from_utf8_lossy(&out.stdout).contains("PRIVATE_MARKER"));
+        assert!(!String::from_utf8_lossy(&out.stderr).contains("PRIVATE_MARKER"));
+    }
+}

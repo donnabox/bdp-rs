@@ -1,6 +1,6 @@
 # Personal remotes in the Rust CLI
 
-The BDP repository owns the [remote command appendix](https://github.com/gastownhall/bdp/blob/502a647b2597c4ff6c4537b9679b04636c91de39/extensions/packages/remote/v0.1.0/generated/cli.md), [authn draft](https://github.com/gastownhall/bdp/blob/bd2aa44ae833957a1de53f5595bd755d500971cc/extensions/packages/authn/v0.1.0/src/authn.lumen.md) and [local transport draft](https://github.com/gastownhall/bdp/tree/bd2aa44ae833957a1de53f5595bd755d500971cc/extensions/local-transports). These experimental extensions are separate from the core conformance pin.
+The BDP repository owns the [remote command appendix](https://github.com/gastownhall/bdp/blob/dc7cbc3238adb678e2677e87ba95629de08aa5bf/extensions/packages/remote/v0.1.0/generated/cli.md), [authn draft](https://github.com/gastownhall/bdp/blob/dc7cbc3238adb678e2677e87ba95629de08aa5bf/extensions/packages/authn/v0.1.0/src/authn.lumen.md) and [local transport draft](https://github.com/gastownhall/bdp/tree/dc7cbc3238adb678e2677e87ba95629de08aa5bf/extensions/local-transports). These experimental extensions are separate from the core conformance pin.
 
 ## Run the checks
 

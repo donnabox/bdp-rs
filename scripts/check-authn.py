@@ -1,6 +1,7 @@
 """Disposable PostgreSQL and OAuth integration test. Run with the fixture venv."""
 import base64
 import hashlib
+import http.client
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
@@ -10,8 +11,6 @@ import subprocess
 import sys
 import tempfile
 import threading
-import urllib.request
-import urllib.error
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
 BDP = Path('target/debug/bdp').absolute()
@@ -91,6 +90,15 @@ def exercise(root, dsn, issuer):
         subprocess.run([sys.executable, FIXTURE, 'install', url], env=env, check=True)
         (root/'home/machine/workload').write_text(issuer.workload)
         cli('--scope', url, 'capabilities', fail=True)
+        for values in [['wrong'], [issuer.token, 'wrong'], ['wrong', issuer.token]]:
+            c = http.client.HTTPConnection('127.0.0.1', urlsplit(url).port, timeout=5)
+            c.putrequest('GET', '/sys/capabilities')
+            for value in values:
+                c.putheader('Authorization', 'Bearer '+value)
+            c.endheaders()
+            response = c.getresponse()
+            assert response.status == 401 and issuer.token.encode() not in response.read()
+            c.close()
         cli('remote', 'add', 'other', url)
         for alias, provider, flag in [('human', 'bearer', '--with-token'), ('web', 'oauth', '--browser'),
                                       ('code', 'oauth', '--device'), ('bot', 'machine', None)]:
@@ -109,6 +117,37 @@ def exercise(root, dsn, issuer):
         cli('-R', 'code', 'list', '--limit', '1')
         cli('remote', 'login', 'other', '--token-env', 'EXAMPLE', fail=True)
         cli('remote', 'login', '--all', '--with-token', fail=True)
+        # Disconnecting a name does not invoke logout, even with --force.
+        credentials = set((root/'home/bearer').iterdir())
+        assert len(credentials) == 1
+        cli('remote', 'default', 'human')
+        cli('remote', 'remove', 'human', fail=True)
+        cli('remote', 'remove', 'human', '--force')
+        assert set((root/'home/bearer').iterdir()) == credentials
+        cli('remote', 'add', 'human', url)
+        cli('-R', 'human', 'capabilities', fail=True)
+        # A connection generation and a name at the same URL never share a login.
+        connection = root/'home/connection.json'
+        connection.write_text(json.dumps(dict(store='remote:'+url, connectedAt='one')))
+        cli('remote', 'login', '--provider', 'bearer', '--with-token', data=issuer.token)
+        cli('capabilities', '--output-mode', 'json')
+        cli('-R', 'human', 'capabilities', fail=True)
+        connection.write_text(json.dumps(dict(store='remote:'+url, connectedAt='two')))
+        cli('capabilities', fail=True)
+        assert json.loads(cli('remote', 'whoami', '--json')) == [{'state': 'unknown'}]
+        # A tampered installation fails before input, including on re-use.
+        catalog = root/'home/authn.json'
+        good = catalog.read_text()
+        entries = json.loads(good)
+        entries[0]['sha256'] = '0' * 64
+        catalog.write_text(json.dumps(entries))
+        cli('remote', 'login', 'human', '--provider', 'bearer', '--with-token', data=issuer.token, fail=True)
+        assert len(list((root/'home/bearer').iterdir())) == 2
+        catalog.write_text(good)
+        cli('remote', 'logout', 'code', '--revoke', fail=True)
+        cli('-R', 'code', 'list', fail=True)
+        cli('-R', 'bot', 'list', '--limit', '1')
+        print('removal, unnamed connection, provider pin and revocation refusal passed')
         for file in (root/'home/remotes.json', root/'home/authn.json'):
             assert issuer.token not in file.read_text()
         assert 't' in subprocess.check_output(['psql', '-XAt', dsn, '-c',
