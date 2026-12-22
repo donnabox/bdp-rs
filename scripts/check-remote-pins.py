@@ -28,6 +28,14 @@ class Service(BaseHTTPRequestHandler):
             scope = dict(revisionModel='unversioned', idModel='reusable', storageClasses=[])
             doc = dict(id=dict(id='sys/capabilities'), type='capabilities',
                        body=dict(scope=scope, basis=dict(call={}, operations={})))
+        elif self.path == '/team/-/operations':
+            doc = [dict(id=dict(id='sys/packages/core/show'), type='operation',
+                        body=dict(memberName='show', packageAuthority=dict(
+                            scope='uri', id='https://pkg.gastownhall.dev/core')))]
+        elif self.path == '/team/folder/doc?revision=missing':
+            return self.send_error(404)
+        elif self.path.startswith('/team/folder/doc'):
+            doc = dict(id=dict(id='folder/doc', rev='r1'), body=dict(title='pinned'))
         else:
             return self.send_error(404)
         data = json.dumps(doc).encode()
@@ -78,6 +86,15 @@ def exercise(server, home):
         cli(*read, fail=True)
         assert server.events == [('/team/', False)] and cli(*show) == pinned
     print('PASS offline add/list/show, failed discovery, first-use pins, changed and missing identities')
+    server.descriptor = good
+    path = '//West/folder/doc'
+    assert cli('show', path+'@r1')['body']['title'] == 'pinned'
+    for rev in ['missing', 'mismatch']:
+        server.events.clear()
+        cli('show', path+'@'+rev, fail=True)
+        assert [event for event in server.events if 'folder/doc' in event[0]] == [
+            ('/team/folder/doc?revision='+rev, False)]
+    print('PASS exact pinned GET, missing version and response mismatch without head retry')
     cli('remote', 'remove', 'West')
     cli(*add)
     server.descriptor = good
