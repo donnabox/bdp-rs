@@ -75,6 +75,7 @@ Run the following after the build and private venv setup above. The standalone s
 python3 scripts/check-remote-pins.py
 bash scripts/check-authn-standalone.sh "$PWD/target/debug/bdp"
 target/auth-venv/bin/python -B scripts/check-authn-failures.py
+target/auth-venv/bin/python -B scripts/check-login-batch.py
 target/auth-venv/bin/python -B scripts/check-authn.py
 ```
 

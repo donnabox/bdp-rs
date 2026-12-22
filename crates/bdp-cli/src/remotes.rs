@@ -277,7 +277,12 @@ impl Registry {
         }
         let info = discovery::public(url).await?;
         if let Some(pins) = self.pins.get(n) {
-            pins.check(&info.pins)?;
+            pins.check(&info.pins).map_err(|_| {
+                refusal(
+                    "conflict",
+                    "remote identity changed, remove and re-add explicitly",
+                )
+            })?;
         }
         Ok(Some(info))
     }
@@ -631,7 +636,80 @@ struct LoginTarget {
     binding: Option<authn::Binding>,
     stamp: Option<String>,
 }
+enum BindFailure {
+    Conflict,
+    Unavailable,
+}
+
+impl From<anyhow::Error> for BindFailure {
+    fn from(_: anyhow::Error) -> Self {
+        Self::Unavailable
+    }
+}
+
 impl LoginTarget {
+    fn check_selection(&self, prior: &Registry, current: &Registry) -> Result<(), BindFailure> {
+        if let Some(n) = &self.name {
+            // This name existed during preflight. Removal is a conflict too.
+            return prior
+                .unchanged(current, n)
+                .map_err(|_| BindFailure::Conflict);
+        }
+        let selected = current.connection_target()?.ok_or(BindFailure::Conflict)?;
+        if selected.stamp != self.stamp
+            || selected.resource != self.resource
+            || selected.binding != self.binding
+        {
+            return Err(BindFailure::Conflict);
+        }
+        Ok(())
+    }
+
+    async fn verify_pins(&self, observed: Option<&discovery::Pins>) -> Result<(), BindFailure> {
+        if let Some(pins) = observed {
+            if pins.scope.is_some() || pins.project_id.is_some() {
+                let current = discovery::public(&self.resource).await?;
+                pins.check(&current.pins)
+                    .map_err(|_| BindFailure::Conflict)?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn bind(
+        &self,
+        prior: &Registry,
+        location: &Path,
+        observed: Option<discovery::Pins>,
+        candidate: &authn::Binding,
+    ) -> Result<(), BindFailure> {
+        // Check before sending credentials and again under the commit lock.
+        // No protected discovery or provider cleanup runs under this lock.
+        self.check_selection(prior, &Registry::load()?)?;
+        self.verify_pins(observed.as_ref()).await?;
+        candidate.verify_access(&self.resource).await?;
+        self.verify_pins(observed.as_ref()).await?;
+        let _guard = lock(location)?;
+        let mut fresh = Registry::load()?;
+        self.check_selection(prior, &fresh)?;
+        if let Some(n) = &self.name {
+            if let Some(pins) = observed {
+                fresh.pins.insert(n.clone(), pins);
+            }
+            fresh.bindings.insert(n.clone(), candidate.clone());
+        } else if let Some((dir, Selection::Anonymous(c))) = fresh.nearest()? {
+            if observed.as_ref() != Some(&c.pins) {
+                return Err(BindFailure::Conflict);
+            }
+            fresh.anonymous.get_mut(&dir).unwrap().binding = Some(candidate.clone());
+        } else {
+            let stamp = self.stamp.clone().ok_or(BindFailure::Conflict)?;
+            fresh.connection = Some((stamp, candidate.clone()));
+        }
+        fresh.save(location)?;
+        Ok(())
+    }
+
     fn row(&self, mut value: Value) -> Value {
         if let Some(n) = &self.name {
             value["name"] = json!(n);
@@ -769,7 +847,10 @@ async fn manage_inner(words: Vec<String>, mode: OutputMode) -> Result<()> {
                 let plan = authn::choose(&target.resource, provider.as_deref().or(saved), method)?;
                 let observed = match &target.name {
                     Some(n) => r.observe(n).await?.map(|info| info.pins),
-                    None => None,
+                    None => match r.nearest()? {
+                        Some((_, Selection::Anonymous(c))) => Some(c.pins.clone()),
+                        _ => None,
+                    },
                 };
                 plan.verify_issuer().await?;
                 plans.push((target, plan, observed));
@@ -781,61 +862,34 @@ async fn manage_inner(words: Vec<String>, mode: OutputMode) -> Result<()> {
                     let fresh_accounts = plan.creates_fresh_accounts();
                     match plan.login().await {
                         Ok(binding) => {
-                            let row = target.row(json!({"provider":binding.provider}));
-                            if let (Some(n), Some(pins)) = (&target.name, &observed) {
-                                pins.verify(r.lookup(n)?).await?;
-                            }
-                            if target.name.is_none() {
-                                if let Some((_, Selection::Anonymous(c))) = r.nearest()? {
-                                    c.pins.verify(&target.resource).await?;
+                            match target.bind(&r, &location, observed, &binding).await {
+                                Ok(()) => {
+                                    rows.push(target.row(json!({"provider":binding.provider})))
+                                }
+                                Err(reason) => {
+                                    failed = true;
+                                    let (code, message) = match reason {
+                                        BindFailure::Conflict => {
+                                            ("conflict", "login destination changed")
+                                        }
+                                        BindFailure::Unavailable => {
+                                            ("unavailable", "login verification or storage failed")
+                                        }
+                                    };
+                                    // bind has dropped the registry lock. Cleanup rechecks
+                                    // sharing and must never replace the original row code.
+                                    let mut message = message.to_owned();
+                                    if fresh_accounts
+                                        && r.discard_rejected(&location, &binding).await.is_err()
+                                    {
+                                        message.push_str(", provider cleanup incomplete");
+                                    }
+                                    rows.push(
+                                        target
+                                            .row(json!({"error":{"code":code,"message":message}})),
+                                    );
                                 }
                             }
-                            if binding.verify_access(&target.resource).await.is_err() {
-                                // A handle absent from this registry can still belong
-                                // to another client. Require a local freshness guarantee.
-                                let cleanup = if fresh_accounts {
-                                    r.discard_rejected(&location, &binding).await
-                                } else {
-                                    Ok(())
-                                };
-                                let message = if cleanup.is_err() {
-                                    "login verification failed, provider cleanup incomplete"
-                                } else {
-                                    "login verification failed"
-                                };
-                                failed = true;
-                                rows.push(target.row(
-                                    json!({"error":{"code":"unavailable","message":message}}),
-                                ));
-                                continue;
-                            }
-                            let _guard = lock(&location)?;
-                            let mut fresh = Registry::load()?;
-                            if let Some(n) = &target.name {
-                                r.unchanged(&fresh, n)?;
-                                if let Some(pins) = observed {
-                                    fresh.pins.insert(n.clone(), pins);
-                                }
-                                fresh.bindings.insert(n.clone(), binding);
-                            } else {
-                                let current = fresh
-                                    .connection_target()?
-                                    .context("connection removed, login unbound")?;
-                                anyhow::ensure!(
-                                    current.stamp == target.stamp
-                                        && current.resource == target.resource
-                                        && current.binding == target.binding,
-                                    "connection changed, login unbound"
-                                );
-                                if let Some((dir, Selection::Anonymous(c))) = fresh.nearest()? {
-                                    c.pins.verify(&target.resource).await?;
-                                    fresh.anonymous.get_mut(&dir).unwrap().binding = Some(binding);
-                                } else {
-                                    fresh.connection = Some((target.stamp.unwrap(), binding));
-                                }
-                            }
-                            fresh.save(&location)?;
-                            rows.push(row);
                             continue;
                         }
                         Err(e) => cancelled = e.is::<authn::Cancelled>(),
