@@ -18,7 +18,13 @@ Rust uses external [beads.credential/v1 helpers](https://github.com/gastownhall/
 ]
 ```
 
-Replace the example paths and URL with your own. Use string values and keep secrets out of config. A short helper name selects `bd-credential-NAME` from absolute PATH directories. Prefer absolute executable paths and protect the executable, its dependencies and the catalog. A change to the executable or configuration requires a new login.
+Replace the example paths and URL with your own. Use string values and keep secrets out of config. A short helper name selects `bd-credential-NAME` from absolute PATH directories. Prefer absolute executable paths and protect the executable, its dependencies and the catalog. The executable content pin is separate from account identity.
+
+### Upgrading a helper
+
+Ordinary reads refuse a changed executable. After verifying an in-place upgrade, explicitly run `bdp remote login Work --provider work` for each affected registration. If the path, account and configuration still match, the client uses noninteractive get and a protected service read before saving the new executable pin. An unsuccessful check leaves the old pin intact.
+
+Earlier records that lack a separate configuration digest can be upgraded by logging in again **before** replacing the executable. If the executable has already changed, or the configuration differs, run `bdp remote logout Work --json` first. This signs out all matching aliases. A result of `helperLogout: skippedUntrusted` means only local removal took place. The client never runs an untrusted executable for cleanup. Check the helper installation before logging in with an explicit provider ID.
 
 ```sh
 bdp remote add Work https://example.test/v-bdp

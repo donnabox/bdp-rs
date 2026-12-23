@@ -8,6 +8,7 @@ import runpy
 import secrets
 import select
 import signal
+import shutil
 import time
 import subprocess
 import sys
@@ -216,6 +217,63 @@ def exercise(root, base, s=None, service_token=None):
     assert cli('remote', 'logout', 'two', '--json')[0]['helperLogout'] == 'unsupported'
     read('two', fail=True)
     assert slot(state, 'other', base).exists()
+    # Work on a disposable executable so no checkout or installed helper is modified.
+    exe = root/'upgrade-helper'
+    shutil.copyfile(HELPER, exe)
+    exe.chmod(0o700)
+    catalog.append(dict(catalog[0], id='upgrade', helper=str(exe),
+                        config=dict(account='upgraded', state=str(state))))
+    (home/'authn.json').write_text(json.dumps(catalog))
+    upgraded = slot(state, 'upgraded', base)
+    upgraded.write_text(token)
+    for name in ('old', 'sibling'):
+        cli('remote', 'add', name, base)
+        login(name, 'upgrade')
+    def replace_helper():
+        with exe.open('a') as script:
+            script.write('\n# synthetic replacement\n')
+    def legacy():
+        data = json.loads(registry.read_text())
+        record = data['bindings']['old']
+        record.pop('configuration')
+        record.pop('executable')
+        registry.write_text(json.dumps(data))
+    replace_helper()
+    prior = events.read_bytes()
+    read('old', fail=True)
+    cli('remote', 'login', 'old', '--json', fail=True)
+    assert events.read_bytes() == prior
+    upgraded.with_suffix('.rewrite').touch()
+    upgraded.with_suffix('.deny').touch()
+    old_registry = registry.read_bytes()
+    login('old', 'upgrade', fail=True)
+    assert old_registry == registry.read_bytes()
+    upgraded.with_suffix('.deny').unlink()
+    assert login('old', 'upgrade')['helperLogin'] == 'reused'
+    read('old')
+    read('sibling', fail=True)
+    assert cli('remote', 'login', 'old', '--json')[0]['helperLogin'] == 'reused'
+    assert upgraded.read_text() == token
+    upgraded.with_suffix('.rewrite').unlink()
+    row = cli('remote', 'logout', 'old', '--json')[0]
+    assert row['aliases'] == ['old', 'sibling'] and row['helperLogout'] == 'completed'
+    assert not upgraded.exists()
+    upgraded.write_text(token)
+    assert login('old', 'upgrade')['helperLogin'] == 'completed'
+    legacy()
+    read('old')
+    assert login('old', 'upgrade')['helperLogin'] == 'reused'
+    legacy()
+    replace_helper()
+    prior = events.read_bytes()
+    assert login('old', 'upgrade', fail=True)['error']['code'] == 'conflict'
+    row = cli('remote', 'logout', 'old', '--json')[0]
+    assert row['removed'] and row['helperLogout'] == 'skippedUntrusted'
+    assert events.read_bytes() == prior and upgraded.exists()
+    cli('remote', 'login', 'old', '--json', fail=True)
+    assert login('old', 'upgrade')['helperLogin'] == 'completed'
+    read('old')
+    print('PASS helper upgrade, failed reapproval, shared logout and legacy recovery')
     if not s:
         cli('-R', 'one', 'list', '--limit', '1')
         print('PASS PostgreSQL service, protected replacement and account isolation')

@@ -909,6 +909,14 @@ async fn manage_inner(words: Vec<String>, mode: OutputMode) -> Result<()> {
                     .run(async {
                         let current = Registry::load().map_err(|_| BindFailure::Unavailable)?;
                         target.check_selection(&r, &current)?;
+                        let approved = match &target.binding {
+                            _ if provider.is_some() => true,
+                            Some(previous) if plan.changed(previous) => {
+                                return Err(BindFailure::Configuration);
+                            }
+                            Some(previous) => plan.matches(previous),
+                            None => false,
+                        };
                         let reuse = plan
                             .reuse(
                                 current
@@ -921,6 +929,7 @@ async fn manage_inner(words: Vec<String>, mode: OutputMode) -> Result<()> {
                                             .filter_map(|c| c.binding.as_ref()),
                                     )
                                     .chain(current.connection.iter().map(|(_, b)| b)),
+                                approved,
                             )
                             .map_err(|_| BindFailure::Configuration)?;
                         let observed = match &target.name {
@@ -966,7 +975,7 @@ async fn manage_inner(words: Vec<String>, mode: OutputMode) -> Result<()> {
                             }
                             Some(BindFailure::Configuration) => (
                                 "conflict",
-                                "bound account has conflicting helper configuration",
+                                "helper changed or configuration conflicts. After verifying an upgrade use remote login NAME --provider ID. For legacy pins or changed config run remote logout NAME first (affects shared aliases)",
                             ),
                             Some(BindFailure::Interaction(detail)) => {
                                 ("unavailable", detail.as_str())
@@ -1068,8 +1077,7 @@ async fn manage_inner(words: Vec<String>, mode: OutputMode) -> Result<()> {
                 }
                 r.save(&location)?;
                 let outcome = match batch.run(b.logout()).await {
-                    Some(Ok(true)) => "completed",
-                    Some(Ok(false)) => "unsupported",
+                    Some(Ok(outcome)) => outcome,
                     Some(Err(e)) if !e.is::<authn::Cancelled>() => "failed",
                     _ => {
                         batch.cancelled = true;

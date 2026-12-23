@@ -19,6 +19,10 @@ pub struct Binding {
     installation: String,
     #[serde(default)]
     executable: Option<String>,
+    // Older records have only the combined installation pin. They can be
+    // matched exactly but cannot prove config equality after an upgrade.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    configuration: Option<String>,
     #[serde(default)]
     pub signed_out: bool,
 }
@@ -169,6 +173,7 @@ pub fn choose(resource: &str, id: Option<&str>) -> Result<Session> {
         provider: i.id,
         account: i.config["account"].clone(),
         installation: key,
+        configuration: Some(digest(&serde_json::to_vec(&i.config)?)),
         executable: Some(digest(exe.as_os_str().as_encoded_bytes())),
         signed_out: false,
     };
@@ -208,7 +213,13 @@ impl std::error::Error for Expired {}
 impl Binding {
     pub fn same_account(&self, other: &Self) -> bool {
         self.resource == other.resource
-            && self.installation == other.installation
+            && self.account == other.account
+            && match (&self.configuration, &other.configuration) {
+                (Some(a), Some(b)) => {
+                    self.executable.is_some() && self.executable == other.executable && a == b
+                }
+                _ => self.installation == other.installation,
+            }
             && !self.signed_out
             && !other.signed_out
     }
@@ -219,7 +230,7 @@ impl Binding {
                 && session.binding.account == self.account
                 && self.resource == base
                 && !self.signed_out,
-            "helper changed, login again"
+            "helper changed, verify it before remote login NAME --provider ID. For conflicting or legacy configuration use remote logout NAME first"
         );
         Ok(session)
     }
@@ -239,10 +250,17 @@ impl Binding {
             None => json!({"kind":"unknown","provider":self.provider}),
         })
     }
-    pub async fn logout(&self) -> Result<bool> {
-        let session = self.activate(&self.resource)?;
+    pub async fn logout(&self) -> Result<&'static str> {
+        // Never execute a changed installation merely to remove its old pin.
+        let Ok(session) = self.activate(&self.resource) else {
+            return Ok("skippedUntrusted");
+        };
         session.invalidate().await;
-        session.optional("logout").await
+        Ok(if session.optional("logout").await? {
+            "completed"
+        } else {
+            "unsupported"
+        })
     }
 }
 
@@ -543,7 +561,15 @@ impl Session {
     pub fn matches(&self, other: &Binding) -> bool {
         self.binding.same_account(other)
     }
-    pub fn reuse<'a>(&self, bindings: impl Iterator<Item = &'a Binding>) -> Result<bool> {
+    pub fn changed(&self, previous: &Binding) -> bool {
+        previous.provider == self.binding.provider
+            && previous.installation != self.binding.installation
+    }
+    pub fn reuse<'a>(
+        &self,
+        bindings: impl Iterator<Item = &'a Binding>,
+        approved: bool,
+    ) -> Result<bool> {
         let mut reuse = false;
         for b in bindings.filter(|b| {
             !b.signed_out
@@ -556,6 +582,10 @@ impl Session {
             ensure!(
                 b.same_account(&self.binding),
                 "conflicting helper configuration"
+            );
+            ensure!(
+                approved || b.installation == self.binding.installation,
+                "helper upgrade requires explicit approval"
             );
             reuse = true;
         }
