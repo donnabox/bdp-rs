@@ -1,198 +1,402 @@
-"""Disposable PostgreSQL and OAuth integration test. Run with the fixture venv."""
-import base64
-import hashlib
-import http.client
-from http.server import BaseHTTPRequestHandler, HTTPServer
+"""Run with python3 -B scripts/check-authn.py [--postgres]. No network outside loopback."""
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import pty
+import runpy
 import secrets
+import select
+import signal
+import shutil
+import time
 import subprocess
 import sys
 import tempfile
 import threading
-from urllib.parse import parse_qsl, urlencode, urlsplit
 
-BDP = Path('target/debug/bdp').absolute()
-FIXTURE = Path(__file__).with_name('authn-fixture.py').absolute()
+BDP = Path(os.getenv('BDP_TEST_BINARY', 'target/debug/bdp')).resolve()
+HELPER = Path(__file__).with_name('authn-fixture.py').resolve()
+slot = runpy.run_path(str(HELPER))['slot']
 
 
-class Issuer(BaseHTTPRequestHandler):
+class Service(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-    def send(self, **data):
-        self.send_response(400 if 'error' in data else 200)
-        self.end_headers()
-        self.wfile.write(json.dumps(data).encode())
+    def do_POST(self):
+        self.server.writes.append(self.path)
+        self.rfile.read(int(self.headers['Content-Length']))
+        self.send_error(401)
 
     def do_GET(self):
         s = self.server
-        args = dict(parse_qsl(urlsplit(self.path).query))
-        assert args['resource'] == s.resource and args['code_challenge_method'] == 'S256'
-        s.challenge = args['code_challenge']
-        s.redirect = args['redirect_uri']
-        s.code = secrets.token_urlsafe()
-        self.send_response(302)
-        self.send_header('Location', s.redirect+'?'+urlencode(dict(state=args['state'], code=s.code, iss=s.issuer)))
-        self.end_headers()
-
-    def do_POST(self):
-        args = dict(parse_qsl(self.rfile.read(int(self.headers['Content-Length'])).decode()))
-        s = self.server
-        if self.path == '/verify':
-            s.approved = args['user_code'] == s.user_code
-            return self.send(ok=s.approved)
-        assert args['resource'] == s.resource and args['client_id'] == 'test'
-        if self.path == '/device':
-            s.approved = False
-            s.user_code, s.device_code = secrets.token_urlsafe(), secrets.token_urlsafe()
-            return self.send(device_code=s.device_code, user_code=s.user_code,
-                             interval=1, expires_in=60, verification_uri=s.issuer+'/verify')
-        assert self.path == '/token'
-        grant = args['grant_type']
-        if grant == 'authorization_code':
-            assert args['code'] == s.code and args['redirect_uri'] == s.redirect
-            s.code = None
-            proof = hashlib.sha256(args['code_verifier'].encode()).digest()
-            assert base64.urlsafe_b64encode(proof).decode().rstrip('=') == s.challenge
-        elif grant.endswith(':device_code'):
-            assert args['device_code'] == s.device_code
-            if not s.approved:
-                return self.send(error='authorization_pending')
-            s.device_code = None
+        auth = self.headers.get('Authorization')
+        if self.path.endswith('/sys/capabilities'):
+            key = self.path.removesuffix('/sys/capabilities')
+            s.reads.append(key)
+            if key == '/middle' and s.remove:
+                s.remove()
+            if s.forbid:
+                return self.send_error(403)
+            if auth not in s.allowed.get(key, set()):
+                self.send_response(401)
+                self.send_header('WWW-Authenticate', 'Basic realm="private"')
+                self.send_header('WWW-Authenticate', 'Bearer realm="local", error="invalid_token", ignored="no"')
+                self.end_headers()
+                return
+            scope = dict(revisionModel='unversioned', idModel='reusable', storageClasses=[])
+            doc = dict(id=dict(id='sys/capabilities'), type='capabilities',
+                       body=dict(scope=scope, basis=dict(call={}, operations={})))
         else:
-            assert grant == 'client_credentials' and args['client_secret'] == s.workload
-        s.grants.append(grant)
-        self.send(access_token=s.token, token_type='Bearer', expires_in=120)
+            assert auth is None
+            if self.path == '/v-bdp/':
+                return self.send_error(404)
+            doc = dict(scopeId=s.scope or self.path)
+        data = json.dumps(doc).encode()
+        self.send_response(200)
+        self.send_header('Content-Length', str(len(data)))
+        self.send_header('Content-Type', 'application/json')
+        self.end_headers()
+        try:
+            self.wfile.write(data)
+        except ConnectionError:
+            pass
 
 
-def exercise(root, dsn, issuer):
-    issuer.token = secrets.token_hex(32)
-    issuer.workload = secrets.token_urlsafe()
-    issuer.grants = []
-    issuer.issuer = 'http://127.0.0.1:%d' % issuer.server_port
-    secret = root/'token'
-    secret.write_text(issuer.token)
-    env = dict(BDP_HOME=str(root/'home'), TEST_ISSUER=issuer.issuer)
-    def cli(*args, fail=False, data=None):
-        p = subprocess.run([BDP, *args], capture_output=True, env=env, text=True, input=data, timeout=20)
-        for value in (issuer.token, issuer.workload):
-            assert value not in p.stdout + p.stderr
-        assert bool(p.returncode) == fail, (args, p.returncode, p.stderr)
-        return p.stdout
-    server = subprocess.Popen([BDP, '--scope', 'rust:pg:'+dsn, 'serve', '--rc7',
-                               '--bind', '127.0.0.1:0', '--bearer-file', secret], stderr=subprocess.PIPE)
+def exercise(root, base, s=None, service_token=None):
+    home, state = root/'home', root/'state'
+    home.mkdir()
+    state.mkdir()
+    env = dict(BDP_HOME=str(home), PATH=os.environ['PATH'], BD_PRIVATE='bad', BEADS_PRIVATE='bad')
+    env.update(AWS_PROFILE='test-profile', FOO_PROFILE='ordinary', GT_ROOT='bad',
+               DOLT_REMOTE_USER='bad', DOLT_REMOTE_PASSWORD='bad', OTHER_PRIVATE='bad')
+    tokens = set()
+    catalog = []
+    mounts = ['', '/v-bdp', '/middle', '/Mount/'] if s else ['']
+    if s:
+        s.allowed = {m: set() for m in mounts}
+        s.reads, s.remove, s.forbid, s.scope = [], None, False, None
+    for account, mode in [('work', ''), ('other', 'get-only'), ('bad', ''), ('rotate', 'rotate'),
+                          ('big', 'oversize'), ('human', 'interactive')]:
+        config = dict(account=account, state=str(state), mode=mode)
+        if account == 'work':
+            config['check_env'] = 'true'
+        if account == 'other':
+            config['client_secret_env'] = 'OTHER_PRIVATE'
+        catalog.append(dict(id=account, helper=str(HELPER), resources=[base+m for m in mounts], config=config))
+        for m in mounts:
+            token = secrets.token_hex(32)
+            if account not in ('bad', 'rotate'):
+                if s:
+                    s.allowed.setdefault(m.rstrip('/'), set()).add('Bearer '+token)
+                else:
+                    token = service_token
+            tokens.add(token)
+            slot(state, account, base+m).write_text(token)
+    catalog.append(dict(catalog[0], id='same'))
+    catalog.append(dict(catalog[0], id='conflict', config=dict(catalog[0]['config'], extra='different')))
+    # Both root spellings reach the same HTTP routes but have different
+    # helper resources, even with identical account and configuration.
+    root_file = slot(state, 'work', base+'/')
+    root_token = secrets.token_hex(32) if s else service_token
+    tokens.add(root_token)
+    root_file.write_text(root_token)
+    if s:
+        s.allowed[''].add('Bearer '+root_token)
+    catalog.append(dict(catalog[0], id='root', resources=[base+'/']))
+    (home/'authn.json').write_text(json.dumps(catalog))
+
+    def cli(*args, fail=False, interactive=False):
+        if interactive:
+            master, slave = pty.openpty()
+            with subprocess.Popen([BDP, *args], env=env, stdin=slave, stdout=subprocess.PIPE, stderr=slave) as p:
+                prompt = b''
+                while b'Approve disposable login?' not in prompt:
+                    assert select.select([master], [], [], 4)[0], 'missing prompt'
+                    prompt += os.read(master, 4096)
+                os.write(master, b'yes\n')
+                out = p.communicate(timeout=15)[0].decode()
+                os.close(slave)
+                os.close(master)
+        else:
+            p = subprocess.run([BDP, *args], env=env, capture_output=True, timeout=20, text=True)
+            out = p.stdout
+            assert all(t not in p.stderr for t in tokens)
+        assert all(t not in out for t in tokens)
+        assert (p.returncode > 0 if fail else p.returncode == 0), args
+        if '--json' in args:
+            return json.loads(out)
+
+    def login(alias, account, **kw):
+        return cli('remote', 'login', alias, '--provider', account, '--json', **kw)[0]
+
+    def read(alias, **kw):
+        cli('-R', alias, 'capabilities', **kw)
+
+    events = state/'events'
+    for name in ['one', 'two', 'anon', 'shared']:
+        cli('remote', 'add', name, base)
+    assert len(cli('remote', 'providers', 'one', '--json')) == len(catalog)
+    err = cli('remote', 'login', 'one', '--json', fail=True)['error']
+    assert err['code'] == 'ambiguous' and '--provider' in err['message'] and 'work' in err['message']
+    assert not events.exists()
+    assert login('one', 'work')['bound']
+    assert len(events.read_text().splitlines()) == 2
+    assert login('two', 'other')['helperLogin'] == 'unsupported'
+    read('one')
+    read('two')
+    read('anon', fail=True)
+    registry = home/'remotes.json'
+    before = registry.read_bytes()
+    for account in ['bad', 'big']:
+        reads = len(s.reads) if s else 0
+        failure = login('one', account, fail=True)
+        if account == 'bad':
+            assert failure['error']['code'] == 'rejected'
+            if s:
+                assert len(s.reads) == reads+1
+        assert before == registry.read_bytes()
+        read('one')
+    assert all(t not in registry.read_text() for t in tokens)
+    who = cli('remote', 'whoami', 'one', 'two', '--json')
+    assert [row['providerReportedSubject'] for row in who] == ['work', 'other']
+    assert all(row['state'] == 'unknown' for row in who)
+    file = slot(state, 'work', base)
+    token = file.read_text()
+    file.with_suffix('.rewrite').touch()
+    count = len(events.read_text().splitlines())
+    assert login('shared', 'same')['helperLogin'] == 'reused'
+    assert events.read_text().splitlines()[count:] == ['get '+file.name]
+    before = registry.read_bytes()
+    log = events.read_bytes()
+    assert login('shared', 'conflict', fail=True)['error']['code'] == 'conflict'
+    assert events.read_bytes() == log
+    file.with_suffix('.deny').touch()
+    p = subprocess.run([BDP, 'remote', 'login', 'shared', '--provider', 'work', '--json'],
+                       env=env, capture_output=True, text=True, timeout=20)
+    assert p.returncode and 'remote logout one' in json.loads(p.stdout)[0]['error']['message']
+    assert 'check profile' in p.stderr and 'sign in again' in p.stderr
+    assert 'TRAILER' not in p.stderr and len(p.stderr)<4400 and '\x1b' not in p.stderr and '\u202e' not in p.stderr
+    file.with_suffix('.deny').unlink()
+    if s:
+        s.forbid = True
+        login('shared', 'work', fail=True)
+        s.forbid = False
+    assert before == registry.read_bytes() and file.read_text() == token
+    read('shared')
+    read('one')
+    file.with_suffix('.rewrite').unlink()
+    rows = cli('remote', 'logout', 'shared', 'one', '--json')
+    assert all(row['aliases'] == ['one', 'shared'] and row['helperLogout'] == 'completed' for row in rows)
+    assert events.read_text().count('logout ') == 1
+    assert cli('remote', 'whoami', 'shared', '--json')[0]['state'] == 'signedOut'
+    assert not cli('remote', 'logout', 'shared', '--json', fail=True)[0]['removed']
+    file.write_text(token)
+    read('one', fail=True)
+    assert cli('remote', 'login', 'one', '--json')[0]['provider'] == 'work'
+    read('one')
+    cli('remote', 'add', 'explicit', base+'/')
+    def eligible(alias):
+        return {r['id'] for r in cli('remote', 'providers', alias, '--json') if r['eligible']}
+    assert eligible('explicit') == {'root'} and 'root' not in eligible('one')
+    assert cli('remote', 'show', 'one', '--json')['uri'] == base
+    assert cli('remote', 'show', 'explicit', '--json')['uri'] == base+'/'
+    assert login('explicit', 'root')['helperLogin'] == 'completed'
+    assert events.read_text().splitlines()[-2:] == ['login '+root_file.name, 'get '+root_file.name]
+    read('one')
+    assert events.read_text().splitlines()[-1] == 'get '+file.name
+    read('explicit')
+    assert events.read_text().splitlines()[-1] == 'get '+root_file.name
+    assert cli('remote', 'logout', 'explicit', '--json')[0]['aliases'] == ['explicit']
+    assert not root_file.exists() and file.read_text() == token
+    read('explicit', fail=True)
+    read('one')
+    login('shared', 'human', interactive=True)
+    read('shared')
+    assert cli('remote', 'logout', 'two', '--json')[0]['helperLogout'] == 'unsupported'
+    read('two', fail=True)
+    assert slot(state, 'other', base).exists()
+    # Work on a disposable executable so no checkout or installed helper is modified.
+    exe = root/'upgrade-helper'
+    shutil.copyfile(HELPER, exe)
+    exe.chmod(0o700)
+    catalog.append(dict(catalog[0], id='upgrade', helper=str(exe),
+                        config=dict(account='upgraded', state=str(state))))
+    (home/'authn.json').write_text(json.dumps(catalog))
+    upgraded = slot(state, 'upgraded', base)
+    upgraded.write_text(token)
+    for name in ('old', 'sibling'):
+        cli('remote', 'add', name, base)
+        login(name, 'upgrade')
+    def replace_helper():
+        with exe.open('a') as script:
+            script.write('\n# synthetic replacement\n')
+    def legacy():
+        data = json.loads(registry.read_text())
+        record = data['bindings']['old']
+        record.pop('configuration')
+        record.pop('executable')
+        registry.write_text(json.dumps(data))
+    replace_helper()
+    prior = events.read_bytes()
+    read('old', fail=True)
+    cli('remote', 'login', 'old', '--json', fail=True)
+    assert events.read_bytes() == prior
+    upgraded.with_suffix('.rewrite').touch()
+    upgraded.with_suffix('.deny').touch()
+    old_registry = registry.read_bytes()
+    login('old', 'upgrade', fail=True)
+    assert old_registry == registry.read_bytes()
+    upgraded.with_suffix('.deny').unlink()
+    assert login('old', 'upgrade')['helperLogin'] == 'reused'
+    read('old')
+    read('sibling', fail=True)
+    assert cli('remote', 'login', 'old', '--json')[0]['helperLogin'] == 'reused'
+    assert upgraded.read_text() == token
+    upgraded.with_suffix('.rewrite').unlink()
+    row = cli('remote', 'logout', 'old', '--json')[0]
+    assert row['aliases'] == ['old', 'sibling'] and row['helperLogout'] == 'completed'
+    assert not upgraded.exists()
+    upgraded.write_text(token)
+    assert login('old', 'upgrade')['helperLogin'] == 'completed'
+    legacy()
+    read('old')
+    assert login('old', 'upgrade')['helperLogin'] == 'reused'
+    legacy()
+    replace_helper()
+    prior = events.read_bytes()
+    assert login('old', 'upgrade', fail=True)['error']['code'] == 'conflict'
+    row = cli('remote', 'logout', 'old', '--json')[0]
+    assert row['removed'] and row['helperLogout'] == 'skippedUntrusted'
+    assert events.read_bytes() == prior and upgraded.exists()
+    cli('remote', 'login', 'old', '--json', fail=True)
+    assert login('old', 'upgrade')['helperLogin'] == 'completed'
+    read('old')
+    print('PASS helper upgrade, failed reapproval, shared logout and legacy recovery')
+    if not s:
+        cli('-R', 'one', 'list', '--limit', '1')
+        print('PASS PostgreSQL service, protected replacement and account isolation')
+        return
+    cli('remote', 'add', 'slash', base.upper()+'/Mount/')
+    assert login('slash', 'work')['bound']
+    assert events.read_text().splitlines()[-1] == 'get '+slot(state, 'work', base+'/Mount/').name
+    read('slash')
+    cli('remote', 'add', 'mounted', base+'/v-bdp')
+    login('mounted', 'work')
+    read('mounted')
+    cli('remote', 'logout', 'one')
+    read('one', fail=True)
+    read('mounted')
+    assert not slot(state, 'work', base).exists()
+    assert slot(state, 'work', base+'/v-bdp').exists()
+    s.writes = []
+    prior = len(events.read_text().splitlines())
+    cli('-R', 'mounted', 'call', 'sys/packages/test/mutate', fail=True)
+    assert len(s.writes) == 1 and len(events.read_text().splitlines()) == prior+1
+    s.scope = 'replaced'
+    read('shared', fail=True)
+    s.scope = None
+    s.forbid = True
+    count = len(events.read_text().splitlines())
+    read('mounted', fail=True)
+    assert len(events.read_text().splitlines()) == count+1
+    s.forbid = False
+    fresh = secrets.token_hex(32)
+    tokens.add(fresh)
+    slot(state, 'rotate', base).with_suffix('.next').write_text(fresh)
+    s.allowed[''].add('Bearer '+fresh)
+    count = len(s.reads)
+    prior = len(events.read_text().splitlines())
+    login('one', 'rotate')
+    assert [line.split()[0] for line in events.read_text().splitlines()[prior:]] == ['login','get','refresh']
+    assert len(s.reads) == count+2 and events.read_text().splitlines()[-1].startswith('refresh ')
+    slot(state, 'rotate', base).write_text(fresh)
+    read('one')
+    cli('remote', 'add', 'middle', base+'/middle')
+    login('middle', 'work')
+    # Three independent accounts. Interrupt while verifying the middle
+    # protected read, then during its noninteractive get and logout.
+    for op in ['login', 'whoami', 'logout']:
+        middle = slot(state, 'work', base+'/middle')
+        blocked = state/'blocked'
+        release = threading.Event()
+        if op == 'login':
+            def stop():
+                blocked.touch()
+                release.wait(10)
+            s.remove = stop
+        else:
+            block = middle.with_suffix('.block-'+('get' if op=='whoami' else 'logout'))
+            block.touch()
+        before = json.loads(registry.read_bytes())['bindings']['shared']
+        prior = len(events.read_text().splitlines())
+        master, slave = pty.openpty()
+        with subprocess.Popen([BDP, 'remote', op, 'mounted', 'middle', 'shared', '--json'],
+                              env=env, stdin=slave, stdout=subprocess.PIPE, stderr=slave) as proc:
+            for _ in range(500):
+                if blocked.exists() or proc.poll() is not None:
+                    break
+                time.sleep(.01)
+            assert blocked.exists(), op
+            proc.send_signal(signal.SIGINT)
+            out = proc.communicate(timeout=4)[0]
+            release.set()
+            assert proc.returncode
+        os.close(slave)
+        os.close(master)
+        rows = json.loads(out)
+        assert [r['name'] for r in rows] == ['mounted','middle','shared']
+        assert 'error' not in rows[0] and [r['error']['code'] for r in rows[1:]] == ['cancelled']*2
+        if op == 'whoami':
+            assert all(row['state'] == 'unavailable' for row in rows[1:])
+        if op == 'logout':
+            assert rows[1]['removed'] and rows[1]['aliases'] == ['middle']
+            assert not rows[2]['removed'] and rows[2]['aliases'] == rows[2]['directories'] == []
+            assert rows[2]['revocation'] == 'notRequested'
+        assert json.loads(registry.read_bytes())['bindings']['shared'] == before
+        assert len(events.read_text().splitlines()) == prior+2
+        blocked.unlink()
+        s.remove = None
+        if op != 'login':
+            block.unlink()
+    s.remove = lambda: cli('remote', 'remove', 'middle')
+    rows = cli('remote', 'login', 'one', 'middle', 'shared', '--provider', 'other', '--json', fail=True)
+    assert [r['name'] for r in rows] == ['one', 'middle', 'shared']
+    assert rows[0]['bound'] and rows[1]['error']['code'] == 'conflict' and rows[2]['bound']
+    print('PASS helper actions, PTY, accounts, mounts, replacement, oversize, sharing, refresh, 403 and ordered conflicts')
+
+
+def postgres(root):
+    data = root/'data'
+    subprocess.run(['initdb', '-D', data, '--no-locale', '-E', 'UTF8', '-A', 'trust'], check=True)
+    subprocess.run(['pg_ctl', '-D', data, '-l', root/'log', '-o', f"-k {root} -h ''", '-w', 'start'], check=True)
     try:
-        line = server.stderr.readline().decode()
-        assert 'serving BDP' in line, line
-        url = issuer.resource = line.split()[4]
-        subprocess.run([sys.executable, FIXTURE, 'install', url], env=env, check=True)
-        (root/'home/machine/workload').write_text(issuer.workload)
-        cli('--scope', url, 'capabilities', fail=True)
-        for values in [['wrong'], [issuer.token, 'wrong'], ['wrong', issuer.token]]:
-            c = http.client.HTTPConnection('127.0.0.1', urlsplit(url).port, timeout=5)
-            c.putrequest('GET', '/sys/capabilities')
-            for value in values:
-                c.putheader('Authorization', 'Bearer '+value)
-            c.endheaders()
-            response = c.getresponse()
-            assert response.status == 401 and issuer.token.encode() not in response.read()
-            c.close()
-        cli('remote', 'add', 'other', url)
-        for alias, provider, flag in [('human', 'bearer', '--with-token'), ('web', 'oauth', '--browser'),
-                                      ('code', 'oauth', '--device'), ('bot', 'machine', None)]:
-            cli('remote', 'add', alias, url)
-            cli('remote', 'login', alias, '--provider', provider, *([flag] if flag else []),
-                data=issuer.token if alias == 'human' else None)
-            cli('-R', alias, 'capabilities', '--output-mode', 'json')
-            cli('-R', alias, 'list', '--limit', '1', '--output-mode', 'json')
-            cli('-R', 'other', 'list', fail=True)
-            cli('remote', 'whoami', alias)
-            print(alias, 'authenticated read and isolation passed', flush=True)
-        assert len(issuer.grants) == 3
-        cli('show', '//web/sys/capabilities', '//code/sys/capabilities', '--output-mode', 'json')
-        cli('remote', 'logout', 'web')
-        cli('-R', 'web', 'list', fail=True)
-        cli('-R', 'code', 'list', '--limit', '1')
-        cli('remote', 'login', 'other', '--token-env', 'EXAMPLE', fail=True)
-        cli('remote', 'login', '--all', '--with-token', fail=True)
-        # A URL does not borrow the named login, even at the same endpoint.
-        cli('remote', 'default', 'other')
-        cli('connect', 'human')
-        cli('capabilities')
-        cli('connect', url, fail=True)
-        cli('capabilities')
-        cli('disconnect')
-        cli('capabilities', fail=True)
-        cli('connect', url)
-        cli('connect', 'human', fail=True)
-        cli('capabilities', fail=True)
-        cli('remote', 'login', '--provider', 'bearer', '--with-token', data=issuer.token)
-        cli('capabilities')
-        cli('remote', 'logout')
-        cli('capabilities', fail=True)
-        cli('disconnect')
-        cli('connect', 'human')
-        cli('capabilities')
-        cli('disconnect')
-        cli('remote', 'default', '--clear')
-        print('named and anonymous connections, conflicts and fallback passed', flush=True)
-        # Removing a name does not invoke logout, even with --force.
-        credentials = set((root/'home/bearer').iterdir())
-        assert len(credentials) == 1
-        cli('remote', 'default', 'human')
-        cli('remote', 'remove', 'human', fail=True)
-        cli('remote', 'remove', 'human', '--force')
-        assert set((root/'home/bearer').iterdir()) == credentials
-        cli('remote', 'add', 'human', url)
-        cli('-R', 'human', 'capabilities', fail=True)
-        # A connection generation and a name at the same URL never share a login.
-        connection = root/'home/connection.json'
-        connection.write_text(json.dumps(dict(store='remote:'+url, connectedAt='one')))
-        cli('remote', 'login', '--provider', 'bearer', '--with-token', data=issuer.token)
-        cli('capabilities', '--output-mode', 'json')
-        cli('-R', 'human', 'capabilities', fail=True)
-        cli('connect', 'human')
-        cli('capabilities', fail=True)
-        cli('disconnect')
-        cli('capabilities')
-        connection.write_text(json.dumps(dict(store='remote:'+url, connectedAt='two')))
-        cli('capabilities', fail=True)
-        assert json.loads(cli('remote', 'whoami', '--json')) == [{'state': 'unknown'}]
-        # A tampered installation fails before input, including on re-use.
-        catalog = root/'home/authn.json'
-        good = catalog.read_text()
-        entries = json.loads(good)
-        entries[0]['sha256'] = '0' * 64
-        catalog.write_text(json.dumps(entries))
-        cli('remote', 'login', 'human', '--provider', 'bearer', '--with-token', data=issuer.token, fail=True)
-        assert len(list((root/'home/bearer').iterdir())) == 2
-        catalog.write_text(good)
-        cli('remote', 'logout', 'code', '--revoke', fail=True)
-        cli('-R', 'code', 'list', fail=True)
-        cli('-R', 'bot', 'list', '--limit', '1')
-        print('removal, unnamed connection, provider pin and revocation refusal passed')
-        for file in (root/'home/remotes.json', root/'home/authn.json'):
-            assert issuer.token not in file.read_text()
-        assert 't' in subprocess.check_output(['psql', '-XAt', dsn, '-c',
-            "select to_regclass('public.bdp_personal_remotes') is null"], text=True)
-        print('mixed, logout, refusals and registry isolation passed')
+        token = secrets.token_hex(32)
+        secret = root/'secret'
+        secret.write_text(token)
+        scope = f'rust:pg:host={root} dbname=postgres user={os.environ["USER"]}'
+        server = subprocess.Popen([BDP, '--scope', scope, 'serve', '--rc7', '--bind', '127.0.0.1:0',
+                                   '--bearer-file', secret], stderr=subprocess.PIPE)
+        try:
+            line = server.stderr.readline().decode()
+            assert 'serving BDP' in line
+            exercise(root, line.split()[4], service_token=token)
+        finally:
+            server.terminate()
+            server.wait(timeout=10)
     finally:
-        server.terminate()
-        server.wait(timeout=10)
+        subprocess.run(['pg_ctl', '-D', data, '-m', 'fast', '-w', 'stop'], check=True)
 
 
 if __name__ == '__main__':
     os.umask(0o077)
-    with tempfile.TemporaryDirectory(dir='/tmp') as tmp, HTTPServer(('127.0.0.1', 0), Issuer) as issuer:
-        root = Path(tmp)
-        data = root/'data'
-        subprocess.run(['initdb', '-D', data, '--no-locale', '-E', 'UTF8', '-A', 'trust'], check=True)
-        subprocess.run(['pg_ctl', '-D', data, '-l', root/'log', '-o', f"-k {root} -h ''", '-w', 'start'], check=True)
+    with tempfile.TemporaryDirectory(dir='/tmp') as tmp, ThreadingHTTPServer(('127.0.0.1', 0), Service) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
-            threading.Thread(target=issuer.serve_forever, daemon=True).start()
-            exercise(root, f'host={root} dbname=postgres user={os.environ["USER"]}', issuer)
+            exercise(Path(tmp), f'http://127.0.0.1:{server.server_port}', server)
         finally:
-            issuer.shutdown()
-            subprocess.run(['pg_ctl', '-D', data, '-m', 'fast', '-w', 'stop'], check=True)
+            server.shutdown()
+    if '--postgres' in sys.argv:
+        with tempfile.TemporaryDirectory(dir='/tmp') as tmp:
+            postgres(Path(tmp))

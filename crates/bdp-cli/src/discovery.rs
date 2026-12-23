@@ -13,7 +13,6 @@ pub struct Pins {
 }
 pub struct Discovery {
     pub pins: Pins,
-    pub issuers: Option<Vec<String>>,
 }
 pub async fn public(base: &str) -> Result<Discovery> {
     let client = reqwest::Client::builder()
@@ -31,7 +30,6 @@ pub async fn public(base: &str) -> Result<Discovery> {
     if reply.status() == 401 {
         return Ok(Discovery {
             pins: Default::default(),
-            issuers: None,
         });
     }
     anyhow::ensure!(reply.status() == 200, "public discovery unavailable");
@@ -56,22 +54,20 @@ pub async fn public(base: &str) -> Result<Discovery> {
         scope: field("scopeId").or_else(|| field("scope")),
         project_id: field("projectId"),
     };
-    let issuers = doc
-        .get("authorization_servers")
-        .map(|v| serde_json::from_value(v.clone()))
-        .transpose()
-        .map_err(|_| anyhow!("invalid issuer metadata"))?;
-    Ok(Discovery { pins, issuers })
+    Ok(Discovery { pins })
 }
 impl Pins {
+    pub fn check(&self, current: &Self) -> Result<()> {
+        anyhow::ensure!(
+            (self.scope.is_none() || self.scope == current.scope)
+                && (self.project_id.is_none() || self.project_id == current.project_id),
+            "remote identity changed, remove and re-add explicitly"
+        );
+        Ok(())
+    }
     pub async fn verify(&self, resource: &str) -> Result<()> {
         if self != &Self::default() {
-            let current = public(resource).await?.pins;
-            anyhow::ensure!(
-                (self.scope.is_none() || self.scope == current.scope)
-                    && (self.project_id.is_none() || self.project_id == current.project_id),
-                "remote identity changed, remove and re-add explicitly"
-            );
+            self.check(&public(resource).await?.pins)?;
         }
         Ok(())
     }

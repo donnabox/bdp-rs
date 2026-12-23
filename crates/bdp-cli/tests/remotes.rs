@@ -256,7 +256,7 @@ fn private_provider_enumeration_does_not_launch_or_accept_network_channels() {
             .args(["remote", "providers", "--json"])
             .output()
             .unwrap();
-        assert_eq!(o.status.success(), endpoint.starts_with("pipe:"));
+        assert!(!o.status.success());
         assert!(!String::from_utf8(o.stdout).unwrap().contains("touch"));
         assert!(!marker.exists());
     }
@@ -464,4 +464,207 @@ fn simplified_help_has_no_placement_flags() {
         }
     }
     h.run(&["disconnect", "--help"]);
+}
+
+#[test]
+fn qualified_writes_are_single_target_and_ignore_ambient_selection() {
+    let h = Home::new();
+    for name in ["west", "east"] {
+        let dir = h.0.join(name);
+        std::fs::create_dir(&dir).unwrap();
+        h.run(&[
+            "remote",
+            "add",
+            name,
+            &format!(
+                "pipe:'{BIN}' --scope 'rust:fs:{}' serve --rc7",
+                dir.display()
+            ),
+        ]);
+        h.run(&[
+            "-R",
+            name,
+            "create",
+            "--type",
+            "note",
+            "--requested-id",
+            r#"{"kind":"exact","value":"folder/doc"}"#,
+            "--body",
+            r#"{"title":"old"}"#,
+            "--json",
+        ]);
+    }
+    let read = |name: &str| {
+        let out = h
+            .cli()
+            .env("BDP_REMOTE", "absent")
+            .args(["show", &format!("//{name}/folder/doc"), "--json"])
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()["body"]["title"].clone()
+    };
+    let target = "//west/folder/doc";
+    let body = r#"{"kind":"replace","value":{"title":"edited"}}"#;
+    for args in [
+        &["-R", "east", "update", target, "--body", body][..],
+        &["delete", target, "//east/folder/doc"],
+        &["delete", "//west/folder/doc@missing"],
+        &[
+            "delete",
+            "--target=//west/folder/doc",
+            "--target=//east/folder/doc",
+        ],
+        &[
+            "update",
+            "--target",
+            "//east/folder/doc",
+            target,
+            "--body",
+            body,
+        ],
+        &["--scope", "rust:inmem:", "delete", target],
+    ] {
+        assert!(
+            !h.cli().args(args).output().unwrap().status.success(),
+            "{args:?}"
+        );
+    }
+    assert_eq!(read("west"), "old");
+    assert_eq!(read("east"), "old");
+    let out = h
+        .cli()
+        .env("BDP_REMOTE", "absent")
+        .args(["update", "--body", body, target, "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(read("west"), "edited");
+    assert_eq!(read("east"), "old");
+    h.run(&["remote", "default", "east"]);
+    let out = h.run(&[
+        "show",
+        "--target=//west/folder/doc",
+        "folder/doc",
+        target,
+        "--json",
+    ]);
+    let mixed: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(mixed[0]["body"]["title"], "edited");
+    assert_eq!(mixed[1]["body"]["title"], "old");
+    assert_eq!(mixed[2], mixed[0]);
+    assert!(!h
+        .cli()
+        .args(["core", "delete", target])
+        .output()
+        .unwrap()
+        .status
+        .success());
+    assert!(!h
+        .cli()
+        .args(["core", "delete", "//west/folder/doc@r1", "--force"])
+        .output()
+        .unwrap()
+        .status
+        .success());
+    assert!(String::from_utf8(h.run(&["show", target]).stdout)
+        .unwrap()
+        .contains("edited"));
+    h.run(&["delete", "--target=//west/folder/doc", "--json"]);
+    assert!(!h
+        .cli()
+        .args(["show", target, "--json"])
+        .output()
+        .unwrap()
+        .status
+        .success());
+    assert_eq!(read("east"), "old");
+}
+
+#[test]
+fn offline_json_defaults_and_preflight_errors_are_single_public_documents() {
+    use serde_json::{json, Value};
+    let h = Home::new();
+    let run = |args: &[&str], ok: bool| {
+        let out = h
+            .cli()
+            .arg("remote")
+            .args(args)
+            .arg("--json")
+            .output()
+            .unwrap();
+        assert_eq!(out.status.success(), ok);
+        assert!(out.stderr.is_empty());
+        assert!(!String::from_utf8_lossy(&out.stdout).contains("private-marker"));
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let add = ["add", "Work", "http://127.0.0.1:1"];
+    run(&add, true);
+    assert_eq!(run(&add, false)["error"]["code"], "duplicate");
+    assert_eq!(run(&["show", "work"], false)["error"]["code"], "missing");
+    assert_eq!(
+        run(&["default", "Work", "--clear"], false)["error"]["code"],
+        "invalid"
+    );
+    assert_eq!(
+        run(&["add", "Other", "https://private-marker@invalid"], false)["error"]["code"],
+        "invalid"
+    );
+    assert_eq!(run(&["default"], true), json!({}));
+    assert_eq!(run(&["default", "Work"], true), json!({"name":"Work"}));
+    let refused = run(&["remove", "Work"], false);
+    assert_eq!(refused["error"]["code"], "referenced");
+    assert_eq!(refused["error"]["userDefault"], true);
+    assert_eq!(refused["error"]["directories"], json!([]));
+    assert_eq!(run(&["default", "--clear"], true), json!({}));
+}
+
+#[cfg(unix)]
+#[test]
+fn credential_helper_loopback() {
+    let fixture =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/check-authn.py");
+    let status = std::process::Command::new("python3")
+        .arg("-B")
+        .arg(fixture)
+        .env("BDP_TEST_BINARY", env!("CARGO_BIN_EXE_bdp"))
+        .status()
+        .expect("credential helper fixture needs Python 3.9+");
+    assert!(status.success());
+}
+
+#[test]
+fn documented_catalog_roundtrips_https_default_port_offline() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = Home::new();
+    let path = h.0.join("authn.json");
+    let docs = include_str!("../../../docs/extensions/README.md");
+    let catalog = docs
+        .split_once("```json\n")
+        .unwrap()
+        .1
+        .split_once("\n```")
+        .unwrap()
+        .0;
+    for (url, data) in [
+        ("https://example.test/v-bdp", catalog.to_owned()),
+        (
+            "https://example.test:443/v-bdp",
+            catalog.replace(":443", ""),
+        ),
+    ] {
+        std::fs::write(&path, data).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        h.run(&["remote", "add", "Work", url]);
+        let out = h.run(&["remote", "providers", "Work", "--json"]);
+        let rows: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(rows[0]["eligible"], true);
+        assert_eq!(rows[0]["id"], "work");
+        assert!(!rows.to_string().contains("/private/"));
+        h.run(&["remote", "remove", "Work"]);
+    }
 }

@@ -4,6 +4,29 @@ use bdp_cli::project::Refusal;
 use serde_json::{json, Value};
 use std::{fs, io::Write, path::Path};
 
+// Keep stable machine errors independent of human diagnostics. Only put
+// explicitly public fields here, never clap output, provider text or argv.
+#[derive(Debug)]
+struct PublicError(Value);
+impl std::fmt::Display for PublicError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0["message"].as_str().unwrap_or("remote error"))
+    }
+}
+
+pub(super) fn refusal(code: &str, message: &str) -> anyhow::Error {
+    anyhow::Error::new(Refusal(message.into()))
+        .context(PublicError(json!({"code":code,"message":message})))
+}
+
+#[derive(Debug)]
+pub(super) struct Reported;
+impl std::fmt::Display for Reported {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("remote result already printed")
+    }
+}
+
 const VERBS: &[&str] = &[
     "add",
     "list",
@@ -37,8 +60,9 @@ pub(super) fn endpoint(raw: &str) -> Result<String> {
             "use an absolute HTTP(S) service root without credentials, query or fragment".into(),
         )
     };
-    if !raw.starts_with("http://") && !raw.starts_with("https://")
-        || raw.contains('\\')
+    if !raw.split_once("://").is_some_and(|(scheme, _)| {
+        scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http")
+    }) || raw.contains('\\')
         || raw.contains('%')
         || raw.split('/').any(|p| matches!(p, "." | ".."))
         || raw.chars().any(|c| c.is_control() || c.is_whitespace())
@@ -57,7 +81,9 @@ pub(super) fn endpoint(raw: &str) -> Result<String> {
     {
         return Err(invalid().into());
     }
-    Ok(if url.path() == "/" {
+    // URL parsing synthesizes a slash for an empty HTTP path. Preserve
+    // an explicit root slash in the credential resource and registration.
+    Ok(if url.path() == "/" && !raw.ends_with('/') {
         url.as_str().trim_end_matches('/').into()
     } else {
         url.to_string()
@@ -72,6 +98,8 @@ pub struct Registry {
     bindings: BTreeMap<String, authn::Binding>,
     #[serde(default)]
     pins: BTreeMap<String, discovery::Pins>,
+    #[serde(default)]
+    generations: BTreeMap<String, String>,
     endpoints: BTreeMap<String, String>,
     default: Option<String>,
     directories: BTreeMap<PathBuf, String>,
@@ -144,18 +172,17 @@ impl Registry {
             }
         }
         for alias in r.directories.values().chain(r.default.iter()) {
-            r.lookup(alias)?;
+            anyhow::ensure!(name_ok(alias), "invalid saved alias");
         }
         Ok(r)
     }
     fn lookup(&self, n: &str) -> Result<&str> {
         self.endpoints.get(n).map(String::as_str).ok_or_else(|| {
-            Refusal(if name_ok(n) {
-                "unknown remote (see bdp remote list)".to_owned()
+            if name_ok(n) {
+                refusal("missing", "unknown remote (see bdp remote list)")
             } else {
-                "invalid remote name".into()
-            })
-            .into()
+                refusal("invalid", "invalid remote name")
+            }
         })
     }
     fn entry(&self, name: &str) -> Result<Value> {
@@ -165,8 +192,11 @@ impl Registry {
         } else {
             format!("{}:", uri.split(':').next().unwrap())
         };
-        let mut v = json!({"name":name,"uri":public,"protocol":"bdp","userDefault":self.default.as_deref()==Some(name),
+        let mut v = json!({"name":name,"uri":public,"userDefault":self.default.as_deref()==Some(name),
             "directoryDefault":matches!(self.nearest()?,Some((_,Selection::Named(n))) if n==name)});
+        if !uri.starts_with("http") || self.pins.contains_key(name) {
+            v["protocol"] = json!("bdp");
+        }
         if let Some(pins) = self.pins.get(name) {
             if let Some(scope) = &pins.scope {
                 v["scope"] = json!(scope)
@@ -185,7 +215,7 @@ impl Registry {
             return Err(Refusal("invalid or reserved remote name".into()).into());
         }
         if self.endpoints.contains_key(n) {
-            return Err(Refusal(format!("remote {n} already exists")).into());
+            return Err(refusal("duplicate", "remote already exists"));
         }
         Ok(())
     }
@@ -231,9 +261,59 @@ impl Registry {
             }),
         }
     }
-    async fn verify(&self, n: &str) -> Result<()> {
+    // The registry snapshot used for anonymous discovery must still describe
+    // this registration before any pin or login can be committed.
+    fn unchanged(&self, current: &Self, n: &str) -> Result<()> {
+        anyhow::ensure!(
+            self.lookup(n)? == current.lookup(n)?
+                && self.generations.get(n) == current.generations.get(n)
+                && self.bindings.get(n) == current.bindings.get(n)
+                && self.pins.get(n) == current.pins.get(n),
+            "remote changed during verification"
+        );
+        Ok(())
+    }
+    async fn observe(&self, n: &str) -> Result<Option<discovery::Discovery>> {
+        let url = self.lookup(n)?;
+        if !url.starts_with("http") {
+            return Ok(None);
+        }
+        // A bound exact resource can lack a public descriptor. Never bypass
+        // a previously learned identity, even if metadata disappears.
+        let info = match discovery::public(url).await {
+            Ok(info) => info,
+            Err(_)
+                if self.bindings.contains_key(n)
+                    && self
+                        .pins
+                        .get(n)
+                        .is_none_or(|v| v == &discovery::Pins::default()) =>
+            {
+                return Ok(None)
+            }
+            Err(e) => return Err(e),
+        };
         if let Some(pins) = self.pins.get(n) {
-            pins.verify(self.lookup(n)?).await?;
+            pins.check(&info.pins).map_err(|_| {
+                refusal(
+                    "conflict",
+                    "remote identity changed, remove and re-add explicitly",
+                )
+            })?;
+        }
+        Ok(Some(info))
+    }
+    async fn verify(&self, n: &str) -> Result<()> {
+        let Some(info) = self.observe(n).await? else {
+            return Ok(());
+        };
+        if self.pins.get(n) != Some(&info.pins) {
+            let location = path()?;
+            let _lock = lock(&location)?;
+            let mut current = Self::load()?;
+            self.unchanged(&current, n)?;
+            current.pins.insert(n.into(), info.pins);
+            current.save(&location)?;
         }
         Ok(())
     }
@@ -405,7 +485,9 @@ pub async fn connect(mode: OutputMode, target: Option<String>, clear: bool) -> R
     } else if let Some(text) = target {
         if !text.contains(':') {
             r.lookup(&text)?;
-            r.verify(&text).await?;
+            if let Some(info) = r.observe(&text).await? {
+                r.pins.insert(text.clone(), info.pins);
+            }
             anyhow::ensure!(
                 !r.anonymous.contains_key(&dir),
                 "run bdp disconnect before selecting a name"
@@ -550,7 +632,137 @@ struct LoginTarget {
     binding: Option<authn::Binding>,
     stamp: Option<String>,
 }
+// One signal listener spans the whole batch, including network verification.
+struct Batch {
+    signal: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>,
+    cancelled: bool,
+}
+impl Batch {
+    fn new() -> Result<Self> {
+        #[cfg(unix)]
+        let signal = {
+            use tokio::signal::unix::{signal, SignalKind};
+            let mut term = signal(SignalKind::terminate())?;
+            let mut interrupt = signal(SignalKind::interrupt())?;
+            async move {
+                tokio::select! {_=term.recv()=>(),_=interrupt.recv()=>()}
+            }
+        };
+        #[cfg(not(unix))]
+        let signal = async {
+            let _ = tokio::signal::ctrl_c().await;
+        };
+        Ok(Self {
+            signal: Box::pin(signal),
+            cancelled: false,
+        })
+    }
+    async fn run<T>(&mut self, work: impl std::future::Future<Output = T>) -> Option<T> {
+        if self.cancelled {
+            return None;
+        }
+        tokio::select! {biased;
+            _=&mut self.signal=>{self.cancelled=true;None}
+            result=authn::BATCH.scope((),work)=>Some(result)
+        }
+    }
+}
+fn cancelled_row() -> Value {
+    json!({"error":{"code":"cancelled","message":"operation cancelled"}})
+}
+
+enum BindFailure {
+    Configuration,
+    Interaction(String),
+    Cancelled,
+    Rejected,
+    Conflict,
+    Unavailable,
+}
+
+impl From<anyhow::Error> for BindFailure {
+    fn from(_: anyhow::Error) -> Self {
+        Self::Unavailable
+    }
+}
+
 impl LoginTarget {
+    fn check_selection(&self, prior: &Registry, current: &Registry) -> Result<(), BindFailure> {
+        if let Some(n) = &self.name {
+            // This name existed during preflight. Removal is a conflict too.
+            return prior
+                .unchanged(current, n)
+                .map_err(|_| BindFailure::Conflict);
+        }
+        let selected = current.connection_target()?.ok_or(BindFailure::Conflict)?;
+        if selected.stamp != self.stamp
+            || selected.resource != self.resource
+            || selected.binding != self.binding
+        {
+            return Err(BindFailure::Conflict);
+        }
+        Ok(())
+    }
+
+    async fn verify_pins(&self, observed: Option<&discovery::Pins>) -> Result<(), BindFailure> {
+        if let Some(pins) = observed {
+            if pins.scope.is_some() || pins.project_id.is_some() {
+                let current = discovery::public(&self.resource).await?;
+                pins.check(&current.pins)
+                    .map_err(|_| BindFailure::Conflict)?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn bind(
+        &self,
+        prior: &Registry,
+        location: &Path,
+        observed: Option<discovery::Pins>,
+        candidate: &authn::Binding,
+    ) -> Result<(), BindFailure> {
+        // Check before sending credentials and again under the commit lock.
+        // No protected discovery or provider cleanup runs under this lock.
+        self.check_selection(prior, &Registry::load()?)?;
+        self.verify_pins(observed.as_ref()).await?;
+        // Verify the selected service separately from the helper exchange.
+        let auth = candidate.activate(&self.resource)?;
+        tokio::time::timeout(
+            std::time::Duration::from_secs(35),
+            bdp_protocol::RemoteScope::connect_protected(&self.resource, Box::new(auth)),
+        )
+        .await
+        .map_err(|_| BindFailure::Unavailable)?
+        .map_err(|e| match e {
+            p::BdpError::Backend(msg) if msg == "capabilities discovery failed: http 401" => {
+                BindFailure::Rejected
+            }
+            _ => BindFailure::Unavailable,
+        })?;
+        self.verify_pins(observed.as_ref()).await?;
+        let _guard = lock(location)?;
+        let mut fresh = Registry::load()?;
+        self.check_selection(prior, &fresh)?;
+        candidate.activate(&self.resource)?;
+        if let Some(n) = &self.name {
+            if let Some(pins) = observed {
+                fresh.pins.insert(n.clone(), pins);
+            }
+            fresh.bindings.insert(n.clone(), candidate.clone());
+        } else if let Some((dir, Selection::Anonymous(c))) = fresh.nearest()? {
+            if observed.as_ref() != Some(&c.pins) {
+                return Err(BindFailure::Conflict);
+            }
+            fresh.anonymous.get_mut(&dir).unwrap().binding = Some(candidate.clone());
+        } else {
+            let stamp = self.stamp.clone().ok_or(BindFailure::Conflict)?;
+            fresh.connection = Some((stamp, candidate.clone()));
+        }
+        fresh.save(location)?;
+        Ok(())
+    }
+
     fn row(&self, mut value: Value) -> Value {
         if let Some(n) = &self.name {
             value["name"] = json!(n);
@@ -592,6 +804,28 @@ pub fn management(words: &[String]) -> bool {
             .is_none_or(|v| VERBS.contains(&v.as_str()) || v.starts_with('-'))
 }
 pub async fn manage(words: Vec<String>, mode: OutputMode) -> Result<()> {
+    let json = mode == OutputMode::Json
+        || words
+            .iter()
+            .take_while(|s| *s != "--")
+            .any(|s| s == "--json");
+    match manage_inner(words, mode).await {
+        Err(e) if json && !e.is::<Reported>() => {
+            let error = match e.downcast_ref::<PublicError>() {
+                Some(public) => public.0.clone(),
+                None if e.is::<Refusal>() => {
+                    json!({"code":"invalid","message":"invalid remote arguments"})
+                }
+                None => json!({"code":"unavailable","message":"remote operation unavailable"}),
+            };
+            print_read(&json!({"error":error}), OutputMode::Json)?;
+            Err(e.context(Reported))
+        }
+        result => result,
+    }
+}
+
+async fn manage_inner(words: Vec<String>, mode: OutputMode) -> Result<()> {
     let cli = match Manage::try_parse_from(words) {
         Ok(c) => c,
         // Clap diagnostics can include invalid credential values or private launch arguments.
@@ -608,15 +842,29 @@ pub async fn manage(words: Vec<String>, mode: OutputMode) -> Result<()> {
         return Err(Refusal("JSONL requires remote list".into()).into());
     }
     if matches!(cli.command, Command::Providers { name: None }) {
-        return print_read(&authn::catalog(None, None)?, mode);
+        return print_read(&authn::catalog(None)?, mode);
     }
     let location = path()?;
+    // Serialize account mutation across CLI processes without locking out
+    // registration edits during interactive login or service verification.
+    let _lifecycle = if matches!(cli.command, Command::Login { .. } | Command::Logout { .. }) {
+        fs::create_dir_all(location.parent().unwrap())?;
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(location.with_extension("accounts.lock"))?;
+        file.try_lock()
+            .map_err(|_| refusal("conflict", "another account operation is active"))?;
+        Some(file)
+    } else {
+        None
+    };
     let write = !matches!(
         cli.command,
         Command::List
             | Command::Providers { .. }
             | Command::Whoami { .. }
-            | Command::Logout { .. }
             | Command::Show { .. }
             | Command::Default {
                 name: None,
@@ -625,20 +873,14 @@ pub async fn manage(words: Vec<String>, mode: OutputMode) -> Result<()> {
             }
     );
     let save_once = write && !matches!(cli.command, Command::Login { .. });
-    let _lock = write.then(|| lock(&location)).transpose()?;
+    let _lock = save_once.then(|| lock(&location)).transpose()?;
     let mut r = Registry::load()?;
     let mut failed = false;
     let value = match cli.command {
         Command::Providers { name } => {
             let name = name.context("missing name")?;
             let resource = r.lookup(&name)?;
-            r.verify(&name).await?;
-            let info = if resource.starts_with("http") {
-                Some(discovery::public(resource).await?)
-            } else {
-                None
-            };
-            authn::catalog(Some(resource), info.and_then(|d| d.issuers))?
+            authn::catalog(Some(resource))?
         }
         Command::Login {
             targets,
@@ -648,126 +890,211 @@ pub async fn manage(words: Vec<String>, mode: OutputMode) -> Result<()> {
             with_token,
             token_env,
         } => {
-            anyhow::ensure!(
-                !with_token || (!targets.all && targets.names.len() <= 1),
-                "one destination per token"
-            );
-            anyhow::ensure!(
-                token_env.is_none(),
-                "external providers do not inherit token variables"
-            );
-            let method = if with_token {
-                "provision"
-            } else if device {
-                "device"
-            } else if browser {
-                "browser"
-            } else {
-                ""
-            };
+            if browser || device || with_token || token_env.is_some() {
+                return Err(refusal(
+                    "unsupported",
+                    "select a configured helper with --provider",
+                ));
+            }
             let mut plans = vec![];
             for target in targets.resolve(&r)? {
                 let saved = target.binding.as_ref().map(|b| b.provider.as_str());
-                let plan = authn::choose(&target.resource, provider.as_deref().or(saved), method)?;
-                if let Some(n) = &target.name {
-                    r.verify(n).await?;
-                }
-                plan.verify_issuer().await?;
+                let plan = authn::choose(&target.resource, provider.as_deref().or(saved))?;
                 plans.push((target, plan));
             }
             let mut rows = vec![];
-            let mut cancelled = false;
+            let mut batch = Batch::new()?;
             for (target, plan) in plans {
-                if !cancelled {
-                    match plan.login().await {
-                        Ok(binding) => {
-                            let row = target.row(json!({"provider":binding.provider}));
-                            if let Some(n) = &target.name {
-                                r.verify(n).await?;
-                                r.bindings.insert(n.clone(), binding);
-                            } else {
-                                let current = r
-                                    .connection_target()?
-                                    .context("connection removed, login unbound")?;
-                                anyhow::ensure!(
-                                    current.stamp == target.stamp
-                                        && current.resource == target.resource,
-                                    "connection changed, login unbound"
-                                );
-                                if let Some((dir, Selection::Anonymous(c))) = r.nearest()? {
-                                    c.pins.verify(&target.resource).await?;
-                                    r.anonymous.get_mut(&dir).unwrap().binding = Some(binding);
-                                } else {
-                                    r.connection = Some((target.stamp.unwrap(), binding));
-                                }
+                let result = batch
+                    .run(async {
+                        let current = Registry::load().map_err(|_| BindFailure::Unavailable)?;
+                        target.check_selection(&r, &current)?;
+                        let approved = match &target.binding {
+                            _ if provider.is_some() => true,
+                            Some(previous) if plan.changed(previous) => {
+                                return Err(BindFailure::Configuration);
                             }
-                            r.save(&location)?;
-                            rows.push(row);
-                            continue;
-                        }
-                        Err(e) => cancelled = e.is::<authn::Cancelled>(),
+                            Some(previous) => plan.matches(previous),
+                            None => false,
+                        };
+                        let reuse = plan
+                            .reuse(
+                                current
+                                    .bindings
+                                    .values()
+                                    .chain(
+                                        current
+                                            .anonymous
+                                            .values()
+                                            .filter_map(|c| c.binding.as_ref()),
+                                    )
+                                    .chain(current.connection.iter().map(|(_, b)| b)),
+                                approved,
+                            )
+                            .map_err(|_| BindFailure::Configuration)?;
+                        let observed = match &target.name {
+                            Some(n) => match r.pins.get(n) {
+                                Some(pins) => Some(pins.clone()),
+                                None => discovery::public(&target.resource)
+                                    .await
+                                    .ok()
+                                    .map(|d| d.pins),
+                            },
+                            None => match r.nearest()? {
+                                Some((_, Selection::Anonymous(c))) => Some(c.pins.clone()),
+                                _ => None,
+                            },
+                        };
+                        let active=current.bindings.iter().find(|(_,b)|plan.matches(b)).map(|(n,_)|n.clone());
+                        let (binding, action) = plan.login(reuse).await.map_err(|e| {
+                            if e.is::<authn::Cancelled>() {
+                                BindFailure::Cancelled
+                            } else if e.is::<authn::InteractionRequired>() {
+                                BindFailure::Interaction(if reuse{
+                                    let command=active.map(|name|format!("remote logout {name}")).unwrap_or_else(||"remote logout from the active connection".into());
+                                    format!("interaction required, run {command} first. This signs out all shared aliases")
+                                }else{"interaction required, sign in with the configured helper".into()})
+                            } else {
+                                BindFailure::Unavailable
+                            }
+                        })?;
+                        target.bind(&r, &location, observed, &binding).await?;
+                        Ok::<_, BindFailure>(
+                            json!({"provider":binding.provider,"bound":true,"helperLogin":action}),
+                        )
+                    })
+                    .await;
+                let row = match result {
+                    Some(Ok(row)) => row,
+                    failure => {
+                        failed = true;
+                        let reason = failure.and_then(Result::err);
+                        let (code, message) = match reason.as_ref() {
+                            Some(BindFailure::Conflict) => {
+                                ("conflict", "login destination changed")
+                            }
+                            Some(BindFailure::Configuration) => (
+                                "conflict",
+                                "helper changed or configuration conflicts. After verifying an upgrade use remote login NAME --provider ID. For legacy pins or changed config run remote logout NAME first (affects shared aliases)",
+                            ),
+                            Some(BindFailure::Interaction(detail)) => {
+                                ("unavailable", detail.as_str())
+                            }
+                            Some(BindFailure::Rejected) => {
+                                ("rejected", "service rejected credential")
+                            }
+                            Some(BindFailure::Unavailable) => {
+                                ("unavailable", "login verification or storage failed")
+                            }
+                            Some(BindFailure::Cancelled) | None => {
+                                batch.cancelled = true;
+                                ("cancelled", "login cancelled")
+                            }
+                        };
+                        json!({"error":{"code":code,"message":message}})
                     }
-                }
-                failed = true;
-                rows.push(target.row(json!({"error":{"code":if cancelled{"cancelled"}else{"unavailable"},"message":"private login incomplete"}})));
+                };
+                rows.push(target.row(row));
             }
             Value::Array(rows)
         }
         Command::Whoami { targets } => {
             let mut rows = vec![];
+            let mut batch = Batch::new()?;
             for target in targets.resolve(&r)? {
-                let mut row = match &target.binding {
-                    Some(b) => b.identity().await.unwrap_or_else(|_| {
+                let result = batch
+                    .run(async {
+                        match &target.binding {
+                            Some(b) => b.identity().await,
+                            None => Ok(json!({"kind":"unknown"})),
+                        }
+                    })
+                    .await;
+                let mut row = match result {
+                    Some(Ok(row)) => row,
+                    Some(Err(e)) if !e.is::<authn::Cancelled>() => {
                         failed = true;
-                        json!({"kind":"unavailable","error":{
-                            "code":"unavailable","message":"identity unavailable"
-                        }})
-                    }),
-                    None => json!({"kind":"unknown"}),
+                        json!({"kind":"unavailable","error":{"code":"unavailable","message":"identity unavailable"}})
+                    }
+                    _ => {
+                        batch.cancelled = true;
+                        failed = true;
+                        json!({"kind":"unavailable","error":cancelled_row()["error"]})
+                    }
                 };
-                row["state"] = row.as_object_mut().unwrap().remove("kind").unwrap();
+                if let Some(kind) = row.as_object_mut().unwrap().remove("kind") {
+                    row["state"] = kind;
+                }
                 rows.push(target.row(row));
             }
             Value::Array(rows)
         }
         Command::Logout { targets, revoke } => {
             let mut rows = vec![];
-            let mut completed: Vec<(authn::Binding, Value)> = vec![];
+            let mut batch = Batch::new()?;
+            let mut done: Vec<(authn::Binding, Value)> = vec![];
             for target in targets.resolve(&r)? {
-                let binding = target.binding.as_ref();
-                let aliases: Vec<_> = r
-                    .bindings
-                    .iter()
-                    .filter(|(_, v)| Some(*v) == binding)
-                    .map(|(k, _)| k)
-                    .collect();
-                let directories: Vec<_> = r
+                if batch.run(std::future::ready(())).await.is_none() {
+                    failed = true;
+                    rows.push(target.row(json!({"removed":false,"aliases":[],"directories":[],"revocation":"notRequested",
+                        "error":cancelled_row()["error"]})));
+                    continue;
+                }
+                let Some(b) = target.binding.as_ref().filter(|b| !b.signed_out) else {
+                    failed = true;
+                    rows.push(target.row(json!({"removed":false,"aliases":[],"directories":[],"revocation":"notRequested",
+                        "error":{"code":"unavailable","message":"no selected login"}})));
+                    continue;
+                };
+                if let Some((_, previous)) = done.iter().find(|(key, _)| key.same_account(b)) {
+                    rows.push(target.row(previous.clone()));
+                    continue;
+                }
+                // One helper logout affects every reference to that exact
+                // credential. Retain the choice for a later explicit login.
+                let mut aliases = vec![];
+                for (name, stored) in &mut r.bindings {
+                    if stored.same_account(b) {
+                        aliases.push(name.clone());
+                        stored.signed_out = true;
+                    }
+                }
+                let mut directories: Vec<_> = r
                     .directories
                     .iter()
-                    .filter(|(_, v)| aliases.contains(v))
-                    .map(|(k, _)| k)
+                    .filter(|(_, n)| aliases.contains(n))
+                    .map(|(dir, _)| dir.clone())
                     .collect();
-                let mut row = if let Some(b) = binding {
-                    if let Some((_, v)) = completed.iter().find(|(prev, _)| prev == b) {
-                        v.clone()
-                    } else {
-                        let v = b
-                            .logout(revoke)
-                            .await
-                            .unwrap_or_else(|_| json!({"removed":false,"revocation":"failed"}));
-                        completed.push((b.clone(), v.clone()));
-                        v
+                for (dir, anonymous) in &mut r.anonymous {
+                    if let Some(stored) = anonymous.binding.as_mut().filter(|v| v.same_account(b)) {
+                        directories.push(dir.clone());
+                        stored.signed_out = true;
                     }
-                } else {
-                    json!({"removed":true,"revocation":if revoke{"unsupported"}else{"notRequested"}})
+                }
+                if let Some((_, stored)) = r.connection.as_mut().filter(|(_, v)| v.same_account(b))
+                {
+                    stored.signed_out = true;
+                }
+                r.save(&location)?;
+                let outcome = match batch.run(b.logout()).await {
+                    Some(Ok(outcome)) => outcome,
+                    Some(Err(e)) if !e.is::<authn::Cancelled>() => "failed",
+                    _ => {
+                        batch.cancelled = true;
+                        failed = true;
+                        rows.push(target.row(json!({"removed":true,"aliases":aliases,"directories":directories,"revocation":"notRequested",
+                            "error":cancelled_row()["error"]})));
+                        continue;
+                    }
                 };
-                if row["removed"] != true || (revoke && row["revocation"] != "revoked") {
+                let mut row = json!({"removed":true,"aliases":aliases,"directories":directories,"helperLogout":outcome,
+                    "revocation":if revoke{"unsupported"}else{"notRequested"}});
+                if outcome == "failed" || revoke {
                     failed = true;
                     row["error"] =
                         json!({"code":"unavailable","message":"logout or revocation incomplete"});
                 }
-                row["aliases"] = json!(aliases);
-                row["directories"] = json!(directories);
+                done.push((b.clone(), row.clone()));
                 rows.push(target.row(row));
             }
             Value::Array(rows)
@@ -782,10 +1109,7 @@ pub async fn manage(words: Vec<String>, mode: OutputMode) -> Result<()> {
         Command::Add { name, url, .. } => {
             r.free(&name)?;
             let url = endpoint(&url)?;
-            if url.starts_with("http") {
-                let info = discovery::public(&url).await?;
-                r.pins.insert(name.clone(), info.pins);
-            }
+            r.generations.insert(name.clone(), new_idempotency_key());
             r.endpoints.insert(name.clone(), url);
             r.entry(&name)?
         }
@@ -794,6 +1118,9 @@ pub async fn manage(words: Vec<String>, mode: OutputMode) -> Result<()> {
             r.lookup(&old)?;
             if let Some(b) = r.bindings.remove(&old) {
                 r.bindings.insert(new.clone(), b);
+            }
+            if let Some(generation) = r.generations.remove(&old) {
+                r.generations.insert(new.clone(), generation);
             }
             if let Some(pins) = r.pins.remove(&old) {
                 r.pins.insert(new.clone(), pins);
@@ -822,15 +1149,19 @@ pub async fn manage(words: Vec<String>, mode: OutputMode) -> Result<()> {
                     .chain(r.directories.values())
                     .any(|n| n == &name)
             {
-                return Err(Refusal(
-                    format!("remote in use, user default {user}, directories {directories:?}, clear or specify --force"),
-                )
-                .into());
+                return Err(anyhow::Error::new(Refusal(format!(
+                    "user default {user}, directories {directories:?}, clear or specify --force"
+                )))
+                .context(PublicError(json!({
+                    "code":"referenced","message":"remote in use",
+                    "directories":directories,"userDefault":user
+                }))));
             }
             if r.default.as_ref() == Some(&name) {
                 r.default = None
             }
             r.directories.retain(|_, v| v != &name);
+            r.generations.remove(&name);
             r.pins.remove(&name);
             r.bindings.remove(&name);
             r.endpoints.remove(&name);
@@ -843,21 +1174,25 @@ pub async fn manage(words: Vec<String>, mode: OutputMode) -> Result<()> {
             if clear || name.is_some() {
                 r.default = name
             }
-            r.default.as_ref().map_or(
-                json!({"placement":"user"}),
-                |n| json!({"placement":"user","name":n}),
-            )
+            r.default.as_ref().map_or(json!({}), |n| json!({"name":n}))
         }
     };
     if save_once {
         r.save(&location)?;
     }
     print_read(&value, mode)?;
-    anyhow::ensure!(!failed, "one or more remote operations failed");
+    if failed {
+        let err = anyhow::anyhow!("one or more remote operations failed");
+        return Err(if mode == OutputMode::Json {
+            err.context(Reported)
+        } else {
+            err
+        });
+    }
     Ok(())
 }
 
-fn reference<'a>(text: &'a str) -> Result<(Option<&'a str>, wire::WireResourceId)> {
+pub(super) fn reference<'a>(text: &'a str) -> Result<(Option<&'a str>, wire::WireResourceId)> {
     let (alias, path) = match text.strip_prefix("//") {
         Some(s) => {
             let (alias, id) = s
@@ -870,9 +1205,18 @@ fn reference<'a>(text: &'a str) -> Result<(Option<&'a str>, wire::WireResourceId
         }
         None => (None, text),
     };
+    let normalized = path.to_ascii_lowercase();
+    if path.chars().any(char::is_control)
+        || path.contains('\\')
+        || ["%2f", "%5c", "%40", "%2e", "%25"]
+            .iter()
+            .any(|sep| normalized.contains(sep))
+    {
+        return Err(Refusal("ambiguous resource path".into()).into());
+    }
     let (id, rev) = match path.split_once('@') {
         None => (path, None),
-        Some((_, r)) if r.is_empty() || r.contains('@') => {
+        Some((_, r)) if r.is_empty() || r.contains(['@', '/']) => {
             return Err(Refusal("expected one nonempty revision".into()).into())
         }
         Some((id, "current" | "unpinned")) => (id, None),
@@ -902,33 +1246,55 @@ pub fn qualify(member: &Value, arguments: &mut serde_json::Map<String, Value>) -
         let Some(v) = d["name"].as_str().and_then(|key| arguments.get_mut(key)) else {
             continue;
         };
-        let reference_kind = match d["type"]["kind"].as_str() {
-            Some("ref") => Some("ResourceRef"),
-            Some("array" | "set") if d["type"]["element"]["kind"] == "ref" => Some("[ResourceRef]"),
-            _ => d.pointer("/metadata/lumen/type").and_then(Value::as_str),
-        };
-        let refs: &mut [Value] = match reference_kind {
-            Some("ResourceRef") => std::slice::from_mut(v),
-            Some("[ResourceRef]") => {
-                if let Some(a) = v.as_array_mut() {
-                    a
-                } else {
-                    continue;
-                }
-            }
-            _ => continue,
+        let ty = &d["type"];
+        let lumen = d
+            .pointer("/metadata/lumen/type")
+            .and_then(Value::as_str)
+            .map(|t| t.split_whitespace().collect::<String>());
+        let list = matches!(ty["kind"].as_str(), Some("array" | "set"))
+            && ty["element"]["kind"] == "ref"
+            || lumen.as_deref() == Some("[ResourceRef]");
+        if !list && ty["kind"] != "ref" && lumen.as_deref() != Some("ResourceRef") {
+            continue;
+        }
+        let element = if list { &ty["element"] } else { ty };
+        let refs: &mut [Value] = if list {
+            v.as_array_mut()
+                .ok_or_else(|| Refusal("expected a resource reference collection".into()))?
+        } else {
+            std::slice::from_mut(v)
         };
         for obj in refs {
-            let Some(id) = obj["id"].as_str() else {
-                continue;
-            };
-            if !id.starts_with("//") && !id.contains('@') {
-                continue;
-            }
-            if obj.as_object().is_none_or(|o| o.len() != 1) {
+            let id = obj["id"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| Refusal("expected a resource reference".into()))?;
+            let shorthand = id.starts_with("//") || id.contains('@');
+            if shorthand && obj.as_object().is_none_or(|o| o.len() != 1) {
                 return Err(Refusal("conflicting resource reference components".into()).into());
             }
-            let (alias, mut r) = reference(id)?;
+            let (alias, mut r) = if shorthand {
+                reference(id)?
+            } else {
+                (
+                    None,
+                    serde_json::from_value::<wire::WireResourceId>(obj.clone())
+                        .map_err(|_| Refusal("invalid resource reference".into()))?,
+                )
+            };
+            if (ty["localOnly"] == true || element["localOnly"] == true)
+                && (alias.is_some() || r.scope.is_some())
+            {
+                return Err(Refusal("expected a local reference".into()).into());
+            }
+            if (ty["pinned"] == true || element["pinned"] == true)
+                && r.rev.as_deref().is_none_or(str::is_empty)
+            {
+                return Err(Refusal("expected a pinned reference".into()).into());
+            }
+            if !shorthand {
+                continue;
+            }
             if let Some(alias) = alias {
                 let registry = Registry::load()?;
                 let url = registry.lookup(alias)?;
@@ -941,6 +1307,12 @@ pub fn qualify(member: &Value, arguments: &mut serde_json::Map<String, Value>) -
                 r.scope = Some(url.into())
             }
             *obj = serde_json::to_value(r)?;
+        }
+        if list && ty["kind"] == "set" {
+            let mut seen = std::collections::HashSet::new();
+            v.as_array_mut()
+                .unwrap()
+                .retain(|item| seen.insert(item.clone()));
         }
     }
     Ok(())
@@ -966,14 +1338,29 @@ pub async fn mixed(
         }
         _ => return Ok(false),
     };
-    if !args.iter().any(|x| x.starts_with("//")) {
+    if !args
+        .iter()
+        .any(|x| x.starts_with("//") || x.starts_with("--target=//"))
+    {
         return Ok(false);
     }
     let mut mode = mode;
     let mut operands = vec![];
     let mut json_flag = false;
     let mut literal = false;
-    for word in args {
+    let mut args = args.iter();
+    while let Some(word) = args.next() {
+        if !literal && word == "--target" {
+            operands.push(reference(
+                args.next()
+                    .ok_or_else(|| Refusal("missing target".into()))?,
+            )?);
+            continue;
+        }
+        if let Some(id) = word.strip_prefix("--target=").filter(|_| !literal) {
+            operands.push(reference(id)?);
+            continue;
+        }
         if !literal && word == "--" {
             literal = true;
             continue;
@@ -1002,10 +1389,14 @@ pub async fn mixed(
     } else {
         (scope.clone(), None)
     };
+    let registry = Registry::load()?;
+    let mut verified = std::collections::BTreeSet::new();
     let mut plan = Vec::new();
     for (alias, r) in operands {
         let dest = if let Some(n) = alias {
-            registry.verify(n).await?;
+            if verified.insert(n) {
+                registry.verify(n).await?;
+            }
             Destination::resolve(&Some(registry.lookup(n)?.into()), &None)?
         } else {
             Destination::resolve(&fallback, store)?
@@ -1044,38 +1435,28 @@ pub async fn mixed(
             {
                 return Err(Refusal("selected scope does not project Core show".into()).into());
             }
-            remote.set_output_format(if mode == OutputMode::Markdown {
-                mode.format()
-            } else {
-                OutputMode::Json.format()
-            });
+            // Require the response identity even for human-readable output.
+            remote.set_output_format(OutputMode::Json.format());
             backends.insert(target, remote);
         }
         let remote = &backends[&target];
+        let v = remote
+            .show_document(r.clone(), None)
+            .await
+            .map_err(be)
+            .with_context(|| format!("show {} from {}", r.id, alias.unwrap_or("selected scope")))?;
+        if v["id"]["id"] != r.id || r.rev.is_some_and(|rev| v["id"]["rev"] != rev) {
+            anyhow::bail!("response does not match requested resource or revision")
+        }
         if mode == OutputMode::Markdown {
             let label = alias.unwrap_or("selected scope");
-            let bytes = remote
-                .show_markdown(r, None)
-                .await
-                .map_err(be)
-                .with_context(|| format!("show from {label}"))?;
-            let text = String::from_utf8(bytes)?;
+            let text = render_text(&v);
             blocks.push(if plural {
                 format!("## {label}\n\n{text}")
             } else {
                 text
             });
         } else {
-            let v = remote
-                .show_document(r.clone(), None)
-                .await
-                .map_err(be)
-                .with_context(|| {
-                    format!("show {} from {}", r.id, alias.unwrap_or("selected scope"))
-                })?;
-            if v["id"]["id"] != r.id || r.rev.is_some_and(|rev| v["id"]["rev"] != rev) {
-                anyhow::bail!("response does not match requested resource or revision")
-            }
             documents.push(v);
         }
     }
@@ -1114,8 +1495,33 @@ mod tests {
             "doc@",
             "doc@one@two",
             "//east/../foo",
+            "//west/a%2Fb",
+            "//west/a%40rev",
+            "//west/a@b/c",
         ] {
             assert!(reference(raw).is_err())
+        }
+    }
+    #[test]
+    fn constrained_references_and_set_uniqueness() {
+        let member = json!({"body":{"signature":{"parameters":[
+          {"name":"links","type":{"kind":"set","element":{"kind":"ref","pinned":true}}},
+          {"name":"parent","type":{"kind":"ref","localOnly":true}}
+        ]}}});
+        let mut good = json!({"links":[{"id":"a@r1"},{"id":"a","rev":"r1"},{"id":"b@r2"}]});
+        qualify(&member, good.as_object_mut().unwrap()).unwrap();
+        assert_eq!(
+            good["links"],
+            json!([{"id":"a","rev":"r1"},{"id":"b","rev":"r2"}])
+        );
+        for mut invalid in [
+            json!({"links":[{"id":"a@current"}]}),
+            json!({"links":[{"id":"a"}]}),
+            json!({"links":[{"id":"a@r","rev":"r"}]}),
+            json!({"links":["doc"]}),
+            json!({"parent":{"scope":"https://remote.invalid","id":"a"}}),
+        ] {
+            assert!(qualify(&member, invalid.as_object_mut().unwrap()).is_err());
         }
     }
     #[test]

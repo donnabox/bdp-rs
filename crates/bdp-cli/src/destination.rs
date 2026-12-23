@@ -72,12 +72,12 @@ impl Destination {
 
     pub async fn open(&self, login: Option<&authn::Binding>) -> Result<Backend> {
         use bdp_protocol::RemoteScope;
-        if let Some(login) = login {
+        if let Some(login) = login.filter(|b| !b.signed_out) {
             let base = self
                 .target
                 .strip_prefix("remote:")
                 .context("expected HTTP service")?;
-            let auth = login.activate(base).await?;
+            let auth = login.activate(base)?;
             return Ok(Backend::Remote(
                 RemoteScope::connect_protected(base, Box::new(auth))
                     .await

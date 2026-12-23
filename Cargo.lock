@@ -179,6 +179,8 @@ dependencies = [
  "bdp-v0",
  "bytes",
  "clap",
+ "libc",
+ "regex",
  "reqwest",
  "serde",
  "serde_json",
