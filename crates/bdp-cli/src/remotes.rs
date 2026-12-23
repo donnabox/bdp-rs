@@ -81,7 +81,9 @@ pub(super) fn endpoint(raw: &str) -> Result<String> {
     {
         return Err(invalid().into());
     }
-    Ok(if url.path() == "/" {
+    // URL parsing synthesizes a slash for an empty HTTP path. Preserve
+    // an explicit root slash in the credential resource and registration.
+    Ok(if url.path() == "/" && !raw.ends_with('/') {
         url.as_str().trim_end_matches('/').into()
     } else {
         url.to_string()

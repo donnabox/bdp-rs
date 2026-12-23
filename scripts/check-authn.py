@@ -95,6 +95,15 @@ def exercise(root, base, s=None, service_token=None):
             slot(state, account, base+m).write_text(token)
     catalog.append(dict(catalog[0], id='same'))
     catalog.append(dict(catalog[0], id='conflict', config=dict(catalog[0]['config'], extra='different')))
+    # Both root spellings reach the same HTTP routes but have different
+    # helper resources, even with identical account and configuration.
+    root_file = slot(state, 'work', base+'/')
+    root_token = secrets.token_hex(32) if s else service_token
+    tokens.add(root_token)
+    root_file.write_text(root_token)
+    if s:
+        s.allowed[''].add('Bearer '+root_token)
+    catalog.append(dict(catalog[0], id='root', resources=[base+'/']))
     (home/'authn.json').write_text(json.dumps(catalog))
 
     def cli(*args, fail=False, interactive=False):
@@ -185,6 +194,22 @@ def exercise(root, base, s=None, service_token=None):
     file.write_text(token)
     read('one', fail=True)
     assert cli('remote', 'login', 'one', '--json')[0]['provider'] == 'work'
+    read('one')
+    cli('remote', 'add', 'explicit', base+'/')
+    def eligible(alias):
+        return {r['id'] for r in cli('remote', 'providers', alias, '--json') if r['eligible']}
+    assert eligible('explicit') == {'root'} and 'root' not in eligible('one')
+    assert cli('remote', 'show', 'one', '--json')['uri'] == base
+    assert cli('remote', 'show', 'explicit', '--json')['uri'] == base+'/'
+    assert login('explicit', 'root')['helperLogin'] == 'completed'
+    assert events.read_text().splitlines()[-2:] == ['login '+root_file.name, 'get '+root_file.name]
+    read('one')
+    assert events.read_text().splitlines()[-1] == 'get '+file.name
+    read('explicit')
+    assert events.read_text().splitlines()[-1] == 'get '+root_file.name
+    assert cli('remote', 'logout', 'explicit', '--json')[0]['aliases'] == ['explicit']
+    assert not root_file.exists() and file.read_text() == token
+    read('explicit', fail=True)
     read('one')
     login('shared', 'human', interactive=True)
     read('shared')

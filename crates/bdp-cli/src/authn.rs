@@ -851,6 +851,11 @@ mod tests {
             assert_eq!(resource, "https://example.test/v-bdp");
             assert_eq!(origin(&resource).unwrap(), "https://example.test:443");
         }
+        for suffix in ["", "/"] {
+            let resource = remotes::endpoint(&format!("HTTPS://Example.TEST:443{suffix}")).unwrap();
+            assert_eq!(resource, format!("https://example.test{suffix}"));
+            assert_eq!(origin(&resource).unwrap(), "https://example.test:443");
+        }
         assert_eq!(origin("http://[::1]/").unwrap(), "http://[::1]:80");
     }
     #[test]
