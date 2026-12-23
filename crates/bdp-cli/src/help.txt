@@ -5,7 +5,8 @@ Personal remotes
   bdp remote list | show NAME | remove NAME [--force]
   bdp remote default [NAME] [--clear]    User fallback
   bdp remote providers [NAME]
-  bdp remote login [NAME...] [--all] [--provider ID] [--browser|--device|--with-token]
+  bdp remote login [NAME...] [--all] [--provider ID]
+      Helpers choose their own flow. Method overrides are unsupported.
   bdp remote logout [NAME...] [--all] [--revoke]
   bdp remote whoami [NAME...] [--all]
   bdp -R NAME COMMAND    Same as bdp remote NAME COMMAND

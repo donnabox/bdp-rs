@@ -256,7 +256,7 @@ fn private_provider_enumeration_does_not_launch_or_accept_network_channels() {
             .args(["remote", "providers", "--json"])
             .output()
             .unwrap();
-        assert_eq!(o.status.success(), endpoint.starts_with("pipe:"));
+        assert!(!o.status.success());
         assert!(!String::from_utf8(o.stdout).unwrap().contains("touch"));
         assert!(!marker.exists());
     }
@@ -621,4 +621,50 @@ fn offline_json_defaults_and_preflight_errors_are_single_public_documents() {
     assert_eq!(refused["error"]["userDefault"], true);
     assert_eq!(refused["error"]["directories"], json!([]));
     assert_eq!(run(&["default", "--clear"], true), json!({}));
+}
+
+#[cfg(unix)]
+#[test]
+fn credential_helper_loopback() {
+    let fixture =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/check-authn.py");
+    let status = std::process::Command::new("python3")
+        .arg("-B")
+        .arg(fixture)
+        .env("BDP_TEST_BINARY", env!("CARGO_BIN_EXE_bdp"))
+        .status()
+        .expect("credential helper fixture needs Python 3.9+");
+    assert!(status.success());
+}
+
+#[test]
+fn documented_catalog_roundtrips_https_default_port_offline() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = Home::new();
+    let path = h.0.join("authn.json");
+    let docs = include_str!("../../../docs/extensions/README.md");
+    let catalog = docs
+        .split_once("```json\n")
+        .unwrap()
+        .1
+        .split_once("\n```")
+        .unwrap()
+        .0;
+    for (url, data) in [
+        ("https://example.test/v-bdp", catalog.to_owned()),
+        (
+            "https://example.test:443/v-bdp",
+            catalog.replace(":443", ""),
+        ),
+    ] {
+        std::fs::write(&path, data).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        h.run(&["remote", "add", "Work", url]);
+        let out = h.run(&["remote", "providers", "Work", "--json"]);
+        let rows: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(rows[0]["eligible"], true);
+        assert_eq!(rows[0]["id"], "work");
+        assert!(!rows.to_string().contains("/private/"));
+        h.run(&["remote", "remove", "Work"]);
+    }
 }

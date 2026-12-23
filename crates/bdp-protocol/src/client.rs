@@ -104,7 +104,7 @@ pub enum TextRead {
 
 /// Supplies one presentation per transmission. Implementations own private IPC.
 pub trait Authorizer: Send + Sync {
-    fn authorize<'a>(&'a self, method: &'a str, proof_uri: &'a str)
+    fn authorize<'a>(&'a self, refused: Option<(&'a str, &'a str)>)
         -> std::pin::Pin<Box<dyn std::future::Future<Output=Result<String,p::BdpError>> + Send + 'a>>;
 }
 
@@ -477,27 +477,36 @@ async fn request_via(
         }
         Transport::Network(client) | Transport::Protected(client, _) => {
             let mut req = client.request(m, url.clone());
-            if let Transport::Protected(_, auth) = http {
-                let mut proof = url;
-                proof.set_query(None);
-                proof.set_fragment(None);
-                let denied = || p::BdpError::Backend("invalid protected request".into());
-                if !proof.as_str().starts_with(&format!("{base}/"))
-                    || headers.iter().any(|(k,_)| k.eq_ignore_ascii_case("authorization")) {
-                    return Err(denied());
-                }
-                let token = auth.authorize(method, proof.as_str()).await?;
-                if token.is_empty() || !token.bytes().all(|b| b.is_ascii_graphic()) {
-                    return Err(denied());
-                }
-                let mut value = reqwest::header::HeaderValue::from_str(&format!("Bearer {token}"))
-                    .map_err(|_| denied())?;
-                value.set_sensitive(true);
-                req = req.header(reqwest::header::AUTHORIZATION, value);
+            if matches!(http, Transport::Protected(..)) &&
+                (!url.as_str().starts_with(&format!("{base}/"))
+                 || headers.iter().any(|(k,_)| k.eq_ignore_ascii_case("authorization"))) {
+                return Err(p::BdpError::Backend("invalid protected request".into()));
             }
             for (k, v) in headers { req = req.header(k, v); }
             if !body.is_empty() { req = req.body(body); }
-            req.send().await.map_err(|e| p::BdpError::Backend(format!("transport: {e}")))?
+            if let Transport::Protected(_, auth) = http {
+                let send = |token: &str| {
+                    let denied = || p::BdpError::Backend("invalid protected request".into());
+                    if token.is_empty() || !token.bytes().all(|b| b.is_ascii_graphic()) {
+                        return Err(denied());
+                    }
+                    let mut value = reqwest::header::HeaderValue::from_str(&format!("Bearer {token}"))
+                        .map_err(|_| denied())?;
+                    value.set_sensitive(true);
+                    Ok(req.try_clone().ok_or_else(denied)?.header(reqwest::header::AUTHORIZATION, value).send())
+                };
+                let transport = |_| p::BdpError::Backend("protected request failed".into());
+                let token = auth.authorize(None).await?;
+                let response = send(&token)?.await.map_err(transport)?;
+                if response.status() == 401 {
+                    let challenge = response.headers().get_all("www-authenticate").iter()
+                        .filter_map(|h| h.to_str().ok()).collect::<Vec<_>>().join(", ");
+                    let next = auth.authorize(Some((&token, &challenge))).await?;
+                    if next != token { send(&next)?.await.map_err(transport)? } else { response }
+                } else { response }
+            } else {
+                req.send().await.map_err(|e| p::BdpError::Backend(format!("transport: {e}")))?
+            }
         }
     };
     let status = resp.status().as_u16();
@@ -1232,26 +1241,6 @@ impl RemoteScope {
         request: p::Request,
         document: &mut Option<serde_json::Value>,
     ) -> Result<p::BdpResult<p::CallReply>, p::BdpError> {
-        if operation.id.0.starts_with("sys/packages/authn/") {
-            return Err(p::BdpError::Backend("authn requires a dedicated private session".into()));
-        }
-        self.send_call(operation, request, document).await
-    }
-
-    /// Dedicated provider calls may never run over a network or attached socket.
-    /// Discard raw errors and response envelopes before returning to the caller.
-    pub async fn private_authn(&self, operation: &p::ResourceId, request: p::Request)
-        -> Result<p::BdpResult<p::CallReply>, p::BdpError> {
-        let refused = || p::BdpError::Backend("private provider call failed".into());
-        if !matches!(self.http, Transport::Child(_)) || !self.accepts_unkeyed_calls()
-            || !operation.id.0.starts_with("sys/packages/authn/") {
-            return Err(refused());
-        }
-        self.send_call(operation,request,&mut None).await.map_err(|_|refused())
-    }
-
-    async fn send_call(&self, operation:&p::ResourceId, request:p::Request,
-        document:&mut Option<serde_json::Value>) -> Result<p::BdpResult<p::CallReply>,p::BdpError> {
         *document = None;
         if !self.caps.iter().any(|c| matches!(c, p::PrimitiveCapabilities::Call(_))) {
             return not_implemented();

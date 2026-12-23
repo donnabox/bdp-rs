@@ -14,7 +14,7 @@ impl std::fmt::Display for PublicError {
     }
 }
 
-fn refusal(code: &str, message: &str) -> anyhow::Error {
+pub(super) fn refusal(code: &str, message: &str) -> anyhow::Error {
     anyhow::Error::new(Refusal(message.into()))
         .context(PublicError(json!({"code":code,"message":message})))
 }
@@ -275,7 +275,21 @@ impl Registry {
         if !url.starts_with("http") {
             return Ok(None);
         }
-        let info = discovery::public(url).await?;
+        // A bound exact resource can lack a public descriptor. Never bypass
+        // a previously learned identity, even if metadata disappears.
+        let info = match discovery::public(url).await {
+            Ok(info) => info,
+            Err(_)
+                if self.bindings.contains_key(n)
+                    && self
+                        .pins
+                        .get(n)
+                        .is_none_or(|v| v == &discovery::Pins::default()) =>
+            {
+                return Ok(None)
+            }
+            Err(e) => return Err(e),
+        };
         if let Some(pins) = self.pins.get(n) {
             pins.check(&info.pins).map_err(|_| {
                 refusal(
@@ -373,27 +387,6 @@ impl Registry {
             stamp: Some(c.connected_at),
         }))
     }
-    fn uses_account(&self, candidate: &authn::Binding) -> bool {
-        self.bindings
-            .values()
-            .chain(self.anonymous.values().filter_map(|c| c.binding.as_ref()))
-            .chain(self.connection.iter().map(|(_, b)| b))
-            .any(|b| b.same_account(candidate))
-    }
-
-    // Cleanup is local to the external provider. Never revoke, or remove
-    // an account used before login or bound while verification was in flight.
-    async fn discard_rejected(&self, location: &Path, candidate: &authn::Binding) -> Result<()> {
-        if self.uses_account(candidate) {
-            return Ok(());
-        }
-        let _guard = lock(location)?;
-        if !Self::load()?.uses_account(candidate) {
-            candidate.logout(false).await?;
-        }
-        Ok(())
-    }
-
     fn save(&self, path: &Path) -> Result<()> {
         let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
         let mut opts = fs::OpenOptions::new();
@@ -687,11 +680,20 @@ impl LoginTarget {
         // No protected discovery or provider cleanup runs under this lock.
         self.check_selection(prior, &Registry::load()?)?;
         self.verify_pins(observed.as_ref()).await?;
-        candidate.verify_access(&self.resource).await?;
+        // Verify the selected service separately from the helper exchange.
+        let auth = candidate.activate(&self.resource)?;
+        tokio::time::timeout(
+            std::time::Duration::from_secs(35),
+            bdp_protocol::RemoteScope::connect_protected(&self.resource, Box::new(auth)),
+        )
+        .await
+        .map_err(|_| BindFailure::Unavailable)?
+        .map_err(|_| BindFailure::Unavailable)?;
         self.verify_pins(observed.as_ref()).await?;
         let _guard = lock(location)?;
         let mut fresh = Registry::load()?;
         self.check_selection(prior, &fresh)?;
+        candidate.activate(&self.resource)?;
         if let Some(n) = &self.name {
             if let Some(pins) = observed {
                 fresh.pins.insert(n.clone(), pins);
@@ -789,7 +791,7 @@ async fn manage_inner(words: Vec<String>, mode: OutputMode) -> Result<()> {
         return Err(Refusal("JSONL requires remote list".into()).into());
     }
     if matches!(cli.command, Command::Providers { name: None }) {
-        return print_read(&authn::catalog(None, None)?, mode);
+        return print_read(&authn::catalog(None)?, mode);
     }
     let location = path()?;
     let write = !matches!(
@@ -797,7 +799,6 @@ async fn manage_inner(words: Vec<String>, mode: OutputMode) -> Result<()> {
         Command::List
             | Command::Providers { .. }
             | Command::Whoami { .. }
-            | Command::Logout { .. }
             | Command::Show { .. }
             | Command::Default {
                 name: None,
@@ -813,8 +814,7 @@ async fn manage_inner(words: Vec<String>, mode: OutputMode) -> Result<()> {
         Command::Providers { name } => {
             let name = name.context("missing name")?;
             let resource = r.lookup(&name)?;
-            let info = r.observe(&name).await?;
-            authn::catalog(Some(resource), info.and_then(|d| d.issuers))?
+            authn::catalog(Some(resource))?
         }
         Command::Login {
             targets,
@@ -824,47 +824,41 @@ async fn manage_inner(words: Vec<String>, mode: OutputMode) -> Result<()> {
             with_token,
             token_env,
         } => {
-            anyhow::ensure!(
-                !with_token || (!targets.all && targets.names.len() <= 1),
-                "one destination per token"
-            );
-            anyhow::ensure!(
-                token_env.is_none(),
-                "external providers do not inherit token variables"
-            );
-            let method = if with_token {
-                "provision"
-            } else if device {
-                "device"
-            } else if browser {
-                "browser"
-            } else {
-                ""
-            };
+            if browser || device || with_token || token_env.is_some() {
+                return Err(refusal(
+                    "unsupported",
+                    "select a configured helper with --provider",
+                ));
+            }
             let mut plans = vec![];
             for target in targets.resolve(&r)? {
                 let saved = target.binding.as_ref().map(|b| b.provider.as_str());
-                let plan = authn::choose(&target.resource, provider.as_deref().or(saved), method)?;
+                let plan = authn::choose(&target.resource, provider.as_deref().or(saved))?;
                 let observed = match &target.name {
-                    Some(n) => r.observe(n).await?.map(|info| info.pins),
+                    Some(n) => match r.pins.get(n) {
+                        Some(pins) => Some(pins.clone()),
+                        None => discovery::public(&target.resource)
+                            .await
+                            .ok()
+                            .map(|d| d.pins),
+                    },
                     None => match r.nearest()? {
                         Some((_, Selection::Anonymous(c))) => Some(c.pins.clone()),
                         _ => None,
                     },
                 };
-                plan.verify_issuer().await?;
+
                 plans.push((target, plan, observed));
             }
             let mut rows = vec![];
             let mut cancelled = false;
             for (target, plan, observed) in plans {
                 if !cancelled {
-                    let fresh_accounts = plan.creates_fresh_accounts();
                     match plan.login().await {
-                        Ok(binding) => {
+                        Ok((binding, supported)) => {
                             match target.bind(&r, &location, observed, &binding).await {
                                 Ok(()) => {
-                                    rows.push(target.row(json!({"provider":binding.provider})))
+                                    rows.push(target.row(json!({"provider":binding.provider,"bound":true,"helperLogin":if supported{"completed"}else{"unsupported"}})))
                                 }
                                 Err(reason) => {
                                     failed = true;
@@ -876,14 +870,6 @@ async fn manage_inner(words: Vec<String>, mode: OutputMode) -> Result<()> {
                                             ("unavailable", "login verification or storage failed")
                                         }
                                     };
-                                    // bind has dropped the registry lock. Cleanup rechecks
-                                    // sharing and must never replace the original row code.
-                                    let mut message = message.to_owned();
-                                    if fresh_accounts
-                                        && r.discard_rejected(&location, &binding).await.is_err()
-                                    {
-                                        message.push_str(", provider cleanup incomplete");
-                                    }
                                     rows.push(
                                         target
                                             .row(json!({"error":{"code":code,"message":message}})),
@@ -919,42 +905,57 @@ async fn manage_inner(words: Vec<String>, mode: OutputMode) -> Result<()> {
         }
         Command::Logout { targets, revoke } => {
             let mut rows = vec![];
-            let mut completed: Vec<(authn::Binding, Value)> = vec![];
+            let mut done: Vec<(authn::Binding, Value)> = vec![];
             for target in targets.resolve(&r)? {
-                let binding = target.binding.as_ref();
-                let aliases: Vec<_> = r
-                    .bindings
-                    .iter()
-                    .filter(|(_, v)| Some(*v) == binding)
-                    .map(|(k, _)| k)
-                    .collect();
-                let directories: Vec<_> = r
+                let Some(b) = target.binding.as_ref().filter(|b| !b.signed_out) else {
+                    failed = true;
+                    rows.push(target.row(json!({"removed":false,"aliases":[],"directories":[],"revocation":"notRequested",
+                        "error":{"code":"unavailable","message":"no selected login"}})));
+                    continue;
+                };
+                if let Some((_, previous)) = done.iter().find(|(key, _)| key.same_account(b)) {
+                    rows.push(target.row(previous.clone()));
+                    continue;
+                }
+                // One helper logout affects every reference to that exact
+                // credential. Retain the choice for a later explicit login.
+                let mut aliases = vec![];
+                for (name, stored) in &mut r.bindings {
+                    if stored.same_account(b) {
+                        aliases.push(name.clone());
+                        stored.signed_out = true;
+                    }
+                }
+                let mut directories: Vec<_> = r
                     .directories
                     .iter()
-                    .filter(|(_, v)| aliases.contains(v))
-                    .map(|(k, _)| k)
+                    .filter(|(_, n)| aliases.contains(n))
+                    .map(|(dir, _)| dir.clone())
                     .collect();
-                let mut row = if let Some(b) = binding {
-                    if let Some((_, v)) = completed.iter().find(|(prev, _)| prev == b) {
-                        v.clone()
-                    } else {
-                        let v = b
-                            .logout(revoke)
-                            .await
-                            .unwrap_or_else(|_| json!({"removed":false,"revocation":"failed"}));
-                        completed.push((b.clone(), v.clone()));
-                        v
+                for (dir, anonymous) in &mut r.anonymous {
+                    if let Some(stored) = anonymous.binding.as_mut().filter(|v| v.same_account(b)) {
+                        directories.push(dir.clone());
+                        stored.signed_out = true;
                     }
-                } else {
-                    json!({"removed":true,"revocation":if revoke{"unsupported"}else{"notRequested"}})
+                }
+                if let Some((_, stored)) = r.connection.as_mut().filter(|(_, v)| v.same_account(b))
+                {
+                    stored.signed_out = true;
+                }
+                r.save(&location)?;
+                let outcome = match b.logout().await {
+                    Ok(true) => "completed",
+                    Ok(false) => "unsupported",
+                    Err(_) => "failed",
                 };
-                if row["removed"] != true || (revoke && row["revocation"] != "revoked") {
+                let mut row = json!({"removed":true,"aliases":aliases,"directories":directories,"helperLogout":outcome,
+                    "revocation":if revoke{"unsupported"}else{"notRequested"}});
+                if outcome == "failed" || revoke {
                     failed = true;
                     row["error"] =
                         json!({"code":"unavailable","message":"logout or revocation incomplete"});
                 }
-                row["aliases"] = json!(aliases);
-                row["directories"] = json!(directories);
+                done.push((b.clone(), row.clone()));
                 rows.push(target.row(row));
             }
             Value::Array(rows)
