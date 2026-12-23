@@ -7,6 +7,8 @@ import pty
 import runpy
 import secrets
 import select
+import signal
+import time
 import subprocess
 import sys
 import tempfile
@@ -20,6 +22,11 @@ slot = runpy.run_path(str(HELPER))['slot']
 class Service(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
+
+    def do_POST(self):
+        self.server.writes.append(self.path)
+        self.rfile.read(int(self.headers['Content-Length']))
+        self.send_error(401)
 
     def do_GET(self):
         s = self.server
@@ -50,7 +57,10 @@ class Service(BaseHTTPRequestHandler):
         self.send_header('Content-Length', str(len(data)))
         self.send_header('Content-Type', 'application/json')
         self.end_headers()
-        self.wfile.write(data)
+        try:
+            self.wfile.write(data)
+        except ConnectionError:
+            pass
 
 
 def exercise(root, base, s=None, service_token=None):
@@ -58,25 +68,33 @@ def exercise(root, base, s=None, service_token=None):
     home.mkdir()
     state.mkdir()
     env = dict(BDP_HOME=str(home), PATH=os.environ['PATH'], BD_PRIVATE='bad', BEADS_PRIVATE='bad')
+    env.update(AWS_PROFILE='test-profile', FOO_PROFILE='ordinary', GT_ROOT='bad',
+               DOLT_REMOTE_USER='bad', DOLT_REMOTE_PASSWORD='bad', OTHER_PRIVATE='bad')
     tokens = set()
     catalog = []
-    mounts = ['', '/v-bdp', '/middle'] if s else ['']
+    mounts = ['', '/v-bdp', '/middle', '/Mount/'] if s else ['']
     if s:
         s.allowed = {m: set() for m in mounts}
         s.reads, s.remove, s.forbid, s.scope = [], None, False, None
     for account, mode in [('work', ''), ('other', 'get-only'), ('bad', ''), ('rotate', 'rotate'),
                           ('big', 'oversize'), ('human', 'interactive')]:
         config = dict(account=account, state=str(state), mode=mode)
+        if account == 'work':
+            config['check_env'] = 'true'
+        if account == 'other':
+            config['client_secret_env'] = 'OTHER_PRIVATE'
         catalog.append(dict(id=account, helper=str(HELPER), resources=[base+m for m in mounts], config=config))
         for m in mounts:
             token = secrets.token_hex(32)
             if account not in ('bad', 'rotate'):
                 if s:
-                    s.allowed[m].add('Bearer '+token)
+                    s.allowed.setdefault(m.rstrip('/'), set()).add('Bearer '+token)
                 else:
                     token = service_token
             tokens.add(token)
             slot(state, account, base+m).write_text(token)
+    catalog.append(dict(catalog[0], id='same'))
+    catalog.append(dict(catalog[0], id='conflict', config=dict(catalog[0]['config'], extra='different')))
     (home/'authn.json').write_text(json.dumps(catalog))
 
     def cli(*args, fail=False, interactive=False):
@@ -122,16 +140,43 @@ def exercise(root, base, s=None, service_token=None):
     registry = home/'remotes.json'
     before = registry.read_bytes()
     for account in ['bad', 'big']:
-        login('one', account, fail=True)
+        reads = len(s.reads) if s else 0
+        failure = login('one', account, fail=True)
+        if account == 'bad':
+            assert failure['error']['code'] == 'rejected'
+            if s:
+                assert len(s.reads) == reads+1
         assert before == registry.read_bytes()
         read('one')
     assert all(t not in registry.read_text() for t in tokens)
     who = cli('remote', 'whoami', 'one', 'two', '--json')
     assert [row['providerReportedSubject'] for row in who] == ['work', 'other']
     assert all(row['state'] == 'unknown' for row in who)
-    login('shared', 'work')
     file = slot(state, 'work', base)
     token = file.read_text()
+    file.with_suffix('.rewrite').touch()
+    count = len(events.read_text().splitlines())
+    assert login('shared', 'same')['helperLogin'] == 'reused'
+    assert events.read_text().splitlines()[count:] == ['get '+file.name]
+    before = registry.read_bytes()
+    log = events.read_bytes()
+    assert login('shared', 'conflict', fail=True)['error']['code'] == 'conflict'
+    assert events.read_bytes() == log
+    file.with_suffix('.deny').touch()
+    p = subprocess.run([BDP, 'remote', 'login', 'shared', '--provider', 'work', '--json'],
+                       env=env, capture_output=True, text=True, timeout=20)
+    assert p.returncode and 'remote logout one' in json.loads(p.stdout)[0]['error']['message']
+    assert 'check profile' in p.stderr and 'sign in again' in p.stderr
+    assert 'TRAILER' not in p.stderr and len(p.stderr)<4400 and '\x1b' not in p.stderr and '\u202e' not in p.stderr
+    file.with_suffix('.deny').unlink()
+    if s:
+        s.forbid = True
+        login('shared', 'work', fail=True)
+        s.forbid = False
+    assert before == registry.read_bytes() and file.read_text() == token
+    read('shared')
+    read('one')
+    file.with_suffix('.rewrite').unlink()
     rows = cli('remote', 'logout', 'shared', 'one', '--json')
     assert all(row['aliases'] == ['one', 'shared'] and row['helperLogout'] == 'completed' for row in rows)
     assert events.read_text().count('logout ') == 1
@@ -150,6 +195,10 @@ def exercise(root, base, s=None, service_token=None):
         cli('-R', 'one', 'list', '--limit', '1')
         print('PASS PostgreSQL service, protected replacement and account isolation')
         return
+    cli('remote', 'add', 'slash', base.upper()+'/Mount/')
+    assert login('slash', 'work')['bound']
+    assert events.read_text().splitlines()[-1] == 'get '+slot(state, 'work', base+'/Mount/').name
+    read('slash')
     cli('remote', 'add', 'mounted', base+'/v-bdp')
     login('mounted', 'work')
     read('mounted')
@@ -158,6 +207,10 @@ def exercise(root, base, s=None, service_token=None):
     read('mounted')
     assert not slot(state, 'work', base).exists()
     assert slot(state, 'work', base+'/v-bdp').exists()
+    s.writes = []
+    prior = len(events.read_text().splitlines())
+    cli('-R', 'mounted', 'call', 'sys/packages/test/mutate', fail=True)
+    assert len(s.writes) == 1 and len(events.read_text().splitlines()) == prior+1
     s.scope = 'replaced'
     read('shared', fail=True)
     s.scope = None
@@ -171,10 +224,59 @@ def exercise(root, base, s=None, service_token=None):
     slot(state, 'rotate', base).with_suffix('.next').write_text(fresh)
     s.allowed[''].add('Bearer '+fresh)
     count = len(s.reads)
+    prior = len(events.read_text().splitlines())
     login('one', 'rotate')
+    assert [line.split()[0] for line in events.read_text().splitlines()[prior:]] == ['login','get','refresh']
     assert len(s.reads) == count+2 and events.read_text().splitlines()[-1].startswith('refresh ')
+    slot(state, 'rotate', base).write_text(fresh)
     read('one')
     cli('remote', 'add', 'middle', base+'/middle')
+    login('middle', 'work')
+    # Three independent accounts. Interrupt while verifying the middle
+    # protected read, then during its noninteractive get and logout.
+    for op in ['login', 'whoami', 'logout']:
+        middle = slot(state, 'work', base+'/middle')
+        blocked = state/'blocked'
+        release = threading.Event()
+        if op == 'login':
+            def stop():
+                blocked.touch()
+                release.wait(10)
+            s.remove = stop
+        else:
+            block = middle.with_suffix('.block-'+('get' if op=='whoami' else 'logout'))
+            block.touch()
+        before = json.loads(registry.read_bytes())['bindings']['shared']
+        prior = len(events.read_text().splitlines())
+        master, slave = pty.openpty()
+        with subprocess.Popen([BDP, 'remote', op, 'mounted', 'middle', 'shared', '--json'],
+                              env=env, stdin=slave, stdout=subprocess.PIPE, stderr=slave) as proc:
+            for _ in range(500):
+                if blocked.exists() or proc.poll() is not None:
+                    break
+                time.sleep(.01)
+            assert blocked.exists(), op
+            proc.send_signal(signal.SIGINT)
+            out = proc.communicate(timeout=4)[0]
+            release.set()
+            assert proc.returncode
+        os.close(slave)
+        os.close(master)
+        rows = json.loads(out)
+        assert [r['name'] for r in rows] == ['mounted','middle','shared']
+        assert 'error' not in rows[0] and [r['error']['code'] for r in rows[1:]] == ['cancelled']*2
+        if op == 'whoami':
+            assert all(row['state'] == 'unavailable' for row in rows[1:])
+        if op == 'logout':
+            assert rows[1]['removed'] and rows[1]['aliases'] == ['middle']
+            assert not rows[2]['removed'] and rows[2]['aliases'] == rows[2]['directories'] == []
+            assert rows[2]['revocation'] == 'notRequested'
+        assert json.loads(registry.read_bytes())['bindings']['shared'] == before
+        assert len(events.read_text().splitlines()) == prior+2
+        blocked.unlink()
+        s.remove = None
+        if op != 'login':
+            block.unlink()
     s.remove = lambda: cli('remote', 'remove', 'middle')
     rows = cli('remote', 'login', 'one', 'middle', 'shared', '--provider', 'other', '--json', fail=True)
     assert [r['name'] for r in rows] == ['one', 'middle', 'shared']

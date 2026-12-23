@@ -1,6 +1,6 @@
 # Personal remotes in the Rust CLI
 
-See the [remote command appendix](https://github.com/gastownhall/bdp/blob/d39fd9798bb8425974e6d6cdc3db298c8150810f/extensions/packages/remote/v0.1.0/generated/cli.md), [selection and credential rules](https://github.com/gastownhall/bdp/blob/d39fd9798bb8425974e6d6cdc3db298c8150810f/extensions/packages/remote/v0.1.0/src/remote.lumen.md) and [directory connections](../../crates/bdp-cli/README.md#directory-connections-and-the-user-fallback).
+See the [remote command appendix](https://github.com/gastownhall/bdp/blob/86ebaeced7f174bc170c5b1416a1ddc9ce4e54f8/extensions/packages/remote/v0.1.0/generated/cli.md), [selection and credential rules](https://github.com/gastownhall/bdp/blob/86ebaeced7f174bc170c5b1416a1ddc9ce4e54f8/extensions/packages/remote/v0.1.0/src/remote.lumen.md) and [directory connections](../../crates/bdp-cli/README.md#directory-connections-and-the-user-fallback).
 The Rust client owns the personal registry. An optional [PostgreSQL registry executable](../../crates/bdp-remotes-postgres/README.md) is a separate experiment. A target service never stores personal aliases.
 
 ## Select a helper
@@ -29,11 +29,11 @@ bdp remote whoami Work --json
 bdp remote logout Work --json
 ```
 
-The canonical resource here is `https://example.test/v-bdp`. The origin is `https://example.test:443`. Include each allowed mount explicitly. Plain HTTP is limited to numeric loopback. Registration and provider listing are offline. In the 1.5 stage local selection needs no service metadata. Optional public identity pins are checked independently. The CLI verifies access to the selected BDP service with a protected capabilities read before committing a binding. A failed replacement retains the previous selection. A helper that overwrites its own stored credentials cannot be rolled back by the CLI. Use independent accounts for independent logins.
+The canonical resource here is `https://example.test/v-bdp`. The origin is `https://example.test:443`. Include each allowed mount explicitly. Plain HTTP is limited to numeric loopback. Registration and provider listing are offline. In the 1.5 stage local selection needs no service metadata. Optional public identity pins are checked independently. The CLI verifies access to the selected BDP service with a protected capabilities read before committing a binding. A failed replacement retains the previous selection. An active account is matched by canonical endpoint, resolved helper path and account string. Reusing it performs a noninteractive get and service check. A different configuration for that same account fails before helper activation. If interaction is required, explicitly run `bdp remote logout Work` before signing in again. Use separate accounts for independent logins. Helpers must isolate their own state by resource and account.
 
 The helper controls interactive sign-in and supplies credentials via get. Method overrides are unsupported. A get-only helper can bind locally after reporting unsupported login. A helper subject is display evidence only. Logout removes the local login for all references sharing the same executable, resource and full configuration, retains the provider choice, and distinguishes unsupported helper logout from success. Issuer revocation is unsupported. Removing a registration never invokes logout.
 
-The client keeps bearer credentials in process memory. A 401 can trigger one refresh and one replay with a different token. A 403 never triggers refresh. Redirects are disabled. The Rust preview limits inherited environment to home, path, terminal, locale, temporary and XDG directories and system root. It suppresses raw helper errors and noninteractive stderr. Helpers depending on ambient cloud settings may need configuration. Unix process groups bound noninteractive cleanup. Windows process tree cleanup has not been qualified.
+The client keeps bearer credentials in process memory. A 401 on a GET or HEAD can trigger one refresh and one replay with a different token. A 403 never triggers refresh. Redirects are disabled. Helpers inherit profile settings. The client excludes project variables, BD_, BEADS_ and BDP_ settings, database credentials and variables named by client_secret_env in the catalog. Failed helpers can report bounded, sanitized diagnostics on stderr. Never put sensitive data into helper diagnostics. Interrupting a batch stops further work and reports cancelled rows. Local logout is committed before helper cleanup, so an interrupted logout may require separate helper cleanup. Unix process groups bound noninteractive cleanup. Windows process tree cleanup has not been qualified.
 
 RFC 9728 and RFC 8414 discovery belong to the 1.6 stage. Cloud would publish only its STS as authorization server. This preview implements explicit configuration. Browser, device and workload flows belong to the selected helper.
 
@@ -53,4 +53,4 @@ The ordinary test suite checks [53 pinned response fixtures](../../crates/bdp-cl
 
 ## Local services
 
-The [local service transports](https://github.com/gastownhall/bdp/tree/d39fd9798bb8425974e6d6cdc3db298c8150810f/extensions/local-transports) remain available independently. See [local service examples](../stdio.md).
+The [local service transports](https://github.com/gastownhall/bdp/tree/86ebaeced7f174bc170c5b1416a1ddc9ce4e54f8/extensions/local-transports) remain available independently. See [local service examples](../stdio.md).

@@ -165,6 +165,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: build (live crates = default-members)
         run: cargo build --locked
+      - name: Exercise external helpers against a disposable PostgreSQL service
+        run: |
+          unset BDP_PG
+          export PATH="$(pg_config --bindir):$PATH"
+          python3 -B scripts/check-authn.py --postgres
       # Every live crate's own tests, incl. the default (Direct, inmem+postgres) conformance runner.
       # full-grid is a feature, so it is NOT enabled here — that is the conformance-grid job's job.
       - name: test (live crates = default-members)

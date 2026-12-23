@@ -60,8 +60,9 @@ pub(super) fn endpoint(raw: &str) -> Result<String> {
             "use an absolute HTTP(S) service root without credentials, query or fragment".into(),
         )
     };
-    if !raw.starts_with("http://") && !raw.starts_with("https://")
-        || raw.contains('\\')
+    if !raw.split_once("://").is_some_and(|(scheme, _)| {
+        scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http")
+    }) || raw.contains('\\')
         || raw.contains('%')
         || raw.split('/').any(|p| matches!(p, "." | ".."))
         || raw.chars().any(|c| c.is_control() || c.is_whitespace())
@@ -629,7 +630,50 @@ struct LoginTarget {
     binding: Option<authn::Binding>,
     stamp: Option<String>,
 }
+// One signal listener spans the whole batch, including network verification.
+struct Batch {
+    signal: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>,
+    cancelled: bool,
+}
+impl Batch {
+    fn new() -> Result<Self> {
+        #[cfg(unix)]
+        let signal = {
+            use tokio::signal::unix::{signal, SignalKind};
+            let mut term = signal(SignalKind::terminate())?;
+            let mut interrupt = signal(SignalKind::interrupt())?;
+            async move {
+                tokio::select! {_=term.recv()=>(),_=interrupt.recv()=>()}
+            }
+        };
+        #[cfg(not(unix))]
+        let signal = async {
+            let _ = tokio::signal::ctrl_c().await;
+        };
+        Ok(Self {
+            signal: Box::pin(signal),
+            cancelled: false,
+        })
+    }
+    async fn run<T>(&mut self, work: impl std::future::Future<Output = T>) -> Option<T> {
+        if self.cancelled {
+            return None;
+        }
+        tokio::select! {biased;
+            _=&mut self.signal=>{self.cancelled=true;None}
+            result=authn::BATCH.scope((),work)=>Some(result)
+        }
+    }
+}
+fn cancelled_row() -> Value {
+    json!({"error":{"code":"cancelled","message":"operation cancelled"}})
+}
+
 enum BindFailure {
+    Configuration,
+    Interaction(String),
+    Cancelled,
+    Rejected,
     Conflict,
     Unavailable,
 }
@@ -688,7 +732,12 @@ impl LoginTarget {
         )
         .await
         .map_err(|_| BindFailure::Unavailable)?
-        .map_err(|_| BindFailure::Unavailable)?;
+        .map_err(|e| match e {
+            p::BdpError::Backend(msg) if msg == "capabilities discovery failed: http 401" => {
+                BindFailure::Rejected
+            }
+            _ => BindFailure::Unavailable,
+        })?;
         self.verify_pins(observed.as_ref()).await?;
         let _guard = lock(location)?;
         let mut fresh = Registry::load()?;
@@ -794,6 +843,21 @@ async fn manage_inner(words: Vec<String>, mode: OutputMode) -> Result<()> {
         return print_read(&authn::catalog(None)?, mode);
     }
     let location = path()?;
+    // Serialize account mutation across CLI processes without locking out
+    // registration edits during interactive login or service verification.
+    let _lifecycle = if matches!(cli.command, Command::Login { .. } | Command::Logout { .. }) {
+        fs::create_dir_all(location.parent().unwrap())?;
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(location.with_extension("accounts.lock"))?;
+        file.try_lock()
+            .map_err(|_| refusal("conflict", "another account operation is active"))?;
+        Some(file)
+    } else {
+        None
+    };
     let write = !matches!(
         cli.command,
         Command::List
@@ -834,79 +898,137 @@ async fn manage_inner(words: Vec<String>, mode: OutputMode) -> Result<()> {
             for target in targets.resolve(&r)? {
                 let saved = target.binding.as_ref().map(|b| b.provider.as_str());
                 let plan = authn::choose(&target.resource, provider.as_deref().or(saved))?;
-                let observed = match &target.name {
-                    Some(n) => match r.pins.get(n) {
-                        Some(pins) => Some(pins.clone()),
-                        None => discovery::public(&target.resource)
-                            .await
-                            .ok()
-                            .map(|d| d.pins),
-                    },
-                    None => match r.nearest()? {
-                        Some((_, Selection::Anonymous(c))) => Some(c.pins.clone()),
-                        _ => None,
-                    },
-                };
-
-                plans.push((target, plan, observed));
+                plans.push((target, plan));
             }
             let mut rows = vec![];
-            let mut cancelled = false;
-            for (target, plan, observed) in plans {
-                if !cancelled {
-                    match plan.login().await {
-                        Ok((binding, supported)) => {
-                            match target.bind(&r, &location, observed, &binding).await {
-                                Ok(()) => {
-                                    rows.push(target.row(json!({"provider":binding.provider,"bound":true,"helperLogin":if supported{"completed"}else{"unsupported"}})))
-                                }
-                                Err(reason) => {
-                                    failed = true;
-                                    let (code, message) = match reason {
-                                        BindFailure::Conflict => {
-                                            ("conflict", "login destination changed")
-                                        }
-                                        BindFailure::Unavailable => {
-                                            ("unavailable", "login verification or storage failed")
-                                        }
-                                    };
-                                    rows.push(
-                                        target
-                                            .row(json!({"error":{"code":code,"message":message}})),
-                                    );
-                                }
+            let mut batch = Batch::new()?;
+            for (target, plan) in plans {
+                let result = batch
+                    .run(async {
+                        let current = Registry::load().map_err(|_| BindFailure::Unavailable)?;
+                        target.check_selection(&r, &current)?;
+                        let reuse = plan
+                            .reuse(
+                                current
+                                    .bindings
+                                    .values()
+                                    .chain(
+                                        current
+                                            .anonymous
+                                            .values()
+                                            .filter_map(|c| c.binding.as_ref()),
+                                    )
+                                    .chain(current.connection.iter().map(|(_, b)| b)),
+                            )
+                            .map_err(|_| BindFailure::Configuration)?;
+                        let observed = match &target.name {
+                            Some(n) => match r.pins.get(n) {
+                                Some(pins) => Some(pins.clone()),
+                                None => discovery::public(&target.resource)
+                                    .await
+                                    .ok()
+                                    .map(|d| d.pins),
+                            },
+                            None => match r.nearest()? {
+                                Some((_, Selection::Anonymous(c))) => Some(c.pins.clone()),
+                                _ => None,
+                            },
+                        };
+                        let active=current.bindings.iter().find(|(_,b)|plan.matches(b)).map(|(n,_)|n.clone());
+                        let (binding, action) = plan.login(reuse).await.map_err(|e| {
+                            if e.is::<authn::Cancelled>() {
+                                BindFailure::Cancelled
+                            } else if e.is::<authn::InteractionRequired>() {
+                                BindFailure::Interaction(if reuse{
+                                    let command=active.map(|name|format!("remote logout {name}")).unwrap_or_else(||"remote logout from the active connection".into());
+                                    format!("interaction required, run {command} first. This signs out all shared aliases")
+                                }else{"interaction required, sign in with the configured helper".into()})
+                            } else {
+                                BindFailure::Unavailable
                             }
-                            continue;
-                        }
-                        Err(e) => cancelled = e.is::<authn::Cancelled>(),
+                        })?;
+                        target.bind(&r, &location, observed, &binding).await?;
+                        Ok::<_, BindFailure>(
+                            json!({"provider":binding.provider,"bound":true,"helperLogin":action}),
+                        )
+                    })
+                    .await;
+                let row = match result {
+                    Some(Ok(row)) => row,
+                    failure => {
+                        failed = true;
+                        let reason = failure.and_then(Result::err);
+                        let (code, message) = match reason.as_ref() {
+                            Some(BindFailure::Conflict) => {
+                                ("conflict", "login destination changed")
+                            }
+                            Some(BindFailure::Configuration) => (
+                                "conflict",
+                                "bound account has conflicting helper configuration",
+                            ),
+                            Some(BindFailure::Interaction(detail)) => {
+                                ("unavailable", detail.as_str())
+                            }
+                            Some(BindFailure::Rejected) => {
+                                ("rejected", "service rejected credential")
+                            }
+                            Some(BindFailure::Unavailable) => {
+                                ("unavailable", "login verification or storage failed")
+                            }
+                            Some(BindFailure::Cancelled) | None => {
+                                batch.cancelled = true;
+                                ("cancelled", "login cancelled")
+                            }
+                        };
+                        json!({"error":{"code":code,"message":message}})
                     }
-                }
-                failed = true;
-                rows.push(target.row(json!({"error":{"code":if cancelled{"cancelled"}else{"unavailable"},"message":"private login incomplete"}})));
+                };
+                rows.push(target.row(row));
             }
             Value::Array(rows)
         }
         Command::Whoami { targets } => {
             let mut rows = vec![];
+            let mut batch = Batch::new()?;
             for target in targets.resolve(&r)? {
-                let mut row = match &target.binding {
-                    Some(b) => b.identity().await.unwrap_or_else(|_| {
+                let result = batch
+                    .run(async {
+                        match &target.binding {
+                            Some(b) => b.identity().await,
+                            None => Ok(json!({"kind":"unknown"})),
+                        }
+                    })
+                    .await;
+                let mut row = match result {
+                    Some(Ok(row)) => row,
+                    Some(Err(e)) if !e.is::<authn::Cancelled>() => {
                         failed = true;
-                        json!({"kind":"unavailable","error":{
-                            "code":"unavailable","message":"identity unavailable"
-                        }})
-                    }),
-                    None => json!({"kind":"unknown"}),
+                        json!({"kind":"unavailable","error":{"code":"unavailable","message":"identity unavailable"}})
+                    }
+                    _ => {
+                        batch.cancelled = true;
+                        failed = true;
+                        json!({"kind":"unavailable","error":cancelled_row()["error"]})
+                    }
                 };
-                row["state"] = row.as_object_mut().unwrap().remove("kind").unwrap();
+                if let Some(kind) = row.as_object_mut().unwrap().remove("kind") {
+                    row["state"] = kind;
+                }
                 rows.push(target.row(row));
             }
             Value::Array(rows)
         }
         Command::Logout { targets, revoke } => {
             let mut rows = vec![];
+            let mut batch = Batch::new()?;
             let mut done: Vec<(authn::Binding, Value)> = vec![];
             for target in targets.resolve(&r)? {
+                if batch.run(std::future::ready(())).await.is_none() {
+                    failed = true;
+                    rows.push(target.row(json!({"removed":false,"aliases":[],"directories":[],"revocation":"notRequested",
+                        "error":cancelled_row()["error"]})));
+                    continue;
+                }
                 let Some(b) = target.binding.as_ref().filter(|b| !b.signed_out) else {
                     failed = true;
                     rows.push(target.row(json!({"removed":false,"aliases":[],"directories":[],"revocation":"notRequested",
@@ -943,10 +1065,17 @@ async fn manage_inner(words: Vec<String>, mode: OutputMode) -> Result<()> {
                     stored.signed_out = true;
                 }
                 r.save(&location)?;
-                let outcome = match b.logout().await {
-                    Ok(true) => "completed",
-                    Ok(false) => "unsupported",
-                    Err(_) => "failed",
+                let outcome = match batch.run(b.logout()).await {
+                    Some(Ok(true)) => "completed",
+                    Some(Ok(false)) => "unsupported",
+                    Some(Err(e)) if !e.is::<authn::Cancelled>() => "failed",
+                    _ => {
+                        batch.cancelled = true;
+                        failed = true;
+                        rows.push(target.row(json!({"removed":true,"aliases":aliases,"directories":directories,"revocation":"notRequested",
+                            "error":cancelled_row()["error"]})));
+                        continue;
+                    }
                 };
                 let mut row = json!({"removed":true,"aliases":aliases,"directories":directories,"helperLogout":outcome,
                     "revocation":if revoke{"unsupported"}else{"notRequested"}});

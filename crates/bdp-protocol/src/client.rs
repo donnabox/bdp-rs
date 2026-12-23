@@ -295,7 +295,7 @@ impl RemoteScope {
         Self::discover(base, Transport::Network(build_http_client()?)).await
     }
 
-    /// Bind credentials before discovery. Never follow redirects or retry a request.
+    /// Bind credentials before discovery. Never follow redirects. Only safe reads may replay once after a 401.
     pub async fn connect_protected(base: &str, auth: Box<dyn Authorizer>) -> Result<Self,p::BdpError> {
         let client = reqwest::Client::builder().no_proxy()
             .retry(reqwest::retry::never()).redirect(reqwest::redirect::Policy::none())
@@ -498,9 +498,9 @@ async fn request_via(
                 let transport = |_| p::BdpError::Backend("protected request failed".into());
                 let token = auth.authorize(None).await?;
                 let response = send(&token)?.await.map_err(transport)?;
-                if response.status() == 401 {
+                if response.status() == 401 && matches!(method, "GET" | "HEAD") {
                     let challenge = response.headers().get_all("www-authenticate").iter()
-                        .filter_map(|h| h.to_str().ok()).collect::<Vec<_>>().join(", ");
+                        .map(|h| String::from_utf8_lossy(h.as_bytes())).collect::<Vec<_>>().join(", ");
                     let next = auth.authorize(Some((&token, &challenge))).await?;
                     if next != token { send(&next)?.await.map_err(transport)? } else { response }
                 } else { response }

@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import time
 from urllib.parse import urlsplit
 
 VERSION = 'beads.credential/v1'
@@ -34,10 +35,21 @@ def main():
     assert req['origin'] == f'http://127.0.0.1:{u.port}'
     cfg = req['config']
     state, account = Path(cfg['state']), cfg['account']
+    if cfg.get('check_env'):
+        assert os.environ['AWS_PROFILE'] == 'test-profile' and os.environ['FOO_PROFILE'] == 'ordinary'
+        assert not set(os.environ).intersection(['DOLT_REMOTE_USER', 'DOLT_REMOTE_PASSWORD', 'GT_ROOT', 'OTHER_PRIVATE'])
     file = slot(state, account, resource)
     assert state.is_absolute() and state.stat().st_mode & 0o077 == 0
     with (state / 'events').open('a') as log:
         print('refresh' if req['refresh'] else action, file.name, file=log)
+    if (file.with_suffix('.block-'+action)).exists():
+        (state/'blocked').touch()
+        time.sleep(12)
+    if action == 'login' and file.with_suffix('.rewrite').exists():
+        file.write_text('overwritten')
+    if action == 'get' and file.with_suffix('.deny').exists():
+        print('check\x1b profile\u202e ' + 'retry '*20000 + 'TRAILER', file=sys.stderr)
+        reply('CredentialError', error='interaction_required', error_description='sign in again')
     if not req['refresh']:
         assert 'challenge' not in req and 'refused_token_sha256' not in req
     if action != 'get':
@@ -59,8 +71,7 @@ def main():
         assert req['refused_token_sha256'] == hashlib.sha256(token.encode()).hexdigest()
         if cfg.get('mode') == 'rotate':
             assert req['challenge'] == dict(scheme='Bearer', error='invalid_token', realm='local')
-            file.with_suffix('.next').replace(file)
-            token = file.read_text()
+            reply('Credential', access_token=file.with_suffix('.next').read_text(), expires_in=5)
     if cfg.get('mode') == 'oversize':
         print(token * 65537)
         return

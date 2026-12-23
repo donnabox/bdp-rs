@@ -18,6 +18,8 @@ pub struct Binding {
     account: String,
     installation: String,
     #[serde(default)]
+    executable: Option<String>,
+    #[serde(default)]
     pub signed_out: bool,
 }
 
@@ -154,6 +156,7 @@ pub fn choose(resource: &str, id: Option<&str>) -> Result<Session> {
             .context("helper unavailable")?
     };
     ensure!(exe.is_file(), "helper unavailable");
+    let exe = exe.canonicalize()?;
     let origin = origin(resource)?;
     let key = digest(&serde_json::to_vec(&(
         &exe,
@@ -166,6 +169,7 @@ pub fn choose(resource: &str, id: Option<&str>) -> Result<Session> {
         provider: i.id,
         account: i.config["account"].clone(),
         installation: key,
+        executable: Some(digest(exe.as_os_str().as_encoded_bytes())),
         signed_out: false,
     };
     Ok(Session {
@@ -182,6 +186,15 @@ pub struct Session {
     origin: String,
     config: BTreeMap<String, String>,
 }
+
+#[derive(Debug)]
+pub struct InteractionRequired;
+impl std::fmt::Display for InteractionRequired {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("helper interaction required")
+    }
+}
+impl std::error::Error for InteractionRequired {}
 
 #[derive(Debug)]
 struct Expired;
@@ -201,7 +214,13 @@ impl Binding {
     }
     pub fn activate(&self, base: &str) -> Result<Session> {
         let session = choose(base, Some(&self.provider))?;
-        ensure!(session.binding == *self, "helper changed, login again");
+        ensure!(
+            session.binding.installation == self.installation
+                && session.binding.account == self.account
+                && self.resource == base
+                && !self.signed_out,
+            "helper changed, login again"
+        );
         Ok(session)
     }
     pub async fn identity(&self) -> Result<Value> {
@@ -304,7 +323,13 @@ fn parse(bytes: &[u8], action: &str, success: bool) -> Result<Value> {
         );
     }
     if kind == "CredentialError" && v["error"] == "unsupported_version" {
-        serde_json::from_value::<Vec<String>>(v["supported"].clone())?;
+        let versions = serde_json::from_value::<Vec<String>>(v["supported"].clone())?;
+        ensure!(
+            versions.iter().all(|x| !x.trim().is_empty())
+                && versions.iter().any(|x| v["apiVersion"] == *x)
+                && v.get("error_description").is_none_or(Value::is_string),
+            "invalid version list"
+        );
         return Ok(v);
     }
     ensure!(v["apiVersion"] == VERSION, "wrong version");
@@ -358,6 +383,7 @@ fn challenge(header: &str) -> Option<Value> {
     let mut quoted = false;
     let mut escaped = false;
     let mut found = false;
+    let mut seen = std::collections::BTreeSet::new();
     let mut out = json!({"scheme":"Bearer"});
     for part in header.split(|c| {
         if escaped {
@@ -372,7 +398,7 @@ fn challenge(header: &str) -> Option<Value> {
         }
         !quoted && c == ','
     }) {
-        let part = part.trim();
+        let part = part.trim_matches([' ', '\t']);
         let end = part.find([' ', '\t', '=']).unwrap_or(part.len());
         let (word, rest) = part.split_at(end);
         let param = if !rest.trim_start().starts_with('=') {
@@ -397,14 +423,41 @@ fn challenge(header: &str) -> Option<Value> {
         ) {
             continue;
         }
-        let mut value = raw.trim().to_string();
-        if value.starts_with('"') {
-            if !value.ends_with('"') || value.len() < 2 {
+        if !seen.insert(key.clone()) {
+            out.as_object_mut().unwrap().remove(&key);
+            continue;
+        }
+        let raw = raw.trim_matches([' ', '\t']);
+        let mut value = String::new();
+        if let Some(rest) = raw.strip_prefix('"') {
+            let mut chars = rest.chars();
+            let mut closed = false;
+            while let Some(c) = chars.next() {
+                match c {
+                    '"' => {
+                        closed = chars.next().is_none();
+                        break;
+                    }
+                    '\\' => {
+                        if let Some(next) = chars.next() {
+                            value.push(next)
+                        }
+                    }
+                    _ => value.push(c),
+                }
+            }
+            if !closed {
                 continue;
             }
-            value = value[1..value.len() - 1]
-                .replace("\\\"", "\"")
-                .replace("\\\\", "\\");
+        } else {
+            if raw.is_empty()
+                || !raw
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
+            {
+                continue;
+            }
+            value.push_str(raw);
         }
         if value.len() <= 256 && value.bytes().all(|b| (32..=126).contains(&b)) {
             out[key] = json!(value)
@@ -437,7 +490,78 @@ struct Entry {
     refused: std::collections::BTreeSet<String>,
 }
 type Slot = Arc<tokio::sync::Mutex<Entry>>;
+// Also clean up descendants when the enclosing batch drops a pending get.
+tokio::task_local! { pub(super) static BATCH: (); }
+struct GroupGuard(Option<u32>);
+impl GroupGuard {
+    fn kill(&mut self) {
+        #[cfg(unix)]
+        if let Some(pid) = self.0.take() {
+            // SAFETY: only noninteractive children lead private process groups.
+            unsafe {
+                libc::killpg(pid as i32, libc::SIGKILL);
+            }
+        }
+    }
+}
+impl Drop for GroupGuard {
+    fn drop(&mut self) {
+        self.kill();
+    }
+}
+
+fn diagnostic(text: &str) -> String {
+    let clean = regex::Regex::new(r"[\p{Cc}\p{Cf}]")
+        .unwrap()
+        .replace_all(text, "");
+    // Bound repeated padding before checking for high-entropy values. One
+    // long run must not suppress a useful error at the start of stderr.
+    let mut last = None;
+    let mut run = 0;
+    let clean: String = clean
+        .chars()
+        .filter(|&c| {
+            if last != Some(c) {
+                last = Some(c);
+                run = 0;
+            }
+            run += 1;
+            run <= 8
+        })
+        .collect();
+    let sensitive = regex::Regex::new(
+        r"(?i)bearer|token|password|secret|authorization|credential|[a-z0-9_./+=-]{32}",
+    )
+    .unwrap();
+    if sensitive.is_match(&clean) {
+        return "[private diagnostic omitted]".into();
+    }
+    clean.trim().chars().take(4096).collect()
+}
+
 impl Session {
+    pub fn matches(&self, other: &Binding) -> bool {
+        self.binding.same_account(other)
+    }
+    pub fn reuse<'a>(&self, bindings: impl Iterator<Item = &'a Binding>) -> Result<bool> {
+        let mut reuse = false;
+        for b in bindings.filter(|b| {
+            !b.signed_out
+                && b.resource == self.binding.resource
+                && b.account == self.binding.account
+        }) {
+            if b.executable.is_some() && b.executable != self.binding.executable {
+                continue;
+            }
+            ensure!(
+                b.same_account(&self.binding),
+                "conflicting helper configuration"
+            );
+            reuse = true;
+        }
+        Ok(reuse)
+    }
+
     fn slot(&self) -> Slot {
         static CACHE: OnceLock<std::sync::Mutex<BTreeMap<String, Slot>>> = OnceLock::new();
         CACHE
@@ -455,20 +579,35 @@ impl Session {
         self.binding.activate(&self.binding.resource)?;
         let login = action == "login";
         let mut cmd = tokio::process::Command::new(&self.exe);
-        cmd.arg(action).kill_on_drop(true).env_clear();
-        for key in [
-            "HOME",
-            "PATH",
-            "TERM",
-            "LANG",
-            "TMPDIR",
-            "XDG_CONFIG_HOME",
-            "XDG_STATE_HOME",
-            "XDG_RUNTIME_DIR",
-            "SYSTEMROOT",
-        ] {
-            if let Some(value) = std::env::var_os(key) {
-                cmd.env(key, value);
+        cmd.arg(action).kill_on_drop(true);
+        // No project dotenv is loaded by bdp. Exclude every project key and
+        // every configured secret variable, including other accounts.
+        let secrets: Vec<_> = installations()?
+            .into_iter()
+            .filter_map(|i| {
+                i.config
+                    .get("client_secret_env")
+                    .map(|v| v.to_ascii_uppercase())
+            })
+            .collect();
+        for (key, _) in std::env::vars_os() {
+            let name = key.to_string_lossy().trim().to_ascii_uppercase();
+            if ["BD_", "BEADS_", "BDP_"]
+                .iter()
+                .any(|p| name.starts_with(p))
+                || matches!(
+                    name.as_str(),
+                    "GT_ROOT"
+                        | "DOLT_REMOTE_USER"
+                        | "DOLT_REMOTE_PASSWORD"
+                        | "PGPASSWORD"
+                        | "DATABASE_URL"
+                        | "CLIENT_SECRET"
+                )
+                || name.ends_with("_CLIENT_SECRET")
+                || secrets.contains(&name)
+            {
+                cmd.env_remove(key);
             }
         }
         cmd.env("BEADS_CREDENTIAL_REQUEST", request)
@@ -480,7 +619,7 @@ impl Session {
             .stderr(if login && std::io::stderr().is_terminal() {
                 Stdio::inherit()
             } else {
-                Stdio::null()
+                Stdio::piped()
             })
             .stdout(Stdio::piped());
         #[cfg(unix)]
@@ -495,31 +634,40 @@ impl Session {
             #[cfg(not(unix))]
             std::future::pending::<()>().await;
         };
+        // In a batch the enclosing signal listener owns cancellation, even
+        // across a protected request where errors lose their concrete type.
+        let standalone = BATCH.try_with(|_| ()).is_err();
         let mut child = cmd.spawn()?;
+        let mut group = GroupGuard(child.id().filter(|_| !login));
+        let mut diagnostics = Vec::new();
+        let stderr = child.stderr.take();
+        let drain = async {
+            if let Some(mut pipe) = stderr {
+                (&mut pipe).take(4096).read_to_end(&mut diagnostics).await?;
+                tokio::io::copy(&mut pipe, &mut tokio::io::sink()).await?;
+            }
+            Ok::<_, std::io::Error>(())
+        };
         let mut stdout = child.stdout.take().unwrap().take(65537);
         let mut bytes = Vec::new();
         let status = tokio::select! {
             result=async{
-                stdout.read_to_end(&mut bytes).await?;
-                ensure!(bytes.len()<=65536,"oversized response");
+                tokio::try_join!(drain,async{
+                    stdout.read_to_end(&mut bytes).await?;
+                    if bytes.len()>65536{return Err(std::io::Error::other("oversized response"))}
+                    Ok(())
+                })?;
                 Ok::<_,anyhow::Error>(child.wait().await?)
             }=>result,
             _=tokio::time::sleep(Duration::from_secs(30)),if !login=>Err(anyhow!("helper timeout")),
-            _=tokio::signal::ctrl_c()=>Err(Cancelled.into()),
-            _=terminated=>Err(Cancelled.into())
+            _=tokio::signal::ctrl_c(), if standalone=>Err(Cancelled.into()),
+            _=terminated, if standalone=>Err(Cancelled.into())
         };
         if status.is_err() {
-            #[cfg(unix)]
-            if !login {
-                if let Some(id) = child.id() {
-                    // SAFETY: this child leads its own group and is not reaped.
-                    unsafe {
-                        libc::killpg(id as i32, libc::SIGKILL);
-                    }
-                }
-            }
+            group.kill();
             let _ = tokio::time::timeout(Duration::from_secs(5), child.kill()).await;
         }
+        group.0 = None;
         let status = status?;
         #[cfg(unix)]
         if login {
@@ -528,7 +676,34 @@ impl Session {
                 return Err(Cancelled.into());
             }
         }
-        parse(&bytes, action, status.success()).map_err(|_| anyhow!("invalid helper response"))
+        let result =
+            parse(&bytes, action, status.success()).map_err(|_| anyhow!("invalid helper response"));
+        if !status.success()
+            && !result.as_ref().is_ok_and(|v| {
+                v["error"] == "unsupported_action" || v["error"] == "unsupported_version"
+            })
+        {
+            let description = result
+                .as_ref()
+                .ok()
+                .and_then(|v| v["error_description"].as_str())
+                .unwrap_or("");
+            let detail = diagnostic(&format!(
+                "{} {}",
+                description.chars().take(256).collect::<String>(),
+                String::from_utf8_lossy(&diagnostics)
+            ));
+            let code = result
+                .as_ref()
+                .ok()
+                .and_then(|v| v["error"].as_str())
+                .unwrap_or("invalid response");
+            eprintln!(
+                "helper {} at {} failed ({status}, {code}) {detail}",
+                self.binding.provider, self.origin
+            );
+        }
+        result
     }
     async fn request(&self, action: &str, refused: Option<(&str, &str)>) -> Result<Value> {
         let mut v = json!({"apiVersion":VERSION,"kind":"CredentialRequest","action":action,
@@ -563,6 +738,9 @@ impl Session {
             );
             result = self.run(action, &request).await?;
         }
+        if result["kind"] == "CredentialError" && result["error"] == "interaction_required" {
+            return Err(InteractionRequired.into());
+        }
         Ok(result)
     }
     async fn optional(&self, action: &str) -> Result<bool> {
@@ -575,9 +753,15 @@ impl Session {
         }
         bail!("helper action failed")
     }
-    pub async fn login(self) -> Result<(Binding, bool)> {
+    pub async fn login(self, reuse: bool) -> Result<(Binding, &'static str)> {
         self.invalidate().await;
-        let supported = self.optional("login").await?;
+        let supported = if reuse {
+            "reused"
+        } else if self.optional("login").await? {
+            "completed"
+        } else {
+            "unsupported"
+        };
         self.get(None).await?;
         Ok((self.binding, supported))
     }
@@ -627,6 +811,9 @@ impl Session {
             subject,
             until: expiry - time::Duration::seconds(10),
         };
+        if refused.is_some_and(|(token, _)| token == c.token) {
+            return Ok(c);
+        }
         ensure!(
             !entry.refused.contains(&digest(c.token.as_bytes())),
             "refused credential"
@@ -658,12 +845,35 @@ mod tests {
         for input in [
             "https://example.test/v-bdp",
             "https://example.test:443/v-bdp",
+            "HTTPS://Example.TEST:443/v-bdp",
         ] {
             let resource = remotes::endpoint(input).unwrap();
             assert_eq!(resource, "https://example.test/v-bdp");
             assert_eq!(origin(&resource).unwrap(), "https://example.test:443");
         }
         assert_eq!(origin("http://[::1]/").unwrap(), "http://[::1]:80");
+    }
+    #[test]
+    fn malformed_errors_never_negotiate_or_fall_back() {
+        for (code, supported) in [
+            ("unsupported_action", json!(null)),
+            ("unsupported_version", json!([])),
+            ("unsupported_version", json!([VERSION, ""])),
+            ("unsupported_version", json!(["beads.credential/v2"])),
+            ("unsupported_version", json!([VERSION, null])),
+        ] {
+            let reply = json!({"kind":"CredentialError","apiVersion":VERSION,"error":code,"supported":supported});
+            assert!(parse(reply.to_string().as_bytes(), "login", false).is_err());
+        }
+    }
+    #[test]
+    fn diagnostic_boundary() {
+        assert!(
+            diagnostic(&format!("check-profile{}", "x".repeat(4096))).starts_with("check-profile")
+        );
+        assert_eq!(diagnostic("a\u{202e}b\n"), "ab");
+        assert!(!diagnostic("Bearer test-canary").contains("test-canary"));
+        assert!(diagnostic(&"retry ".repeat(1200)).len() <= 4096);
     }
     #[test]
     fn strict_frames() {
@@ -696,6 +906,22 @@ mod tests {
             Some(json!({"scheme":"Bearer","realm":"a,b","error":"invalid_token"}))
         );
         assert!(challenge("Basic realm=site").is_none());
+        let noisy = format!(
+            r#"Bearer realm="first", REALM="second", scope="{}", error="invalid_token""#,
+            "x".repeat(2048)
+        );
+        assert_eq!(
+            challenge(&noisy),
+            Some(json!({"scheme":"Bearer","error":"invalid_token"}))
+        );
+        assert_eq!(
+            challenge("Bearer realm=\"x\ty\", scope=\"ok\""),
+            Some(json!({"scheme":"Bearer","scope":"ok"}))
+        );
+        assert_eq!(
+            challenge(r#"Bearer realm="a\",b", error="bad"junk"#),
+            Some(json!({"scheme":"Bearer","realm":"a\",b"}))
+        );
     }
     #[test]
     fn upstream_responses() {
