@@ -49,7 +49,7 @@ python3 -B scripts/check-authn.py --postgres
 python3 -B scripts/check-remotes-postgres.py
 ```
 
-For the upstream response corpus, set `CREDENTIAL_FIXTURES` to the absolute path of [the pinned fixture directory](https://github.com/gastownhall/beads/tree/fac8f9107897d8bd51cd23bc1197f2767b5c70a8/internal/creds/testdata/credhelper) and run `cargo test --locked -p bdp-cli --bin bdp upstream_responses -- --ignored`.
+The ordinary test suite checks [53 pinned response fixtures](../../crates/bdp-cli/tests/fixtures/credhelper/README.md) offline. Run just that gate with `cargo test --locked -p bdp-cli --bin bdp upstream_responses`.
 
 ## Local services
 

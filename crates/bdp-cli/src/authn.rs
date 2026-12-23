@@ -698,31 +698,33 @@ mod tests {
         assert!(challenge("Basic realm=site").is_none());
     }
     #[test]
-    #[ignore = "set CREDENTIAL_FIXTURES to #8839 testdata/credhelper"]
     fn upstream_responses() {
-        let root = PathBuf::from(std::env::var_os("CREDENTIAL_FIXTURES").unwrap());
-        for group in ["valid", "invalid"] {
-            let mut count = 0;
-            for f in fs::read_dir(root.join(group)).unwrap() {
-                let path = f.unwrap().path();
-                let file = path.file_name().unwrap().to_str().unwrap();
-                if file.starts_with("request-") || !file.ends_with(".json") {
-                    continue;
-                }
-                let result = parse(
-                    &fs::read(path.clone()).unwrap(),
-                    if file.starts_with("status-") {
-                        "login"
-                    } else {
-                        "get"
-                    },
-                    !file.starts_with("error-"),
-                );
-                assert_eq!(result.is_ok(), group == "valid", "{file}");
-                count += 1;
-            }
-            assert!(count >= 10);
-            eprintln!("{group} responses: {count}");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/credhelper");
+        let manifest = include_str!("../tests/fixtures/credhelper/SHA256SUMS");
+        let mut seen = std::collections::BTreeSet::new();
+        let mut counts = [0, 0];
+        for line in manifest.lines() {
+            let (expected, path) = line.split_once("  ").unwrap();
+            let (group, file) = path.split_once('/').unwrap();
+            assert!(seen.insert(path), "duplicate fixture {path}");
+            let bytes = fs::read(root.join(path)).unwrap();
+            assert_eq!(digest(&bytes), expected, "fixture drift: {path}");
+            let valid = match group {
+                "valid" => true,
+                "invalid" => false,
+                _ => panic!("unknown group {group}"),
+            };
+            let action = if file.starts_with("status-logout") {
+                "logout"
+            } else if file.starts_with("status-") {
+                "login"
+            } else {
+                "get"
+            };
+            let result = parse(&bytes, action, !file.starts_with("error-"));
+            assert_eq!(result.is_ok(), valid, "{path}");
+            counts[usize::from(valid)] += 1;
         }
+        assert_eq!(counts, [40, 13]);
     }
 }
