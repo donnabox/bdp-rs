@@ -2,6 +2,7 @@
 //! `bdp core` and in-process stores use the direct primitive interface.
 
 mod dispatch;
+mod rc8;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -617,6 +618,9 @@ impl std::fmt::Display for Faulted {
 impl std::error::Error for Faulted {}
 
 async fn run() -> Result<()> {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--rc8-read")) {
+        return rc8::run().await;
+    }
     let Some(cli) = dispatch::parse().await? else { return Ok(()) };
     // `connect` must NOT open a store first: it decides what the target IS, and `--show`/`--clear`
     // have to work even when the remembered scope is unreachable.

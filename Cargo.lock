@@ -313,6 +313,7 @@ dependencies = [
  "hyper-util",
  "jsonschema",
  "reqwest",
+ "semver",
  "serde",
  "serde_json",
  "sha2",
