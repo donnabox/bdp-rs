@@ -23,6 +23,7 @@ publish = false
 [dependencies]
 jsonschema = {version = "0.64", default-features = false}
 sha2 = "0.11"
+semver = "1"
 uuid = { version = "1", features = ["v4"] }
 base64 = "0.23.1"
 bdp-jsonpatch = { path = "../bdp-jsonpatch" }

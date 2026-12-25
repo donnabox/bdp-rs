@@ -57,6 +57,7 @@ pub mod reflect;
 mod rc51;
 mod standard;
 pub mod route;
+pub mod rc8;
 pub mod server;
 pub mod stdlib;
 pub mod wire;
