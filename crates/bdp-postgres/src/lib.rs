@@ -69,6 +69,103 @@ impl PgScope {
         self
     }
 
+    /// Opt in to an epoch for a dedicated change log. Legacy connect and
+    /// migration paths do not install this table. A new database must use
+    /// a new epoch when the original log is not retained.
+    pub async fn prepare_change_log(&mut self) -> Result<(), BdpError> {
+        let tx = self.client.transaction().await.map_err(be)?;
+        tx.batch_execute("select pg_advisory_xact_lock(623, 1)").await.map_err(be)?;
+        tx.batch_execute("create table if not exists bdp_change_epochs (
+            scope text primary key, epoch text not null)").await.map_err(be)?;
+        tx.execute("insert into bdp_change_epochs(scope, epoch) values ($1,$2)
+            on conflict (scope) do nothing", &[&self.scope_name, &Uuid::new_v4().to_string()])
+            .await.map_err(be)?;
+        tx.commit().await.map_err(be)
+    }
+
+    /// Return the epoch and records from one SQL snapshot. Call only for a
+    /// Changes-enabled scope. Missing epoch state must fail the entire cut.
+    pub async fn export_with_epoch(&self, filter: &Filter, selector: Option<&Selector>, revisions: bool, page: Page)
+        -> Result<(String, BdpResult<Vec<ExportRecord>>), BdpError> {
+        let (epoch, records) = self.export_cut(filter, selector, revisions, page, true).await?;
+        let epoch = epoch.filter(|value| !value.is_empty())
+            .ok_or_else(|| BdpError::Backend("missing change epoch".into()))?;
+        Ok((epoch, records))
+    }
+
+    async fn export_cut(&self, filter: &Filter, selector: Option<&Selector>, revisions: bool, page: Page, include_epoch: bool)
+        -> Result<(Option<String>, BdpResult<Vec<ExportRecord>>), BdpError> {
+        // rc2 REJECTS `from` ON EXPORT (`a61a499e`, core.lumen#export): "`export` honors only
+        // `after`, `limit` and `format` of `request`; `request.filter`, `request.select` and
+        // `request.from` are rejected `400` — filtering and projection are the op's own
+        // `where`/`select`, and a snapshot resumes by cut `Cursor`, not a fresh ordinal."
+        //
+        // An ordinal is the wrong coordinate for a snapshot: the cut is a Cursor, and an ordinal
+        // handed to a snapshot read would resume against a position in a different ordering from
+        // the one the cut fixed. Refused rather than ignored, and refused AT THE TRAIT so the
+        // answer does not depend on the transport — the bdp-rs#5 lesson, applied before it can
+        // become another instance.
+        // `from` IS PULL-ONLY (#470). Was a hand-rolled refusal here at `Unprocessable` (wire
+        // `malformed-request`); the shared helper puts it at `invalid-parameter` and applies the
+        // same rule to `list` and `revisions`, which did NOT refuse it.
+        page.reject_from("export")?;
+        let scope = self.scope_name.clone();
+        filter.validate_roots()?;
+        let (filtered, projected) = export_projection(filter, selector, revisions)?;
+        // THEN the capability: a selector is REFUSED, not ignored. This scope advertises
+        // `selector: false`, and an ignored `select` would make the `projected` label above assert a
+        // projection that never happened. Mirrors what `changes` already does.
+        reject_unsupported_selector(SelectorSite::Export, selector, &self.capabilities())?;
+        // One statement gives the rows and feed watermark the same MVCC snapshot.
+        // The left join preserves the position even for an empty selection.
+        let mut params = vec![scope.clone()];
+        let selection = if revisions {
+            "select * from resources where scope=$1".to_string()
+        } else {
+            let mut predicates = String::new();
+            for cond in &filter.0 {
+                predicates.push_str(" and ");
+                predicates.push_str(&list_condition_sql(cond, &mut params)?);
+            }
+            if let Some(c) = &page.after {
+                params.push(String::from_utf8_lossy(&c.0).to_string());
+                predicates.push_str(&format!(" and id > ${}", params.len()));
+            }
+            let limit = page.limit.map(|n| format!(" limit {n}")).unwrap_or_default();
+            format!("select * from (select distinct on (id) * from resources where scope=$1
+                     order by id, ordinal desc) heads where op <> 'delete'{predicates} order by id{limit}")
+        };
+        let epoch = if include_epoch {
+            "(select epoch from bdp_change_epochs where scope=$1)"
+        } else {
+            "null::text"
+        };
+        let sql = format!("with watermark as (
+                select greatest(coalesce((select max(ordinal) from resources where scope=$1),0),
+                                coalesce((select max(ordinal) from bdp_call_frames where scope=$1),0)) as position
+            ), selected as ({selection})
+            select {ENVELOPE_COLS}, id, watermark.position, {epoch} as log_epoch from watermark left join selected on true
+            order by id, ordinal");
+        let args: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> =
+            params.iter().map(|s| s as &(dyn tokio_postgres::types::ToSql + Sync)).collect();
+        let rows = self.client.query(&sql, &args).await.map_err(be)?;
+        let position = rows[0].get::<_,i64>(12) as u64;
+        let mut out = vec![ExportRecord::Begin(ExportBegin {
+            cursor: Cursor(Bytes::from(position.to_string())),
+            change_ordinal: Some(position), filtered, projected,
+        })];
+        let scope = Scope::Named(ScopeName(scope.into()));
+        for row in &rows {
+            if let Some(id) = row.get::<_,Option<String>>(11) {
+                out.push(ExportRecord::Record(resource_from_row(&scope, &Id(id.into()), row)));
+            }
+        }
+        let count = (out.len()-1) as u64;
+        out.push(ExportRecord::End(ExportEnd { count }));
+        let epoch: Option<String> = rows[0].get("log_epoch");
+        Ok((epoch, BdpResult::ok(out)))
+    }
+
     /// Connect and bind to `scope_name`. Spawns the connection driver on the current runtime.
     pub async fn connect(conn: &str, scope_name: impl Into<String>) -> Result<Self, BdpError> {
         let (client, connection) = tokio_postgres::connect(conn, NoTls).await.map_err(be)?;
@@ -1634,69 +1731,7 @@ impl BdpScope for PgScope {
     /// deleted resource isn't exported — a true full-history backup is a later pass.)
     async fn export(&self, filter: &Filter, selector: Option<&Selector>, revisions: bool, page: Page)
         -> Result<BdpResult<Vec<ExportRecord>>, BdpError> {
-        // rc2 REJECTS `from` ON EXPORT (`a61a499e`, core.lumen#export): "`export` honors only
-        // `after`, `limit` and `format` of `request`; `request.filter`, `request.select` and
-        // `request.from` are rejected `400` — filtering and projection are the op's own
-        // `where`/`select`, and a snapshot resumes by cut `Cursor`, not a fresh ordinal."
-        //
-        // An ordinal is the wrong coordinate for a snapshot: the cut is a Cursor, and an ordinal
-        // handed to a snapshot read would resume against a position in a different ordering from
-        // the one the cut fixed. Refused rather than ignored, and refused AT THE TRAIT so the
-        // answer does not depend on the transport — the bdp-rs#5 lesson, applied before it can
-        // become another instance.
-        // `from` IS PULL-ONLY (#470). Was a hand-rolled refusal here at `Unprocessable` (wire
-        // `malformed-request`); the shared helper puts it at `invalid-parameter` and applies the
-        // same rule to `list` and `revisions`, which did NOT refuse it.
-        page.reject_from("export")?;
-        let scope = self.scope_name.clone();
-        filter.validate_roots()?;
-        let (filtered, projected) = export_projection(filter, selector, revisions)?;
-        // THEN the capability: a selector is REFUSED, not ignored. This scope advertises
-        // `selector: false`, and an ignored `select` would make the `projected` label above assert a
-        // projection that never happened. Mirrors what `changes` already does.
-        reject_unsupported_selector(SelectorSite::Export, selector, &self.capabilities())?;
-        // One statement gives the rows and feed watermark the same MVCC snapshot.
-        // The left join preserves the position even for an empty selection.
-        let mut params = vec![scope.clone()];
-        let selection = if revisions {
-            "select * from resources where scope=$1".to_string()
-        } else {
-            let mut predicates = String::new();
-            for cond in &filter.0 {
-                predicates.push_str(" and ");
-                predicates.push_str(&list_condition_sql(cond, &mut params)?);
-            }
-            if let Some(c) = &page.after {
-                params.push(String::from_utf8_lossy(&c.0).to_string());
-                predicates.push_str(&format!(" and id > ${}", params.len()));
-            }
-            let limit = page.limit.map(|n| format!(" limit {n}")).unwrap_or_default();
-            format!("select * from (select distinct on (id) * from resources where scope=$1
-                     order by id, ordinal desc) heads where op <> 'delete'{predicates} order by id{limit}")
-        };
-        let sql = format!("with watermark as (
-                select greatest(coalesce((select max(ordinal) from resources where scope=$1),0),
-                                coalesce((select max(ordinal) from bdp_call_frames where scope=$1),0)) as position
-            ), selected as ({selection})
-            select {ENVELOPE_COLS}, id, watermark.position from watermark left join selected on true
-            order by id, ordinal");
-        let args: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> =
-            params.iter().map(|s| s as &(dyn tokio_postgres::types::ToSql + Sync)).collect();
-        let rows = self.client.query(&sql, &args).await.map_err(be)?;
-        let position = rows[0].get::<_,i64>(12) as u64;
-        let mut out = vec![ExportRecord::Begin(ExportBegin {
-            cursor: Cursor(Bytes::from(position.to_string())),
-            change_ordinal: Some(position), filtered, projected,
-        })];
-        let scope = Scope::Named(ScopeName(scope.into()));
-        for row in &rows {
-            if let Some(id) = row.get::<_,Option<String>>(11) {
-                out.push(ExportRecord::Record(resource_from_row(&scope, &Id(id.into()), row)));
-            }
-        }
-        let count = (out.len()-1) as u64;
-        out.push(ExportRecord::End(ExportEnd { count }));
-        Ok(BdpResult::ok(out))
+        Ok(self.export_cut(filter, selector, revisions, page, false).await?.1)
     }
 
     /// import — replay a record stream into THIS scope. `SetCurrent` writes each record as current
@@ -2806,6 +2841,56 @@ mod tests {
                 assert!(String::from_utf8_lossy(&properties.0).contains("open"), "properties survived");
             }
         }
+    }
+
+    #[tokio::test]
+    async fn change_epoch_and_export_position_share_a_cut() {
+        async fn cut(s: &PgScope) -> (String, u64, u64) {
+            let (epoch, result) = s.export_with_epoch(&Filter::default(), None, false, Page::default()).await.unwrap();
+            let records = result.value.unwrap();
+            let Some(ExportRecord::Begin(begin)) = records.first() else { panic!("missing opener") };
+            let Some(ExportRecord::End(end)) = records.last() else { panic!("missing end") };
+            assert_eq!(records.len() as u64, end.count + 2);
+            (epoch, begin.change_ordinal.unwrap(), end.count)
+        }
+
+        let mut s = scope().await;
+        let mut other = scope().await;
+        let conn = std::env::var("BDP_PG").unwrap_or_else(|_| CONN.into());
+        let mut reopened = PgScope::connect(&conn, s.scope_name.clone()).await.unwrap();
+        let (a, b) = tokio::join!(s.prepare_change_log(), reopened.prepare_change_log());
+        a.unwrap();
+        b.unwrap();
+        other.prepare_change_log().await.unwrap();
+        let (epoch, pos, count) = cut(&s).await;
+        assert_eq!((pos, count), (0, 0));
+        assert_ne!(epoch, cut(&other).await.0);
+        assert_eq!(epoch, cut(&reopened).await.0);
+        let id = ResourceId::head(Scope::This, Id("item".into()));
+        for _ in 0..2 {
+            s.put(id.clone(), body("Task", "{}"), Guards::default()).await.unwrap();
+        }
+        let (_, position, count) = cut(&s).await;
+        assert_eq!(count, 1);
+        assert!(position > count);
+        let replacement = Uuid::new_v4().to_string();
+        // An epoch and boundary published together must never be split across a cut.
+        let tx = s.client.transaction().await.unwrap();
+        tx.execute("update bdp_change_epochs set epoch=$2 where scope=$1",
+            &[&s.scope_name, &replacement]).await.unwrap();
+        let next: i64 = tx.query_one(
+            "insert into bdp_call_frames(scope,transaction_id,fields) values ($1,'test','{}') returning ordinal",
+            &[&s.scope_name]).await.unwrap().get(0);
+        let before = (epoch, position, 1);
+        let after = (replacement, next as u64, 1);
+        assert_eq!(cut(&reopened).await, before);
+        let (commit, observed) = tokio::join!(tx.commit(), cut(&reopened));
+        commit.unwrap();
+        assert!(observed == before || observed == after);
+        assert_eq!(cut(&reopened).await, after);
+        s.client.execute("delete from bdp_change_epochs where scope=$1", &[&s.scope_name]).await.unwrap();
+        assert!(s.export_with_epoch(&Filter::default(), None, false, Page::default()).await.is_err());
+        assert!(s.export(&Filter::default(), None, false, Page::default()).await.is_ok());
     }
 
     #[tokio::test]
