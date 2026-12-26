@@ -10,6 +10,8 @@
 
 use std::collections::BTreeSet;
 
+pub mod restore;
+
 use bdp_primitives::*;
 use bytes::Bytes;
 use tokio_postgres::error::SqlState;
@@ -589,6 +591,10 @@ impl<C: tokio_postgres::GenericClient + Sync> PgScope<C> {
     }
 
     async fn apply_one(&mut self, w: &Write, txn: &str, mode: EdgeMode) -> Result<ResourceId, BdpError> {
+        self.apply_with_source(w, txn, mode, None).await
+    }
+
+    async fn apply_with_source(&mut self, w: &Write, txn: &str, mode: EdgeMode, source: Option<&restore::CurrentRow>) -> Result<ResourceId, BdpError> {
         w.validate()?;
         match w {
             Write::Create { requested, body } => {
@@ -659,14 +665,17 @@ impl<C: tokio_postgres::GenericClient + Sync> PgScope<C> {
                     }
                 }
                 let (op, prev, created_at) = match &head {
-                    None => ("create", None, None),
+                    None => ("create", None, source.and_then(|s| s.created_at.as_ref()).map(|t| t.0.to_string())),
                     Some(h) => {
                         let op = if h.op == "delete" { "revive" } else { "update" };
                         (op, Some(h.rev.clone()), Some(h.created_at.clone()))
                     }
                 };
                 let rev = Uuid::new_v4().to_string();
-                let prov = prov_json(op, prev.as_deref());
+                let prov = match source {
+                    Some(row) => row.provenance(prev.as_deref())?,
+                    None => prov_json(op, prev.as_deref()),
+                };
                 self.insert(&scope, &id_s, &rev, body.r#type.0.as_ref(), ts.as_deref(), ti.as_deref(),
                     Some(&props), Some(&meta), op, &prov, prev.as_deref(), txn, created_at.as_deref()).await?;
                 let edges = derive_edges(mode, &scope, &id_s, body.r#type.0.as_ref(), &body.body);
@@ -2173,7 +2182,7 @@ mod tests {
         }
     }
 
-    async fn scope() -> PgScope {
+    pub(super) async fn scope() -> PgScope {
         let conn = std::env::var("BDP_PG").unwrap_or_else(|_| CONN.into());
         PgScope::connect(&conn, format!("test-{}", Uuid::new_v4())).await.unwrap()
     }
