@@ -20,6 +20,8 @@
 //! a percent-encoded `%2D` segment can never forge a fence; an id segment that is a bare `-` is
 //! therefore unrepresentable, and a write minting one is refused (see [`id_segment_is_bare_fence`]).
 
+pub mod rc8;
+
 /// A resolved route.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Route {
