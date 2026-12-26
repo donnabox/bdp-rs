@@ -884,6 +884,13 @@ impl Catalog {
             match kind {
                 FlagKind::Param { param, alias_of } => {
                     let p = &op.params[*param];
+                    // Check the bound parameter so a second spelling cannot
+                    // replace a guard or switch already supplied by its alias.
+                    if (p.bool_flag() || (p.name == "ifRevision" && !is_array(&p.ty)))
+                        && args.contains_key(&p.name)
+                    {
+                        return refuse(format!("duplicate --{name}"));
+                    }
                     let v = if p.bool_flag() {
                         match &inline {
                             None => Value::Bool(true),
@@ -1633,6 +1640,51 @@ pub fn timestamp(raw: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn revision_guard_is_scalar_even_on_relocated_commands() {
+        for name in ["update", "delete"] {
+            let param = json!({"name":"ifRevision","type":{"kind":"scalar","of":"string"},
+                "required":false,"metadata":{"extern":{"cli":{"flag":"if-revision"}}}});
+            let mut row = op(&format!("example/{name}"), json!([param]), Value::Null);
+            row["id"]["id"] = json!(format!("moved/{name}"));
+            let c = Catalog::from_members(&json!([row])).unwrap();
+            let parse = |tail: &str| c.parse(&argv(&format!("{name} {tail}")));
+            assert!(!parse("").unwrap().arguments.contains_key("ifRevision"));
+            assert_eq!(parse("--if-revision r1").unwrap().arguments["ifRevision"], "r1");
+            for left in ["--if-revision r1", "--if-revision=r1"] {
+                for right in ["--if-revision r1", "--if-revision=r1", "--if-revision r2", "--if-revision=r2"] {
+                    let err = parse(&format!("{left} {right}")).unwrap_err();
+                    assert!(err.0.contains("duplicate --if-revision"));
+                }
+            }
+        }
+        let labels = json!({"name":"ifRevision","required":false,"type":{"kind":"array",
+            "element":{"kind":"scalar","of":"string"}}});
+        let row = op("tools/collect", json!([labels]), Value::Null);
+        let c = Catalog::from_members(&json!([row])).unwrap();
+        let v = c.parse(&argv("collect --if-revision x --if-revision y,x")).unwrap();
+        assert_eq!(v.arguments["ifRevision"], json!(["x","y","x"]));
+    }
+
+
+    #[test]
+    fn reflected_boolean_switch_is_single_valued() {
+        let param = json!({"name":"includeSystem","required":false,"default":false,
+            "type":{"kind":"scalar","of":"bool"}});
+        let row = op("tools/browse", json!([param]), Value::Null);
+        let c = Catalog::from_members(&json!([row])).unwrap();
+        let parse = |tail: &str| c.parse(&argv(&format!("browse {tail}")));
+        assert!(!parse("").unwrap().arguments.contains_key("includeSystem"));
+        assert_eq!(parse("--include-system").unwrap().arguments["includeSystem"], true);
+        assert_eq!(parse("--include-system=false").unwrap().arguments["includeSystem"], false);
+        for tail in [
+            "--include-system --include-system",
+            "--include-system=false --include-system",
+            "--include-system --include-system=false",
+        ] {
+            assert!(parse(tail).unwrap_err().0.contains("duplicate --include-system"));
+        }
+    }
     use super::*;
 
     fn op(path: &str, params: Value, metadata: Value) -> Value {
