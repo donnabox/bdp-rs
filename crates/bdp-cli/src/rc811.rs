@@ -30,6 +30,7 @@ enum Action {
         #[arg(long)]
         page_size: Option<std::num::NonZeroU32>,
     },
+    /// Resume an intrinsic List using its exact next URL.
     Page {
         next: String,
     },
@@ -71,7 +72,7 @@ pub async fn run() -> Result<()> {
             limit,
             page_size,
         },
-        Action::Page { next } => Read::Page(next),
+        Action::Page { next } => Read::ListPage(next),
     };
     let scope = args.scope;
     let answer = rc811::read(&scope, read)

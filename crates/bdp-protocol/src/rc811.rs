@@ -20,7 +20,8 @@ pub enum Read {
         limit: Option<u64>,
         page_size: Option<std::num::NonZeroU32>,
     },
-    Page(String),
+    /// A continuation of an intrinsic List only. Other walks may have empty intermediate pages.
+    ListPage(String),
 }
 
 fn id_path(id: &str) -> Result<String, String> {
@@ -202,7 +203,7 @@ pub async fn read(scope: &str, read: Read) -> Result<Answer, String> {
             }
             (u, page_size.is_some())
         }
-        Read::Page(next) => (continuation(&base, next)?, true),
+        Read::ListPage(next) => (continuation(&base, next)?, true),
     };
     let answer = get(&http, url, page).await?;
     if answer.status == 200 {
@@ -233,11 +234,34 @@ pub async fn read(scope: &str, read: Read) -> Result<Answer, String> {
             } else {
                 &value
             };
-            if !items
-                .as_array()
-                .is_some_and(|a| a.iter().all(|v| valid(v) && v["retired"] != true))
+            let rows = items.as_array().ok_or("expected a resource array")?;
+            if !rows.iter().all(|v| valid(v) && v["retired"] != true) {
+                return Err("invalid resource in read result".into());
+            }
+            let count = rows.len() as u64;
+            let more = page && value.get("next").is_some();
+            if matches!(read, Read::List { .. } | Read::ListPage(_)) && more && count == 0 {
+                return Err("empty List page has a successor".into());
+            }
+            // The opaque continuation does not reveal the original request
+            // bounds. Only enforce bounds actually known on this request.
+            if let Read::List {
+                limit, page_size, ..
+            } = read
             {
-                return Err("invalid List result".into());
+                if limit.is_some_and(|n| n > 0 && (count > n || (count == n && more))) {
+                    return Err("List exceeded logical limit".into());
+                }
+                if page_size.is_some_and(|n| count > u64::from(n.get())) {
+                    return Err("List exceeded requested page size".into());
+                }
+            }
+            if page
+                && doc["pages"]["maxPageSize"]
+                    .as_u64()
+                    .is_some_and(|n| count > n)
+            {
+                return Err("page exceeded advertised maximum".into());
             }
         }
     }

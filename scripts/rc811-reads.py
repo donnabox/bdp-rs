@@ -85,6 +85,25 @@ def exercise(server, mount):
     check(["list", "--page-size", "1"], "-/list?bdp-page-size=1",
           {"items": [ROW], "next": link}, media=PAGE, page=True)
     check(["page", link], "-/pages/p%2Fq?k=a+b", {"items": []}, media=PAGE, page=True)
+    # Only List continuations are exposed by this command. An empty List
+    # page must end the walk, even when the next URL is otherwise valid.
+    for argv, path in [(["list", "--page-size", "2"], "-/list?bdp-page-size=2"),
+                       (["page", link], "-/pages/p%2Fq?k=a+b")]:
+        check(argv, path, {"items": []}, media=PAGE, page=True)
+        check(argv, path, {"items": [ROW], "next": base + "-/pages/b"}, media=PAGE, page=True)
+        check(argv, path, {"items": [], "next": base + "-/pages/b"}, 5, PAGE, page=True)
+    two = [ROW, dict(ROW, id={"id": "b"})]
+    check(["list", "--limit", "1"], "-/list?limit=1", two, 5)
+    for limit, size in [(1, 1), (1, 2), (2, 1), (0, 1)]:
+        check(["list", "--limit", str(limit), "--page-size", str(size)],
+              f"-/list?limit={limit}&bdp-page-size={size}", {"items": two}, 5, PAGE, page=True)
+    check(["list", "--limit", "1", "--page-size", "1"], "-/list?limit=1&bdp-page-size=1",
+          {"items": [ROW], "next": link}, 5, PAGE, page=True)
+    capped = dict(CAPS, pages={"maxPageSize": 1, "minLifetimeSeconds": 300})
+    check(["list", "--page-size", "2"], "-/list?bdp-page-size=2", {"items": two},
+          5, PAGE, bootstrap=(root, (200, JSON, VERSION, capped)), page=True)
+    check(["list", "--limit", "0", "--page-size", "2"], "-/list?limit=0&bdp-page-size=2",
+          {"items": two}, media=PAGE, page=True)
     for bad in ("-/pages/a/b", "../-/pages/x", "-/pages/x#frag"):
         check(["page", base + bad], exit_code=5)
     problem = {"status": 404, "retry": "after-state-change", "title": "Missing",
