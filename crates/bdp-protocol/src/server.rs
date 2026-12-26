@@ -25,7 +25,7 @@ use crate::wire::{
 pub const BDP_VERSION: &str = "0.2.3";
 
 mod presentation;
-mod operation;
+pub(crate) mod operation;
 pub struct Server<S: BdpScope> {
     operations: Option<operation::Session>,
     rc7: bool,
