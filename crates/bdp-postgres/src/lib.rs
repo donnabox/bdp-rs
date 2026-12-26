@@ -11,6 +11,7 @@
 use std::collections::BTreeSet;
 
 pub mod restore;
+pub mod history;
 
 use bdp_primitives::*;
 use bytes::Bytes;

@@ -1,0 +1,166 @@
+//! Snapshot for an isolated, anonymous, resource-only PG installation.
+//! Preserve jsonb values directly instead of passing them through a float.
+use super::*;
+
+pub struct Revision {
+    pub id: String,
+    pub rev: String,
+    pub ordinal: i64,
+    pub transaction: String,
+    pub operation: String,
+    pub representation: String,
+}
+
+pub struct Journal {
+    pub epoch: String,
+    pub revisions: Vec<Revision>,
+}
+
+impl PgScope {
+    /// One MVCC cut including the log identity on an empty scope. This profile
+    /// has no Call frames or foreign type scopes. Fail closed on mixed logs.
+    pub async fn journal(&self) -> Result<Journal, BdpError> {
+        let rows = self.client.query(
+            "with log as (
+                select *, max(ordinal) filter (where op in ('create','revive') or
+                  provenance->>'inception'='import' and provenance ? 'source')
+                  over (partition by id order by ordinal) as origin
+                from resources where scope=$1
+             )
+             select e.epoch, r.id, r.rev, r.ordinal, r.transaction, r.op, r.type_scope,
+              (jsonb_build_object(
+               'id',jsonb_build_object('id',r.id,'rev',r.rev),
+               'type',r.kind,'body',r.properties,'createdAt',r.created_at,
+               'provenance', (r.provenance - 'source' - 'previousRevision' - 'creation')
+                 || jsonb_build_object('committedAt',r.committed_at)
+                 || case when r.prev_rev is null then '{}'::jsonb
+                         else jsonb_build_object('previousRevision',r.prev_rev) end
+                 || case when first.provenance->>'inception'='import' then
+                      case when first.provenance->'source' ? 'creation'
+                        then jsonb_build_object('creation',first.provenance#>'{source,creation}')
+                        else '{}'::jsonb end
+                    when first.op in ('create','revive') then
+                      jsonb_build_object('creation',
+                         (first.provenance - 'inception' - 'previousRevision' - 'source')
+                         || jsonb_build_object('committedAt',first.committed_at))
+                    else '{}'::jsonb end)
+               || case when r.type_id is null then '{}'::jsonb else jsonb_build_object('authority',r.type_id) end
+               || case when r.metadata is null or r.metadata='{}' then '{}'::jsonb else jsonb_build_object('metadata',r.metadata) end
+               || case when r.op='delete' then jsonb_build_object('retired',true) else '{}'::jsonb end)::text
+             from bdp_change_epochs e left join log r on true
+             left join log first on first.ordinal=r.origin and first.id=r.id
+             where e.scope=$1 and not exists (select from bdp_call_frames where scope=$1)
+             order by r.ordinal", &[&self.scope_name]).await.map_err(be)?;
+        let epoch = rows
+            .first()
+            .map(|r| r.get::<_, String>(0))
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| BdpError::Backend("missing epoch or mixed journal".into()))?;
+        let mut revisions = Vec::new();
+        for row in rows {
+            let Some(id) = row.get::<_, Option<String>>(1) else {
+                continue;
+            };
+            if row.get::<_, Option<String>>(6).is_some() {
+                return Err(BdpError::Backend("foreign type scope".into()));
+            }
+            revisions.push(Revision {
+                id,
+                rev: row.get(2),
+                ordinal: row.get(3),
+                transaction: row.get(4),
+                operation: row.get(5),
+                representation: row.get(7),
+            });
+        }
+        Ok(Journal { epoch, revisions })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::restore::CurrentRow;
+    use serde_json::Value;
+
+    #[tokio::test]
+    async fn cut_uses_destination_commits_and_only_supplied_creation() {
+        let mut scope = crate::tests::scope().await;
+        assert!(scope.journal().await.is_err());
+        scope.prepare_change_log().await.unwrap();
+        let empty = scope.journal().await.unwrap();
+        assert!(empty.revisions.is_empty());
+        let row=CurrentRow{
+            id:Id("example".into()),expected:None,
+            body:CreateBody{authority:None,r#type:Kind("Document".into()),metadata:None,
+             body:RawJson(Bytes::from_static(br#"{"v":[null,false,0]}"#))},
+            created_at:Some(Timestamp("1999-03-09T00:00:00Z".into())),
+            source_provenance:Some(RawJson(Bytes::from_static(br#"{"principals":[],"inception":"create","committedAt":"2001-01-01T00:00:00Z","creation":{"principals":[],"committedAt":"2000-01-01T00:00:00Z"}}"#)))
+        };
+        let first = scope
+            .restore_current(std::slice::from_ref(&row), false)
+            .await
+            .unwrap()
+            .remove(0);
+        let mut replacement = row;
+        replacement.expected = first.rev;
+        replacement.body.body = RawJson(Bytes::from_static(br#"{"v":2}"#));
+        replacement.source_provenance = None;
+        scope.restore_current(&[replacement], false).await.unwrap();
+        let cut = scope.journal().await.unwrap();
+        assert_eq!(cut.epoch, empty.epoch);
+        assert_eq!(cut.revisions.len(), 2);
+        let [a, b] = [0, 1]
+            .map(|i| serde_json::from_str::<Value>(&cut.revisions[i].representation).unwrap());
+        assert_eq!(a["createdAt"], b["createdAt"]);
+        assert_eq!(a["body"]["v"], serde_json::json!([null, false, 0]));
+        assert_eq!(
+            a["provenance"]["creation"]["committedAt"],
+            "2000-01-01T00:00:00Z"
+        );
+        assert_ne!(a["provenance"]["committedAt"], "2001-01-01T00:00:00Z");
+        assert!(a["provenance"].get("previousRevision").is_none());
+        assert!(a["provenance"].get("source").is_none());
+        assert_eq!(b["provenance"]["previousRevision"], a["id"]["rev"]);
+        assert!(b["provenance"].get("creation").is_none());
+    }
+
+    #[tokio::test]
+    async fn current_edits_and_tombstone_retain_creation() {
+        let mut scope = crate::tests::scope().await;
+        scope.prepare_change_log().await.unwrap();
+        let target = ResourceId::head(Scope::This, Id("doc".into()));
+        for n in [1, 2] {
+            scope
+                .put(
+                    target.clone(),
+                    CreateBody {
+                        authority: None,
+                        r#type: Kind("Document".into()),
+                        metadata: None,
+                        body: RawJson(format!(r#"{{"n":{n}}}"#).into()),
+                    },
+                    Guards::default(),
+                )
+                .await
+                .unwrap();
+        }
+        scope.delete(target, Guards::default()).await.unwrap();
+        let cut = scope.journal().await.unwrap();
+        assert_eq!(cut.revisions.len(), 3);
+        let [a, b, c] = [0, 1, 2]
+            .map(|i| serde_json::from_str::<Value>(&cut.revisions[i].representation).unwrap());
+        assert_eq!(a["body"]["n"], 1);
+        assert_eq!(b["body"]["n"], 2);
+        assert_eq!(c["retired"], true);
+        assert_eq!(c.get("body"), Some(&Value::Null));
+        assert_eq!(
+            a["provenance"]["creation"]["committedAt"],
+            a["provenance"]["committedAt"]
+        );
+        for row in [b, c] {
+            assert_eq!(row["provenance"]["creation"], a["provenance"]["creation"]);
+            assert_eq!(row["provenance"]["inception"], "create");
+        }
+    }
+}
