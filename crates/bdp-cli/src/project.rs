@@ -886,8 +886,8 @@ impl Catalog {
                     let p = &op.params[*param];
                     // Check the bound parameter so a second spelling cannot
                     // replace a guard or switch already supplied by its alias.
-                    if (p.bool_flag() || (p.name == "ifRevision" && !is_array(&p.ty)))
-                        && args.contains_key(&p.name)
+                    let revision_guard = p.name == "ifRevision" && !is_array(&p.ty);
+                    if (p.bool_flag() || revision_guard) && args.contains_key(&p.name)
                     {
                         return refuse(format!("duplicate --{name}"));
                     }
@@ -898,6 +898,9 @@ impl Catalog {
                         }
                     } else {
                         let raw = take(&mut k)?;
+                        if revision_guard && raw.is_empty() {
+                            return refuse(format!("--{name} needs a revision"));
+                        }
                         if update && raw.is_empty() && !p.required && p.name != "unset" && p.name != "set"
                             && op.params.iter().any(|q| q.name == "unset") {
                             put(&mut args, "unset", json!([["body", p.property]]));
@@ -1666,6 +1669,23 @@ mod tests {
         assert_eq!(v.arguments["ifRevision"], json!(["x","y","x"]));
     }
 
+
+    #[test]
+    fn registered_update_never_treats_an_empty_guard_as_a_field_clear() {
+        let row = op("example/update", json!([
+            {"name":"ifRevision","type":{"kind":"scalar","of":"string"},"required":false},
+            {"name":"title","type":{"kind":"scalar","of":"string"},"required":false},
+            {"name":"unset","type":{"kind":"array","element":{"kind":"any"}},"required":false}
+        ]), Value::Null);
+        let mut c = Catalog::from_members(&json!([row])).unwrap().with_default_type(Some("Note".into()));
+        c.registrations.entry(c.default_type.clone().unwrap()).or_default()
+            .insert("update".into(), c.ops[0].path.clone());
+        let clear = c.parse(&argv("update --title=")).unwrap();
+        assert_eq!(clear.arguments["unset"], json!([["body","title"]]));
+        for args in ["update --if-revision=", "update --if-revision= --if-revision r2"] {
+            assert!(c.parse(&argv(args)).unwrap_err().0.contains("--if-revision"));
+        }
+    }
 
     #[test]
     fn reflected_boolean_switch_is_single_valued() {
