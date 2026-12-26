@@ -11,6 +11,7 @@ pub enum Target<'a> {
     Revisions(String),
     Call(String),
     Page(&'a str),
+    ImportSegment(&'a str),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -66,6 +67,9 @@ pub fn target(path: &str) -> Result<Target<'_>, Refusal> {
                 (true, "pages", Some(token)) if !token.is_empty() && parts.next().is_none() => {
                     Ok(Target::Page(token))
                 }
+                (true, "imports", Some(token)) if !token.is_empty() && parts.next().is_none() => {
+                    Ok(Target::ImportSegment(token))
+                }
                 (false, "revisions", None) => Ok(Target::Revisions(id)),
                 (false, "call", None) => Ok(Target::Call(id)),
                 _ => Err(UnknownAction),
@@ -84,14 +88,14 @@ pub fn target(path: &str) -> Result<Target<'_>, Refusal> {
 }
 
 /// Decode initial read arguments. The caller supplies its scalar vocabulary.
-/// Page links have private parameters and are never reinterpreted here.
+/// Continuation links have private parameters and are never reinterpreted here.
 pub fn scalar_query(
     raw: &str,
     allowed: &[&str],
     target: &Target<'_>,
 ) -> Result<BTreeMap<String, String>, Refusal> {
     let mut values = BTreeMap::new();
-    if matches!(target, Target::Page(_)) {
+    if matches!(target, Target::Page(_) | Target::ImportSegment(_)) {
         return Err(InvalidParameter);
     }
     let form = matches!(target, Target::Call(_));
@@ -148,6 +152,10 @@ mod tests {
             target("/op/%252D/-/call"),
             Ok(Target::Call("op/%2D".into()))
         );
+        assert_eq!(
+            target("/-/imports/a%2Bb"),
+            Ok(Target::ImportSegment("a%2Bb"))
+        );
         assert_eq!(target("/-/pages/abc"), Ok(Target::Page("abc")));
         for raw in [
             "/a//b",
@@ -168,6 +176,8 @@ mod tests {
         for raw in [
             "/-/unknown",
             "/-/pages/a/b",
+            "/-/imports/a/b",
+            "/-/imports/",
             "/a/-/x/-/call",
             "/a/-/list",
             "/-/call",
