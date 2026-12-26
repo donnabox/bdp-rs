@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 // serde_json::Value already folded duplicate keys. Inspect the original object
 // names before reservation, including escaped duplicates in nested expressions.
-pub(super) fn unique_names(bytes: &[u8]) -> bool {
+pub(crate) fn unique_names(bytes: &[u8]) -> bool {
     use serde::de::{self, MapAccess, SeqAccess, Visitor};
     struct Unique;
     impl<'de> Deserialize<'de> for Unique {
