@@ -1,0 +1,91 @@
+//! Explicit first-argument opt-in. Never consult or mutate the saved connection.
+use super::{Faulted, Result};
+use bdp_protocol::rc811::{self, Read};
+use clap::{CommandFactory, Parser, Subcommand};
+
+#[derive(Parser)]
+#[command(
+    name = "bdp --rc811",
+    about = "Experimental RC8.1.1 anonymous JSON reads"
+)]
+struct Options {
+    #[arg(long)]
+    scope: String,
+    #[command(subcommand)]
+    action: Action,
+}
+#[derive(Subcommand)]
+enum Action {
+    Scope,
+    Types,
+    Operations,
+    Show {
+        id: String,
+    },
+    List {
+        #[arg(long)]
+        include_system: bool,
+        #[arg(long)]
+        limit: Option<u64>,
+        #[arg(long)]
+        page_size: Option<std::num::NonZeroU32>,
+    },
+    /// Resume an intrinsic List using its exact next URL.
+    Page {
+        next: String,
+    },
+}
+
+pub async fn run() -> Result<()> {
+    let args = Options::try_parse_from(std::env::args_os().skip(1)).unwrap_or_else(|e| {
+        let _ = e.print();
+        std::process::exit(if e.use_stderr() { 1 } else { 0 });
+    });
+    let read = match args.action {
+        Action::Scope => Read::Scope,
+        Action::Types => Read::Types,
+        Action::Operations => Read::Operations,
+        Action::Show { id } => {
+            let (id, revision) = id
+                .split_once('@')
+                .map_or((id.as_str(), None), |(a, b)| (a, Some(b)));
+            if !id.split('/').all(bdp_protocol::route::rc8::name_segment) || revision == Some("") {
+                Options::command()
+                    .error(
+                        clap::error::ErrorKind::InvalidValue,
+                        "expected ID or ID@revision",
+                    )
+                    .print()?;
+                std::process::exit(1)
+            }
+            Read::Show {
+                id: id.to_owned(),
+                revision: revision.map(str::to_owned),
+            }
+        }
+        Action::List {
+            include_system,
+            limit,
+            page_size,
+        } => Read::List {
+            include_system,
+            limit,
+            page_size,
+        },
+        Action::Page { next } => Read::ListPage(next),
+    };
+    let scope = args.scope;
+    let answer = rc811::read(&scope, read)
+        .await
+        .map_err(anyhow::Error::msg)?;
+    let text = String::from_utf8(answer.bytes)?;
+    println!("{text}");
+    if answer.status != 200 {
+        return Err(Faulted {
+            status: answer.status,
+            message: format!("HTTP {}", answer.status),
+        }
+        .into());
+    }
+    Ok(())
+}

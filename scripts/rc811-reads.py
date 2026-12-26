@@ -1,0 +1,123 @@
+"""Run with the path to a debug bdp binary. No external services or saved scopes."""
+import json
+import subprocess
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+VERSION = "0.2.3-rc.8.1.1"
+JSON = "application/json"
+PAGE = JSON + ";bdp=page"
+CAPS = {"scope": {"revisionModel": "unversioned", "idModel": "reusable",
+                  "storageClasses": ["ephemeral"], "provenance": False},
+        "intrinsics": {k: {} for k in ("types", "operations", "show", "list")}}
+ROW = {"id": {"id": "a/one"}, "type": "Note", "body": {"n": 900719925474099312345}}
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        self.server.trace.append((self.path, self.headers.get_all("BDP-Version"),
+                                  self.headers.get_all("Accept")))
+        status, media, version, body = self.server.answers.pop(0)
+        data = json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", media)
+        self.send_header("BDP-Version", version)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+def exercise(server, mount):
+    base = f"http://127.0.0.1:{server.server_port}{mount}/"
+    root = (200, JSON, VERSION, {"version": VERSION})
+    caps = (200, JSON, VERSION, CAPS)
+
+    def check(argv, path=None, body=None, exit_code=0, media=JSON, status=200,
+              bootstrap=(root, caps), page=False):
+        server.answers = list(bootstrap)
+        targets = [("", JSON), ("-/capabilities", JSON)][:len(bootstrap)]
+        if path is not None:
+            server.answers.append((status, media, VERSION, body))
+            targets.append((path, PAGE if page else JSON))
+        expected = server.answers[-1][-1] if server.answers else None
+        server.trace = []
+        result = subprocess.run([sys.argv[1], "--rc811", "--scope", base, *argv],
+                                capture_output=True, timeout=8)
+        assert result.returncode == exit_code, (argv, result)
+        assert not server.answers and server.trace == [
+            (mount + "/" + p, [VERSION], [accept]) for p, accept in targets
+        ], (argv, server.trace)
+        if exit_code in (1, 5):
+            assert not result.stdout
+        else:
+            assert json.loads(result.stdout) == expected
+
+    check(["scope"])
+    for name in ("types", "operations"):
+        check([name], "-/" + name, [])
+    check(["show", "a/one"], "a/one", ROW)
+    versioned = dict(CAPS, scope=dict(CAPS["scope"], revisionModel="versioned",
+                                    idModel="permanent", provenance=True))
+    pin = "x+y z@r"
+    pinned = dict(ROW, id={"id": "a/one", "rev": pin})
+    for value, code in [(pinned, 0), (dict(pinned, retired=True, body=None), 0), (ROW, 5)]:
+        check(["show", "a/one@" + pin], "a/one?revision=x%2By%20z%40r", value,
+              code, bootstrap=(root, (200, JSON, VERSION, versioned)))
+    check(["list", "--include-system", "--limit", "0"],
+          "-/list?includeSystem=true&limit=0", [ROW])
+    check(["list"], "-/list", [ROW, dict(ROW, body=None)], 5)
+    check(["list"], "-/list", [ROW], 5, PAGE)
+    for bad in ({"type": "Note", "id": ROW["id"]}, dict(ROW, body=None),
+                dict(ROW, id={"id": "a/one", "rev": None})):
+        check(["show", "a/one"], "a/one", bad, 5)
+    for val in (False, 0, {"k": None}):
+        check(["show", "a/one"], "a/one", dict(ROW, body=val))
+    for invalid in ("-", "a/..", "a@", "a//b"):
+        check(["show", invalid], exit_code=1, bootstrap=())
+    check(["list"], exit_code=5, bootstrap=((200, JSON, VERSION, {"version": "0.2.3"}),))
+    check(["list"], exit_code=5, bootstrap=((200, JSON, "0.2.3", root[-1]),))
+    check(["list"], exit_code=5, bootstrap=(root, (200, JSON, VERSION, {})))
+    link = base + "-/pages/p%2Fq?k=a+b"
+    check(["list", "--page-size", "1"], "-/list?bdp-page-size=1",
+          {"items": [ROW], "next": link}, media=PAGE, page=True)
+    check(["page", link], "-/pages/p%2Fq?k=a+b", {"items": []}, media=PAGE, page=True)
+    # Only List continuations are exposed by this command. An empty List
+    # page must end the walk, even when the next URL is otherwise valid.
+    for argv, path in [(["list", "--page-size", "2"], "-/list?bdp-page-size=2"),
+                       (["page", link], "-/pages/p%2Fq?k=a+b")]:
+        check(argv, path, {"items": []}, media=PAGE, page=True)
+        check(argv, path, {"items": [ROW], "next": base + "-/pages/b"}, media=PAGE, page=True)
+        check(argv, path, {"items": [], "next": base + "-/pages/b"}, 5, PAGE, page=True)
+    two = [ROW, dict(ROW, id={"id": "b"})]
+    check(["list", "--limit", "1"], "-/list?limit=1", two, 5)
+    for limit, size in [(1, 1), (1, 2), (2, 1), (0, 1)]:
+        check(["list", "--limit", str(limit), "--page-size", str(size)],
+              f"-/list?limit={limit}&bdp-page-size={size}", {"items": two}, 5, PAGE, page=True)
+    check(["list", "--limit", "1", "--page-size", "1"], "-/list?limit=1&bdp-page-size=1",
+          {"items": [ROW], "next": link}, 5, PAGE, page=True)
+    capped = dict(CAPS, pages={"maxPageSize": 1, "minLifetimeSeconds": 300})
+    check(["list", "--page-size", "2"], "-/list?bdp-page-size=2", {"items": two},
+          5, PAGE, bootstrap=(root, (200, JSON, VERSION, capped)), page=True)
+    check(["list", "--limit", "0", "--page-size", "2"], "-/list?limit=0&bdp-page-size=2",
+          {"items": two}, media=PAGE, page=True)
+    for bad in ("-/pages/a/b", "../-/pages/x", "-/pages/x#frag"):
+        check(["page", base + bad], exit_code=5)
+    problem = {"status": 404, "retry": "after-state-change", "title": "Missing",
+               "type": "tag:bdp.dev,2026:problem/resource-not-found", "code": "resource-not-found"}
+    check(["show", "missing"], "missing", problem, 4, "application/problem+json", 404)
+    print(base, "passed")
+
+
+with HTTPServer(("127.0.0.1", 0), Handler) as listener:
+    thread = threading.Thread(target=listener.serve_forever, daemon=True)
+    thread.start()
+    try:
+        for prefix in ("", "/v-bdp"):
+            exercise(listener, prefix)
+    finally:
+        listener.shutdown()
+        thread.join()
