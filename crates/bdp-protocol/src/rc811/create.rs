@@ -8,7 +8,7 @@ use std::sync::OnceLock;
 // specs/generated/combined/set1.schema.json, unmodified. No peer schema.
 const CONTRACT: &str = include_str!("contract.json");
 
-fn compile(key: &str) -> jsonschema::Validator {
+pub(super) fn compile(key: &str) -> jsonschema::Validator {
     let mut schema: Value = serde_json::from_str(CONTRACT).expect("embedded RC8.1.1 contract");
     schema["$ref"] = Value::String(format!("#/$defs/core.{key}"));
     jsonschema::validator_for(&schema).expect("embedded Core declaration")
