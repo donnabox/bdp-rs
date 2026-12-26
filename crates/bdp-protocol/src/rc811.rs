@@ -177,7 +177,23 @@ pub async fn read(scope: &str, read: Read) -> Result<Answer, String> {
         return Err("invalid RC8.1.1 capabilities".into());
     }
     let (url, page) = match &read {
-        Read::Scope => return Ok(caps),
+        Read::Scope => {
+            // CLI §7: both documents, after both checks. Keep the original
+            // numeric tokens in metadata instead of serializing through f64.
+            #[derive(serde::Serialize)]
+            struct Discovery<'a> {
+                service: &'a serde_json::value::RawValue,
+                capabilities: &'a serde_json::value::RawValue,
+            }
+            let pair = Discovery {
+                service: serde_json::from_slice(&root.bytes).map_err(|e| e.to_string())?,
+                capabilities: serde_json::from_slice(&caps.bytes).map_err(|e| e.to_string())?,
+            };
+            return Ok(Answer {
+                status: 200,
+                bytes: serde_json::to_vec(&pair).map_err(|e| e.to_string())?,
+            });
+        }
         Read::Types => (base.join("-/types").unwrap(), false),
         Read::Operations => (base.join("-/operations").unwrap(), false),
         Read::Show { id, revision } => {

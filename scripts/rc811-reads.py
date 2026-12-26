@@ -27,13 +27,16 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", media)
         self.send_header("BDP-Version", version)
         self.send_header("Content-Length", str(len(data)))
+        if status == 401:
+            self.send_header("WWW-Authenticate", "Bearer")
         self.end_headers()
         self.wfile.write(data)
 
 
 def exercise(server, mount):
     base = f"http://127.0.0.1:{server.server_port}{mount}/"
-    root = (200, JSON, VERSION, {"version": VERSION})
+    root = (200, JSON, VERSION, {"version": VERSION, "about": "Sample",
+                                 "metadata": {"example.org": {"n": 900719925474099312345}}})
     caps = (200, JSON, VERSION, CAPS)
 
     def check(argv, path=None, body=None, exit_code=0, media=JSON, status=200,
@@ -44,6 +47,8 @@ def exercise(server, mount):
             server.answers.append((status, media, VERSION, body))
             targets.append((path, PAGE if page else JSON))
         expected = server.answers[-1][-1] if server.answers else None
+        if argv == ["scope"] and exit_code == 0:
+            expected = {"service": root[-1], "capabilities": caps[-1]}
         server.trace = []
         result = subprocess.run([sys.argv[1], "--rc811", "--scope", base, *argv],
                                 capture_output=True, timeout=8)
@@ -57,6 +62,11 @@ def exercise(server, mount):
             assert json.loads(result.stdout) == expected
 
     check(["scope"])
+    check(["scope"], exit_code=5, bootstrap=((200, JSON, VERSION, {"version": "0.2.3"}),))
+    denied = {"status": 401, "code": "unauthenticated", "title": "Credentials required",
+              "retry": "after-state-change", "type": "tag:bdp.dev,2026:problem/unauthenticated"}
+    check(["scope"], exit_code=4, bootstrap=(root, (401, "application/problem+json", VERSION, denied)))
+    check(["scope"], exit_code=5, bootstrap=(root, (200, JSON, "0.2.3", CAPS)))
     for name in ("types", "operations"):
         check([name], "-/" + name, [])
     check(["show", "a/one"], "a/one", ROW)
