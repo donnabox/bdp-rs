@@ -178,6 +178,9 @@ impl Local {
             {
                 return Err(problem(403, "forbidden"));
             }
+            if c.graph_only() && matches!(target, Target::Call(_) | Target::Scope("import")) {
+                return Err(problem(501, "capability-not-supported"));
+            }
             match target {
                 Target::Call(id) => return self.call(c, &id, req).await,
                 Target::Scope("import") => return self.import(c, req).await,
@@ -265,7 +268,7 @@ impl Local {
                     "pages":{"maxPageSize":100,"minLifetimeSeconds":60},
                     "intrinsics":{"export":{"history":false,"continuation":false},"changes":{"sse":true},"revisions":{},"show":{},"list":{},"types":{},"operations":{}}
                 });
-                if self.catalog.is_some() {
+                if self.catalog.as_ref().is_some_and(|c| !c.graph_only()) {
                     capabilities["intrinsics"]["call"] = json!({});
                     capabilities["intrinsics"]["import"] =
                         json!({"history":false,"atomic":true,"maxBytes":api::MAX});
