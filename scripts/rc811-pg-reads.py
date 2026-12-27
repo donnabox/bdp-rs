@@ -24,12 +24,14 @@ def exercise(binary, mount):
         def cli(*args):
             return json.loads(run(binary, "--rc811", "--scope", base, *args))
 
-        def check(route, versions, status, prefix=mount, hosts=None):
+        def check(route, versions, status, prefix=mount, hosts=None, fields=()):
             conn = http.client.HTTPConnection(url.hostname, url.port, timeout=5)
             conn.putrequest("GET", prefix + route, skip_host=hosts is not None)
             for host in hosts or []:
                 conn.putheader("Host", host)
             conn.putheader("Accept", "application/json")
+            for name, value in fields:
+                conn.putheader(name, value)
             for version in versions:
                 conn.putheader("BDP-Version", version)
             conn.endheaders()
