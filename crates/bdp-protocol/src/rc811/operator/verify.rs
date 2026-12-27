@@ -100,7 +100,11 @@ impl Operator {
                             "BeadType"
                         }
                     && row["id"] == *pin
-                    && (row["storageClass"] == "intrinsic") == pin.get("rev").is_none()
+                    && if pin.get("rev").is_some() {
+                        durable(row)
+                    } else {
+                        row["storageClass"] == "intrinsic"
+                    }
             })
     }
 
@@ -181,7 +185,7 @@ impl Operator {
                     let Some(pin) = expected["id"]["rev"].as_str() else {
                         continue;
                     };
-                    url.query_pairs_mut().append_pair("revision", pin);
+                    url.set_query(Some(&format!("revision={}", crate::http::pct_encode(pin))));
                 }
                 let reply = get(http, url.clone(), false).await?;
                 if reply.status != 200 {
