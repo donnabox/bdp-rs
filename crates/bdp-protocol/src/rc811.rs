@@ -9,6 +9,7 @@ pub mod catalog;
 pub mod changes;
 pub mod create;
 mod markdown;
+mod named;
 pub mod predicates;
 pub mod request;
 pub mod selector;
