@@ -86,6 +86,13 @@ impl Local {
         );
         Ok(response)
     }
+    fn linked(&self, mut answer: Answer) -> Answer {
+        let link = format!("<{}/>; rel=\"service\"", self.base);
+        answer
+            .headers_mut()
+            .insert(header::LINK, header::HeaderValue::from_str(&link).unwrap());
+        answer
+    }
     async fn read(&self, req: Request<Incoming>) -> Result<Answer, Answer> {
         // Accept only origin-form requests for this particular listener.
         let mut hosts = req.headers().get_all(header::HOST).iter();
@@ -174,9 +181,9 @@ impl Local {
                     "intrinsics":{"show":{},"list":{},"types":{},"operations":{}}
                 });
                 if format == Format::Markdown {
-                    return Ok(media::front(&capabilities, ""));
+                    return Ok(self.linked(media::front(&capabilities, "")));
                 }
-                return Ok(json(capabilities.to_string()));
+                return Ok(self.linked(json(capabilities.to_string())));
             }
             Target::Scope("operations" | "types") => {
                 return self.collection(vec![], format, size, preferred)
@@ -203,9 +210,9 @@ impl Local {
                 return Err(problem(410, "resource-erased"));
             }
             if format == Format::Markdown {
-                return media::show(&r.representation);
+                return media::show(&r.representation).map(|r| self.linked(r));
             }
-            return Ok(json(r.representation));
+            return Ok(self.linked(json(r.representation)));
         }
         let system = match q.get("includeSystem").map(String::as_str) {
             Some("true") => true,

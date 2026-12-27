@@ -89,6 +89,8 @@ def exercise(binary, mount):
             data = r.read()
             conn.close()
             assert r.status == status, (path, accept, r.status, data)
+            if status == 200 and (path.startswith("-/capabilities") or path.startswith(("a", "b"))):
+                assert r.headers.get_all("Link") == [f'<{base}>; rel="service"']
             return r.getheader("Content-Type"), data
 
         def prefix_path(path):
