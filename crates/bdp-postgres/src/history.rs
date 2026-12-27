@@ -22,7 +22,10 @@ impl PgScope {
     pub async fn journal(&self) -> Result<Journal, BdpError> {
         let rows = self.client.query(
             "with log as (
-                select *, max(ordinal) filter (where op in ('create','revive') or
+                select *, case when op='delete' then
+                  lag(type_id) over (partition by id order by ordinal)
+                  else type_id end as retained_authority,
+                  max(ordinal) filter (where op in ('create','revive') or
                   provenance->>'inception'='import' and provenance ? 'source')
                   over (partition by id order by ordinal) as origin
                 from resources where scope=$1
@@ -44,7 +47,7 @@ impl PgScope {
                          (first.provenance - 'inception' - 'previousRevision' - 'source')
                          || jsonb_build_object('committedAt',first.committed_at))
                     else '{}'::jsonb end)
-               || case when r.type_id is null then '{}'::jsonb else jsonb_build_object('authority',r.type_id) end
+               || case when r.retained_authority is null then '{}'::jsonb else jsonb_build_object('authority',r.retained_authority) end
                || case when r.metadata is null or r.metadata='{}' then '{}'::jsonb else jsonb_build_object('metadata',r.metadata) end
                || case when r.op='delete' then jsonb_build_object('retired',true) else '{}'::jsonb end)::text
              from bdp_change_epochs e left join log r on true
@@ -135,7 +138,8 @@ mod tests {
                 .put(
                     target.clone(),
                     CreateBody {
-                        authority: None,
+                        authority: (n == 2)
+                            .then(|| ResourceId::head(Scope::This, Id("urn:example:docs".into()))),
                         r#type: Kind("Document".into()),
                         metadata: None,
                         body: RawJson(format!(r#"{{"n":{n}}}"#).into()),
@@ -152,6 +156,9 @@ mod tests {
             .map(|i| serde_json::from_str::<Value>(&cut.revisions[i].representation).unwrap());
         assert_eq!(a["body"]["n"], 1);
         assert_eq!(b["body"]["n"], 2);
+        assert!(a.get("authority").is_none());
+        assert_eq!(b["authority"], "urn:example:docs");
+        assert_eq!(c["authority"], b["authority"]);
         assert_eq!(c["retired"], true);
         assert_eq!(c.get("body"), Some(&Value::Null));
         assert_eq!(
