@@ -61,6 +61,92 @@ def upload(data, status=200, extra=""):
     return request("-/import?conflict=replace" + extra, data, status, mime="application/jsonl")
 
 
+def cli(name, args, get=False, code=0):
+    cmd = [binary, "--rc811", "--scope", url.geturl(), "core", name,
+           "--installation", directory, "--extension-sha256", pin,
+           "--arguments", json.dumps(args)]
+    result = subprocess.run(cmd + (["--get"] if get else []), capture_output=True, timeout=30)
+    assert result.returncode == code, (cmd, result.stderr, result.stdout[:200])
+    if code == 1:
+        assert not result.stdout
+        return
+    doc = json.loads(result.stdout)
+    outcome = doc if get else doc["outcome"]
+    return outcome["problem"]["code"] if code else outcome["value"]
+
+
+def check_client():
+    """Mutate only loopback responses. Never forward an application write."""
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    import threading
+
+    calls = []
+
+    class Relay(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            calls.append(self.path)
+            self.send_response(200)
+            self.send_header("Content-Length", "100")
+            self.send_header("Content-Type", "application/json")
+            self.send_header("BDP-Version", "0.2.3-rc.8.1.1")
+            self.end_headers()
+            self.wfile.write(b"{")
+
+        def do_GET(self):
+            assert self.path.startswith(mount)
+            path = self.path[len(mount):]
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+            conn.request("GET", self.path, headers={"Accept": "application/json",
+                                                    "BDP-Version": "0.2.3-rc.8.1.1"})
+            response = conn.getresponse()
+            data = response.read()
+            conn.close()
+            assert response.status == 200
+            if self.path.startswith(mount + "sys/packages/core/create?") and mode == "pin":
+                row = json.loads(data)
+                row["id"]["rev"] += "x"
+                data = json.dumps(row).encode()
+            if path == "-/operations" and mode == "authority":
+                rows = json.loads(data)
+                rows[0]["body"]["packageAuthority"] = "urn:other"
+                data = json.dumps(rows).encode()
+            if "/-/call" in path:
+                calls.append(self.path)
+                # Deliberately omit the required correlation headers.
+            self.send_response(200)
+            self.send_header("BDP-Version", "0.2.3-rc.8.1.1")
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    with HTTPServer(("127.0.0.1", 0), Relay) as server:
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            base = f"http://127.0.0.1:{server.server_port}{mount}"
+            for mode in ["authority", "pin", "cut", "correlation"]:
+                calls.clear()
+                read = mode == "correlation"
+                cmd = [binary, "--rc811", "--scope", base, "core",
+                       "list" if read else "create", "--installation", directory,
+                       "--extension-sha256", pin]
+                cmd += ["--get"] if read else ["--arguments", '{"type":"Bin","body":{"rack":"X"}}']
+                result = subprocess.run(cmd, capture_output=True, timeout=30)
+                assert result.returncode == 5 and not result.stdout, (mode, result)
+                if mode in ("authority", "pin"):
+                    assert not calls and b"outcome unknown" not in result.stderr
+                    assert b"binding" in result.stderr or b"installation mismatch" in result.stderr
+                else:
+                    assert len(calls) == 1 and b"Call outcome unknown" in result.stderr
+        finally:
+            server.shutdown()
+            thread.join()
+
+
 def exercise():
     assert request("-/capabilities")["intrinsics"]["import"]["atomic"]
     for group in ("types", "operations"):
@@ -73,6 +159,7 @@ def exercise():
     assert len(request("-/list?includeSystem=true")) == 29
     assert len(request("-/list?includeSystem=true&type=PackageDefinition")) == 3
     initial = sql()
+    check_client()
     path = "sys/packages/core/create/-/call"
     assert request(path, {"arguments": {}}, 400)["code"] == "invalid-parameter"
     request(path, status=405)
@@ -83,11 +170,15 @@ def exercise():
                 {"rack": "A", "capacity": 1.5}, {"rack": "A", "extra": True}]:
         assert call("create", dict(create, body=bad), 400) == "validation-failed"
     assert sql() == initial
-    first = call("create", dict(create, body={"rack": "A"}))
+    cli("create", create, True, 1)
+    first = cli("create", dict(create, body={"rack": "A"}))
     assert request("a") == first
     rev = first["id"]["rev"]
     show = "sys/packages/core/show/-/call?target=a"
     assert request(show)["value"] == first
+    for get in (True, False):
+        assert cli("show", {"target": first["id"]}, get) == first
+        assert cli("list", {"limit": 1, "includeSystem": False}, get) == [first]
     request(show + "@missing", status=404)
     listing = "sys/packages/core/list/-/call"
     assert request(listing)["value"] == call("list", {}) == [first]
@@ -107,13 +198,14 @@ def exercise():
     assert request(show, accept="text/markdown").startswith(b"---")
     edit = {"target": {"id": "a"}, "ifRevision": rev,
             "body": {"kind": "merge", "value": {"rack": "B"}}}
-    second = call("update", edit)
+    second = cli("update", edit)
     before = sql()
+    assert cli("update", edit, code=4) == "revision-mismatch"
     assert call("update", edit, 412) == "revision-mismatch"
     delete = {"target": {"id": "a"}, "ifRevision": second["id"]["rev"]}
-    assert call("delete", dict(delete, dryRun=True))["dryRun"]
+    assert cli("delete", dict(delete, dryRun=True))["dryRun"]
     assert sql() == before
-    tomb = call("delete", dict(delete, dryRun=False))["affected"][0]["rev"]
+    tomb = cli("delete", dict(delete, dryRun=False))["affected"][0]["rev"]
     request("a", status=410)
     third = call("update", dict(edit, type="Bin", upsert=True, ifRevision=tomb))
     assert third["createdAt"] == first["createdAt"]
@@ -173,7 +265,7 @@ with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
                         assert request("-/list") == heads and sql() == saved
                         assert request("a?revision=" + first["id"]["rev"]) == first
                         assert request("a?revision=" + tomb)["retired"]
-                        assert call("list", {}) == heads
+                        assert call("list", {}) == cli("list", {}, True) == heads
                 finally:
                     server.terminate()
                     server.wait(timeout=10)

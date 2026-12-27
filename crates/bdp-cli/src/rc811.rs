@@ -7,7 +7,7 @@ use clap::{CommandFactory, Parser, Subcommand};
 #[derive(Parser)]
 #[command(
     name = "bdp --rc811",
-    about = "Experimental RC8.1.1 anonymous JSON reads"
+    about = "Experimental RC8.1.1 anonymous scope access"
 )]
 struct Options {
     #[arg(long)]
@@ -17,6 +17,19 @@ struct Options {
 }
 #[derive(Subcommand)]
 enum Action {
+    /// Invoke an ordinary Core member of an exact local installation.
+    Core {
+        member: String,
+        #[arg(long)]
+        installation: std::path::PathBuf,
+        #[arg(long)]
+        extension_sha256: String,
+        #[arg(long, default_value = "{}")]
+        arguments: String,
+        /// Use GET for round-trippable Show or List arguments only.
+        #[arg(long)]
+        get: bool,
+    },
     /// Experimental loopback reads on a dedicated PG database, no legacy scopes.
     Serve {
         #[arg(long, default_value = "/")]
@@ -78,6 +91,24 @@ pub async fn run() -> Result<()> {
         std::process::exit(if e.use_stderr() { 1 } else { 0 });
     });
     let read = match args.action {
+        Action::Core {
+            member,
+            installation,
+            extension_sha256,
+            arguments,
+            get,
+        } => {
+            let catalog = bdp_cli::workspace::open::documents(&installation, &extension_sha256)?;
+            let plan = rc811::call::Plan::new(catalog, &member, &arguments, get).unwrap_or_else(
+                |reason| {
+                    let _ = Options::command()
+                        .error(clap::error::ErrorKind::InvalidValue, reason)
+                        .print();
+                    std::process::exit(1)
+                },
+            );
+            Read::Installed(Box::new(plan))
+        }
         Action::Serve {
             mount,
             port,
