@@ -70,15 +70,71 @@ def exercise(binary, mount):
               from (values ('a','r1','{"n":900719925474099312345}','create',null),
                            ('a','r2','{"n":false}','update','r1'),
                            ('b','r3','{"n":0}','create',null),
-                           ('b','r4',null,'delete','r3')) as x(id,rev,body,op,prev)""")
+                           ('b','r4',null,'delete','r3'),
+                           ('c','r5','{"n":1}','create',null),
+                           ('d','r6','{"n":2}','create',null)) as x(id,rev,body,op,prev)""")
         assert cli("show", "a@r1")["body"]["n"] == 900719925474099312345
         a = cli("show", "a")
-        assert a["body"]["n"] is False and cli("list", "--limit", "0") == [a]
+        assert a["body"]["n"] is False and cli("list", "--limit", "1") == [a]
         assert cli("show", "b@r3")["body"]["n"] == 0
         assert cli("show", "b@r4")["retired"]
         assert check("b", [version], 410)["retry"] == "after-state-change"
         check("b?revision=missing", [version], 404)
-        assert run("psql", "-XAtc", "select count(*) from resources") == "4"
+        assert run("psql", "-XAtc", "select count(*) from resources") == "6"
+        def get(path, accept=None, status=200):
+            conn = http.client.HTTPConnection(url.hostname, url.port, timeout=5)
+            headers = {} if accept is None else {"Accept": accept}
+            conn.request("GET", prefix_path(path), headers=headers)
+            r = conn.getresponse()
+            data = r.read()
+            conn.close()
+            assert r.status == status, (path, accept, r.status, data)
+            return r.getheader("Content-Type"), data
+
+        def prefix_path(path):
+            if path.startswith(base):
+                path = path[len(base):]
+            return mount + path
+
+        def front(path, accept=None):
+            content, raw = get(path, accept)
+            assert content == "text/markdown" and raw.startswith(b"---\n")
+            fields, body = raw[4:].split(b"\n---\n", 1)
+            return json.loads(fields), body.decode()
+
+        machine = "application/json;bdp=page"
+        for accept in (None, "*/*", "text/markdown"):
+            fields, body = front("", accept)
+            assert fields["$bdp"]["bodyProperty"] == "about" and body == pair["service"]["about"]
+            assert front("-/capabilities", accept)[0] == pair["capabilities"]
+            for index in ("types", "operations"):
+                assert front("-/" + index, accept)[0] == []
+            assert front("-/list", accept)[0]["items"][0] == a
+        assert front("a?revision=r1")[0]["n"] == 900719925474099312345
+        assert front("b?revision=r4")[0]["$bdp"]["body"] is None
+        assert json.loads(get("a", "*/*")[1]) == a
+        assert json.loads(get("a?bdp-format=json", "text/markdown")[1]) == a
+        get("a?bdp-format=", status=400)
+        get("a?bdp-format=sse", status=406)
+        get("a", "application/json;q=0,text/markdown;q=0", 406)
+        get("-/list?bdp-page-size=2", "application/json", 400)
+        get("-/list?bdp-page-size=0", machine, 400)
+        assert json.loads(get("-/types?bdp-page-size=" + "9"*400, machine)[1]) == {"items": []}
+        assert get("-/types", "application/jsonl")[1] == b""
+        lines = get("-/list", "application/jsonl")[1]
+        assert lines.endswith(b"\n") and len(lines.splitlines()) == 3
+        page = cli("list", "--page-size", "1")
+        assert page["items"] == [a] and page["next"].startswith(base + "-/pages/")
+        next_url = page["next"]
+        second = cli("page", next_url)
+        assert second["items"][0]["id"]["id"] == "c"
+        alternate = front(next_url, "text/markdown")[0]
+        assert alternate["items"] == second["items"] and alternate["next"] != second["next"]
+        assert json.loads(get(next_url)[1]) == second
+        assert front(alternate["next"])[0] == cli("page", second["next"])
+        assert cli("page", next_url) == second
+        get(next_url + "?bdp-format=json", status=406)
+        assert front("-/list?bdp-format=markdown&bdp-page-size=1")[0]["next"].endswith("?bdp-format=markdown")
         print(mount, "passed")
     finally:
         server.terminate()
