@@ -17,6 +17,20 @@ struct Options {
 }
 #[derive(Subcommand)]
 enum Action {
+    /// Address an exact ordinary Operation in the fixed installation.
+    Call {
+        path: String,
+        #[arg(long)]
+        installation: std::path::PathBuf,
+        #[arg(long)]
+        extension_sha256: String,
+        #[arg(long)]
+        arg: Vec<String>,
+        #[arg(long)]
+        arg_json: Vec<String>,
+        #[arg(long)]
+        get: bool,
+    },
     /// Invoke an ordinary Core member of an exact local installation.
     Core {
         member: String,
@@ -97,12 +111,53 @@ enum Action {
     },
 }
 
+fn usage(reason: String) -> ! {
+    let _ = Options::command()
+        .error(clap::error::ErrorKind::InvalidValue, reason)
+        .print();
+    std::process::exit(1)
+}
+
+fn arguments(text: &[String], json: &[String]) -> Result<String, String> {
+    let mut fields = Vec::new();
+    for (inputs, typed) in [(text, false), (json, true)] {
+        for input in inputs {
+            let (name, value) = input.split_once('=').ok_or("expected name=value")?;
+            let raw = if typed {
+                serde_json::from_str::<&serde_json::value::RawValue>(value)
+                    .map_err(|_| "invalid --arg-json")?
+                    .get()
+                    .to_owned()
+            } else {
+                serde_json::Value::from(value).to_string()
+            };
+            fields.push(format!("{}:{raw}", serde_json::Value::from(name)));
+        }
+    }
+    // Plan checks duplicate keys recursively before any JSON conversion.
+    Ok(format!("{{{}}}", fields.join(",")))
+}
+
 pub async fn run() -> Result<()> {
     let args = Options::try_parse_from(std::env::args_os().skip(1)).unwrap_or_else(|e| {
         let _ = e.print();
         std::process::exit(if e.use_stderr() { 1 } else { 0 });
     });
     let read = match args.action {
+        Action::Call {
+            path,
+            installation,
+            extension_sha256,
+            arg,
+            arg_json,
+            get,
+        } => {
+            let raw = arguments(&arg, &arg_json).unwrap_or_else(|e| usage(e));
+            let catalog = bdp_cli::workspace::open::documents(&installation, &extension_sha256)?;
+            let plan =
+                rc811::call::Plan::addressed(catalog, path, &raw, get).unwrap_or_else(|e| usage(e));
+            Read::Installed(Box::new(plan))
+        }
         Action::Core {
             member,
             installation,
@@ -111,14 +166,8 @@ pub async fn run() -> Result<()> {
             get,
         } => {
             let catalog = bdp_cli::workspace::open::documents(&installation, &extension_sha256)?;
-            let plan = rc811::call::Plan::new(catalog, &member, &arguments, get).unwrap_or_else(
-                |reason| {
-                    let _ = Options::command()
-                        .error(clap::error::ErrorKind::InvalidValue, reason)
-                        .print();
-                    std::process::exit(1)
-                },
-            );
+            let plan = rc811::call::Plan::new(catalog, &member, &arguments, get)
+                .unwrap_or_else(|e| usage(e));
             Read::Installed(Box::new(plan))
         }
         Action::Serve {

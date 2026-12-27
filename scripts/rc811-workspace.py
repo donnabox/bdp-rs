@@ -209,6 +209,16 @@ def exercise():
     cli("create", create, True, 1)
     first = cli("create", dict(create, body={"rack": "A"}))
     assert request("a") == first
+    invoke = [binary, "--rc811", "--scope", url.geturl(), "call"]
+    trust = ["--installation", directory, "--extension-sha256", pin]
+    address = "sys/packages/core/list"
+    answer = subprocess.check_output(invoke + [address] + trust + ["--arg-json","limit=1"],timeout=20)
+    assert json.loads(answer)["outcome"]["value"] == [first]
+    for args in [["actions/-"], ["actions/a@b"], ["sys/packages/core/invoke"], ["sys/packages/core/export"],
+                 ["sys/packages/core/%6cist"], [address, "--arg-json", "limit=1", "--arg", "limit=1"],
+                 [address, "--arg-json", "limit=1,2"], [address, "--arg-json", "limit=1", "--arg-json", "limit=1"]]:
+        failed = subprocess.run(invoke + args + trust, capture_output=True, timeout=20)
+        assert failed.returncode == 1 and not failed.stdout, failed
     rev = first["id"]["rev"]
     show = "sys/packages/core/show/-/call?target=a"
     assert request(show)["value"] == first
