@@ -246,13 +246,14 @@ pub async fn read(scope: &str, read: Read) -> Result<Answer, String> {
         Read::ListPage(next) => (continuation(&base, next)?, true),
     };
     if let Read::Revisions(id) = &read {
-        return history(&http, url, id).await;
+        return history(&http, &base, url, id).await;
     }
     let answer = get(&http, url, page).await?;
     if answer.status == 200 {
         let value = answer.json()?;
         let valid = |v: &Value| {
-            v["id"]["id"].as_str().is_some_and(|s| id_path(s).is_ok())
+            local_identity(&base, v)
+                && v["id"]["id"].as_str().is_some_and(|s| id_path(s).is_ok())
                 && v["type"].is_string()
                 && v["id"].get("rev").is_none_or(Value::is_string)
                 && v.get("body")
@@ -312,9 +313,19 @@ pub async fn read(scope: &str, read: Read) -> Result<Answer, String> {
     Ok(answer)
 }
 
+fn local_identity(base: &Url, row: &Value) -> bool {
+    let scope = &row["id"]["scope"];
+    scope.is_null() || scope.as_str() == Some(base.as_str())
+}
+
 // Finish one retained walk before exposing any prefix. Restrict links to
 // this exact resource path, mount and origin. Never restart from a lost cut.
-async fn history(http: &reqwest::Client, first: Url, id: &str) -> Result<Answer, String> {
+async fn history(
+    http: &reqwest::Client,
+    base: &Url,
+    first: Url,
+    id: &str,
+) -> Result<Answer, String> {
     use serde_json::value::RawValue;
     let mut url = first.clone();
     let mut seen = std::collections::HashSet::new();
@@ -339,7 +350,8 @@ async fn history(http: &reqwest::Client, first: Url, id: &str) -> Result<Answer,
                 .as_str()
                 .filter(|s| !s.is_empty())
                 .ok_or("missing revision")?;
-            if value["id"]["id"] != id
+            if !local_identity(base, &value)
+                || value["id"]["id"] != id
                 || !pins.insert(rev.to_owned())
                 || !value["type"].is_string()
                 || value
