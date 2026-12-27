@@ -6,7 +6,7 @@ mod media;
 mod revisions;
 use bdp_postgres::PgScope;
 use bdp_protocol::{
-    rc811::VERSION,
+    rc811::{binding::Failure, selector::Selector, VERSION},
     route::rc8::{self, Target},
     wire::WireProblem,
 };
@@ -126,7 +126,7 @@ impl Local {
             Target::Scope("export") => &["history", "bdp-format"],
             Target::Scope("changes") => &["epoch", "after", "limit", "bdp-format"],
             Target::Revisions(_) => &["after", "limit", "bdp-format", "bdp-page-size"],
-            Target::Show(_) => &["revision", "bdp-format", "bdp-page-size"],
+            Target::Show(_) => &["revision", "select", "bdp-format", "bdp-page-size"],
             Target::Scope("list") => &["includeSystem", "limit", "bdp-format", "bdp-page-size"],
             Target::Page(_)
             | Target::Root
@@ -206,6 +206,14 @@ impl Local {
             }
             _ => {}
         }
+        let selector = q
+            .get("select")
+            .map(|s| Selector::parse(s))
+            .transpose()
+            .map_err(|e| match e {
+                Failure::Unsupported => problem(501, "capability-not-supported"),
+                _ => invalid(),
+            })?;
         let cut = self
             .store
             .journal()
@@ -225,10 +233,16 @@ impl Local {
             if r.operation == "delete" && pin.is_none() {
                 return Err(problem(410, "resource-erased"));
             }
+            let text = match selector {
+                Some(s) => s
+                    .project(&r.representation)
+                    .map_err(|_| problem(503, "temporarily-unavailable"))?,
+                None => r.representation,
+            };
             if format == Format::Markdown {
-                return media::show(&r.representation).map(|r| self.linked(r));
+                return media::show(&text).map(|r| self.linked(r));
             }
-            return Ok(self.linked(json(r.representation)));
+            return Ok(self.linked(json(text)));
         }
         let system = match q.get("includeSystem").map(String::as_str) {
             Some("true") => true,
