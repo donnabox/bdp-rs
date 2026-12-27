@@ -50,7 +50,9 @@ impl Local {
             (Arc::new(rows), 0)
         };
         let end = start.saturating_add(limit).min(rows.len());
-        let mut response = self.collection(rows[start..end].to_vec(), format, None, None)?;
+        let mut response = self
+            .collection(rows[start..end].to_vec(), format, None, None)
+            .await?;
         if end < rows.len() {
             let mut positions = self.history.0.lock().unwrap();
             let allocate = || uuid::Uuid::new_v4().to_string();
