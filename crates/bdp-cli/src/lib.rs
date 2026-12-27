@@ -2,3 +2,4 @@
 
 pub mod project;
 mod query;
+pub mod workspace;
