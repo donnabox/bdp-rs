@@ -33,6 +33,18 @@ impl PgScope {
         digest: &str,
         initialize: bool,
     ) -> Result<(), BdpError> {
+        self.bind_catalog(digest, initialize, &[]).await
+    }
+
+    /// Seed a preverified, operator-owned catalog together with the binding.
+    /// Never pass import input here. On reopen the supplied rows must already
+    /// be the complete, immutable system prefix of this dedicated journal.
+    pub async fn bind_catalog(
+        &mut self,
+        digest: &str,
+        initialize: bool,
+        records: &[&serde_json::Value],
+    ) -> Result<(), BdpError> {
         let mismatch = || BdpError::Backend("installation, scope or log identity mismatch".into());
         if digest.len() != 64
             || !digest
@@ -96,12 +108,136 @@ impl PgScope {
         if binding.as_ref().map(|r| r.get::<_, &str>(0)) != Some(digest) {
             return Err(mismatch());
         }
+        let transaction = Uuid::new_v4().to_string();
+        let mut seen = BTreeSet::new();
+        for row in records {
+            let field = |v: &serde_json::Value| {
+                v.as_str()
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .ok_or_else(mismatch)
+            };
+            let id = field(&row["id"]["id"])?;
+            let rev = field(&row["id"]["rev"])?;
+            let kind = field(&row["type"])?;
+            let authority = field(&row["authority"])?;
+            let body = row["body"].to_string();
+            if !id.starts_with("sys/")
+                || !seen.insert(id.clone())
+                || !matches!(kind.as_str(), "Package" | "PackageDefinition")
+                || !row["body"].is_object()
+                || row.as_object().map(|o| o.len()) != Some(4)
+                || row["id"].as_object().map(|o| o.len()) != Some(2)
+            {
+                return Err(mismatch());
+            }
+            if initialize {
+                tx.execute("insert into resources
+                    (scope,id,rev,category,kind,type_id,properties,op,provenance,transaction,created_at)
+                    values ($1,$2,$3,'bead',$4,$5,$6::text::jsonb,'create',
+                    '{\"inception\":\"create\",\"principals\":[]}'::jsonb,$7,now())",
+                    &[name,&id,&rev,&kind,&authority,&body,&transaction]).await.map_err(be)?;
+            }
+        }
+        // Compare in append order. No extra system revisions, no later
+        // substitutions, and no history before the installation transaction.
+        let stored = tx
+            .query(
+                "select id,rev,kind,type_id,properties::text,transaction,
+             (category='bead' and op='create' and prev_rev is null and metadata is null
+              and type_scope is null and created_at=committed_at
+              and provenance='{\"inception\":\"create\",\"principals\":[]}'::jsonb
+              and content_type is null and body_text is null and body_bin is null
+              and not exists (select from resources u where u.scope=$1
+                  and u.id <> 'sys' and u.id not like 'sys/%'
+                  and (u.ordinal <= r.ordinal or u.transaction=r.transaction))),
+             committed_at::text
+             from resources r where scope=$1 and (id='sys' or id like 'sys/%')
+             order by ordinal",
+                &[name],
+            )
+            .await
+            .map_err(be)?;
+        let mut group = None;
+        let mut expected = records.iter();
+        for r in stored {
+            let id: &str = r.get(0);
+            let key = (r.get::<_, String>(5), r.get::<_, String>(7));
+            let row = expected.next().ok_or_else(mismatch)?;
+            let data: serde_json::Value =
+                serde_json::from_str(r.get::<_, Option<&str>>(4).ok_or_else(mismatch)?)
+                    .map_err(|_| mismatch())?;
+            if !r.get::<_, bool>(6)
+                || key.0.is_empty()
+                || group.as_ref().is_some_and(|g| g != &key)
+                || row["id"]["id"] != id
+                || row["id"]["rev"] != r.get::<_, &str>(1)
+                || row["type"] != r.get::<_, &str>(2)
+                || row["authority"] != r.get::<_, Option<&str>>(3).ok_or_else(mismatch)?
+                || row["body"] != data
+            {
+                return Err(mismatch());
+            }
+            group = Some(key);
+        }
+        if expected.len() != 0 {
+            return Err(mismatch());
+        }
+
         tx.commit().await.map_err(be)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn protected_prefix() {
+        use serde_json::json;
+        let mut a = crate::tests::scope().await;
+        let digest = "e".repeat(64);
+        let definition = json!({"id":{"id":"sys/definitions/doc","rev":"immutable"},
+            "type":"PackageDefinition","authority":"urn:model","body":{"document":"x\n"}});
+        let package = json!({"id":{"id":"sys/packages/test","rev":"binding"},
+            "type":"Package","authority":"urn:model","body":{"definition":definition["id"]}});
+        let rows = [&definition, &package];
+        a.bind_catalog(&digest, true, &rows).await.unwrap();
+        let first = a.journal().await.unwrap();
+        assert_eq!(first.revisions.len(), 2);
+        let left = &first.revisions[0];
+        let right = &first.revisions[1];
+        assert_eq!(left.rev, "immutable");
+        assert_eq!(left.transaction, right.transaction);
+        assert!(left.ordinal < right.ordinal);
+        let v: serde_json::Value = serde_json::from_str(&left.representation).unwrap();
+        assert_eq!(v["provenance"]["creation"]["principals"], json!([]));
+        assert_eq!(v["createdAt"], v["provenance"]["committedAt"]);
+        let mut b = crate::tests::reopen(&a).await;
+        b.bind_catalog(&digest, false, &rows).await.unwrap();
+        assert!(b.bind_installation(&digest, false).await.is_err());
+        assert!(
+            b.bind_catalog(&digest, false, &[&definition])
+                .await
+                .is_err()
+        );
+        let mut changed = package.clone();
+        changed["body"]["definition"]["rev"] = json!("other");
+        assert!(
+            b.bind_catalog(&digest, false, &[&definition, &changed])
+                .await
+                .is_err()
+        );
+        assert_eq!(b.journal().await.unwrap().revisions.len(), 2);
+        b.client.execute("update resources set metadata=jsonb_build_object('x',1) where scope=$1 and id='sys/packages/test'", &[&b.scope_name]).await.unwrap();
+        assert!(b.bind_catalog(&digest, false, &rows).await.is_err());
+        let mut c = crate::tests::scope().await;
+        assert!(
+            c.bind_catalog(&digest, true, &[&definition, &definition])
+                .await
+                .is_err()
+        );
+        c.bind_catalog(&digest, true, &rows).await.unwrap();
+    }
+
     #[tokio::test]
     async fn exclusive_writer() {
         let mut a = crate::tests::scope().await;
