@@ -105,7 +105,9 @@ fn delivery(
     use Format::*;
     let unacceptable = || problem(406, "not-acceptable");
     let options: &[Format] = if list {
-        &[Json, Markdown, Lines, Events, Page]
+        // Protocol §3.2. On initial requests only an explicit Page range
+        // can score. Visit it first to win ties without changing defaults.
+        &[Page, Json, Markdown, Lines, Events]
     } else {
         &[Json, Markdown]
     };
@@ -144,6 +146,47 @@ fn delivery(
     }
     winner.ok_or_else(unacceptable)
 }
+#[test]
+fn initial_list_prefers_explicit_page_only_on_equal_or_higher_quality() {
+    use Format::*;
+    for post in [false, true] {
+        let mut h = HeaderMap::new();
+        for (accept, expected) in [
+            ("application/json, application/json;bdp=page", Page),
+            ("application/json;bdp=page, application/json", Page),
+            ("text/markdown, application/json;bdp=page", Page),
+            ("application/json;bdp=page, text/markdown", Page),
+            (
+                "application/json;bdp=page;q=0.8, application/json;q=0.9",
+                Json,
+            ),
+            ("text/markdown;q=0.6, application/json;bdp=page;q=0.6", Page),
+            ("application/json;bdp=page;q=0, */*", Json),
+            ("application/*", Json),
+            ("*/*", Json),
+        ] {
+            h.insert(header::ACCEPT, accept.parse().unwrap());
+            assert_eq!(
+                delivery(&h, true, None, post).ok(),
+                Some(expected),
+                "{accept}"
+            );
+        }
+        h.insert(
+            header::ACCEPT,
+            "application/json, application/json;bdp=page"
+                .parse()
+                .unwrap(),
+        );
+        assert_eq!(delivery(&h, true, Some("json"), post).ok(), Some(Json));
+        h.insert(
+            header::ACCEPT,
+            "application/json;bdp=page;q=0".parse().unwrap(),
+        );
+        assert_eq!(delivery(&h, true, None, post).unwrap_err().status(), 406);
+    }
+}
+
 fn settle(id: &str, get: bool, status: u16, outcome: Value, transaction: Option<String>) -> Answer {
     let mut response = if get {
         let mut answer = json(outcome.to_string());
