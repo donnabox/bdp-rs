@@ -18,7 +18,7 @@ fn correlated(h: &HeaderMap) -> bool {
     })
 }
 
-fn problem(status: u16, v: &Value) -> bool {
+pub(super) fn problem(status: u16, v: &Value) -> bool {
     static SCHEMA: OnceLock<jsonschema::Validator> = OnceLock::new();
     (400..600).contains(&status)
         && v["status"] == status

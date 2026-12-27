@@ -340,6 +340,36 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Peer) as
                     if (sent != [(verb, "moved/list/-/call", "")] or result.returncode != (0 if good else 5)
                             or result.stdout != (wanted if good else b"")):
                         failures.append((prefix, mode, fmt, verb, sent, result.returncode, result.stderr[:120]))
+        for fmt, expected_mime in (("jsonl", "application/jsonl"), ("sse", "text/event-stream")):
+            def frame(doc, failure=False):
+                line = json.dumps(doc).encode()
+                if fmt == "jsonl":
+                    return line + b"\n"
+                return (b"event: failure\n" if failure else b"") + b"data: " + line + b"\n\n"
+
+            marker = "urn:bdp:stream:error"
+            row = frame(dict(id=dict(id="item", rev="r"), type="Doc", body={"$bdp": marker, "n": 2**80}))
+            canceled = {"$bdp": marker, "callId": "c", "cause": "d", "outcome": {"kind": "canceled"}}
+            problem = dict(type="urn:test:fault", code="revision-mismatch", title="Changed",
+                           status=412, retry="after-state-change")
+            fault = frame(dict(canceled, outcome=dict(kind="fault", problem=problem)), True)
+            cases = [(row, 0), (b"", 0), (row + frame(canceled, True), 0), (row + fault, 4),
+                     (row[:-1], 5), (row + row, 5), (fault + row, 5), (fault + fault, 5),
+                     (frame(dict(canceled, outcome=dict(kind="success", value=[])), True), 5)]
+            if fmt == "sse":
+                cases.extend([(frame(canceled), 5), (b"event: failure\n" + row, 5)])
+            for presentation, status in cases:
+                mode = "format-stream"
+                for verb in ("GET", "POST"):
+                    seen = []
+                    argv = ["core", "list", "--output-format", fmt] + (["--get"] if verb == "GET" else [])
+                    result = subprocess.run([sys.argv[1], "--rc811", "--scope", base, *argv,
+                                             "--core-map", path, "--core-map-sha256", sha(data)],
+                                            capture_output=True, timeout=20)
+                    sent = [x for x in seen if x[1].endswith("/-/call")]
+                    if (sent != [(verb, "moved/list/-/call", "")] or result.returncode != status
+                            or result.stdout != (presentation if status != 5 else b"")):
+                        failures.append((prefix, fmt, verb, status, sent, result.returncode, result.stderr[:90]))
         backup = (json.dumps(dict(kind="export-begin", scope=base, cursor="c", history=False)).encode()
                   + b'\n{"id":{"id":"a","rev":"r"},"type":"Bin","body":0}\n{"kind":"export-end","count":1}\n')
         file = pathlib.Path(tmp) / "input"

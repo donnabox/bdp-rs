@@ -27,6 +27,7 @@ pub struct Plan {
 }
 
 mod delivery;
+mod items;
 use delivery::Delivery;
 
 impl Plan {
@@ -35,6 +36,8 @@ impl Plan {
             ("json", _) => Delivery::Json,
             ("markdown", _) => Delivery::Markdown,
             ("page", Member::List) => Delivery::Page,
+            ("jsonl", Member::List) => Delivery::Lines,
+            ("sse", Member::List) => Delivery::Events,
             _ => return Err("unsupported Call format for this target".into()),
         };
         Ok(self)
@@ -321,11 +324,13 @@ impl Plan {
             get: self.query.is_some(),
             versioned: caps["scope"]["revisionModel"] == "versioned",
         };
+        let stream = status == 200 && self.output.is_stream(&headers);
         if headers.get_all("BDP-Version").iter().count() != 1
             || headers["BDP-Version"] != VERSION
-            || !self
-                .output
-                .accepts(&expected, status, &headers, &bytes, caps)
+            || !stream
+                && !self
+                    .output
+                    .accepts(&expected, status, &headers, &bytes, caps)
             || (status == 200
                 && self.member == Member::Delete
                 && self.arguments["dryRun"] == true
@@ -333,9 +338,15 @@ impl Plan {
         {
             return Err(unknown.into());
         }
+        let terminal_fault = if stream {
+            items::check(&expected, &bytes, self.output == Delivery::Events).map_err(|_| unknown)?
+        } else {
+            None
+        };
         Ok(Answer {
             status,
             bytes,
+            terminal_fault,
             links: vec![],
         })
     }

@@ -195,6 +195,7 @@ pub(super) async fn export(
     Ok(super::Answer {
         status: 200,
         bytes,
+        terminal_fault: None,
         links: vec![],
     })
 }

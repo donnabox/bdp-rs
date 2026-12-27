@@ -425,6 +425,13 @@ pub async fn run() -> Result<()> {
     if (lines || markdown || presentation) && answer.status == 200 {
         use std::io::Write;
         std::io::stdout().lock().write_all(&answer.bytes)?;
+        if let Some(status) = answer.terminal_fault {
+            return Err(Faulted {
+                status,
+                message: format!("terminal Call fault ({status})"),
+            }
+            .into());
+        }
         return Ok(());
     }
     let text = String::from_utf8(answer.bytes)?;

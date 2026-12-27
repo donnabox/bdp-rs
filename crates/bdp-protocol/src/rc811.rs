@@ -86,6 +86,8 @@ fn continuation(base: &Url, next: &str) -> Result<Url, String> {
 pub struct Answer {
     pub status: u16,
     pub bytes: Vec<u8>,
+    /// Problem status in a marked terminal Reply. The HTTP status remains 200.
+    pub terminal_fault: Option<u16>,
     links: Vec<String>,
 }
 
@@ -149,6 +151,7 @@ async fn checked(response: reqwest::Response, page: bool) -> Result<Answer, Stri
     Ok(Answer {
         status,
         bytes,
+        terminal_fault: None,
         links,
     })
 }
@@ -278,6 +281,7 @@ async fn read_as(scope: &str, read: Read, markdown: bool) -> Result<Answer, Stri
             };
             return Ok(Answer {
                 status: 200,
+                terminal_fault: None,
                 links: vec![],
                 bytes: serde_json::to_vec(&pair).map_err(|e| e.to_string())?,
             });
@@ -522,6 +526,7 @@ async fn history(
     Ok(Answer {
         status: 200,
         bytes: serde_json::to_vec(&rows).map_err(|e| e.to_string())?,
+        terminal_fault: None,
         links: Vec::new(),
     })
 }
