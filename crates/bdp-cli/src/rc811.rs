@@ -12,6 +12,9 @@ use clap::{CommandFactory, Parser, Subcommand};
 struct Options {
     #[arg(long)]
     scope: String,
+    /// Select an explicitly supported wire representation before dispatch.
+    #[arg(long, global = true)]
+    output_format: Option<String>,
     #[command(subcommand)]
     action: Action,
 }
@@ -139,10 +142,41 @@ fn arguments(text: &[String], json: &[String]) -> Result<String, String> {
 }
 
 pub async fn run() -> Result<()> {
-    let args = Options::try_parse_from(std::env::args_os().skip(1)).unwrap_or_else(|e| {
+    let argv: Vec<_> = std::env::args_os().skip(1).collect();
+    // clap propagates a global value from a subcommand to its parent,
+    // overwriting a previous occurrence on the other side of the path.
+    if argv
+        .iter()
+        .skip(1)
+        .take_while(|a| *a != "--")
+        .filter(|a| {
+            *a == "--output-format" || a.as_encoded_bytes().starts_with(b"--output-format=")
+        })
+        .count()
+        > 1
+    {
+        usage("duplicate --output-format".into())
+    }
+    let args = Options::try_parse_from(argv).unwrap_or_else(|e| {
         let _ = e.print();
         std::process::exit(if e.use_stderr() { 1 } else { 0 });
     });
+    if let Some(requested) = &args.output_format {
+        let available = match &args.action {
+            Action::Serve { .. } => usage("output format is for client commands".into()),
+            Action::Changes { follow: true, .. } => "sse",
+            Action::Changes { .. } if requested == "sse" => "sse",
+            Action::Changes { .. } | Action::Export { .. } => "jsonl",
+            Action::List {
+                page_size: Some(_), ..
+            }
+            | Action::Page { .. } => "page",
+            _ => "json",
+        };
+        if requested != available {
+            usage(format!("this mode requires --output-format {available}"))
+        }
+    }
     let read = match args.action {
         Action::Call {
             path,
@@ -220,7 +254,7 @@ pub async fn run() -> Result<()> {
                     .print()?;
                 std::process::exit(1)
             }
-            if follow {
+            if follow || args.output_format.as_deref() == Some("sse") {
                 Read::Follow(checkpoint, |frame| {
                     use std::io::Write;
                     let mut out = std::io::stdout().lock();

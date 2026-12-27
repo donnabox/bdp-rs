@@ -77,6 +77,17 @@ def exercise(server, mount):
     for name in ("types", "operations"):
         check([name], "-/" + name, [])
     check(["show", "a/one"], "a/one", ROW)
+    for prefix in [True, False]:
+        def formatted(action, fmt):
+            flag = ["--output-format", fmt]
+            return flag + action if prefix else action + flag
+        check(formatted(["show", "a/one"], "json"), "a/one", ROW)
+        check(formatted(["list", "--page-size", "1"], "page"), "-/list?bdp-page-size=1",
+              {"items": [ROW]}, media=PAGE, page=True)
+        check(formatted(["show", "a/one"], "page"), exit_code=1, bootstrap=())
+    check(["--output-format=page", "list", "--output-format=json"], exit_code=1, bootstrap=())
+    check(["list", "--output-mode", "json"], exit_code=1, bootstrap=())
+    check(["--output-format", "json", "list", "--output-format", "json"], exit_code=1, bootstrap=())
     versioned = dict(CAPS, scope=dict(CAPS["scope"], revisionModel="versioned",
                                     idModel="permanent", provenance=True))
     pin = "x+y z@r"
