@@ -125,6 +125,15 @@ def exercise(server, mount):
     system = dict(ROW, id={"id": "sys/a"})
     def front(v):
         return ("---\n" + json.dumps(v) + "\n---\n").encode()
+    for control, prose, code in [
+        ({"bodyOmitted": True}, b"", 5),
+        ({"bodyProperty": "%40~"}, b"  x\r\n---\n ", 0),
+        ({"bodyProperty": "type"}, b"", 0),
+        ({"bodyProperty": "$bdp", "fields": {"$bdp": 1}}, b"", 5),
+    ]:
+        doc = {"$bdp": dict({"id": ROW["id"]}, **control), "type": "Note"}
+        check(["show", "a/one", "--output-format=markdown"], "a/one",
+              front(doc) + prose, code, "text/markdown")
     for row, profile, code in [
         (pinned, CAPS, 5), (ROW, versioned, 5),
         (dict(ROW, id={"id":"a/one","rev":""}), versioned, 5),

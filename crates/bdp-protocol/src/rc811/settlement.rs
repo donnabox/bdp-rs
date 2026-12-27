@@ -113,7 +113,17 @@ impl Expected<'_> {
             } else {
                 PROJECTED.get_or_init(|| compile("ProjectedResource"))
             };
-            let projected = args.get("select").is_some();
+            // A partial descendant can be absent. Selecting the entire
+            // body (also the default) still requires a body in the result.
+            let select = &args["select"];
+            let covers_body = |paths: &Value| {
+                paths
+                    .as_array()
+                    .is_some_and(|paths| paths.iter().any(|p| p == "" || p == "/body"))
+            };
+            let may_omit = self.member.safe()
+                && (covers_body(&select["omit"])
+                    || (select["include"].is_array() && !covers_body(&select["include"])));
             schema.is_valid(r)
                 && local(&r["id"])
                 && match (self.versioned, r["id"].get("rev")) {
@@ -121,9 +131,8 @@ impl Expected<'_> {
                     (true, None) => !write && r["storageClass"] == "intrinsic",
                     _ => true,
                 }
-                && (projected
-                    || r.get("body")
-                        .is_some_and(|body| body.is_null() == (r["retired"] == true)))
+                && r.get("body")
+                    .map_or(may_omit, |body| body.is_null() == (r["retired"] == true))
                 && (r["retired"] != true || self.member == Show && target["rev"].is_string())
         };
         match self.member {

@@ -1,6 +1,6 @@
 //! Local JSON-compatible front matter. Validate structured identity and
 //! bounds without reserializing the displayed bytes or interpreting links.
-use super::{checked, Answer, Url, Value, VERSION};
+use super::{Answer, Url, VERSION, Value, checked};
 use crate::server::operation::unique_names;
 
 pub(super) async fn get(http: &reqwest::Client, url: Url) -> Result<Answer, String> {
@@ -55,16 +55,38 @@ pub(super) fn value(bytes: &[u8], show: bool) -> Result<Value, String> {
         .remove("$bdp")
         .and_then(|v| v.as_object().cloned())
         .ok_or("missing envelope")?;
+    let property = metadata.remove("bodyProperty");
+    // A visible type authority permits a generated summary. Never read it
+    // back as body data. A hidden authority is not evidence of a designation.
+    let typed = metadata.get("authority").is_some_and(Value::is_string);
+    let retired = metadata.get("retired").is_some_and(|v| v == true);
     if metadata.contains_key("type")
-        || metadata.contains_key("bodyOmitted")
-        || metadata.contains_key("bodyProperty")
-        || !prose.is_empty()
+        || metadata.contains_key("projection")
+        || (property.is_none() && !prose.is_empty() && (!typed || retired))
+        || (property.is_some() && metadata.get("authority").is_some_and(Value::is_null))
     {
         return Err("unexpected local Show projection".into());
     }
     metadata.insert("type".into(), fields.remove("type").ok_or("missing type")?);
+    // Keep absence distinct from both an empty object and a null body.
+    // The caller checks whether the requested selector permits absence.
+    if let Some(omitted) = metadata.remove("bodyOmitted") {
+        if omitted != true
+            || property.is_some()
+            || metadata.contains_key("body")
+            || metadata.contains_key("fields")
+            || !fields.is_empty()
+        {
+            return Err("conflicting omitted body".into());
+        }
+        return Ok(Value::Object(metadata));
+    }
     if metadata.contains_key("body") {
-        if !fields.is_empty() || metadata.contains_key("fields") || metadata["body"].is_object() {
+        if property.is_some()
+            || !fields.is_empty()
+            || metadata.contains_key("fields")
+            || metadata["body"].is_object()
+        {
             return Err("conflicting Show fields".into());
         }
     } else {
@@ -75,6 +97,16 @@ pub(super) fn value(bytes: &[u8], show: bool) -> Result<Value, String> {
                 }
                 fields.insert(k.clone(), v.clone());
             }
+        }
+        if let Some(marker) = property {
+            let key = marker
+                .as_str()
+                .filter(|k| crate::route::rc8::name_segment(k))
+                .ok_or("invalid body property")?;
+            if fields.contains_key(key) || retired {
+                return Err("conflicting body property".into());
+            }
+            fields.insert(key.into(), Value::String(prose.into()));
         }
         metadata.insert("body".into(), Value::Object(fields));
     }
@@ -92,10 +124,50 @@ fn projection() {
         serde_json::json!({"a":1,"type":false,"$bdp":null})
     );
     for front in [
-        r#"{"type":"Note","$bdp":{"bodyOmitted":true}}"#,
+        r#"{"type":"Note","$bdp":{"bodyOmitted":false}}"#,
+        r#"{"type":"Note","$bdp":{"bodyOmitted":true,"fields":{}}}"#,
+        r#"{"type":"Note","x":1,"$bdp":{"bodyOmitted":true}}"#,
+        r#"{"type":"Note","x":1,"$bdp":{"bodyProperty":"x"}}"#,
+        r#"{"type":"Note","$bdp":{"bodyProperty":null}}"#,
+        r#"{"type":"Note","$bdp":{"bodyProperty":"@"}}"#,
+        r#"{"type":"Note","$bdp":{"bodyProperty":"x","body":false}}"#,
         r#"{"type":"Note","$bdp":{"id":1,"id":2}}"#,
         r#"{"type":"Note","a":1,"$bdp":{"body":false}}"#,
     ] {
         assert!(value(format!("---\n{front}\n---\n").as_bytes(), true).is_err());
     }
+}
+
+#[test]
+fn literal_projection() {
+    let omitted = value(
+        b"---\n{\"type\":\"Note\",\"$bdp\":{\"bodyOmitted\":true}}\n---\n",
+        true,
+    )
+    .unwrap();
+    assert!(omitted.get("body").is_none());
+    for key in ["%40", "~1", "$bdp", "type"] {
+        for text in ["", "   ", "  first\r\n---\nlast  "] {
+            let doc = serde_json::json!({"type":"Note","$bdp":{"bodyProperty":key}});
+            let row = value(format!("---\n{doc}\n---\n{text}").as_bytes(), true).unwrap();
+            assert_eq!(row["body"], serde_json::json!({(key): text}));
+        }
+    }
+}
+
+#[test]
+fn generated_summary_is_not_data() {
+    let mut doc =
+        serde_json::json!({"type":"Note","title":"actual","$bdp":{"authority":"urn:test"}});
+    let read = |d: &Value| value(format!("---\n{d}\n---\n# Other\n").as_bytes(), true);
+    assert_eq!(
+        read(&doc).unwrap()["body"],
+        serde_json::json!({"title":"actual"})
+    );
+    doc["$bdp"]["retired"] = Value::Bool(true);
+    assert!(read(&doc).is_err());
+    doc["$bdp"] = serde_json::json!({"authority":null});
+    assert!(read(&doc).is_err());
+    doc["$bdp"]["bodyProperty"] = Value::String("text".into());
+    assert!(read(&doc).is_err());
 }
