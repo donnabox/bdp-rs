@@ -1,0 +1,106 @@
+//! JSON POST Call envelope, after method and input media checks and before
+//! negotiation or binding an operation. Protocol §§3.5, 5.2 and 5.3.
+use super::create::compile;
+use crate::server::operation::unique_names;
+use serde::de::{self, MapAccess, Visitor};
+use serde::Deserializer;
+use serde_json::{value::RawValue, Value};
+use std::{collections::BTreeMap, sync::OnceLock};
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Invalid {
+    MalformedRequest,
+    InvalidParameter,
+}
+
+// Check the outer object without collapsing escaped duplicates. Keep
+// metadata separate so a bad key or malformed argument wins in either order.
+struct Fields;
+impl<'de> Visitor<'de> for Fields {
+    type Value = BTreeMap<String, &'de RawValue>;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("a Request object")
+    }
+    fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
+        let mut fields = BTreeMap::new();
+        while let Some((name, value)) = map.next_entry()? {
+            if fields.insert(name, value).is_some() {
+                return Err(de::Error::custom("duplicate Request field"));
+            }
+        }
+        Ok(fields)
+    }
+}
+
+/// Decode one complete Request for the local JSON value profile. Refuse
+/// numbers outside that profile before they could round during conversion.
+pub fn decode(bytes: &[u8]) -> Result<Value, Invalid> {
+    use Invalid::*;
+    static REQUEST: OnceLock<jsonschema::Validator> = OnceLock::new();
+    let mut reader = serde_json::Deserializer::from_slice(bytes);
+    let mut fields = reader
+        .deserialize_map(Fields)
+        .map_err(|_| MalformedRequest)?;
+    reader.end().map_err(|_| MalformedRequest)?;
+    let metadata = fields.remove("metadata");
+    if fields.values().any(|v| !unique_names(v.get().as_bytes())) {
+        return Err(MalformedRequest);
+    }
+    let mut request = Value::Object(Default::default());
+    for (name, raw) in fields {
+        request[name] = serde_json::from_str(raw.get()).map_err(|_| MalformedRequest)?;
+    }
+    if !REQUEST
+        .get_or_init(|| compile("Request"))
+        .is_valid(&request)
+    {
+        return Err(MalformedRequest);
+    }
+    if let Some(raw) = metadata {
+        if !unique_names(raw.get().as_bytes()) {
+            return Err(InvalidParameter);
+        }
+        let value: Value = serde_json::from_str(raw.get()).map_err(|_| InvalidParameter)?;
+        if !value.is_object() {
+            return Err(InvalidParameter);
+        }
+        request["metadata"] = value;
+    }
+    bdp_primitives::reject_inexact_numbers("request", bytes).map_err(|_| InvalidParameter)?;
+    Ok(request)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{decode, Invalid::*};
+    #[test]
+    fn request_precedes_metadata_and_support() {
+        for bad in [
+            r#"{}"#,
+            r#"{"arguments":null}"#,
+            r#"{"arguments":[]}"#,
+            r#"{"arguments":{},"argumen\u0074s":{}}"#,
+            r#"{"metadata":{"m":0,"m":1},"arguments":{"n":0,"\u006e":1}}"#,
+            r#"{"arguments":{},"idempotencyKey":"a.b","metadata":false}"#,
+            r#"{"arguments":{},"calledBy":null}"#,
+            r#"{"arguments":{},"causedBy":false}"#,
+            r#"{"arguments":{},"extra":0}"#,
+            r#"{"arguments":{}}{}"#,
+        ] {
+            assert_eq!(decode(bad.as_bytes()), Err(MalformedRequest), "{bad}");
+        }
+        for bad in [
+            r#"{"arguments":{},"metadata":null}"#,
+            r#"{"arguments":{},"metadata":{"m":0,"\u006d":1}}"#,
+            r#"{"arguments":{"nested":[900719925474099312345]}}"#,
+        ] {
+            assert_eq!(decode(bad.as_bytes()), Err(InvalidParameter), "{bad}");
+        }
+        let ok = r#"{"arguments":{"n":null,"b":false},"metadata":{"x":[1,null]},"causedBy":"p","idempotencyKey":"x_y-1"}"#;
+        assert_eq!(
+            decode(ok.as_bytes()).unwrap(),
+            serde_json::from_str::<serde_json::Value>(ok).unwrap()
+        );
+    }
+}

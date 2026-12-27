@@ -6,6 +6,7 @@ use url::Url;
 pub mod catalog;
 pub mod changes;
 pub mod create;
+pub mod request;
 pub mod transfer;
 
 pub const VERSION: &str = "0.2.3-rc.8.1.1";
