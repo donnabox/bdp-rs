@@ -3,7 +3,7 @@
 //! No authority or schema is obtained from the service under test.
 pub mod leaf;
 pub mod protected;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use serde_yaml::Value as Yaml;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -117,6 +117,11 @@ fn seal(
     body: Value,
 ) -> Value {
     let mut row = json!({"id":{"id":id},"authority":model,"type":kind,"storageClass":"intrinsic","body":body});
+    // Omission means durable. Pin the complete stable template before
+    // adding scope-local installation times and anonymous provenance.
+    if matches!(kind, "Package" | "PackageDefinition") {
+        row.as_object_mut().unwrap().remove("storageClass");
+    }
     if kind == "Operation" {
         let name = &row["body"]["memberName"];
         row["metadata"] = json!({"bdp.cli.paths":[{"words":["core",name],"outside":false}]});

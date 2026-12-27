@@ -3,6 +3,7 @@
 use super::*;
 use bdp_postgres::restore::CurrentRow;
 use bdp_primitives::Timestamp;
+use bdp_protocol::rc811::catalog::protected::{Context, matches_record, protected};
 use bdp_protocol::{
     http::HttpResponse,
     rc811::transfer::{resources, same_state},
@@ -34,10 +35,24 @@ pub async fn restore(
     let input = resources(data).map_err(Error::File)?;
     let invalid = || Error::Record(Before(Failure::Invalid));
     let mut plan = Vec::new();
+    let mut installed = Vec::new();
     for row in &input {
         let id = row["id"]["id"].as_str().ok_or_else(invalid)?;
         if id == "sys" || id.starts_with("sys/") {
-            return Err(invalid());
+            // Authorization precedes conflict policy. Never turn an upload
+            // into an installation, replacement or ordinary leaf write.
+            let forbidden = || Error::Record(Fault(403, "forbidden"));
+            let template = c
+                .points()
+                .get(id)
+                .filter(|t| protected(t))
+                .ok_or_else(forbidden)?;
+            if !matches_record(template, row, Context::Current) {
+                return Err(forbidden());
+            }
+            installed.push((id, template));
+            plan.push(None);
+            continue;
         }
         c.resolve_write(row, false)
             .map_err(|e| Error::Record(resolved(e)))?;
@@ -46,24 +61,43 @@ pub async fn restore(
             time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339)
                 .map_err(|_| invalid())?;
         }
-        plan.push(CurrentRow {
+        plan.push(Some(CurrentRow {
             id: Id(id.to_owned().into()),
             expected: None,
             body: record(c, &row["body"], row.get("metadata")).map_err(Error::Record)?,
             created_at: when.map(|s| Timestamp(s.to_owned().into())),
             source_provenance: row.get("provenance").map(raw),
-        });
+        }));
+    }
+    // Standalone leaf restores remain valid. An installation-bearing
+    // file must supply the complete protected closure, never fragments.
+    if !installed.is_empty()
+        && installed.len() != c.points().values().filter(|r| protected(r)).count()
+    {
+        return Err(invalid());
     }
     let cut = store
         .journal()
         .await
         .map_err(|_| Error::Record(Unavailable))?;
     let heads: BTreeMap<_, _> = cut.revisions.iter().map(|r| (r.id.as_str(), r)).collect();
+    for (id, template) in installed {
+        let failed = || Error::Record(Unavailable);
+        let head = heads.get(id).ok_or_else(failed)?;
+        let actual = serde_json::from_str(&head.representation).map_err(|_| failed())?;
+        if !matches_record(template, &actual, Context::Point) {
+            return Err(failed());
+        }
+    }
     let mut changed = Vec::new();
     let mut conflicts = Vec::new();
     let (mut created, mut updated, mut unchanged, mut skipped) = (0, 0, 0, 0);
     let empty = json!({});
-    for (i, mut candidate) in plan.into_iter().enumerate() {
+    for (i, slot) in plan.into_iter().enumerate() {
+        let Some(mut candidate) = slot else {
+            unchanged += 1;
+            continue;
+        };
         let id = candidate.id.0.as_ref();
         if let Some(head) = heads.get(id) {
             let local: Value = serde_json::from_str(&head.representation)
@@ -86,7 +120,7 @@ pub async fn restore(
                 Policy::Fail => {
                     return Ok(
                         json!({"created":0,"updated":0,"unchanged":0,"skipped":0,"imported":0,"conflicts":conflicts}),
-                    )
+                    );
                 }
                 Policy::Skip => {
                     skipped += 1;

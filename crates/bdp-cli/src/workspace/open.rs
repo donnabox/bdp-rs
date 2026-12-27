@@ -1,6 +1,7 @@
 //! Admission for a dedicated, uncompacted, single-type workspace.
 use super::*;
-use anyhow::{ensure, Result};
+use anyhow::{Result, ensure};
+use bdp_protocol::rc811::catalog::protected::{Context, matches_record, protected};
 use std::{io::Read, path::Path};
 
 /// Local operator inputs only. No document lookup through the service.
@@ -33,13 +34,22 @@ pub fn documents(directory: &Path, digest: &str) -> Result<Installation> {
 pub async fn admit(mut store: PgScope, c: &Installation, initialize: bool) -> Result<PgScope> {
     let storage = |e: BdpError| anyhow::anyhow!("{e:?}");
     store.claim_workspace().await.map_err(storage)?;
+    let records: Vec<_> = c.points().values().filter(|r| protected(r)).collect();
+    ensure!(records.len() == 6, "incomplete installation");
     store
-        .bind_installation(c.fingerprint(), initialize)
+        .bind_catalog(c.fingerprint(), initialize, &records)
         .await
         .map_err(storage)?;
     let cut = store.journal().await.map_err(storage)?;
     for r in cut.revisions {
         let v: Value = serde_json::from_str(&r.representation)?;
+        if let Some(template) = c.points().get(&r.id) {
+            ensure!(
+                r.operation == "create" && matches_record(template, &v, Context::Point),
+                "incompatible protected revision"
+            );
+            continue;
+        }
         ensure!(
             compatible(c, &v, r.operation == "delete"),
             "incompatible workspace revision"

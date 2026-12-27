@@ -134,6 +134,15 @@ def check_client(backup):
                 row = json.loads(data)
                 row["id"]["rev"] += "x"
                 data = json.dumps(row).encode()
+            if path.startswith("sys/packages/core?") and mode in ("closure", "time"):
+                row = json.loads(data)
+                if mode == "closure":
+                    row["body"]["imports"]["model"]["rev"] = "other"
+                else:
+                    changed = "2000-01-01T00:00:00Z"
+                    row["createdAt"] = row["provenance"]["committedAt"] = changed
+                    row["provenance"]["creation"]["committedAt"] = changed
+                data = json.dumps(row).encode()
             if path == "-/operations" and mode == "authority":
                 rows = json.loads(data)
                 rows[0]["body"]["packageAuthority"] = "urn:other"
@@ -155,7 +164,7 @@ def check_client(backup):
             base = f"http://127.0.0.1:{server.server_port}{mount}"
             for mode, read in [(m, r) for m in ("offer-null", "offer-absent", "offer-false")
                                for r in (False, True)] + [
-                                   ("authority", False), ("pin", False),
+                                   ("authority", False), ("pin", False), ("closure", False), ("time", False),
                                    ("cut", False), ("correlation", True)]:
 
                 calls.clear()
@@ -167,7 +176,7 @@ def check_client(backup):
                 assert result.returncode == 5 and not result.stdout, (mode, result)
                 if mode.startswith("offer"):
                     assert not calls and b"Call unavailable" in result.stderr, (mode, calls, result)
-                elif mode in ("authority", "pin"):
+                elif mode in ("authority", "pin", "closure", "time"):
                     assert not calls and b"outcome unknown" not in result.stderr
                     assert b"binding" in result.stderr or b"installation mismatch" in result.stderr
                 else:
@@ -233,6 +242,27 @@ def check_faults(edit, live):
     assert not failures, failures
 
 
+def installation():
+    # Read the actual log, not a filtered List or a reconstructed file.
+    data = request("-/export", accept="application/jsonl")
+    begin, *rows, end = map(json.loads, data.splitlines())
+    protected = [r for r in rows if r["id"]["id"].startswith("sys/")]
+    assert len(protected) == 6 and end["count"] == len(rows), (end, len(protected))
+    events = list(map(json.loads, request("-/changes", accept="application/jsonl").splitlines()))
+    assert begin["changeEpoch"] == events[-1]["epoch"]
+    assert begin["changeOrdinal"] == events[-1]["ordinal"]
+    assert [e["representation"] for e in events[:6]] == protected
+    assert len({e["transaction"] for e in events[:6]}) == 1
+    assert [e["lastInTransaction"] for e in events[:6]] == [False]*5 + [True]
+    for row in protected:
+        id = row["id"]["id"]
+        assert row.get("storageClass", "durable") == "durable"
+        assert request(id) == request(id+"?revision="+row["id"]["rev"]) == row
+        assert request(id+"/-/revisions") == [row]
+        assert row["provenance"]["creation"] == {"principals": [], "committedAt": row["createdAt"]}
+    return events[5]
+
+
 def exercise():
     assert request("-/capabilities")["intrinsics"]["import"]["atomic"]
     for group in ("types", "operations"):
@@ -244,6 +274,7 @@ def exercise():
     assert request("-/list") == []
     assert len(request("-/list?includeSystem=true")) == 29
     assert len(request("-/list?includeSystem=true&type=PackageDefinition")) == 3
+    last = installation()
     initial = sql()
     path = "sys/packages/core/create/-/call"
     assert request(path, {"arguments": {}}, 400)["code"] == "invalid-parameter"
@@ -296,7 +327,7 @@ def exercise():
     assert request(show, accept="text/markdown").startswith(b"---")
     edit = {"target": {"id": "a"}, "ifRevision": rev,
             "body": {"kind": "merge", "value": {"rack": "B"}}}
-    changes = [binary, "--rc811", "--scope", url.geturl(), "changes"]
+    changes = [binary, "--rc811", "--scope", url.geturl(), "changes", "--epoch", last["epoch"], "--after", str(last["ordinal"])]
     import select
     with subprocess.Popen(changes + ["--follow", "--limit", "2", "--output-format", "sse"],
                           stdout=subprocess.PIPE) as reader:
@@ -318,7 +349,7 @@ def exercise():
     assert first_id == f"id: {event['epoch']}:{event['ordinal']}\n".encode()
     assert first_data == b"data: " + events[0] + b"\n"
     assert remaining.splitlines()[1] == b"data: " + events[1]
-    resume = changes + ["--follow", "--epoch", event["epoch"],
+    resume = changes[:5] + ["--follow", "--epoch", event["epoch"],
                         "--after", str(event["ordinal"]), "--limit", "1"]
     assert subprocess.check_output(resume, timeout=10) == remaining
     check_faults(edit, second)
@@ -336,7 +367,12 @@ def exercise():
     assert third["createdAt"] == first["createdAt"]
     data = request("-/export", accept="application/jsonl")
     check_client(data)
-    opener, item, closer = map(json.loads, data.splitlines())
+    opener, item, *protected, closer = map(json.loads, data.splitlines())
+    assert len(protected) == 6 and closer["count"] == 7
+    before = sql()
+    assert restore(data, "--dry-run=true")["unchanged"] == 7
+    assert restore(data)["unchanged"] == 7 and sql() == before
+    closer = dict(closer, count=1)
     assert opener.pop("history") is False and opener["changeEpoch"] and opener["changeOrdinal"]
     assert closer["count"] == 1
     def pack(*rows):
@@ -371,7 +407,80 @@ def exercise():
     after = sql()
     assert restore(replacement)["unchanged"] == 1 and sql() == after
     assert upload(replacement)["unchanged"] == 1 and sql() == after
+    # Top-level source pins are not assigned or compared as embedded pins.
+    import copy
+    pkg = next(r for r in protected if r["id"]["id"] == "sys/packages/core")
+    other = dict(pkg, id=dict(pkg["id"], rev="source-pin"))
+    siblings = [r for r in protected if r is not pkg]
+    def file(*rows):
+        return pack(opener, *rows, dict(closer, count=len(rows)))
+    assert upload(file(other, *siblings))["unchanged"] == 6
+    assert request("sys/packages/core") == pkg
+    for i in range(6):
+        incomplete = protected[:i] + protected[i+1:]
+        assert upload(file(*incomplete), 400)["code"] == "invalid-parameter"
+    duplicate = upload(file(*protected, protected[0]), 400)
+    assert duplicate["code"] == "invalid-parameter" and "7" in duplicate["detail"]
+    different = dict(item, body={"rack": "D"})
+    mixed = file(other, different, *siblings)
+    report = restore(mixed, "--conflict", "skip")
+    assert report["unchanged"] == 6 and report["skipped"] == 1
+    expected = [{"id":{"id":"b"},"ordinal":2,"reason":"different"}]
+    assert report["conflicts"] == expected
+    assert restore(mixed)["conflicts"] == expected
+    preview = restore(mixed, "--conflict", "replace", "--dry-run=true")
+    assert preview["conflicts"] == expected and preview["updated"] == 1
+    fresh = dict(item, id={"id": "fresh"})
+    for path, value in [
+        ("id.id", "sys/packages/unknown"), ("authority", "urn:substituted"),
+        ("body.definition.rev", "other"), ("body.imports.model.rev", "other"),
+        ("body.imports.model.id", "sys/packages/other"), ("body.members.extra", {"id":"x"}),
+        ("metadata", {"unexpected":True}), ("provenance.creation.message", "substituted"),
+        ("provenance.committedAt", "2000-01-01T00:00:00Z"), ("extra", "unrecognized")
+    ]:
+        bad = copy.deepcopy(pkg)
+        keys = path.split(".")
+        dest = bad
+        for key in keys[:-1]:
+            dest = dest[key]
+        dest[keys[-1]] = value
+        for policy in ("fail","skip","replace"):
+            for dry in ("true","false"):
+                content = file(fresh, bad, *siblings)
+                status = 400 if path == "extra" else 403
+                error = request("-/import?conflict="+policy+"&dryRun="+dry,
+                                content, status, mime="application/jsonl")
+                if status == 400:
+                    assert error["code"] == "invalid-parameter"
+                else:
+                    assert error["code"] == "forbidden" and error["retry"] == "after-state-change"
+    assert sql() == after
     return after, first, tomb, request("-/list")
+
+
+def refuse_tampered_reopen():
+    # Only after the last listener has exited, on this script's private
+    # disposable cluster. No endpoint should be published on corruption.
+    def execute(statement):
+        subprocess.run(["psql", "-Xq", "-v", "ON_ERROR_STOP=1", "-c", statement], check=True)
+    execute("create table original as table resources")
+    for mutation in [
+        "delete from resources where id='sys/packages/core'",
+        """insert into resources(scope,id,rev,category,kind,type_id,properties,op,
+           provenance,transaction,created_at)
+           select scope,id,'duplicate',category,kind,type_id,properties,op,
+           provenance,transaction,created_at from original where id='sys/packages/model'""",
+        """update resources set properties=jsonb_set(properties,'{imports,model,rev}',
+           to_jsonb('wrong'::text)) where id='sys/packages/core'""",
+        "update resources set metadata='{}' where id='sys/packages/model'",
+        "update resources set provenance='{}' where id='sys/packages/core'",
+    ]:
+        execute(mutation)
+        before = sql()
+        result = subprocess.run(start, capture_output=True, timeout=10)
+        assert result.returncode and not result.stdout and b"mismatch" in result.stderr, result
+        assert sql() == before
+        execute("delete from resources; insert into resources select * from original")
 
 
 with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
@@ -395,7 +504,9 @@ with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
                     port = url.port
                     if opening:
                         saved, first, tomb, heads = exercise()
+                        last_event = installation()
                     else:
+                        assert installation() == last_event
                         assert request("-/list") == heads and sql() == saved
                         assert request("a?revision=" + first["id"]["rev"]) == first
                         assert request("a?revision=" + tomb)["retired"]
@@ -406,6 +517,7 @@ with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
             if opening:
                 subprocess.run(["pg_ctl", "-D", str(socket / "data"), "-m", "fast", "-w", "restart",
                                 "-l", str(socket / "server.log")], check=True)
+        refuse_tampered_reopen()
     finally:
         subprocess.run(["pg_ctl", "-D", cluster, "-m", "fast", "-w", "stop"], check=True)
 assert not socket.exists()
