@@ -23,10 +23,8 @@ enum Action {
     /// Address an exact ordinary Operation in the fixed installation.
     Call {
         path: String,
-        #[arg(long)]
-        installation: std::path::PathBuf,
-        #[arg(long)]
-        extension_sha256: String,
+        #[command(flatten)]
+        binding: Binding,
         #[arg(long)]
         arg: Vec<String>,
         #[arg(long)]
@@ -37,10 +35,8 @@ enum Action {
     /// Invoke an ordinary Core member of an exact local installation.
     Core {
         member: String,
-        #[arg(long)]
-        installation: std::path::PathBuf,
-        #[arg(long)]
-        extension_sha256: String,
+        #[command(flatten)]
+        binding: Binding,
         #[arg(long, default_value = "{}")]
         arguments: String,
         /// Use GET for round-trippable Show or List arguments only.
@@ -114,6 +110,61 @@ enum Action {
     },
 }
 
+#[derive(clap::Args)]
+struct Binding {
+    #[arg(long, requires = "extension_sha256", conflicts_with = "core_map")]
+    installation: Option<std::path::PathBuf>,
+    #[arg(long, requires = "installation")]
+    extension_sha256: Option<String>,
+    /// Independently approved, scope-specific installation manifest.
+    #[arg(long, requires = "core_map_sha256")]
+    core_map: Option<std::path::PathBuf>,
+    #[arg(long, requires = "core_map")]
+    core_map_sha256: Option<String>,
+}
+
+impl Binding {
+    fn plan(
+        self,
+        scope: &str,
+        operand: String,
+        literal: bool,
+        raw: &str,
+        get: bool,
+    ) -> std::result::Result<rc811::call::Plan, String> {
+        use rc811::{call::Plan, operator::Operator};
+        use std::io::Read as _;
+        if let Some(path) = self.core_map {
+            if !path.symlink_metadata().is_ok_and(|m| m.is_file()) {
+                return Err("expected regular operator file".into());
+            }
+            let mut bytes = Vec::new();
+            std::fs::File::open(path)
+                .and_then(|f| f.take(4 * 1024 * 1024 + 1).read_to_end(&mut bytes))
+                .map_err(|_| "cannot read operator file")?;
+            let map = Operator::load(
+                scope,
+                &bytes,
+                self.core_map_sha256
+                    .as_deref()
+                    .ok_or("missing operator digest")?,
+            )?;
+            return Plan::scoped(map, &operand, literal, raw, get);
+        }
+        let path = self
+            .installation
+            .ok_or("expected installation or core map")?;
+        let pin = self.extension_sha256.ok_or("missing extension digest")?;
+        let catalog =
+            bdp_cli::workspace::open::documents(&path, &pin).map_err(|e| e.to_string())?;
+        if literal {
+            Plan::addressed(catalog, operand, raw, get)
+        } else {
+            Plan::new(catalog, &operand, raw, get)
+        }
+    }
+}
+
 fn usage(reason: String) -> ! {
     let _ = Options::command()
         .error(clap::error::ErrorKind::InvalidValue, reason)
@@ -184,27 +235,25 @@ pub async fn run() -> Result<()> {
     let read = match args.action {
         Action::Call {
             path,
-            installation,
-            extension_sha256,
+            binding,
             arg,
             arg_json,
             get,
         } => {
             let raw = arguments(&arg, &arg_json).unwrap_or_else(|e| usage(e));
-            let catalog = bdp_cli::workspace::open::documents(&installation, &extension_sha256)?;
-            let plan =
-                rc811::call::Plan::addressed(catalog, path, &raw, get).unwrap_or_else(|e| usage(e));
+            let plan = binding
+                .plan(&args.scope, path, true, &raw, get)
+                .unwrap_or_else(|e| usage(e));
             Read::Installed(Box::new(plan))
         }
         Action::Core {
             member,
-            installation,
-            extension_sha256,
+            binding,
             arguments,
             get,
         } => {
-            let catalog = bdp_cli::workspace::open::documents(&installation, &extension_sha256)?;
-            let plan = rc811::call::Plan::new(catalog, &member, &arguments, get)
+            let plan = binding
+                .plan(&args.scope, member, false, &arguments, get)
                 .unwrap_or_else(|e| usage(e));
             Read::Installed(Box::new(plan))
         }

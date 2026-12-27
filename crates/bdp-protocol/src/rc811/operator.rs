@@ -1,5 +1,6 @@
 //! Offline trust input for versioned anonymous development scopes. An operator
 //! attests exact local bytes. Neither the digest nor an ID is learned via HTTP.
+mod verify;
 use super::{VERSION, binding::Member, id_path};
 use crate::server::operation::unique_names;
 use serde::Deserialize;

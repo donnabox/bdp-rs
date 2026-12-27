@@ -1,5 +1,6 @@
 //! Ordinary JSON Calls for the fixed, independently supplied installation.
 //! Never infer authority from a path or fall back to a different operation.
+use super::operator::Operator;
 use super::{
     Answer, JSON, VERSION, binding::Member, catalog::leaf::Installation, get, id_path, request,
     settlement::Expected,
@@ -10,8 +11,13 @@ use serde_json::Value;
 use std::collections::BTreeSet;
 use url::Url;
 
+enum Catalog {
+    Fixed(Box<Installation>),
+    Operator(Box<Operator>),
+}
+
 pub struct Plan {
-    catalog: Installation,
+    catalog: Catalog,
     address: String,
     member: Member,
     arguments: Value,
@@ -45,6 +51,44 @@ impl Plan {
         let member = catalog
             .callable(&address)
             .ok_or("not an ordinary Core operation")?;
+        Self::build(
+            Catalog::Fixed(Box::new(catalog)),
+            address,
+            member,
+            raw,
+            safe_get,
+        )
+    }
+
+    pub fn scoped(
+        map: Operator,
+        operand: &str,
+        literal: bool,
+        raw: &str,
+        safe_get: bool,
+    ) -> Result<Self, String> {
+        let address = if literal {
+            operand.to_owned()
+        } else {
+            map.address(operand)?
+        };
+        let member = map.ordinary(&address)?;
+        Self::build(
+            Catalog::Operator(Box::new(map)),
+            address,
+            member,
+            raw,
+            safe_get,
+        )
+    }
+
+    fn build(
+        catalog: Catalog,
+        address: String,
+        member: Member,
+        raw: &str,
+        safe_get: bool,
+    ) -> Result<Self, String> {
         if !unique_names(raw.as_bytes())
             || !serde_json::from_str::<Value>(raw).is_ok_and(|v| v.is_object())
         {
@@ -93,8 +137,27 @@ impl Plan {
         })
     }
 
-    async fn verify(&self, http: &Client, base: &Url) -> Result<Option<Answer>, String> {
-        let points = self.catalog.points();
+    async fn verify(
+        &self,
+        http: &Client,
+        base: &Url,
+        caps: &Value,
+    ) -> Result<Option<Answer>, String> {
+        let points = match &self.catalog {
+            Catalog::Fixed(c) => c.points(),
+            Catalog::Operator(c) => {
+                return c
+                    .verify(
+                        http,
+                        base,
+                        caps,
+                        self.member,
+                        &self.address,
+                        &self.arguments,
+                    )
+                    .await;
+            }
+        };
         for index in ["types", "operations"] {
             let answer = get(http, base.join(&format!("-/{index}")).unwrap(), false).await?;
             if answer.status != 200 {
@@ -168,7 +231,7 @@ impl Plan {
         self.member
             .validate(base.as_str(), &self.arguments)
             .map_err(|_| "invalid or unsupported arguments")?;
-        if let Some(stop) = self.verify(http, base).await? {
+        if let Some(stop) = self.verify(http, base, caps).await? {
             return Ok(stop);
         }
         let mut url = base
