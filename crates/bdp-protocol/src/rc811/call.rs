@@ -141,6 +141,9 @@ impl Plan {
         base: &Url,
         caps: &Value,
     ) -> Result<Answer, String> {
+        if !caps["intrinsics"]["call"].is_object() {
+            return Err("Call unavailable".into());
+        }
         self.member
             .validate(base.as_str(), &self.arguments)
             .map_err(|_| "invalid or unsupported arguments")?;

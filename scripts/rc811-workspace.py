@@ -105,6 +105,12 @@ def check_client():
             data = response.read()
             conn.close()
             assert response.status == 200
+            if path == "-/capabilities" and mode.startswith("offer"):
+                caps = json.loads(data)
+                caps["intrinsics"].pop("call")
+                if mode != "offer-absent":
+                    caps["intrinsics"]["call"] = None if mode == "offer-null" else False
+                data = json.dumps(caps).encode()
             if self.path.startswith(mount + "sys/packages/core/create?") and mode == "pin":
                 row = json.loads(data)
                 row["id"]["rev"] += "x"
@@ -128,16 +134,21 @@ def check_client():
         thread.start()
         try:
             base = f"http://127.0.0.1:{server.server_port}{mount}"
-            for mode in ["authority", "pin", "cut", "correlation"]:
+            for mode, read in [(m, r) for m in ("offer-null", "offer-absent", "offer-false")
+                               for r in (False, True)] + [
+                                   ("authority", False), ("pin", False),
+                                   ("cut", False), ("correlation", True)]:
+
                 calls.clear()
-                read = mode == "correlation"
                 cmd = [binary, "--rc811", "--scope", base, "core",
                        "list" if read else "create", "--installation", directory,
                        "--extension-sha256", pin]
                 cmd += ["--get"] if read else ["--arguments", '{"type":"Bin","body":{"rack":"X"}}']
                 result = subprocess.run(cmd, capture_output=True, timeout=30)
                 assert result.returncode == 5 and not result.stdout, (mode, result)
-                if mode in ("authority", "pin"):
+                if mode.startswith("offer"):
+                    assert not calls and b"Call unavailable" in result.stderr, (mode, calls, result)
+                elif mode in ("authority", "pin"):
                     assert not calls and b"outcome unknown" not in result.stderr
                     assert b"binding" in result.stderr or b"installation mismatch" in result.stderr
                 else:
