@@ -109,3 +109,42 @@ impl Sink {
         self.record("prepared", Some(id), data);
     }
 }
+
+#[cfg(all(test, unix))]
+#[test]
+fn exclusive_output() {
+    use std::{
+        fs,
+        os::unix::fs::{DirBuilderExt, PermissionsExt, symlink},
+    };
+    let dir = std::env::temp_dir()
+        .canonicalize()
+        .unwrap()
+        .join(uuid::Uuid::new_v4().to_string());
+    fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+    let path = dir.join("events");
+    assert!(Sink::create(Path::new("relative")).is_err());
+    let sink = Sink::create(&path).unwrap();
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    sink.record("accept", None, json!({}));
+    let bytes = fs::read(&path).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()["attempt"],
+        1
+    );
+    let link = dir.join("copy");
+    symlink(&path, &link).unwrap();
+    for file in [&path, &link] {
+        assert!(Sink::create(file).is_err());
+        assert_eq!(fs::read(file).unwrap(), bytes);
+    }
+    let loose = dir.join("shared");
+    fs::create_dir(&loose).unwrap();
+    fs::set_permissions(&loose, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(Sink::create(&loose.join("file")).is_err());
+    drop(sink);
+    fs::remove_dir_all(dir).unwrap();
+}
