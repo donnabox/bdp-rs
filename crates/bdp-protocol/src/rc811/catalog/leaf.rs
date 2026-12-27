@@ -288,6 +288,22 @@ beadTypes:
         let pin = digest(doc.as_bytes());
         let bound = Installation::bind(&model, &core, &doc, &pin).unwrap();
         assert_eq!(bound.points().len(), 29);
+        let callable: Vec<_> = bound
+            .points()
+            .keys()
+            .filter_map(|id| bound.callable(id).map(|m| (id.as_str(), m.safe())))
+            .collect();
+        assert_eq!(
+            callable,
+            [
+                ("sys/packages/core/create", false),
+                ("sys/packages/core/delete", false),
+                ("sys/packages/core/list", true),
+                ("sys/packages/core/show", true),
+                ("sys/packages/core/update", false),
+            ]
+        );
+        assert_eq!(bound.callable("other/show"), None);
         let pkg = &bound.points()["sys/packages/warehouse"]["body"];
         assert_eq!(
             pkg["imports"]["model"],
