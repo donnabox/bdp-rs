@@ -1,6 +1,7 @@
 //! Anonymous loopback development profile for disposable, single-writer PG
 //! stores. No fallback to the ordinary server or saved client configuration.
 mod media;
+mod revisions;
 use bdp_postgres::PgScope;
 use bdp_protocol::{
     rc811::VERSION,
@@ -57,6 +58,7 @@ fn select_version(req: &Request<Incoming>) -> Result<(), Answer> {
 }
 
 struct Local {
+    history: revisions::History,
     windows: media::Windows,
     store: PgScope,
     mount: String,
@@ -113,6 +115,7 @@ impl Local {
             _ => missing(),
         })?;
         let allowed: &[&str] = match &target {
+            Target::Revisions(_) => &["after", "limit", "bdp-format", "bdp-page-size"],
             Target::Show(_) => &["revision", "bdp-format", "bdp-page-size"],
             Target::Scope("list") => &["includeSystem", "limit", "bdp-format", "bdp-page-size"],
             Target::Page(_)
@@ -160,6 +163,7 @@ impl Local {
             None => None,
         };
         match &target {
+            Target::Revisions(id) => return self.revisions(id, &q, format).await,
             Target::Root => {
                 let base = &self.base;
                 let about=format!(
@@ -178,7 +182,7 @@ impl Local {
                     "scope":{"idModel":"permanent","revisionModel":"versioned",
                              "provenance":true,"storageClasses":["durable"]},
                     "pages":{"maxPageSize":100,"minLifetimeSeconds":60},
-                    "intrinsics":{"show":{},"list":{},"types":{},"operations":{}}
+                    "intrinsics":{"revisions":{},"show":{},"list":{},"types":{},"operations":{}}
                 });
                 if format == Format::Markdown {
                     return Ok(self.linked(media::front(&capabilities, "")));
@@ -277,6 +281,7 @@ pub(super) async fn serve(scope: &str, mount: &str, port: u16) -> anyhow::Result
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
     let base = format!("http://{}{mount}", listener.local_addr()?);
     let local = Arc::new(Local {
+        history: Default::default(),
         windows: Default::default(),
         store,
         mount: mount.into(),

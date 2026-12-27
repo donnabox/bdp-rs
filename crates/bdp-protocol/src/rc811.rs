@@ -14,6 +14,7 @@ pub enum Read {
     Scope,
     Types,
     Operations,
+    Revisions(String),
     Show {
         id: String,
         revision: Option<String>,
@@ -65,6 +66,7 @@ fn continuation(base: &Url, next: &str) -> Result<Url, String> {
 pub struct Answer {
     pub status: u16,
     pub bytes: Vec<u8>,
+    links: Vec<String>,
 }
 
 async fn get(http: &reqwest::Client, url: Url, page: bool) -> Result<Answer, String> {
@@ -94,6 +96,11 @@ async fn get(http: &reqwest::Client, url: Url, page: bool) -> Result<Answer, Str
     if status == 200 && (parts.next() != Some(JSON) || parts.any(|x| x == "bdp=page") != page) {
         return Err("unexpected read media".into());
     }
+    let links = headers
+        .get_all("link")
+        .iter()
+        .map(|h| h.to_str().map(str::to_owned).map_err(|_| "invalid Link"))
+        .collect::<Result<_, _>>()?;
     let bytes = response.bytes().await.map_err(|e| e.to_string())?.to_vec();
     if status != 200
         && (!(400..600).contains(&status)
@@ -115,7 +122,11 @@ async fn get(http: &reqwest::Client, url: Url, page: bool) -> Result<Answer, Str
             return Err("invalid Problem".into());
         }
     }
-    Ok(Answer { status, bytes })
+    Ok(Answer {
+        status,
+        bytes,
+        links,
+    })
 }
 
 impl Answer {
@@ -192,8 +203,18 @@ pub async fn read(scope: &str, read: Read) -> Result<Answer, String> {
             };
             return Ok(Answer {
                 status: 200,
+                links: vec![],
                 bytes: serde_json::to_vec(&pair).map_err(|e| e.to_string())?,
             });
+        }
+        Read::Revisions(id) => {
+            if !doc["intrinsics"]["revisions"].is_object() {
+                return Err("history unavailable".into());
+            }
+            (
+                base.join(&format!("{}/-/revisions", id_path(id)?)).unwrap(),
+                false,
+            )
         }
         Read::Types => (base.join("-/types").unwrap(), false),
         Read::Operations => (base.join("-/operations").unwrap(), false),
@@ -224,11 +245,15 @@ pub async fn read(scope: &str, read: Read) -> Result<Answer, String> {
         }
         Read::ListPage(next) => (continuation(&base, next)?, true),
     };
+    if let Read::Revisions(id) = &read {
+        return history(&http, &base, url, id).await;
+    }
     let answer = get(&http, url, page).await?;
     if answer.status == 200 {
         let value = answer.json()?;
         let valid = |v: &Value| {
-            v["id"]["id"].as_str().is_some_and(|s| id_path(s).is_ok())
+            local_identity(&base, v)
+                && v["id"]["id"].as_str().is_some_and(|s| id_path(s).is_ok())
                 && v["type"].is_string()
                 && v["id"].get("rev").is_none_or(Value::is_string)
                 && v.get("body")
@@ -286,4 +311,115 @@ pub async fn read(scope: &str, read: Read) -> Result<Answer, String> {
     }
     // Return original bytes, including integers wider than a machine word.
     Ok(answer)
+}
+
+fn local_identity(base: &Url, row: &Value) -> bool {
+    let scope = &row["id"]["scope"];
+    scope.is_null() || scope.as_str() == Some(base.as_str())
+}
+
+// Finish one retained walk before exposing any prefix. Restrict links to
+// this exact resource path, mount and origin. Never restart from a lost cut.
+async fn history(
+    http: &reqwest::Client,
+    base: &Url,
+    first: Url,
+    id: &str,
+) -> Result<Answer, String> {
+    use serde_json::value::RawValue;
+    let mut url = first.clone();
+    let mut seen = std::collections::HashSet::new();
+    let mut pins = std::collections::HashSet::new();
+    let mut rows = Vec::<Box<RawValue>>::new();
+    loop {
+        if !seen.insert(url.clone()) {
+            return Err("cyclic history link".into());
+        }
+        let answer = get(http, url.clone(), false).await?;
+        if answer.status != 200 {
+            return Ok(answer);
+        }
+        let part: Vec<Box<RawValue>> =
+            serde_json::from_slice(&answer.bytes).map_err(|e| e.to_string())?;
+        if part.is_empty() {
+            return Err("empty revision window".into());
+        }
+        for raw in part {
+            let value: Value = serde_json::from_str(raw.get()).map_err(|e| e.to_string())?;
+            let rev = value["id"]["rev"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or("missing revision")?;
+            if !local_identity(base, &value)
+                || value["id"]["id"] != id
+                || !pins.insert(rev.to_owned())
+                || !value["type"].is_string()
+                || value
+                    .get("body")
+                    .is_none_or(|v| v.is_null() != (value["retired"] == true))
+            {
+                return Err("invalid revision".into());
+            }
+            rows.push(raw);
+        }
+        let mut next = None;
+        for link in answer.links {
+            let (reference, attributes) = link
+                .trim()
+                .strip_prefix('<')
+                .and_then(|s| s.split_once('>'))
+                .ok_or("invalid history link")?;
+            if attributes.contains(',') {
+                return Err("ambiguous history links".into());
+            }
+            let relation = attributes
+                .split(';')
+                .filter_map(|a| a.trim().split_once('='))
+                .find(|(k, _)| k.trim().eq_ignore_ascii_case("rel"))
+                .ok_or("missing link relation")?
+                .1
+                .trim()
+                .trim_matches('"');
+            if !relation
+                .split_ascii_whitespace()
+                .any(|s| s.eq_ignore_ascii_case("next"))
+            {
+                continue;
+            }
+            let dest = url.join(reference).map_err(|e| e.to_string())?;
+            if dest.origin() != first.origin()
+                || dest.path() != first.path()
+                || dest.fragment().is_some()
+                || !dest.username().is_empty()
+                || dest.password().is_some()
+                || !(reference == dest.as_str()
+                    || reference == &dest[url::Position::BeforePath..]
+                    || reference == &dest[url::Position::AfterPath..])
+            {
+                return Err("misdirected history link".into());
+            }
+            let q = crate::route::rc8::scalar_query(
+                dest.query().unwrap_or(""),
+                &["after", "limit"],
+                &crate::route::rc8::Target::Revisions(id.to_string()),
+            )
+            .map_err(|_| "invalid history query")?;
+            if q.get("after").is_none_or(String::is_empty)
+                || q.get("limit")
+                    .is_some_and(|n| n.parse::<u64>().unwrap_or(0) == 0)
+                || next.replace(dest).is_some()
+            {
+                return Err("invalid history position".into());
+            }
+        }
+        match next {
+            Some(dest) => url = dest,
+            None => break,
+        }
+    }
+    Ok(Answer {
+        status: 200,
+        bytes: serde_json::to_vec(&rows).map_err(|e| e.to_string())?,
+        links: Vec::new(),
+    })
 }

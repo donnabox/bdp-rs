@@ -89,7 +89,7 @@ def exercise(binary, mount):
             data = r.read()
             conn.close()
             assert r.status == status, (path, accept, r.status, data)
-            if status == 200 and (path.startswith("-/capabilities") or path.startswith(("a", "b"))):
+            if status == 200 and "/-/revisions" not in path and (path.startswith("-/capabilities") or path.startswith(("a", "b"))):
                 assert r.headers.get_all("Link") == [f'<{base}>; rel="service"']
             return r.getheader("Content-Type"), data
 
@@ -142,6 +142,31 @@ def exercise(binary, mount):
                       "bdp-format=page&%62dp-format=page", "bdp-page-size=2"):
             get(next_url + "?" + query, status=400)
         assert front("-/list?bdp-format=markdown&bdp-page-size=1")[0]["next"].endswith("?bdp-format=markdown")
+        retired = cli("revisions", "b")
+        assert retired == [cli("show", "b@r3"), cli("show", "b@r4")]
+        assert json.loads(get("b/-/revisions")[1]) == retired
+        lines = get("b/-/revisions", "application/jsonl")[1]
+        assert lines.endswith(b"\n") and list(map(json.loads, lines.splitlines())) == retired
+        get("b/-/revisions?limit=0", status=400)
+        get("missing/-/revisions", status=404)
+        conn = http.client.HTTPConnection(url.hostname, url.port, timeout=5)
+        conn.request("GET", mount + "a/-/revisions?limit=1")
+        r = conn.getresponse()
+        assert json.loads(r.read()) == [cli("show", "a@r1")]
+        link, = r.headers.get_all("Link")
+        conn.close()
+        successor = link.removeprefix("<").removesuffix('>; rel="next"')
+        assert successor.startswith(base + "a/-/revisions?after=") and successor.endswith("&limit=1")
+        get(successor.replace("/a/-/", "/b/-/"), status=400)
+        if mount != "/":
+            run("psql", "-X", "-v", "ON_ERROR_STOP=1", "-c", """
+                insert into resources(scope,id,rev,category,kind,properties,op,
+                                      provenance,prev_rev,transaction,created_at)
+                select scope,id,'late',category,kind,'{"n":42}','update',
+                       provenance,rev,'late',created_at from resources where rev='r2'""")
+            assert len(cli("revisions", "a")) == 3
+        for _ in range(2):
+            assert json.loads(get(successor.replace("limit=1", "limit=4"))[1]) == [a]
         print(mount, "passed")
     finally:
         server.terminate()

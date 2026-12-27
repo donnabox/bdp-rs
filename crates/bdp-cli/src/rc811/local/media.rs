@@ -89,6 +89,7 @@ pub(super) fn choose(
     previous: Option<Format>,
 ) -> Result<Format, Answer> {
     let choices: &[Format] = match target {
+        Target::Revisions(_) => &[Json, Lines],
         Target::Show(_) => &[Json, Markdown],
         Target::Scope("list" | "types" | "operations") => &[Page, Markdown, Json, Lines],
         Target::Page(_) if previous == Some(Markdown) => &[Markdown, Page],
@@ -111,7 +112,11 @@ pub(super) fn choose(
             .ok_or_else(unsupported);
     }
     if !headers.contains_key(header::ACCEPT) {
-        return Ok(previous.unwrap_or(Markdown));
+        return Ok(if matches!(target, Target::Revisions(_)) {
+            Json
+        } else {
+            previous.unwrap_or(Markdown)
+        });
     }
     let mut quality = 0.;
     let mut winner = None;

@@ -21,11 +21,13 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.server.trace.append((self.path, self.headers.get_all("BDP-Version"),
                                   self.headers.get_all("Accept")))
-        status, media, version, body = self.server.answers.pop(0)
+        status, media, version, body, *links = self.server.answers.pop(0)
         data = json.dumps(body).encode()
         self.send_response(status)
         self.send_header("Content-Type", media)
         self.send_header("BDP-Version", version)
+        for link in links:
+            self.send_header("Link", link)
         self.send_header("Content-Length", str(len(data)))
         if status == 401:
             self.send_header("WWW-Authenticate", "Bearer")
@@ -74,6 +76,14 @@ def exercise(server, mount):
                                     idModel="permanent", provenance=True))
     pin = "x+y z@r"
     pinned = dict(ROW, id={"id": "a/one", "rev": pin})
+    foreign = "https://other.invalid/store/"
+    for scope, code in [(None, 0), (base, 0), (base + "other/", 5), (foreign, 5), ("uri", 5)]:
+        local = dict(ROW, id=dict(ROW["id"], scope=scope))
+        check(["show", "a/one"], "a/one", local, code)
+        check(["list"], "-/list", [local], code)
+        check(["show", "a/one@" + pin], "a/one?revision=x%2By%20z%40r",
+              dict(pinned, id=dict(pinned["id"], scope=scope)), code,
+              bootstrap=(root, (200, JSON, VERSION, versioned)))
     for value, code in [(pinned, 0), (dict(pinned, retired=True, body=None), 0), (ROW, 5)]:
         check(["show", "a/one@" + pin], "a/one?revision=x%2By%20z%40r", value,
               code, bootstrap=(root, (200, JSON, VERSION, versioned)))
@@ -119,6 +129,39 @@ def exercise(server, mount):
     problem = {"status": 404, "retry": "after-state-change", "title": "Missing",
                "type": "tag:bdp.dev,2026:problem/resource-not-found", "code": "resource-not-found"}
     check(["show", "missing"], "missing", problem, 4, "application/problem+json", 404)
+    history = dict(versioned, intrinsics=dict(CAPS["intrinsics"], revisions={}))
+    first = dict(ROW, id={"id": "a/one", "rev": "before"})
+    last = dict(first, id={"id": "a/one", "rev": "last"}, body=None, retired=True)
+    route = "a/one/-/revisions"
+    step = route + "?after=opaque&limit=1"
+    for initial, link, second, code in [
+        (dict(first, id=dict(first["id"], scope=foreign)), base + step, None, 5),
+        (first, base + step, [dict(ROW, id={"id": "a/one", "rev": "next", "scope": foreign})], 5),
+        (dict(first, id=dict(first["id"], scope=None)), base + step,
+         [dict(last, id=dict(last["id"], scope=None))], 0),
+    ] + [(first, *case) for case in [
+        (base + step, [last], 0), (mount + "/" + step, [first], 5),
+        ("?after=opaque&limit=1", problem, 4),
+        (base + "b/-/revisions?after=x", None, 5),
+        (base + route + "?limit=1", None, 5),
+        ("http://127.0.0.1:1/" + step, None, 5)
+    ]]:
+        server.trace = []
+        server.answers = [root, (200, JSON, VERSION, history),
+                          (200, JSON, VERSION, [initial], f'<{link}>; rel="next"')]
+        paths = ["", "-/capabilities", route]
+        if second is not None:
+            paths.append(step)
+            server.answers.append((404, "application/problem+json", VERSION, problem)
+                                  if second == problem else (200, JSON, VERSION, second))
+        run = subprocess.run([sys.argv[1], "--rc811", "--scope", base,
+                              "revisions", "a/one"], capture_output=True, timeout=10)
+        assert run.returncode == code and not server.answers, (link, run, server.trace)
+        assert [v[0] for v in server.trace] == [mount + "/" + x for x in paths]
+        if code == 5:
+            assert not run.stdout
+        else:
+            assert json.loads(run.stdout) == (problem if code else [initial, *second])
     print(base, "passed")
 
 
