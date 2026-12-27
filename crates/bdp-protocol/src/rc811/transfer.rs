@@ -81,26 +81,56 @@ pub fn current_lines(body: &[u8]) -> Result<Vec<&[u8]>, HttpResponse> {
 // A complete single-response file cannot also have a successor. Keep
 // unrelated links independent. Never follow a server-supplied URL here.
 fn final_links(field: &str) -> bool {
-    field.split(',').all(|part| {
-        let Some((_, params)) = part
-            .trim()
-            .strip_prefix('<')
-            .and_then(|s| s.split_once('>'))
-        else {
+    let mut rest = field.trim();
+    loop {
+        let Some((_, params)) = rest.strip_prefix('<').and_then(|s| s.split_once('>')) else {
             return false;
         };
-        params.split(';').all(|p| {
-            let Some((name, value)) = p.split_once('=') else {
-                return p.trim().is_empty();
-            };
-            !name.trim().eq_ignore_ascii_case("rel")
-                || !value
-                    .trim()
-                    .trim_matches('"')
-                    .split_ascii_whitespace()
-                    .any(|r| r.eq_ignore_ascii_case("next"))
-        })
-    })
+        rest = params.trim_start();
+        while let Some(param) = rest.strip_prefix(';') {
+            // Delimiters inside a quoted title do not start another parameter
+            // or another link. Consume quoted pairs before looking for a close.
+            let mut quoted = false;
+            let mut chars = param.char_indices();
+            let mut end = param.len();
+            while let Some((i, c)) = chars.next() {
+                match c {
+                    '\\' if quoted => {
+                        chars.next();
+                    }
+                    '"' => quoted = !quoted,
+                    ',' | ';' if !quoted => {
+                        end = i;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            if quoted {
+                return false;
+            }
+            let (attr, tail) = param.split_at(end);
+            rest = tail.trim_start();
+            let (key, value) = attr.split_once('=').unwrap_or((attr, ""));
+            if key.trim().eq_ignore_ascii_case("rel") {
+                let value = value.trim().trim_matches('"').replace('\\', "");
+                if value.is_empty()
+                    || value
+                        .split_ascii_whitespace()
+                        .any(|s| s.eq_ignore_ascii_case("next"))
+                {
+                    return false;
+                }
+            }
+        }
+        if rest.is_empty() {
+            return true;
+        }
+        let Some(next) = rest.strip_prefix(',') else {
+            return false;
+        };
+        rest = next.trim_start();
+    }
 }
 
 pub(super) async fn export(
@@ -146,14 +176,15 @@ pub(super) async fn export(
     for record in records {
         let row: Value = serde_json::from_slice(record).map_err(|e| e.to_string())?;
         let id = &row["id"];
+        let valid_revision = if versioned {
+            id["rev"].as_str().is_some_and(|r| !r.is_empty())
+        } else {
+            id.get("rev").is_none()
+        };
         if !RESOURCE.get_or_init(|| compile("Resource")).is_valid(&row)
             || !super::local_identity(base, id)
             || super::id_path(id["id"].as_str().ok_or("missing backup ID")?).is_err()
-            || if versioned {
-                !id["rev"].as_str().is_some_and(|r| !r.is_empty())
-            } else {
-                id.get("rev").is_some()
-            }
+            || !valid_revision
             || row["body"].is_null()
             || row["retired"] == true
             || row["current"] == false
