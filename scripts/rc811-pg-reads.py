@@ -57,7 +57,7 @@ def exercise(binary, mount):
         check("http://example.org/", [version], 400, prefix="", hosts=[url.netloc])
         check("", [version, version], 400)
         check("-/list?limit=1&limit=1", [version], 400)
-        assert pair["capabilities"]["intrinsics"]["changes"] == {"sse": False}
+        assert pair["capabilities"]["intrinsics"]["changes"] == {"sse": True}
         epoch = run("psql", "-XAtc", "select epoch from bdp_change_epochs where scope='rc811-local'")
 
         def feed(query="", status=200):
@@ -76,10 +76,37 @@ def exercise(binary, mount):
             assert not data or data.endswith(b"\n")
             return [json.loads(line) for line in data.splitlines()]
 
+        def follow(query, last=(), status=200):
+            conn = http.client.HTTPConnection(url.hostname, url.port, timeout=5)
+            conn.putrequest("GET", mount + "-/changes" + query)
+            conn.putheader("Accept", "text/event-stream")
+            for value in last:
+                conn.putheader("Last-Event-ID", value)
+            conn.endheaders()
+            r = conn.getresponse()
+            assert r.status == status, (query, r.status)
+            if status == 200:
+                assert r.headers.get_all("BDP-Change-Epoch") == [epoch]
+                assert r.getheader("Content-Type") == "text/event-stream"
+                return r
+            assert json.loads(r.read())["code"] == ("cursor-expired" if status == 410 else "invalid-parameter")
+            conn.close()
+
+        def delivered(r):
+            data = r.read()
+            assert data.endswith(b"\n\n")
+            for pair in data[:-2].split(b"\n\n"):
+                key, payload = pair.split(b"\n")
+                assert payload.startswith(b"data: ")
+                value = json.loads(payload[6:])
+                assert key == f'id: {epoch}:{value["ordinal"]}'.encode()
+                yield value
+
         if mount != "/":
             check("-/list", [version], 404, "/")
         else:
             assert cli("list") == [] and feed() == []
+            pending = follow("?limit=1")
             feed("?after=1&epoch=" + epoch, 400)
             # SQL fixtures only. No write API is involved.
             run("psql", "-X", "-v", "ON_ERROR_STOP=1", "-c", """
@@ -115,6 +142,14 @@ def exercise(binary, mount):
         assert feed("?limit=5&after=0") == events[:5]
         for i, row in enumerate(events):
             assert feed(f'?epoch={epoch}&after={row["ordinal"]}') == events[i+1:]
+        if mount == "/":
+            assert list(delivered(pending)) == events[:1]
+        assert list(delivered(follow("?limit=2"))) == events[:2]
+        assert list(delivered(follow("?epoch=wrong&after=999999&limit=1",
+                                     [f"{epoch}:{positions[-2]}"]))) == events[-1:]
+        for invalid_ids in (["x"], [":1"], [epoch+":-1"], [epoch+":1:2"], [epoch+":0"]*2):
+            follow("?limit=1", invalid_ids, 400)
+        follow("?limit=1", ["stale:0"], 410)
         for bad in ("after=1", "after=-1", "limit=0", "limit=1.2", "epoch=a.b", "epoch="+"e"*129,
                     "after=0&after=0", "epoch="+epoch+"&after=999999"):
             feed("?"+bad, 400)
@@ -209,8 +244,20 @@ def exercise(binary, mount):
             checkpoint = f'?epoch={epoch}&after={positions[-1]}'
             later, = feed(checkpoint)
             assert later["subject"]["rev"] == "late"
+            unpinned = follow("?limit=8")
+            for event in [*events, later]:
+                assert unpinned.readline() == f'id: {epoch}:{event["ordinal"]}\n'.encode()
+                assert json.loads(unpinned.readline().removeprefix(b"data: ")) == event
+                assert unpinned.readline() == b"\n"
+            pending = follow(f'?epoch={epoch}&after={later["ordinal"]}&limit=1')
             run("psql", "-X", "-v", "ON_ERROR_STOP=1", "-c",
                 "update bdp_change_epochs set epoch='replacement' where scope='rc811-local'")
+            for stream in (unpinned, pending):
+                try:
+                    stream.read()
+                    raise AssertionError("clean stream end after log replacement")
+                except http.client.IncompleteRead as error:
+                    assert not error.partial
             feed(checkpoint, 410)
             epoch = "replacement"
             assert feed("?after=0")[0]["epoch"] == epoch

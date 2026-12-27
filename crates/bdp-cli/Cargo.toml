@@ -19,6 +19,7 @@ name = "bdp_cli"
 path = "src/lib.rs"
 
 [dependencies]
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 http-body-util = "0.1.5"
 hyper = { version = "1.13.0", default-features = false, features = ["server", "http1"] }
 hyper-util = { version = "0.1.21", default-features = false, features = ["tokio"] }
