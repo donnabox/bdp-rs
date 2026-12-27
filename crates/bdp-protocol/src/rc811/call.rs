@@ -1,8 +1,8 @@
 //! Ordinary JSON Calls for the fixed, independently supplied installation.
 //! Never infer authority from a path or fall back to a different operation.
 use super::{
-    binding::Member, catalog::leaf::Installation, get, id_path, request, settlement::Expected,
-    Answer, JSON, VERSION,
+    Answer, JSON, VERSION, binding::Member, catalog::leaf::Installation, get, id_path, request,
+    settlement::Expected,
 };
 use crate::server::operation::unique_names;
 use reqwest::Client;
@@ -51,9 +51,9 @@ impl Plan {
             return Err("expected a single arguments object with unique names".into());
         }
         let body = format!(r#"{{"arguments":{raw},"outputFormat":"json"}}"#);
-        let arguments = request::decode(body.as_bytes()).map_err(|_| "invalid Core request")?
-            ["arguments"]
-            .take();
+        let arguments =
+            request::decode(body.as_bytes()).map_err(|_| "invalid Core request")?["arguments"]
+                .take();
         let query = if safe_get {
             let mut form = url::form_urlencoded::Serializer::new(String::new());
             match member {
@@ -123,6 +123,8 @@ impl Plan {
                 return Err(format!("incomplete {index}"));
             }
         }
+        use super::catalog::protected::{Context, matches_record, protected};
+        let mut installed_at = None;
         for (id, row) in points {
             let mut url = base.join(&id_path(id)?).map_err(|e| e.to_string())?;
             for pinned in [false, true] {
@@ -138,7 +140,15 @@ impl Plan {
                 if answer.status != 200 {
                     return Ok(Some(answer));
                 }
-                if !unique_names(&answer.bytes) || &answer.json()? != row {
+                let value = answer.json()?;
+                let matches = if protected(row) {
+                    matches_record(row, &value, Context::Point)
+                        && installed_at.get_or_insert_with(|| value["createdAt"].clone())
+                            == &value["createdAt"]
+                } else {
+                    &value == row
+                };
+                if !unique_names(&answer.bytes) || !matches {
                     return Err(format!("installation mismatch at {id}"));
                 }
             }

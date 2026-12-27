@@ -3,6 +3,9 @@
 //! supply installed descriptors.
 use super::*;
 use bdp_postgres::history::Journal;
+use bdp_protocol::rc811::catalog::protected::protected;
+#[cfg(test)]
+use bdp_protocol::rc811::catalog::protected::{Context, matches_record};
 use bdp_protocol::rc811::{predicates::Predicates, selector::Selector};
 use std::collections::BTreeMap;
 
@@ -31,7 +34,7 @@ impl View<'_> {
             return Err(Invalid);
         }
         if let Some(c) = self.catalog {
-            if let Some(row) = c.points().get(id) {
+            if let Some(row) = c.points().get(id).filter(|r| !protected(r)) {
                 if pin.is_some_and(|p| row["id"]["rev"] != p) {
                     return Err(Missing);
                 }
@@ -75,6 +78,12 @@ impl View<'_> {
         if system {
             if let Some(c) = self.catalog {
                 for (id, v) in c.points() {
+                    if protected(v) {
+                        if !heads.contains_key(id) {
+                            return Err(ReadError::Unavailable);
+                        }
+                        continue;
+                    }
                     if heads.insert(id.clone(), v.to_string()).is_some() {
                         return Err(ReadError::Unavailable);
                     }
@@ -121,9 +130,18 @@ mod tests {
         assert!(view().await.list(false, 0, &empty).unwrap().is_empty());
         let v = view().await;
         for (id, row) in c.points() {
-            assert_eq!(v.show(id, None, None).unwrap(), row.to_string());
+            let whole = v.show(id, None, None).unwrap();
+            if protected(row) {
+                assert!(matches_record(
+                    row,
+                    &serde_json::from_str(&whole).unwrap(),
+                    Context::Point
+                ));
+            } else {
+                assert_eq!(whole, row.to_string());
+            }
             let pin = row["id"]["rev"].as_str().unwrap();
-            assert_eq!(v.show(id, Some(pin), None).unwrap(), row.to_string());
+            assert_eq!(v.show(id, Some(pin), None).unwrap(), whole);
             assert_eq!(v.show(id, Some("wrong"), None), Err(ReadError::Missing));
         }
         let filter = BTreeMap::from([("type".into(), "model/PackageDefinition".into())]);
