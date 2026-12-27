@@ -241,6 +241,9 @@ impl Local {
     }
     async fn read(&self, req: Request<Incoming>) -> Result<Answer, Answer> {
         let target = self.route(&req)?;
+        if matches!(target, Target::Scope("import")) && req.method() == hyper::Method::POST {
+            return self.import(req).await;
+        }
         if let Some(c) = &self.catalog {
             if c.graph_only()
                 && !self.graph_writes
@@ -250,11 +253,12 @@ impl Local {
             }
             match target {
                 Target::Call(id) => return self.call(c, &id, req).await,
-                Target::Scope("import") => return self.import(c, req).await,
+                Target::Scope("import") => return Err(api::method("POST")),
                 _ => {}
             }
         }
         let allowed: &[&str] = match &target {
+            Target::ImportSegment(_) => return Err(api::decline_segment(&req)),
             Target::Scope("export") => &["history", "bdp-format"],
             Target::Scope("changes") => &["epoch", "after", "limit", "bdp-format"],
             Target::Revisions(_) => &["after", "limit", "bdp-format", "bdp-page-size"],
@@ -279,6 +283,7 @@ impl Local {
                 .insert(header::ALLOW, header::HeaderValue::from_static("GET"));
             return Err(p);
         }
+        api::import_key(req.headers(), false)?;
         read_metadata(req.headers(), false)?;
         let raw = req.uri().query().unwrap_or_default();
         if let Target::Page(token) = target {
