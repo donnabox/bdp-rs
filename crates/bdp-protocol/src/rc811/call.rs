@@ -22,10 +22,24 @@ pub struct Plan {
     member: Member,
     arguments: Value,
     query: Option<String>,
-    body: String,
+    raw: String,
+    output: Delivery,
 }
 
+mod delivery;
+use delivery::Delivery;
+
 impl Plan {
+    pub fn output(mut self, format: &str) -> Result<Self, String> {
+        self.output = match (format, self.member) {
+            ("json", _) => Delivery::Json,
+            ("markdown", _) => Delivery::Markdown,
+            ("page", Member::List) => Delivery::Page,
+            _ => return Err("unsupported Call format for this target".into()),
+        };
+        Ok(self)
+    }
+
     pub fn new(
         catalog: Installation,
         name: &str,
@@ -133,7 +147,8 @@ impl Plan {
             member,
             arguments,
             query,
-            body,
+            raw: raw.to_owned(),
+            output: Delivery::Json,
         })
     }
 
@@ -283,14 +298,16 @@ impl Plan {
             }
             http.get(url)
         } else {
-            http.post(url)
-                .header("Content-Type", JSON)
-                .body(self.body.clone())
+            http.post(url).header("Content-Type", JSON).body(format!(
+                r#"{{"arguments":{},"outputFormat":"{}"}}"#,
+                self.raw,
+                self.output.name()
+            ))
         };
         let unknown = "Call outcome unknown";
         let response = builder
             .header("BDP-Version", VERSION)
-            .header("Accept", JSON)
+            .header("Accept", self.output.mime())
             .send()
             .await
             .map_err(|_| unknown)?;
@@ -306,11 +323,13 @@ impl Plan {
         };
         if headers.get_all("BDP-Version").iter().count() != 1
             || headers["BDP-Version"] != VERSION
-            || !expected.accepts(status, &headers, &bytes)
+            || !self
+                .output
+                .accepts(&expected, status, &headers, &bytes, caps)
             || (status == 200
                 && self.member == Member::Delete
                 && self.arguments["dryRun"] == true
-                && matches!(&self.catalog,Catalog::Operator(map) if !map.preview_matches(&self.address,&bytes)))
+                && matches!(&self.catalog,Catalog::Operator(map) if !self.output.preview_matches(map,&self.address,&bytes)))
         {
             return Err(unknown.into());
         }

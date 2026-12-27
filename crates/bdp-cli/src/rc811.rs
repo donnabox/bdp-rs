@@ -248,6 +248,8 @@ pub async fn run() -> Result<()> {
                 "markdown"
             }
             Action::Core { member, .. } if member == "export" => "jsonl",
+            Action::Core { member, .. } if member == "import" => "json",
+            Action::Call { .. } | Action::Core { .. } => requested,
             Action::Serve { .. } => usage("output format is for client commands".into()),
             Action::Changes { follow: true, .. } => "sse",
             Action::Changes { .. } if requested == "sse" => "sse",
@@ -398,6 +400,14 @@ pub async fn run() -> Result<()> {
         },
         Action::Page { next } => Read::ListPage(next),
     };
+    let (read, presentation) = match read {
+        Read::Installed(plan) => {
+            let requested = args.output_format.as_deref().unwrap_or("json");
+            let plan = plan.output(requested).unwrap_or_else(|e| usage(e));
+            (Read::Installed(Box::new(plan)), requested != "json")
+        }
+        other => (other, false),
+    };
     let scope = args.scope;
     let lines = matches!(
         read,
@@ -406,13 +416,13 @@ pub async fn run() -> Result<()> {
             | Read::Export { .. }
             | Read::Backup(_, Backup::Export { .. })
     );
-    let answer = if markdown {
+    let answer = if markdown && !presentation {
         rc811::read_markdown(&scope, read).await
     } else {
         rc811::read(&scope, read).await
     }
     .map_err(anyhow::Error::msg)?;
-    if (lines || markdown) && answer.status == 200 {
+    if (lines || markdown || presentation) && answer.status == 200 {
         use std::io::Write;
         std::io::stdout().lock().write_all(&answer.bytes)?;
         return Ok(());

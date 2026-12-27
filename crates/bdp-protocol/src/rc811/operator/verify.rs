@@ -134,9 +134,12 @@ impl Operator {
             return false;
         };
         let outcome = &reply["outcome"];
-        outcome["kind"] != "success"
-            || (outcome["value"].get("affectedToken").is_some()
-                == (self.points[address]["body"]["limits"]["ifAffected"] == true))
+        outcome["kind"] != "success" || self.preview_token(address, &outcome["value"])
+    }
+
+    pub(crate) fn preview_token(&self, address: &str, value: &Value) -> bool {
+        value.get("affectedToken").is_some()
+            == (self.points[address]["body"]["limits"]["ifAffected"] == true)
     }
 
     pub(crate) async fn verify(
