@@ -97,6 +97,11 @@ fn operation(name: &str, decl: &Yaml, defs: &Value) -> Value {
     if decl["idempotent"] == true {
         body["idempotent"] = json!(true);
     }
+    // Core write-atomic. The installed workspace plans and validates these
+    // three writes under its transaction lock before acknowledging commit.
+    if matches!(name, "create" | "update" | "delete") {
+        body["atomic"] = json!(true);
+    }
     // The development profile only supports exact revision guards.
     let limits = match name {
         "list" => json!({"conditions":[],"sort":false,"selector":false,"maxLimit":1000}),
@@ -224,6 +229,9 @@ mod tests {
         assert!(fixed(&format!(" {model}"), &core).is_err());
         let rows = fixed(&model, &core).unwrap();
         assert_eq!(rows.len(), 26);
+        for name in ["create", "update", "delete"] {
+            assert_eq!(rows[&format!("sys/packages/core/{name}")]["body"]["atomic"], true);
+        }
         let contract: Value = serde_json::from_str(include_str!("contract.json")).unwrap();
         for (path, row) in &rows {
             assert_eq!(row["id"]["id"], *path);

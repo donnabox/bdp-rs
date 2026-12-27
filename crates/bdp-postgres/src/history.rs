@@ -16,7 +16,69 @@ pub struct Journal {
     pub revisions: Vec<Revision>,
 }
 
+/// A preview never hands the adapter a write.
+pub enum Decision<R> {
+    Preview(R),
+    Apply(Write),
+}
+
 impl PgScope {
+    /// One ordinary workspace mutation. Acquire the scope lock before reading
+    /// state so a waiting planner observes the preceding commit. All writers
+    /// to this dedicated database must use the same transaction lock.
+    /// Validate the exact revision and prepare the receipt before committing.
+    /// A failed planner, renderer or canceled task drops the transaction.
+    pub async fn write_one<R, E: From<BdpError>>(
+        &self,
+        plan: impl FnOnce(&Journal) -> Result<Decision<R>, E>,
+        render: impl FnOnce(&Revision, Option<String>) -> Result<R, E>,
+    ) -> Result<R, E> {
+        let mut writer = self
+            .writer
+            .as_ref()
+            .ok_or_else(|| BdpError::Backend("no writer".into()))?
+            .lock()
+            .await;
+        let tx = writer.transaction().await.map_err(be)?;
+        tx.query_one(
+            "select pg_advisory_xact_lock(hashtextextended($1, 623))",
+            &[&self.scope_name],
+        )
+        .await
+        .map_err(be)?;
+        let mut scoped = PgScope {
+            common: self.common,
+            importing: false,
+            changed: false,
+            client: tx,
+            scope_name: self.scope_name.clone(),
+            writer: None,
+        };
+        let write = match plan(&scoped.journal().await?)? {
+            Decision::Preview(result) => {
+                scoped.client.rollback().await.map_err(be)?;
+                return Ok(result);
+            }
+            Decision::Apply(w) => w,
+        };
+        let txn = Uuid::new_v4().to_string();
+        let saved = scoped.apply_one(&write, &txn, EdgeMode::Native).await?;
+        let missing = || BdpError::Backend("missing staged revision".into());
+        let pin = saved.rev.ok_or_else(missing)?;
+        let after = scoped.journal().await?;
+        let row = after
+            .revisions
+            .iter()
+            .rev()
+            .find(|r| r.id == saved.id.0.as_ref() && r.rev == pin.0.as_ref())
+            .ok_or_else(missing)?;
+        let result = render(row, scoped.changed.then_some(txn))?;
+        scoped.client.commit().await.map_err(be)?;
+        Ok(result)
+    }
+}
+
+impl<C: tokio_postgres::GenericClient + Sync> PgScope<C> {
     /// One MVCC cut including the log identity on an empty scope. This profile
     /// has no Call frames or foreign type scopes. Fail closed on mixed logs.
     pub async fn journal(&self) -> Result<Journal, BdpError> {
