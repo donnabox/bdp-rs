@@ -56,6 +56,34 @@ fn exact<'a>(
     Ok(r)
 }
 
+const MODEL_TYPES: [&str; 9] = [
+    "Bead",
+    "PackageMember",
+    "Type",
+    "GraphType",
+    "BeadType",
+    "RelationshipType",
+    "Operation",
+    "PackageDefinition",
+    "Package",
+];
+
+fn complete(name: &str, members: &serde_json::Map<String, Value>) -> bool {
+    match name {
+        "core" => members.len() == 13 && members.contains_key("Alias"),
+        "model" => {
+            MODEL_TYPES.iter().all(|key| members.contains_key(*key))
+                && members.len()
+                    == MODEL_TYPES.len() + usize::from(members.contains_key("Relationship"))
+        }
+        _ => false,
+    }
+}
+
+fn durable(row: &Value) -> bool {
+    row.get("storageClass").is_none_or(|c| c == "durable")
+}
+
 impl Operator {
     /// Validate independently approved bytes for the exact scope argument.
     /// A digest obtained alongside an untrusted file is not an approval.
@@ -115,6 +143,8 @@ impl Operator {
             let sha = text(&def["body"]["documentSha256"])?;
             if !seen.insert(reference(&pkg["id"])?)
                 || !seen.insert(reference(&def["id"])?)
+                || !durable(pkg)
+                || !durable(def)
                 || pkg["type"] != "Package"
                 || pkg["id"].get("rev").is_none()
                 || pkg["authority"] != ma
@@ -155,8 +185,8 @@ impl Operator {
                     }
                 }
             }
-            if members.is_empty() {
-                return Err("empty package".into());
+            if !complete(name, members) {
+                return Err("incomplete member set".into());
             }
             for (key, r) in members {
                 let id = reference(r)?;
@@ -168,7 +198,8 @@ impl Operator {
                 }
                 let row = self.points.get(&id).ok_or("missing operation")?;
                 let op = &row["body"];
-                if name != "core"
+                if key == "Alias"
+                    || name != "core"
                     || row["type"] != "Operation"
                     || !op["signature"].is_object()
                     || row
@@ -251,6 +282,30 @@ mod tests {
         assert!(exact(&points, &key, "PackageDefinition").is_err());
         for v in [json!({"id":"model"}), json!({"id":"model","rev":"old"})] {
             assert!(exact(&points, &v, "Package").is_err());
+        }
+    }
+
+    #[test]
+    fn required_types_and_durable_identity() {
+        let mut m = serde_json::Map::new();
+        for key in MODEL_TYPES {
+            m.insert(key.into(), json!({}));
+        }
+        assert!(complete("model", &m));
+        m.insert("Relationship".into(), json!({}));
+        assert!(complete("model", &m));
+        for key in MODEL_TYPES {
+            let mut bad = m.clone();
+            bad.remove(key);
+            assert!(!complete("model", &bad));
+        }
+        let mut core: serde_json::Map<_, _> = (0..12).map(|i| (i.to_string(), json!({}))).collect();
+        assert!(!complete("core", &core));
+        core.insert("Alias".into(), json!({}));
+        assert!(complete("core", &core));
+        assert!(durable(&json!({})) && durable(&json!({"storageClass":"durable"})));
+        for class in [Value::Null, json!("intrinsic"), json!("transient")] {
+            assert!(!durable(&json!({"id":{"rev":"r"},"storageClass":class})));
         }
     }
 }
