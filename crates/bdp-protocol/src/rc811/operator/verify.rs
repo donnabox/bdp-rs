@@ -163,13 +163,14 @@ impl Operator {
         {
             return Err("unsupported operator scope, offer or limit".into());
         }
-        self.inventory(http, base).await
+        self.inventory(http, base, true).await
     }
 
     pub(crate) async fn inventory(
         &self,
         http: &Client,
         base: &Url,
+        calling: bool,
     ) -> Result<Option<Answer>, String> {
         if self.scope != base.as_str() {
             return Err("wrong operator scope".into());
@@ -210,7 +211,11 @@ impl Operator {
                 inventory.insert(id, row.clone());
             }
         }
-        if inventory.len() != self.types.len() + 12 {
+        let invoke = self.address("invoke").ok().filter(|_| calling);
+        if self.points.iter().any(|(id, row)| {
+            row["type"] == "Operation" && Some(id) != invoke.as_ref() && !inventory.contains_key(id)
+        }) || self.types.keys().any(|id| !inventory.contains_key(id))
+        {
             return Err("incomplete inventory".into());
         }
         let mut when = None;
@@ -219,6 +224,9 @@ impl Operator {
                 .iter()
                 .filter(|(id, _)| self.types.contains_key(*id)),
         ) {
+            if Some(id) == invoke.as_ref() {
+                continue;
+            }
             let mut url = base.join(&id_path(id)?).map_err(|e| e.to_string())?;
             let mut current = None;
             for pinned in [false, true] {

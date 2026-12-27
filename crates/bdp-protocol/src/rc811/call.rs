@@ -144,7 +144,7 @@ impl Plan {
         caps: &Value,
     ) -> Result<Option<Answer>, String> {
         match &self.catalog {
-            Catalog::Fixed(_) => self.catalog.inventory(http, base).await,
+            Catalog::Fixed(_) => self.catalog.inventory(http, base, true).await,
             Catalog::Operator(c) => {
                 c.verify(
                     http,
@@ -165,11 +165,15 @@ impl Catalog {
         &self,
         http: &Client,
         base: &Url,
+        calling: bool,
     ) -> Result<Option<Answer>, String> {
         let points = match self {
             Self::Fixed(c) => c.points(),
-            Self::Operator(c) => return c.inventory(http, base).await,
+            Self::Operator(c) => return c.inventory(http, base, calling).await,
         };
+        // Core Invoke describes a binding. Calling a target never requires
+        // separate visibility of Invoke, even at a relocated address.
+        let invoke = points["sys/packages/core"]["body"]["members"]["invoke"]["id"].as_str();
         for index in ["types", "operations"] {
             let answer = get(http, base.join(&format!("-/{index}")).unwrap(), false).await?;
             if answer.status != 200 {
@@ -194,6 +198,11 @@ impl Catalog {
                     return Err(format!("unexpected {index} binding"));
                 }
             }
+            if calling && index == "operations" {
+                if let Some(id) = invoke {
+                    expected.remove(id);
+                }
+            }
             if !expected.is_empty() {
                 return Err(format!("incomplete {index}"));
             }
@@ -201,6 +210,9 @@ impl Catalog {
         use super::catalog::protected::{Context, matches_record, protected};
         let mut installed_at = None;
         for (id, row) in points {
+            if calling && Some(id.as_str()) == invoke {
+                continue;
+            }
             let mut url = base.join(&id_path(id)?).map_err(|e| e.to_string())?;
             for pinned in [false, true] {
                 if pinned {
