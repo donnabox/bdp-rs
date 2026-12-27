@@ -237,6 +237,19 @@ def exercise(binary, mount):
                 assert front("-/" + index, accept)[0] == []
             assert front("-/list", accept)[0]["items"][0] == a
         assert front("a?revision=r1")[0]["n"] == 900719925474099312345
+        def selected(path, selector):
+            return path + "&select=" + urllib.parse.quote(json.dumps(selector), safe="")
+
+        projection = selected("a?revision=r1", {"include": [], "expand": []})
+        original = cli("show", "a@r1")
+        assert check(projection, [version], 200) == {k: original[k] for k in ("id", "type")}
+        assert front(projection)[0]["$bdp"] == {"id": original["id"], "bodyOmitted": True}
+        number = selected("a?revision=r1", {"include": ["/body/n"]})
+        assert check(number, [version], 200)["body"]["n"] == 900719925474099312345
+        assert front(number)[0]["n"] == 900719925474099312345
+        check(selected("a?revision=r1", {"expand": ["owner"]}), [version], 501)
+        check(selected("a?revision=r1", {"omit": ["/~3"]}), [version], 400)
+        check(projection + "&select=%7B%7D", [version], 400)
         assert front("b?revision=r4")[0]["$bdp"]["body"] is None
         assert json.loads(get("a", "*/*")[1]) == a
         assert json.loads(get("a?bdp-format=json", "text/markdown")[1]) == a

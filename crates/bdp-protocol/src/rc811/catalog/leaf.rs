@@ -288,6 +288,14 @@ beadTypes:
         let pin = digest(doc.as_bytes());
         let bound = Installation::bind(&model, &core, &doc, &pin).unwrap();
         assert_eq!(bound.points().len(), 29);
+        let list = "sys/packages/core/list";
+        let projection =
+            crate::rc811::selector::Selector::parse(r#"{"omit":["/body/limits"]}"#).unwrap();
+        let selected = projection.installed(&bound, list).unwrap().unwrap();
+        let row: Value = serde_json::from_str(&selected).unwrap();
+        assert!(row["body"].get("limitsFor").is_none());
+        assert_eq!(row["body"]["memberName"], "list");
+        assert!(bound.points()[list]["body"]["limitsFor"].is_string());
         let callable: Vec<_> = bound
             .points()
             .keys()
