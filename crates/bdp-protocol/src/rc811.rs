@@ -13,12 +13,14 @@ pub mod request;
 pub mod selector;
 pub mod settlement;
 pub mod transfer;
+pub mod upload;
 
 pub const VERSION: &str = "0.2.3-rc.8.1.1";
 const PAGE: &str = "application/json;bdp=page";
 const JSON: &str = "application/json";
 
 pub enum Read {
+    Import(upload::Upload),
     Installed(Box<call::Plan>),
     Scope,
     Changes(changes::Checkpoint),
@@ -206,6 +208,7 @@ pub async fn read(scope: &str, read: Read) -> Result<Answer, String> {
         return Err("invalid RC8.1.1 capabilities".into());
     }
     let (url, page) = match &read {
+        Read::Import(upload) => return upload.send(&http, &base, &doc).await,
         Read::Installed(plan) => return plan.send(&http, &base, &doc).await,
         Read::Export { history } => {
             if !doc["intrinsics"]["export"]["history"].is_boolean() || *history == Some(true) {

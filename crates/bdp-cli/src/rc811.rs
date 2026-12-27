@@ -47,6 +47,15 @@ enum Action {
         #[arg(long, requires = "installation")]
         initialize: bool,
     },
+    /// Submit one current file to an atomic destination. Omitted dry-run commits.
+    Import {
+        #[arg(long)]
+        file: std::path::PathBuf,
+        #[arg(long)]
+        conflict: Option<String>,
+        #[arg(long,action=clap::ArgAction::Set)]
+        dry_run: Option<bool>,
+    },
     /// Export a complete current JSON Lines backup.
     Export {
         #[arg(long,action=clap::ArgAction::Set)]
@@ -122,6 +131,21 @@ pub async fn run() -> Result<()> {
                 .map(|(dir, digest)| bdp_cli::workspace::open::documents(&dir, &digest))
                 .transpose()?;
             return local::serve(&args.scope, &mount, port, catalog, initialize).await;
+        }
+        Action::Import {
+            file,
+            conflict,
+            dry_run,
+        } => {
+            let input = std::fs::read(file)
+                .map_err(|e| e.to_string())
+                .and_then(|data| rc811::upload::Upload::new(data, conflict, dry_run));
+            Read::Import(input.unwrap_or_else(|reason| {
+                let _ = Options::command()
+                    .error(clap::error::ErrorKind::InvalidValue, reason)
+                    .print();
+                std::process::exit(1)
+            }))
         }
         Action::Export { history } => Read::Export { history },
         Action::Changes {

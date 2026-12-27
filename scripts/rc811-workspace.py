@@ -75,12 +75,25 @@ def cli(name, args, get=False, code=0):
     return outcome["problem"]["code"] if code else outcome["value"]
 
 
-def check_client():
+def restore(data, *flags, code=0):
+    file = socket / "current.jsonl"
+    file.write_bytes(data)
+    result = subprocess.run([binary, "--rc811", "--scope", url.geturl(), "import",
+                             "--file", str(file), *flags], capture_output=True, timeout=30)
+    assert result.returncode == code, result
+    if code:
+        assert not result.stdout
+    else:
+        return json.loads(result.stdout)
+
+
+def check_client(backup):
     """Mutate only loopback responses. Never forward an application write."""
     from http.server import BaseHTTPRequestHandler, HTTPServer
     import threading
 
     calls = []
+    files = []
 
     class Relay(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -88,6 +101,7 @@ def check_client():
 
         def do_POST(self):
             calls.append(self.path)
+            files.append(self.rfile.read(int(self.headers["Content-Length"])))
             self.send_response(200)
             self.send_header("Content-Length", "100")
             self.send_header("Content-Type", "application/json")
@@ -153,6 +167,18 @@ def check_client():
                     assert b"binding" in result.stderr or b"installation mismatch" in result.stderr
                 else:
                     assert len(calls) == 1 and b"Call outcome unknown" in result.stderr
+            file = socket / "cut.jsonl"
+            file.write_bytes(backup)
+            for preview in ("false", "true"):
+                calls.clear()
+                files.clear()
+                cmd = [binary, "--rc811", "--scope", base, "import", "--file", str(file),
+                       "--dry-run=" + preview]
+                result = subprocess.run(cmd, capture_output=True, timeout=30)
+                assert result.returncode == 5 and not result.stdout
+                label = b"Import preview" if preview == "true" else b"Import"
+                assert label + b" outcome unknown" in result.stderr
+                assert files == [backup] and calls == [mount + "-/import?dryRun=" + preview]
         finally:
             server.shutdown()
             thread.join()
@@ -170,7 +196,6 @@ def exercise():
     assert len(request("-/list?includeSystem=true")) == 29
     assert len(request("-/list?includeSystem=true&type=PackageDefinition")) == 3
     initial = sql()
-    check_client()
     path = "sys/packages/core/create/-/call"
     assert request(path, {"arguments": {}}, 400)["code"] == "invalid-parameter"
     request(path, status=405)
@@ -221,6 +246,7 @@ def exercise():
     third = call("update", dict(edit, type="Bin", upsert=True, ifRevision=tomb))
     assert third["createdAt"] == first["createdAt"]
     data = request("-/export", accept="application/jsonl")
+    check_client(data)
     opener, item, closer = map(json.loads, data.splitlines())
     assert opener.pop("history") is False and opener["changeEpoch"] and opener["changeOrdinal"]
     assert closer["count"] == 1
@@ -237,16 +263,24 @@ def exercise():
     item["createdAt"] = "1999-02-03T04:05:06Z"
     new = pack(opener, item, closer)
     assert upload(new, extra="&dryRun=true")["created"] == 1 and sql() == before
-    assert upload(new)["created"] == 1
+    restore(pack(opener, item), code=1)
+    assert restore(new, "--dry-run=true")["created"] == 1 and sql() == before
+    assert restore(new)["created"] == 1
     b = request("b")
     assert b["createdAt"].startswith("1999-02-03T04:05:06")
     assert b["provenance"]["committedAt"] != b["createdAt"]
     item["createdAt"] = "2001-01-01T00:00:00Z"
     item["body"]["rack"] = "C"
     replacement = pack(opener, item, closer)
-    assert upload(replacement)["updated"] == 1
+    initial = sql()
+    assert restore(replacement)["imported"] == 0
+    assert restore(replacement, "--conflict", "skip")["skipped"] == 1
+    assert restore(replacement, "--conflict", "replace", "--dry-run=true")["updated"] == 1
+    assert sql() == initial
+    assert restore(replacement, "--conflict", "replace", "--dry-run=false")["updated"] == 1
     assert request("b")["createdAt"] == b["createdAt"]
     after = sql()
+    assert restore(replacement)["unchanged"] == 1 and sql() == after
     assert upload(replacement)["unchanged"] == 1 and sql() == after
     return after, first, tomb, request("-/list")
 
