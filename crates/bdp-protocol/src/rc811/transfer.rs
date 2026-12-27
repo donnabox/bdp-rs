@@ -199,6 +199,50 @@ pub(super) async fn export(
     })
 }
 
+/// Parse a complete, current-only import for the bounded local value
+/// profile. Never convert a source-qualified external ID into a local one.
+pub fn resources(data: &[u8]) -> Result<Vec<Value>, HttpResponse> {
+    static RESOURCE: OnceLock<jsonschema::Validator> = OnceLock::new();
+    let records = current_lines(data)?;
+    let opening: Value = serde_json::from_slice(data.split(|b| *b == b'\n').next().unwrap())
+        .map_err(|_| malformed())?;
+    let invalid = || refusal(400, "invalid-parameter", "Invalid current record", None);
+    let source = opening["scope"].as_str().ok_or_else(invalid)?;
+    let base = url::Url::parse(source).map_err(|_| invalid())?;
+    if !matches!(base.scheme(), "http" | "https")
+        || base.fragment().is_some()
+        || base.query().is_some()
+        || !base.username().is_empty()
+        || base.password().is_some()
+    {
+        return Err(invalid());
+    }
+    records
+        .into_iter()
+        .map(|line| {
+            bdp_primitives::reject_inexact_numbers("resource", line).map_err(|_| invalid())?;
+            let row: Value = serde_json::from_slice(line).map_err(|_| malformed())?;
+            let id = &row["id"];
+            if !RESOURCE.get_or_init(|| compile("Resource")).is_valid(&row)
+                || (!id["scope"].is_null() && id["scope"] != source)
+                || id["rev"] == ""
+                || super::id_path(id["id"].as_str().ok_or_else(invalid)?).is_err()
+                || row["retired"] == true
+                || row["current"] == false
+                || row.get("storageClass").is_some_and(|v| v != "durable")
+            {
+                return Err(invalid());
+            }
+            Ok(row)
+        })
+        .collect()
+}
+
+/// Equality for values already admitted by the local numeric profile.
+pub fn same_state(a: &Value, b: &Value) -> bool {
+    bdp_jsonpatch::json_equal(a, b)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
