@@ -1,6 +1,8 @@
 //! Snapshot for an isolated, anonymous, PG installation.
 //! Preserve jsonb values directly instead of passing them through a float.
 use super::*;
+mod evidence;
+pub use evidence::WriterEvidence;
 mod trace;
 pub use trace::Trace;
 
@@ -49,6 +51,17 @@ impl PgScope {
         plan: impl FnOnce(&Journal) -> Result<Decision<R>, E>,
         render: impl FnOnce(&Revision, Option<String>) -> Result<R, E>,
     ) -> Result<R, E> {
+        self.write_attributed(None, plan, render).await
+    }
+
+    /// Same transaction and no-op behavior as write_one. Attribution is
+    /// scoped to the new revision, never to the session or prior head.
+    pub async fn write_attributed<R, E: From<BdpError>>(
+        &self,
+        evidence: Option<&WriterEvidence>,
+        plan: impl FnOnce(&Journal) -> Result<Decision<R>, E>,
+        render: impl FnOnce(&Revision, Option<String>) -> Result<R, E>,
+    ) -> Result<R, E> {
         let mut writer = self
             .writer
             .as_ref()
@@ -80,7 +93,7 @@ impl PgScope {
             Decision::Application(w) => (w, EdgeMode::Installed),
         };
         let txn = Uuid::new_v4().to_string();
-        let saved = scoped.apply_one(&write, &txn, mode).await?;
+        let saved = scoped.apply_record(&write, &txn, mode, None, evidence).await?;
         let missing = || BdpError::Backend("missing staged revision".into());
         let pin = saved.rev.ok_or_else(missing)?;
         let after = scoped.journal().await?;

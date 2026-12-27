@@ -4,6 +4,7 @@ use bdp_cli::workspace::{
     self, FailureAt,
     restore::{self, Policy},
 };
+use bdp_postgres::history::WriterEvidence;
 use bdp_protocol::rc811::{binding::Member, request};
 use hyper::{HeaderMap, Method};
 use serde_json::Value;
@@ -18,16 +19,23 @@ fn unknown() -> Answer {
     response
 }
 
-// Only after decoding the closed Request. Safe reads commit no state.
-// Our anonymous writer cannot retain caller evidence, even an explicit
-// empty bag. Neither attribution nor request metadata grants authority.
-fn supported_context(m: Member, request: &Value) -> bool {
-    request.get("idempotencyKey").is_none()
-        && (m.safe() || request.get("provenance").is_none())
+// After closed Request validation and before dispatch or trace. Safe
+// reads have no committed state. This listener offers no keyed replay.
+fn writer_context(m: Member, request: &mut Value) -> Result<Option<WriterEvidence>, Answer> {
+    if request.get("idempotencyKey").is_some() {
+        return Err(unsupported());
+    }
+    if m.safe() {
+        return Ok(None);
+    }
+    request
+        .get_mut("provenance")
+        .map(|p| WriterEvidence::from_caller(p.take()).ok_or_else(unsupported))
+        .transpose()
 }
 
 #[test]
-fn read_attribution_is_independent_of_retry_support() {
+fn caller_attribution_is_independent_of_retry_support() {
     use Member::*;
     for member in [Show, List, Create, Update, Delete] {
         for raw in [
@@ -36,12 +44,16 @@ fn read_attribution_is_independent_of_retry_support() {
             r#"{"arguments":{},"provenance":{"principals":[{"id":"urn:example:writer","displayName":"A","roles":["writer"]}],"message":"edit","metadata":{"k":1}},"metadata":{"k":2}}"#,
         ] {
             let mut r = request::decode(raw.as_bytes()).unwrap();
+            let expected = !member.safe() && r.get("provenance").is_some();
             assert_eq!(
-                supported_context(member, &r),
-                matches!(member, Show | List) || r.get("provenance").is_none()
+                writer_context(member, &mut r.clone())
+                    .ok()
+                    .unwrap()
+                    .is_some(),
+                expected
             );
             r["idempotencyKey"] = Value::from("key");
-            assert!(!supported_context(member, &r));
+            assert!(writer_context(member, &mut r).is_err());
         }
     }
 }
@@ -291,13 +303,13 @@ impl Local {
         let (parts, body) = req.into_parts();
         let raw = parts.uri.query().unwrap_or_default();
         let h = &parts.headers;
-        let (args, pref, size) = if get {
+        let (args, pref, size, evidence) = if get {
             read_metadata(h, false)?;
             if !bytes(body).await?.is_empty() {
                 return Err(invalid());
             }
             let q = m.get(raw).map_err(bare)?;
-            (q.arguments, q.format, q.size)
+            (q.arguments, q.format, q.size, None)
         } else {
             input(h, "application/json")?;
             let mut q = rc8::scalar_query(raw, &["bdp-page-size"], &Target::Call(id.into()))
@@ -310,13 +322,12 @@ impl Local {
             if r.get("calledBy").is_some() {
                 return Err(invalid());
             }
-            if !supported_context(m, &r) {
-                return Err(unsupported());
-            }
+            let evidence = writer_context(m, &mut r)?;
             (
                 r["arguments"].take(),
                 r["outputFormat"].as_str().map(str::to_owned),
                 q.remove("bdp-page-size"),
+                evidence,
             )
         };
         let f = delivery(h, m == Member::List, pref.as_deref(), !get)?;
@@ -422,7 +433,9 @@ impl Local {
                 *blocked = true;
                 self.store.append_trace(&json!({"kind":"call-enter","operation":op,"callId":call,"cause":call,"outputFormat":format})).await.map_err(|_|unknown())?;
             }
-            let result = workspace::mutate(&self.store, c, &base, m, &args).await;
+            let result =
+                workspace::mutate_attributed(&self.store, c, &base, m, &args, evidence.as_ref())
+                    .await;
             if self.trace_calls {
                 let (actual, outcome) = match &result {
                     Ok(r) => (format, json!({"kind":"success","value":r.value})),

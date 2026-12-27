@@ -87,6 +87,19 @@ pub async fn mutate(
     m: Member,
     a: &Value,
 ) -> Result<ResultRow, FailureAt> {
+    mutate_attributed(store, c, base, m, a, None).await
+}
+
+/// Only the already validated caller bag enters storage, never Request
+/// metadata, arguments or a principal used for authorization.
+pub async fn mutate_attributed(
+    store: &PgScope,
+    c: &Installation,
+    base: &str,
+    m: Member,
+    a: &Value,
+    evidence: Option<&bdp_postgres::history::WriterEvidence>,
+) -> Result<ResultRow, FailureAt> {
     m.validate(base, a).map_err(Before)?;
     let projected = std::sync::OnceLock::new();
     let render = |row: &bdp_postgres::history::Revision, transaction| {
@@ -104,7 +117,8 @@ pub async fn mutate(
         Ok(ResultRow { value, transaction })
     };
     store
-        .write_one(
+        .write_attributed(
+            evidence,
             |cut| match c.graph() {
                 None => plan(c, m, a, cut),
                 Some(g) => {
@@ -305,11 +319,17 @@ beadTypes:
         let left = edit("B");
         let right = edit("C");
         let mut staged = false;
+        let evidence = bdp_postgres::history::WriterEvidence::from_caller(
+            json!({"message":"rolled back"}),
+        ).unwrap();
         let failed = a
-            .write_one(
+            .write_attributed(
+                Some(&evidence),
                 |cut| plan(&c, Update, &left, cut),
                 |r, tx| {
                     staged = true;
+                    let value: Value = serde_json::from_str(&r.representation).unwrap();
+                    assert_eq!(value["provenance"]["message"], "rolled back");
                     assert_eq!(
                         serde_json::from_str::<Value>(&r.representation).unwrap()["body"]["rack"],
                         "B"
@@ -383,7 +403,15 @@ beadTypes:
             );
         }
         assert!(s.journal().await.unwrap().revisions.is_empty());
-        let a = mutate(&s, &c, base, Create, &create).await.unwrap();
+        let claim = bdp_postgres::history::WriterEvidence::from_caller(json!({
+            "message":"first", "metadata":{"note":null},
+            "principals":[{"id":"urn:example:writer","displayName":"A","roles":["author"]}]
+        })).unwrap();
+        let a = mutate_attributed(&s, &c, base, Create, &create, Some(&claim)).await.unwrap();
+        let creation = &a.value["provenance"]["creation"];
+        assert_eq!(creation["message"], "first");
+        assert_eq!(creation["metadata"], json!({"note":null}));
+        assert_eq!(creation["principals"][0]["basis"], "writer-supplied");
         assert_eq!(a.value["body"], create["body"]);
         assert_eq!(a.value["authority"], c.authority());
         assert!(a.transaction.is_some());
@@ -394,6 +422,9 @@ beadTypes:
         let mut args = json!({"target":{"id":"a"},"ifRevision":a.value["id"]["rev"],"body":{"kind":"merge","value":{"rack":"B"}}});
         let b = mutate(&s, &c, base, Update, &args).await.unwrap().value;
         assert_eq!(b["body"]["rack"], "B");
+        assert_eq!(&b["provenance"]["creation"], creation);
+        assert!(b["provenance"].get("message").is_none());
+        assert_eq!(b["provenance"]["principals"], json!([]));
         assert_eq!(
             mutate(&s, &c, base, Update, &args).await.unwrap_err(),
             Fault(412, "revision-mismatch")
