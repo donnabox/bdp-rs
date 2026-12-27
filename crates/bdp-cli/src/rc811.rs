@@ -72,9 +72,12 @@ enum Action {
         /// First opening only. Never adopt or replace a prior workspace.
         #[arg(long, requires = "installation")]
         initialize: bool,
-        /// Require a separately pinned graph catalog. Installation reads only.
+        /// Require a separately pinned graph catalog. Read-only by default.
         #[arg(long, requires = "installation")]
         graph_catalog_sha256: Option<String>,
+        /// Enable installed Calls on the separately verified graph workspace.
+        #[arg(long, requires = "graph_catalog_sha256")]
+        graph_writes: bool,
         /// Local test receipts for a dedicated installed listener. New file
         /// in a trusted absolute owner-only directory. Unix only.
         #[arg(long, requires="installation", conflicts_with_all=["initialize","graph_catalog_sha256"])]
@@ -330,6 +333,7 @@ pub async fn run() -> Result<()> {
             extension_sha256,
             initialize,
             graph_catalog_sha256,
+            graph_writes,
             export_evidence,
             allow_writes: _,
         } => {
@@ -349,6 +353,7 @@ pub async fn run() -> Result<()> {
                 port,
                 catalog,
                 initialize,
+                graph_writes,
                 export_evidence,
             )
             .await;
