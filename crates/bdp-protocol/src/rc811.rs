@@ -24,6 +24,7 @@ pub enum Read {
     Installed(Box<call::Plan>),
     Scope,
     Changes(changes::Checkpoint),
+    Follow(changes::Checkpoint, changes::Sink),
     Export {
         history: Option<bool>,
     },
@@ -215,6 +216,18 @@ pub async fn read(scope: &str, read: Read) -> Result<Answer, String> {
                 return Err("current export only".into());
             }
             return transfer::export(&http, &base, history.is_some(), &doc).await;
+        }
+        Read::Follow(checkpoint, sink) => {
+            if doc["intrinsics"]["changes"]["sse"] != true {
+                return Err("SSE Changes unavailable".into());
+            }
+            return changes::follow(
+                &base,
+                checkpoint,
+                doc["scope"]["revisionModel"] == "versioned",
+                *sink,
+            )
+            .await;
         }
         Read::Changes(checkpoint) => {
             if !doc["intrinsics"]["changes"]["sse"].is_boolean() {
