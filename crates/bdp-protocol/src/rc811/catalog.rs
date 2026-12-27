@@ -1,0 +1,266 @@
+//! Offline installation for the two fixed packages of gastownhall/bdp
+//! f9dc15d225461f46b4ef4541e45037a500ef97cb. See scripts/rc811-documents.py.
+//! No authority or schema is obtained from the service under test.
+use serde_json::{json, Value};
+use serde_yaml::Value as Yaml;
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+
+const MODEL: &str = "da6fdaca70fd174b0d1937e989dd3af810d36d4335b16cf447ac5c900085aa09";
+const CORE: &str = "44f346941e5cc116aae6a6a33e8502087916c58fc08882ee13a264dd8fba588f";
+
+fn digest(data: &[u8]) -> String {
+    Sha256::digest(data)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn declaration(text: &str, expected: &str) -> Result<Yaml, String> {
+    if digest(text.as_bytes()) != expected {
+        return Err("wrong package document".into());
+    }
+    let mapping = text
+        .strip_prefix("---\n")
+        .and_then(|s| s.split_once("\n---\n"))
+        .ok_or("invalid definition")?
+        .0;
+    serde_yaml::from_str(mapping).map_err(|e| e.to_string())
+}
+
+// Traverse the pinned local JSON Schema graph once per reachable definition.
+// Never fetch a URL or use a runtime resolver.
+fn inline(source: &Value, defs: &Value) -> Value {
+    fn collect(v: &Value, defs: &Value, out: &mut BTreeMap<String, Value>) {
+        match v {
+            Value::Object(m) => {
+                if let Some(r) = m.get("$ref").and_then(Value::as_str) {
+                    let key = r.strip_prefix("#/$defs/").expect("local Set 1 reference");
+                    if !out.contains_key(key) {
+                        let def = defs.get(key).expect("closed Set 1");
+                        out.insert(key.to_owned(), def.clone());
+                        collect(def, defs, out);
+                    }
+                }
+                for value in m.values() {
+                    collect(value, defs, out)
+                }
+            }
+            Value::Array(a) => {
+                for value in a {
+                    collect(value, defs, out)
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut closure = BTreeMap::new();
+    collect(source, defs, &mut closure);
+    let mut schema = source.clone();
+    schema["$defs"] = json!(closure);
+    json!({"kind":"json-type","jsonSchema":{"kind":"inline","text":schema.to_string()}})
+}
+
+fn operation(name: &str, decl: &Yaml, defs: &Value) -> Value {
+    let args = &defs[format!("core.{name}.arguments")];
+    let mut params = vec![];
+    for (key, p) in decl["parameters"].as_mapping().unwrap() {
+        let key = key.as_str().unwrap();
+        let raw = &args["properties"][key];
+        let typ = if p["type"] == "sequence" {
+            json!({"kind":"sequence","element":inline(&raw["items"],defs)})
+        } else {
+            inline(raw, defs)
+        };
+        let mut entry = json!({"name":key,"type":typ,"required":p["optional"]!=true});
+        if let Some(v) = p.get("default") {
+            entry["default"] = json!(v);
+        }
+        if let Some(hint) = p["$metadata"].get("extern.cli") {
+            entry["metadata"] = json!({"extern.cli":hint});
+        }
+        if let Some(about) = p["$metadata"].get("description") {
+            entry["about"] = json!(about);
+        }
+        params.push(entry);
+    }
+    let success = match decl["success"]["type"].as_str() {
+        Some(kind @ ("sequence" | "stream")) => {
+            json!({"kind":kind,"element":inline(&defs[format!("core.{name}.responseItem")],defs)})
+        }
+        _ => inline(&defs[format!("core.{name}.success")], defs),
+    };
+    let mut body =
+        json!({"signature":{"parameters":params,"success":success},"safe":decl["safe"]==true});
+    if decl["idempotent"] == true {
+        body["idempotent"] = json!(true);
+    }
+    // The development profile only supports exact revision guards.
+    let limits = match name {
+        "list" => json!({"conditions":[],"sort":false,"selector":false,"maxLimit":1000}),
+        "update" => json!({"ifRevision":true,"ifAbsent":false,"precondition":false}),
+        "delete" => json!({"ifRevision":true,"ifAffected":false,"precondition":false}),
+        _ => return body,
+    };
+    body["limits"] = limits;
+    body["limitsFor"] = json!("0.2.3");
+    body
+}
+
+fn seal(
+    rows: &mut BTreeMap<String, Value>,
+    model: &str,
+    id: String,
+    kind: &str,
+    body: Value,
+) -> Value {
+    let mut row = json!({"id":{"id":id},"authority":model,"type":kind,"storageClass":"intrinsic","body":body});
+    if kind == "Operation" {
+        let name = &row["body"]["memberName"];
+        row["metadata"] = json!({"bdp.cli.paths":[{"words":["core",name],"outside":false}]});
+    }
+    row["id"]["rev"] = json!(digest(row.to_string().as_bytes()));
+    let pin = row["id"].clone();
+    assert!(rows.insert(id, row).is_none());
+    pin
+}
+
+/// Derive all fixed points from both complete, byte-verified documents.
+/// Generation alone does not register a service or authorize any operation.
+pub fn fixed(model_doc: &str, core_doc: &str) -> Result<BTreeMap<String, Value>, String> {
+    let model = declaration(model_doc, MODEL)?;
+    let core = declaration(core_doc, CORE)?;
+    let authority = model["authority"].as_str().unwrap();
+    let schema: Value = serde_json::from_str(include_str!("contract.json")).unwrap();
+    let defs = &schema["$defs"];
+    let mut rows = BTreeMap::new();
+    let mut imports = json!({});
+    for (decl, doc, hash) in [(&model, model_doc, MODEL), (&core, core_doc, CORE)] {
+        let pkg = decl["package"].as_str().unwrap();
+        let a = &decl["authority"];
+        let prefix = format!("sys/packages/{pkg}");
+        let definition = seal(
+            &mut rows,
+            authority,
+            format!("sys/definitions/{hash}"),
+            "PackageDefinition",
+            json!({"packageAuthority":a,"document":doc}),
+        );
+        let mut members = json!({});
+        for (name, t) in decl["beadTypes"].as_mapping().unwrap() {
+            let name = name.as_str().unwrap();
+            let mut body = json!({"memberName":name,"packageAuthority":a,"definition":definition,
+                "bodySchema":inline(&defs[format!("{pkg}.{name}")],defs)});
+            let mut supers = vec![];
+            let mut node = t;
+            while let Some(parent) = node["refines"].as_str() {
+                let parent = parent.strip_prefix("model.").unwrap_or(parent);
+                supers.push(json!({"authority":authority,"memberName":parent}));
+                node = &model["beadTypes"][parent];
+            }
+            if let Some(parent) = supers.first() {
+                body["refines"] = json!({"kind":"type-ref","id":parent});
+            }
+            body["supertypes"] = json!(supers);
+            if t["abstract"] == true {
+                body["abstract"] = json!(true);
+            }
+            let id = format!("{prefix}/{name}");
+            members[name] = json!({"id":id});
+            seal(&mut rows, authority, id, "BeadType", body);
+        }
+        if let Some(entries) = decl["operations"].as_mapping() {
+            for (name, op) in entries {
+                let name = name.as_str().unwrap();
+                let mut body = operation(name, op, defs);
+                body["definition"] = definition.clone();
+                body["memberName"] = json!(name);
+                body["packageAuthority"] = json!(a);
+                let id = format!("{prefix}/{name}");
+                members[name] = json!({"id":id});
+                seal(&mut rows, authority, id, "Operation", body);
+            }
+        }
+        let binding = json!({"name":pkg,"packageAuthority":a,"version":decl["version"],"definition":definition,"members":members,"imports":imports});
+        imports[pkg] = seal(&mut rows, authority, prefix, "Package", binding);
+    }
+    Ok(rows)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn substitution_refused() {
+        assert!(fixed("", "").is_err());
+    }
+
+    #[test]
+    fn recursive_refs_are_local_and_bounded() {
+        let defs = json!({"a":{"$ref":"#/$defs/b"},"b":{"$ref":"#/$defs/a"},"unused":{}});
+        let result = inline(&defs["a"], &defs);
+        let closed: Value =
+            serde_json::from_str(result["jsonSchema"]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(closed["$defs"].as_object().unwrap().len(), 2);
+        assert_eq!(closed["$defs"]["a"], defs["a"]);
+        assert_eq!(closed["$defs"]["b"], defs["b"]);
+    }
+
+    #[test]
+    #[ignore = "set BDP_DOCUMENTS to the output of scripts/rc811-documents.py"]
+    fn public_documents() {
+        let dir = std::path::PathBuf::from(std::env::var_os("BDP_DOCUMENTS").unwrap());
+        let model = std::fs::read_to_string(dir.join("model.md")).unwrap();
+        let core = std::fs::read_to_string(dir.join("core.md")).unwrap();
+        assert!(fixed(&model, &format!("{core} ")).is_err());
+        assert!(fixed(&format!(" {model}"), &core).is_err());
+        let rows = fixed(&model, &core).unwrap();
+        assert_eq!(rows.len(), 26);
+        let contract: Value = serde_json::from_str(include_str!("contract.json")).unwrap();
+        for (path, row) in &rows {
+            assert_eq!(row["id"]["id"], *path);
+            let mut source = row.clone();
+            let pin = source["id"].as_object_mut().unwrap().remove("rev").unwrap();
+            assert_eq!(pin, digest(source.to_string().as_bytes()));
+            let mut schema = contract.clone();
+            schema["$ref"] = json!(format!("#/$defs/model.{}", row["type"].as_str().unwrap()));
+            let body = &row["body"];
+            jsonschema::validator_for(&schema)
+                .unwrap()
+                .validate(body)
+                .unwrap();
+            if row["type"] != "PackageDefinition" {
+                let def = &body["definition"];
+                assert_eq!(rows[def["id"].as_str().unwrap()]["id"], *def);
+            }
+            if row["type"] == "Package" {
+                for (name, r) in body["members"].as_object().unwrap() {
+                    let item = &rows[r["id"].as_str().unwrap()]["body"];
+                    assert_eq!(item["memberName"], *name);
+                    assert_eq!(item["definition"], body["definition"]);
+                }
+            }
+        }
+        assert_eq!(
+            rows["sys/packages/core"]["body"]["imports"]["model"],
+            rows["sys/packages/model"]["id"]
+        );
+        let params = rows["sys/packages/core/list"]["body"]["signature"]["parameters"]
+            .as_array()
+            .unwrap();
+        assert_eq!(params.len(), 5);
+        assert!(params.iter().all(|p| p["required"] == false));
+        assert_eq!(params[4]["name"], "includeSystem");
+        assert_eq!(params[4]["default"], false);
+        assert!(params[..4].iter().all(|p| p.get("default").is_none()));
+        let dry = rows["sys/packages/core/delete"]["body"]["signature"]["parameters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["name"] == "dryRun")
+            .unwrap();
+        assert_eq!(dry["metadata"]["extern.cli"]["default"], true);
+        assert!(dry.get("default").is_none());
+    }
+}

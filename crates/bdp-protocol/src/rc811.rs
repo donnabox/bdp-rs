@@ -3,6 +3,7 @@
 use serde_json::Value;
 use url::Url;
 
+pub mod catalog;
 pub mod changes;
 pub mod create;
 pub mod transfer;
