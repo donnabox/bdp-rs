@@ -71,7 +71,10 @@ const MODEL_TYPES: [&str; 9] = [
 
 fn complete(name: &str, members: &serde_json::Map<String, Value>) -> bool {
     match name {
-        "core" => members.len() == 13 && members.contains_key("Alias"),
+        "core" => {
+            members.len() == 12 + usize::from(members.contains_key("invoke"))
+                && members.contains_key("Alias")
+        }
         "model" => {
             MODEL_TYPES.iter().all(|key| members.contains_key(*key))
                 && members.len()
@@ -171,7 +174,6 @@ impl Operator {
                     "delete",
                     "export",
                     "import",
-                    "invoke",
                     "changes",
                     "types",
                     "operations",
@@ -194,7 +196,7 @@ impl Operator {
                 if r.get("rev").is_some() || !seen.insert(id.clone()) {
                     return Err("ambiguous member placement".into());
                 }
-                if self.types.contains_key(&id) {
+                if self.types.contains_key(&id) && key != "invoke" {
                     continue;
                 }
                 let row = self.points.get(&id).ok_or("missing operation")?;
@@ -330,9 +332,11 @@ mod tests {
             bad.remove(key);
             assert!(!complete("model", &bad));
         }
-        let mut core: serde_json::Map<_, _> = (0..12).map(|i| (i.to_string(), json!({}))).collect();
+        let mut core: serde_json::Map<_, _> = (0..11).map(|i| (i.to_string(), json!({}))).collect();
         assert!(!complete("core", &core));
         core.insert("Alias".into(), json!({}));
+        assert!(complete("core", &core));
+        core.insert("invoke".into(), json!({}));
         assert!(complete("core", &core));
         assert!(durable(&json!({})) && durable(&json!({"storageClass":"durable"})));
         for class in [Value::Null, json!("intrinsic"), json!("transient")] {

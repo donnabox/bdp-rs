@@ -155,6 +155,8 @@ class Peer(BaseHTTPRequestHandler):
             data = dict(imported=1, created=1, unchanged=0, updated=0, skipped=0, conflicts=[])
         elif path.endswith("/-/call"):
             data = dict(kind="success", value=[])
+            if mode.startswith("invoke") and self.command == "POST":
+                assert json.loads(raw) == dict(arguments={}, outputFormat="json")
             if mode.startswith("guard"):
                 assert json.loads(raw) == dict(arguments=arguments, outputFormat="json")
                 if mode == "guard-changed":
@@ -260,7 +262,7 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Peer) as
                 sent = [x for x in seen if x[1].endswith("/-/call")]
                 if mode == "positive":
                     ok = result.returncode == 0 and result.stdout and sent == [(verb, "moved/list/-/call", "")]
-                    ok = ok and sum(bool(q) for _, _, q in seen) == (4 if computed else len(points))
+                    ok = ok and sum(bool(q) for _, _, q in seen) == (4 if computed else len(points) - 1)
                 elif "-" in mode or mode in ("scope", "literal", "digest"):
                     ok = result.returncode == 1 and not result.stdout and not seen
                 else:
@@ -269,6 +271,33 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Peer) as
                     ok = ok and len(seen) == (1 if mode == "versions" else 2)
                 if not ok:
                     failures.append((prefix, pin, computed, mode, verb, result.returncode, seen[-1:], result.stderr[:120]))
+        for mode in ("invoke-hidden", "invoke-absent", "invoke-substitution"):
+            points, data = fixture(base, pin, False)
+            del points["moved/invoke"]
+            if mode == "invoke-absent":
+                trust = json.loads(data)
+                trust["records"] = [r for r in trust["records"] if r["id"]["id"] != "moved/invoke"]
+                for row in trust["records"] + [points["installed/core"]]:
+                    if row["id"]["id"] == "installed/core":
+                        del row["body"]["members"]["invoke"]
+                data = json.dumps(trust).encode()
+            if mode == "invoke-substitution":
+                points["moved/list"]["body"]["packageAuthority"] = "urn:other"
+            path.write_bytes(data)
+            for target in ("moved/list", "moved/invoke", "moved/export", "moved/list@r", "list", ""):
+                for verb in ("POST", "GET"):
+                    seen = []
+                    argv = ["core", "invoke"] + ([target] if target else []) + (["--get"] if verb == "GET" else [])
+                    result = subprocess.run([sys.argv[1], "--rc811", "--scope", base, *argv,
+                                             "--core-map", path, "--core-map-sha256", sha(data)],
+                                            capture_output=True, timeout=20)
+                    sent = [x for x in seen if x[1].endswith("/-/call")]
+                    if target == "moved/list" and mode != "invoke-substitution":
+                        ok = result.returncode == 0 and result.stdout and sent == [(verb, target + "/-/call", "")]
+                    else:
+                        ok = result.returncode != 0 and not result.stdout and not sent
+                    if not ok or any(x[1] == "moved/invoke" for x in seen):
+                        failures.append((prefix, mode, verb, target, result.returncode, seen[-1:], result.stderr[:120]))
         backup = (json.dumps(dict(kind="export-begin", scope=base, cursor="c", history=False)).encode()
                   + b'\n{"id":{"id":"a","rev":"r"},"type":"Bin","body":0}\n{"kind":"export-end","count":1}\n')
         file = pathlib.Path(tmp) / "input"

@@ -36,6 +36,8 @@ enum Action {
     /// Use an installed Core operation or its specialized backup route.
     Core {
         member: String,
+        /// For invoke only, the actual local, unpinned target operation ID.
+        target: Option<String>,
         #[command(flatten)]
         binding: Binding,
         #[arg(long)]
@@ -274,6 +276,7 @@ pub async fn run() -> Result<()> {
         }
         Action::Core {
             member,
+            target,
             binding,
             arguments,
             history,
@@ -282,6 +285,8 @@ pub async fn run() -> Result<()> {
             dry_run,
             get,
         } => match member.as_str() {
+            "invoke" if target.is_none() => usage("missing Invoke target".into()),
+            name if name != "invoke" && target.is_some() => usage("unexpected target".into()),
             "export" | "import" => {
                 if get || arguments.is_some() {
                     usage("use backup flags instead of Call options".into());
@@ -301,8 +306,8 @@ pub async fn run() -> Result<()> {
                 }
                 let plan = binding.plan(
                     &args.scope,
-                    member,
-                    false,
+                    target.unwrap_or_else(|| member.clone()),
+                    member == "invoke",
                     arguments.as_deref().unwrap_or("{}"),
                     get,
                 )?;
