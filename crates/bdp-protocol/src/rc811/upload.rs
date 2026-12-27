@@ -1,0 +1,156 @@
+//! One atomic current-state file, sent verbatim once (Protocol §6.3).
+use super::{checked, create::compile, transfer::resources, Answer, JSON, VERSION};
+use crate::server::operation::unique_names;
+use serde_json::Value;
+use std::sync::OnceLock;
+
+pub struct Upload {
+    bytes: Vec<u8>,
+    ids: Vec<String>,
+    policy: Option<String>,
+    preview: Option<bool>,
+}
+
+impl Upload {
+    pub fn new(
+        bytes: Vec<u8>,
+        policy: Option<String>,
+        preview: Option<bool>,
+    ) -> Result<Self, String> {
+        if !matches!(policy.as_deref(), None | Some("skip" | "replace" | "fail")) {
+            return Err("invalid conflict policy".into());
+        }
+        let ids = resources(&bytes)
+            .map_err(|_| "invalid current backup")?
+            .into_iter()
+            .map(|v| v["id"]["id"].as_str().unwrap().to_owned())
+            .collect();
+        Ok(Self {
+            bytes,
+            ids,
+            policy,
+            preview,
+        })
+    }
+
+    fn complete(&self, doc: &Value) -> bool {
+        static REPORT: OnceLock<jsonschema::Validator> = OnceLock::new();
+        if !REPORT.get_or_init(|| compile("ImportReport")).is_valid(doc)
+            || ["acceptedThrough", "identities", "revisions"]
+                .iter()
+                .any(|k| doc.get(k).is_some())
+        {
+            return false;
+        }
+        let n = self.ids.len() as u64;
+        let [Some(created), Some(updated), Some(unchanged), Some(skipped), Some(imported)] =
+            ["created", "updated", "unchanged", "skipped", "imported"]
+                .map(|k| doc[k].as_u64().filter(|&x| x <= n))
+        else {
+            return false;
+        };
+        if imported != created + updated + unchanged {
+            return false;
+        }
+        let conflicts = doc["conflicts"].as_array().unwrap();
+        let mut seen = std::collections::BTreeSet::new();
+        for conflict in conflicts {
+            let Some(index) = conflict["ordinal"]
+                .as_u64()
+                .filter(|&i| i > 0 && i <= n && seen.insert(i))
+            else {
+                return false;
+            };
+            if conflict
+                .get("id")
+                .is_some_and(|v| v["id"] != self.ids[index as usize - 1])
+            {
+                return false;
+            }
+        }
+        let count = conflicts.len() as u64;
+        match self.policy.as_deref() {
+            Some("replace") => count == updated && skipped == 0 && imported == n,
+            Some("skip") => count == skipped && updated == 0 && imported + skipped == n,
+            _ => {
+                skipped == 0
+                    && updated == 0
+                    && ((count == 0 && imported == n) || (count == 1 && imported == 0))
+            }
+        }
+    }
+
+    pub(super) async fn send(
+        &self,
+        http: &reqwest::Client,
+        base: &url::Url,
+        caps: &Value,
+    ) -> Result<Answer, String> {
+        let offer = &caps["intrinsics"]["import"];
+        if offer["atomic"] != true
+            || !offer["history"].is_boolean()
+            || offer
+                .get("maxBytes")
+                .is_some_and(|v| !v.as_u64().is_some_and(|n| n >= self.bytes.len() as u64))
+        {
+            return Err("atomic current Import unavailable for this file".into());
+        }
+        let mut url = base.join("-/import").unwrap();
+        if let Some(policy) = &self.policy {
+            url.query_pairs_mut().append_pair("conflict", policy);
+        }
+        if let Some(preview) = self.preview {
+            url.query_pairs_mut()
+                .append_pair("dryRun", if preview { "true" } else { "false" });
+        }
+        let unknown = if self.preview == Some(true) {
+            "Import preview outcome unknown"
+        } else {
+            "Import outcome unknown"
+        };
+        let response = http
+            .post(url)
+            .header("BDP-Version", VERSION)
+            .header("Accept", JSON)
+            .header("Content-Type", "application/jsonl")
+            .body(self.bytes.clone())
+            .send()
+            .await
+            .map_err(|_| unknown)?;
+        let answer = checked(response, false).await.map_err(|_| unknown)?;
+        if !unique_names(&answer.bytes)
+            || (answer.status == 200 && !self.complete(&answer.json().map_err(|_| unknown)?))
+        {
+            return Err(unknown.into());
+        }
+        Ok(answer)
+    }
+}
+
+#[test]
+fn require_atomic_accounting() {
+    use serde_json::json;
+    let upload = Upload {
+        bytes: vec![],
+        ids: vec!["a".into(), "b".into()],
+        policy: Some("replace".into()),
+        preview: Some(true),
+    };
+    let good = json!({"imported":2,"created":0,"updated":2,"unchanged":0,"skipped":0,
+        "conflicts":[{"ordinal":2,"id":{"id":"b"},"reason":"different"},{"ordinal":1,"reason":"retired"}]});
+    assert!(upload.complete(&good));
+    for (pointer, value) in [
+        ("/created", json!(1)),
+        ("/skipped", json!(1)),
+        ("/unchanged", Value::Null),
+        ("/imported", json!(1)),
+        ("/conflicts/0/id/id", json!("a")),
+        ("/conflicts/1/ordinal", json!(2)),
+        ("/conflicts/1/ordinal", json!(0)),
+        ("/conflicts/1/ordinal", json!(3)),
+    ] {
+        let mut invalid = good.clone();
+        *invalid.pointer_mut(pointer).unwrap() = value;
+        assert!(!upload.complete(&invalid), "{pointer}");
+    }
+}
