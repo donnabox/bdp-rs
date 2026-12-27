@@ -9,6 +9,8 @@ pub(super) enum Delivery {
     Json,
     Markdown,
     Page,
+    Lines,
+    Events,
 }
 
 impl Delivery {
@@ -17,6 +19,8 @@ impl Delivery {
             Self::Json => "json",
             Self::Markdown => "markdown",
             Self::Page => "page",
+            Self::Lines => "jsonl",
+            Self::Events => "sse",
         }
     }
     pub(super) fn mime(self) -> &'static str {
@@ -24,7 +28,24 @@ impl Delivery {
             Self::Json => JSON,
             Self::Markdown => "text/markdown",
             Self::Page => PAGE,
+            Self::Lines => "application/jsonl",
+            Self::Events => "text/event-stream",
         }
+    }
+    pub(super) fn is_stream(self, h: &HeaderMap) -> bool {
+        if !matches!(self, Self::Lines | Self::Events)
+            || h.get_all("content-type").iter().count() != 1
+        {
+            return false;
+        }
+        let Ok(raw) = h["content-type"].to_str() else {
+            return false;
+        };
+        let mut p = raw.split(';').map(str::trim);
+        p.next().unwrap().eq_ignore_ascii_case(self.mime())
+            && p.next()
+                .is_none_or(|s| s.eq_ignore_ascii_case("charset=utf-8"))
+            && p.next().is_none()
     }
     pub(super) fn accepts(
         self,

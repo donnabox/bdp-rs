@@ -66,6 +66,7 @@ pub(super) async fn catch_up(
     Ok(Answer {
         status: 200,
         bytes,
+        terminal_fault: None,
         links: vec![],
     })
 }
@@ -246,6 +247,7 @@ pub(super) async fn follow(
                     return Ok(Answer {
                         status: 200,
                         bytes: vec![],
+                        terminal_fault: None,
                         links: vec![],
                     });
                 }

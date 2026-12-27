@@ -32,6 +32,7 @@ pub(super) async fn get(http: &reqwest::Client, url: Url) -> Result<Answer, Stri
     Ok(Answer {
         status: 200,
         bytes,
+        terminal_fault: None,
         links: vec![],
     })
 }
