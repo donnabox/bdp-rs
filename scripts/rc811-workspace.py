@@ -134,6 +134,15 @@ def check_client(backup):
                 row = json.loads(data)
                 row["id"]["rev"] += "x"
                 data = json.dumps(row).encode()
+            if path.startswith("sys/packages/core?") and mode in ("closure", "time"):
+                row = json.loads(data)
+                if mode == "closure":
+                    row["body"]["imports"]["model"]["rev"] = "other"
+                else:
+                    changed = "2000-01-01T00:00:00Z"
+                    row["createdAt"] = row["provenance"]["committedAt"] = changed
+                    row["provenance"]["creation"]["committedAt"] = changed
+                data = json.dumps(row).encode()
             if path == "-/operations" and mode == "authority":
                 rows = json.loads(data)
                 rows[0]["body"]["packageAuthority"] = "urn:other"
@@ -155,7 +164,7 @@ def check_client(backup):
             base = f"http://127.0.0.1:{server.server_port}{mount}"
             for mode, read in [(m, r) for m in ("offer-null", "offer-absent", "offer-false")
                                for r in (False, True)] + [
-                                   ("authority", False), ("pin", False),
+                                   ("authority", False), ("pin", False), ("closure", False), ("time", False),
                                    ("cut", False), ("correlation", True)]:
 
                 calls.clear()
@@ -167,7 +176,7 @@ def check_client(backup):
                 assert result.returncode == 5 and not result.stdout, (mode, result)
                 if mode.startswith("offer"):
                     assert not calls and b"Call unavailable" in result.stderr, (mode, calls, result)
-                elif mode in ("authority", "pin"):
+                elif mode in ("authority", "pin", "closure", "time"):
                     assert not calls and b"outcome unknown" not in result.stderr
                     assert b"binding" in result.stderr or b"installation mismatch" in result.stderr
                 else:
@@ -416,7 +425,11 @@ def exercise():
     mixed = file(other, different, *siblings)
     report = restore(mixed, "--conflict", "skip")
     assert report["unchanged"] == 6 and report["skipped"] == 1
-    assert report["conflicts"] == [{"id":{"id":"b"},"ordinal":2,"reason":"different"}]
+    expected = [{"id":{"id":"b"},"ordinal":2,"reason":"different"}]
+    assert report["conflicts"] == expected
+    assert restore(mixed)["conflicts"] == expected
+    preview = restore(mixed, "--conflict", "replace", "--dry-run=true")
+    assert preview["conflicts"] == expected and preview["updated"] == 1
     fresh = dict(item, id={"id": "fresh"})
     for path, value in [
         ("id.id", "sys/packages/unknown"), ("authority", "urn:substituted"),
@@ -443,6 +456,31 @@ def exercise():
                     assert error["code"] == "forbidden" and error["retry"] == "after-state-change"
     assert sql() == after
     return after, first, tomb, request("-/list")
+
+
+def refuse_tampered_reopen():
+    # Only after the last listener has exited, on this script's private
+    # disposable cluster. No endpoint should be published on corruption.
+    def execute(statement):
+        subprocess.run(["psql", "-Xq", "-v", "ON_ERROR_STOP=1", "-c", statement], check=True)
+    execute("create table original as table resources")
+    for mutation in [
+        "delete from resources where id='sys/packages/core'",
+        """insert into resources(scope,id,rev,category,kind,type_id,properties,op,
+           provenance,transaction,created_at)
+           select scope,id,'duplicate',category,kind,type_id,properties,op,
+           provenance,transaction,created_at from original where id='sys/packages/model'""",
+        """update resources set properties=jsonb_set(properties,'{imports,model,rev}',
+           to_jsonb('wrong'::text)) where id='sys/packages/core'""",
+        "update resources set metadata='{}' where id='sys/packages/model'",
+        "update resources set provenance='{}' where id='sys/packages/core'",
+    ]:
+        execute(mutation)
+        before = sql()
+        result = subprocess.run(start, capture_output=True, timeout=10)
+        assert result.returncode and not result.stdout and b"mismatch" in result.stderr, result
+        assert sql() == before
+        execute("delete from resources; insert into resources select * from original")
 
 
 with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
@@ -479,6 +517,7 @@ with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
             if opening:
                 subprocess.run(["pg_ctl", "-D", str(socket / "data"), "-m", "fast", "-w", "restart",
                                 "-l", str(socket / "server.log")], check=True)
+        refuse_tampered_reopen()
     finally:
         subprocess.run(["pg_ctl", "-D", cluster, "-m", "fast", "-w", "stop"], check=True)
 assert not socket.exists()
