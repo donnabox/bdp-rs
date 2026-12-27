@@ -199,12 +199,15 @@ async fn read_as(scope: &str, read: Read, markdown: bool) -> Result<Answer, Stri
     if root.status != 200 {
         return Ok(root);
     }
-    if root.json()?["version"] != VERSION {
+    if !crate::server::operation::unique_names(&root.bytes) || root.json()?["version"] != VERSION {
         return Err("incompatible service descriptor".into());
     }
     let caps = get(&http, base.join("-/capabilities").unwrap(), false).await?;
     if caps.status != 200 {
         return Ok(caps);
+    }
+    if !crate::server::operation::unique_names(&caps.bytes) {
+        return Err("invalid or ambiguous capabilities".into());
     }
     let doc = caps.json()?;
     if !doc["scope"]["provenance"].is_boolean()

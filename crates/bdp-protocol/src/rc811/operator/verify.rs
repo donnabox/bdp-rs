@@ -1,0 +1,206 @@
+//! Compare the supplied installation against inventory and point reads.
+//! Discovery can veto an operator binding but cannot supply one.
+use super::*;
+use crate::rc811::{
+    Answer,
+    catalog::{
+        digest,
+        protected::{Context, matches_record},
+    },
+    get,
+};
+use reqwest::Client;
+use url::Url;
+
+fn whole(template: &Value, mut actual: Value, when: &mut Option<Value>) -> bool {
+    if template["type"] == "PackageDefinition" {
+        let Some(body) = actual["body"].as_object_mut() else {
+            return false;
+        };
+        let Some(Value::String(document)) = body.remove("document") else {
+            return false;
+        };
+        if body
+            .insert("documentSha256".into(), json!(digest(document.as_bytes())))
+            .is_some()
+        {
+            return false;
+        }
+    }
+    if !matches!(
+        template["type"].as_str(),
+        Some("Package" | "PackageDefinition")
+    ) {
+        return *template == actual;
+    }
+    // Some operator records already attest every installation fact. In
+    // that case createdAt must match even in presence versus omission.
+    if template.get("provenance").is_some() {
+        if *template != actual {
+            return false;
+        }
+        if actual.get("createdAt").is_none() {
+            actual["createdAt"] = actual["provenance"]["committedAt"].clone();
+        }
+    } else if template.get("createdAt").is_some()
+        || actual.get("storageClass") != template.get("storageClass")
+    {
+        return false;
+    }
+    let mut bare = template.clone();
+    let obj = bare.as_object_mut().unwrap();
+    for k in ["storageClass", "createdAt", "provenance"] {
+        obj.remove(k);
+    }
+    matches_record(&bare, &actual, Context::Point)
+        && when.get_or_insert_with(|| actual["createdAt"].clone()) == &actual["createdAt"]
+}
+
+impl Operator {
+    pub(crate) fn address(&self, name: &str) -> Result<String, String> {
+        reference(&self.points[&self.core]["body"]["members"][name])
+    }
+    pub(crate) fn ordinary(&self, address: &str) -> Result<Member, String> {
+        let row = self.points.get(address).ok_or("unknown operator address")?;
+        let name = text(&row["body"]["memberName"])?;
+        if self.address(name)? != address {
+            return Err("unbound address".into());
+        }
+        match name {
+            "list" => Ok(Member::List),
+            "show" => Ok(Member::Show),
+            "create" => Ok(Member::Create),
+            "update" => Ok(Member::Update),
+            "delete" => Ok(Member::Delete),
+            _ => Err("not an ordinary Core operation".into()),
+        }
+    }
+
+    fn type_at(&self, id: &str, row: &Value) -> bool {
+        let Some(pin) = self.types.get(id) else {
+            return false;
+        };
+        self.points
+            .values()
+            .filter(|p| p["type"] == "Package")
+            .any(|pkg| {
+                let p = &pkg["body"];
+                let body = &row["body"];
+                let Some(name) = body["memberName"].as_str() else {
+                    return false;
+                };
+                p["members"][name]["id"] == id
+                    && body["packageAuthority"] == p["packageAuthority"]
+                    && body["definition"] == p["definition"]
+                    && row["authority"] == pkg["authority"]
+                    && row["type"]
+                        == if name == "Relationship" {
+                            "RelationshipType"
+                        } else {
+                            "BeadType"
+                        }
+                    && row["id"] == *pin
+                    && if pin.get("rev").is_some() {
+                        durable(row)
+                    } else {
+                        row["storageClass"] == "intrinsic"
+                    }
+            })
+    }
+
+    pub(crate) async fn verify(
+        &self,
+        http: &Client,
+        base: &Url,
+        caps: &Value,
+        member: Member,
+        address: &str,
+        args: &Value,
+    ) -> Result<Option<Answer>, String> {
+        let limits = &self.points[address]["body"]["limits"];
+        if self.scope != base.as_str()
+            || caps["intrinsics"]["call"] != json!({})
+            || caps["scope"]["revisionModel"] != "versioned"
+            || caps["scope"]["idModel"] != "permanent"
+            || args.get("ifRevision").is_some() && limits["ifRevision"] != true
+            || member == Member::List
+                && limits.get("maxLimit").is_some_and(|v| {
+                    v.as_u64().is_none_or(|max| {
+                        args.get("limit")
+                            .is_some_and(|n| n.as_u64().is_none_or(|n| n > max))
+                    })
+                })
+        {
+            return Err("unsupported operator scope, offer or limit".into());
+        }
+        let mut inventory = BTreeMap::new();
+        let model = &self.points[&self.core]["authority"];
+        let core = &self.points[&self.core]["body"]["packageAuthority"];
+        let mut ids = BTreeSet::new();
+        for group in ["types", "operations"] {
+            let reply = get(http, base.join(&format!("-/{group}")).unwrap(), false).await?;
+            if reply.status != 200 {
+                return Ok(Some(reply));
+            }
+            if !unique_names(&reply.bytes) {
+                return Err("duplicate inventory key".into());
+            }
+            for row in reply.json()?.as_array().ok_or("invalid inventory")? {
+                let id = reference(&row["id"])?;
+                if !ids.insert(id.clone()) {
+                    return Err("duplicate descriptor".into());
+                }
+                let owner = &row["body"]["packageAuthority"];
+                if owner != model
+                    && owner != core
+                    && !self.points.contains_key(&id)
+                    && !self.types.contains_key(&id)
+                {
+                    continue;
+                }
+                let matches = if group == "types" {
+                    self.type_at(&id, row)
+                } else {
+                    row["type"] == "Operation" && self.points.get(&id) == Some(row)
+                };
+                if !matches {
+                    return Err(format!("incompatible {group} binding at {id}"));
+                }
+                inventory.insert(id, row.clone());
+            }
+        }
+        if inventory.len() != self.types.len() + 12 {
+            return Err("incomplete inventory".into());
+        }
+        let mut when = None;
+        for (id, expected) in self.points.iter().chain(
+            inventory
+                .iter()
+                .filter(|(id, _)| self.types.contains_key(*id)),
+        ) {
+            let mut url = base.join(&id_path(id)?).map_err(|e| e.to_string())?;
+            let mut current = None;
+            for pinned in [false, true] {
+                if pinned {
+                    let Some(pin) = expected["id"]["rev"].as_str() else {
+                        continue;
+                    };
+                    url.set_query(Some(&format!("revision={}", crate::http::pct_encode(pin))));
+                }
+                let reply = get(http, url.clone(), false).await?;
+                if reply.status != 200 {
+                    return Ok(Some(reply));
+                }
+                let row = reply.json()?;
+                if !unique_names(&reply.bytes)
+                    || current.as_ref().is_some_and(|first| first != &row)
+                    || !whole(expected, row.clone(), &mut when)
+                {
+                    return Err(format!("unverified point at {id}"));
+                }
+                current = Some(row);
+            }
+        }
+        Ok(None)
+    }
+}
