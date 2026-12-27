@@ -386,12 +386,9 @@ impl Local {
                         );
                     }
                     _ => {
-                        return self.collection(
-                            rows,
-                            f,
-                            size,
-                            if get { pref.as_deref() } else { None },
-                        );
+                        return self
+                            .collection(rows, f, size, if get { pref.as_deref() } else { None })
+                            .await;
                     }
                 }
             } else {

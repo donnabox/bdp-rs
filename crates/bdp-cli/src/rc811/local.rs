@@ -140,7 +140,6 @@ struct Local {
     writes: tokio::sync::Mutex<bool>, // latched after an uncertain trace boundary
     history: revisions::History,
     positions: bdp_postgres::positions::PagePositions,
-    windows: media::Windows,
     store: Arc<PgScope>,
     mount: String,
     base: String,
@@ -284,7 +283,9 @@ impl Local {
         let raw = req.uri().query().unwrap_or_default();
         if let Target::Page(token) = target {
             let preferred = rc8::page_format(raw).map_err(|_| invalid())?;
-            return self.resume(token, req.headers(), preferred.as_deref());
+            return self
+                .resume(token, req.headers(), preferred.as_deref())
+                .await;
         }
         let q = rc8::scalar_query(raw, allowed, &target).map_err(|_| invalid())?;
         let preferred = q.get("bdp-format").map(String::as_str);
@@ -333,7 +334,7 @@ impl Local {
                 let mut capabilities = json!({
                     "scope":{"idModel":"permanent","revisionModel":"versioned",
                              "provenance":true,"storageClasses":["durable"]},
-                    "pages":{"maxPageSize":100,"minLifetimeSeconds":60},
+                    "pages":{"maxPageSize":100,"minLifetimeSeconds":bdp_postgres::positions::PagePositions::MIN_SECONDS},
                     "intrinsics":{"export":{"history":false,"continuation":false},"changes":{"sse":true},"revisions":{},"show":{},"list":{},"types":{},"operations":{}}
                 });
                 if self
@@ -368,7 +369,7 @@ impl Local {
                     })
                     .map(|r| r.to_string())
                     .collect();
-                return self.collection(rows, format, size, preferred);
+                return self.collection(rows, format, size, preferred).await;
             }
             _ => {}
         }
@@ -420,7 +421,7 @@ impl Local {
             _ => return Err(invalid()),
         };
         let items = view.list(system, limit, &q).map_err(error)?;
-        self.collection(items, format, size, preferred)
+        self.collection(items, format, size, preferred).await
     }
 }
 
@@ -490,7 +491,6 @@ pub(super) async fn serve(
             .page_positions(&base, VERSION)
             .await
             .map_err(|e| anyhow::anyhow!("{e:?}"))?,
-        windows: Default::default(),
         store: Arc::new(store),
         mount: mount.into(),
         base,

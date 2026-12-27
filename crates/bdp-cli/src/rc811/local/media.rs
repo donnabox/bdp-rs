@@ -222,18 +222,8 @@ mod tests {
     }
 }
 
-#[derive(Default)]
-pub(super) struct Windows(std::sync::Mutex<BTreeMap<String, Window>>);
-struct Window {
-    cut: Arc<Vec<String>>,
-    start: usize,
-    size: usize,
-    previous: Format,
-    successors: BTreeMap<String, String>,
-}
-
 impl Local {
-    pub(super) fn collection(
+    pub(super) async fn collection(
         &self,
         rows: Vec<String>,
         format: Format,
@@ -249,39 +239,41 @@ impl Local {
                     out
                 })),
             ),
-            _ => self.window(Arc::new(rows), 0, size, format, preferred, None),
+            _ => self.window(&rows, 0, size, format, preferred, None).await,
         }
     }
 
-    pub(super) fn resume(
+    pub(super) async fn resume(
         &self,
         token: &str,
         headers: &hyper::HeaderMap,
         preferred: Option<&str>,
     ) -> Result<Answer, Answer> {
-        let (cut, start, size, previous) = {
-            let windows = self.windows.0.lock().unwrap();
-            let window = windows.get(token).ok_or_else(|| {
-                if self.positions.issued(token) {
-                    problem(410, "cursor-expired")
-                } else {
-                    missing()
-                }
-            })?;
-            (
-                window.cut.clone(),
-                window.start,
-                window.size,
-                window.previous,
-            )
-        };
+        if !self.positions.issued(token) {
+            return Err(missing());
+        }
+        let w = self
+            .positions
+            .load(&self.store, token)
+            .await
+            .map_err(|_| problem(503, "temporarily-unavailable"))?
+            .ok_or_else(|| problem(410, "cursor-expired"))?;
+        let previous = if w.markdown { Markdown } else { Page };
         let format = choose(&Target::Page(token), headers, preferred, Some(previous))?;
-        self.window(cut, start, Some(size), format, preferred, Some(token))
+        self.window(
+            &w.rows,
+            w.start,
+            Some(w.size),
+            format,
+            preferred,
+            Some(token),
+        )
+        .await
     }
 
-    fn window(
+    async fn window(
         &self,
-        cut: Arc<Vec<String>>,
+        cut: &[String],
         start: usize,
         size: Option<usize>,
         format: Format,
@@ -290,26 +282,18 @@ impl Local {
     ) -> Result<Answer, Answer> {
         let end = size.map_or(cut.len(), |n| start.saturating_add(n).min(cut.len()));
         let next = if end < cut.len() {
-            let mut windows = self.windows.0.lock().unwrap();
-            let token = || self.positions.issue();
-            let id = if let Some(key) = parent {
-                windows
-                    .get_mut(key)
-                    .unwrap()
-                    .successors
-                    .entry(format.media().to_owned())
-                    .or_insert_with(token)
-                    .clone()
-            } else {
-                token()
-            };
-            windows.entry(id.clone()).or_insert_with(|| Window {
-                cut: cut.clone(),
-                start: end,
-                size: size.unwrap(),
-                previous: format,
-                successors: BTreeMap::new(),
-            });
+            let id = self
+                .positions
+                .retain(
+                    &self.store,
+                    parent,
+                    cut,
+                    end,
+                    size.unwrap(),
+                    format == Markdown,
+                )
+                .await
+                .map_err(|_| problem(503, "temporarily-unavailable"))?;
             let suffix = preferred.map_or_else(String::new, |v| format!("?bdp-format={v}"));
             Some(format!("{}/-/pages/{id}{suffix}", self.base))
         } else {
@@ -317,8 +301,9 @@ impl Local {
         };
         let items = cut[start..end]
             .iter()
-            .map(|s| serde_json::from_str::<&RawValue>(s).unwrap())
-            .collect::<Vec<_>>();
+            .map(|s| serde_json::from_str::<&RawValue>(s))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| problem(503, "temporarily-unavailable"))?;
         #[derive(serde::Serialize)]
         struct Delivery<'a> {
             items: &'a [&'a RawValue],
