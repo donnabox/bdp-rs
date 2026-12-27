@@ -142,12 +142,42 @@ struct Local {
     authority: String,
 }
 
+// This profile issues no entity tags. Only an unquoted wildcard can
+// match. Never turn a list of tags or a repeated field into a wildcard.
+fn wildcard<B>(req: &Request<B>) -> bool {
+    let mut fields = req.headers().get_all(header::IF_NONE_MATCH).iter();
+    req.method() == hyper::Method::GET
+        && fields
+            .next()
+            .is_some_and(|v| v.as_bytes().trim_ascii() == b"*")
+        && fields.next().is_none()
+}
+
+// Protocol §3.7. The GET routes in this profile return Ok only for
+// successful representations. Open streams reject conditions earlier.
+// Construct a fresh response so no Call correlation, metadata, body or
+// prepared Export digest can survive. respond adds common cache headers.
+fn conditional(match_any: bool, result: Result<Answer, Answer>) -> Answer {
+    match result {
+        Ok(answer)
+            if match_any
+                && answer.status() == hyper::StatusCode::OK
+                && answer.extensions().get::<api::Unsettled>().is_none() =>
+        {
+            let mut empty = Response::new(fixed(Bytes::new()));
+            *empty.status_mut() = hyper::StatusCode::NOT_MODIFIED;
+            empty
+        }
+        Ok(answer) | Err(answer) => answer,
+    }
+}
+
 impl Local {
     async fn respond(&self, req: Request<Incoming>) -> Result<Answer, std::io::Error> {
         let mut response = match select_version(&req) {
             Err(p) => p,
             Ok(()) => {
-                let mut answer = self.read(req).await.unwrap_or_else(|p| p);
+                let mut answer = conditional(wildcard(&req), self.read(req).await);
                 if answer.extensions().get::<api::Unsettled>().is_some() {
                     return Err(std::io::Error::other("commit outcome unknown"));
                 }
@@ -492,5 +522,59 @@ pub(super) async fn serve(
                 s.record("finish", Some(n), json!({"complete":complete}));
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod conditional_tests {
+    use super::*;
+    #[test]
+    fn match_only_successful_get() {
+        let mut req = Request::builder()
+            .header(header::IF_NONE_MATCH, " * ")
+            .body(())
+            .unwrap();
+        assert!(wildcard(&req));
+        req.headers_mut()
+            .append(header::IF_NONE_MATCH, header::HeaderValue::from_static("*"));
+        assert!(!wildcard(&req));
+        for (method, value) in [
+            ("POST", "*"),
+            ("GET", "\"*\""),
+            ("GET", "W/\"probe\""),
+            ("GET", "\"a\", \"b\""),
+        ] {
+            assert!(!wildcard(
+                &Request::builder()
+                    .method(method)
+                    .header(header::IF_NONE_MATCH, value)
+                    .body(())
+                    .unwrap()
+            ));
+        }
+        assert_eq!(conditional(true, Err(missing())).status(), 404);
+        assert_eq!(conditional(true, Err(json("{}".into()))).status(), 200);
+        assert_eq!(conditional(false, Ok(json("{}".into()))).status(), 200);
+    }
+    #[tokio::test]
+    async fn no_new_correlation_on_not_modified() {
+        let mut answer = json("{}".into());
+        for name in ["bdp-call-id", "bdp-cause", "bdp-reply-metadata"] {
+            answer
+                .headers_mut()
+                .insert(name, header::HeaderValue::from_static("value"));
+        }
+        let response = conditional(true, Ok(answer));
+        assert_eq!(response.status(), 304);
+        assert!(response.headers().is_empty());
+        assert!(
+            response
+                .into_body()
+                .collect()
+                .await
+                .unwrap()
+                .to_bytes()
+                .is_empty()
+        );
     }
 }

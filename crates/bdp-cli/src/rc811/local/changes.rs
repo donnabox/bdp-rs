@@ -145,6 +145,14 @@ fn events(cut: &Journal, after: u64, limit: u64, sse: bool) -> Result<Batch, Ans
     Ok(output)
 }
 
+fn check_condition(sse: bool, headers: &hyper::HeaderMap) -> Result<(), Answer> {
+    // A limit does not make a following stream settled at header time.
+    if sse && headers.contains_key(header::IF_NONE_MATCH) {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
 impl Local {
     pub(super) async fn changes(
         &self,
@@ -179,6 +187,7 @@ impl Local {
         if limit == 0 || (after > 0 && epoch.is_none()) || epoch.is_some_and(|v| !epoch_valid(v)) {
             return Err(invalid());
         }
+        check_condition(sse, headers)?;
         let cut = projected_cut(&self.store, self.catalog.as_deref(), At::Commit).await?;
         if !epoch_valid(&cut.epoch) {
             return Err(problem(503, "temporarily-unavailable"));
@@ -271,6 +280,19 @@ fn follow(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reject_conditions_only_for_open_changes() {
+        let mut headers = hyper::HeaderMap::new();
+        assert!(check_condition(true, &headers).is_ok());
+        for value in ["*", "\"probe\"", "W/\"tag\""] {
+            headers.insert(
+                header::IF_NONE_MATCH,
+                header::HeaderValue::from_static(value),
+            );
+            assert!(check_condition(false, &headers).is_ok());
+            assert_eq!(check_condition(true, &headers).unwrap_err().status(), 400);
+        }
+    }
     #[test]
     fn mixed_windows() {
         let mut cut=Journal{epoch:"e".into(),revisions:vec![bdp_postgres::history::Revision{
