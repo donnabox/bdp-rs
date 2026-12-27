@@ -245,9 +245,20 @@ impl Plan {
         if !caps["intrinsics"]["call"].is_object() {
             return Err("Call unavailable".into());
         }
-        self.member
-            .validate(base.as_str(), &self.arguments)
-            .map_err(|_| "invalid or unsupported arguments")?;
+        match &self.catalog {
+            Catalog::Fixed(_) => self
+                .member
+                .validate(base.as_str(), &self.arguments)
+                .map_err(|_| "invalid or unsupported arguments")?,
+            Catalog::Operator(map) => {
+                self.member
+                    .arguments(base.as_str(), &self.arguments)
+                    .map_err(|_| "invalid mapped arguments")?;
+                if matches!(self.member, Member::Update | Member::Delete) {
+                    map.check_guards(&self.address, &self.arguments)?;
+                }
+            }
+        }
         if let Some(stop) = self.verify(http, base, caps).await? {
             return Ok(stop);
         }
@@ -284,6 +295,10 @@ impl Plan {
         if headers.get_all("BDP-Version").iter().count() != 1
             || headers["BDP-Version"] != VERSION
             || !expected.accepts(status, &headers, &bytes)
+            || (status == 200
+                && self.member == Member::Delete
+                && self.arguments["dryRun"] == true
+                && matches!(&self.catalog,Catalog::Operator(map) if !map.preview_matches(&self.address,&bytes)))
         {
             return Err(unknown.into());
         }
