@@ -598,6 +598,14 @@ impl<C: tokio_postgres::GenericClient + Sync> PgScope<C> {
     }
 
     async fn apply_with_source(&mut self, w: &Write, txn: &str, mode: EdgeMode, source: Option<&restore::CurrentRow>) -> Result<ResourceId, BdpError> {
+        self.apply_record(w, txn, mode, source, None).await
+    }
+
+    async fn apply_record(&mut self, w: &Write, txn: &str, mode: EdgeMode, source: Option<&restore::CurrentRow>, evidence: Option<&history::WriterEvidence>) -> Result<ResourceId, BdpError> {
+        let facts = |op: &str, prev: Option<&str>| match evidence {
+            Some(e) => e.encode(op, prev),
+            None => prov_json(op, prev),
+        };
         w.validate()?;
         match w {
             Write::Create { requested, body } => {
@@ -626,7 +634,7 @@ impl<C: tokio_postgres::GenericClient + Sync> PgScope<C> {
                 }
                 let rev = Uuid::new_v4().to_string();
                 let (ts, ti) = authority_parts(body.authority.as_ref());
-                let prov = prov_json("create", None);
+                let prov = facts("create", None);
                 let (props, meta) = (json_str(&body.body), metadata_str(body.metadata.as_ref()));
                 self.insert(&scope, &id_s, &rev, body.r#type.0.as_ref(), ts.as_deref(), ti.as_deref(),
                     Some(&props), Some(&meta), "create", &prov, None, txn, None).await?;
@@ -677,7 +685,7 @@ impl<C: tokio_postgres::GenericClient + Sync> PgScope<C> {
                 let rev = Uuid::new_v4().to_string();
                 let prov = match source {
                     Some(row) => row.provenance(prev.as_deref())?,
-                    None => prov_json(op, prev.as_deref()),
+                    None => facts(op, prev.as_deref()),
                 };
                 self.insert(&scope, &id_s, &rev, body.r#type.0.as_ref(), ts.as_deref(), ti.as_deref(),
                     Some(&props), Some(&meta), op, &prov, prev.as_deref(), txn, created_at.as_deref()).await?;
@@ -736,7 +744,7 @@ impl<C: tokio_postgres::GenericClient + Sync> PgScope<C> {
                 let prev = head.as_ref().map(|h| h.rev.clone());
                 let kind = head.as_ref().map(|h| h.kind.clone()).unwrap_or_default();
                 let created_at = head.as_ref().map(|h| h.created_at.clone());
-                let prov = prov_json("delete", prev.as_deref());
+                let prov = facts("delete", prev.as_deref());
                 self.insert(&scope, &id_s, &rev, &kind, None, None, None, None, "delete", &prov,
                     prev.as_deref(), txn, created_at.as_deref()).await?;
                 // Retirement drops three things at once:
@@ -829,7 +837,7 @@ impl<C: tokio_postgres::GenericClient + Sync> PgScope<C> {
                 }
 
                 let rev = Uuid::new_v4().to_string();
-                let prov = prov_json("update", Some(&cur_rev));
+                let prov = facts("update", Some(&cur_rev));
                 self.insert(&scope, &id_s, &rev, &type_s, ts2.as_deref(), ti2.as_deref(),
                     Some(&body_s), Some(&meta_s), "update", &prov, Some(&cur_rev), txn, Some(&created_at)).await?;
                 let edges = derive_edges(mode, &scope, &id_s, &type_s, &RawJson(Bytes::from(body_s.into_bytes())));
