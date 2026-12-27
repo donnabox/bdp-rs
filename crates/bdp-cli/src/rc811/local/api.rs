@@ -1,9 +1,8 @@
 //! Opt-in disposable service. No ambient authority, credential or retry.
 use super::*;
 use bdp_cli::workspace::{
-    self,
+    self, FailureAt,
     restore::{self, Policy},
-    FailureAt,
 };
 use bdp_protocol::rc811::{binding::Member, request};
 use hyper::{HeaderMap, Method};
@@ -117,8 +116,7 @@ fn delivery(
     }
     winner.ok_or_else(unacceptable)
 }
-fn settle(get: bool, status: u16, outcome: Value, transaction: Option<String>) -> Answer {
-    let id = uuid::Uuid::new_v4().to_string();
+fn settle(id: &str, get: bool, status: u16, outcome: Value, transaction: Option<String>) -> Answer {
     let mut response = if get {
         let mut answer = json(outcome.to_string());
         for key in ["bdp-call-id", "bdp-cause"] {
@@ -179,7 +177,10 @@ impl Local {
             _ => return Err(invalid()),
         };
         let data = bytes(req.into_body()).await?;
-        let _guard = self.writes.lock().await;
+        let guard = self.writes.lock().await;
+        if *guard {
+            return Err(unavailable());
+        }
         match restore::restore(&self.store, c, &data, policy, preview).await {
             Ok(report) => Ok(json(report.to_string())),
             Err(restore::Error::File(e)) => Err(Response::builder()
@@ -270,6 +271,7 @@ impl Local {
         };
         let base = format!("{}/", self.base);
         m.validate(&base, &args).map_err(bare)?;
+        let call = uuid::Uuid::new_v4().to_string();
         let (value, tx) = if m.safe() {
             let cut = projected_cut(&self.store, self.catalog.as_deref(), At::Current).await?;
             let view = View {
@@ -299,7 +301,7 @@ impl Local {
                     Format::Events => {
                         return Ok(
                             f.response(rows.iter().map(|v| format!("data: {v}\n\n")).collect())
-                        )
+                        );
                     }
                     _ => {
                         return self.collection(
@@ -307,7 +309,7 @@ impl Local {
                             f,
                             size,
                             if get { pref.as_deref() } else { None },
-                        )
+                        );
                     }
                 }
             } else {
@@ -330,18 +332,49 @@ impl Local {
                 (serde_json::from_str(&row).map_err(|_| unavailable())?, None)
             }
         } else {
-            let _guard = self.writes.lock().await;
-            match workspace::mutate(&self.store, c, &base, m, &args).await {
+            let mut blocked = self.writes.lock().await;
+            if *blocked {
+                return Err(unavailable());
+            }
+            let format = if f == Format::Markdown {
+                "markdown"
+            } else {
+                "json"
+            };
+            if self.trace_calls {
+                let cut = self.store.journal().await.map_err(|_| unavailable())?;
+                workspace::graph::before_dispatch(c, m, &args, &cut).map_err(|e| match e {
+                    FailureAt::Before(e) => bare(e),
+                    _ => unavailable(),
+                })?;
+                let op = &c.points().get(id).ok_or_else(unavailable)?["id"];
+                *blocked = true;
+                self.store.append_trace(&json!({"kind":"call-enter","operation":op,"callId":call,"cause":call,"outputFormat":format})).await.map_err(|_|unknown())?;
+            }
+            let result = workspace::mutate(&self.store, c, &base, m, &args).await;
+            if self.trace_calls {
+                let (actual, outcome) = match &result {
+                    Ok(r) => (format, json!({"kind":"success","value":r.value})),
+                    Err(FailureAt::Fault(status, code)) => (
+                        "json",
+                        json!({"kind":"fault","problem":fault_problem(*status,code)}),
+                    ),
+                    _ => return Err(unknown()),
+                };
+                self.store.append_trace(&json!({"kind":"call-leave","callId":call,"cause":call,"outputFormat":actual,"outcome":outcome})).await.map_err(|_|unknown())?;
+                *blocked = false;
+            }
+            match result {
                 Ok(r) => (r.value, r.transaction),
                 Err(FailureAt::Before(e)) => return Err(bare(e)),
                 Err(FailureAt::Unavailable) => return Err(unavailable()),
                 Err(FailureAt::Unknown) => return Err(unknown()),
                 Err(FailureAt::Fault(status, code)) => {
-                    let p = fault_problem(status, code);
                     return Ok(settle(
+                        &call,
                         false,
                         status,
-                        json!({"kind":"fault","problem":p}),
+                        json!({"kind":"fault","problem":fault_problem(status,code)}),
                         None,
                     ));
                 }
@@ -354,6 +387,7 @@ impl Local {
             return media::show(&value.to_string());
         }
         Ok(settle(
+            &call,
             get,
             200,
             json!({"kind":"success","value":value}),

@@ -60,6 +60,7 @@ pub async fn admit(mut store: PgScope, c: &Installation, initialize: bool) -> Re
         .await
         .map_err(storage)?;
     let cut = store.journal().await.map_err(storage)?;
+    ensure!(cut.trace.pending().is_none(), "unsettled invocation");
     for r in &cut.revisions {
         let v: Value = serde_json::from_str(&r.representation)?;
         if let Some(template) = c.points().get(&r.id) {

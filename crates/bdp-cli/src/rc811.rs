@@ -78,6 +78,10 @@ enum Action {
         /// Enable installed Calls on the separately verified graph workspace.
         #[arg(long, requires = "graph_catalog_sha256")]
         graph_writes: bool,
+        /// Dedicated disposable store only. Expose complete invocation
+        /// outcomes to every local reader. Requires a fresh installation.
+        #[arg(long, requires = "graph_writes")]
+        trace_calls: bool,
         /// Local test receipts for a dedicated installed listener. New file
         /// in a trusted absolute owner-only directory. Unix only.
         #[arg(long, requires="installation", conflicts_with_all=["initialize","graph_catalog_sha256"])]
@@ -334,6 +338,7 @@ pub async fn run() -> Result<()> {
             initialize,
             graph_catalog_sha256,
             graph_writes,
+            trace_calls,
             export_evidence,
             allow_writes: _,
         } => {
@@ -354,6 +359,7 @@ pub async fn run() -> Result<()> {
                 catalog,
                 initialize,
                 graph_writes,
+                trace_calls,
                 export_evidence,
             )
             .await;
