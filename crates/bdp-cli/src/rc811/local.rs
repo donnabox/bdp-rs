@@ -111,12 +111,25 @@ impl Local {
                 return Err(problem(406, "not-acceptable"));
             }
         }
-        match &target{
-        Target::Root=>return Ok(json(json!({"version":VERSION,"about":format!("[Capabilities]({}/-/capabilities)\n\n[Types]({}/-/types)\n\n[Operations]({}/-/operations)",self.base,self.base,self.base)}).to_string())),
-        Target::Scope("capabilities")=>return Ok(json(json!({"scope":{"idModel":"permanent","revisionModel":"versioned","provenance":true,"storageClasses":["durable"]},"intrinsics":{"show":{},"list":{},"types":{},"operations":{}}}).to_string())),
-        Target::Scope("operations"|"types")=>return Ok(json("[]".into())),
-        _=>{}
-    }
+        match &target {
+            Target::Root => {
+                let base = &self.base;
+                let about=format!(
+                    "[Capabilities]({base}/-/capabilities)\n\n[Types]({base}/-/types)\n\n[Operations]({base}/-/operations)"
+                );
+                return Ok(json(json!({"version":VERSION,"about":about}).to_string()));
+            }
+            Target::Scope("capabilities") => {
+                let capabilities = json!({
+                    "scope":{"idModel":"permanent","revisionModel":"versioned",
+                             "provenance":true,"storageClasses":["durable"]},
+                    "intrinsics":{"show":{},"list":{},"types":{},"operations":{}}
+                });
+                return Ok(json(capabilities.to_string()));
+            }
+            Target::Scope("operations" | "types") => return Ok(json("[]".into())),
+            _ => {}
+        }
         let cut = self
             .store
             .journal()
