@@ -63,11 +63,31 @@ impl Selector {
     /// identity even when the root is omitted. Model operation-limits-read
     /// forbids carrying a completeness assertion on a projected descriptor.
     pub fn project(&self, text: &str) -> serde_json::Result<String> {
+        self.render(text, false)
+    }
+
+    /// Project a point from a verified installation. A user type with
+    /// the same local name does not establish Model descriptor identity.
+    pub fn installed(
+        &self,
+        catalog: &super::catalog::leaf::Installation,
+        id: &str,
+    ) -> serde_json::Result<Option<String>> {
+        let Some(row) = catalog.points().get(id) else {
+            return Ok(None);
+        };
+        self.render(
+            &row.to_string(),
+            row["type"] == "Operation"
+                && row["authority"]
+                    == catalog.points()["sys/packages/model"]["body"]["packageAuthority"],
+        )
+        .map(Some)
+    }
+
+    fn render(&self, text: &str, operation: bool) -> serde_json::Result<String> {
         let input: BTreeMap<String, &RawValue> = serde_json::from_str(text)?;
         let mut out = BTreeMap::new();
-        let operation = input
-            .get("type")
-            .is_some_and(|v| v.get() == r#""Operation""#);
         for (key, raw) in input {
             if matches!(key.as_str(), "id" | "type") {
                 out.insert(key, raw.to_owned());
@@ -172,8 +192,14 @@ mod tests {
             Selector::parse(r#"{"expand":["name"]}"#),
             Err(Failure::Unsupported)
         ));
+        let ordinary = r#"{"type":"Operation","id":{"id":"a"},"body":{"limitsFor":"user"}}"#;
+        assert!(Selector::parse("{}")
+            .unwrap()
+            .project(ordinary)
+            .unwrap()
+            .contains("user"));
         let out=Selector::parse(r#"{"expand":[],"omit":["/body/limits"]}"#).unwrap()
-          .project(r#"{"type":"Operation","id":{"id":"a"},"body":{"limitsFor":"1.0.0","limits":{"predicate":false}}}"#).unwrap();
+          .render(r#"{"type":"Operation","id":{"id":"a"},"body":{"limitsFor":"1.0.0","limits":{"predicate":false}}}"#,true).unwrap();
         assert!(!out.contains("limits"));
     }
 }
