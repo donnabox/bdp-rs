@@ -14,8 +14,10 @@ pub struct CurrentRow {
 
 impl CurrentRow {
     pub(super) fn provenance(&self, previous: Option<&str>) -> Result<String, BdpError> {
+        // A missing source is an explicit evidence boundary. An ordinary
+        // update inherits inception but has no source key of its own.
         let mut v =
-            serde_json::json!({"principals":[],"inception":"import","previousRevision":previous});
+            serde_json::json!({"principals":[],"inception":"import","previousRevision":previous,"source":null});
         if let Some(source) = &self.source_provenance {
             // A source principal is evidence, never the local writer.
             reject_inexact_numbers("provenance", &source.0)?;
