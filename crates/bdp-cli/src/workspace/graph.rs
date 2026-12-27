@@ -209,3 +209,188 @@ mod tests {
         assert!(now[2]["body"].get(link).is_none());
     }
 }
+
+impl Snapshot {
+    /// Only after open-time validation of a dedicated uncompacted store.
+    pub(super) fn read(c: &Installation, cut: &Journal) -> Result<Self, FailureAt> {
+        let mut state = Self::default();
+        for r in &cut.revisions {
+            if r.id.starts_with("sys/") {
+                continue;
+            }
+            let mut v: Value = serde_json::from_str(&r.representation).map_err(|_| Unavailable)?;
+            if v["authority"] != c.authority()
+                || v["type"] != c.member()
+                || v["id"] != json!({"id":r.id,"rev":r.rev})
+            {
+                return Err(Unavailable);
+            }
+            if r.operation == "delete" {
+                state.heads.remove(&r.id);
+            } else {
+                state.pins.insert((r.id.clone(), r.rev.clone()));
+                state.heads.insert(r.id.clone(), v["body"].take());
+            }
+        }
+        Ok(state)
+    }
+}
+
+/// The planner and readback renderer run inside write_one. Validate
+/// preview against the same prospective state without issuing a write.
+pub(super) fn mutation(
+    c: &Installation,
+    g: &Graph,
+    m: Member,
+    a: &Value,
+    cut: &Journal,
+) -> Result<(Decision<ResultRow>, Image), FailureAt> {
+    use Member::*;
+    let bad = || Fault(400, "validation-failed");
+    if c.member() == "rel" {
+        return Err(Before(Failure::Unsupported));
+    }
+    let state = Snapshot::read(c, cut)?;
+    let mut next = state.heads.clone();
+    let id = match m {
+        Create => {
+            c.resolve_write(a, false).map_err(resolved)?;
+            let mint = || uuid::Uuid::new_v4().to_string();
+            let req = &a["requestedId"];
+            match req["value"].as_str() {
+                None => mint(),
+                Some(v) if req["kind"] == "prefix" => RequestedId::under(v, &mint()).0.to_string(),
+                Some(v) => v.to_owned(),
+            }
+        }
+        Update | Delete => a["target"]["id"]
+            .as_str()
+            .ok_or(Before(Failure::Invalid))?
+            .to_owned(),
+        _ => return Err(Before(Failure::Method)),
+    };
+    if id == "sys" || id.starts_with("sys/") {
+        return Err(Before(Failure::Invalid));
+    }
+    let last = cut.revisions.iter().rev().find(|r| r.id == id);
+    if m == Create && last.is_some() {
+        return Err(Fault(409, "identity-taken"));
+    }
+    if a["ifRevision"]
+        .as_str()
+        .is_some_and(|p| last.is_none_or(|r| r.rev != p))
+    {
+        return Err(Fault(412, "revision-mismatch"));
+    }
+    let mut guards = last.map_or_else(Guards::if_absent, |r| {
+        Guards::if_revision(Rev(r.rev.clone().into()))
+    });
+    let live = last.filter(|r| r.operation != "delete");
+    if live.is_none() && m != Create && a["upsert"] != true {
+        return Err(if last.is_some() {
+            Fault(410, "resource-erased")
+        } else {
+            Fault(404, "resource-not-found")
+        });
+    }
+    let target = reference(&id);
+    let decision = if m == Delete {
+        next.remove(&id).ok_or(Unavailable)?;
+        if a["dryRun"] == true {
+            Decision::Preview(ResultRow {
+                value: json!({"dryRun":true,"cascadeRequired":false,"affected":[{"id":id}]}),
+                transaction: None,
+            })
+        } else {
+            Decision::Application(Write::Delete { target, guards })
+        }
+    } else {
+        let (body, meta) = if let Some(r) = live {
+            let old = serde_json::from_str(&r.representation).map_err(|_| Unavailable)?;
+            c.edit_values(&old, a).map_err(resolved)?
+        } else {
+            c.resolve_write(a, false).map_err(resolved)?;
+            guards.revive = last.is_some();
+            let (v, meta) = if m == Create {
+                (a["body"].clone(), a.get("metadata").cloned())
+            } else {
+                (
+                    fresh(a.get("body"))?.ok_or_else(bad)?,
+                    fresh(a.get("metadata"))?,
+                )
+            };
+            (g.create_body(&id, v).map_err(|_| bad())?, meta)
+        };
+        if meta.as_ref().is_some_and(|v| !v.is_object()) {
+            return Err(bad());
+        }
+        let record = payload(c, &body, meta.as_ref());
+        next.insert(id.clone(), body);
+        Decision::Application(if m == Create {
+            Write::Create {
+                requested: Some(RequestedId::Exact(Id(id.into()))),
+                body: record,
+            }
+        } else {
+            Write::Put {
+                target,
+                guards,
+                body: record,
+            }
+        })
+    };
+    Ok((decision, state.prospective(g, &next)?))
+}
+
+#[cfg(test)]
+#[tokio::test]
+#[ignore = "requires an isolated graph installation and disposable BDP_PG"]
+async fn locked_graph_mutations() {
+    use Member::*;
+    let c = open::checked_documents(
+        std::path::Path::new(&std::env::var("BDP_DOCUMENTS").unwrap()),
+        &std::env::var("BDP_DOCUMENT_SHA256").unwrap(),
+        Some(&std::env::var("BDP_CATALOG_SHA256").unwrap()),
+    )
+    .unwrap();
+    let [text, cite, link, _, stamp, back] = c.graph().unwrap().names().2;
+    let conn = std::env::var("BDP_PG").unwrap();
+    let s = PgScope::connect(&conn, uuid::Uuid::new_v4().to_string())
+        .await
+        .unwrap();
+    let s = open::admit(s, &c, true).await.unwrap();
+    let base = "http://127.0.0.1/";
+    let create = |id: &str| json!({"type":c.member(),"authority":c.authority(),"requestedId":{"kind":"exact","value":id},"body":{(text):id}});
+    let a = mutate(&s, &c, base, Create, &create("a"))
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(a["body"][stamp], "seed-a");
+    let mut owner = create("b");
+    owner["body"][link] = json!({"id":"a"});
+    owner["body"][cite] = a["id"].clone();
+    mutate(&s, &c, base, Create, &owner).await.unwrap();
+    let target = json!({"target":{"id":"a"},"ifRevision":a["id"]["rev"]});
+    for preview in [true, false] {
+        let mut del = target.clone();
+        del["dryRun"] = json!(preview);
+        assert!(matches!(
+            mutate(&s, &c, base, Delete, &del).await,
+            Err(Fault(409, "referential-integrity"))
+        ));
+    }
+    let mut update = target.clone();
+    update["body"] = json!({"kind":"merge","value":{(text):"edited"}});
+    let saved = mutate(&s, &c, base, Update, &update).await.unwrap().value;
+    assert_eq!(saved["body"][back], json!([{"id":"b"}]));
+    assert!(matches!(
+        mutate(&s, &c, base, Update, &update).await,
+        Err(Fault(412, "revision-mismatch"))
+    ));
+    let cut = s.journal().await.unwrap();
+    assert_eq!(cut.revisions.len(), 9);
+    let raw: Value = serde_json::from_str(&cut.revisions[8].representation).unwrap();
+    assert!(raw["body"].get(back).is_none());
+    assert_eq!(raw["id"], saved["id"]);
+    present(&c, cut, At::Commit).unwrap();
+}
