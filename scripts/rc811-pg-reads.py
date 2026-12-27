@@ -151,6 +151,12 @@ def exercise(binary, mount):
         assert cli("show", "a@r1")["body"]["n"] == 900719925474099312345
         a = cli("show", "a")
         assert a["body"]["n"] is False and cli("list", "--limit", "1") == [a]
+        assert check("-/list?type=Document&body.n=false", [], 200) == [a]
+        assert check("-/list?type=Other&body.n=false", [], 200) == []
+        assert check("-/list?body.missing=null", [], 200) == []
+        assert check("-/list?body.n=2.0&limit=1", [], 200) == [cli("show", "d")]
+        for predicate in ["body.n=false&body.%6E=true", "body.n=01", "body.n=[]", "body.=1", "type="]:
+            check("-/list?" + predicate, [], 400)
         assert cli("show", "b@r3")["body"]["n"] == 0
         assert cli("show", "b@r4")["retired"]
         assert check("b", [version], 410)["retry"] == "after-state-change"

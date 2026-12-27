@@ -127,7 +127,13 @@ impl Local {
             Target::Scope("changes") => &["epoch", "after", "limit", "bdp-format"],
             Target::Revisions(_) => &["after", "limit", "bdp-format", "bdp-page-size"],
             Target::Show(_) => &["revision", "select", "bdp-format", "bdp-page-size"],
-            Target::Scope("list") => &["includeSystem", "limit", "bdp-format", "bdp-page-size"],
+            Target::Scope("list") => &[
+                "includeSystem",
+                "type",
+                "limit",
+                "bdp-format",
+                "bdp-page-size",
+            ],
             Target::Page(_)
             | Target::Root
             | Target::Scope("types" | "operations" | "capabilities") => {
@@ -263,14 +269,23 @@ impl Local {
         for r in cut.revisions {
             heads.insert(r.id, (r.operation, r.representation));
         }
-        let items = heads
-            .into_iter()
-            .filter(|(id, (op, _))| {
-                op != "delete" && (system || !(id == "sys" || id.starts_with("sys/")))
-            })
-            .take(limit)
-            .map(|(_, (_, v))| v)
-            .collect::<Vec<_>>();
+        let predicates =
+            bdp_protocol::rc811::predicates::Predicates::bind(&q, None).map_err(|_| invalid())?;
+        let mut items = Vec::new();
+        for (id, (op, text)) in heads {
+            if op == "delete" || !system && id.starts_with("sys/") {
+                continue;
+            }
+            if predicates
+                .matches(&text)
+                .map_err(|_| problem(503, "temporarily-unavailable"))?
+            {
+                items.push(text);
+                if items.len() == limit {
+                    break;
+                }
+            }
+        }
         self.collection(items, format, size, preferred)
     }
 }
