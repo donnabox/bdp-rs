@@ -134,6 +134,10 @@ class Peer(BaseHTTPRequestHandler):
             if mode == "pin" and path == "installed/model" and sep:
                 data["id"]["rev"] = "other"
         payload = json.dumps(data).encode()
+        if path == "" and mode == "versions":
+            payload = b'{"version":"other",' + payload[1:]
+        if path == "-/capabilities" and mode == "offers":
+            payload = payload.replace(b'"call": {}', br'"c\u0061ll": false, "call": {}')
         self.send_response(200)
         if path.endswith("/-/call") and self.command == "GET":
             self.send_header("BDP-Call-Id", '"1"')
@@ -154,12 +158,26 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Peer) as
     for prefix in ("/", "/v-bdp/"):
         base = f"http://127.0.0.1:{server.server_port}{prefix}"
         for pin, computed, mode in [(x, c, "positive") for x in ("r 1", "r+1", "r%201") for c in (True, False)] + [
-                ("r", False, m) for m in ("unknown", "null", "offer", "document", "member", "authority",
-                                          "signature", "limits", "duplicate", "pin", "scope", "digest", "literal")]:
+                ("r", False, m) for m in ("versions", "offers", "unknown", "null", "offer", "document", "member", "authority",
+                                          "signature", "limits", "duplicate", "pin", "scope", "digest", "literal",
+                                          *(verb + "-" + fault for verb in ("create", "update", "delete")
+                                            for fault in ("missing", "false", "string")))]:
             points, data = fixture(base, pin, computed)
             path = pathlib.Path(tmp) / "manifest"
             if mode == "scope":
                 data = data.replace(base.encode(), b"http://127.0.0.1:1/different/")
+            if "-" in mode:
+                name, fault = mode.split("-")
+                # Even matching peer and re-attested file cannot weaken a Core write.
+                trust = json.loads(data)
+                address = "moved/" + name
+                row = next(r for r in trust["records"] if r["id"]["id"] == address)
+                for item in (row, points[address]):
+                    if fault == "missing":
+                        del item["body"]["atomic"]
+                    else:
+                        item["body"]["atomic"] = False if fault == "false" else "true"
+                data = json.dumps(trust).encode()
             path.write_bytes(data)
             if mode in ("unknown", "null"):
                 points["moved/Type"]["storageClass"] = None if mode == "null" else "invented"
@@ -186,10 +204,12 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Peer) as
                 if mode == "positive":
                     ok = result.returncode == 0 and result.stdout and sent == [(verb, "moved/list/-/call", "")]
                     ok = ok and sum(bool(q) for _, _, q in seen) == (4 if computed else len(points))
-                elif mode in ("scope", "literal", "digest"):
+                elif "-" in mode or mode in ("scope", "literal", "digest"):
                     ok = result.returncode == 1 and not result.stdout and not seen
                 else:
                     ok = result.returncode == 5 and not result.stdout and not sent
+                if mode in ("versions", "offers"):
+                    ok = ok and len(seen) == (1 if mode == "versions" else 2)
                 if not ok:
                     failures.append((prefix, pin, computed, mode, verb, result.returncode, seen[-1:], result.stderr[:120]))
     server.shutdown()

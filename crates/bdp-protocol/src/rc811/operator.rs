@@ -229,6 +229,7 @@ impl Operator {
             let id = text(&core["body"]["members"][name]["id"])?;
             let op = &self.points.get(id).ok_or("missing ordinary member")?["body"];
             if op["safe"] != member.safe()
+                || (!member.safe() && op["atomic"] != true)
                 || !member.matches_named(&op["signature"], ca, ma)
                 || matches!(member, Member::Update | Member::Delete | Member::List)
                     && (op["limitsFor"] != "0.2.3" || !op["limits"].is_object())
