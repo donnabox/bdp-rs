@@ -60,6 +60,33 @@ def exercise(binary, mount):
         assert pair["capabilities"]["intrinsics"]["changes"] == {"sse": True}
         epoch = run("psql", "-XAtc", "select epoch from bdp_change_epochs where scope='rc811-local'")
 
+        assert pair["capabilities"]["intrinsics"]["export"] == {"history": False, "continuation": False}
+
+        def backup(query="", status=200):
+            conn = http.client.HTTPConnection(url.hostname, url.port, timeout=5)
+            conn.request("GET", mount + "-/export" + query)
+            result = conn.getresponse()
+            assert result.status == status, (query, result.status)
+            if status != 200:
+                assert json.loads(result.read())["code"] == (
+                    "capability-not-supported" if status == 501 else "invalid-parameter")
+                conn.close()
+                return
+            assert result.getheader("Content-Type") == "application/jsonl"
+            assert result.getheader("Cache-Control") == "no-store"
+            assert result.getheader("Link") is None
+            return result
+
+        def restore_input(r, ordinal, expected):
+            data = r.read()
+            assert data.endswith(b"\n") and int(r.getheader("Content-Length")) == len(data)
+            opening, *items, end = [json.loads(line) for line in data.splitlines()]
+            assert opening.pop("cursor")
+            assert opening == {"scope": base, "kind": "export-begin", "history": False,
+                               "changeEpoch": epoch, "changeOrdinal": ordinal}
+            assert items == expected
+            assert end == {"kind": "export-end", "count": len(expected)}
+
         def feed(query="", status=200):
             conn = http.client.HTTPConnection(url.hostname, url.port, timeout=5)
             conn.request("GET", mount + "-/changes" + query)
@@ -106,6 +133,7 @@ def exercise(binary, mount):
             check("-/list", [version], 404, "/")
         else:
             assert cli("list") == [] and feed() == []
+            restore_input(backup(), 0, [])
             pending = follow("?limit=1")
             feed("?after=1&epoch=" + epoch, 400)
             # SQL fixtures only. No write API is involved.
@@ -147,6 +175,14 @@ def exercise(binary, mount):
         assert events[1]["content"] == {"kind": "full", "representation": a}
         assert events[3]["provenance"] == cli("show", "b@r4")["provenance"]
         assert feed("?limit=5&after=0") == events[:5]
+        heads = cli("list")
+        assert len(heads) == 3 and all(v["id"]["id"] != "b" for v in heads)
+        restore_input(backup(), positions[-1], heads)
+        restore_input(backup("?history=false"), positions[-1], heads)
+        backup("?history=true", 501)
+        for bad in ("history=0", "limit=1", "after=x", "history=false&history=true"):
+            backup("?"+bad, 400)
+        check("-/export", [version], 406)
         for i, row in enumerate(events):
             assert feed(f'?epoch={epoch}&after={row["ordinal"]}') == events[i+1:]
         if mount == "/":
@@ -242,6 +278,7 @@ def exercise(binary, mount):
         assert successor.startswith(base + "a/-/revisions?after=") and successor.endswith("&limit=1")
         get(successor.replace("/a/-/", "/b/-/"), status=400)
         if mount != "/":
+            retained = backup()
             run("psql", "-X", "-v", "ON_ERROR_STOP=1", "-c", """
                 insert into resources(scope,id,rev,category,kind,properties,op,
                                       provenance,prev_rev,transaction,created_at)
@@ -251,6 +288,8 @@ def exercise(binary, mount):
             checkpoint = f'?epoch={epoch}&after={positions[-1]}'
             later, = feed(checkpoint)
             assert later["subject"]["rev"] == "late"
+            restore_input(retained, positions[-1], heads)
+            restore_input(backup(), later["ordinal"], cli("list"))
             unpinned = follow("?limit=8")
             for event in [*events, later]:
                 assert unpinned.readline() == f'id: {epoch}:{event["ordinal"]}\n'.encode()

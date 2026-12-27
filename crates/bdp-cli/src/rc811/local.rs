@@ -1,6 +1,7 @@
 //! Anonymous loopback development profile for disposable, single-writer PG
 //! stores. No fallback to the ordinary server or saved client configuration.
 mod changes;
+mod export;
 mod media;
 mod revisions;
 use bdp_postgres::PgScope;
@@ -122,6 +123,7 @@ impl Local {
             _ => missing(),
         })?;
         let allowed: &[&str] = match &target {
+            Target::Scope("export") => &["history", "bdp-format"],
             Target::Scope("changes") => &["epoch", "after", "limit", "bdp-format"],
             Target::Revisions(_) => &["after", "limit", "bdp-format", "bdp-page-size"],
             Target::Show(_) => &["revision", "bdp-format", "bdp-page-size"],
@@ -171,6 +173,7 @@ impl Local {
             None => None,
         };
         match &target {
+            Target::Scope("export") => return self.export(&q).await,
             Target::Scope("changes") => return self.changes(&q, format, req.headers()).await,
             Target::Revisions(id) => return self.revisions(id, &q, format).await,
             Target::Root => {
@@ -191,7 +194,7 @@ impl Local {
                     "scope":{"idModel":"permanent","revisionModel":"versioned",
                              "provenance":true,"storageClasses":["durable"]},
                     "pages":{"maxPageSize":100,"minLifetimeSeconds":60},
-                    "intrinsics":{"changes":{"sse":true},"revisions":{},"show":{},"list":{},"types":{},"operations":{}}
+                    "intrinsics":{"export":{"history":false,"continuation":false},"changes":{"sse":true},"revisions":{},"show":{},"list":{},"types":{},"operations":{}}
                 });
                 if format == Format::Markdown {
                     return Ok(self.linked(media::front(&capabilities, "")));
