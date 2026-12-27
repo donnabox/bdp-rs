@@ -1,6 +1,8 @@
 //! Anonymous loopback development profile for disposable, single-writer PG
 //! stores. No fallback to the ordinary server or saved client configuration.
+mod api;
 mod changes;
+use bdp_protocol::rc811::catalog::leaf::Installation;
 mod export;
 mod media;
 mod revisions;
@@ -16,7 +18,7 @@ use http_body_util::{BodyExt, Full};
 use hyper::{body::Incoming, header, Request, Response};
 use media::Format;
 use serde_json::json;
-use std::{collections::BTreeMap, convert::Infallible, sync::Arc};
+use std::{collections::BTreeMap, sync::Arc};
 
 type Body = http_body_util::combinators::UnsyncBoxBody<Bytes, std::io::Error>;
 type Answer = Response<Body>;
@@ -81,6 +83,8 @@ fn select_version(req: &Request<Incoming>) -> Result<(), Answer> {
 }
 
 struct Local {
+    catalog: Option<Installation>,
+    writes: tokio::sync::Mutex<()>,
     history: revisions::History,
     windows: media::Windows,
     store: Arc<PgScope>,
@@ -90,11 +94,14 @@ struct Local {
 }
 
 impl Local {
-    async fn respond(&self, req: Request<Incoming>) -> Result<Answer, Infallible> {
+    async fn respond(&self, req: Request<Incoming>) -> Result<Answer, std::io::Error> {
         let mut response = match select_version(&req) {
             Err(p) => p,
             Ok(()) => {
                 let mut answer = self.read(req).await.unwrap_or_else(|p| p);
+                if answer.extensions().get::<api::Unsettled>().is_some() {
+                    return Err(std::io::Error::other("commit outcome unknown"));
+                }
                 answer
                     .headers_mut()
                     .insert("bdp-version", header::HeaderValue::from_static(VERSION));
@@ -137,6 +144,18 @@ impl Local {
             rc8::Refusal::InvalidParameter => invalid(),
             _ => missing(),
         })?;
+        if let Some(c) = &self.catalog {
+            if req.headers().contains_key(header::ORIGIN)
+                || req.headers().contains_key("sec-fetch-site")
+            {
+                return Err(problem(403, "forbidden"));
+            }
+            match target {
+                Target::Call(id) => return self.call(c, &id, req).await,
+                Target::Scope("import") => return self.import(c, req).await,
+                _ => {}
+            }
+        }
         let allowed: &[&str] = match &target {
             Target::Scope("export") => &["history", "bdp-format"],
             Target::Scope("changes") => &["epoch", "after", "limit", "bdp-format"],
@@ -212,19 +231,38 @@ impl Local {
                 return Ok(json(json!({"version":VERSION,"about":about}).to_string()));
             }
             Target::Scope("capabilities") => {
-                let capabilities = json!({
+                let mut capabilities = json!({
                     "scope":{"idModel":"permanent","revisionModel":"versioned",
                              "provenance":true,"storageClasses":["durable"]},
                     "pages":{"maxPageSize":100,"minLifetimeSeconds":60},
                     "intrinsics":{"export":{"history":false,"continuation":false},"changes":{"sse":true},"revisions":{},"show":{},"list":{},"types":{},"operations":{}}
                 });
+                if self.catalog.is_some() {
+                    capabilities["intrinsics"]["call"] = json!({});
+                    capabilities["intrinsics"]["import"] =
+                        json!({"history":false,"atomic":true,"maxBytes":api::MAX});
+                }
                 if format == Format::Markdown {
                     return Ok(self.linked(media::front(&capabilities, "")));
                 }
                 return Ok(self.linked(json(capabilities.to_string())));
             }
             Target::Scope("operations" | "types") => {
-                return self.collection(vec![], format, size, preferred)
+                let operations = target == Target::Scope("operations");
+                let rows = self
+                    .catalog
+                    .iter()
+                    .flat_map(|c| c.points().values())
+                    .filter(|r| {
+                        if operations {
+                            r["type"] == "Operation"
+                        } else {
+                            matches!(r["type"].as_str(), Some("BeadType" | "RelationshipType"))
+                        }
+                    })
+                    .map(|r| r.to_string())
+                    .collect();
+                return self.collection(rows, format, size, preferred);
             }
             _ => {}
         }
@@ -241,7 +279,10 @@ impl Local {
             .journal()
             .await
             .map_err(|_| problem(503, "temporarily-unavailable"))?;
-        let view = View { catalog: None, cut };
+        let view = View {
+            catalog: self.catalog.as_ref(),
+            cut,
+        };
         let error = |e| match e {
             ReadError::Invalid => invalid(),
             ReadError::Missing => missing(),
@@ -281,7 +322,13 @@ impl Local {
     }
 }
 
-pub(super) async fn serve(scope: &str, mount: &str, port: u16) -> anyhow::Result<()> {
+pub(super) async fn serve(
+    scope: &str,
+    mount: &str,
+    port: u16,
+    catalog: Option<Installation>,
+    initialize: bool,
+) -> anyhow::Result<()> {
     let mount = match mount {
         "/" => "",
         "/v-bdp/" | "/v-bdp" => "/v-bdp",
@@ -298,21 +345,31 @@ pub(super) async fn serve(scope: &str, mount: &str, port: u16) -> anyhow::Result
     );
     let mut store = PgScope::connect(
         &format!("host={socket} dbname=postgres user=tester"),
-        "rc811-local",
+        if catalog.is_some() {
+            "rc811-bound"
+        } else {
+            "rc811-local"
+        },
     )
     .await
     .map_err(|e| anyhow::anyhow!("{e:?}"))?;
-    store
-        .prepare_change_log()
-        .await
-        .map_err(|e| anyhow::anyhow!("{e:?}"))?;
-    store
-        .journal()
-        .await
-        .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+    if let Some(c) = &catalog {
+        store = bdp_cli::workspace::open::admit(store, c, initialize).await?;
+    } else {
+        store
+            .prepare_change_log()
+            .await
+            .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+        store
+            .journal()
+            .await
+            .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+    }
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
     let base = format!("http://{}{mount}", listener.local_addr()?);
     let local = Arc::new(Local {
+        catalog,
+        writes: Default::default(),
         history: Default::default(),
         windows: Default::default(),
         store: Arc::new(store),
