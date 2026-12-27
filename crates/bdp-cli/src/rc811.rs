@@ -63,6 +63,9 @@ enum Action {
     },
     /// Catch up from a scope-local checkpoint as finite JSON Lines.
     Changes {
+        /// Follow verified SSE events until interrupted or the requested limit.
+        #[arg(long)]
+        follow: bool,
         #[arg(long)]
         epoch: Option<String>,
         #[arg(long)]
@@ -149,6 +152,7 @@ pub async fn run() -> Result<()> {
         }
         Action::Export { history } => Read::Export { history },
         Action::Changes {
+            follow,
             epoch,
             after,
             limit,
@@ -167,7 +171,16 @@ pub async fn run() -> Result<()> {
                     .print()?;
                 std::process::exit(1)
             }
-            Read::Changes(checkpoint)
+            if follow {
+                Read::Follow(checkpoint, |frame| {
+                    use std::io::Write;
+                    let mut out = std::io::stdout().lock();
+                    out.write_all(frame)?;
+                    out.flush()
+                })
+            } else {
+                Read::Changes(checkpoint)
+            }
         }
         Action::Scope => Read::Scope,
         Action::Types => Read::Types,
@@ -203,7 +216,10 @@ pub async fn run() -> Result<()> {
         Action::Page { next } => Read::ListPage(next),
     };
     let scope = args.scope;
-    let lines = matches!(read, Read::Changes(_) | Read::Export { .. });
+    let lines = matches!(
+        read,
+        Read::Changes(_) | Read::Follow(..) | Read::Export { .. }
+    );
     let answer = rc811::read(&scope, read)
         .await
         .map_err(anyhow::Error::msg)?;

@@ -234,7 +234,31 @@ def exercise():
     assert request(show, accept="text/markdown").startswith(b"---")
     edit = {"target": {"id": "a"}, "ifRevision": rev,
             "body": {"kind": "merge", "value": {"rack": "B"}}}
-    second = cli("update", edit)
+    changes = [binary, "--rc811", "--scope", url.geturl(), "changes"]
+    import select
+    with subprocess.Popen(changes + ["--follow", "--limit", "2"],
+                          stdout=subprocess.PIPE) as reader:
+        try:
+            assert select.select([reader.stdout], [], [], 10)[0]
+            first_id = reader.stdout.readline()
+            first_data = reader.stdout.readline()
+            assert reader.stdout.readline() == b"\n"
+            second = cli("update", edit)
+            remaining, _ = reader.communicate(timeout=10)
+            assert reader.returncode == 0
+        finally:
+            if reader.poll() is None:
+                reader.terminate()
+                reader.wait(timeout=10)
+    events = subprocess.check_output(changes, timeout=10).splitlines()
+    assert len(events) == 2
+    event = json.loads(events[0])
+    assert first_id == f"id: {event['epoch']}:{event['ordinal']}\n".encode()
+    assert first_data == b"data: " + events[0] + b"\n"
+    assert remaining.splitlines()[1] == b"data: " + events[1]
+    resume = changes + ["--follow", "--epoch", event["epoch"],
+                        "--after", str(event["ordinal"]), "--limit", "1"]
+    assert subprocess.check_output(resume, timeout=10) == remaining
     before = sql()
     assert cli("update", edit, code=4) == "revision-mismatch"
     assert call("update", edit, 412) == "revision-mismatch"
