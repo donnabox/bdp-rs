@@ -58,6 +58,15 @@ impl PgScope {
             .await
             .map_err(be)?;
         let name = &self.scope_name;
+        // Never silently adopt an existing workspace or open traced
+        // contents on a listener without the same explicit consent.
+        let mode_key;
+        let digest = if self.traced {
+            mode_key = format!("trace-v1:{digest}");
+            mode_key.as_str()
+        } else {
+            digest
+        };
         if initialize {
             tx.batch_execute(
                 "create table if not exists bdp_change_epochs (

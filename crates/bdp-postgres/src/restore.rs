@@ -70,6 +70,7 @@ impl PgScope {
         .await
         .map_err(be)?;
         let mut store = PgScope {
+            traced: self.traced,
             common: self.common,
             importing: true,
             changed: false,

@@ -51,6 +51,7 @@ pub struct PgScope<C = Client> {
     changed: bool,
     writer: Option<tokio::sync::Mutex<Client>>,
     scope_name: String,
+    traced: bool,
 }
 
 /// Traversal direction — the SQL pivot: forward follows from->to, reverse to->from.
@@ -181,7 +182,7 @@ impl PgScope {
         for connection in [&client, &writer] {
             connection.batch_execute("set time zone 'UTC'; set datestyle to ISO, YMD").await.map_err(be)?;
         }
-        let mut me = Self { common: false, importing: false, changed: false, client, scope_name: scope_name.into(), writer: Some(tokio::sync::Mutex::new(writer)) };
+        let mut me = Self { traced: false, common: false, importing: false, changed: false, client, scope_name: scope_name.into(), writer: Some(tokio::sync::Mutex::new(writer)) };
         me.migrate().await?;
         Ok(me)
     }
@@ -210,7 +211,7 @@ impl PgScope {
         let mut writer = self.writer.as_ref().unwrap().lock().await;
         let tx = writer.transaction().await.map_err(be)?;
         tx.query_one("select pg_advisory_xact_lock(hashtextextended($1, 623))", &[&self.scope_name]).await.map_err(be)?;
-        let mut scoped = PgScope { common: self.common, importing, changed: false, client: tx, scope_name: self.scope_name.clone(), writer: None };
+        let mut scoped = PgScope { traced: self.traced, common: self.common, importing, changed: false, client: tx, scope_name: self.scope_name.clone(), writer: None };
         let txn = Uuid::new_v4().to_string();
         let mut out = Vec::with_capacity(writes.len());
         for w in writes {
@@ -1406,7 +1407,7 @@ impl BdpScope for PgScope {
         let mut writer = self.writer.as_ref().unwrap().lock().await;
         let tx = writer.transaction().await.map_err(be)?;
         tx.query_one("select pg_advisory_xact_lock(hashtextextended($1, 623))", &[&self.scope_name]).await.map_err(be)?;
-        let mut s = PgScope { common: self.common, importing:false, changed:false, client:tx, scope_name:self.scope_name.clone(), writer:None };
+        let mut s = PgScope { traced: self.traced, common: self.common, importing:false, changed:false, client:tx, scope_name:self.scope_name.clone(), writer:None };
         let before = s.common_snapshot().await?;
         let plan = before.plan(op, &req)?;
         let txn = Uuid::new_v4().to_string();
@@ -1493,7 +1494,7 @@ impl BdpScope for PgScope {
         let mut writer = self.writer.as_ref().unwrap().lock().await;
         let tx = writer.transaction().await.map_err(be)?;
         tx.query_one("select pg_advisory_xact_lock(hashtextextended($1, 623))", &[&self.scope_name]).await.map_err(be)?;
-        let mut s = PgScope { common: self.common, importing:false, changed:false, client:tx, scope_name:self.scope_name.clone(), writer:None };
+        let mut s = PgScope { traced: self.traced, common: self.common, importing:false, changed:false, client:tx, scope_name:self.scope_name.clone(), writer:None };
         let snapshot = if self.common { Some(s.common_snapshot().await?) } else { None };
         let old = if let Some(r) = target {
             match s.head(&s.scope_name, &r.id.0).await? {
