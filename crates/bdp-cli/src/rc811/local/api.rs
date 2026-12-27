@@ -64,7 +64,7 @@ fn unsupported() -> Answer {
 fn unavailable() -> Answer {
     problem(503, "temporarily-unavailable")
 }
-fn method(allowed: &'static str) -> Answer {
+pub(super) fn method(allowed: &'static str) -> Answer {
     let mut answer = problem(405, "method-not-allowed");
     answer
         .headers_mut()
@@ -219,21 +219,64 @@ fn settle(id: &str, get: bool, status: u16, outcome: Value, transaction: Option<
     *response.status_mut() = hyper::StatusCode::from_u16(status).unwrap();
     response
 }
-impl Local {
-    pub(super) async fn import(
-        &self,
-        c: &Installation,
-        req: Request<Incoming>,
-    ) -> Result<Answer, Answer> {
-        if req.method() != Method::POST {
-            return Err(method("POST"));
-        }
-        input(req.headers(), "application/jsonl")?;
-        read_metadata(req.headers(), false)?;
-        if req.headers().contains_key(header::ACCEPT)
-            && media::score(Format::Json, req.headers(), true) == 0.
+// Protocol 2732–42 borrows only the IdempotencyKey syntax. Do not
+// normalize, split a comma list, reserve a key or enter Call replay.
+pub(super) fn import_key(headers: &HeaderMap, segmented: bool) -> Result<(), Answer> {
+    let mut fields = headers.get_all("bdp-import-key").iter();
+    match (segmented, fields.next(), fields.next()) {
+        (false, None, None) => Ok(()),
+        (true, Some(value), None)
+            if (1..=256).contains(&value.as_bytes().len())
+                && value
+                    .as_bytes()
+                    .iter()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')) =>
         {
-            return Err(problem(406, "not-acceptable"));
+            Ok(())
+        }
+        _ => Err(invalid()),
+    }
+}
+
+#[test]
+fn import_key_is_one_initial_segment_field_only() {
+    let mut h = HeaderMap::new();
+    assert!(import_key(&h, false).is_ok());
+    assert_eq!(import_key(&h, true).unwrap_err().status(), 400);
+    for (key, valid) in [
+        ("a", true),
+        ("Z_9-", true),
+        (&"A".repeat(256), true),
+        (&"A".repeat(257), false),
+        ("", false),
+        ("a.b", false),
+        ("a,b", false),
+        ("a b", false),
+        ("a%20", false),
+    ] {
+        h.insert("BDP-Import-Key", key.parse().unwrap());
+        assert_eq!(import_key(&h, true).is_ok(), valid);
+        assert!(import_key(&h, false).is_err());
+        h.append("bdp-import-key", "a".parse().unwrap());
+        assert!(import_key(&h, true).is_err());
+    }
+}
+
+impl Local {
+    pub(super) async fn import(&self, req: Request<Incoming>) -> Result<Answer, Answer> {
+        let c = self
+            .catalog
+            .as_ref()
+            .filter(|c| !c.graph_only() || self.graph_writes);
+        // Keep the absent-offer refusal independent of the upload body and media.
+        if c.is_some() {
+            input(req.headers(), "application/jsonl")?;
+            read_metadata(req.headers(), false)?;
+            if req.headers().contains_key(header::ACCEPT)
+                && media::score(Format::Json, req.headers(), true) == 0.
+            {
+                return Err(problem(406, "not-acceptable"));
+            }
         }
         let q = rc8::scalar_query(
             req.uri().query().unwrap_or_default(),
@@ -246,12 +289,8 @@ impl Local {
             Some("true") => Ok(true),
             _ => Err(invalid()),
         };
-        if flag("segmented")? {
-            return Err(unsupported());
-        }
-        if req.headers().contains_key("bdp-import-key") {
-            return Err(invalid());
-        }
+        let segmented = flag("segmented")?;
+        import_key(req.headers(), segmented)?;
         let preview = flag("dryRun")?;
         let policy = match q.get("conflict").map(String::as_str) {
             None | Some("fail") => Policy::Fail,
@@ -259,6 +298,10 @@ impl Local {
             Some("skip") => Policy::Skip,
             _ => return Err(invalid()),
         };
+        if segmented {
+            return Err(unsupported());
+        }
+        let c = c.ok_or_else(unsupported)?;
         let data = bytes(req.into_body()).await?;
         let guard = self.writes.lock().await;
         if *guard {
@@ -300,6 +343,7 @@ impl Local {
         if get && !m.safe() || !get && req.method() != Method::POST {
             return Err(method(if m.safe() { "GET, POST" } else { "POST" }));
         }
+        import_key(req.headers(), false)?;
         let (parts, body) = req.into_parts();
         let raw = parts.uri.query().unwrap_or_default();
         let h = &parts.headers;

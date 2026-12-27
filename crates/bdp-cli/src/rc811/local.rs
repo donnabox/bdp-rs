@@ -241,6 +241,9 @@ impl Local {
     }
     async fn read(&self, req: Request<Incoming>) -> Result<Answer, Answer> {
         let target = self.route(&req)?;
+        if matches!(target, Target::Scope("import")) && req.method() == hyper::Method::POST {
+            return self.import(req).await;
+        }
         if let Some(c) = &self.catalog {
             if c.graph_only()
                 && !self.graph_writes
@@ -250,10 +253,13 @@ impl Local {
             }
             match target {
                 Target::Call(id) => return self.call(c, &id, req).await,
-                Target::Scope("import") => return self.import(c, req).await,
+                Target::Scope("import") => return Err(api::method("POST")),
                 _ => {}
             }
         }
+        // The initial POST and installed Calls validate after method resolution.
+        // No other read or continuation can carry an Import key.
+        api::import_key(req.headers(), false)?;
         let allowed: &[&str] = match &target {
             Target::Scope("export") => &["history", "bdp-format"],
             Target::Scope("changes") => &["epoch", "after", "limit", "bdp-format"],
