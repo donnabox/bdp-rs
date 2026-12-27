@@ -178,6 +178,7 @@ mod tests {
             );
             push("y", "later", "update", "three", None);
             Journal {
+                trace: Default::default(),
                 epoch: "epoch".into(),
                 revisions,
             }

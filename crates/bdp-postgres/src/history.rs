@@ -1,6 +1,8 @@
-//! Snapshot for an isolated, anonymous, resource-only PG installation.
+//! Snapshot for an isolated, anonymous, PG installation.
 //! Preserve jsonb values directly instead of passing them through a float.
 use super::*;
+mod trace;
+pub use trace::Trace;
 
 pub struct Revision {
     pub id: String,
@@ -12,6 +14,7 @@ pub struct Revision {
 }
 
 pub struct Journal {
+    pub trace: Trace,
     pub epoch: String,
     pub revisions: Vec<Revision>,
 }
@@ -50,6 +53,7 @@ impl PgScope {
         .await
         .map_err(be)?;
         let mut scoped = PgScope {
+            traced: self.traced,
             common: self.common,
             importing: false,
             changed: false,
@@ -83,8 +87,8 @@ impl PgScope {
 }
 
 impl<C: tokio_postgres::GenericClient + Sync> PgScope<C> {
-    /// One MVCC cut including the log identity on an empty scope. This profile
-    /// has no Call frames or foreign type scopes. Fail closed on mixed logs.
+    /// One MVCC cut including the log identity on an empty scope. Only
+    /// the explicit tracing profile can read mixed journals.
     pub async fn journal(&self) -> Result<Journal, BdpError> {
         let rows = self.client.query(
             "with log as (
@@ -118,15 +122,31 @@ impl<C: tokio_postgres::GenericClient + Sync> PgScope<C> {
                || case when r.op='delete' then jsonb_build_object('retired',true) else '{}'::jsonb end)::text
              from bdp_change_epochs e left join log r on true
              left join log first on first.ordinal=r.origin and first.id=r.id
-             where e.scope=$1 and not exists (select from bdp_call_frames where scope=$1)
-             order by r.ordinal", &[&self.scope_name]).await.map_err(be)?;
+             where e.scope=$1 and ($2 or not exists (select from bdp_call_frames where scope=$1))
+             union all
+             select e.epoch,null,null,f.ordinal,null,null,null,
+               (f.fields || jsonb_build_object('epoch',e.epoch,'ordinal',f.ordinal,'at',f.committed_at))::text
+             from bdp_change_epochs e join bdp_call_frames f using(scope)
+             where $2 and e.scope=$1
+             order by 4", &[&self.scope_name,&self.traced]).await.map_err(be)?;
         let epoch = rows
             .first()
             .map(|r| r.get::<_, String>(0))
             .filter(|s| !s.is_empty())
             .ok_or_else(|| BdpError::Backend("missing epoch or mixed journal".into()))?;
         let mut revisions = Vec::new();
+        let mut trace = Trace::default();
         for row in rows {
+            if self.traced {
+                let Some(n) = row.get::<_, Option<i64>>(3) else {
+                    continue;
+                };
+                if row.get::<_, Option<&str>>(1).is_none() {
+                    trace.frame(n, row.get(7))?;
+                    continue;
+                }
+                trace.resource(n, row.get(4))?;
+            }
             let Some(id) = row.get::<_, Option<String>>(1) else {
                 continue;
             };
@@ -142,7 +162,11 @@ impl<C: tokio_postgres::GenericClient + Sync> PgScope<C> {
                 representation: row.get(7),
             });
         }
-        Ok(Journal { epoch, revisions })
+        Ok(Journal {
+            trace,
+            epoch,
+            revisions,
+        })
     }
 }
 
