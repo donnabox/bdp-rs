@@ -21,6 +21,7 @@ publish = false
 # No spec pin here: a hand-written sha went four days stale and predated the rulings this crate
 # implements. Provenance is per-site (sha + PR + normative line). See src/lib.rs.
 [dependencies]
+semver = "1"
 serde_yaml = "0.9"
 jsonschema = {version = "0.64", default-features = false}
 sha2 = "0.11"
