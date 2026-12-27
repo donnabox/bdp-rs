@@ -80,7 +80,9 @@ impl Delivery {
             }
             _ => return false,
         };
-        if expected.member != Member::List {
+        // No page size was requested. Markdown delivers the ordinary value,
+        // including an array for List. Only machine Page has a wrapper.
+        if self == Self::Markdown {
             return expected.success(&doc);
         }
         let Some(items) = doc["items"].as_array() else {

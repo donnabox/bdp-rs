@@ -196,7 +196,9 @@ class Peer(BaseHTTPRequestHandler):
                 assert json.loads(raw) == dict(arguments={}, outputFormat=fmt)
             else:
                 assert not query
-            if mode != "format-wrong":
+            if mode == "format-canceled":
+                payload = json.dumps(cancellation).encode()
+            elif mode != "format-wrong":
                 mime, payload = expected_mime, presentation
         self.send_response(status)
         if path.endswith("/-/call") and self.command == "GET":
@@ -310,16 +312,22 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Peer) as
         points, data = fixture(base, pin, False)
         path.write_bytes(data)
         for fmt, expected_mime in (("page", "application/json;bdp=page"), ("markdown", "text/markdown")):
-            for mode in ("format-good", "format-empty", "format-offsite", "format-wrong", "format-cut"):
+            for mode in ("format-good", "format-empty", "format-offsite", "format-wrong", "format-cut", "format-opposite", "format-canceled"):
                 rows = [] if mode == "format-empty" else [dict(id=dict(id="a", rev="r"), type="Bin", body=2**80)]
                 link = ("https://example.invalid/" if mode == "format-offsite" else base) + "-/pages/p"
-                presentation = json.dumps(dict(items=rows, next=link)).encode()
+                use_page = (fmt == "page") != (mode == "format-opposite")
+                if mode == "format-offsite" and not use_page:
+                    rows[0]["id"]["scope"] = "https://example.invalid/"
+                presentation = json.dumps(dict(items=rows, next=link) if use_page else rows).encode()
                 if fmt == "markdown":
                     presentation = b"---\n" + presentation + b"\n---\n"
                 if mode == "format-cut":
                     presentation = presentation[:-1]
                 for verb in ("GET", "POST"):
                     seen = []
+                    cancellation = dict(kind="canceled")
+                    if verb == "POST":
+                        cancellation = dict(callId="1", cause="2", outcome=cancellation)
                     opts = ["--output-format", fmt]
                     argv = (opts + ["core", "list", "--get"] if verb == "GET" else
                             ["core", "invoke", "moved/list"] + opts)
@@ -327,9 +335,10 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Peer) as
                                              "--core-map", path, "--core-map-sha256", sha(data)],
                                             capture_output=True, timeout=20)
                     sent = [x for x in seen if x[1].endswith("/-/call") or x[1].startswith("-/pages/")]
-                    good = mode == "format-good"
+                    good = mode in ("format-good", "format-canceled") or (mode == "format-empty" and fmt == "markdown")
+                    wanted = json.dumps(cancellation).encode() if mode == "format-canceled" else presentation
                     if (sent != [(verb, "moved/list/-/call", "")] or result.returncode != (0 if good else 5)
-                            or result.stdout != (presentation if good else b"")):
+                            or result.stdout != (wanted if good else b"")):
                         failures.append((prefix, mode, fmt, verb, sent, result.returncode, result.stderr[:120]))
         backup = (json.dumps(dict(kind="export-begin", scope=base, cursor="c", history=False)).encode()
                   + b'\n{"id":{"id":"a","rev":"r"},"type":"Bin","body":0}\n{"kind":"export-end","count":1}\n')
