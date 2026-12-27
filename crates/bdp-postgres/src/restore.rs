@@ -16,8 +16,7 @@ impl CurrentRow {
     pub(super) fn provenance(&self, previous: Option<&str>) -> Result<String, BdpError> {
         // A missing source is an explicit evidence boundary. An ordinary
         // update inherits inception but has no source key of its own.
-        let mut v =
-            serde_json::json!({"principals":[],"inception":"import","previousRevision":previous,"source":null});
+        let mut v = serde_json::json!({"principals":[],"inception":"import","previousRevision":previous,"source":null});
         if let Some(source) = &self.source_provenance {
             // A source principal is evidence, never the local writer.
             reject_inexact_numbers("provenance", &source.0)?;
@@ -43,6 +42,25 @@ impl PgScope {
         rows: &[CurrentRow],
         preview: bool,
     ) -> Result<Vec<ResourceId>, BdpError> {
+        self.apply_current(rows, preview, false).await
+    }
+
+    /// Explicit replacement policy. A retired identity still requires its
+    /// observed tombstone revision. Never treat a retired ID as a free one.
+    pub async fn restore_replacing_current(
+        &self,
+        rows: &[CurrentRow],
+        preview: bool,
+    ) -> Result<Vec<ResourceId>, BdpError> {
+        self.apply_current(rows, preview, true).await
+    }
+
+    async fn apply_current(
+        &self,
+        rows: &[CurrentRow],
+        preview: bool,
+        replace: bool,
+    ) -> Result<Vec<ResourceId>, BdpError> {
         let mut writer = self.writer.as_ref().unwrap().lock().await;
         let tx = writer.transaction().await.map_err(be)?;
         tx.query_one(
@@ -62,13 +80,15 @@ impl PgScope {
         let txn = Uuid::new_v4().to_string();
         let mut ids = Vec::with_capacity(rows.len());
         for row in rows {
+            let mut guards = row
+                .expected
+                .clone()
+                .map_or_else(Guards::if_absent, Guards::if_revision);
+            guards.revive = replace && row.expected.is_some();
             let write = Write::Put {
                 target: ResourceId::head(Scope::This, row.id.clone()),
                 body: row.body.clone(),
-                guards: row
-                    .expected
-                    .clone()
-                    .map_or_else(Guards::if_absent, Guards::if_revision),
+                guards,
             };
             ids.push(
                 store
@@ -149,5 +169,77 @@ mod tests {
             assert_eq!(row.get::<_, String>(0), SOURCE);
             assert_eq!(row.get::<_, String>(1), "1998-01-01T00:00:00Z");
         }
+    }
+
+    #[tokio::test]
+    async fn replacement_needs_exact_retirement() {
+        let mut store = super::super::tests::scope().await;
+        store.prepare_change_log().await.unwrap();
+        let original = store
+            .restore_current(&[record("a", None, "one", ORIGINAL)], false)
+            .await
+            .unwrap()
+            .remove(0);
+        let target = ResourceId::head(Scope::This, Id("a".into()));
+        store.delete(target, Guards::default()).await.unwrap();
+        let cut = store.journal().await.unwrap();
+        let retired = Rev(cut.revisions[1].rev.clone().into());
+        let replacement = record("a", Some(retired.clone()), "new", SOURCE);
+        assert!(matches!(
+            store
+                .restore_current(std::slice::from_ref(&replacement), false)
+                .await,
+            Err(BdpError::Erased { .. })
+        ));
+        for preview in [true, false] {
+            assert!(matches!(
+                store
+                    .restore_replacing_current(&[record("a", None, "bad", SOURCE)], preview)
+                    .await,
+                Err(BdpError::IdentityTaken(_))
+            ));
+            assert!(matches!(
+                store
+                    .restore_replacing_current(
+                        &[
+                            record("b", None, "first", SOURCE),
+                            record("a", original.rev.clone(), "stale", SOURCE)
+                        ],
+                        preview
+                    )
+                    .await,
+                Err(BdpError::RevisionMismatch { .. })
+            ));
+        }
+        assert!(store
+            .restore_replacing_current(std::slice::from_ref(&replacement), true)
+            .await
+            .unwrap()
+            .is_empty());
+        assert_eq!(store.journal().await.unwrap().revisions.len(), 2);
+        store
+            .restore_replacing_current(&[replacement], false)
+            .await
+            .unwrap();
+        let after = store.journal().await.unwrap();
+        assert_eq!(after.revisions.len(), 3);
+        for i in 0..2 {
+            assert_eq!(
+                after.revisions[i].representation,
+                cut.revisions[i].representation
+            );
+        }
+        let row: serde_json::Value =
+            serde_json::from_str(&after.revisions[2].representation).unwrap();
+        let first: serde_json::Value =
+            serde_json::from_str(&cut.revisions[0].representation).unwrap();
+        assert_eq!(first["createdAt"], "2000-02-01T12:13:14+00:00");
+        assert_eq!(row["createdAt"], first["createdAt"]);
+        assert_eq!(row["provenance"]["previousRevision"], retired.0.as_ref());
+        assert_eq!(row["provenance"]["inception"], "import");
+        assert_eq!(
+            row["provenance"]["creation"]["committedAt"],
+            "1998-01-01T00:00:00Z"
+        );
     }
 }
