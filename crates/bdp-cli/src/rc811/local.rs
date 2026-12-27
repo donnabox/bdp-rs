@@ -257,10 +257,13 @@ impl Local {
                 _ => {}
             }
         }
-        // The initial POST and installed Calls validate after method resolution.
-        // No other read or continuation can carry an Import key.
-        api::import_key(req.headers(), false)?;
         let allowed: &[&str] = match &target {
+            Target::ImportSegment(_) => {
+                // A continuation is never the initial segment, even on a
+                // listener that declines segmented uploads altogether.
+                api::import_key(req.headers(), false)?;
+                return Err(problem(501, "capability-not-supported"));
+            }
             Target::Scope("export") => &["history", "bdp-format"],
             Target::Scope("changes") => &["epoch", "after", "limit", "bdp-format"],
             Target::Revisions(_) => &["after", "limit", "bdp-format", "bdp-page-size"],
@@ -285,6 +288,7 @@ impl Local {
                 .insert(header::ALLOW, header::HeaderValue::from_static("GET"));
             return Err(p);
         }
+        api::import_key(req.headers(), false)?;
         read_metadata(req.headers(), false)?;
         let raw = req.uri().query().unwrap_or_default();
         if let Target::Page(token) = target {
