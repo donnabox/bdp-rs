@@ -57,16 +57,36 @@ def exercise(binary, mount):
         check("http://example.org/", [version], 400, prefix="", hosts=[url.netloc])
         check("", [version, version], 400)
         check("-/list?limit=1&limit=1", [version], 400)
+        assert pair["capabilities"]["intrinsics"]["changes"] == {"sse": False}
+        epoch = run("psql", "-XAtc", "select epoch from bdp_change_epochs where scope='rc811-local'")
+
+        def feed(query="", status=200):
+            conn = http.client.HTTPConnection(url.hostname, url.port, timeout=5)
+            conn.request("GET", mount + "-/changes" + query)
+            result = conn.getresponse()
+            data = result.read()
+            conn.close()
+            assert result.status == status, (query, result.status, data)
+            if status != 200:
+                assert json.loads(data)["code"] == ("cursor-expired" if status == 410 else "invalid-parameter")
+                return
+            assert result.headers.get_all("BDP-Change-Epoch") == [epoch]
+            assert result.getheader("Content-Type") == "application/jsonl"
+            assert result.getheader("Content-Length") == str(len(data))
+            assert not data or data.endswith(b"\n")
+            return [json.loads(line) for line in data.splitlines()]
+
         if mount != "/":
             check("-/list", [version], 404, "/")
         else:
-            assert cli("list") == []
+            assert cli("list") == [] and feed() == []
+            feed("?after=1&epoch=" + epoch, 400)
             # SQL fixtures only. No write API is involved.
             run("psql", "-X", "-v", "ON_ERROR_STOP=1", "-c", """
               insert into resources(scope,id,rev,category,kind,properties,op,
-                                    provenance,prev_rev,transaction,created_at)
+                                    provenance,prev_rev,transaction,created_at,committed_at)
               select 'rc811-local',id,rev,'bead','Document',body::jsonb,op,
-                     '{"principals":[],"inception":"create"}'::jsonb,prev,rev,now()
+                     '{"principals":[],"inception":"create"}'::jsonb,prev,case when rev='r6' then 'r5' else rev end,now(),now()
               from (values ('a','r1','{"n":900719925474099312345}','create',null),
                            ('a','r2','{"n":false}','update','r1'),
                            ('b','r3','{"n":0}','create',null),
@@ -81,6 +101,27 @@ def exercise(binary, mount):
         assert check("b", [version], 410)["retry"] == "after-state-change"
         check("b?revision=missing", [version], 404)
         assert run("psql", "-XAtc", "select count(*) from resources") == "6"
+        events = feed()
+        assert [row["kind"] for row in events] == ["created", "updated", "created", "deleted", "created", "created"]
+        assert [row["lastInTransaction"] for row in events] == [True]*4 + [False, True]
+        assert all(row["epoch"] == epoch and row["subject"]["rev"] == f"r{i}" for i, row in enumerate(events, 1))
+        assert events[-2]["at"] == events[-1]["at"]
+        assert events[-2]["transaction"] == events[-1]["transaction"]
+        positions = [row["ordinal"] for row in events]
+        assert positions == sorted(set(positions)) and positions[0] > 0
+        assert events[0]["representation"] == cli("show", "a@r1")
+        assert events[1]["content"] == {"kind": "full", "representation": a}
+        assert events[3]["provenance"] == cli("show", "b@r4")["provenance"]
+        assert feed("?limit=5&after=0") == events[:5]
+        for i, row in enumerate(events):
+            assert feed(f'?epoch={epoch}&after={row["ordinal"]}') == events[i+1:]
+        for bad in ("after=1", "after=-1", "limit=0", "limit=1.2", "epoch=a.b", "epoch="+"e"*129,
+                    "after=0&after=0", "epoch="+epoch+"&after=999999"):
+            feed("?"+bad, 400)
+        for suffix in ("", "&after=0", "&after=999999"):
+            feed("?epoch=stale"+suffix, 410)
+        check("-/changes", [version], 406)
+
         def get(path, accept=None, status=200):
             conn = http.client.HTTPConnection(url.hostname, url.port, timeout=5)
             headers = {} if accept is None else {"Accept": accept}
@@ -165,9 +206,18 @@ def exercise(binary, mount):
                 select scope,id,'late',category,kind,'{"n":42}','update',
                        provenance,rev,'late',created_at from resources where rev='r2'""")
             assert len(cli("revisions", "a")) == 3
+            checkpoint = f'?epoch={epoch}&after={positions[-1]}'
+            later, = feed(checkpoint)
+            assert later["subject"]["rev"] == "late"
+            run("psql", "-X", "-v", "ON_ERROR_STOP=1", "-c",
+                "update bdp_change_epochs set epoch='replacement' where scope='rc811-local'")
+            feed(checkpoint, 410)
+            epoch = "replacement"
+            assert feed("?after=0")[0]["epoch"] == epoch
         for _ in range(2):
             assert json.loads(get(successor.replace("limit=1", "limit=4"))[1]) == [a]
         print(mount, "passed")
+        return events
     finally:
         server.terminate()
         server.wait(timeout=5)
@@ -185,10 +235,10 @@ if __name__ == "__main__":
         run("pg_ctl", "-D", data, "-o", f"-c listen_addresses='' -k {directory}",
             "-l", directory + "/server.log", "-w", "start")
         try:
-            exercise(sys.argv[1], "/")
+            original = exercise(sys.argv[1], "/")
             run("pg_ctl", "-D", data, "-m", "fast", "-l", directory + "/server.log",
                 "-w", "restart")
-            exercise(sys.argv[1], "/v-bdp/")
+            assert exercise(sys.argv[1], "/v-bdp/") == original
         finally:
             run("pg_ctl", "-D", data, "-m", "fast", "-w", "stop")
     print("cleaned")
