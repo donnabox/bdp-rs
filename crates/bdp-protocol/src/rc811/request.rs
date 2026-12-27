@@ -84,6 +84,26 @@ pub fn decode(bytes: &[u8]) -> Result<Value, Invalid> {
 mod tests {
     use super::{decode, metadata, Invalid::*};
     #[test]
+    fn closed_caller_evidence() {
+        for bad in [
+            r#"null"#,
+            r#"{"message":1}"#,
+            r#"{"metadata":[]}"#,
+            r#"{"committedAt":"now"}"#,
+            r#"{"principals":[{}]}"#,
+            r#"{"principals":[{"id":"relative"}]}"#,
+            r#"{"principals":[{"id":"urn:bad space"}]}"#,
+            r#"{"principals":[{"id":"urn:%xx"}]}"#,
+            r#"{"principals":[{"id":"urn:a","basis":"channel-authenticated"}]}"#,
+            r#"{"principals":[{"id":"urn:a","roles":[false]}]}"#,
+            r#"{"principals":[{"id":"urn:a","displayName":null}]}"#,
+            r#"{"principals":[{"id":"urn:a","i\u0064":"urn:b"}]}"#,
+        ] {
+            let raw = format!(r#"{{"arguments":{{}},"provenance":{bad}}}"#);
+            assert!(decode(raw.as_bytes()).is_err(), "{bad}");
+        }
+    }
+    #[test]
     fn undeclared_metadata() {
         assert!(metadata(br#"{"X":null,"x":[1,{"outputMode":true}]}"#).is_ok());
         for raw in [

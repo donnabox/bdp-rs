@@ -18,6 +18,34 @@ fn unknown() -> Answer {
     response
 }
 
+// Only after decoding the closed Request. Safe reads commit no state.
+// Our anonymous writer cannot retain caller evidence, even an explicit
+// empty bag. Neither attribution nor request metadata grants authority.
+fn supported_context(m: Member, request: &Value) -> bool {
+    request.get("idempotencyKey").is_none()
+        && (m.safe() || request.get("provenance").is_none())
+}
+
+#[test]
+fn read_attribution_is_independent_of_retry_support() {
+    use Member::*;
+    for member in [Show, List, Create, Update, Delete] {
+        for raw in [
+            r#"{"arguments":{}}"#,
+            r#"{"arguments":{},"provenance":{}}"#,
+            r#"{"arguments":{},"provenance":{"principals":[{"id":"urn:example:writer","displayName":"A","roles":["writer"]}],"message":"edit","metadata":{"k":1}},"metadata":{"k":2}}"#,
+        ] {
+            let mut r = request::decode(raw.as_bytes()).unwrap();
+            assert_eq!(
+                supported_context(member, &r),
+                matches!(member, Show | List) || r.get("provenance").is_none()
+            );
+            r["idempotencyKey"] = Value::from("key");
+            assert!(!supported_context(member, &r));
+        }
+    }
+}
+
 fn unsupported() -> Answer {
     problem(501, "capability-not-supported")
 }
@@ -239,7 +267,7 @@ impl Local {
             if r.get("calledBy").is_some() {
                 return Err(invalid());
             }
-            if r.get("idempotencyKey").is_some() || r.get("provenance").is_some() {
+            if !supported_context(m, &r) {
                 return Err(unsupported());
             }
             (
