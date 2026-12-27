@@ -1,5 +1,6 @@
 //! Offline trust input for versioned anonymous development scopes. An operator
 //! attests exact local bytes. Neither the digest nor an ID is learned via HTTP.
+mod inline;
 mod verify;
 use super::{VERSION, binding::Member, id_path};
 use crate::server::operation::unique_names;
@@ -22,6 +23,7 @@ pub struct Operator {
     core: String,
     points: BTreeMap<String, Value>,
     types: BTreeMap<String, Value>,
+    inline_types: Option<BTreeMap<String, Value>>,
 }
 
 fn text(v: &Value) -> Result<&str, String> {
@@ -98,14 +100,20 @@ impl Operator {
         {
             return Err("invalid operator file or digest".into());
         }
-        let f: File = serde_json::from_slice(bytes).map_err(|_| "invalid operator file")?;
+        let raw: Value = serde_json::from_slice(bytes).map_err(|_| "invalid operator file")?;
         let url = url::Url::parse(scope).map_err(|_| "invalid operator scope")?;
-        if scope != f.scope
-            || f.version != VERSION
+        if raw["scope"] != scope
             || url.port().is_none_or(|p| p == 0)
             || !matches!(url.path(), "/" | "/v-bdp/")
             || scope != format!("http://127.0.0.1:{}{}", url.port().unwrap(), url.path())
         {
+            return Err("wrong operator scope or version".into());
+        }
+        if raw.get("installation").is_some() {
+            return Self::inline_installation(raw);
+        }
+        let f: File = serde_json::from_value(raw).map_err(|_| "invalid operator file")?;
+        if f.version != VERSION {
             return Err("wrong operator scope or version".into());
         }
         let mut points = BTreeMap::new();
@@ -126,6 +134,7 @@ impl Operator {
             core: f.core,
             points,
             types,
+            inline_types: None,
         };
         value.validate()?;
         Ok(value)

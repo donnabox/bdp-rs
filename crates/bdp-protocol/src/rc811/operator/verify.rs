@@ -77,6 +77,9 @@ impl Operator {
     }
 
     fn type_at(&self, id: &str, row: &Value) -> bool {
+        if let Some(types) = &self.inline_types {
+            return types.get(id) == Some(row);
+        }
         let Some(pin) = self.types.get(id) else {
             return false;
         };
