@@ -180,17 +180,21 @@ async fn reflect_through_remote_scope() {
 }
 
 /// Reflect NEVER touches the upstream (Donna, 2026-12-06): `V0Scope`'s catalogue is its static
-/// generated table, so no request reaches `bd serve` — not even `getContext`. Proved with an
-/// upstream port that is CLOSED (bound, then released), and the same scope's `call /sys/packages/asbuilt/health`
+/// generated table, so no request reaches `bd serve` — not even `getContext`. Proved with a
+/// reserved upstream port with no listener, and the same scope's `call /sys/packages/asbuilt/health`
 /// faulting on that port shows the URL really is unreachable rather than accidentally served.
 #[tokio::test]
 async fn reflect_over_v0_never_contacts_the_upstream() {
-    let closed = {
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        l.local_addr().unwrap().port()
-    };
+    // Keep this socket bound without listening. Dropping a temporary listener
+    // would let the test server or another process claim the upstream port.
+    let reserved = tokio::net::TcpSocket::new_v4().unwrap();
+    reserved.bind(([127, 0, 0, 1], 0).into()).unwrap();
+    let closed = reserved.local_addr().unwrap().port();
+    // A competing bind must fail even while the service chooses its own port.
+    let other = std::net::TcpListener::bind(("127.0.0.1", closed));
+    assert_eq!(other.unwrap_err().kind(), std::io::ErrorKind::AddrInUse);
     let scope = bdp_v0::V0Scope::new(&format!("http://127.0.0.1:{closed}")).unwrap();
-    with_server(scope, |h| async move {
+    let trial = with_server(scope, |h| async move {
         let (st, v) = post(&h, REFLECT, OPS).await;
         assert_eq!((st, v["outcome"]["kind"].as_str()), (200, Some("success")), "{v}");
         assert_eq!(v["outcome"]["value"].as_array().unwrap().len(), 46, "{v}");
@@ -199,8 +203,11 @@ async fn reflect_over_v0_never_contacts_the_upstream() {
         let (st, v) = post(&h, "/sys/packages/asbuilt/health/-/call", r#"{"arguments":{},"idempotencyKey":"k2"}"#).await;
         assert_eq!(v["outcome"]["kind"], "fault", "health must fail on a closed port: {st} {v}");
         assert_eq!(v["outcome"]["problem"]["code"], "temporarily-unavailable", "{v}");
-    })
-    .await;
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(15), trial)
+        .await
+        .expect("reflection and the unreachable health control must complete");
+    drop(reserved);
 }
 
 /// The old call addresses are gone, not aliased (gastownhall/bdp#727): a member is called only at its
