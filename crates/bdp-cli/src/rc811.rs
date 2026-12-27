@@ -1,4 +1,5 @@
 //! Explicit first-argument opt-in. Never consult or mutate the saved connection.
+mod local;
 use super::{Faulted, Result};
 use bdp_protocol::rc811::{self, Read};
 use clap::{CommandFactory, Parser, Subcommand};
@@ -16,6 +17,13 @@ struct Options {
 }
 #[derive(Subcommand)]
 enum Action {
+    /// Experimental loopback reads on a dedicated PG database, no legacy scopes.
+    Serve {
+        #[arg(long, default_value = "/")]
+        mount: String,
+        #[arg(long, default_value_t = 0)]
+        port: u16,
+    },
     Scope,
     Types,
     Operations,
@@ -42,6 +50,7 @@ pub async fn run() -> Result<()> {
         std::process::exit(if e.use_stderr() { 1 } else { 0 });
     });
     let read = match args.action {
+        Action::Serve { mount, port } => return local::serve(&args.scope, &mount, port).await,
         Action::Scope => Read::Scope,
         Action::Types => Read::Types,
         Action::Operations => Read::Operations,

@@ -1,0 +1,245 @@
+//! Anonymous loopback development profile for disposable, single-writer PG
+//! stores. No fallback to the ordinary server or saved client configuration.
+use bdp_postgres::PgScope;
+use bdp_protocol::{
+    rc811::VERSION,
+    route::rc8::{self, Target},
+    wire::WireProblem,
+};
+use bytes::Bytes;
+use http_body_util::Full;
+use hyper::{body::Incoming, header, Request, Response};
+use serde_json::json;
+use std::{collections::BTreeMap, convert::Infallible, sync::Arc};
+
+type Answer = Response<Full<Bytes>>;
+fn problem(status: u16, code: &str) -> Answer {
+    let mut p = WireProblem::of(status, code, code, None);
+    p.retry = match status {
+        404 | 410 => "after-state-change",
+        503 => "after-delay",
+        _ => "never",
+    }
+    .into();
+    Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, "application/problem+json")
+        .body(Full::new(Bytes::from(serde_json::to_vec(&p).unwrap())))
+        .unwrap()
+}
+fn invalid() -> Answer {
+    problem(400, "invalid-parameter")
+}
+fn missing() -> Answer {
+    problem(404, "resource-not-found")
+}
+fn json(text: String) -> Answer {
+    Response::builder()
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Full::new(Bytes::from(text)))
+        .unwrap()
+}
+fn select_version(req: &Request<Incoming>) -> Result<(), Answer> {
+    let mut values = req.headers().get_all("bdp-version").iter();
+    if let Some(v) = values.next() {
+        let v = v.to_str().map_err(|_| invalid())?;
+        if values.next().is_some() || semver::Version::parse(v).is_err() {
+            return Err(invalid());
+        }
+        if v != VERSION {
+            return Err(problem(406, "unsupported-version"));
+        }
+    }
+    Ok(())
+}
+
+struct Local {
+    store: PgScope,
+    mount: String,
+    base: String,
+    authority: String,
+}
+
+impl Local {
+    async fn respond(&self, req: Request<Incoming>) -> Result<Answer, Infallible> {
+        let mut response = match select_version(&req) {
+            Err(p) => p,
+            Ok(()) => {
+                let mut answer = self.read(req).await.unwrap_or_else(|p| p);
+                answer
+                    .headers_mut()
+                    .insert("bdp-version", header::HeaderValue::from_static(VERSION));
+                answer
+            }
+        };
+        response.headers_mut().insert(
+            header::VARY,
+            header::HeaderValue::from_static("Accept, BDP-Version"),
+        );
+        response.headers_mut().insert(
+            header::CACHE_CONTROL,
+            header::HeaderValue::from_static("no-store"),
+        );
+        Ok(response)
+    }
+    async fn read(&self, req: Request<Incoming>) -> Result<Answer, Answer> {
+        // Accept only origin-form requests for this particular listener.
+        let mut hosts = req.headers().get_all(header::HOST).iter();
+        if hosts.next().map(|h| h.as_bytes()) != Some(self.authority.as_bytes())
+            || hosts.next().is_some()
+            || req.uri().authority().is_some()
+        {
+            return Err(invalid());
+        }
+        let path = req
+            .uri()
+            .path()
+            .strip_prefix(&self.mount)
+            .filter(|s| s.starts_with('/'))
+            .ok_or_else(missing)?;
+        let target = rc8::target(path).map_err(|e| match e {
+            rc8::Refusal::InvalidParameter => invalid(),
+            _ => missing(),
+        })?;
+        let allowed: &[&str] = match &target {
+            Target::Show(_) => &["revision"],
+            Target::Scope("list") => &["includeSystem", "limit"],
+            Target::Root | Target::Scope("types" | "operations" | "capabilities") => &[],
+            _ => return Err(problem(501, "capability-not-supported")),
+        };
+        if req.method() != hyper::Method::GET {
+            let mut p = problem(405, "method-not-allowed");
+            p.headers_mut()
+                .insert(header::ALLOW, header::HeaderValue::from_static("GET"));
+            return Err(p);
+        }
+        let q = rc8::scalar_query(req.uri().query().unwrap_or_default(), allowed, &target)
+            .map_err(|_| invalid())?;
+        if let Some(accept) = req.headers().get(header::ACCEPT) {
+            if !matches!(accept.as_bytes(), b"application/json" | b"*/*") {
+                return Err(problem(406, "not-acceptable"));
+            }
+        }
+        match &target {
+            Target::Root => {
+                let base = &self.base;
+                let about=format!(
+                    "[Capabilities]({base}/-/capabilities)\n\n[Types]({base}/-/types)\n\n[Operations]({base}/-/operations)"
+                );
+                return Ok(json(json!({"version":VERSION,"about":about}).to_string()));
+            }
+            Target::Scope("capabilities") => {
+                let capabilities = json!({
+                    "scope":{"idModel":"permanent","revisionModel":"versioned",
+                             "provenance":true,"storageClasses":["durable"]},
+                    "intrinsics":{"show":{},"list":{},"types":{},"operations":{}}
+                });
+                return Ok(json(capabilities.to_string()));
+            }
+            Target::Scope("operations" | "types") => return Ok(json("[]".into())),
+            _ => {}
+        }
+        let cut = self
+            .store
+            .journal()
+            .await
+            .map_err(|_| problem(503, "temporarily-unavailable"))?;
+        if let Target::Show(id) = target {
+            let pin = q.get("revision");
+            if pin.is_some_and(String::is_empty) {
+                return Err(invalid());
+            }
+            let r = cut
+                .revisions
+                .into_iter()
+                .rev()
+                .find(|r| r.id == id && pin.is_none_or(|v| v == &r.rev))
+                .ok_or_else(missing)?;
+            if r.operation == "delete" && pin.is_none() {
+                return Err(problem(410, "resource-erased"));
+            }
+            return Ok(json(r.representation));
+        }
+        let system = match q.get("includeSystem").map(String::as_str) {
+            Some("true") => true,
+            Some("false") | None => false,
+            _ => return Err(invalid()),
+        };
+        let limit = match q.get("limit") {
+            None => usize::MAX,
+            Some(n) if n.bytes().all(|b| b.is_ascii_digit()) => {
+                match n.parse::<usize>().map_err(|_| invalid())? {
+                    0 => usize::MAX,
+                    n => n,
+                }
+            }
+            _ => return Err(invalid()),
+        };
+        let mut heads = BTreeMap::new();
+        for r in cut.revisions {
+            heads.insert(r.id, (r.operation, r.representation));
+        }
+        let items = heads
+            .into_iter()
+            .filter(|(id, (op, _))| {
+                op != "delete" && (system || !(id == "sys" || id.starts_with("sys/")))
+            })
+            .take(limit)
+            .map(|(_, (_, v))| v)
+            .collect::<Vec<_>>();
+        Ok(json(format!("[{}]", items.join(","))))
+    }
+}
+
+pub(super) async fn serve(scope: &str, mount: &str, port: u16) -> anyhow::Result<()> {
+    let mount = match mount {
+        "/" => "",
+        "/v-bdp/" | "/v-bdp" => "/v-bdp",
+        _ => anyhow::bail!("expected / or /v-bdp/"),
+    };
+    anyhow::ensure!(scope == "rust:pg", "expected --scope rust:pg");
+    let socket = std::env::var("BDP_PG_SOCKET")?;
+    anyhow::ensure!(
+        socket.starts_with('/')
+            && socket
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"/._-".contains(&c)),
+        "expected absolute local socket directory"
+    );
+    let mut store = PgScope::connect(
+        &format!("host={socket} dbname=postgres user=tester"),
+        "rc811-local",
+    )
+    .await
+    .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+    store
+        .prepare_change_log()
+        .await
+        .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+    store
+        .journal()
+        .await
+        .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
+    let base = format!("http://{}{mount}", listener.local_addr()?);
+    let local = Arc::new(Local {
+        store,
+        mount: mount.into(),
+        base,
+        authority: listener.local_addr()?.to_string(),
+    });
+    println!("{}/", local.base);
+    loop {
+        let (stream, _) = listener.accept().await?;
+        let local = local.clone();
+        tokio::spawn(async move {
+            let connection = hyper::server::conn::http1::Builder::new()
+                .keep_alive(false)
+                .serve_connection(
+                    hyper_util::rt::TokioIo::new(stream),
+                    hyper::service::service_fn(|req| local.respond(req)),
+                );
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(15), connection).await;
+        });
+    }
+}
