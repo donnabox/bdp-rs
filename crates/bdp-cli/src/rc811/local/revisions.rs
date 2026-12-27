@@ -37,11 +37,7 @@ impl Local {
                 .ok_or_else(invalid)?;
             (p.rows.clone(), p.start)
         } else {
-            let cut = self
-                .store
-                .journal()
-                .await
-                .map_err(|_| problem(503, "temporarily-unavailable"))?;
+            let cut = projected_cut(&self.store, self.catalog.as_deref(), At::Current).await?;
             let rows: Vec<_> = cut
                 .revisions
                 .into_iter()

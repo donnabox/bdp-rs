@@ -271,7 +271,7 @@ impl Local {
         let base = format!("{}/", self.base);
         m.validate(&base, &args).map_err(bare)?;
         let (value, tx) = if m.safe() {
-            let cut = self.store.journal().await.map_err(|_| unavailable())?;
+            let cut = projected_cut(&self.store, self.catalog.as_deref(), At::Current).await?;
             let view = View {
                 catalog: Some(c),
                 cut,

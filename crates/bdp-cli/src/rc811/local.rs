@@ -2,6 +2,23 @@
 //! stores. No fallback to the ordinary server or saved client configuration.
 mod api;
 mod changes;
+use bdp_cli::workspace::graph::{At, present};
+use bdp_postgres::history::Journal;
+
+// Never persist computed values. The SSE poller must apply the same
+// commit-time view on every new snapshot, including after an empty start.
+async fn projected_cut(
+    store: &PgScope,
+    catalog: Option<&Installation>,
+    at: At,
+) -> Result<Journal, Answer> {
+    let failed = || problem(503, "temporarily-unavailable");
+    let cut = store.journal().await.map_err(|_| failed())?;
+    match catalog {
+        Some(c) => present(c, cut, at).map_err(|_| failed()),
+        None => Ok(cut),
+    }
+}
 mod evidence;
 use bdp_protocol::rc811::catalog::leaf::Installation;
 mod export;
@@ -113,7 +130,7 @@ fn select_version(req: &Request<Incoming>) -> Result<(), Answer> {
 
 struct Local {
     evidence: Option<evidence::Sink>,
-    catalog: Option<Installation>,
+    catalog: Option<Arc<Installation>>,
     writes: tokio::sync::Mutex<()>,
     history: revisions::History,
     windows: media::Windows,
@@ -307,13 +324,9 @@ impl Local {
                 Failure::Unsupported => problem(501, "capability-not-supported"),
                 _ => invalid(),
             })?;
-        let cut = self
-            .store
-            .journal()
-            .await
-            .map_err(|_| problem(503, "temporarily-unavailable"))?;
+        let cut = projected_cut(&self.store, self.catalog.as_deref(), At::Current).await?;
         let view = View {
-            catalog: self.catalog.as_ref(),
+            catalog: self.catalog.as_deref(),
             cut,
         };
         let error = |e| match e {
@@ -407,7 +420,7 @@ pub(super) async fn serve(
     }
     let local = Arc::new(Local {
         evidence,
-        catalog,
+        catalog: catalog.map(Arc::new),
         writes: Default::default(),
         history: Default::default(),
         windows: Default::default(),
