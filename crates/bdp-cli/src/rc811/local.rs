@@ -57,6 +57,7 @@ struct Local {
     store: PgScope,
     mount: String,
     base: String,
+    authority: String,
 }
 
 impl Local {
@@ -82,6 +83,14 @@ impl Local {
         Ok(response)
     }
     async fn read(&self, req: Request<Incoming>) -> Result<Answer, Answer> {
+        // Accept only origin-form requests for this particular listener.
+        let mut hosts = req.headers().get_all(header::HOST).iter();
+        if hosts.next().map(|h| h.as_bytes()) != Some(self.authority.as_bytes())
+            || hosts.next().is_some()
+            || req.uri().authority().is_some()
+        {
+            return Err(invalid());
+        }
         let path = req
             .uri()
             .path()
@@ -217,6 +226,7 @@ pub(super) async fn serve(scope: &str, mount: &str, port: u16) -> anyhow::Result
         store,
         mount: mount.into(),
         base,
+        authority: listener.local_addr()?.to_string(),
     });
     println!("{}/", local.base);
     loop {

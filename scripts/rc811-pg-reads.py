@@ -24,9 +24,11 @@ def exercise(binary, mount):
         def cli(*args):
             return json.loads(run(binary, "--rc811", "--scope", base, *args))
 
-        def check(route, versions, status, prefix=mount):
+        def check(route, versions, status, prefix=mount, hosts=None):
             conn = http.client.HTTPConnection(url.hostname, url.port, timeout=5)
-            conn.putrequest("GET", prefix + route)
+            conn.putrequest("GET", prefix + route, skip_host=hosts is not None)
+            for host in hosts or []:
+                conn.putheader("Host", host)
             conn.putheader("Accept", "application/json")
             for version in versions:
                 conn.putheader("BDP-Version", version)
@@ -50,6 +52,9 @@ def exercise(binary, mount):
         assert check("", [], 200) == pair["service"]
         assert check("", ["0.2.3-rc.8.1"], 406)["code"] == "unsupported-version"
         check("", ["oops"], 400)
+        for hosts in ([], ["example.org"], [url.netloc, url.netloc]):
+            check("", [version], 400, hosts=hosts)
+        check("http://example.org/", [version], 400, prefix="", hosts=[url.netloc])
         check("", [version, version], 400)
         check("-/list?limit=1&limit=1", [version], 400)
         if mount != "/":
