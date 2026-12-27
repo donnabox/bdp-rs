@@ -49,11 +49,39 @@ pub struct Installation {
     points: BTreeMap<String, Value>,
     authority: String,
     member: String,
-    validator: jsonschema::Validator,
+    validator: Option<jsonschema::Validator>,
     fingerprint: String,
 }
 
 impl Installation {
+    /// Startup-only graph profile. No application body is admissible
+    /// through the ordinary leaf planner.
+    pub fn graph_preview(graph: super::graph::Graph) -> Self {
+        let (node, _, _) = graph.names();
+        let authority = graph
+            .points()
+            .values()
+            .find(|v| {
+                v["type"] == "Package"
+                    && v["body"]["name"] != "core"
+                    && v["body"]["name"] != "model"
+            })
+            .expect("closed graph package")["body"]["packageAuthority"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        Self {
+            points: graph.points().clone(),
+            authority,
+            member: node.to_owned(),
+            fingerprint: graph.fingerprint().to_owned(),
+            validator: None,
+        }
+    }
+    pub fn graph_only(&self) -> bool {
+        self.validator.is_none()
+    }
+
     pub fn points(&self) -> &BTreeMap<String, Value> {
         &self.points
     }
@@ -64,7 +92,7 @@ impl Installation {
         &self.member
     }
     pub fn accepts(&self, body: &Value) -> bool {
-        self.validator.is_valid(body)
+        self.validator.as_ref().is_some_and(|v| v.is_valid(body))
     }
     pub fn fingerprint(&self) -> &str {
         &self.fingerprint
@@ -128,7 +156,7 @@ impl Installation {
             points,
             authority: p.authority,
             member,
-            validator,
+            validator: Some(validator),
             fingerprint,
         })
     }

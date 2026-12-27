@@ -72,6 +72,9 @@ enum Action {
         /// First opening only. Never adopt or replace a prior workspace.
         #[arg(long, requires = "installation")]
         initialize: bool,
+        /// Require a separately pinned graph catalog. Installation reads only.
+        #[arg(long, requires = "installation")]
+        graph_catalog_sha256: Option<String>,
     },
     /// Submit one current file to an atomic destination. Omitted dry-run commits.
     Import {
@@ -322,11 +325,18 @@ pub async fn run() -> Result<()> {
             installation,
             extension_sha256,
             initialize,
+            graph_catalog_sha256,
             allow_writes: _,
         } => {
             let catalog = installation
                 .zip(extension_sha256)
-                .map(|(dir, digest)| bdp_cli::workspace::open::documents(&dir, &digest))
+                .map(|(dir, digest)| {
+                    bdp_cli::workspace::open::checked_documents(
+                        &dir,
+                        &digest,
+                        graph_catalog_sha256.as_deref(),
+                    )
+                })
                 .transpose()?;
             return local::serve(&args.scope, &mount, port, catalog, initialize).await;
         }

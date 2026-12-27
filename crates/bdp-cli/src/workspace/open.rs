@@ -7,6 +7,14 @@ use std::{io::Read, path::Path};
 /// Local operator inputs only. No document lookup through the service.
 /// Read once and bind the exact bytes before connecting to storage.
 pub fn documents(directory: &Path, digest: &str) -> Result<Installation> {
+    checked_documents(directory, digest, None)
+}
+
+pub fn checked_documents(
+    directory: &Path,
+    digest: &str,
+    graph: Option<&str>,
+) -> Result<Installation> {
     let read = |name: &str| -> Result<String> {
         let path = directory.join(name);
         ensure!(
@@ -20,6 +28,17 @@ pub fn documents(directory: &Path, digest: &str) -> Result<Installation> {
         ensure!(bytes.len() <= 1_048_576, "oversize document");
         Ok(bytes)
     };
+    if let Some(pin) = graph {
+        let bound = bdp_protocol::rc811::catalog::graph::Graph::bind(
+            &read("model.md")?,
+            &read("core.md")?,
+            &read("extension.md")?,
+            digest,
+            pin,
+        )
+        .map_err(anyhow::Error::msg)?;
+        return Ok(Installation::graph_preview(bound));
+    }
     Installation::bind(
         &read("model.md")?,
         &read("core.md")?,
@@ -51,7 +70,7 @@ pub async fn admit(mut store: PgScope, c: &Installation, initialize: bool) -> Re
             continue;
         }
         ensure!(
-            compatible(c, &v, r.operation == "delete"),
+            !c.graph_only() && compatible(c, &v, r.operation == "delete"),
             "incompatible workspace revision"
         );
     }
@@ -116,4 +135,20 @@ mod tests {
         }
         drop(store);
     }
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires separately pinned operator graph documents and startup catalog"]
+fn isolated_graph_profile() {
+    let dir = std::path::PathBuf::from(std::env::var_os("BDP_DOCUMENTS").unwrap());
+    let document = std::env::var("BDP_DOCUMENT_SHA256").unwrap();
+    let catalog = std::env::var("BDP_CATALOG_SHA256").unwrap();
+    assert!(documents(&dir, &document).is_err());
+    assert!(checked_documents(&dir, &document, Some(&document)).is_err());
+    let c = checked_documents(&dir, &document, Some(&catalog)).unwrap();
+    assert!(c.graph_only());
+    assert_eq!(c.fingerprint(), catalog);
+    assert!(!c.accepts(&serde_json::json!({})));
+    assert_eq!(c.points().values().filter(|r| protected(r)).count(), 6);
 }
