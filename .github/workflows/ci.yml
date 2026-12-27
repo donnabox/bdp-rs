@@ -95,6 +95,7 @@ jobs:
         run: |
           docs="$RUNNER_TEMP/rc811-docs"
           python scripts/rc811-documents.py rc811-source "$docs"
+          BDP_DOCUMENTS="$docs" cargo test --locked -p bdp-protocol --lib operator::inline -- --include-ignored
           cp scripts/fixtures/warehouse.md "$docs/extension.md"
           for mount in / /v-bdp/; do
             python scripts/rc811-workspace.py target/debug/bdp "$docs" "$mount"
