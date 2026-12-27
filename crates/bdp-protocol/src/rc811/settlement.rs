@@ -116,10 +116,11 @@ impl Expected<'_> {
             let projected = args.get("select").is_some();
             schema.is_valid(r)
                 && local(&r["id"])
-                && (!self.versioned
-                    || r["storageClass"] == "intrinsic"
-                    || projected
-                    || r["id"].get("rev").is_some())
+                && match (self.versioned, r["id"].get("rev")) {
+                    (false, Some(_)) => false,
+                    (true, None) => !write && r["storageClass"] == "intrinsic",
+                    _ => true,
+                }
                 && (projected
                     || r.get("body")
                         .is_some_and(|body| body.is_null() == (r["retired"] == true)))
@@ -268,6 +269,49 @@ mod tests {
             assert_eq!(valid(&args, &v), ok);
             v["affected"].as_array_mut().unwrap().reverse();
             assert!(!valid(&args, &v));
+        }
+    }
+    #[test]
+    fn stored_pins_follow_profile() {
+        let base = Url::parse("http://localhost/").unwrap();
+        for member in [Member::Show, Member::List, Member::Create, Member::Update] {
+            for selected in [false, true] {
+                if selected && !member.safe() {
+                    continue;
+                }
+                let mut args = json!({"target":{"id":"a"}});
+                if selected {
+                    args["select"] = json!({"include":[]})
+                }
+                for rev in [false, true] {
+                    let mut row = json!({"type":"Note","id":{"id":"a"}});
+                    if rev {
+                        row["id"]["rev"] = json!("r")
+                    }
+                    if !selected {
+                        row["body"] = json!(0)
+                    }
+                    let value = if member == Member::List {
+                        json!([row])
+                    } else {
+                        row
+                    };
+                    for versioned in [false, true] {
+                        let check = Expected {
+                            base: &base,
+                            member,
+                            arguments: &args,
+                            versioned,
+                            get: false,
+                        };
+                        assert_eq!(
+                            check.success(&value),
+                            rev == versioned,
+                            "{member:?} {selected} {versioned} {value}"
+                        );
+                    }
+                }
+            }
         }
     }
 }
