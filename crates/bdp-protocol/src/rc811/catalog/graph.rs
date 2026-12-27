@@ -2,6 +2,7 @@
 //! relationship. Names come from a separately attested document. This is
 //! not a general schema compiler and cannot open or adopt a database.
 use super::*;
+mod edit;
 pub mod state;
 
 pub struct Graph {
