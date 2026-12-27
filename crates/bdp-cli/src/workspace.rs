@@ -2,6 +2,7 @@
 //! owns exclusive access, verifies the complete installation at startup,
 //! and serializes mutations (including restore) through response capture.
 //! Storage rechecks exact revision guards at commit.
+pub mod restore;
 use bdp_postgres::PgScope;
 use bdp_primitives::{
     BdpError, BdpScope, CreateBody, Guards, Id, Kind, RawJson, RequestedId, ResourceId, Rev, Scope,
@@ -199,16 +200,7 @@ beadTypes:
     #[tokio::test]
     #[ignore = "requires BDP_DOCUMENTS and a disposable BDP_PG"]
     async fn journal_writes() {
-        let d = std::path::PathBuf::from(std::env::var("BDP_DOCUMENTS").unwrap());
-        let model = std::fs::read_to_string(d.join("model.md")).unwrap();
-        let core = std::fs::read_to_string(d.join("core.md")).unwrap();
-        let c = Installation::bind(
-            &model,
-            &core,
-            DOC,
-            "323bf5956451a1c968c00a669889afcb2bd5dfd5b8fb8fd047e5b5547d114b78",
-        )
-        .unwrap();
+        let c = install();
         let conn = std::env::var("BDP_PG").unwrap();
         let name = uuid::Uuid::new_v4().to_string();
         let mut s = PgScope::connect(&conn, name.clone()).await.unwrap();
@@ -288,5 +280,100 @@ beadTypes:
         let prior: Value = serde_json::from_str(&cut.revisions[2].representation).unwrap();
         assert_eq!(prior["authority"], c.authority());
         assert!(prior["body"].is_null() && prior["retired"] == true);
+    }
+    fn install() -> Installation {
+        let d = std::path::PathBuf::from(std::env::var("BDP_DOCUMENTS").unwrap());
+        let model = std::fs::read_to_string(d.join("model.md")).unwrap();
+        let core = std::fs::read_to_string(d.join("core.md")).unwrap();
+        Installation::bind(
+            &model,
+            &core,
+            DOC,
+            "323bf5956451a1c968c00a669889afcb2bd5dfd5b8fb8fd047e5b5547d114b78",
+        )
+        .unwrap()
+    }
+    #[tokio::test]
+    #[ignore = "requires BDP_DOCUMENTS and a disposable BDP_PG"]
+    async fn atomic_current_file() {
+        use restore::{restore, Error, Policy::*};
+        let c = install();
+        let conn = std::env::var("BDP_PG").unwrap();
+        let mut store = PgScope::connect(&conn, uuid::Uuid::new_v4().to_string())
+            .await
+            .unwrap();
+        store
+            .bind_installation(c.fingerprint(), true)
+            .await
+            .unwrap();
+        let file = |ids: [&str; 3], count: i32, label: &str| {
+            let mut s=json!({"kind":"export-begin","scope":"http://127.0.0.1/","cursor":"cut","changeEpoch":"e","changeOrdinal":10,"metadata":{"extra":null}}).to_string();
+            for id in ids {
+                let body = if id == "c" { label } else { id };
+                let row = json!({"id":{"id":id,"rev":"source"},"type":"Bin","authority":c.authority(),"body":{"rack":body},"createdAt":"2000-01-01T00:00:00Z"});
+                s.push_str(&format!("\n{row}"));
+            }
+            if count >= 0 {
+                s.push_str(&format!("\n{}", json!({"kind":"export-end","count":count})));
+            }
+            s.push('\n');
+            s.into_bytes()
+        };
+        let ids = ["a", "b", "c"];
+        let valid = file(ids, 3, "C");
+        for dry in [true, false] {
+            for (bytes, code) in [
+                (file(ids, 7, "C"), "malformed-request"),
+                (file(ids, -1, "C"), "malformed-request"),
+                (file(["a", "b", "a"], 3, "C"), "invalid-parameter"),
+            ] {
+                for policy in [Fail, Skip, Replace] {
+                    let Err(Error::File(r)) = restore(&store, &c, &bytes, policy, dry).await else {
+                        panic!("accepted invalid file")
+                    };
+                    assert_eq!(r.status, 400);
+                    let p: Value = serde_json::from_slice(&r.body).unwrap();
+                    assert_eq!(p["code"], code);
+                    if code == "invalid-parameter" {
+                        assert!(p["detail"].as_str().unwrap().contains("1 and 3"));
+                    }
+                }
+            }
+            assert!(store.journal().await.unwrap().revisions.is_empty());
+            let r = restore(&store, &c, &valid, Fail, dry).await.unwrap();
+            assert_eq!(r["created"], 3);
+        }
+        let initial = store.journal().await.unwrap();
+        assert_eq!(initial.revisions.len(), 3);
+        for retired in [false, true] {
+            if retired {
+                store
+                    .delete(reference("c"), Guards::default())
+                    .await
+                    .unwrap();
+            }
+            let data = if retired {
+                valid.clone()
+            } else {
+                file(ids, 3, "changed")
+            };
+            for dry in [true, false] {
+                for (policy, n) in [(Fail, 0), (Skip, 2), (Replace, 3)] {
+                    let before = store.journal().await.unwrap().revisions.len();
+                    let r = restore(&store, &c, &data, policy, dry).await.unwrap();
+                    assert_eq!(r["conflicts"][0]["ordinal"], 3);
+                    assert_eq!(r["imported"], n);
+                    assert_eq!(r["updated"], i32::from(n == 3));
+                    assert_eq!(r["skipped"], i32::from(n == 2));
+                    assert_eq!(
+                        store.journal().await.unwrap().revisions.len(),
+                        before + usize::from(!dry && n == 3)
+                    );
+                }
+            }
+            let repeat = restore(&store, &c, &data, Fail, false).await.unwrap();
+            assert_eq!(repeat["unchanged"], 3);
+            assert_eq!(repeat["conflicts"], json!([]));
+        }
     }
 }
