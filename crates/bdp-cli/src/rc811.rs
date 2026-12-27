@@ -75,6 +75,10 @@ enum Action {
         /// Require a separately pinned graph catalog. Installation reads only.
         #[arg(long, requires = "installation")]
         graph_catalog_sha256: Option<String>,
+        /// Local test receipts for a dedicated installed listener. New file
+        /// in a trusted absolute owner-only directory. Unix only.
+        #[arg(long, requires="installation", conflicts_with_all=["initialize","graph_catalog_sha256"])]
+        export_evidence: Option<std::path::PathBuf>,
     },
     /// Submit one current file to an atomic destination. Omitted dry-run commits.
     Import {
@@ -326,6 +330,7 @@ pub async fn run() -> Result<()> {
             extension_sha256,
             initialize,
             graph_catalog_sha256,
+            export_evidence,
             allow_writes: _,
         } => {
             let catalog = installation
@@ -338,7 +343,15 @@ pub async fn run() -> Result<()> {
                     )
                 })
                 .transpose()?;
-            return local::serve(&args.scope, &mount, port, catalog, initialize).await;
+            return local::serve(
+                &args.scope,
+                &mount,
+                port,
+                catalog,
+                initialize,
+                export_evidence,
+            )
+            .await;
         }
         Action::Import {
             file,

@@ -2,6 +2,7 @@
 //! stores. No fallback to the ordinary server or saved client configuration.
 mod api;
 mod changes;
+mod evidence;
 use bdp_protocol::rc811::catalog::leaf::Installation;
 mod export;
 mod media;
@@ -9,13 +10,13 @@ mod revisions;
 use bdp_cli::workspace::view::{ReadError, View};
 use bdp_postgres::PgScope;
 use bdp_protocol::{
-    rc811::{binding::Failure, selector::Selector, VERSION},
+    rc811::{VERSION, binding::Failure, selector::Selector},
     route::rc8::{self, Target},
     wire::WireProblem,
 };
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
-use hyper::{body::Incoming, header, Request, Response};
+use hyper::{Request, Response, body::Incoming, header};
 use media::Format;
 use serde_json::json;
 use std::{collections::BTreeMap, sync::Arc};
@@ -111,6 +112,7 @@ fn select_version(req: &Request<Incoming>) -> Result<(), Answer> {
 }
 
 struct Local {
+    evidence: Option<evidence::Sink>,
     catalog: Option<Installation>,
     writes: tokio::sync::Mutex<()>,
     history: revisions::History,
@@ -250,7 +252,7 @@ impl Local {
             Target::Revisions(id) => return self.revisions(id, &q, format).await,
             Target::Root => {
                 let base = &self.base;
-                let about=format!(
+                let about = format!(
                     "[Capabilities]({base}/-/capabilities)\n\n[Types]({base}/-/types)\n\n[Operations]({base}/-/operations)"
                 );
                 if format == Format::Markdown {
@@ -359,6 +361,7 @@ pub(super) async fn serve(
     port: u16,
     catalog: Option<Installation>,
     initialize: bool,
+    proof: Option<std::path::PathBuf>,
 ) -> anyhow::Result<()> {
     let mount = match mount {
         "/" => "",
@@ -374,6 +377,7 @@ pub(super) async fn serve(
                 .all(|c| c.is_ascii_alphanumeric() || b"/._-".contains(&c)),
         "expected absolute local socket directory"
     );
+    let evidence = proof.as_deref().map(evidence::Sink::create).transpose()?;
     let mut store = PgScope::connect(
         &format!("host={socket} dbname=postgres user=tester"),
         if catalog.is_some() {
@@ -398,7 +402,11 @@ pub(super) async fn serve(
     }
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
     let base = format!("http://{}{mount}", listener.local_addr()?);
+    if let Some(sink) = &evidence {
+        sink.record("open", Some(0), json!({"scope":format!("{base}/")}));
+    }
     let local = Arc::new(Local {
+        evidence,
         catalog,
         writes: Default::default(),
         history: Default::default(),
@@ -412,6 +420,10 @@ pub(super) async fn serve(
     loop {
         let (stream, _) = listener.accept().await?;
         let local = local.clone();
+        let id = local
+            .evidence
+            .as_ref()
+            .map(|s| s.record("accept", None, json!({})));
         tokio::spawn(async move {
             let connection = hyper::server::conn::http1::Builder::new()
                 .keep_alive(false)
@@ -419,9 +431,24 @@ pub(super) async fn serve(
                 .header_read_timeout(std::time::Duration::from_secs(15))
                 .serve_connection(
                     hyper_util::rt::TokioIo::new(stream),
-                    hyper::service::service_fn(|req| local.respond(req)),
+                    hyper::service::service_fn(|req| {
+                        let service = local.clone();
+                        async move {
+                            if let (Some(s), Some(n)) = (&service.evidence, id) {
+                                s.observe(n, &req, &service)
+                            }
+                            let response = service.respond(req).await?;
+                            if let (Some(s), Some(n)) = (&service.evidence, id) {
+                                s.prepared(n, &response)
+                            }
+                            Ok::<_, std::io::Error>(response)
+                        }
+                    }),
                 );
-            let _ = connection.await;
+            let complete = connection.await.is_ok();
+            if let (Some(s), Some(n)) = (&local.evidence, id) {
+                s.record("finish", Some(n), json!({"complete":complete}));
+            }
         });
     }
 }

@@ -40,6 +40,15 @@ impl Local {
             .journal()
             .await
             .map_err(|_| problem(503, "temporarily-unavailable"))?;
-        Ok(Format::Lines.response(current(&self.base, cut)))
+        let body = current(&self.base, cut);
+        let proof = self
+            .evidence
+            .as_ref()
+            .map(|_| evidence::Export(evidence::digest(body.as_bytes()), body.len()));
+        let mut response = Format::Lines.response(body);
+        if let Some(p) = proof {
+            response.extensions_mut().insert(p);
+        }
+        Ok(response)
     }
 }
