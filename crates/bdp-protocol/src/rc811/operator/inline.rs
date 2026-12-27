@@ -193,8 +193,9 @@ mod tests {
             };
             let map = load(&raw).unwrap();
             assert_eq!(map.address("list").unwrap(), "sys/packages/core/list");
-            assert!(map.check_backup("export").is_err());
-            assert!(map.check_backup("import").is_err());
+            map.check_backup("export").unwrap();
+            map.check_backup("import").unwrap();
+            assert!(map.check_backup("list").is_err());
             for (path, field, wrong) in [
                 (
                     "core/list",
@@ -206,6 +207,54 @@ mod tests {
                     "/body/signature/success/element/jsonSchema/text",
                     json!(r#"{"$ref":"https://example.invalid"}"#),
                 ),
+                (
+                    "core/export",
+                    "/body/signature/parameters/0/name",
+                    json!("other"),
+                ),
+                (
+                    "core/export",
+                    "/body/signature/parameters/0/type/jsonSchema/text",
+                    json!(r#"{"type":"string"}"#),
+                ),
+                (
+                    "core/export",
+                    "/body/signature/success/element/jsonSchema/text",
+                    json!("{}"),
+                ),
+                ("core/export", "/body/safe", json!(false)),
+                (
+                    "core/import",
+                    "/body/signature/parameters/0/required",
+                    json!(false),
+                ),
+                (
+                    "core/import",
+                    "/body/signature/parameters/1/name",
+                    json!("other"),
+                ),
+                (
+                    "core/import",
+                    "/body/signature/parameters/1/type/jsonSchema/text",
+                    json!("{}"),
+                ),
+                (
+                    "core/import",
+                    "/body/signature/parameters/2/name",
+                    json!("other"),
+                ),
+                (
+                    "core/import",
+                    "/body/signature/parameters/2/type/jsonSchema/text",
+                    json!("{}"),
+                ),
+                (
+                    "core/import",
+                    "/body/signature/success/jsonSchema/text",
+                    json!("{}"),
+                ),
+                ("core/import", "/body/atomic", json!(false)),
+                ("core/import", "/body/packageAuthority", json!("urn:other")),
                 ("core/list", "/body/packageAuthority", json!("urn:other")),
                 ("core/list", "/body/limits/maxLimit", json!(1)),
                 ("core/create", "/body/atomic", json!(false)),

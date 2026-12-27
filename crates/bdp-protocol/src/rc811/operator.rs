@@ -252,9 +252,26 @@ impl Operator {
     }
 
     pub(super) fn check_backup(&self, name: &str) -> Result<(), String> {
-        let core = &self.points[&self.core]["body"];
+        if !matches!(name, "export" | "import") {
+            return Err("unknown backup member".into());
+        }
         let id = self.address(name)?;
         let op = &self.points[&id]["body"];
+        if op["safe"] != (name == "export")
+            || op.get("atomic").is_some_and(|v| v != true)
+            || op.get("limits").is_some()
+            || op.get("limitsFor").is_some()
+        {
+            return Err(format!("incompatible Core {name}"));
+        }
+        // Only inline_installation can populate inline_types. It has already
+        // compared the entire operation (including its parameter and result
+        // schemas) against the fixed documents. Inventory and both point
+        // reads must still match the attested rows before transfer.
+        if self.inline_types.is_some() {
+            return Ok(());
+        }
+        let core = &self.points[&self.core]["body"];
         let ty = |key: &str| json!({"kind":"type-ref","id":{"authority":core["packageAuthority"],"memberName":key}});
         let records = json!({"kind":"sequence","element":ty("ExportRecord")});
         let boolean = json!({"kind":"scalar","of":"bool"});
@@ -269,12 +286,7 @@ impl Operator {
                 "success":ty("ImportReport")}),
             _ => return Err("unknown backup member".into()),
         };
-        if op["safe"] != (name == "export")
-            || op["signature"] != expected
-            || op.get("atomic").is_some_and(|v| v != true)
-            || op.get("limits").is_some()
-            || op.get("limitsFor").is_some()
-        {
+        if op["signature"] != expected {
             return Err(format!("incompatible Core {name}"));
         }
         Ok(())
