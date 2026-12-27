@@ -147,6 +147,18 @@ def check_client(backup):
                 rows = json.loads(data)
                 rows[0]["body"]["packageAuthority"] = "urn:other"
                 data = json.dumps(rows).encode()
+            if mode.startswith("atomic:"):
+                _, member, where, replacement = mode.split(":")
+                point = "sys/packages/core/" + member
+                if ((where == "index" and path == "-/operations")
+                        or (where == "current" and path == point)
+                        or (where == "pinned" and path.startswith(point + "?revision="))):
+                    value = json.loads(data)
+                    row = next(r for r in value if r["id"]["id"] == point) if where == "index" else value
+                    assert row["body"].pop("atomic") is True
+                    if replacement != "missing":
+                        row["body"]["atomic"] = False if replacement == "false" else "true"
+                    data = json.dumps(value).encode()
             if "/-/call" in path:
                 calls.append(self.path)
                 # Deliberately omit the required correlation headers.
@@ -165,7 +177,11 @@ def check_client(backup):
             for mode, read in [(m, r) for m in ("offer-null", "offer-absent", "offer-false")
                                for r in (False, True)] + [
                                    ("authority", False), ("pin", False), ("closure", False), ("time", False),
-                                   ("cut", False), ("correlation", True)]:
+                                   ("cut", False), ("correlation", True)] + [
+                                   (f"atomic:{verb}:{place}:{bad}", False)
+                                   for verb in ("create", "update", "delete")
+                                   for place in ("index", "current", "pinned")
+                                   for bad in ("missing", "false", "string")]:
 
                 calls.clear()
                 cmd = [binary, "--rc811", "--scope", base, "--output-format", "json", "core",
@@ -176,7 +192,7 @@ def check_client(backup):
                 assert result.returncode == 5 and not result.stdout, (mode, result)
                 if mode.startswith("offer"):
                     assert not calls and b"Call unavailable" in result.stderr, (mode, calls, result)
-                elif mode in ("authority", "pin", "closure", "time"):
+                elif mode.startswith("atomic:") or mode in ("authority", "pin", "closure", "time"):
                     assert not calls and b"outcome unknown" not in result.stderr
                     assert b"binding" in result.stderr or b"installation mismatch" in result.stderr
                 else:
@@ -263,19 +279,56 @@ def installation():
     return events[5]
 
 
+def failed_commit():
+    # This script owns the whole disposable database. A nontransactional
+    # sequence witnesses entry into the deferred constraint at COMMIT.
+    def execute(statement):
+        return subprocess.check_output(["psql", "-XqAt", "-v", "ON_ERROR_STOP=1", "-c", statement])
+    execute("""create sequence attempts;
+        create function fail_test() returns trigger language plpgsql as $$
+        begin perform nextval('attempts'); raise exception 'test commit failure'; end $$;
+        create constraint trigger fail_at_commit after insert on resources
+        deferrable initially deferred for each row execute function fail_test()""")
+    before = sql()
+    try:
+        args = {"type":"Bin", "requestedId":{"kind":"exact","value":"uncommitted"}, "body":{"rack":"A"}}
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        conn.request("POST", mount + "sys/packages/core/create/-/call", json.dumps({"arguments":args}),
+                     {"Content-Type":"application/json", "Accept":"application/json", "BDP-Version":"0.2.3-rc.8.1.1"})
+        try:
+            response = conn.getresponse()
+            raise AssertionError(("unexpected settlement", response.status))
+        except http.client.RemoteDisconnected:
+            pass
+        finally:
+            conn.close()
+        assert execute("select last_value,is_called from attempts").strip() == b"1|t"
+        assert sql() == before and request("uncommitted", status=404)["code"] == "resource-not-found"
+        print(mount, "deferred commit failed once, no headers or published revision")
+    finally:
+        execute("drop trigger fail_at_commit on resources; drop function fail_test(); drop sequence attempts")
+
+
 def exercise():
     assert request("-/capabilities")["intrinsics"]["import"]["atomic"]
+    writes = {"create", "update", "delete"}
     for group in ("types", "operations"):
         rows = request("-/" + group)
         assert rows
         for row in rows:
             ref = row["id"]
             assert row == request(ref["id"]) == request(ref["id"] + "?revision=" + ref["rev"])
+        if group == "operations":
+            actual = {r["body"]["memberName"]: r["body"].get("atomic") for r in rows
+                      if r["body"]["memberName"] in writes}
+            assert set(actual) == writes and all(v is True for v in actual.values()), (mount, actual)
+            print(mount, "inventory, current and pinned write declarations", actual)
     assert request("-/list") == []
     assert len(request("-/list?includeSystem=true")) == 29
     assert len(request("-/list?includeSystem=true&type=PackageDefinition")) == 3
     last = installation()
     initial = sql()
+    failed_commit()
     path = "sys/packages/core/create/-/call"
     assert request(path, {"arguments": {}}, 400)["code"] == "invalid-parameter"
     request(path, status=405)
