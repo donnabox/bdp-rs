@@ -3,6 +3,7 @@
 use serde_json::Value;
 use url::Url;
 
+pub mod changes;
 pub mod create;
 pub mod transfer;
 
@@ -12,6 +13,7 @@ const JSON: &str = "application/json";
 
 pub enum Read {
     Scope,
+    Changes(changes::Checkpoint),
     Types,
     Operations,
     Revisions(String),
@@ -77,6 +79,10 @@ async fn get(http: &reqwest::Client, url: Url, page: bool) -> Result<Answer, Str
         .send()
         .await
         .map_err(|e| e.to_string())?;
+    checked(response, page).await
+}
+
+async fn checked(response: reqwest::Response, page: bool) -> Result<Answer, String> {
     let status = response.status().as_u16();
     let headers = response.headers();
     let versions = headers.get_all("BDP-Version").iter().collect::<Vec<_>>();
@@ -189,6 +195,18 @@ pub async fn read(scope: &str, read: Read) -> Result<Answer, String> {
         return Err("invalid RC8.1.1 capabilities".into());
     }
     let (url, page) = match &read {
+        Read::Changes(checkpoint) => {
+            if !doc["intrinsics"]["changes"]["sse"].is_boolean() {
+                return Err("Changes unavailable".into());
+            }
+            return changes::catch_up(
+                &http,
+                &base,
+                checkpoint,
+                doc["scope"]["revisionModel"] == "versioned",
+            )
+            .await;
+        }
         Read::Scope => {
             // CLI §7: both documents, after both checks. Keep the original
             // numeric tokens in metadata instead of serializing through f64.
@@ -252,7 +270,7 @@ pub async fn read(scope: &str, read: Read) -> Result<Answer, String> {
     if answer.status == 200 {
         let value = answer.json()?;
         let valid = |v: &Value| {
-            local_identity(&base, v)
+            local_identity(&base, &v["id"])
                 && v["id"]["id"].as_str().is_some_and(|s| id_path(s).is_ok())
                 && v["type"].is_string()
                 && v["id"].get("rev").is_none_or(Value::is_string)
@@ -313,8 +331,8 @@ pub async fn read(scope: &str, read: Read) -> Result<Answer, String> {
     Ok(answer)
 }
 
-fn local_identity(base: &Url, row: &Value) -> bool {
-    let scope = &row["id"]["scope"];
+fn local_identity(base: &Url, id: &Value) -> bool {
+    let scope = &id["scope"];
     scope.is_null() || scope.as_str() == Some(base.as_str())
 }
 
@@ -350,7 +368,7 @@ async fn history(
                 .as_str()
                 .filter(|s| !s.is_empty())
                 .ok_or("missing revision")?;
-            if !local_identity(base, &value)
+            if !local_identity(base, &value["id"])
                 || value["id"]["id"] != id
                 || !pins.insert(rev.to_owned())
                 || !value["type"].is_string()

@@ -129,6 +129,13 @@ def exercise(binary, mount):
         check("b?revision=missing", [version], 404)
         assert run("psql", "-XAtc", "select count(*) from resources") == "6"
         events = feed()
+        def client_changes(*args):
+            return subprocess.check_output([binary,"--rc811","--scope",base,"changes",*args])
+        raw = client_changes()
+        assert raw.endswith(b"\n") and [json.loads(line) for line in raw.splitlines()] == events
+        assert client_changes("--after","0") == raw
+        assert client_changes("--limit","1") == raw.splitlines(keepends=True)[0]
+        assert not client_changes("--epoch",epoch,"--after",str(events[-1]["ordinal"]))
         assert [row["kind"] for row in events] == ["created", "updated", "created", "deleted", "created", "created"]
         assert [row["lastInTransaction"] for row in events] == [True]*4 + [False, True]
         assert all(row["epoch"] == epoch and row["subject"]["rev"] == f"r{i}" for i, row in enumerate(events, 1))

@@ -22,13 +22,18 @@ class Handler(BaseHTTPRequestHandler):
         self.server.trace.append((self.path, self.headers.get_all("BDP-Version"),
                                   self.headers.get_all("Accept")))
         status, media, version, body, *links = self.server.answers.pop(0)
-        data = json.dumps(body).encode()
+        raw = isinstance(body, bytes)
+        data = body if raw else json.dumps(body).encode()
         self.send_response(status)
         self.send_header("Content-Type", media)
         self.send_header("BDP-Version", version)
-        for link in links:
-            self.send_header("Link", link)
-        self.send_header("Content-Length", str(len(data)))
+        if raw:
+            for key, value in links:
+                self.send_header(key, value)
+        else:
+            for link in links:
+                self.send_header("Link", link)
+            self.send_header("Content-Length", str(len(data)))
         if status == 401:
             self.send_header("WWW-Authenticate", "Bearer")
         self.end_headers()
@@ -162,6 +167,47 @@ def exercise(server, mount):
             assert not run.stdout
         else:
             assert json.loads(run.stdout) == (problem if code else [initial, *second])
+    changes = dict(versioned, intrinsics=dict(CAPS["intrinsics"], changes={"sse": False}))
+    for args in (["--after", "1"], ["--epoch", "bad!"], ["--limit", "0"]):
+        check(["changes", *args], exit_code=1, bootstrap=())
+    check(["changes"], exit_code=5)
+    event = {"kind": "created", "subject": first["id"], "representation": first,
+             "transaction": "tx", "lastInTransaction": True, "epoch": "one",
+             "ordinal": 3, "at": "2026-01-02T00:00:00Z"}
+    def line(**kwargs):
+        return json.dumps(dict(event, **kwargs)).encode() + b"\n"
+
+    def changes_case(data, code, epochs=("one",), framing=0, args=(), query="", media="application/jsonl"):
+        headers = [("BDP-Change-Epoch", e) for e in epochs]
+        if framing is not None:
+            headers.append(("Content-Length", str(len(data) + framing)))
+        server.trace = []
+        server.answers = [root, (200, JSON, VERSION, changes), (200, media, VERSION, data, *headers)]
+        result = subprocess.run([sys.argv[1], "--rc811", "--scope", base, "changes", *args],
+                                capture_output=True, timeout=8)
+        assert result.returncode == code and result.stdout == (data if code == 0 else b""), result
+        assert not server.answers and len(server.trace) == 3
+        assert server.trace[-1] == (mount + "/-/changes" + query, [VERSION], ["application/jsonl"])
+
+    changes_case(b"", 0)
+    changes_case(line(subject=dict(first["id"], scope=None)), 0)
+    changes_case(line(subject=dict(first["id"], scope=base)), 0)
+    changes_case(line(representation=dict(first, id=dict(first["id"], scope=foreign))), 5)
+    changes_case(line().replace(b'"ordinal": 3', b'"ordinal": 2,"ordinal": 3'), 5)
+    changes_case(line(), 0, args=["--after", "0"], query="?after=0")
+    changes_case(line(), 0, args=["--epoch", "one", "--after", "2"], query="?epoch=one&after=2")
+    changes_case(line(), 5, args=["--epoch", "one", "--after", "3"], query="?epoch=one&after=3")
+    changes_case(line(), 5, args=["--epoch", "other"], query="?epoch=other")
+    changes_case(line()+line(ordinal=4), 5, args=["--limit", "1"], query="?limit=1")
+    for epochs in ((), ("one","one"), ("bad!",)):
+        changes_case(b"", 5, epochs=epochs)
+    for framing in (None, 1):
+        changes_case(line(), 5, framing=framing)
+    changes_case(line(), 5, media=JSON)
+    for bad in (line()[:-1], line(ordinal=4,epoch="two"), line(ordinal=4,kind="other"),
+                line(ordinal=4,subject=dict(first["id"],scope=foreign)), line(),
+                line(ordinal=4,representation=pinned), b'{"kind":"created","kind":"created"}\n'):
+        changes_case(line()+bad, 5)
     print(base, "passed")
 
 
