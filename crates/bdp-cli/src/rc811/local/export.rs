@@ -35,11 +35,7 @@ impl Local {
             Some("false") | None => {}
             _ => return Err(invalid()),
         }
-        let cut = self
-            .store
-            .journal()
-            .await
-            .map_err(|_| problem(503, "temporarily-unavailable"))?;
+        let cut = projected_cut(&self.store, self.catalog.as_deref(), At::Current).await?;
         let body = current(&self.base, cut);
         let proof = self
             .evidence

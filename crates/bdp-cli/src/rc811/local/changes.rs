@@ -145,11 +145,7 @@ impl Local {
         if limit == 0 || (after > 0 && epoch.is_none()) || epoch.is_some_and(|v| !epoch_valid(v)) {
             return Err(invalid());
         }
-        let cut = self
-            .store
-            .journal()
-            .await
-            .map_err(|_| problem(503, "temporarily-unavailable"))?;
+        let cut = projected_cut(&self.store, self.catalog.as_deref(), At::Commit).await?;
         if !epoch_valid(&cut.epoch) {
             return Err(problem(503, "temporarily-unavailable"));
         }
@@ -161,7 +157,14 @@ impl Local {
         }
         let batch = events(&cut, after, limit, sse)?;
         let mut answer = if sse {
-            follow(self.store.clone(), cut.epoch.clone(), batch, after, limit)
+            follow(
+                self.store.clone(),
+                self.catalog.clone(),
+                cut.epoch.clone(),
+                batch,
+                after,
+                limit,
+            )
         } else {
             Format::Lines.response(batch.bytes)
         };
@@ -176,14 +179,21 @@ impl Local {
 // Poll only while the HTTP body is being consumed. There is no detached
 // reader. Dropping the connection drops the pending stream. A fault after
 // headers must break framing rather than deliver a clean end of stream.
-fn follow(store: Arc<PgScope>, epoch: String, first: Batch, after: u64, limit: u64) -> Answer {
+fn follow(
+    store: Arc<PgScope>,
+    catalog: Option<Arc<Installation>>,
+    epoch: String,
+    first: Batch,
+    after: u64,
+    limit: u64,
+) -> Answer {
     use http_body_util::StreamBody;
     use hyper::body::Frame;
     use std::io::Error;
-    let state = (store, epoch, Some(first), after, limit);
+    let state = (store, catalog, epoch, Some(first), after, limit);
     let stream = futures_util::stream::try_unfold(
         state,
-        |(store, epoch, mut pending, after, remaining)| async move {
+        |(store, catalog, epoch, mut pending, after, remaining)| async move {
             if remaining == 0 {
                 return Ok::<_, Error>(None);
             }
@@ -192,8 +202,7 @@ fn follow(store: Arc<PgScope>, epoch: String, first: Batch, after: u64, limit: u
                     batch
                 } else {
                     tokio::time::sleep(std::time::Duration::from_millis(150)).await;
-                    let cut = store
-                        .journal()
+                    let cut = projected_cut(&store, catalog.as_deref(), At::Commit)
                         .await
                         .map_err(|_| Error::other("journal unavailable"))?;
                     if cut.epoch != epoch
@@ -208,7 +217,14 @@ fn follow(store: Arc<PgScope>, epoch: String, first: Batch, after: u64, limit: u
                     let frame = Frame::data(Bytes::from(batch.bytes));
                     return Ok(Some((
                         frame,
-                        (store, epoch, None, batch.last, remaining - batch.count),
+                        (
+                            store,
+                            catalog,
+                            epoch,
+                            None,
+                            batch.last,
+                            remaining - batch.count,
+                        ),
                     )));
                 }
             }
