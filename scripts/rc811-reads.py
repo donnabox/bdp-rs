@@ -21,11 +21,13 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.server.trace.append((self.path, self.headers.get_all("BDP-Version"),
                                   self.headers.get_all("Accept")))
-        status, media, version, body = self.server.answers.pop(0)
+        status, media, version, body, *links = self.server.answers.pop(0)
         data = json.dumps(body).encode()
         self.send_response(status)
         self.send_header("Content-Type", media)
         self.send_header("BDP-Version", version)
+        for link in links:
+            self.send_header("Link", link)
         self.send_header("Content-Length", str(len(data)))
         if status == 401:
             self.send_header("WWW-Authenticate", "Bearer")
@@ -119,6 +121,34 @@ def exercise(server, mount):
     problem = {"status": 404, "retry": "after-state-change", "title": "Missing",
                "type": "tag:bdp.dev,2026:problem/resource-not-found", "code": "resource-not-found"}
     check(["show", "missing"], "missing", problem, 4, "application/problem+json", 404)
+    history = dict(versioned, intrinsics=dict(CAPS["intrinsics"], revisions={}))
+    first = dict(ROW, id={"id": "a/one", "rev": "before"})
+    last = dict(first, id={"id": "a/one", "rev": "last"}, body=None, retired=True)
+    route = "a/one/-/revisions"
+    step = route + "?after=opaque&limit=1"
+    for link, second, code in [
+        (base + step, [last], 0), (mount + "/" + step, [first], 5),
+        ("?after=opaque&limit=1", problem, 4),
+        (base + "b/-/revisions?after=x", None, 5),
+        (base + route + "?limit=1", None, 5),
+        ("http://127.0.0.1:1/" + step, None, 5)
+    ]:
+        server.trace = []
+        server.answers = [root, (200, JSON, VERSION, history),
+                          (200, JSON, VERSION, [first], f'<{link}>; rel="next"')]
+        paths = ["", "-/capabilities", route]
+        if second is not None:
+            paths.append(step)
+            server.answers.append((404, "application/problem+json", VERSION, problem)
+                                  if second == problem else (200, JSON, VERSION, second))
+        run = subprocess.run([sys.argv[1], "--rc811", "--scope", base,
+                              "revisions", "a/one"], capture_output=True, timeout=10)
+        assert run.returncode == code and not server.answers, (link, run, server.trace)
+        assert [v[0] for v in server.trace] == [mount + "/" + x for x in paths]
+        if code == 5:
+            assert not run.stdout
+        else:
+            assert json.loads(run.stdout) == (problem if code else [first, last])
     print(base, "passed")
 
 

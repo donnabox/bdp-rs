@@ -27,6 +27,10 @@ enum Action {
     Scope,
     Types,
     Operations,
+    /// Read the complete retained history including tombstones.
+    Revisions {
+        id: String,
+    },
     Show {
         id: String,
     },
@@ -54,6 +58,7 @@ pub async fn run() -> Result<()> {
         Action::Scope => Read::Scope,
         Action::Types => Read::Types,
         Action::Operations => Read::Operations,
+        Action::Revisions { id } => Read::Revisions(id),
         Action::Show { id } => {
             let (id, revision) = id
                 .split_once('@')
