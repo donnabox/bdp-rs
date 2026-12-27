@@ -60,19 +60,32 @@ pub async fn admit(mut store: PgScope, c: &Installation, initialize: bool) -> Re
         .await
         .map_err(storage)?;
     let cut = store.journal().await.map_err(storage)?;
-    for r in cut.revisions {
+    for r in &cut.revisions {
         let v: Value = serde_json::from_str(&r.representation)?;
         if let Some(template) = c.points().get(&r.id) {
             ensure!(
-                r.operation == "create" && matches_record(template, &v, Context::Point),
+                protected(template)
+                    && r.operation == "create"
+                    && matches_record(template, &v, Context::Point),
                 "incompatible protected revision"
             );
             continue;
         }
+        if c.graph_only() {
+            ensure!(
+                r.id != "sys" && !r.id.starts_with("sys/"),
+                "unexpected system record"
+            );
+            continue;
+        }
         ensure!(
-            !c.graph_only() && compatible(c, &v, r.operation == "delete"),
+            compatible(c, &v, r.operation == "delete"),
             "incompatible workspace revision"
         );
+    }
+    if c.graph_only() {
+        super::graph::present(c, cut, super::graph::At::Commit)
+            .map_err(|_| anyhow::anyhow!("incompatible graph journal"))?;
     }
     Ok(store)
 }

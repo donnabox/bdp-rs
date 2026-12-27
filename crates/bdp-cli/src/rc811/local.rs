@@ -130,6 +130,7 @@ fn select_version(req: &Request<Incoming>) -> Result<(), Answer> {
 
 struct Local {
     evidence: Option<evidence::Sink>,
+    graph_writes: bool,
     catalog: Option<Arc<Installation>>,
     writes: tokio::sync::Mutex<()>,
     history: revisions::History,
@@ -197,7 +198,10 @@ impl Local {
             {
                 return Err(problem(403, "forbidden"));
             }
-            if c.graph_only() && matches!(target, Target::Call(_) | Target::Scope("import")) {
+            if c.graph_only()
+                && (matches!(target, Target::Scope("import"))
+                    || (!self.graph_writes && matches!(target, Target::Call(_))))
+            {
                 return Err(problem(501, "capability-not-supported"));
             }
             match target {
@@ -287,8 +291,14 @@ impl Local {
                     "pages":{"maxPageSize":100,"minLifetimeSeconds":60},
                     "intrinsics":{"export":{"history":false,"continuation":false},"changes":{"sse":true},"revisions":{},"show":{},"list":{},"types":{},"operations":{}}
                 });
-                if self.catalog.as_ref().is_some_and(|c| !c.graph_only()) {
+                if self
+                    .catalog
+                    .as_ref()
+                    .is_some_and(|c| !c.graph_only() || self.graph_writes)
+                {
                     capabilities["intrinsics"]["call"] = json!({});
+                }
+                if self.catalog.as_ref().is_some_and(|c| !c.graph_only()) {
                     capabilities["intrinsics"]["import"] =
                         json!({"history":false,"atomic":true,"maxBytes":api::MAX});
                 }
@@ -374,6 +384,7 @@ pub(super) async fn serve(
     port: u16,
     catalog: Option<Installation>,
     initialize: bool,
+    graph_writes: bool,
     proof: Option<std::path::PathBuf>,
 ) -> anyhow::Result<()> {
     let mount = match mount {
@@ -420,6 +431,7 @@ pub(super) async fn serve(
     }
     let local = Arc::new(Local {
         evidence,
+        graph_writes,
         catalog: catalog.map(Arc::new),
         writes: Default::default(),
         history: Default::default(),
