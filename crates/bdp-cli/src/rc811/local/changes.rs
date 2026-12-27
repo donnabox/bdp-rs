@@ -1,4 +1,4 @@
-//! Finite resource-only Changes for the dedicated local journal (Protocol §4.5).
+//! Resource-only Changes for the dedicated local journal (Protocol §4.5).
 use super::*;
 use bdp_postgres::history::Journal;
 use serde_json::value::RawValue;
@@ -43,9 +43,16 @@ enum Content<'a> {
     Full { representation: &'a RawValue },
 }
 
-fn events(cut: &Journal, after: u64, limit: u64) -> Result<String, Answer> {
+#[derive(Default)]
+struct Batch {
+    bytes: String,
+    count: u64,
+    last: u64,
+}
+
+fn events(cut: &Journal, after: u64, limit: u64, sse: bool) -> Result<Batch, Answer> {
     let unavailable = || problem(503, "temporarily-unavailable");
-    let mut output = String::new();
+    let mut output = Batch::default();
     for (index, row) in cut
         .revisions
         .iter()
@@ -89,21 +96,52 @@ fn events(cut: &Journal, after: u64, limit: u64) -> Result<String, Answer> {
             subject: fields.get("id").ok_or_else(unavailable)?,
             payload,
         };
-        output.push_str(&serde_json::to_string(&event).map_err(|_| unavailable())?);
-        output.push('\n');
+        output.count += 1;
+        output.last = row.ordinal as u64;
+        if sse {
+            output
+                .bytes
+                .push_str(&format!("id: {}:{}\ndata: ", cut.epoch, row.ordinal));
+        }
+        output
+            .bytes
+            .push_str(&serde_json::to_string(&event).map_err(|_| unavailable())?);
+        output.bytes.push_str(if sse { "\n\n" } else { "\n" });
     }
     Ok(output)
 }
 
 impl Local {
-    pub(super) async fn changes(&self, q: &BTreeMap<String, String>) -> Result<Answer, Answer> {
+    pub(super) async fn changes(
+        &self,
+        q: &BTreeMap<String, String>,
+        format: Format,
+        headers: &hyper::HeaderMap,
+    ) -> Result<Answer, Answer> {
         let limit = q
             .get("limit")
             .map(|v| decimal(v))
             .transpose()?
             .unwrap_or(u64::MAX);
-        let after = q.get("after").map(|v| decimal(v)).transpose()?.unwrap_or(0);
-        let epoch = q.get("epoch");
+        let sse = format == Format::Events;
+        let mut ids = headers.get_all("last-event-id").iter();
+        let (epoch, after) = match (sse, ids.next()) {
+            (true, Some(id)) => {
+                if ids.next().is_some() {
+                    return Err(invalid());
+                }
+                let (e, pos) = id
+                    .to_str()
+                    .ok()
+                    .and_then(|v| v.split_once(':'))
+                    .ok_or_else(invalid)?;
+                (Some(e), decimal(pos)?)
+            }
+            _ => (
+                q.get("epoch").map(String::as_str),
+                q.get("after").map(|v| decimal(v)).transpose()?.unwrap_or(0),
+            ),
+        };
         if limit == 0 || (after > 0 && epoch.is_none()) || epoch.is_some_and(|v| !epoch_valid(v)) {
             return Err(invalid());
         }
@@ -115,17 +153,69 @@ impl Local {
         if !epoch_valid(&cut.epoch) {
             return Err(problem(503, "temporarily-unavailable"));
         }
-        if epoch.is_some_and(|v| *v != cut.epoch) {
+        if epoch.is_some_and(|v| v != cut.epoch) {
             return Err(problem(410, "cursor-expired"));
         }
         if after > cut.revisions.last().map_or(0, |r| r.ordinal as u64) {
             return Err(invalid());
         }
-        let mut answer = Format::Lines.response(events(&cut, after, limit)?);
+        let batch = events(&cut, after, limit, sse)?;
+        let mut answer = if sse {
+            follow(self.store.clone(), cut.epoch.clone(), batch, after, limit)
+        } else {
+            Format::Lines.response(batch.bytes)
+        };
         answer.headers_mut().insert(
             "bdp-change-epoch",
             header::HeaderValue::from_str(&cut.epoch).unwrap(),
         );
         Ok(answer)
     }
+}
+
+// Poll only while the HTTP body is being consumed. There is no detached
+// reader. Dropping the connection drops the pending stream. A fault after
+// headers must break framing rather than deliver a clean end of stream.
+fn follow(store: Arc<PgScope>, epoch: String, first: Batch, after: u64, limit: u64) -> Answer {
+    use http_body_util::StreamBody;
+    use hyper::body::Frame;
+    use std::io::Error;
+    let state = (store, epoch, Some(first), after, limit);
+    let stream = futures_util::stream::try_unfold(
+        state,
+        |(store, epoch, mut pending, after, remaining)| async move {
+            if remaining == 0 {
+                return Ok::<_, Error>(None);
+            }
+            loop {
+                let batch = if let Some(batch) = pending.take() {
+                    batch
+                } else {
+                    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+                    let cut = store
+                        .journal()
+                        .await
+                        .map_err(|_| Error::other("journal unavailable"))?;
+                    if cut.epoch != epoch
+                        || cut.revisions.last().map_or(0, |r| r.ordinal as u64) < after
+                    {
+                        return Err(Error::other("journal replaced"));
+                    }
+                    events(&cut, after, remaining, true)
+                        .map_err(|_| Error::other("invalid journal"))?
+                };
+                if batch.count != 0 {
+                    let frame = Frame::data(Bytes::from(batch.bytes));
+                    return Ok(Some((
+                        frame,
+                        (store, epoch, None, batch.last, remaining - batch.count),
+                    )));
+                }
+            }
+        },
+    );
+    Response::builder()
+        .header(header::CONTENT_TYPE, "text/event-stream")
+        .body(StreamBody::new(stream).boxed_unsync())
+        .unwrap()
 }

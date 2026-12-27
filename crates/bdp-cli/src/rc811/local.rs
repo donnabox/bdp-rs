@@ -10,13 +10,19 @@ use bdp_protocol::{
     wire::WireProblem,
 };
 use bytes::Bytes;
-use http_body_util::Full;
+use http_body_util::{BodyExt, Full};
 use hyper::{body::Incoming, header, Request, Response};
 use media::Format;
 use serde_json::json;
 use std::{collections::BTreeMap, convert::Infallible, sync::Arc};
 
-type Answer = Response<Full<Bytes>>;
+type Body = http_body_util::combinators::UnsyncBoxBody<Bytes, std::io::Error>;
+type Answer = Response<Body>;
+fn fixed(data: Bytes) -> Body {
+    Full::new(data)
+        .map_err(|never| match never {})
+        .boxed_unsync()
+}
 fn problem(status: u16, code: &str) -> Answer {
     let mut p = WireProblem::of(status, code, code, None);
     p.retry = match status {
@@ -29,7 +35,7 @@ fn problem(status: u16, code: &str) -> Answer {
     Response::builder()
         .status(status)
         .header(header::CONTENT_TYPE, "application/problem+json")
-        .body(Full::new(Bytes::from(serde_json::to_vec(&p).unwrap())))
+        .body(fixed(Bytes::from(serde_json::to_vec(&p).unwrap())))
         .unwrap()
 }
 fn invalid() -> Answer {
@@ -41,7 +47,7 @@ fn missing() -> Answer {
 fn json(text: String) -> Answer {
     Response::builder()
         .header(header::CONTENT_TYPE, "application/json")
-        .body(Full::new(Bytes::from(text)))
+        .body(fixed(Bytes::from(text)))
         .unwrap()
 }
 fn select_version(req: &Request<Incoming>) -> Result<(), Answer> {
@@ -61,7 +67,7 @@ fn select_version(req: &Request<Incoming>) -> Result<(), Answer> {
 struct Local {
     history: revisions::History,
     windows: media::Windows,
-    store: PgScope,
+    store: Arc<PgScope>,
     mount: String,
     base: String,
     authority: String,
@@ -165,7 +171,7 @@ impl Local {
             None => None,
         };
         match &target {
-            Target::Scope("changes") => return self.changes(&q).await,
+            Target::Scope("changes") => return self.changes(&q, format, req.headers()).await,
             Target::Revisions(id) => return self.revisions(id, &q, format).await,
             Target::Root => {
                 let base = &self.base;
@@ -185,7 +191,7 @@ impl Local {
                     "scope":{"idModel":"permanent","revisionModel":"versioned",
                              "provenance":true,"storageClasses":["durable"]},
                     "pages":{"maxPageSize":100,"minLifetimeSeconds":60},
-                    "intrinsics":{"changes":{"sse":false},"revisions":{},"show":{},"list":{},"types":{},"operations":{}}
+                    "intrinsics":{"changes":{"sse":true},"revisions":{},"show":{},"list":{},"types":{},"operations":{}}
                 });
                 if format == Format::Markdown {
                     return Ok(self.linked(media::front(&capabilities, "")));
@@ -286,7 +292,7 @@ pub(super) async fn serve(scope: &str, mount: &str, port: u16) -> anyhow::Result
     let local = Arc::new(Local {
         history: Default::default(),
         windows: Default::default(),
-        store,
+        store: Arc::new(store),
         mount: mount.into(),
         base,
         authority: listener.local_addr()?.to_string(),
@@ -298,11 +304,13 @@ pub(super) async fn serve(scope: &str, mount: &str, port: u16) -> anyhow::Result
         tokio::spawn(async move {
             let connection = hyper::server::conn::http1::Builder::new()
                 .keep_alive(false)
+                .timer(hyper_util::rt::TokioTimer::new())
+                .header_read_timeout(std::time::Duration::from_secs(15))
                 .serve_connection(
                     hyper_util::rt::TokioIo::new(stream),
                     hyper::service::service_fn(|req| local.respond(req)),
                 );
-            let _ = tokio::time::timeout(std::time::Duration::from_secs(15), connection).await;
+            let _ = connection.await;
         });
     }
 }

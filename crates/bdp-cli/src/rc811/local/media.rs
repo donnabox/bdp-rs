@@ -7,6 +7,7 @@ pub(super) enum Format {
     Json,
     Markdown,
     Lines,
+    Events,
     Page,
 }
 use Format::*;
@@ -17,13 +18,14 @@ impl Format {
             Json => "application/json",
             Markdown => "text/markdown",
             Lines => "application/jsonl",
+            Events => "text/event-stream",
             Page => "application/json;bdp=page",
         }
     }
     pub(super) fn response(self, text: String) -> Answer {
         Response::builder()
             .header(header::CONTENT_TYPE, self.media())
-            .body(Full::new(Bytes::from(text)))
+            .body(fixed(Bytes::from(text)))
             .unwrap()
     }
 }
@@ -89,7 +91,7 @@ pub(super) fn choose(
     previous: Option<Format>,
 ) -> Result<Format, Answer> {
     let choices: &[Format] = match target {
-        Target::Scope("changes") => &[Lines],
+        Target::Scope("changes") => &[Lines, Events],
         Target::Revisions(_) => &[Json, Lines],
         Target::Show(_) => &[Json, Markdown],
         Target::Scope("list" | "types" | "operations") => &[Page, Markdown, Json, Lines],
@@ -103,6 +105,7 @@ pub(super) fn choose(
             "json" => Json,
             "markdown" => Markdown,
             "jsonl" => Lines,
+            "sse" => Events,
             "page" => Page,
             "" => return Err(invalid()),
             _ => return Err(unsupported()),
