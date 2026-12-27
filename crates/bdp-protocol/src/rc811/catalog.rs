@@ -1,6 +1,7 @@
 //! Offline installation for the two fixed packages of gastownhall/bdp
 //! f9dc15d225461f46b4ef4541e45037a500ef97cb. See scripts/rc811-documents.py.
 //! No authority or schema is obtained from the service under test.
+pub mod graph;
 pub mod leaf;
 pub mod protected;
 use serde_json::{Value, json};
