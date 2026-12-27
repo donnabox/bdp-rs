@@ -258,12 +258,7 @@ impl Local {
             }
         }
         let allowed: &[&str] = match &target {
-            Target::ImportSegment(_) => {
-                // A continuation is never the initial segment, even on a
-                // listener that declines segmented uploads altogether.
-                api::import_key(req.headers(), false)?;
-                return Err(problem(501, "capability-not-supported"));
-            }
+            Target::ImportSegment(_) => return Err(api::decline_segment(&req)),
             Target::Scope("export") => &["history", "bdp-format"],
             Target::Scope("changes") => &["epoch", "after", "limit", "bdp-format"],
             Target::Revisions(_) => &["after", "limit", "bdp-format", "bdp-page-size"],

@@ -238,6 +238,37 @@ pub(super) fn import_key(headers: &HeaderMap, segmented: bool) -> Result<(), Ans
     }
 }
 
+// Protocol 358, 2785–89. Only a POST can be a continuation. Its
+// position is opaque and it may never reuse an initial Import key.
+pub(super) fn decline_segment<B>(req: &Request<B>) -> Answer {
+    if req.method() != Method::POST {
+        return method("POST");
+    }
+    import_key(req.headers(), false)
+        .err()
+        .unwrap_or_else(unsupported)
+}
+
+#[test]
+fn continuation_method_before_key_and_capability() {
+    for (verb, key, status) in [
+        ("GET", true, 405),
+        ("PUT", false, 405),
+        ("POST", true, 400),
+        ("POST", false, 501),
+    ] {
+        let mut request = Request::builder().method(verb);
+        if key {
+            request = request.header("BDP-Import-Key", "test");
+        }
+        let answer = decline_segment(&request.body(()).unwrap());
+        assert_eq!(answer.status(), status);
+        if status == 405 {
+            assert_eq!(answer.headers()[header::ALLOW], "POST");
+        }
+    }
+}
+
 #[test]
 fn import_key_is_one_initial_segment_field_only() {
     let mut h = HeaderMap::new();
