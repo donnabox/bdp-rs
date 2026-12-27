@@ -7,6 +7,7 @@ pub mod binding;
 pub mod catalog;
 pub mod changes;
 pub mod create;
+pub mod predicates;
 pub mod request;
 pub mod selector;
 pub mod transfer;

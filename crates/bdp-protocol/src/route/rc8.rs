@@ -97,13 +97,18 @@ pub fn scalar_query(
     if matches!(target, Target::Page(_) | Target::ImportSegment(_)) {
         return Err(InvalidParameter);
     }
-    decode_scalars(raw, allowed, matches!(target, Target::Call(_)))
+    decode_scalars(
+        raw,
+        allowed,
+        matches!(target, Target::Call(_)),
+        matches!(target, Target::Scope("list")),
+    )
 }
 
 /// The local Page profile has only one public format override. The private
 /// position is the raw path segment and is never passed to the query decoder.
 pub fn page_format(raw: &str) -> Result<Option<String>, Refusal> {
-    let mut q = decode_scalars(raw, &["bdp-format"], false)?;
+    let mut q = decode_scalars(raw, &["bdp-format"], false, false)?;
     Ok(q.remove("bdp-format"))
 }
 
@@ -111,13 +116,18 @@ fn decode_scalars(
     raw: &str,
     allowed: &[&str],
     form: bool,
+    list: bool,
 ) -> Result<BTreeMap<String, String>, Refusal> {
     let mut values = BTreeMap::new();
     if !raw.is_empty() {
         for pair in raw.split('&') {
             let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
             let name = decode(name, form)?;
-            if !allowed.contains(&name.as_str())
+            let field = list
+                && name
+                    .strip_prefix("body.")
+                    .is_some_and(|key| !key.is_empty());
+            if !(field || allowed.contains(&name.as_str()))
                 || values.insert(name, decode(value, form)?).is_some()
             {
                 return Err(InvalidParameter);

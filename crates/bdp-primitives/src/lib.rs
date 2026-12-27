@@ -1941,9 +1941,9 @@ fn is_exact_number(literal: &str) -> bool {
     }
 }
 
-/// A number literal as (negative, significant digits, power of ten), so that two spellings of one
+/// An already validated JSON number literal as (negative, significant digits, power of ten), so that two spellings of one
 /// value compare equal.
-fn decimal(literal: &str) -> Option<(bool, String, i64)> {
+pub fn decimal(literal: &str) -> Option<(bool, String, i64)> {
     let (negative, rest) = match literal.strip_prefix('-') {
         Some(rest) => (true, rest),
         None => (false, literal),
@@ -1959,7 +1959,7 @@ fn decimal(literal: &str) -> Option<(bool, String, i64)> {
     if digits.is_empty() {
         return Some((false, String::new(), 0));
     }
-    let power = exponent.checked_sub(frac.len() as i64)? + (all.len() - digits.len()) as i64;
+    let power = exponent.checked_sub(frac.len() as i64)?.checked_add((all.len() - digits.len()) as i64)?;
     Some((negative, digits.to_string(), power))
 }
 

@@ -34,18 +34,29 @@ impl Installation {
         if live && name == self.member() {
             return Ok(());
         }
-        let writable = |r: &Value| {
-            if r["type"] == "BeadType"
-                && r["body"]["packageAuthority"] == self.authority()
-                && r["body"]["memberName"] == self.member()
-            {
-                Ok(())
-            } else {
-                Err(InvalidType)
+        match self.lookup_type(name)? {
+            None => Err(Unsupported),
+            Some(pair) if pair == (self.authority(), self.member()) => Ok(()),
+            _ => Err(InvalidType),
+        }
+    }
+
+    /// Shared with intrinsic List. Resolve before inspecting any live row.
+    /// None is a genuine miss outside reserved package bindings.
+    pub fn lookup_type(&self, name: &str) -> Result<Option<(&str, &str)>, Refusal> {
+        use Refusal::InvalidType;
+        fn identity(r: &Value) -> Result<Option<(&str, &str)>, Refusal> {
+            if r["type"] != "BeadType" {
+                return Err(InvalidType);
             }
-        };
+            let b = &r["body"];
+            Ok(Some((
+                b["packageAuthority"].as_str().ok_or(InvalidType)?,
+                b["memberName"].as_str().ok_or(InvalidType)?,
+            )))
+        }
         if let Some(r) = self.points.get(name) {
-            return writable(r);
+            return identity(r);
         }
         if let Some((prefix, key)) = name.split_once('/') {
             if let Some(p) = self
@@ -56,7 +67,7 @@ impl Installation {
                 let id = p["body"]["members"][key]["id"]
                     .as_str()
                     .ok_or(InvalidType)?;
-                return writable(self.points.get(id).ok_or(InvalidType)?);
+                return identity(self.points.get(id).ok_or(InvalidType)?);
             }
         }
         let mut candidates = BTreeSet::new();
@@ -67,11 +78,10 @@ impl Installation {
                 candidates.insert((b["packageAuthority"].as_str().ok_or(InvalidType)?, key));
             }
         }
-        match candidates.len() {
-            0 => Err(Unsupported), // no ad hoc creation in this profile
-            1 if candidates.contains(&(self.authority(), self.member())) => Ok(()),
-            _ => Err(InvalidType),
+        if candidates.len() > 1 {
+            return Err(InvalidType);
         }
+        Ok(candidates.pop_first())
     }
 
     /// Use scratch copies so a failing second edit cannot leak the first.
@@ -136,6 +146,23 @@ mod tests {
             .replace("urn:example:base", m["authority"].as_str().unwrap());
         let pin = digest(doc.as_bytes());
         let bound = Installation::bind(&model, &core, &doc, &pin).unwrap();
+        let definition = &bound.points()["sys/packages/model/PackageDefinition"];
+        let model_authority = definition["authority"].as_str().unwrap();
+        for spelling in [
+            "PackageDefinition",
+            "model/PackageDefinition",
+            "sys/packages/model/PackageDefinition",
+        ] {
+            let query = BTreeMap::from([("type".to_owned(), spelling.to_owned())]);
+            let predicates =
+                crate::rc811::predicates::Predicates::bind(&query, Some(&bound)).unwrap();
+            assert!(predicates
+                .matches(&json!({"type":"PackageDefinition","authority":model_authority}).to_string())
+                .unwrap());
+            assert!(!predicates
+                .matches(r#"{"type":"PackageDefinition"}"#)
+                .unwrap());
+        }
         for name in ["Bin", "warehouse/Bin", "sys/packages/warehouse/Bin"] {
             assert_eq!(bound.resolve_write(&json!({"type":name}), false), Ok(()));
             assert_eq!(
