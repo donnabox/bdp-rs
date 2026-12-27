@@ -67,6 +67,52 @@ fn endpoint(value: &Value) -> Result<&str, GraphError> {
 }
 
 impl Graph {
+    // Shared by whole-file admission and post-policy membership checks.
+    pub(super) fn validate_shape(
+        &self,
+        id: &str,
+        body: &Value,
+        mut add: impl FnMut(&str, String) -> Result<(), GraphError>,
+    ) -> Result<(), GraphError> {
+        let [text, reference, compact, many, stamp, inverse] = &self.fields;
+        let fields = body.as_object().ok_or(Invalid)?;
+        if !local(id)
+            || !body[text].is_string()
+            || !body[stamp].is_string()
+            || fields
+                .keys()
+                .any(|k| k == inverse || !self.fields.contains(k))
+        {
+            return Err(Invalid);
+        }
+        if let Some(r) = body.get(reference) {
+            r["id"].as_str().filter(|s| local(s)).ok_or(Invalid)?;
+            if r.as_object()
+                .unwrap()
+                .keys()
+                .any(|k| k != "id" && k != "rev")
+            {
+                return Err(Invalid);
+            }
+            if r.get("rev")
+                .is_some_and(|v| v.as_str().is_none_or(str::is_empty))
+            {
+                return Err(Invalid);
+            }
+        }
+        if let Some(v) = body.get(compact) {
+            add(endpoint(v)?, format!("/{compact}"))?
+        }
+        if let Some(v) = body.get(many) {
+            for (i, link) in v.as_array().ok_or(Invalid)?.iter().enumerate() {
+                if link.as_object().ok_or(Invalid)?.len() != 1 {
+                    return Err(Invalid);
+                }
+                add(endpoint(&link["target"])?, format!("/{many}/{i}/target"))?
+            }
+        }
+        Ok(())
+    }
     /// References are checked on assignment. Managed occurrences are
     /// checked on every cut, including after retirement of a target.
     pub fn image(
@@ -75,45 +121,14 @@ impl Graph {
         after: &BTreeMap<String, Value>,
         live_pin: impl Fn(&str, &str) -> bool,
     ) -> Result<Image, GraphError> {
-        let [text, reference, compact, many, stamp, inverse] = &self.fields;
+        let [_, reference, _, _, _, inverse] = &self.fields;
         let mut image = Image {
             inverse: inverse.clone(),
             owners: BTreeMap::new(),
             occurrences: vec![],
         };
         for (id, body) in after {
-            let fields = body.as_object().ok_or(Invalid)?;
-            if !local(id)
-                || !body[text].is_string()
-                || !body[stamp].is_string()
-                || fields
-                    .keys()
-                    .any(|k| k == inverse || !self.fields.contains(k))
-            {
-                return Err(Invalid);
-            }
-            if let Some(r) = body.get(reference) {
-                let target = r["id"].as_str().filter(|s| local(s)).ok_or(Invalid)?;
-                if r.as_object()
-                    .unwrap()
-                    .keys()
-                    .any(|k| k != "id" && k != "rev")
-                {
-                    return Err(Invalid);
-                }
-                let changed = before.get(id).and_then(|v| v.get(reference)) != Some(r);
-                match r.get("rev") {
-                    None if changed && !after.contains_key(target) => return Err(Invalid),
-                    Some(rev) => {
-                        let pin = rev.as_str().filter(|s| !s.is_empty()).ok_or(Invalid)?;
-                        if changed && !live_pin(target, pin) {
-                            return Err(Invalid);
-                        }
-                    }
-                    None => {}
-                }
-            }
-            let mut add = |target: &str, pointer: String| {
+            self.validate_shape(id, body, |target, pointer| {
                 if target == id {
                     return Err(Invalid);
                 }
@@ -131,16 +146,19 @@ impl Graph {
                     target: target.into(),
                 });
                 Ok(())
-            };
-            if let Some(v) = body.get(compact) {
-                add(endpoint(v)?, format!("/{compact}"))?
-            }
-            if let Some(v) = body.get(many) {
-                for (i, link) in v.as_array().ok_or(Invalid)?.iter().enumerate() {
-                    if link.as_object().ok_or(Invalid)?.len() != 1 {
-                        return Err(Invalid);
+            })?;
+            if let Some(r) = body.get(reference) {
+                let target = r["id"].as_str().ok_or(Invalid)?;
+                let changed = before.get(id).and_then(|v| v.get(reference)) != Some(r);
+                match r.get("rev") {
+                    None if changed && !after.contains_key(target) => return Err(Invalid),
+                    Some(rev) => {
+                        let pin = rev.as_str().filter(|s| !s.is_empty()).ok_or(Invalid)?;
+                        if changed && !live_pin(target, pin) {
+                            return Err(Invalid);
+                        }
                     }
-                    add(endpoint(&link["target"])?, format!("/{many}/{i}/target"))?
+                    None => {}
                 }
             }
         }

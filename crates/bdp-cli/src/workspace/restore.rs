@@ -1,4 +1,4 @@
-//! Atomic, single-file current restore for a dedicated leaf installation.
+//! Atomic, single-file current restore for a dedicated installation.
 //! Caller holds the same workspace exclusion as ordinary mutations.
 use super::*;
 use bdp_postgres::restore::CurrentRow;
@@ -36,6 +36,7 @@ pub async fn restore(
     let invalid = || Error::Record(Before(Failure::Invalid));
     let mut plan = Vec::new();
     let mut installed = Vec::new();
+    let mut normalized = BTreeMap::new();
     for row in &input {
         let id = row["id"]["id"].as_str().ok_or_else(invalid)?;
         if id == "sys" || id.starts_with("sys/") {
@@ -56,6 +57,19 @@ pub async fn restore(
         }
         c.resolve_write(row, false)
             .map_err(|e| Error::Record(resolved(e)))?;
+        let data = if let Some(graph) = c.graph() {
+            if c.member() == "rel" || row.get("metadata").is_some_and(|m| !m.is_object()) {
+                return Err(invalid());
+            }
+            let stored = graph
+                .restore_body(id, row["body"].clone())
+                .map_err(|_| Error::Record(Fault(400, "validation-failed")))?;
+            let result = payload(c, &stored, row.get("metadata"));
+            normalized.insert(id, stored);
+            result
+        } else {
+            record(c, &row["body"], row.get("metadata")).map_err(Error::Record)?
+        };
         let when = row.get("createdAt").and_then(Value::as_str);
         if let Some(s) = when {
             time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339)
@@ -64,7 +78,7 @@ pub async fn restore(
         plan.push(Some(CurrentRow {
             id: Id(id.to_owned().into()),
             expected: None,
-            body: record(c, &row["body"], row.get("metadata")).map_err(Error::Record)?,
+            body: data,
             created_at: when.map(|s| Timestamp(s.to_owned().into())),
             source_provenance: row.get("provenance").map(raw),
         }));
@@ -106,7 +120,10 @@ pub async fn restore(
             if !retired
                 && local["authority"] == c.authority()
                 && local["type"] == c.member()
-                && same_state(&local["body"], &input[i]["body"])
+                && same_state(
+                    &local["body"],
+                    normalized.get(id).unwrap_or(&input[i]["body"]),
+                )
                 && same_state(
                     local.get("metadata").unwrap_or(&empty),
                     input[i].get("metadata").unwrap_or(&empty),
@@ -137,6 +154,15 @@ pub async fn restore(
         changed.push(candidate);
     }
     if !changed.is_empty() {
+        if let Some(graph) = c.graph() {
+            let state = super::graph::Snapshot::read(c, &cut).map_err(Error::Record)?;
+            let mut after = state.heads.clone();
+            for row in &changed {
+                let id: &str = row.id.0.as_ref();
+                after.insert(id.to_owned(), normalized.remove(id).ok_or_else(invalid)?);
+            }
+            state.prospective(graph, &after).map_err(Error::Record)?;
+        }
         let applied = if policy == Policy::Replace {
             store.restore_replacing_current(&changed, preview).await
         } else {
