@@ -240,6 +240,35 @@ impl Operator {
         Ok(())
     }
 
+    pub(super) fn check_backup(&self, name: &str) -> Result<(), String> {
+        let core = &self.points[&self.core]["body"];
+        let id = self.address(name)?;
+        let op = &self.points[&id]["body"];
+        let ty = |key: &str| json!({"kind":"type-ref","id":{"authority":core["packageAuthority"],"memberName":key}});
+        let records = json!({"kind":"sequence","element":ty("ExportRecord")});
+        let boolean = json!({"kind":"scalar","of":"bool"});
+        let expected = match name {
+            "export" => {
+                json!({"parameters":[{"name":"history","type":boolean,"required":false}],"success":records})
+            }
+            "import" => json!({"parameters":[
+                {"name":"records","type":records,"required":true},
+                {"name":"dryRun","type":boolean,"required":false},
+                {"name":"conflict","type":ty("ImportPolicy"),"required":false}],
+                "success":ty("ImportReport")}),
+            _ => return Err("unknown backup member".into()),
+        };
+        if op["safe"] != (name == "export")
+            || op["signature"] != expected
+            || op.get("atomic").is_some_and(|v| v != true)
+            || op.get("limits").is_some()
+            || op.get("limitsFor").is_some()
+        {
+            return Err(format!("incompatible Core {name}"));
+        }
+        Ok(())
+    }
+
     pub fn scope(&self) -> &str {
         &self.scope
     }

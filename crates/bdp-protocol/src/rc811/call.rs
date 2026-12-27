@@ -11,7 +11,7 @@ use serde_json::Value;
 use std::collections::BTreeSet;
 use url::Url;
 
-enum Catalog {
+pub enum Catalog {
     Fixed(Box<Installation>),
     Operator(Box<Operator>),
 }
@@ -143,20 +143,32 @@ impl Plan {
         base: &Url,
         caps: &Value,
     ) -> Result<Option<Answer>, String> {
-        let points = match &self.catalog {
-            Catalog::Fixed(c) => c.points(),
+        match &self.catalog {
+            Catalog::Fixed(_) => self.catalog.inventory(http, base).await,
             Catalog::Operator(c) => {
-                return c
-                    .verify(
-                        http,
-                        base,
-                        caps,
-                        self.member,
-                        &self.address,
-                        &self.arguments,
-                    )
-                    .await;
+                c.verify(
+                    http,
+                    base,
+                    caps,
+                    self.member,
+                    &self.address,
+                    &self.arguments,
+                )
+                .await
             }
+        }
+    }
+}
+
+impl Catalog {
+    pub(super) async fn inventory(
+        &self,
+        http: &Client,
+        base: &Url,
+    ) -> Result<Option<Answer>, String> {
+        let points = match self {
+            Self::Fixed(c) => c.points(),
+            Self::Operator(c) => return c.inventory(http, base).await,
         };
         for index in ["types", "operations"] {
             let answer = get(http, base.join(&format!("-/{index}")).unwrap(), false).await?;
@@ -203,6 +215,9 @@ impl Plan {
                 if answer.status != 200 {
                     return Ok(Some(answer));
                 }
+                if !unique_names(&answer.bytes) {
+                    return Err("ambiguous point".into());
+                }
                 let value = answer.json()?;
                 let matches = if protected(row) {
                     matches_record(row, &value, Context::Point)
@@ -218,7 +233,9 @@ impl Plan {
         }
         Ok(None)
     }
+}
 
+impl Plan {
     pub(super) async fn send(
         &self,
         http: &Client,

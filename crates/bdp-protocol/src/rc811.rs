@@ -24,6 +24,7 @@ const JSON: &str = "application/json";
 
 pub enum Read {
     Import(upload::Upload),
+    Backup(call::Catalog, transfer::Backup),
     Installed(Box<call::Plan>),
     Scope,
     Changes(changes::Checkpoint),
@@ -230,6 +231,7 @@ async fn read_as(scope: &str, read: Read, markdown: bool) -> Result<Answer, Stri
         return Err("invalid RC8.1.1 capabilities".into());
     }
     let (url, page) = match &read {
+        Read::Backup(catalog, plan) => return plan.send(catalog, &http, &base, &doc).await,
         Read::Import(upload) => return upload.send(&http, &base, &doc).await,
         Read::Installed(plan) => return plan.send(&http, &base, &doc).await,
         Read::Export { history } => {

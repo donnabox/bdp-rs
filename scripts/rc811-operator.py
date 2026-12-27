@@ -38,7 +38,15 @@ def ty(word):
 
 
 def signature(name):
-    # Only the ordinary members are callable. Other records are opaque sentinels.
+    # Specialized backup members are never Call targets.
+    records = dict(kind="sequence", element=ty("ExportRecord"))
+    if name == "export":
+        return dict(parameters=[dict(name="history", type=ty("bool"), required=False)], success=records)
+    if name == "import":
+        return dict(parameters=[dict(name="records", type=records, required=True),
+                                dict(name="dryRun", type=ty("bool"), required=False),
+                                dict(name="conflict", type=ty("ImportPolicy"), required=False)],
+                    success=ty("ImportReport"))
     params, result = {
         "show": ("target=ref select=selector", "ProjectedResource"),
         "list": ("where=Filter sort=[SortKey] limit=integer select=selector includeSystem=bool", ""),
@@ -81,8 +89,10 @@ def fixture(base, pin, computed):
             body = dict(definition=definition, memberName=key, packageAuthority=authority)
             op = key.islower()
             if op:
-                body.update(signature=signature(key), safe=key in ("list", "show"), atomic=True,
+                body.update(signature=signature(key), safe=key in ("list", "show", "export"), atomic=True,
                             limitsFor="0.2.3", limits=dict(ifRevision=True) if key in ("update", "delete") else {})
+                if key in ("export", "import"):
+                    del body["limitsFor"], body["limits"]
             else:
                 refs.append(identity)
             points[address] = dict(id=identity, body=body, type="Operation" if op else "BeadType", authority=MODEL,
@@ -110,12 +120,25 @@ class Peer(BaseHTTPRequestHandler):
         path, sep, query = self.path[len(prefix):].partition("?")
         seen.append((self.command, path, query))
         if self.command == "POST":
-            self.rfile.read(int(self.headers["Content-Length"]))
+            raw = self.rfile.read(int(self.headers["Content-Length"]))
+            if path == "-/import":
+                assert raw == backup and self.headers["Content-Type"] == "application/jsonl"
         if path == "":
             data = dict(version=VERSION)
         elif path == "-/capabilities":
             data = dict(scope=dict(revisionModel="versioned", idModel="permanent", storageClasses=["durable"], provenance=True),
                         intrinsics=dict(types={}, operations={}, call={}, show={}, list={}))
+            if mode.startswith("backup"):
+                offers = data["intrinsics"]
+                del offers["call"]
+                offers["import"] = dict(atomic=True, history=False, maxBytes=len(backup), maxRecords=1)
+                offers["export"] = dict(history=False, continuation=False)
+                if mode == "backup-absent":
+                    del offers[operation]
+                if mode == "backup-small":
+                    offers["import"]["maxBytes"] -= 1
+                if mode == "backup-nonatomic":
+                    offers["import"]["atomic"] = False
             if mode == "offer":
                 del data["intrinsics"]["call"]
         elif path in ("-/types", "-/operations"):
@@ -123,6 +146,12 @@ class Peer(BaseHTTPRequestHandler):
             data = [r for r in points.values() if r["type"] == kind]
             if mode == "duplicate" and kind == "Operation":
                 data.append(data[0])
+        elif path == "-/export":
+            assert self.headers["Accept"] == "application/jsonl"
+            data = None
+        elif path == "-/import":
+            assert self.headers["Accept"] == "application/json"
+            data = dict(imported=1, created=1, unchanged=0, updated=0, skipped=0, conflicts=[])
         elif path.endswith("/-/call"):
             data = dict(kind="success", value=[])
             if self.command == "POST":
@@ -133,7 +162,11 @@ class Peer(BaseHTTPRequestHandler):
                 data = {}
             if mode == "pin" and path == "installed/model" and sep:
                 data["id"]["rev"] = "other"
-        payload = json.dumps(data).encode()
+            if mode == "backup-pin" and sep and path == "moved/" + operation:
+                data["body"]["safe"] = None
+        payload = backup if path == "-/export" else json.dumps(data).encode()
+        if mode == "backup-opener" and path == "-/export":
+            payload = payload.replace(b"export-begin", b"other")
         if path == "" and mode == "versions":
             payload = b'{"version":"other",' + payload[1:]
         if path == "-/capabilities" and mode == "offers":
@@ -143,9 +176,11 @@ class Peer(BaseHTTPRequestHandler):
             self.send_header("BDP-Call-Id", '"1"')
             self.send_header("BDP-Cause", '"2"')
         self.send_header("Content-Length", str(len(payload)))
-        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Type", "application/jsonl" if path == "-/export" else "application/json")
         self.send_header("BDP-Version", VERSION)
         self.end_headers()
+        if mode == "backup-cut" and path in ("-/export", "-/import"):
+            payload = payload[:-1]
         self.wfile.write(payload)
 
     do_POST = do_GET
@@ -218,6 +253,42 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Peer) as
                     ok = ok and len(seen) == (1 if mode == "versions" else 2)
                 if not ok:
                     failures.append((prefix, pin, computed, mode, verb, result.returncode, seen[-1:], result.stderr[:120]))
+        backup = (json.dumps(dict(kind="export-begin", scope=base, cursor="c", history=False)).encode()
+                  + b'\n{"id":{"id":"a","rev":"r"},"type":"Bin","body":0}\n{"kind":"export-end","count":1}\n')
+        file = pathlib.Path(tmp) / "input"
+        for operation in ("export", "import"):
+            exporting = operation == "export"
+            cases = ["ok", "pin", "cut", "absent", "signature"]
+            for case in cases + (["opener"] if exporting else ["small", "nonatomic", "trailer", "commit"]):
+                mode = "backup-" + case
+                seen = []
+                pin = "p"
+                points, data = fixture(base, pin, False)
+                if case == "signature":
+                    trust = json.loads(data)
+                    row = next(r for r in trust["records"] if r["id"]["id"] == "moved/" + operation)
+                    row["body"]["signature"]["parameters"][0]["required"] = exporting
+                    points["moved/" + operation] = row
+                    data = json.dumps(trust).encode()
+                path.write_bytes(data)
+                file.write_bytes(backup.replace(b'"count":1', b'"count":2') if case == "trailer" else backup)
+                preview = "false" if case == "commit" else "true"
+                flags = (["--history=false", "--output-format", "jsonl"] if exporting else
+                         ["--file", file, "--conflict", "replace", "--dry-run=" + preview])
+                result = subprocess.run([sys.argv[1], "--rc811", "--scope", base, "core", operation,
+                                         *flags, "--core-map", path, "--core-map-sha256", sha(data)],
+                                        capture_output=True, timeout=20)
+                sent = [x for x in seen if x[1].endswith("/-/call") or x[1] in ("-/export", "-/import")]
+                target = (("GET", "-/export", "history=false") if exporting else
+                          ("POST", "-/import", "conflict=replace&dryRun=" + preview))
+                assert sent == ([target] if case in ("ok", "commit", "opener", "cut") else []), (mode, sent)
+                if case in ("ok", "commit"):
+                    assert result.returncode == 0, result.stderr
+                    assert result.stdout == backup if exporting else json.loads(result.stdout)["created"] == 1
+                else:
+                    assert result.returncode == (1 if case == "trailer" else 5) and not result.stdout
+                    if case == "cut" and not exporting:
+                        assert b"Import preview outcome unknown" in result.stderr
     server.shutdown()
     t.join()
 for failure in failures:
