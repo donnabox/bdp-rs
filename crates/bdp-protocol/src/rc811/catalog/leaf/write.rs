@@ -99,12 +99,19 @@ impl Installation {
             return Err(InvalidType);
         }
         self.resolve_write(args, true)?;
-        let body = edit(live.get("body"), args.get("body"))?;
+        let body = match (self.graph(), args.get("body")) {
+            (Some(graph), Some(delta)) => graph
+                .update_body(&live["body"], delta)
+                .map_err(|_| InvalidState)?,
+            _ => edit(live.get("body"), args.get("body"))?,
+        };
         let meta = match args.get("metadata") {
             None => live.get("metadata").cloned(),
             delta => Some(edit(live.get("metadata"), delta)?),
         };
-        if !self.accepts(&body) || meta.as_ref().is_some_and(|v| !v.is_object()) {
+        if (self.graph().is_none() && !self.accepts(&body))
+            || meta.as_ref().is_some_and(|v| !v.is_object())
+        {
             return Err(InvalidState);
         }
         Ok((body, meta))

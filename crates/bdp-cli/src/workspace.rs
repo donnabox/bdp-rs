@@ -56,12 +56,16 @@ fn record(
     if !c.accepts(body) || metadata.is_some_and(|m| !m.is_object()) {
         return Err(Fault(400, "validation-failed"));
     }
-    Ok(CreateBody {
+    Ok(payload(c, body, metadata))
+}
+
+fn payload(c: &Installation, body: &Value, metadata: Option<&Value>) -> CreateBody {
+    CreateBody {
         authority: Some(reference(c.authority())),
         r#type: Kind(c.member().to_owned().into()),
         body: raw(body),
         metadata: metadata.map(raw),
-    })
+    }
 }
 
 fn fresh(delta: Option<&Value>) -> Result<Option<Value>, FailureAt> {
@@ -84,15 +88,34 @@ pub async fn mutate(
     a: &Value,
 ) -> Result<ResultRow, FailureAt> {
     m.validate(base, a).map_err(Before)?;
+    let projected = std::sync::OnceLock::new();
     let render = |row: &bdp_postgres::history::Revision, transaction| {
         let value = if m == Member::Delete {
             json!({"dryRun":false,"cascadeRequired":false,"affected":[{"id":row.id,"rev":row.rev}]})
         } else {
-            serde_json::from_str(&row.representation).map_err(|_| Unknown)?
+            let mut v: Value = serde_json::from_str(&row.representation).map_err(|_| Unknown)?;
+            if c.graph_only() {
+                let view: &bdp_protocol::rc811::catalog::graph::state::Image =
+                    projected.get().ok_or(Unknown)?;
+                v["body"] = view.project(&row.id, &v["body"]).map_err(|_| Unknown)?;
+            }
+            v
         };
         Ok(ResultRow { value, transaction })
     };
-    store.write_one(|cut| plan(c, m, a, cut), render).await
+    store
+        .write_one(
+            |cut| match c.graph() {
+                None => plan(c, m, a, cut),
+                Some(g) => {
+                    let (decision, image) = graph::mutation(c, g, m, a, cut)?;
+                    projected.set(image).map_err(|_| Unknown)?;
+                    Ok(decision)
+                }
+            },
+            render,
+        )
+        .await
 }
 
 impl From<BdpError> for FailureAt {

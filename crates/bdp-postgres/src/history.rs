@@ -20,6 +20,9 @@ pub struct Journal {
 pub enum Decision<R> {
     Preview(R),
     Apply(Write),
+    /// Closed application graph whose occurrences are resolved by the
+    /// planner from authoritative bodies, not native adjacency heuristics.
+    Application(Write),
 }
 
 impl PgScope {
@@ -54,15 +57,16 @@ impl PgScope {
             scope_name: self.scope_name.clone(),
             writer: None,
         };
-        let write = match plan(&scoped.journal().await?)? {
+        let (write, mode) = match plan(&scoped.journal().await?)? {
             Decision::Preview(result) => {
                 scoped.client.rollback().await.map_err(be)?;
                 return Ok(result);
             }
-            Decision::Apply(w) => w,
+            Decision::Apply(w) => (w, EdgeMode::Native),
+            Decision::Application(w) => (w, EdgeMode::Installed),
         };
         let txn = Uuid::new_v4().to_string();
-        let saved = scoped.apply_one(&write, &txn, EdgeMode::Native).await?;
+        let saved = scoped.apply_one(&write, &txn, mode).await?;
         let missing = || BdpError::Backend("missing staged revision".into());
         let pin = saved.rev.ok_or_else(missing)?;
         let after = scoped.journal().await?;
