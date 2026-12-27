@@ -133,6 +133,17 @@ impl Operator {
         {
             return Err("unsupported operator scope, offer or limit".into());
         }
+        self.inventory(http, base).await
+    }
+
+    pub(crate) async fn inventory(
+        &self,
+        http: &Client,
+        base: &Url,
+    ) -> Result<Option<Answer>, String> {
+        if self.scope != base.as_str() {
+            return Err("wrong operator scope".into());
+        }
         let mut inventory = BTreeMap::new();
         let model = &self.points[&self.core]["authority"];
         let core = &self.points[&self.core]["body"]["packageAuthority"];

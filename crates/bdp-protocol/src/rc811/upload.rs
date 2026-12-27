@@ -80,19 +80,29 @@ impl Upload {
         }
     }
 
+    pub(super) fn offered(&self, caps: &Value) -> bool {
+        let offer = &caps["intrinsics"]["import"];
+        let fits = |key: &str, size: usize| {
+            offer
+                .get(key)
+                .is_none_or(|v| v.as_u64().is_some_and(|n| n > 0 && n >= size as u64))
+        };
+        offer["atomic"] == true
+            && offer["history"].is_boolean()
+            && fits("maxBytes", self.bytes.len())
+            && fits("maxRecords", self.ids.len())
+            && offer
+                .get("segmented")
+                .is_none_or(|s| s["minLifetimeSeconds"].as_u64().is_some_and(|n| n > 0))
+    }
+
     pub(super) async fn send(
         &self,
         http: &reqwest::Client,
         base: &url::Url,
         caps: &Value,
     ) -> Result<Answer, String> {
-        let offer = &caps["intrinsics"]["import"];
-        if offer["atomic"] != true
-            || !offer["history"].is_boolean()
-            || offer
-                .get("maxBytes")
-                .is_some_and(|v| !v.as_u64().is_some_and(|n| n >= self.bytes.len() as u64))
-        {
+        if !self.offered(caps) {
             return Err("atomic current Import unavailable for this file".into());
         }
         let mut url = base.join("-/import").unwrap();

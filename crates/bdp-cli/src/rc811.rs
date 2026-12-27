@@ -3,6 +3,7 @@ mod local;
 use super::{Faulted, Result};
 use bdp_protocol::rc811::{self, Read};
 use clap::{CommandFactory, Parser, Subcommand};
+use rc811::{call::Catalog, transfer::Backup};
 
 #[derive(Parser)]
 #[command(
@@ -32,13 +33,23 @@ enum Action {
         #[arg(long)]
         get: bool,
     },
-    /// Invoke an ordinary Core member of an exact local installation.
+    /// Use an installed Core operation or its specialized backup route.
     Core {
         member: String,
         #[command(flatten)]
         binding: Binding,
-        #[arg(long, default_value = "{}")]
-        arguments: String,
+        #[arg(long)]
+        arguments: Option<String>,
+        /// Only for installed Export.
+        #[arg(long,action=clap::ArgAction::Set)]
+        history: Option<bool>,
+        /// Only for installed Import. Omitting dry-run commits.
+        #[arg(long)]
+        file: Option<std::path::PathBuf>,
+        #[arg(long, requires = "file")]
+        conflict: Option<String>,
+        #[arg(long, requires="file",action=clap::ArgAction::Set)]
+        dry_run: Option<bool>,
         /// Use GET for round-trippable Show or List arguments only.
         #[arg(long)]
         get: bool,
@@ -132,9 +143,19 @@ impl Binding {
         raw: &str,
         get: bool,
     ) -> Result<rc811::call::Plan> {
-        use rc811::{call::Plan, operator::Operator};
+        use rc811::call::Plan;
+        let plan = match self.load(scope)? {
+            Catalog::Operator(map) => Plan::scoped(*map, &operand, literal, raw, get),
+            Catalog::Fixed(catalog) if literal => Plan::addressed(*catalog, operand, raw, get),
+            Catalog::Fixed(catalog) => Plan::new(*catalog, &operand, raw, get),
+        };
+        Ok(plan.unwrap_or_else(|e| usage(e)))
+    }
+
+    fn load(self, scope: &str) -> Result<Catalog> {
+        use rc811::operator::Operator;
         use std::io::Read as _;
-        let plan = if let Some(path) = self.core_map {
+        if let Some(path) = self.core_map {
             if !path.symlink_metadata()?.is_file() {
                 anyhow::bail!("expected regular operator file");
             }
@@ -146,7 +167,7 @@ impl Binding {
                 .core_map_sha256
                 .unwrap_or_else(|| usage("missing operator digest".into()));
             let map = Operator::load(scope, &bytes, &pin).unwrap_or_else(|e| usage(e));
-            Plan::scoped(map, &operand, literal, raw, get)
+            Ok(Catalog::Operator(Box::new(map)))
         } else {
             let path = self
                 .installation
@@ -155,14 +176,20 @@ impl Binding {
                 .extension_sha256
                 .unwrap_or_else(|| usage("missing extension digest".into()));
             let catalog = bdp_cli::workspace::open::documents(&path, &pin)?;
-            if literal {
-                Plan::addressed(catalog, operand, raw, get)
-            } else {
-                Plan::new(catalog, &operand, raw, get)
-            }
-        };
-        Ok(plan.unwrap_or_else(|e| usage(e)))
+            Ok(Catalog::Fixed(Box::new(catalog)))
+        }
     }
+}
+
+fn upload(
+    file: std::path::PathBuf,
+    conflict: Option<String>,
+    dry_run: Option<bool>,
+) -> rc811::upload::Upload {
+    std::fs::read(file)
+        .map_err(|e| e.to_string())
+        .and_then(|data| rc811::upload::Upload::new(data, conflict, dry_run))
+        .unwrap_or_else(|reason| usage(reason))
 }
 
 fn usage(reason: String) -> ! {
@@ -218,6 +245,7 @@ pub async fn run() -> Result<()> {
             Action::Show { .. } | Action::List { .. } | Action::Page { .. } if markdown => {
                 "markdown"
             }
+            Action::Core { member, .. } if member == "export" => "jsonl",
             Action::Serve { .. } => usage("output format is for client commands".into()),
             Action::Changes { follow: true, .. } => "sse",
             Action::Changes { .. } if requested == "sse" => "sse",
@@ -248,11 +276,39 @@ pub async fn run() -> Result<()> {
             member,
             binding,
             arguments,
+            history,
+            file,
+            conflict,
+            dry_run,
             get,
-        } => {
-            let plan = binding.plan(&args.scope, member, false, &arguments, get)?;
-            Read::Installed(Box::new(plan))
-        }
+        } => match member.as_str() {
+            "export" | "import" => {
+                if get || arguments.is_some() {
+                    usage("use backup flags instead of Call options".into());
+                }
+                let plan = match (member.as_str(), history, file) {
+                    ("export", None | Some(false), None) => Backup::Export {
+                        explicit: history.is_some(),
+                    },
+                    ("import", None, Some(path)) => Backup::Import(upload(path, conflict, dry_run)),
+                    _ => usage("expected current export or import --file".into()),
+                };
+                Read::Backup(binding.load(&args.scope)?, plan)
+            }
+            _ => {
+                if file.is_some() || history.is_some() {
+                    usage("unexpected backup options".into());
+                }
+                let plan = binding.plan(
+                    &args.scope,
+                    member,
+                    false,
+                    arguments.as_deref().unwrap_or("{}"),
+                    get,
+                )?;
+                Read::Installed(Box::new(plan))
+            }
+        },
         Action::Serve {
             mount,
             port,
@@ -271,17 +327,7 @@ pub async fn run() -> Result<()> {
             file,
             conflict,
             dry_run,
-        } => {
-            let input = std::fs::read(file)
-                .map_err(|e| e.to_string())
-                .and_then(|data| rc811::upload::Upload::new(data, conflict, dry_run));
-            Read::Import(input.unwrap_or_else(|reason| {
-                let _ = Options::command()
-                    .error(clap::error::ErrorKind::InvalidValue, reason)
-                    .print();
-                std::process::exit(1)
-            }))
-        }
+        } => Read::Import(upload(file, conflict, dry_run)),
         Action::Export { history } => Read::Export { history },
         Action::Changes {
             follow,
@@ -350,7 +396,10 @@ pub async fn run() -> Result<()> {
     let scope = args.scope;
     let lines = matches!(
         read,
-        Read::Changes(_) | Read::Follow(..) | Read::Export { .. }
+        Read::Changes(_)
+            | Read::Follow(..)
+            | Read::Export { .. }
+            | Read::Backup(_, Backup::Export { .. })
     );
     let answer = if markdown {
         rc811::read_markdown(&scope, read).await

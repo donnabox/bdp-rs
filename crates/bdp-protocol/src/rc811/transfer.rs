@@ -298,3 +298,46 @@ mod tests {
         }
     }
 }
+
+/// Installed Core backup members use the intrinsic endpoints and never Call.
+pub enum Backup {
+    Export { explicit: bool },
+    Import(super::upload::Upload),
+}
+
+impl Backup {
+    pub(super) async fn send(
+        &self,
+        catalog: &super::call::Catalog,
+        http: &reqwest::Client,
+        base: &url::Url,
+        caps: &Value,
+    ) -> Result<super::Answer, String> {
+        use super::call::Catalog;
+        let (name, offered) = match self {
+            Self::Export { .. } => {
+                let offer = &caps["intrinsics"]["export"];
+                (
+                    "export",
+                    offer["history"].is_boolean()
+                        && offer.get("continuation").is_none_or(Value::is_boolean),
+                )
+            }
+            Self::Import(file) => ("import", file.offered(caps)),
+        };
+        if !offered || caps["scope"]["revisionModel"] != "versioned" {
+            return Err(format!("installed {name} unavailable"));
+        }
+        // The fixed catalog is built from the embedded, pinned Core declarations.
+        if let Catalog::Operator(map) = catalog {
+            map.check_backup(name)?;
+        }
+        if let Some(stop) = catalog.inventory(http, base).await? {
+            return Ok(stop);
+        }
+        match self {
+            Self::Export { explicit } => export(http, base, *explicit, caps).await,
+            Self::Import(file) => file.send(http, base, caps).await,
+        }
+    }
+}
