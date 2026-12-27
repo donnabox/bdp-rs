@@ -12,6 +12,7 @@ use std::collections::BTreeSet;
 
 pub mod restore;
 pub mod history;
+mod binding;
 
 use bdp_primitives::*;
 use bytes::Bytes;
@@ -2181,6 +2182,11 @@ mod tests {
             body: RawJson(Bytes::from(props.to_string())),
             metadata: None,
         }
+    }
+
+    pub(super) async fn reopen(scope: &PgScope) -> PgScope {
+        let conn = std::env::var("BDP_PG").unwrap_or_else(|_| CONN.into());
+        PgScope::connect(&conn, scope.scope_name.clone()).await.unwrap()
     }
 
     pub(super) async fn scope() -> PgScope {
