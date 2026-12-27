@@ -131,8 +131,9 @@ fn select_version(req: &Request<Incoming>) -> Result<(), Answer> {
 struct Local {
     evidence: Option<evidence::Sink>,
     graph_writes: bool,
+    trace_calls: bool,
     catalog: Option<Arc<Installation>>,
-    writes: tokio::sync::Mutex<()>,
+    writes: tokio::sync::Mutex<bool>, // latched after an uncertain trace boundary
     history: revisions::History,
     windows: media::Windows,
     store: Arc<PgScope>,
@@ -300,6 +301,9 @@ impl Local {
                     capabilities["intrinsics"]["import"] =
                         json!({"history":false,"atomic":true,"maxBytes":api::MAX});
                 }
+                if self.trace_calls {
+                    capabilities["intrinsics"]["changes"]["tracing"] = json!(true);
+                }
                 if format == Format::Markdown {
                     return Ok(self.linked(media::front(&capabilities, "")));
                 }
@@ -383,6 +387,7 @@ pub(super) async fn serve(
     catalog: Option<Installation>,
     initialize: bool,
     graph_writes: bool,
+    trace_calls: bool,
     proof: Option<std::path::PathBuf>,
 ) -> anyhow::Result<()> {
     let mount = match mount {
@@ -411,6 +416,9 @@ pub(super) async fn serve(
     .await
     .map_err(|e| anyhow::anyhow!("{e:?}"))?;
     if let Some(c) = &catalog {
+        if trace_calls {
+            store = store.with_trace();
+        }
         store = bdp_cli::workspace::open::admit(store, c, initialize).await?;
     } else {
         store
@@ -430,6 +438,7 @@ pub(super) async fn serve(
     let local = Arc::new(Local {
         evidence,
         graph_writes,
+        trace_calls,
         catalog: catalog.map(Arc::new),
         writes: Default::default(),
         history: Default::default(),
@@ -460,7 +469,17 @@ pub(super) async fn serve(
                             if let (Some(s), Some(n)) = (&service.evidence, id) {
                                 s.observe(n, &req, &service)
                             }
-                            let response = service.respond(req).await?;
+                            let response =
+                                if service.trace_calls && req.method() == hyper::Method::POST {
+                                    // A disconnected HTTP driver drops the join handle,
+                                    // not the finite task that owns the writer lock.
+                                    let owner = service.clone();
+                                    tokio::spawn(async move { owner.respond(req).await })
+                                        .await
+                                        .map_err(std::io::Error::other)??
+                                } else {
+                                    service.respond(req).await?
+                                };
                             if let (Some(s), Some(n)) = (&service.evidence, id) {
                                 s.prepared(n, &response)
                             }

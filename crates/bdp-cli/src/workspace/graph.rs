@@ -237,6 +237,23 @@ impl Snapshot {
     }
 }
 
+/// Under the exclusive service writer lock, screen refusals which must
+/// precede CallEnter. Never reuse a speculative plan for execution.
+pub fn before_dispatch(
+    c: &Installation,
+    m: Member,
+    a: &Value,
+    cut: &Journal,
+) -> Result<(), FailureAt> {
+    if cut.trace.pending().is_some() {
+        return Err(Unavailable);
+    }
+    match mutation(c, c.graph().ok_or(Unavailable)?, m, a, cut) {
+        Ok(_) | Err(Fault(..)) => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
 /// The planner and readback renderer run inside write_one. Validate
 /// preview against the same prospective state without issuing a write.
 pub(super) fn mutation(
