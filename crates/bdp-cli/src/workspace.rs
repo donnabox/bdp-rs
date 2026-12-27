@@ -128,6 +128,75 @@ impl From<BdpError> for FailureAt {
     }
 }
 
+// Core write guards. Both planners call this on the locked target head
+// after admission (predicate guards are unsupported in this profile).
+fn check_target(
+    head: Option<&bdp_postgres::history::Revision>,
+    args: &Value,
+) -> Result<(), FailureAt> {
+    let expected = args["ifRevision"].as_str();
+    let upsert = args["upsert"] == true;
+    let Some(head) = head else {
+        return if upsert && expected.is_none() {
+            Ok(())
+        } else {
+            Err(Fault(404, "resource-not-found"))
+        };
+    };
+    // A revision-only upsert may compare the current tombstone.
+    if head.operation == "delete" && !upsert {
+        return Err(Fault(410, "resource-erased"));
+    }
+    if expected.is_some_and(|rev| rev != head.rev) {
+        return Err(Fault(412, "revision-mismatch"));
+    }
+    Ok(())
+}
+
+#[test]
+fn guard_on_locked_head() {
+    let mut head = bdp_postgres::history::Revision {
+        id: "a".into(),
+        rev: "r".into(),
+        ordinal: 1,
+        transaction: "tx".into(),
+        operation: "delete".into(),
+        representation: String::new(),
+    };
+    let missing = Err(Fault(404, "resource-not-found"));
+    for upsert in [false, true] {
+        let plain = json!({"upsert":upsert});
+        assert_eq!(
+            check_target(None, &plain),
+            if upsert {
+                Ok(())
+            } else {
+                Err(Fault(404, "resource-not-found"))
+            }
+        );
+        for rev in ["r", "old"] {
+            let args = json!({"ifRevision":rev,"upsert":upsert});
+            assert_eq!(check_target(None, &args), missing);
+            head.operation = "delete".into();
+            let comparison = if rev == "r" {
+                Ok(())
+            } else {
+                Err(Fault(412, "revision-mismatch"))
+            };
+            if upsert {
+                assert_eq!(check_target(Some(&head), &args), comparison);
+            } else {
+                assert_eq!(
+                    check_target(Some(&head), &args),
+                    Err(Fault(410, "resource-erased"))
+                );
+            }
+            head.operation = "update".into();
+            assert_eq!(check_target(Some(&head), &args), comparison);
+        }
+    }
+}
+
 fn plan(
     c: &Installation,
     m: Member,
@@ -155,24 +224,12 @@ fn plan(
             }
             let old = cut.revisions.iter().rev().find(|r| r.id == id);
             let retired = old.is_some_and(|r| r.operation == "delete");
-            if a["ifRevision"]
-                .as_str()
-                .is_some_and(|v| old.is_none_or(|r| r.rev != v))
-            {
-                return Err(Fault(412, "revision-mismatch"));
-            }
+            check_target(old, a)?;
             let target = reference(id);
             let mut guards = old.map_or_else(Guards::if_absent, |r| {
                 Guards::if_revision(Rev(r.rev.clone().into()))
             });
             if old.is_none() || retired {
-                if a["upsert"] != true {
-                    return Err(if retired {
-                        Fault(410, "resource-erased")
-                    } else {
-                        Fault(404, "resource-not-found")
-                    });
-                }
                 c.resolve_write(a, false).map_err(resolved)?;
                 guards.revive = retired;
                 let b = fresh(a.get("body"))?.unwrap_or_else(|| json!({}));

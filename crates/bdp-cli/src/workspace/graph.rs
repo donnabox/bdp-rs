@@ -294,23 +294,13 @@ pub(super) fn mutation(
     if m == Create && last.is_some() {
         return Err(Fault(409, "identity-taken"));
     }
-    if a["ifRevision"]
-        .as_str()
-        .is_some_and(|p| last.is_none_or(|r| r.rev != p))
-    {
-        return Err(Fault(412, "revision-mismatch"));
+    if m != Create {
+        super::check_target(last, a)?;
     }
     let mut guards = last.map_or_else(Guards::if_absent, |r| {
         Guards::if_revision(Rev(r.rev.clone().into()))
     });
     let live = last.filter(|r| r.operation != "delete");
-    if live.is_none() && m != Create && a["upsert"] != true {
-        return Err(if last.is_some() {
-            Fault(410, "resource-erased")
-        } else {
-            Fault(404, "resource-not-found")
-        });
-    }
     let target = reference(&id);
     let decision = if m == Delete {
         next.remove(&id).ok_or(Unavailable)?;
