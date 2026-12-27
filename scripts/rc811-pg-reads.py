@@ -178,6 +178,11 @@ def exercise(binary, mount):
         heads = cli("list")
         assert len(heads) == 3 and all(v["id"]["id"] != "b" for v in heads)
         restore_input(backup(), positions[-1], heads)
+        for flags in ([], ["--history=false"]):
+            file = subprocess.check_output([binary, "--rc811", "--scope", base, "export", *flags])
+            opening, *rows, closing = [json.loads(line) for line in file.splitlines()]
+            assert rows == heads and closing["count"] == len(heads)
+            assert (opening["changeEpoch"],opening["changeOrdinal"]) == (epoch,positions[-1])
         restore_input(backup("?history=false"), positions[-1], heads)
         backup("?history=true", 501)
         for bad in ("history=0", "limit=1", "after=x", "history=false&history=true"):

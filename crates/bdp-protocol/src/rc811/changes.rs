@@ -53,36 +53,16 @@ pub(super) async fn catch_up(
     if response.status() != 200 {
         return checked(response, false).await;
     }
-    let one = |key: &str| {
-        let mut values = response.headers().get_all(key).iter();
-        let value = values.next()?.to_str().ok()?;
-        values.next().is_none().then_some(value.to_owned())
-    };
-    let epoch = one("bdp-change-epoch")
+    finite_headers(&response)?;
+    let mut epochs = response.headers().get_all("bdp-change-epoch").iter();
+    let epoch = epochs
+        .next()
+        .and_then(|v| v.to_str().ok())
         .filter(|s| valid_epoch(s))
-        .ok_or("missing or invalid epoch")?;
-    if q.epoch.as_ref().is_some_and(|v| v != &epoch)
-        || one("bdp-version").as_deref() != Some(VERSION)
-        || !one("content-type").is_some_and(|v| {
-            v.split(';')
-                .next()
-                .unwrap()
-                .trim()
-                .eq_ignore_ascii_case("application/jsonl")
-        })
-    {
-        return Err("wrong Changes response".into());
-    }
-    if response.version() == reqwest::Version::HTTP_11
-        || response.version() == reqwest::Version::HTTP_10
-    {
-        let length = one("content-length")
-            .and_then(|s| s.parse::<u64>().ok())
-            .is_some();
-        let chunked = one("transfer-encoding").is_some_and(|s| s.eq_ignore_ascii_case("chunked"));
-        if length == chunked {
-            return Err("ambiguous or missing Changes framing".into());
-        }
+        .ok_or("missing or invalid epoch")?
+        .to_owned();
+    if epochs.next().is_some() || q.epoch.as_ref().is_some_and(|v| v != &epoch) {
+        return Err("inconsistent Changes epoch".into());
     }
     let bytes = response.bytes().await.map_err(|e| e.to_string())?.to_vec();
     let mut previous = q.after.unwrap_or_default();
