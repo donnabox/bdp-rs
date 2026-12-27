@@ -92,7 +92,7 @@ impl Expected<'_> {
             _ => false,
         }
     }
-    fn success(&self, v: &Value) -> bool {
+    pub(super) fn success(&self, v: &Value) -> bool {
         use Member::*;
         static REP: OnceLock<jsonschema::Validator> = OnceLock::new();
         static PROJECTED: OnceLock<jsonschema::Validator> = OnceLock::new();
