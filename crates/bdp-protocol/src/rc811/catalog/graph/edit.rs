@@ -89,7 +89,9 @@ impl Graph {
         let fields = body.as_object_mut().ok_or(Invalid)?;
         fields.remove(inverse);
         fields.remove(stamp);
-        self.create_body(id, body)
+        let stored = self.create_body(id, body)?;
+        self.validate_shape(id, &stored, |_, _| Ok(()))?;
+        Ok(stored)
     }
 }
 
@@ -106,6 +108,21 @@ mod tests {
             arc: "Edge".into(),
             fields: ["label", "cite", "single", "edges", "serial", "back"].map(String::from),
         };
+        // Even skipped conflicts must be structurally valid. A reference
+        // may still point to a target staged later in the same file.
+        let valid = json!({"label":"record","serial":"seed-a","cite":{"id":"later"}});
+        assert!(g.restore_body("a", valid.clone()).is_ok());
+        for cite in [
+            json!(null),
+            json!({"id":"later","rev":null}),
+            json!({"id":"later","rev":""}),
+            json!({"id":"later","rev":false}),
+            json!({"id":"later","extra":"unexpected"}),
+        ] {
+            let mut bad = valid.clone();
+            bad["cite"] = cite;
+            assert!(g.restore_body("a", bad).is_err());
+        }
         let original = json!({"label":"before","edges":[{"target":{"id":"z"}}]});
         let stored = g.create_body("a", original.clone()).unwrap();
         assert_eq!(stored["serial"], "seed-a");
