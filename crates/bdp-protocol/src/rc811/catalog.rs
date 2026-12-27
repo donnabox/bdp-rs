@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 const MODEL: &str = "da6fdaca70fd174b0d1937e989dd3af810d36d4335b16cf447ac5c900085aa09";
 const CORE: &str = "44f346941e5cc116aae6a6a33e8502087916c58fc08882ee13a264dd8fba588f";
 
-fn digest(data: &[u8]) -> String {
+pub(super) fn digest(data: &[u8]) -> String {
     Sha256::digest(data)
         .iter()
         .map(|b| format!("{b:02x}"))
