@@ -23,6 +23,16 @@ enum Action {
         mount: String,
         #[arg(long, default_value_t = 0)]
         port: u16,
+        /// Enable the anonymous writable profile on a fresh dedicated database.
+        #[arg(long, requires_all=["extension_sha256","allow_writes"])]
+        installation: Option<std::path::PathBuf>,
+        #[arg(long, requires = "installation")]
+        extension_sha256: Option<String>,
+        #[arg(long, requires = "installation")]
+        allow_writes: bool,
+        /// First opening only. Never adopt or replace a prior workspace.
+        #[arg(long, requires = "installation")]
+        initialize: bool,
     },
     /// Export a complete current JSON Lines backup.
     Export {
@@ -68,7 +78,20 @@ pub async fn run() -> Result<()> {
         std::process::exit(if e.use_stderr() { 1 } else { 0 });
     });
     let read = match args.action {
-        Action::Serve { mount, port } => return local::serve(&args.scope, &mount, port).await,
+        Action::Serve {
+            mount,
+            port,
+            installation,
+            extension_sha256,
+            initialize,
+            allow_writes: _,
+        } => {
+            let catalog = installation
+                .zip(extension_sha256)
+                .map(|(dir, digest)| bdp_cli::workspace::open::documents(&dir, &digest))
+                .transpose()?;
+            return local::serve(&args.scope, &mount, port, catalog, initialize).await;
+        }
         Action::Export { history } => Read::Export { history },
         Action::Changes {
             epoch,

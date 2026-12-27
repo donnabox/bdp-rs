@@ -1,0 +1,177 @@
+"""Exercise one fresh PG17 socket and one mount. Never use a persistent database."""
+import http.client
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import urllib.parse
+import tempfile
+
+binary, directory, mount = sys.argv[1:]
+assert mount in ("/", "/v-bdp/")
+
+pin = "323bf5956451a1c968c00a669889afcb2bd5dfd5b8fb8fd047e5b5547d114b78"
+start = [binary, "--rc811", "--scope", "rust:pg", "serve", "--mount", mount,
+         "--installation", directory, "--extension-sha256", pin, "--allow-writes"]
+
+
+def sql():
+    return subprocess.check_output(["psql", "-XAt", "-v", "ON_ERROR_STOP=1", "-c",
+        "select row_to_json(r) from resources r where scope='rc811-bound' order by ordinal"])
+
+
+def request(path, body=None, status=200, accept="application/json", mime="application/json"):
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    headers = {"Accept": accept, "BDP-Version": "0.2.3-rc.8.1.1"}
+    if body is not None:
+        headers["Content-Type"] = mime
+        if not isinstance(body, bytes):
+            body = json.dumps(body).encode()
+    conn.request("GET" if body is None else "POST", mount + path, body, headers)
+    r = conn.getresponse()
+    data = r.read()
+    conn.close()
+    assert r.status == status, (path, r.status, data[:400])
+    assert r.getheader("Cache-Control") == "no-store"
+    assert r.getheader("BDP-Version") == headers["BDP-Version"]
+    kind = r.getheader("Content-Type")
+    correlation = body is None and "/-/call" in path and kind == "application/json"
+    for field in ["BDP-Cause", "BDP-Call-Id"]:
+        values = r.headers.get_all(field)
+        if correlation:
+            assert len(values) == 1 and isinstance(json.loads(values[0]), str)
+        else:
+            assert values is None
+    if kind in ["application/problem+json", "application/json", "application/json;bdp=page"]:
+        return json.loads(data)
+    return data
+
+
+def call(name, args, status=200):
+    r = request("sys/packages/core/" + name + "/-/call", {"arguments": args}, status)
+    assert r["callId"] and r["cause"]
+    if status != 200:
+        assert r["outcome"]["kind"] == "fault"
+        return r["outcome"]["problem"]["code"]
+    return r["outcome"]["value"]
+
+
+def upload(data, status=200, extra=""):
+    return request("-/import?conflict=replace" + extra, data, status, mime="application/jsonl")
+
+
+def exercise():
+    assert request("-/capabilities")["intrinsics"]["import"]["atomic"]
+    for group in ("types", "operations"):
+        rows = request("-/" + group)
+        assert rows
+        for row in rows:
+            ref = row["id"]
+            assert row == request(ref["id"]) == request(ref["id"] + "?revision=" + ref["rev"])
+    assert request("-/list") == []
+    assert len(request("-/list?includeSystem=true")) == 29
+    assert len(request("-/list?includeSystem=true&type=PackageDefinition")) == 3
+    initial = sql()
+    path = "sys/packages/core/create/-/call"
+    assert request(path, {"arguments": {}}, 400)["code"] == "invalid-parameter"
+    request(path, status=405)
+    request(path, {"arguments": {}}, 406, "image/png")
+    request(path, b"{}", 415, "image/png", "text/plain")
+    create = {"requestedId": {"kind": "exact", "value": "a"}, "type": "Bin"}
+    for bad in [None, {}, {"rack": 0}, {"rack": "A", "capacity": None},
+                {"rack": "A", "capacity": 1.5}, {"rack": "A", "extra": True}]:
+        assert call("create", dict(create, body=bad), 400) == "validation-failed"
+    assert sql() == initial
+    first = call("create", dict(create, body={"rack": "A"}))
+    assert request("a") == first
+    rev = first["id"]["rev"]
+    show = "sys/packages/core/show/-/call?target=a"
+    assert request(show)["value"] == first
+    request(show + "@missing", status=404)
+    listing = "sys/packages/core/list/-/call"
+    assert request(listing)["value"] == call("list", {}) == [first]
+    assert request(listing+"?includeSystem=true")["value"] == request("-/list?includeSystem=true")
+    assert request(listing, accept="application/json;bdp=page")["items"] == [first]
+    assert json.loads(request(listing, accept="application/jsonl")) == first
+    assert request(listing, accept="text/event-stream").startswith(b"data: ")
+    assert request(show, accept="text/markdown").startswith(b"---")
+    edit = {"target": {"id": "a"}, "ifRevision": rev,
+            "body": {"kind": "merge", "value": {"rack": "B"}}}
+    second = call("update", edit)
+    before = sql()
+    assert call("update", edit, 412) == "revision-mismatch"
+    delete = {"target": {"id": "a"}, "ifRevision": second["id"]["rev"]}
+    assert call("delete", dict(delete, dryRun=True))["dryRun"]
+    assert sql() == before
+    tomb = call("delete", dict(delete, dryRun=False))["affected"][0]["rev"]
+    request("a", status=410)
+    third = call("update", dict(edit, type="Bin", upsert=True, ifRevision=tomb))
+    assert third["createdAt"] == first["createdAt"]
+    data = request("-/export", accept="application/jsonl")
+    opener, item, closer = map(json.loads, data.splitlines())
+    assert opener.pop("history") is False and opener["changeEpoch"] and opener["changeOrdinal"]
+    assert closer["count"] == 1
+    def pack(*rows):
+        return b"".join(json.dumps(row).encode()+b"\n" for row in rows)
+    before = sql()
+    for extra in ("&dryRun=true", "&dryRun=false"):
+        for invalid in [pack(opener, item), pack(opener, item, dict(closer, count=4))]:
+            assert upload(invalid, 400, extra)["code"] == "malformed-request"
+        dup = upload(pack(opener, item, item, dict(closer, count=2)), 400, extra)
+        assert dup["code"] == "invalid-parameter" and all(i in dup["detail"] for i in "12")
+    assert before == sql()
+    item["id"]["id"] = "b"
+    item["createdAt"] = "1999-02-03T04:05:06Z"
+    new = pack(opener, item, closer)
+    assert upload(new, extra="&dryRun=true")["created"] == 1 and sql() == before
+    assert upload(new)["created"] == 1
+    b = request("b")
+    assert b["createdAt"].startswith("1999-02-03T04:05:06")
+    assert b["provenance"]["committedAt"] != b["createdAt"]
+    item["createdAt"] = "2001-01-01T00:00:00Z"
+    item["body"]["rack"] = "C"
+    replacement = pack(opener, item, closer)
+    assert upload(replacement)["updated"] == 1
+    assert request("b")["createdAt"] == b["createdAt"]
+    after = sql()
+    assert upload(replacement)["unchanged"] == 1 and sql() == after
+    return after, first, tomb, request("-/list")
+
+
+with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+    socket = pathlib.Path(tmp)
+    for name in list(os.environ):
+        if name.startswith("PG"):
+            del os.environ[name]
+    os.environ.update(PGHOST=tmp, PGDATABASE="postgres", PGUSER="tester", BDP_PG_SOCKET=tmp)
+    cluster = str(socket / "data")
+    subprocess.run(["initdb", "-D", cluster, "-A", "trust", "--no-locale", "-E", "UTF8",
+                    "-U", "tester"], check=True, stdout=subprocess.DEVNULL)
+    subprocess.run(["pg_ctl", "-D", cluster, "-o", f"-c listen_addresses='' -k {tmp}",
+                    "-l", str(socket / "server.log"), "-w", "start"], check=True)
+    try:
+        for opening in [True, False]:
+            with subprocess.Popen(start + (["--initialize"] if opening else []),
+                                  stdout=subprocess.PIPE, text=True) as server:
+                try:
+                    url = urllib.parse.urlsplit(server.stdout.readline().strip())
+                    assert url.hostname == "127.0.0.1" and url.path == mount
+                    port = url.port
+                    if opening:
+                        saved, first, tomb, heads = exercise()
+                    else:
+                        assert request("-/list") == heads and sql() == saved
+                        assert request("a?revision=" + first["id"]["rev"]) == first
+                        assert request("a?revision=" + tomb)["retired"]
+                        assert call("list", {}) == heads
+                finally:
+                    server.terminate()
+                    server.wait(timeout=10)
+            if opening:
+                subprocess.run(["pg_ctl", "-D", str(socket / "data"), "-m", "fast", "-w", "restart",
+                                "-l", str(socket / "server.log")], check=True)
+    finally:
+        subprocess.run(["pg_ctl", "-D", cluster, "-m", "fast", "-w", "stop"], check=True)
+assert not socket.exists()
+print(mount, "installed writes, transfer, restart, pins and cleanup passed")

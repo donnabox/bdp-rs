@@ -32,7 +32,7 @@ impl Format {
 
 // A more specific q=0 must win over a positive wildcard. Use maximum
 // quality among equal specificity ranges across all Accept lines.
-fn score(format: Format, headers: &hyper::HeaderMap, initial: bool) -> f32 {
+pub(super) fn score(format: Format, headers: &hyper::HeaderMap, initial: bool) -> f32 {
     let (name, _) = format
         .media()
         .split_once(';')

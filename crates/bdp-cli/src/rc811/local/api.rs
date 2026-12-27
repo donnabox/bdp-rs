@@ -1,0 +1,361 @@
+//! Opt-in disposable service. No ambient authority, credential or retry.
+use super::*;
+use bdp_cli::workspace::{
+    self,
+    restore::{self, Policy},
+    FailureAt,
+};
+use bdp_protocol::rc811::{binding::Member, request};
+use hyper::{HeaderMap, Method};
+use serde_json::Value;
+pub(super) const MAX: usize = 8 * 1024 * 1024;
+// A writer which lost the commit acknowledgement cannot send a bare
+// refusal or a settled fault. Signal the transport to abort before headers.
+#[derive(Clone)]
+pub(super) struct Unsettled;
+fn unknown() -> Answer {
+    let mut response = Response::new(fixed(Bytes::new()));
+    response.extensions_mut().insert(Unsettled);
+    response
+}
+
+fn unsupported() -> Answer {
+    problem(501, "capability-not-supported")
+}
+fn unavailable() -> Answer {
+    problem(503, "temporarily-unavailable")
+}
+fn method(allowed: &'static str) -> Answer {
+    let mut answer = problem(405, "method-not-allowed");
+    answer
+        .headers_mut()
+        .insert(header::ALLOW, header::HeaderValue::from_static(allowed));
+    answer
+}
+fn input(headers: &HeaderMap, mime: &str) -> Result<(), Answer> {
+    let mut it = headers.get_all(header::CONTENT_TYPE).iter();
+    let mut parts = it
+        .next()
+        .and_then(|h| h.to_str().ok())
+        .unwrap_or("")
+        .split(';')
+        .map(str::trim);
+    if it.next().is_some()
+        || !parts.next().unwrap().eq_ignore_ascii_case(mime)
+        || !parts.all(|p| p.eq_ignore_ascii_case("charset=utf-8"))
+        || headers.contains_key(header::CONTENT_ENCODING)
+    {
+        return Err(problem(415, "unsupported-media-type"));
+    }
+    Ok(())
+}
+async fn bytes(body: Incoming) -> Result<Bytes, Answer> {
+    http_body_util::Limited::new(body, MAX)
+        .collect()
+        .await
+        .map(|c| c.to_bytes())
+        .map_err(|e| {
+            if e.is::<http_body_util::LengthLimitError>() {
+                problem(413, "request-too-large")
+            } else {
+                problem(400, "malformed-request")
+            }
+        })
+}
+fn bare(e: Failure) -> Answer {
+    match e {
+        Failure::Invalid => invalid(),
+        Failure::Unsupported => unsupported(),
+        Failure::Method => method("POST"),
+    }
+}
+fn delivery(
+    headers: &HeaderMap,
+    list: bool,
+    preference: Option<&str>,
+    post: bool,
+) -> Result<Format, Answer> {
+    use Format::*;
+    let unacceptable = || problem(406, "not-acceptable");
+    let options: &[Format] = if list {
+        &[Json, Markdown, Lines, Events, Page]
+    } else {
+        &[Json, Markdown]
+    };
+    let accept = headers.get_all(header::ACCEPT);
+    let free = !headers.contains_key(header::ACCEPT)
+        || accept.iter().count() == 1 && headers[header::ACCEPT] == "*/*";
+    if let Some(p) = preference {
+        let chosen = match p {
+            "json" => Json,
+            "markdown" => Markdown,
+            "jsonl" => Lines,
+            "sse" => Events,
+            "page" => Page,
+            "" => return Err(invalid()),
+            _ => return Err(unacceptable()),
+        };
+        if post && !free && media::score(chosen, headers, true) == 0. {
+            return Err(invalid());
+        }
+        return options
+            .contains(&chosen)
+            .then_some(chosen)
+            .ok_or_else(unacceptable);
+    }
+    if free {
+        return Ok(Json);
+    }
+    let mut best = 0.;
+    let mut winner = None;
+    for &o in options {
+        let q = media::score(o, headers, true);
+        if q > best {
+            best = q;
+            winner = Some(o)
+        }
+    }
+    winner.ok_or_else(unacceptable)
+}
+fn settle(get: bool, status: u16, outcome: Value, transaction: Option<String>) -> Answer {
+    let id = uuid::Uuid::new_v4().to_string();
+    let mut response = if get {
+        let mut answer = json(outcome.to_string());
+        for key in ["bdp-call-id", "bdp-cause"] {
+            answer.headers_mut().insert(
+                key,
+                header::HeaderValue::from_str(&format!("\"{id}\"")).unwrap(),
+            );
+        }
+        answer
+    } else {
+        let mut reply = json!({"callId":id,"cause":id,"outcome":outcome});
+        if let Some(tx) = transaction {
+            reply["transaction"] = json!(tx);
+        }
+        json(reply.to_string())
+    };
+    *response.status_mut() = hyper::StatusCode::from_u16(status).unwrap();
+    response
+}
+impl Local {
+    pub(super) async fn import(
+        &self,
+        c: &Installation,
+        req: Request<Incoming>,
+    ) -> Result<Answer, Answer> {
+        if req.method() != Method::POST {
+            return Err(method("POST"));
+        }
+        input(req.headers(), "application/jsonl")?;
+        read_metadata(req.headers(), false)?;
+        if req.headers().contains_key(header::ACCEPT)
+            && media::score(Format::Json, req.headers(), true) == 0.
+        {
+            return Err(problem(406, "not-acceptable"));
+        }
+        let q = rc8::scalar_query(
+            req.uri().query().unwrap_or_default(),
+            &["dryRun", "conflict", "segmented"],
+            &Target::Scope("import"),
+        )
+        .map_err(|_| invalid())?;
+        let flag = |key: &str| match q.get(key).map(String::as_str) {
+            None | Some("false") => Ok(false),
+            Some("true") => Ok(true),
+            _ => Err(invalid()),
+        };
+        if flag("segmented")? {
+            return Err(unsupported());
+        }
+        if req.headers().contains_key("bdp-import-key") {
+            return Err(invalid());
+        }
+        let preview = flag("dryRun")?;
+        let policy = match q.get("conflict").map(String::as_str) {
+            None | Some("fail") => Policy::Fail,
+            Some("replace") => Policy::Replace,
+            Some("skip") => Policy::Skip,
+            _ => return Err(invalid()),
+        };
+        let data = bytes(req.into_body()).await?;
+        let _guard = self.writes.lock().await;
+        match restore::restore(&self.store, c, &data, policy, preview).await {
+            Ok(report) => Ok(json(report.to_string())),
+            Err(restore::Error::File(e)) => Err(Response::builder()
+                .status(e.status)
+                .header(header::CONTENT_TYPE, "application/problem+json")
+                .body(fixed(e.body.into()))
+                .unwrap()),
+            Err(restore::Error::Record(e)) => Err(match e {
+                FailureAt::Before(e) => bare(e),
+                FailureAt::Fault(s, k) => problem(s, k),
+                FailureAt::Unavailable => unavailable(),
+                FailureAt::Unknown => unknown(),
+            }),
+        }
+    }
+    pub(super) async fn call(
+        &self,
+        c: &Installation,
+        id: &str,
+        req: Request<Incoming>,
+    ) -> Result<Answer, Answer> {
+        let Some(m) = c.callable(id) else {
+            if c.points().contains_key(id) {
+                return Err(method(""));
+            }
+            let cut = self.store.journal().await.map_err(|_| unavailable())?;
+            return Err(match cut.revisions.iter().rev().find(|r| r.id == id) {
+                None => missing(),
+                Some(r) if r.operation == "delete" => problem(410, "resource-erased"),
+                _ => method(""),
+            });
+        };
+        let get = req.method() == Method::GET;
+        if get && !m.safe() || !get && req.method() != Method::POST {
+            return Err(method(if m.safe() { "GET, POST" } else { "POST" }));
+        }
+        let (parts, body) = req.into_parts();
+        let raw = parts.uri.query().unwrap_or_default();
+        let h = &parts.headers;
+        let (args, pref, size) = if get {
+            read_metadata(h, false)?;
+            if !bytes(body).await?.is_empty() {
+                return Err(invalid());
+            }
+            let q = m.get(raw).map_err(bare)?;
+            (q.arguments, q.format, q.size)
+        } else {
+            input(h, "application/json")?;
+            let mut q = rc8::scalar_query(raw, &["bdp-page-size"], &Target::Call(id.into()))
+                .map_err(|_| invalid())?;
+            let mut r = request::decode(&bytes(body).await?).map_err(|e| match e {
+                request::Invalid::InvalidParameter => invalid(),
+                request::Invalid::MalformedRequest => problem(400, "malformed-request"),
+            })?;
+            read_metadata(h, true)?;
+            if r.get("calledBy").is_some() {
+                return Err(invalid());
+            }
+            if r.get("idempotencyKey").is_some() || r.get("provenance").is_some() {
+                return Err(unsupported());
+            }
+            (
+                r["arguments"].take(),
+                r["outputFormat"].as_str().map(str::to_owned),
+                q.remove("bdp-page-size"),
+            )
+        };
+        let f = delivery(h, m == Member::List, pref.as_deref(), !get)?;
+        let size = match size {
+            None if f == Format::Page => Some(100),
+            None => None,
+            Some(s)
+                if m == Member::List
+                    && matches!(f, Format::Markdown | Format::Page)
+                    && s.bytes().all(|b| b.is_ascii_digit()) =>
+            {
+                let n = s
+                    .bytes()
+                    .fold(0usize, |n, b| (n * 10 + usize::from(b - b'0')).min(100));
+                if n == 0 {
+                    return Err(invalid());
+                }
+                Some(n)
+            }
+            _ => return Err(invalid()),
+        };
+        let base = format!("{}/", self.base);
+        m.validate(&base, &args).map_err(bare)?;
+        let (value, tx) = if m.safe() {
+            let cut = self.store.journal().await.map_err(|_| unavailable())?;
+            let view = View {
+                catalog: Some(c),
+                cut,
+            };
+            let error = |e| match e {
+                ReadError::Missing => missing(),
+                ReadError::Retired => problem(410, "resource-erased"),
+                ReadError::Invalid => invalid(),
+                ReadError::Unavailable => unavailable(),
+            };
+            if m == Member::List {
+                let rows = view
+                    .list(
+                        args["includeSystem"] == true,
+                        args["limit"].as_f64().unwrap_or(0.) as usize,
+                        &BTreeMap::new(),
+                    )
+                    .map_err(error)?;
+                match f {
+                    Format::Json => (
+                        serde_json::from_str(&format!("[{}]", rows.join(",")))
+                            .map_err(|_| unavailable())?,
+                        None,
+                    ),
+                    Format::Events => {
+                        return Ok(
+                            f.response(rows.iter().map(|v| format!("data: {v}\n\n")).collect())
+                        )
+                    }
+                    _ => {
+                        return self.collection(
+                            rows,
+                            f,
+                            size,
+                            if get { pref.as_deref() } else { None },
+                        )
+                    }
+                }
+            } else {
+                let selector = args
+                    .get("select")
+                    .map(|s| Selector::parse(&s.to_string()))
+                    .transpose()
+                    .map_err(bare)?;
+                let target = &args["target"];
+                let row = view
+                    .show(
+                        target["id"].as_str().unwrap(),
+                        target["rev"].as_str(),
+                        selector.as_ref(),
+                    )
+                    .map_err(error)?;
+                if f == Format::Markdown {
+                    return media::show(&row);
+                }
+                (serde_json::from_str(&row).map_err(|_| unavailable())?, None)
+            }
+        } else {
+            let _guard = self.writes.lock().await;
+            match workspace::mutate(&self.store, c, &base, m, &args).await {
+                Ok(r) => (r.value, r.transaction),
+                Err(FailureAt::Before(e)) => return Err(bare(e)),
+                Err(FailureAt::Unavailable) => return Err(unavailable()),
+                Err(FailureAt::Unknown) => return Err(unknown()),
+                Err(FailureAt::Fault(status, code)) => {
+                    let p = WireProblem::of(status, code, code, None);
+                    return Ok(settle(
+                        false,
+                        status,
+                        json!({"kind":"fault","problem":p}),
+                        None,
+                    ));
+                }
+            }
+        };
+        if f == Format::Markdown {
+            if m == Member::Delete {
+                return Ok(media::front(&value, ""));
+            }
+            return media::show(&value.to_string());
+        }
+        Ok(settle(
+            get,
+            200,
+            json!({"kind":"success","value":value}),
+            tx,
+        ))
+    }
+}
