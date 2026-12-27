@@ -53,6 +53,25 @@ pub struct Query {
     pub size: Option<String>,
 }
 
+// The declaration checks the array shape. Core dynamic field validation
+// also applies to unsupported guards and unreachable negated conditions.
+fn known_path(mut predicate: &Value) -> bool {
+    while predicate["kind"] == "not" {
+        predicate = &predicate["condition"];
+    }
+    let Some(path) = predicate.get("field") else {
+        return true;
+    };
+    static RESOURCE: OnceLock<Value> = OnceLock::new();
+    let fields = RESOURCE.get_or_init(|| {
+        let mut schema: Value = serde_json::from_str(include_str!("contract.json")).unwrap();
+        schema["$defs"]["core.rep__any"]["properties"].take()
+    });
+    path[0]
+        .as_str()
+        .is_some_and(|name| fields.get(name).is_some())
+}
+
 impl Member {
     pub fn safe(self) -> bool {
         matches!(self, Self::List | Self::Show)
@@ -114,6 +133,12 @@ impl Member {
                 .map(|n| compile(&format!("{n}.arguments")))
         });
         if !validators[self as usize].is_valid(args) {
+            return Err(Invalid);
+        }
+        if args["precondition"]
+            .as_array()
+            .is_some_and(|tests| !tests.iter().all(known_path))
+        {
             return Err(Invalid);
         }
         if let Some(target) = args.get("target") {
@@ -274,5 +299,34 @@ mod tests {
             ),
             Err(Invalid)
         );
+    }
+
+    #[test]
+    fn guard_path_precedes_capability() {
+        for m in [Update, Delete] {
+            for field in [
+                json!([]),
+                json!(["unknown"]),
+                json!(["title"]),
+                json!(["body", "title"]),
+            ] {
+                let want = if field[0] == "body" {
+                    Unsupported
+                } else {
+                    Invalid
+                };
+                for test in [
+                    json!({"kind":"has","field":field}),
+                    json!({"kind":"not","condition":{"kind":"not","condition":{"kind":"missing","field":field}}}),
+                ] {
+                    let a = json!({"target":{"id":"missing"},"precondition":[{"kind":"has","field":["type"]},test]});
+                    assert_eq!(
+                        m.validate("http://127.0.0.1/", &a),
+                        Err(want),
+                        "{m:?} {field}"
+                    );
+                }
+            }
+        }
     }
 }
