@@ -50,6 +50,7 @@ pub struct Installation {
     authority: String,
     member: String,
     validator: Option<jsonschema::Validator>,
+    graph: Option<super::graph::Graph>,
     fingerprint: String,
 }
 
@@ -76,7 +77,11 @@ impl Installation {
             member: node.to_owned(),
             fingerprint: graph.fingerprint().to_owned(),
             validator: None,
+            graph: Some(graph),
         }
+    }
+    pub fn graph(&self) -> Option<&super::graph::Graph> {
+        self.graph.as_ref()
     }
     pub fn graph_only(&self) -> bool {
         self.validator.is_none()
@@ -157,6 +162,7 @@ impl Installation {
             authority: p.authority,
             member,
             validator: Some(validator),
+            graph: None,
             fingerprint,
         })
     }

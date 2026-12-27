@@ -2,6 +2,7 @@
 //! owns exclusive access, verifies the complete installation at startup,
 //! and serializes mutations (including restore) through response capture.
 //! Storage rechecks exact revision guards at commit.
+pub mod graph;
 pub mod open;
 pub mod restore;
 pub mod view;
