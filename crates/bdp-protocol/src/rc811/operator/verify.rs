@@ -108,6 +108,37 @@ impl Operator {
             })
     }
 
+    pub(crate) fn check_guards(&self, address: &str, args: &Value) -> Result<(), String> {
+        let limits = &self.points[address]["body"]["limits"];
+        // Core write-guard-limits. Only membership needs explicit opt-in.
+        for name in ["ifRevision", "ifAbsent", "precondition", "ifAffected"] {
+            let supplied = if name == "ifAbsent" {
+                args[name] == true
+            } else {
+                args.get(name).is_some()
+            };
+            let enabled = match limits.get(name) {
+                Some(Value::Bool(flag)) => *flag,
+                None => name != "ifAffected",
+                _ => return Err(format!("invalid {name} limit")),
+            };
+            if supplied && !enabled {
+                return Err(format!("unsupported mapped guard {name}"));
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn preview_matches(&self, address: &str, bytes: &[u8]) -> bool {
+        let Ok(reply) = serde_json::from_slice::<Value>(bytes) else {
+            return false;
+        };
+        let outcome = &reply["outcome"];
+        outcome["kind"] != "success"
+            || (outcome["value"].get("affectedToken").is_some()
+                == (self.points[address]["body"]["limits"]["ifAffected"] == true))
+    }
+
     pub(crate) async fn verify(
         &self,
         http: &Client,
@@ -122,7 +153,6 @@ impl Operator {
             || caps["intrinsics"]["call"] != json!({})
             || caps["scope"]["revisionModel"] != "versioned"
             || caps["scope"]["idModel"] != "permanent"
-            || args.get("ifRevision").is_some() && limits["ifRevision"] != true
             || member == Member::List
                 && limits.get("maxLimit").is_some_and(|v| {
                     v.as_u64().is_none_or(|max| {

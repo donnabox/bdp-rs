@@ -123,6 +123,7 @@ class Peer(BaseHTTPRequestHandler):
             raw = self.rfile.read(int(self.headers["Content-Length"]))
             if path == "-/import":
                 assert raw == backup and self.headers["Content-Type"] == "application/jsonl"
+        status = 200
         if path == "":
             data = dict(version=VERSION)
         elif path == "-/capabilities":
@@ -154,6 +155,21 @@ class Peer(BaseHTTPRequestHandler):
             data = dict(imported=1, created=1, unchanged=0, updated=0, skipped=0, conflicts=[])
         elif path.endswith("/-/call"):
             data = dict(kind="success", value=[])
+            if mode.startswith("guard"):
+                assert json.loads(raw) == dict(arguments=arguments, outputFormat="json")
+                if mode == "guard-changed":
+                    status = 412
+                    problem = dict(type="urn:test:guard", title="Changed", code="precondition-failed",
+                                   status=412, retry="after-state-change")
+                    data = dict(kind="fault", problem=problem)
+                elif path == "moved/update/-/call":
+                    data["value"] = dict(id=dict(id="item", rev="r2"), type="Bin", body={})
+                else:
+                    preview = arguments.get("dryRun", False)
+                    data["value"] = dict(dryRun=preview, cascadeRequired=False,
+                                         affected=[dict(id="item") if preview else dict(id="item", rev="r2")])
+                    if preview and mode != "guard-missing":
+                        data["value"]["affectedToken"] = token
             if self.command == "POST":
                 data = dict(callId="1", cause="2", outcome=data)
         else:
@@ -171,7 +187,7 @@ class Peer(BaseHTTPRequestHandler):
             payload = b'{"version":"other",' + payload[1:]
         if path == "-/capabilities" and mode == "offers":
             payload = payload.replace(b'"call": {}', br'"c\u0061ll": false, "call": {}')
-        self.send_response(200)
+        self.send_response(status)
         if path.endswith("/-/call") and self.command == "GET":
             self.send_header("BDP-Call-Id", '"1"')
             self.send_header("BDP-Cause", '"2"')
@@ -289,6 +305,50 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Peer) as
                     assert result.returncode == (1 if case == "trailer" else 5) and not result.stdout
                     if case == "cut" and not exporting:
                         assert b"Import preview outcome unknown" in result.stderr
+        target = {"id": "item"}
+        token = "opaque+ /%2F雪"
+        guarded = dict(ifRevision="r1", ifAffected=token, dryRun=False)
+        check = [{"kind": "has", "field": ["body", "rack"]}]
+        for operation, case, controls, limits, status in [
+            ("delete", "preview", dict(dryRun=True), dict(ifAffected=True), 0),
+            ("delete", "missing", dict(dryRun=True), dict(ifAffected=True), 5),
+            ("delete", "unexpected", dict(dryRun=True), dict(ifAffected=False), 5),
+            ("delete", "commit", guarded, dict(ifAffected=True), 0),
+            ("delete", "changed", guarded, dict(ifAffected=True), 4),
+            ("delete", "duplicate", guarded, dict(ifAffected=True), 1),
+            ("delete", "implicit", guarded, {}, 5),
+            ("delete", "unsupported", guarded, dict(ifAffected=False), 5),
+            ("delete", "revision", guarded, dict(ifAffected=True, ifRevision=False), 5),
+            ("delete", "both", dict(guarded, precondition=check), dict(ifAffected=True, precondition=True), 0),
+            ("delete", "predicate", dict(guarded, precondition=check), dict(ifAffected=True, precondition=False), 5),
+            ("update", "absent", dict(upsert=True, ifAbsent=True), dict(ifAbsent=True), 0),
+            ("update", "false", dict(ifAbsent=False), dict(ifAbsent=False), 0),
+            ("update", "denied", dict(upsert=True, ifAbsent=True), dict(ifAbsent=False), 5),
+            ("update", "incompatible", dict(ifAbsent=True, upsert=True, ifRevision="r"), {}, 5),
+            ("update", "predicate", dict(precondition=check), {}, 0),
+            ("update", "disabled", dict(precondition=check), dict(precondition=False), 5),
+        ]:
+            mode = "guard-" + case
+            seen = []
+            points, data = fixture(base, pin, False)
+            trust = json.loads(data)
+            address = "moved/" + operation
+            row = next(r for r in trust["records"] if r["id"]["id"] == address)
+            row["body"]["limits"] = limits
+            points[address] = row
+            data = json.dumps(trust).encode()
+            path.write_bytes(data)
+            arguments = dict(target=target, **controls)
+            raw = json.dumps(arguments)
+            if case == "duplicate":
+                raw = '{"ifAffected":"other",' + raw[1:]
+            result = subprocess.run([sys.argv[1], "--rc811", "--scope", base, "core", operation,
+                                     "--arguments", raw, "--core-map", path, "--core-map-sha256", sha(data)],
+                                    capture_output=True, timeout=20)
+            sent = [x for x in seen if x[1].endswith("/-/call")]
+            expected = status in (0, 4) or case in ("missing", "unexpected")
+            assert sent == ([("POST", address + "/-/call", "")] if expected else []), (mode, sent)
+            assert result.returncode == status and bool(result.stdout) == (status in (0, 4)), (mode, result)
     server.shutdown()
     t.join()
 for failure in failures:

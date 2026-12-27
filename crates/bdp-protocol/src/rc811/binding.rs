@@ -1,8 +1,8 @@
 //! Ordinary Calls of the fixed local Core installation (Protocol §5.2).
 //! Specialized members intentionally have no ordinary method here.
 use super::{catalog::leaf::Installation, create::compile, id_path};
-use crate::route::rc8::{scalar_query, Target};
-use serde_json::{json, Value};
+use crate::route::rc8::{Target, scalar_query};
+use serde_json::{Value, json};
 use std::sync::OnceLock;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -125,6 +125,19 @@ impl Member {
     /// Apply the same signature and profile restrictions to decoded GET
     /// and POST arguments. No resource lookup or Call identity allocation.
     pub fn validate(self, base: &str, args: &Value) -> Result<(), Failure> {
+        self.arguments(base, args)?;
+        if args["ifAbsent"] == true
+            || args.get("precondition").is_some()
+            || args.get("ifAffected").is_some()
+        {
+            return Err(Failure::Unsupported);
+        }
+        Ok(())
+    }
+
+    /// Common argument shape and cross-field rules. The fixed profile and
+    /// independently mapped installations apply different guard limits.
+    pub(super) fn arguments(self, base: &str, args: &Value) -> Result<(), Failure> {
         use Failure::*;
         use Member::*;
         static SCHEMAS: OnceLock<[jsonschema::Validator; 5]> = OnceLock::new();
@@ -172,12 +185,6 @@ impl Member {
                     || args.get("ifRevision").is_some())
         {
             return Err(Invalid);
-        }
-        if args["ifAbsent"] == true
-            || args.get("precondition").is_some()
-            || args.get("ifAffected").is_some()
-        {
-            return Err(Unsupported);
         }
         Ok(())
     }
