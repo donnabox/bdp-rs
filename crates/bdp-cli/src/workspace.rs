@@ -4,6 +4,7 @@
 //! Storage rechecks exact revision guards at commit.
 pub mod open;
 pub mod restore;
+pub mod view;
 use bdp_postgres::PgScope;
 use bdp_primitives::{
     BdpError, BdpScope, CreateBody, Guards, Id, Kind, RawJson, RequestedId, ResourceId, Rev, Scope,
@@ -282,7 +283,7 @@ beadTypes:
         assert_eq!(prior["authority"], c.authority());
         assert!(prior["body"].is_null() && prior["retired"] == true);
     }
-    fn install() -> Installation {
+    pub(super) fn install() -> Installation {
         let d = std::path::PathBuf::from(std::env::var("BDP_DOCUMENTS").unwrap());
         let model = std::fs::read_to_string(d.join("model.md")).unwrap();
         let core = std::fs::read_to_string(d.join("core.md")).unwrap();

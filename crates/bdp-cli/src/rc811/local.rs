@@ -4,6 +4,7 @@ mod changes;
 mod export;
 mod media;
 mod revisions;
+use bdp_cli::workspace::view::{ReadError, View};
 use bdp_postgres::PgScope;
 use bdp_protocol::{
     rc811::{binding::Failure, selector::Selector, VERSION},
@@ -225,26 +226,21 @@ impl Local {
             .journal()
             .await
             .map_err(|_| problem(503, "temporarily-unavailable"))?;
+        let view = View { catalog: None, cut };
+        let error = |e| match e {
+            ReadError::Invalid => invalid(),
+            ReadError::Missing => missing(),
+            ReadError::Retired => problem(410, "resource-erased"),
+            ReadError::Unavailable => problem(503, "temporarily-unavailable"),
+        };
         if let Target::Show(id) = target {
-            let pin = q.get("revision");
-            if pin.is_some_and(String::is_empty) {
-                return Err(invalid());
-            }
-            let r = cut
-                .revisions
-                .into_iter()
-                .rev()
-                .find(|r| r.id == id && pin.is_none_or(|v| v == &r.rev))
-                .ok_or_else(missing)?;
-            if r.operation == "delete" && pin.is_none() {
-                return Err(problem(410, "resource-erased"));
-            }
-            let text = match selector {
-                Some(s) => s
-                    .project(&r.representation)
-                    .map_err(|_| problem(503, "temporarily-unavailable"))?,
-                None => r.representation,
-            };
+            let text = view
+                .show(
+                    &id,
+                    q.get("revision").map(String::as_str),
+                    selector.as_ref(),
+                )
+                .map_err(error)?;
             if format == Format::Markdown {
                 return media::show(&text).map(|r| self.linked(r));
             }
@@ -265,27 +261,7 @@ impl Local {
             }
             _ => return Err(invalid()),
         };
-        let mut heads = BTreeMap::new();
-        for r in cut.revisions {
-            heads.insert(r.id, (r.operation, r.representation));
-        }
-        let predicates =
-            bdp_protocol::rc811::predicates::Predicates::bind(&q, None).map_err(|_| invalid())?;
-        let mut items = Vec::new();
-        for (id, (op, text)) in heads {
-            if op == "delete" || !system && id.starts_with("sys/") {
-                continue;
-            }
-            if predicates
-                .matches(&text)
-                .map_err(|_| problem(503, "temporarily-unavailable"))?
-            {
-                items.push(text);
-                if items.len() == limit {
-                    break;
-                }
-            }
-        }
+        let items = view.list(system, limit, &q).map_err(error)?;
         self.collection(items, format, size, preferred)
     }
 }
