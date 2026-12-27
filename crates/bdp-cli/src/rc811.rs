@@ -20,7 +20,7 @@ struct Options {
 }
 #[derive(Subcommand)]
 enum Action {
-    /// Address an exact ordinary Operation in the fixed installation.
+    /// Address an exact ordinary Operation in the supplied installation.
     Call {
         path: String,
         #[command(flatten)]
@@ -131,37 +131,37 @@ impl Binding {
         literal: bool,
         raw: &str,
         get: bool,
-    ) -> std::result::Result<rc811::call::Plan, String> {
+    ) -> Result<rc811::call::Plan> {
         use rc811::{call::Plan, operator::Operator};
         use std::io::Read as _;
-        if let Some(path) = self.core_map {
-            if !path.symlink_metadata().is_ok_and(|m| m.is_file()) {
-                return Err("expected regular operator file".into());
+        let plan = if let Some(path) = self.core_map {
+            if !path.symlink_metadata()?.is_file() {
+                anyhow::bail!("expected regular operator file");
             }
             let mut bytes = Vec::new();
-            std::fs::File::open(path)
-                .and_then(|f| f.take(4 * 1024 * 1024 + 1).read_to_end(&mut bytes))
-                .map_err(|_| "cannot read operator file")?;
-            let map = Operator::load(
-                scope,
-                &bytes,
-                self.core_map_sha256
-                    .as_deref()
-                    .ok_or("missing operator digest")?,
-            )?;
-            return Plan::scoped(map, &operand, literal, raw, get);
-        }
-        let path = self
-            .installation
-            .ok_or("expected installation or core map")?;
-        let pin = self.extension_sha256.ok_or("missing extension digest")?;
-        let catalog =
-            bdp_cli::workspace::open::documents(&path, &pin).map_err(|e| e.to_string())?;
-        if literal {
-            Plan::addressed(catalog, operand, raw, get)
+            std::fs::File::open(path)?
+                .take(4 * 1024 * 1024 + 1)
+                .read_to_end(&mut bytes)?;
+            let pin = self
+                .core_map_sha256
+                .unwrap_or_else(|| usage("missing operator digest".into()));
+            let map = Operator::load(scope, &bytes, &pin).unwrap_or_else(|e| usage(e));
+            Plan::scoped(map, &operand, literal, raw, get)
         } else {
-            Plan::new(catalog, &operand, raw, get)
-        }
+            let path = self
+                .installation
+                .unwrap_or_else(|| usage("expected installation or core map".into()));
+            let pin = self
+                .extension_sha256
+                .unwrap_or_else(|| usage("missing extension digest".into()));
+            let catalog = bdp_cli::workspace::open::documents(&path, &pin)?;
+            if literal {
+                Plan::addressed(catalog, operand, raw, get)
+            } else {
+                Plan::new(catalog, &operand, raw, get)
+            }
+        };
+        Ok(plan.unwrap_or_else(|e| usage(e)))
     }
 }
 
@@ -241,9 +241,7 @@ pub async fn run() -> Result<()> {
             get,
         } => {
             let raw = arguments(&arg, &arg_json).unwrap_or_else(|e| usage(e));
-            let plan = binding
-                .plan(&args.scope, path, true, &raw, get)
-                .unwrap_or_else(|e| usage(e));
+            let plan = binding.plan(&args.scope, path, true, &raw, get)?;
             Read::Installed(Box::new(plan))
         }
         Action::Core {
@@ -252,9 +250,7 @@ pub async fn run() -> Result<()> {
             arguments,
             get,
         } => {
-            let plan = binding
-                .plan(&args.scope, member, false, &arguments, get)
-                .unwrap_or_else(|e| usage(e));
+            let plan = binding.plan(&args.scope, member, false, &arguments, get)?;
             Read::Installed(Box::new(plan))
         }
         Action::Serve {

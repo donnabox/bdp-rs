@@ -157,6 +157,12 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Peer) as
     t.start()
     for prefix in ("/", "/v-bdp/"):
         base = f"http://127.0.0.1:{server.server_port}{prefix}"
+        seen = []
+        for binding in (["--installation", tmp, "--extension-sha256", "0"*64],
+                        ["--core-map", pathlib.Path(tmp) / "absent", "--core-map-sha256", "0"*64]):
+            result = subprocess.run([sys.argv[1], "--rc811", "--scope", base, "core", "list", *binding],
+                                    capture_output=True, timeout=20)
+            assert result.returncode == 5 and not result.stdout and not seen
         for pin, computed, mode in [(x, c, "positive") for x in ("r 1", "r+1", "r%201") for c in (True, False)] + [
                 ("r", False, m) for m in ("versions", "offers", "unknown", "null", "offer", "document", "member", "authority",
                                           "signature", "limits", "duplicate", "pin", "scope", "digest", "literal",
