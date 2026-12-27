@@ -24,6 +24,11 @@ enum Action {
         #[arg(long, default_value_t = 0)]
         port: u16,
     },
+    /// Export a complete current JSON Lines backup.
+    Export {
+        #[arg(long,action=clap::ArgAction::Set)]
+        history: Option<bool>,
+    },
     /// Catch up from a scope-local checkpoint as finite JSON Lines.
     Changes {
         #[arg(long)]
@@ -64,6 +69,7 @@ pub async fn run() -> Result<()> {
     });
     let read = match args.action {
         Action::Serve { mount, port } => return local::serve(&args.scope, &mount, port).await,
+        Action::Export { history } => Read::Export { history },
         Action::Changes {
             epoch,
             after,
@@ -119,7 +125,7 @@ pub async fn run() -> Result<()> {
         Action::Page { next } => Read::ListPage(next),
     };
     let scope = args.scope;
-    let lines = matches!(read, Read::Changes(_));
+    let lines = matches!(read, Read::Changes(_) | Read::Export { .. });
     let answer = rc811::read(&scope, read)
         .await
         .map_err(anyhow::Error::msg)?;

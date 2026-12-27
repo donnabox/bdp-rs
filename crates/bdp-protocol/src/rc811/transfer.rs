@@ -78,6 +78,127 @@ pub fn current_lines(body: &[u8]) -> Result<Vec<&[u8]>, HttpResponse> {
     Ok(records)
 }
 
+// A complete single-response file cannot also have a successor. Keep
+// unrelated links independent. Never follow a server-supplied URL here.
+fn final_links(field: &str) -> bool {
+    let mut rest = field.trim();
+    loop {
+        let Some((_, params)) = rest.strip_prefix('<').and_then(|s| s.split_once('>')) else {
+            return false;
+        };
+        rest = params.trim_start();
+        while let Some(param) = rest.strip_prefix(';') {
+            // Delimiters inside a quoted title do not start another parameter
+            // or another link. Consume quoted pairs before looking for a close.
+            let mut quoted = false;
+            let mut chars = param.char_indices();
+            let mut end = param.len();
+            while let Some((i, c)) = chars.next() {
+                match c {
+                    '\\' if quoted => {
+                        chars.next();
+                    }
+                    '"' => quoted = !quoted,
+                    ',' | ';' if !quoted => {
+                        end = i;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            if quoted {
+                return false;
+            }
+            let (attr, tail) = param.split_at(end);
+            rest = tail.trim_start();
+            let (key, value) = attr.split_once('=').unwrap_or((attr, ""));
+            if key.trim().eq_ignore_ascii_case("rel") {
+                let value = value.trim().trim_matches('"').replace('\\', "");
+                if value.is_empty()
+                    || value
+                        .split_ascii_whitespace()
+                        .any(|s| s.eq_ignore_ascii_case("next"))
+                {
+                    return false;
+                }
+            }
+        }
+        if rest.is_empty() {
+            return true;
+        }
+        let Some(next) = rest.strip_prefix(',') else {
+            return false;
+        };
+        rest = next.trim_start();
+    }
+}
+
+pub(super) async fn export(
+    http: &reqwest::Client,
+    base: &url::Url,
+    explicit: bool,
+    caps: &Value,
+) -> Result<super::Answer, String> {
+    let mut url = base.join("-/export").unwrap();
+    if explicit {
+        url.set_query(Some("history=false"));
+    }
+    let res = http
+        .get(url)
+        .header("BDP-Version", super::VERSION)
+        .header("Accept", "application/jsonl")
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    if res.status() != 200 {
+        return super::checked(res, false).await;
+    }
+    super::finite_headers(&res)?;
+    for link in res.headers().get_all("link") {
+        if !link.to_str().is_ok_and(final_links) {
+            return Err("unexpected export continuation".into());
+        }
+    }
+    let bytes = res.bytes().await.map_err(|e| e.to_string())?.to_vec();
+    let records = current_lines(&bytes).map_err(|_| "invalid current backup")?;
+    let begin: Value = serde_json::from_slice(bytes.split(|b| *b == b'\n').next().unwrap())
+        .map_err(|e| e.to_string())?;
+    if begin["scope"] != base.as_str()
+        || caps["intrinsics"]["changes"].is_object() != begin.get("changeEpoch").is_some()
+        || begin
+            .get("changeOrdinal")
+            .is_some_and(|v| v.as_u64().is_none())
+    {
+        return Err("wrong backup scope or position".into());
+    }
+    static RESOURCE: OnceLock<jsonschema::Validator> = OnceLock::new();
+    let versioned = caps["scope"]["revisionModel"] == "versioned";
+    for record in records {
+        let row: Value = serde_json::from_slice(record).map_err(|e| e.to_string())?;
+        let id = &row["id"];
+        let valid_revision = if versioned {
+            id["rev"].as_str().is_some_and(|r| !r.is_empty())
+        } else {
+            id.get("rev").is_none()
+        };
+        if !RESOURCE.get_or_init(|| compile("Resource")).is_valid(&row)
+            || !super::local_identity(base, id)
+            || super::id_path(id["id"].as_str().ok_or("missing backup ID")?).is_err()
+            || !valid_revision
+            || row["body"].is_null()
+            || row["retired"] == true
+            || row["current"] == false
+        {
+            return Err("invalid current resource".into());
+        }
+    }
+    Ok(super::Answer {
+        status: 200,
+        bytes,
+        links: vec![],
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

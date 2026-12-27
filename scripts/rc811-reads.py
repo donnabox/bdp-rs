@@ -208,6 +208,41 @@ def exercise(server, mount):
                 line(ordinal=4,subject=dict(first["id"],scope=foreign)), line(),
                 line(ordinal=4,representation=pinned), b'{"kind":"created","kind":"created"}\n'):
         changes_case(line()+bad, 5)
+    backups = dict(changes, intrinsics=dict(changes["intrinsics"], export={"history": False}))
+    opening = {"kind": "export-begin", "scope": base, "cursor": "snap",
+               "metadata": {"custom": [False, None]}, "changeEpoch": "one", "changeOrdinal": 7}
+    end = {"kind": "export-end", "count": 1, "metadata": {"custom": "é"}}
+
+    def backup(rows, code, *links, explicit=False, cut=False):
+        data = b"".join(json.dumps(v, ensure_ascii=False).encode() + b"\n" for v in rows)
+        server.trace = []
+        server.answers = [root, (200, JSON, VERSION, backups),
+                          (200, "Application/JsonL", VERSION, data,
+                           ("Content-Length", str(len(data)+int(cut))), *(("Link", s) for s in links))]
+        flags = ["--history=false"] if explicit else []
+        run = subprocess.run([sys.argv[1], "--rc811", "--scope", base, "export", *flags],
+                             capture_output=True, timeout=10)
+        assert run.returncode == code and run.stdout == (data if code == 0 else b""), run
+        assert len(server.trace) == 3 and not server.answers
+        assert server.trace[-1] == (mount + "/-/export" + ("?history=false" if explicit else ""),
+                                    [VERSION], ["application/jsonl"])
+
+    valid = [opening, first, end]
+    backup(valid, 0)
+    backup(valid, 0, "<other>; rel=alternate", explicit=True)
+    backup(valid, 0, '<a,b>; title="copy, v1; rel=next"; rel=alternate')
+    backup(valid, 5, '<a,b>; title="copy, v1"; rel=alternate, <page>; rel=next')
+    backup(valid, 5, "<other>; rel=alternate", '<?after=x>; REL="other next"')
+    backup(valid, 5, cut=True)
+    for invalid in (valid[:-1], valid+[end], [opening, first, dict(end, count=2)],
+                    [opening, first, first, dict(end, count=2)], [opening, last, end]):
+        backup(invalid, 5)
+    for key in ("changeEpoch", "changeOrdinal", "both"):
+        missing = dict(opening)
+        for name in ("changeEpoch", "changeOrdinal"):
+            if key in (name, "both"):
+                del missing[name]
+        backup([missing, first, end], 5)
     print(base, "passed")
 
 

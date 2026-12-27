@@ -15,6 +15,9 @@ const JSON: &str = "application/json";
 pub enum Read {
     Scope,
     Changes(changes::Checkpoint),
+    Export {
+        history: Option<bool>,
+    },
     Types,
     Operations,
     Revisions(String),
@@ -196,6 +199,12 @@ pub async fn read(scope: &str, read: Read) -> Result<Answer, String> {
         return Err("invalid RC8.1.1 capabilities".into());
     }
     let (url, page) = match &read {
+        Read::Export { history } => {
+            if !doc["intrinsics"]["export"]["history"].is_boolean() || *history == Some(true) {
+                return Err("current export only".into());
+            }
+            return transfer::export(&http, &base, history.is_some(), &doc).await;
+        }
         Read::Changes(checkpoint) => {
             if !doc["intrinsics"]["changes"]["sse"].is_boolean() {
                 return Err("Changes unavailable".into());
@@ -441,4 +450,35 @@ async fn history(
         bytes: serde_json::to_vec(&rows).map_err(|e| e.to_string())?,
         links: Vec::new(),
     })
+}
+
+fn finite_headers(response: &reqwest::Response) -> Result<(), String> {
+    let one = |key: &str| {
+        let mut values = response.headers().get_all(key).iter();
+        let value = values.next()?.to_str().ok()?;
+        values.next().is_none().then_some(value.to_owned())
+    };
+    if one("bdp-version").as_deref() != Some(VERSION)
+        || !one("content-type").is_some_and(|v| {
+            v.split(';')
+                .next()
+                .unwrap()
+                .trim()
+                .eq_ignore_ascii_case("application/jsonl")
+        })
+    {
+        return Err("wrong JSONL response".into());
+    }
+    if response.version() == reqwest::Version::HTTP_11
+        || response.version() == reqwest::Version::HTTP_10
+    {
+        let length = one("content-length")
+            .and_then(|s| s.parse::<u64>().ok())
+            .is_some();
+        let chunked = one("transfer-encoding").is_some_and(|s| s.eq_ignore_ascii_case("chunked"));
+        if length == chunked {
+            return Err("ambiguous or missing JSONL framing".into());
+        }
+    }
+    Ok(())
 }
