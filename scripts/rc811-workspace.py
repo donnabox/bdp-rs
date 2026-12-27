@@ -62,7 +62,7 @@ def upload(data, status=200, extra=""):
 
 
 def cli(name, args, get=False, code=0):
-    cmd = [binary, "--rc811", "--scope", url.geturl(), "core", name,
+    cmd = [binary, "--rc811", "--scope", url.geturl(), "core", name, "--output-format", "json",
            "--installation", directory, "--extension-sha256", pin,
            "--arguments", json.dumps(args)]
     result = subprocess.run(cmd + (["--get"] if get else []), capture_output=True, timeout=30)
@@ -102,6 +102,9 @@ def check_client(backup):
         def do_POST(self):
             calls.append(self.path)
             files.append(self.rfile.read(int(self.headers["Content-Length"])))
+            assert self.headers.get_all("Accept") == ["application/json"]
+            if "/-/call" in self.path:
+                assert json.loads(files[-1])["outputFormat"] == "json"
             self.send_response(200)
             self.send_header("Content-Length", "100")
             self.send_header("Content-Type", "application/json")
@@ -111,6 +114,8 @@ def check_client(backup):
 
         def do_GET(self):
             assert self.path.startswith(mount)
+            assert self.headers.get_all("Accept") == ["application/json"]
+            assert not self.headers.get("Content-Length")
             path = self.path[len(mount):]
             conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
             conn.request("GET", self.path, headers={"Accept": "application/json",
@@ -154,7 +159,7 @@ def check_client(backup):
                                    ("cut", False), ("correlation", True)]:
 
                 calls.clear()
-                cmd = [binary, "--rc811", "--scope", base, "core",
+                cmd = [binary, "--rc811", "--scope", base, "--output-format", "json", "core",
                        "list" if read else "create", "--installation", directory,
                        "--extension-sha256", pin]
                 cmd += ["--get"] if read else ["--arguments", '{"type":"Bin","body":{"rack":"X"}}']
@@ -290,7 +295,7 @@ def exercise():
             "body": {"kind": "merge", "value": {"rack": "B"}}}
     changes = [binary, "--rc811", "--scope", url.geturl(), "changes"]
     import select
-    with subprocess.Popen(changes + ["--follow", "--limit", "2"],
+    with subprocess.Popen(changes + ["--follow", "--limit", "2", "--output-format", "sse"],
                           stdout=subprocess.PIPE) as reader:
         try:
             assert select.select([reader.stdout], [], [], 10)[0]
@@ -304,7 +309,7 @@ def exercise():
             if reader.poll() is None:
                 reader.terminate()
                 reader.wait(timeout=10)
-    events = subprocess.check_output(changes, timeout=10).splitlines()
+    events = subprocess.check_output(changes + ["--output-format=jsonl"], timeout=10).splitlines()
     assert len(events) == 2
     event = json.loads(events[0])
     assert first_id == f"id: {event['epoch']}:{event['ordinal']}\n".encode()
