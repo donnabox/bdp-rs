@@ -1,6 +1,7 @@
 //! One operator-pinned, closed, relationship-free extension for a
 //! disposable installation. No document may supply its own trust anchor.
 use super::*;
+pub mod write;
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -192,7 +193,7 @@ impl Record {
 mod tests {
     use super::*;
 
-    const SAMPLE: &str = "---
+    pub(super) const SAMPLE: &str = "---
 package: warehouse
 version: 2.3.4
 authority: urn:example:warehouse
