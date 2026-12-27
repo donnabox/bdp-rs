@@ -189,6 +189,50 @@ def check_client(backup):
             thread.join()
 
 
+def check_faults(edit, live):
+    import hashlib
+    # Capture the whole dedicated database including frame and replay tables.
+    def state():
+        return subprocess.check_output(["psql", "-XAt", "-v", "ON_ERROR_STOP=1", "-c",
+            ";".join(f"select row_to_json(t) from {table} t order by row_to_json(t)::text"
+                     for table in ("resources", "edges", "bdp_call_frames", "bdp_call_replay",
+                                   "bdp_change_epochs", "bdp_installations"))])
+
+    target = edit["target"]
+    stale = {"target": target, "ifRevision": edit["ifRevision"]}
+    cases = [
+        ("update", edit, 412, "revision-mismatch"),
+        ("delete", dict(stale, dryRun=True), 412, "revision-mismatch"),
+        ("delete", dict(stale, dryRun=False), 412, "revision-mismatch"),
+        ("update", dict(edit, target={"id": "missing"}), 412, "revision-mismatch"),
+        ("delete", dict(stale, target={"id": "missing"}), 412, "revision-mismatch"),
+        ("delete", {"target": {"id": "missing"}}, 404, "resource-not-found"),
+        ("update", {"target": target, "body": {"kind": "replace", "value": {}}},
+         400, "validation-failed"),
+    ]
+    before = state()
+    calls = set()
+    failures = []
+    for member, arguments, status, code in cases:
+        reply = request(f"sys/packages/core/{member}/-/call", {"arguments": arguments}, status)
+        assert reply["callId"] and reply["callId"] == reply["cause"]
+        assert reply["callId"] not in calls and "transaction" not in reply
+        calls.add(reply["callId"])
+        assert reply["outcome"]["kind"] == "fault"
+        problem = reply["outcome"]["problem"]
+        assert problem["code"] == code and problem["status"] == status
+        expected = "never" if code == "validation-failed" else "after-state-change"
+        if problem["retry"] != expected:
+            failures.append((member, code, problem["retry"], expected))
+        assert state() == before and request("a") == live
+        print(mount, member, status, code, problem["retry"], reply["callId"],
+              hashlib.sha256(before).hexdigest())
+    assert request("sys/packages/core/update/-/call", {"arguments": {}}, 400)["retry"] == "never"
+    assert request("-/changes?epoch=invalidated", status=410, accept="application/jsonl")["retry"] == "never"
+    assert state() == before
+    assert not failures, failures
+
+
 def exercise():
     assert request("-/capabilities")["intrinsics"]["import"]["atomic"]
     for group in ("types", "operations"):
@@ -277,6 +321,7 @@ def exercise():
     resume = changes + ["--follow", "--epoch", event["epoch"],
                         "--after", str(event["ordinal"]), "--limit", "1"]
     assert subprocess.check_output(resume, timeout=10) == remaining
+    check_faults(edit, second)
     before = sql()
     assert cli("update", edit, code=4) == "revision-mismatch"
     assert call("update", edit, 412) == "revision-mismatch"

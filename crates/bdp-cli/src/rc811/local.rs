@@ -27,15 +27,43 @@ fn fixed(data: Bytes) -> Body {
         .map_err(|never| match never {})
         .boxed_unsync()
 }
-fn problem(status: u16, code: &str) -> Answer {
+// Protocol §3.6 assigns retry by code, not by HTTP status or envelope.
+fn fault_problem(status: u16, code: &str) -> WireProblem {
     let mut p = WireProblem::of(status, code, code, None);
-    p.retry = match status {
-        410 if code == "cursor-expired" => "never",
-        404 | 410 => "after-state-change",
-        503 => "after-delay",
+    p.retry = match code {
+        "revision-mismatch"
+        | "precondition-failed"
+        | "identity-taken"
+        | "referential-integrity"
+        | "resource-not-found"
+        | "resource-erased"
+        | "unauthenticated"
+        | "forbidden" => "after-state-change",
+        "temporarily-unavailable" | "rate-limited" => "after-delay",
         _ => "never",
     }
     .into();
+    p
+}
+
+#[test]
+fn retry_depends_on_problem_code() {
+    for (status, code, expected) in [
+        (412, "revision-mismatch", "after-state-change"),
+        (412, "precondition-failed", "after-state-change"),
+        (409, "identity-taken", "after-state-change"),
+        (410, "resource-erased", "after-state-change"),
+        (410, "cursor-expired", "never"),
+        (503, "temporarily-unavailable", "after-delay"),
+        (503, "outcome-unknown", "never"),
+        (400, "validation-failed", "never"),
+    ] {
+        assert_eq!(fault_problem(status, code).retry, expected, "{code}");
+    }
+}
+
+fn problem(status: u16, code: &str) -> Answer {
+    let p = fault_problem(status, code);
     Response::builder()
         .status(status)
         .header(header::CONTENT_TYPE, "application/problem+json")

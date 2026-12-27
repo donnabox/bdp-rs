@@ -337,7 +337,7 @@ impl Local {
                 Err(FailureAt::Unavailable) => return Err(unavailable()),
                 Err(FailureAt::Unknown) => return Err(unknown()),
                 Err(FailureAt::Fault(status, code)) => {
-                    let p = WireProblem::of(status, code, code, None);
+                    let p = fault_problem(status, code);
                     return Ok(settle(
                         false,
                         status,
