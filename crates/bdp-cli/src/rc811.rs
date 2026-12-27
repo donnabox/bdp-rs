@@ -24,6 +24,15 @@ enum Action {
         #[arg(long, default_value_t = 0)]
         port: u16,
     },
+    /// Catch up from a scope-local checkpoint as finite JSON Lines.
+    Changes {
+        #[arg(long)]
+        epoch: Option<String>,
+        #[arg(long)]
+        after: Option<u64>,
+        #[arg(long)]
+        limit: Option<std::num::NonZeroU64>,
+    },
     Scope,
     Types,
     Operations,
@@ -55,6 +64,27 @@ pub async fn run() -> Result<()> {
     });
     let read = match args.action {
         Action::Serve { mount, port } => return local::serve(&args.scope, &mount, port).await,
+        Action::Changes {
+            epoch,
+            after,
+            limit,
+        } => {
+            let checkpoint = rc811::changes::Checkpoint {
+                epoch,
+                after,
+                limit,
+            };
+            if !checkpoint.valid() {
+                Options::command()
+                    .error(
+                        clap::error::ErrorKind::InvalidValue,
+                        "expected an epoch with a positive position",
+                    )
+                    .print()?;
+                std::process::exit(1)
+            }
+            Read::Changes(checkpoint)
+        }
         Action::Scope => Read::Scope,
         Action::Types => Read::Types,
         Action::Operations => Read::Operations,
@@ -89,9 +119,15 @@ pub async fn run() -> Result<()> {
         Action::Page { next } => Read::ListPage(next),
     };
     let scope = args.scope;
+    let lines = matches!(read, Read::Changes(_));
     let answer = rc811::read(&scope, read)
         .await
         .map_err(anyhow::Error::msg)?;
+    if lines && answer.status == 200 {
+        use std::io::Write;
+        std::io::stdout().lock().write_all(&answer.bytes)?;
+        return Ok(());
+    }
     let text = String::from_utf8(answer.bytes)?;
     println!("{text}");
     if answer.status != 200 {
