@@ -253,7 +253,9 @@ impl Local {
             None => None,
             Some(s)
                 if m == Member::List
-                    && matches!(f, Format::Markdown | Format::Page)
+                    && (f == Format::Page
+                        || f == Format::Markdown
+                            && (pref.is_some() || media::explicit_markdown(h)))
                     && s.bytes().all(|b| b.is_ascii_digit()) =>
             {
                 let n = s

@@ -33,6 +33,14 @@ impl Format {
 // A more specific q=0 must win over a positive wildcard. Use maximum
 // quality among equal specificity ranges across all Accept lines.
 pub(super) fn score(format: Format, headers: &hyper::HeaderMap, initial: bool) -> f32 {
+    quality(format, headers, initial, false)
+}
+
+pub(super) fn explicit_markdown(headers: &hyper::HeaderMap) -> bool {
+    quality(Markdown, headers, true, true) > 0.
+}
+
+fn quality(format: Format, headers: &hyper::HeaderMap, initial: bool, exact: bool) -> f32 {
     let (name, _) = format
         .media()
         .split_once(';')
@@ -43,6 +51,9 @@ pub(super) fn score(format: Format, headers: &hyper::HeaderMap, initial: bool) -
         'ranges: for range in line.to_str().unwrap_or("").split(',') {
             let mut parts = range.split(';').map(str::trim);
             let media = parts.next().unwrap_or_default().to_ascii_lowercase();
+            if exact && media != name {
+                continue;
+            }
             let mut specificity = if media == name {
                 3
             } else if media.strip_suffix("/*") == Some(major) {

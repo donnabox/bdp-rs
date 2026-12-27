@@ -94,6 +94,15 @@ def exercise():
     assert request(listing+"?includeSystem=true")["value"] == request("-/list?includeSystem=true")
     assert request(listing, accept="application/json;bdp=page")["items"] == [first]
     assert json.loads(request(listing, accept="application/jsonl")) == first
+    sized = listing + "?bdp-page-size=1"
+    for payload in (None, {"arguments": {}}):
+        for media in ("text/*", "application/json;q=0, */*;q=1", "*/*"):
+            assert request(sized, payload, 400, media)["code"] == "invalid-parameter"
+        request(sized, payload, 406, "image/png")
+        assert request(sized, payload, accept="text/markdown").startswith(b"---")
+        assert request(sized, payload, accept="application/json;bdp=page")["items"] == [first]
+    assert request(sized + "&bdp-format=markdown", accept="*/*").startswith(b"---")
+    assert request(sized, {"arguments": {}, "outputFormat": "markdown"}, accept="*/*").startswith(b"---")
     assert request(listing, accept="text/event-stream").startswith(b"data: ")
     assert request(show, accept="text/markdown").startswith(b"---")
     edit = {"target": {"id": "a"}, "ifRevision": rev,
