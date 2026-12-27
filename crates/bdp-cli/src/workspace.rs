@@ -5,10 +5,12 @@
 pub mod open;
 pub mod restore;
 pub mod view;
-use bdp_postgres::PgScope;
+use bdp_postgres::{
+    history::{Decision, Journal},
+    PgScope,
+};
 use bdp_primitives::{
-    BdpError, BdpScope, CreateBody, Guards, Id, Kind, RawJson, RequestedId, ResourceId, Rev, Scope,
-    Write,
+    BdpError, CreateBody, Guards, Id, Kind, RawJson, RequestedId, ResourceId, Rev, Scope, Write,
 };
 use bdp_protocol::rc811::{
     binding::{Failure, Member},
@@ -81,6 +83,33 @@ pub async fn mutate(
     a: &Value,
 ) -> Result<ResultRow, FailureAt> {
     m.validate(base, a).map_err(Before)?;
+    let render = |row: &bdp_postgres::history::Revision, transaction| {
+        let value = if m == Member::Delete {
+            json!({"dryRun":false,"cascadeRequired":false,"affected":[{"id":row.id,"rev":row.rev}]})
+        } else {
+            serde_json::from_str(&row.representation).map_err(|_| Unknown)?
+        };
+        Ok(ResultRow { value, transaction })
+    };
+    store.write_one(|cut| plan(c, m, a, cut), render).await
+}
+
+impl From<BdpError> for FailureAt {
+    fn from(error: BdpError) -> Self {
+        match error {
+            BdpError::IdentityTaken(_) => Fault(409, "identity-taken"),
+            BdpError::RevisionMismatch { .. } => Fault(412, "revision-mismatch"),
+            _ => Unknown,
+        }
+    }
+}
+
+fn plan(
+    c: &Installation,
+    m: Member,
+    a: &Value,
+    cut: &Journal,
+) -> Result<Decision<ResultRow>, FailureAt> {
     let write = match m {
         Member::Create => {
             c.resolve_write(a, false).map_err(resolved)?;
@@ -100,7 +129,6 @@ pub async fn mutate(
             if id == "sys" || id.starts_with("sys/") {
                 return Err(Before(Failure::Invalid));
             }
-            let cut = store.journal().await.map_err(|_| Unavailable)?;
             let old = cut.revisions.iter().rev().find(|r| r.id == id);
             let retired = old.is_some_and(|r| r.operation == "delete");
             if a["ifRevision"]
@@ -132,10 +160,10 @@ pub async fn mutate(
                 }
             } else if m == Member::Delete {
                 if a["dryRun"] == true {
-                    return Ok(ResultRow {
+                    return Ok(Decision::Preview(ResultRow {
                         value: json!({"dryRun":true,"cascadeRequired":false,"affected":[{"id":id}]}),
                         transaction: None,
-                    });
+                    }));
                 }
                 Write::Delete { target, guards }
             } else {
@@ -151,32 +179,12 @@ pub async fn mutate(
         }
         _ => return Err(Before(Failure::Method)),
     };
-    let mut saved = store.apply(&[write]).await.map_err(|e| match e {
-        BdpError::IdentityTaken(_) => Fault(409, "identity-taken"),
-        BdpError::RevisionMismatch { .. } => Fault(412, "revision-mismatch"),
-        _ => Unknown,
-    })?;
-    let id = saved.value.as_mut().and_then(Vec::pop).ok_or(Unknown)?;
-    let rev = id.rev.ok_or(Unknown)?;
-    let value = if m == Member::Delete {
-        json!({"dryRun":false,"cascadeRequired":false,"affected":[{"id":id.id.0.as_ref(),"rev":rev.0.as_ref()}]})
-    } else {
-        let cut = store.journal().await.map_err(|_| Unknown)?;
-        let row = cut
-            .revisions
-            .iter()
-            .find(|r| r.id == id.id.0.as_ref() && r.rev == rev.0.as_ref())
-            .ok_or(Unknown)?;
-        serde_json::from_str(&row.representation).map_err(|_| Unknown)?
-    };
-    Ok(ResultRow {
-        value,
-        transaction: saved.protocol.transaction.map(|t| t.0.to_string()),
-    })
+    Ok(Decision::Apply(write))
 }
 
 #[cfg(test)]
 mod tests {
+    use bdp_primitives::BdpScope;
     use super::*;
     use Member::*;
     pub(super) const DOC: &str = "---
@@ -199,6 +207,70 @@ beadTypes:
 ---
 # Bin
 ";
+    #[tokio::test]
+    #[ignore = "requires BDP_DOCUMENTS and a disposable BDP_PG"]
+    async fn competing_plans_and_failed_render() {
+        let c = install();
+        let conn = std::env::var("BDP_PG").unwrap();
+        let scope = uuid::Uuid::new_v4().to_string();
+        let mut a = PgScope::connect(&conn, scope.clone()).await.unwrap();
+        a.bind_installation(c.fingerprint(), true).await.unwrap();
+        let b = PgScope::connect(&conn, scope).await.unwrap();
+        let base = "http://127.0.0.1/";
+        let create =
+            json!({"type":"Bin","requestedId":{"kind":"exact","value":"x"},"body":{"rack":"A"}});
+        let first = mutate(&a, &c, base, Create, &create).await.unwrap().value;
+        let edit = |rack: &str| json!({"target":{"id":"x"},"ifRevision":first["id"]["rev"],"body":{"kind":"replace","value":{"rack":rack}}});
+        let left = edit("B");
+        let right = edit("C");
+        let mut staged = false;
+        let failed = a
+            .write_one(
+                |cut| plan(&c, Update, &left, cut),
+                |r, tx| {
+                    staged = true;
+                    assert_eq!(
+                        serde_json::from_str::<Value>(&r.representation).unwrap()["body"]["rack"],
+                        "B"
+                    );
+                    assert!(tx.is_some());
+                    Err(Unknown)
+                },
+            )
+            .await;
+        assert!(staged);
+        assert_eq!(failed.unwrap_err(), Unknown);
+        assert_eq!(b.journal().await.unwrap().revisions.len(), 1);
+        let (l, r) = tokio::join!(
+            mutate(&a, &c, base, Update, &left),
+            mutate(&b, &c, base, Update, &right)
+        );
+        let won = match (l, r) {
+            (Ok(w), Err(Fault(412, "revision-mismatch")))
+            | (Err(Fault(412, "revision-mismatch")), Ok(w)) => w,
+            outcomes => panic!("unexpected concurrent results {outcomes:?}"),
+        };
+        let mut later = edit("D");
+        later["ifRevision"] = won.value["id"]["rev"].clone();
+        let preview = json!({"target":{"id":"x"},"dryRun":true,"ifRevision":later["ifRevision"]});
+        assert!(mutate(&b, &c, base, Delete, &preview)
+            .await
+            .unwrap()
+            .transaction
+            .is_none());
+        assert_eq!(a.journal().await.unwrap().revisions.len(), 2);
+        let last = mutate(&b, &c, base, Update, &later).await.unwrap();
+        let rows = a.journal().await.unwrap().revisions;
+        assert_eq!(rows.len(), 3);
+        for (receipt, row) in [(won, &rows[1]), (last, &rows[2])] {
+            assert_eq!(receipt.transaction.as_ref(), Some(&row.transaction));
+            assert_eq!(
+                receipt.value,
+                serde_json::from_str::<Value>(&row.representation).unwrap()
+            );
+        }
+    }
+
     #[tokio::test]
     #[ignore = "requires BDP_DOCUMENTS and a disposable BDP_PG"]
     async fn journal_writes() {
