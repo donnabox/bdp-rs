@@ -2,6 +2,7 @@
 //! owns exclusive access, verifies the complete installation at startup,
 //! and serializes mutations (including restore) through response capture.
 //! Storage rechecks exact revision guards at commit.
+pub mod open;
 pub mod restore;
 use bdp_postgres::PgScope;
 use bdp_primitives::{
@@ -177,7 +178,7 @@ pub async fn mutate(
 mod tests {
     use super::*;
     use Member::*;
-    const DOC: &str = "---
+    pub(super) const DOC: &str = "---
 package: warehouse
 version: 1.0.0
 authority: urn:example:warehouse

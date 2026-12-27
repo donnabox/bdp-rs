@@ -4,6 +4,30 @@
 use super::*;
 
 impl PgScope {
+    /// Claim one dedicated development workspace for the lifetime of its
+    /// transaction writer connection. Only coordinates cooperating servers.
+    /// Separate key space from per-transaction locks (the reader is a
+    /// different session). A disconnected writer cannot issue more writes.
+    pub async fn claim_workspace(&mut self) -> Result<(), BdpError> {
+        let writer = self
+            .writer
+            .as_mut()
+            .ok_or_else(|| BdpError::Backend("missing writer".into()))?;
+        let claimed: bool = writer
+            .get_mut()
+            .query_one(
+                "select pg_try_advisory_lock(811, hashtext($1))",
+                &[&self.scope_name],
+            )
+            .await
+            .map_err(be)?
+            .get(0);
+        if !claimed {
+            return Err(BdpError::Backend("workspace already open".into()));
+        }
+        Ok(())
+    }
+
     pub async fn bind_installation(
         &mut self,
         digest: &str,
@@ -78,6 +102,25 @@ impl PgScope {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn exclusive_writer() {
+        let mut a = crate::tests::scope().await;
+        let mut b = crate::tests::reopen(&a).await;
+        a.claim_workspace().await.unwrap();
+        assert!(b.claim_workspace().await.is_err());
+        let mut other = crate::tests::scope().await;
+        other.claim_workspace().await.unwrap();
+        drop(a);
+        // Connection shutdown is asynchronous.
+        for _ in 0..100 {
+            if b.claim_workspace().await.is_ok() {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        panic!("writer lock survived connection close");
+    }
+
     #[tokio::test]
     async fn no_adoption_or_rebinding() {
         let mut a = crate::tests::scope().await;
