@@ -161,8 +161,12 @@ pub async fn run() -> Result<()> {
         let _ = e.print();
         std::process::exit(if e.use_stderr() { 1 } else { 0 });
     });
+    let markdown = args.output_format.as_deref() == Some("markdown");
     if let Some(requested) = &args.output_format {
         let available = match &args.action {
+            Action::Show { .. } | Action::List { .. } | Action::Page { .. } if markdown => {
+                "markdown"
+            }
             Action::Serve { .. } => usage("output format is for client commands".into()),
             Action::Changes { follow: true, .. } => "sse",
             Action::Changes { .. } if requested == "sse" => "sse",
@@ -303,10 +307,13 @@ pub async fn run() -> Result<()> {
         read,
         Read::Changes(_) | Read::Follow(..) | Read::Export { .. }
     );
-    let answer = rc811::read(&scope, read)
-        .await
-        .map_err(anyhow::Error::msg)?;
-    if lines && answer.status == 200 {
+    let answer = if markdown {
+        rc811::read_markdown(&scope, read).await
+    } else {
+        rc811::read(&scope, read).await
+    }
+    .map_err(anyhow::Error::msg)?;
+    if (lines || markdown) && answer.status == 200 {
         use std::io::Write;
         std::io::stdout().lock().write_all(&answer.bytes)?;
         return Ok(());

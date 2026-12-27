@@ -8,6 +8,7 @@ pub mod call;
 pub mod catalog;
 pub mod changes;
 pub mod create;
+mod markdown;
 pub mod predicates;
 pub mod request;
 pub mod selector;
@@ -156,6 +157,21 @@ impl Answer {
 }
 
 pub async fn read(scope: &str, read: Read) -> Result<Answer, String> {
+    read_as(scope, read, false).await
+}
+
+/// Select the bounded JSON-front-matter presentation of the local profile.
+pub async fn read_markdown(scope: &str, read: Read) -> Result<Answer, String> {
+    if !matches!(
+        read,
+        Read::Show { .. } | Read::List { .. } | Read::ListPage(_)
+    ) {
+        return Err("unsupported Markdown operation".into());
+    }
+    read_as(scope, read, true).await
+}
+
+async fn read_as(scope: &str, read: Read, markdown: bool) -> Result<Answer, String> {
     let base = Url::parse(scope).map_err(|e| e.to_string())?;
     if !matches!(base.scheme(), "http" | "https")
         || base.query().is_some()
@@ -300,14 +316,27 @@ pub async fn read(scope: &str, read: Read) -> Result<Answer, String> {
     if let Read::Revisions(id) = &read {
         return history(&http, &base, url, id).await;
     }
-    let answer = get(&http, url, page).await?;
+    let page = page || (markdown && matches!(read, Read::List { .. }));
+    let answer = if markdown {
+        markdown::get(&http, url).await?
+    } else {
+        get(&http, url, page).await?
+    };
     if answer.status == 200 {
-        let value = answer.json()?;
+        let value = if markdown {
+            markdown::value(&answer.bytes, !page)?
+        } else {
+            answer.json()?
+        };
         let valid = |v: &Value| {
             local_identity(&base, &v["id"])
                 && v["id"]["id"].as_str().is_some_and(|s| id_path(s).is_ok())
                 && v["type"].is_string()
-                && v["id"].get("rev").is_none_or(Value::is_string)
+                && match (doc["scope"]["revisionModel"].as_str(), v["id"].get("rev")) {
+                    (Some("versioned"), Some(pin)) => pin.as_str().is_some_and(|v| !v.is_empty()),
+                    (Some("versioned"), None) => v["storageClass"] == "intrinsic",
+                    (_, pin) => pin.is_none(),
+                }
                 && v.get("body")
                     .is_some_and(|body| body.is_null() == (v["retired"] == true))
         };
@@ -331,7 +360,21 @@ pub async fn read(scope: &str, read: Read) -> Result<Answer, String> {
                 &value
             };
             let rows = items.as_array().ok_or("expected a resource array")?;
-            if !rows.iter().all(|v| valid(v) && v["retired"] != true) {
+            let hide_system = matches!(
+                read,
+                Read::List {
+                    include_system: false,
+                    ..
+                }
+            );
+            let mut ids = std::collections::BTreeSet::new();
+            if !rows.iter().all(|v| {
+                valid(v)
+                    && v["retired"] != true
+                    && v["id"]["id"].as_str().is_some_and(|id| {
+                        (!hide_system || !id.starts_with("sys/")) && ids.insert(id)
+                    })
+            }) {
                 return Err("invalid resource in read result".into());
             }
             let count = rows.len() as u64;

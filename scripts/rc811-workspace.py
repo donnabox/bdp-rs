@@ -269,6 +269,9 @@ def exercise():
         failed = subprocess.run(invoke + args + trust, capture_output=True, timeout=20)
         assert failed.returncode == 1 and not failed.stdout, failed
     rev = first["id"]["rev"]
+    md = [binary, "--rc811", "--scope", url.geturl(), "--output-format=markdown"]
+    assert subprocess.check_output(md+["show", "a@"+rev],timeout=20) == request("a",accept="text/markdown")
+    assert subprocess.check_output(md+["list"],timeout=20) == request("-/list",accept="text/markdown")
     show = "sys/packages/core/show/-/call?target=a"
     assert request(show)["value"] == first
     for get in (True, False):
@@ -327,6 +330,8 @@ def exercise():
     assert sql() == before
     tomb = cli("delete", dict(delete, dryRun=False))["affected"][0]["rev"]
     request("a", status=410)
+    assert subprocess.check_output(md+["show","a@"+tomb],timeout=20) == request(
+        "a?revision="+tomb,accept="text/markdown")
     third = call("update", dict(edit, type="Bin", upsert=True, ifRevision=tomb))
     assert third["createdAt"] == first["createdAt"]
     data = request("-/export", accept="application/jsonl")
