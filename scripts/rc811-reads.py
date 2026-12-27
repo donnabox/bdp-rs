@@ -52,7 +52,7 @@ def exercise(server, mount):
         targets = [("", JSON), ("-/capabilities", JSON)][:len(bootstrap)]
         if path is not None:
             server.answers.append((status, media, VERSION, body))
-            targets.append((path, PAGE if page else JSON))
+            targets.append((path, media if media == "text/markdown" else PAGE if page else JSON))
         expected = server.answers[-1][-1] if server.answers else None
         if argv == ["scope"] and exit_code == 0:
             expected = {"service": root[-1], "capabilities": caps[-1]}
@@ -65,6 +65,8 @@ def exercise(server, mount):
         ], (argv, server.trace)
         if exit_code in (1, 5):
             assert not result.stdout
+        elif media == "text/markdown":
+            assert result.stdout == expected
         else:
             assert json.loads(result.stdout) == expected
 
@@ -120,6 +122,31 @@ def exercise(server, mount):
     link = base + "-/pages/p%2Fq?k=a+b"
     check(["list", "--page-size", "1"], "-/list?bdp-page-size=1",
           {"items": [ROW], "next": link}, media=PAGE, page=True)
+    system = dict(ROW, id={"id": "sys/a"})
+    def front(v):
+        return ("---\n" + json.dumps(v) + "\n---\n").encode()
+    for row, profile, code in [
+        (pinned, CAPS, 5), (ROW, versioned, 5),
+        (dict(ROW, id={"id":"a/one","rev":""}), versioned, 5),
+        (dict(ROW, storageClass="intrinsic"), versioned, 0),
+        (pinned, versioned, 0), (ROW, CAPS, 0)
+    ]:
+        boot = (root,(200,JSON,VERSION,profile))
+        for argv, path, doc, md in [
+            (["show", "a/one"], "a/one", row, dict(row["body"], type=row["type"],
+                **{"$bdp":{k:v for k,v in row.items() if k not in ("body","type")}})),
+            (["list"], "-/list", [row], {"items":[row]}),
+            (["page", link], "-/pages/p%2Fq?k=a+b", {"items":[row]}, {"items":[row]})
+        ]:
+            is_page = argv[0] == "page"
+            check(argv,path,doc,code,PAGE if is_page else JSON,bootstrap=boot,page=is_page)
+            check(argv+["--output-format=markdown"],path,front(md),code,"text/markdown",bootstrap=boot)
+    for rows in [[ROW, ROW], [system]]:
+        check(["list"], "-/list", rows,5)
+        check(["list","--output-format=markdown"], "-/list",front({"items":rows}),5,"text/markdown")
+    check(["list","--include-system"], "-/list?includeSystem=true", [system])
+    check(["page",link], "-/pages/p%2Fq?k=a+b", {"items":[system]},media=PAGE,page=True)
+    check(["page",link], "-/pages/p%2Fq?k=a+b", {"items":[ROW,ROW]},5,PAGE,page=True)
     check(["page", link], "-/pages/p%2Fq?k=a+b", {"items": []}, media=PAGE, page=True)
     # Only List continuations are exposed by this command. An empty List
     # page must end the walk, even when the next URL is otherwise valid.
