@@ -134,6 +134,11 @@ def exercise(binary, mount):
         assert front(alternate["next"])[0] == cli("page", second["next"])
         assert cli("page", next_url) == second
         get(next_url + "?bdp-format=json", status=406)
+        assert json.loads(get(next_url + "?bdp-format=%70age")[1])["items"] == second["items"]
+        assert front(next_url + "?%62dp-format=markdown")[0]["items"] == second["items"]
+        for query in ("bdp-format=%ZZ", "bdp-format=%ff", "bdp-format=",
+                      "bdp-format=page&%62dp-format=page", "bdp-page-size=2"):
+            get(next_url + "?" + query, status=400)
         assert front("-/list?bdp-format=markdown&bdp-page-size=1")[0]["next"].endswith("?bdp-format=markdown")
         print(mount, "passed")
     finally:

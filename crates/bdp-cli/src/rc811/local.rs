@@ -123,16 +123,8 @@ impl Local {
         }
         let raw = req.uri().query().unwrap_or_default();
         if let Target::Page(token) = target {
-            let preferred = if raw.is_empty() {
-                None
-            } else {
-                Some(
-                    raw.strip_prefix("bdp-format=")
-                        .filter(|v| !v.contains('&'))
-                        .ok_or_else(invalid)?,
-                )
-            };
-            return self.resume(token, req.headers(), preferred);
+            let preferred = rc8::page_format(raw).map_err(|_| invalid())?;
+            return self.resume(token, req.headers(), preferred.as_deref());
         }
         let q = rc8::scalar_query(raw, allowed, &target).map_err(|_| invalid())?;
         let preferred = q.get("bdp-format").map(String::as_str);
