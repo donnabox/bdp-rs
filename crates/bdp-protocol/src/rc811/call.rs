@@ -31,6 +31,17 @@ impl Plan {
             .as_str()
             .ok_or("unknown Core member")?
             .to_owned();
+        Self::addressed(catalog, address, raw, safe_get)
+    }
+
+    /// The operand is literal. Do not resolve aliases or decode percent escapes.
+    pub fn addressed(
+        catalog: Installation,
+        address: String,
+        raw: &str,
+        safe_get: bool,
+    ) -> Result<Self, String> {
+        id_path(&address)?;
         let member = catalog
             .callable(&address)
             .ok_or("not an ordinary Core operation")?;
