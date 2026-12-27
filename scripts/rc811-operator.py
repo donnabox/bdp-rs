@@ -190,6 +190,10 @@ class Peer(BaseHTTPRequestHandler):
         if path == "-/capabilities" and mode == "offers":
             payload = payload.replace(b'"call": {}', br'"c\u0061ll": false, "call": {}')
         mime = "application/jsonl" if path == "-/export" else "application/json"
+        if mode == "projection" and path.endswith("/-/call"):
+            assert self.headers["Accept"] == expected_mime
+            assert json.loads(raw) == dict(arguments=arguments, outputFormat=fmt)
+            mime, payload = expected_mime, presentation
         if mode.startswith("format") and path.endswith("/-/call"):
             assert self.headers["Accept"] == expected_mime
             if self.command == "POST":
@@ -311,6 +315,49 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Peer) as
                         failures.append((prefix, mode, verb, target, result.returncode, seen[-1:], result.stderr[:120]))
         points, data = fixture(base, pin, False)
         path.write_bytes(data)
+        mode = "projection"
+        target = dict(id="a", rev="r")
+        for select, extra, text, ok in [
+            ({"include": []}, {"bodyOmitted": True}, "", True),
+            (None, {"bodyOmitted": True}, "", False),
+            ({}, {"bodyOmitted": True}, "", False),
+            ({"include": []}, {"bodyOmitted": True, "body": None}, "", False),
+            ({"include": []}, {"bodyOmitted": True, "bodyProperty": "x"}, "", False),
+            ({"include": []}, {"bodyOmitted": True}, " ", False),
+            (None, {"bodyProperty": "%40~"}, "  a\r\n---\n  ", True),
+            (None, {"bodyProperty": "type"}, "", True),
+            (None, {"bodyProperty": "type", "fields": {"type": 0}}, "", False),
+            (None, {"bodyProperty": "a/b"}, "", False),
+            (None, {"bodyProperty": "x", "id": dict(id="a", rev="old")}, "", False),
+        ]:
+            arguments = dict(target=target)
+            if select is not None:
+                arguments["select"] = select
+            fmt, expected_mime = "markdown", "text/markdown"
+            doc = {"$bdp": dict({"id": target}, **extra), "type": "Note"}
+            presentation = ("---\n" + json.dumps(doc) + "\n---\n" + text).encode()
+            seen = []
+            result = subprocess.run([sys.argv[1], "--rc811", "--scope", base, "core", "show",
+                                     "--arguments", json.dumps(arguments), "--output-format", fmt,
+                                     "--core-map", path, "--core-map-sha256", sha(data)],
+                                    capture_output=True, timeout=20)
+            calls = [x for x in seen if x[1].endswith("/-/call")]
+            if (calls != [("POST", "moved/show/-/call", "")] or result.returncode != (0 if ok else 5)
+                    or result.stdout != (presentation if ok else b"")):
+                failures.append((prefix, doc, calls, result.returncode, result.stderr[:120]))
+            if extra == {"bodyOmitted": True} and not text:
+                fmt, expected_mime = "json", "application/json"
+                outcome = dict(kind="success", value=dict(id=target, type="Note"))
+                presentation = json.dumps(dict(callId="1", cause="2", outcome=outcome)).encode()
+                seen = []
+                result = subprocess.run([sys.argv[1], "--rc811", "--scope", base, "core", "show",
+                                         "--arguments", json.dumps(arguments), "--output-format", fmt,
+                                         "--core-map", path, "--core-map-sha256", sha(data)],
+                                        capture_output=True, timeout=20)
+                calls = [x for x in seen if x[1].endswith("/-/call")]
+                if (calls != [("POST", "moved/show/-/call", "")] or result.returncode != (0 if ok else 5)
+                        or result.stdout != (presentation + b"\n" if ok else b"")):
+                    failures.append((prefix, fmt, arguments, calls, result.returncode, result.stdout[:180]))
         for fmt, expected_mime in (("page", "application/json;bdp=page"), ("markdown", "text/markdown")):
             for mode in ("format-good", "format-empty", "format-offsite", "format-wrong", "format-cut", "format-opposite", "format-canceled"):
                 rows = [] if mode == "format-empty" else [dict(id=dict(id="a", rev="r"), type="Bin", body=2**80)]
