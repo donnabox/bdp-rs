@@ -128,6 +128,8 @@ def exercise(server, mount):
     for row, profile, code in [
         (pinned, CAPS, 5), (ROW, versioned, 5),
         (dict(ROW, id={"id":"a/one","rev":""}), versioned, 5),
+        (dict(ROW, id={"id":"a/one","rev":None}), versioned, 5),
+        (dict(ROW, id={"id":"a/one","rev":None}), CAPS, 5),
         (dict(ROW, storageClass="intrinsic"), versioned, 0),
         (pinned, versioned, 0), (ROW, CAPS, 0)
     ]:
