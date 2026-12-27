@@ -19,6 +19,16 @@ pub struct Journal {
     pub revisions: Vec<Revision>,
 }
 
+impl Journal {
+    /// Checkpoint of this exact snapshot, including settlements without writes.
+    pub fn position(&self) -> i64 {
+        self.revisions
+            .last()
+            .map_or(0, |r| r.ordinal)
+            .max(self.trace.frames.keys().next_back().copied().unwrap_or(0))
+    }
+}
+
 /// A preview never hands the adapter a write.
 pub enum Decision<R> {
     Preview(R),

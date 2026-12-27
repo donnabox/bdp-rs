@@ -1,4 +1,4 @@
-//! Resource-only Changes for the dedicated local journal (Protocol §4.5).
+//! Changes for the dedicated local journal (Protocol §4.5).
 use super::*;
 use bdp_postgres::history::Journal;
 use serde_json::value::RawValue;
@@ -25,6 +25,10 @@ struct Event<'a> {
     at: &'a str,
     transaction: &'a str,
     last_in_transaction: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cause: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    call_id: Option<&'a str>,
     subject: &'a RawValue,
     #[serde(flatten)]
     payload: Payload<'a>,
@@ -50,16 +54,42 @@ struct Batch {
     last: u64,
 }
 
+impl Batch {
+    fn emit(&mut self, epoch: &str, n: i64, line: &str, sse: bool) {
+        self.count += 1;
+        self.last = n as u64;
+        if sse {
+            self.bytes.push_str(&format!("id: {epoch}:{n}\ndata: "));
+        }
+        self.bytes.push_str(line);
+        self.bytes.push_str(if sse { "\n\n" } else { "\n" });
+    }
+}
+
 fn events(cut: &Journal, after: u64, limit: u64, sse: bool) -> Result<Batch, Answer> {
     let unavailable = || problem(503, "temporarily-unavailable");
     let mut output = Batch::default();
+    let mut frames = cut
+        .trace
+        .frames
+        .iter()
+        .filter(|(n, _)| **n as u64 > after)
+        .peekable();
     for (index, row) in cut
         .revisions
         .iter()
         .enumerate()
         .filter(|(_, r)| r.ordinal as u64 > after)
-        .take(limit.try_into().unwrap_or(usize::MAX))
     {
+        while let Some((&n, line)) = frames.next_if(|(n, _)| **n < row.ordinal) {
+            if output.count == limit {
+                return Ok(output);
+            }
+            output.emit(&cut.epoch, n, line, sse);
+        }
+        if output.count == limit {
+            return Ok(output);
+        }
         // Compare with the next row in the complete snapshot, even when
         // this window ends in the middle of a multi-resource transaction.
         let last = cut
@@ -87,7 +117,10 @@ fn events(cut: &Journal, after: u64, limit: u64, sse: bool) -> Result<Batch, Ans
             },
             _ => return Err(unavailable()),
         };
+        let caller = cut.trace.calls.get(&row.ordinal).map(String::as_str);
         let event = Event {
+            call_id: caller,
+            cause: caller,
             epoch: &cut.epoch,
             ordinal: row.ordinal,
             at,
@@ -96,17 +129,18 @@ fn events(cut: &Journal, after: u64, limit: u64, sse: bool) -> Result<Batch, Ans
             subject: fields.get("id").ok_or_else(unavailable)?,
             payload,
         };
-        output.count += 1;
-        output.last = row.ordinal as u64;
-        if sse {
-            output
-                .bytes
-                .push_str(&format!("id: {}:{}\ndata: ", cut.epoch, row.ordinal));
+        output.emit(
+            &cut.epoch,
+            row.ordinal,
+            &serde_json::to_string(&event).map_err(|_| unavailable())?,
+            sse,
+        );
+    }
+    for (&n, line) in frames {
+        if output.count == limit {
+            break;
         }
-        output
-            .bytes
-            .push_str(&serde_json::to_string(&event).map_err(|_| unavailable())?);
-        output.bytes.push_str(if sse { "\n\n" } else { "\n" });
+        output.emit(&cut.epoch, n, line, sse);
     }
     Ok(output)
 }
@@ -152,7 +186,7 @@ impl Local {
         if epoch.is_some_and(|v| v != cut.epoch) {
             return Err(problem(410, "cursor-expired"));
         }
-        if after > cut.revisions.last().map_or(0, |r| r.ordinal as u64) {
+        if after > cut.position() as u64 {
             return Err(invalid());
         }
         let batch = events(&cut, after, limit, sse)?;
@@ -205,9 +239,7 @@ fn follow(
                     let cut = projected_cut(&store, catalog.as_deref(), At::Commit)
                         .await
                         .map_err(|_| Error::other("journal unavailable"))?;
-                    if cut.epoch != epoch
-                        || cut.revisions.last().map_or(0, |r| r.ordinal as u64) < after
-                    {
+                    if cut.epoch != epoch || (cut.position() as u64) < after {
                         return Err(Error::other("journal replaced"));
                     }
                     events(&cut, after, remaining, true)
@@ -234,4 +266,42 @@ fn follow(
         .header(header::CONTENT_TYPE, "text/event-stream")
         .body(StreamBody::new(stream).boxed_unsync())
         .unwrap()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn mixed_windows() {
+        let mut cut=Journal{epoch:"e".into(),revisions:vec![bdp_postgres::history::Revision{
+            id:"a".into(),rev:"r".into(),ordinal:7,transaction:"tx".into(),operation:"create".into(),
+            representation:json!({"id":{"id":"a","rev":"r"},"provenance":{"committedAt":"2026-01-01T00:00:00Z"},"body":{}}).to_string()
+        }],trace:Default::default()};
+        for n in [3, 9] {
+            cut.trace
+                .frames
+                .insert(n, json!({"ordinal":n,"epoch":"e"}).to_string());
+        }
+        cut.trace.calls.insert(7, "work".into());
+        assert_eq!(cut.position(), 9);
+        for (after, want) in [(0, 3), (3, 7), (6, 7), (7, 9), (9, 0)] {
+            let batch = events(&cut, after, 1, false).ok().unwrap();
+            assert_eq!(batch.last, want);
+            if want == 0 {
+                assert!(batch.bytes.is_empty());
+                continue;
+            }
+            let event: serde_json::Value = serde_json::from_str(&batch.bytes).unwrap();
+            assert_eq!(event["ordinal"], want);
+            if want == 7 {
+                assert_eq!(event["callId"], "work");
+                assert_eq!(event["cause"], "work");
+            }
+            assert_eq!(
+                events(&cut, after, 1, true).ok().unwrap().bytes,
+                format!("id: e:{want}\ndata: {}\n", batch.bytes)
+            );
+        }
+        assert_eq!(events(&cut, 0, 10, false).ok().unwrap().count, 3);
+    }
 }

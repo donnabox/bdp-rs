@@ -1,11 +1,11 @@
-//! Complete current backups for the dedicated local resource-only log.
+//! Complete current backups for the dedicated local log.
 //! The anonymous development principal can see every durable record.
 use super::*;
 use bdp_postgres::history::Journal;
 
 fn current(base: &str, cut: Journal) -> String {
     // Retirements advance the log, but do not contribute a live file row.
-    let ordinal = cut.revisions.last().map_or(0, |r| r.ordinal);
+    let ordinal = cut.position();
     let mut live = BTreeMap::new();
     for row in cut.revisions {
         if row.operation == "delete" {
