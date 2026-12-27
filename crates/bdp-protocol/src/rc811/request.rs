@@ -33,6 +33,17 @@ impl<'de> Visitor<'de> for Fields {
     }
 }
 
+/// No declared metadata in this profile. Keep arbitrary nested values
+/// intact. Never decode a large metadata number via binary floating point.
+pub fn metadata(bytes: &[u8]) -> Result<(), Invalid> {
+    let fields: BTreeMap<String, &RawValue> =
+        serde_json::from_slice(bytes).map_err(|_| Invalid::InvalidParameter)?;
+    if !unique_names(bytes) || fields.keys().any(|k| k.eq_ignore_ascii_case("outputMode")) {
+        return Err(Invalid::InvalidParameter);
+    }
+    Ok(())
+}
+
 /// Decode one complete Request for the local JSON value profile. Refuse
 /// numbers outside that profile before they could round during conversion.
 pub fn decode(bytes: &[u8]) -> Result<Value, Invalid> {
@@ -58,9 +69,7 @@ pub fn decode(bytes: &[u8]) -> Result<Value, Invalid> {
         return Err(MalformedRequest);
     }
     if let Some(raw) = metadata {
-        if !unique_names(raw.get().as_bytes()) {
-            return Err(InvalidParameter);
-        }
+        self::metadata(raw.get().as_bytes())?;
         let value: Value = serde_json::from_str(raw.get()).map_err(|_| InvalidParameter)?;
         if !value.is_object() {
             return Err(InvalidParameter);
@@ -73,7 +82,21 @@ pub fn decode(bytes: &[u8]) -> Result<Value, Invalid> {
 
 #[cfg(test)]
 mod tests {
-    use super::{decode, Invalid::*};
+    use super::{decode, metadata, Invalid::*};
+    #[test]
+    fn undeclared_metadata() {
+        assert!(metadata(br#"{"X":null,"x":[1,{"outputMode":true}]}"#).is_ok());
+        for raw in [
+            r#"{"OutputMODE":false}"#,
+            r#"{"x":{"v":1,"\u0076":2}}"#,
+            "null",
+            "[]",
+        ] {
+            assert_eq!(metadata(raw.as_bytes()), Err(InvalidParameter));
+            let wire = format!(r#"{{"arguments":{{}},"metadata":{raw}}}"#);
+            assert_eq!(decode(wire.as_bytes()), Err(InvalidParameter));
+        }
+    }
     #[test]
     fn request_precedes_metadata_and_support() {
         for bad in [

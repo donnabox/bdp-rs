@@ -52,6 +52,20 @@ fn json(text: String) -> Answer {
         .body(fixed(Bytes::from(text)))
         .unwrap()
 }
+fn read_metadata(headers: &hyper::HeaderMap, post_call: bool) -> Result<(), Answer> {
+    if headers.keys().any(|k| k.as_str().starts_with("bdp-meta-")) {
+        return Err(invalid());
+    }
+    let mut values = headers.get_all("bdp-request-metadata").iter();
+    if let Some(value) = values.next() {
+        if post_call || values.next().is_some() || !value.as_bytes().is_ascii() {
+            return Err(invalid());
+        }
+        bdp_protocol::rc811::request::metadata(value.as_bytes()).map_err(|_| invalid())?;
+    }
+    Ok(())
+}
+
 fn select_version(req: &Request<Incoming>) -> Result<(), Answer> {
     let mut values = req.headers().get_all("bdp-version").iter();
     if let Some(v) = values.next() {
@@ -148,6 +162,7 @@ impl Local {
                 .insert(header::ALLOW, header::HeaderValue::from_static("GET"));
             return Err(p);
         }
+        read_metadata(req.headers(), false)?;
         let raw = req.uri().query().unwrap_or_default();
         if let Target::Page(token) = target {
             let preferred = rc8::page_format(raw).map_err(|_| invalid())?;
