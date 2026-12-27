@@ -78,6 +78,27 @@ jobs:
       - run: cargo build --locked -p bdp-cli --bin bdp
       - name: Run vendored witnesses on the candidate binary
         run: python scripts/check-vendored.py ${{ matrix.job }} --out "$RUNNER_TEMP/evidence"
+      - name: Fetch pinned public RC8.1.1 document sources
+        if: matrix.job == 'pg'
+        uses: actions/checkout@v4
+        with:
+          repository: gastownhall/bdp
+          ref: f9dc15d225461f46b4ef4541e45037a500ef97cb
+          path: rc811-source
+          persist-credentials: false
+          sparse-checkout: |
+            specs/generated/combined
+            specs/src/packages/core
+            specs/src/packages/model
+      - name: Exercise installed PostgreSQL workspace on both mounts
+        if: matrix.job == 'pg'
+        run: |
+          docs="$RUNNER_TEMP/rc811-docs"
+          python scripts/rc811-documents.py rc811-source "$docs"
+          cp scripts/fixtures/warehouse.md "$docs/extension.md"
+          for mount in / /v-bdp/; do
+            python scripts/rc811-workspace.py target/debug/bdp "$docs" "$mount"
+          done
       - uses: actions/upload-artifact@v4
         if: always()
         with:

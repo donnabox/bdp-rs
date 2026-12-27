@@ -214,27 +214,32 @@ def check_client(backup):
             thread.join()
 
 
-def check_faults(edit, live):
-    import hashlib
-    # Capture the whole dedicated database including frame and replay tables.
-    def state():
-        return subprocess.check_output(["psql", "-XAt", "-v", "ON_ERROR_STOP=1", "-c",
-            ";".join(f"select row_to_json(t) from {table} t order by row_to_json(t)::text"
-                     for table in ("resources", "edges", "bdp_call_frames", "bdp_call_replay",
-                                   "bdp_change_epochs", "bdp_installations"))])
+# Capture the whole dedicated database including frame and replay tables.
+def state():
+    return subprocess.check_output(["psql", "-XAt", "-v", "ON_ERROR_STOP=1", "-c",
+        ";".join(f"select row_to_json(t) from {table} t order by row_to_json(t)::text"
+                 for table in ("resources", "edges", "bdp_call_frames", "bdp_call_replay",
+                               "bdp_change_epochs", "bdp_installations"))])
 
+
+def check_faults(edit, live):
     target = edit["target"]
     stale = {"target": target, "ifRevision": edit["ifRevision"]}
     cases = [
         ("update", edit, 412, "revision-mismatch"),
         ("delete", dict(stale, dryRun=True), 412, "revision-mismatch"),
         ("delete", dict(stale, dryRun=False), 412, "revision-mismatch"),
-        ("update", dict(edit, target={"id": "missing"}), 412, "revision-mismatch"),
-        ("delete", dict(stale, target={"id": "missing"}), 412, "revision-mismatch"),
+        ("update", dict(edit, target={"id": "missing"}), 404, "resource-not-found"),
+        ("delete", dict(stale, target={"id": "missing"}), 404, "resource-not-found"),
         ("delete", {"target": {"id": "missing"}}, 404, "resource-not-found"),
         ("update", {"target": target, "body": {"kind": "replace", "value": {}}},
          400, "validation-failed"),
     ]
+    check_refusals(cases, live)
+
+
+def check_refusals(cases, live=None):
+    import hashlib
     before = state()
     calls = set()
     failures = []
@@ -249,7 +254,11 @@ def check_faults(edit, live):
         expected = "never" if code == "validation-failed" else "after-state-change"
         if problem["retry"] != expected:
             failures.append((member, code, problem["retry"], expected))
-        assert state() == before and request("a") == live
+        assert state() == before
+        if live is not None:
+            assert request("a") == live
+        else:
+            assert request("a", status=410)["code"] == "resource-erased"
         print(mount, member, status, code, problem["retry"], reply["callId"],
               hashlib.sha256(before).hexdigest())
     assert request("sys/packages/core/update/-/call", {"arguments": {}}, 400)["retry"] == "never"
@@ -413,7 +422,13 @@ def exercise():
     assert cli("delete", dict(delete, dryRun=True))["dryRun"]
     assert sql() == before
     tomb = cli("delete", dict(delete, dryRun=False))["affected"][0]["rev"]
-    request("a", status=410)
+    # Core 750–754: retirement precedes guard comparison except for revival.
+    check_refusals([
+        (member, dict(args, ifRevision=guard), 410, "resource-erased")
+        for guard in (second["id"]["rev"], tomb)
+        for member, args in (("update", edit), ("delete", dict(delete, dryRun=True)),
+                             ("delete", dict(delete, dryRun=False)))
+    ])
     assert subprocess.check_output(md+["show","a@"+tomb],timeout=20) == request(
         "a?revision="+tomb,accept="text/markdown")
     third = call("update", dict(edit, type="Bin", upsert=True, ifRevision=tomb))
