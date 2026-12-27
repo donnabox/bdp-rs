@@ -6,7 +6,7 @@ use url::Url;
 pub mod create;
 pub mod transfer;
 
-const VERSION: &str = "0.2.3-rc.8.1.1";
+pub const VERSION: &str = "0.2.3-rc.8.1.1";
 const PAGE: &str = "application/json;bdp=page";
 const JSON: &str = "application/json";
 
