@@ -1,5 +1,6 @@
 //! Anonymous loopback development profile for disposable, single-writer PG
 //! stores. No fallback to the ordinary server or saved client configuration.
+mod media;
 use bdp_postgres::PgScope;
 use bdp_protocol::{
     rc811::VERSION,
@@ -9,6 +10,7 @@ use bdp_protocol::{
 use bytes::Bytes;
 use http_body_util::Full;
 use hyper::{body::Incoming, header, Request, Response};
+use media::Format;
 use serde_json::json;
 use std::{collections::BTreeMap, convert::Infallible, sync::Arc};
 
@@ -16,6 +18,7 @@ type Answer = Response<Full<Bytes>>;
 fn problem(status: u16, code: &str) -> Answer {
     let mut p = WireProblem::of(status, code, code, None);
     p.retry = match status {
+        410 if code == "cursor-expired" => "never",
         404 | 410 => "after-state-change",
         503 => "after-delay",
         _ => "never",
@@ -54,6 +57,7 @@ fn select_version(req: &Request<Incoming>) -> Result<(), Answer> {
 }
 
 struct Local {
+    windows: media::Windows,
     store: PgScope,
     mount: String,
     base: String,
@@ -82,6 +86,13 @@ impl Local {
         );
         Ok(response)
     }
+    fn linked(&self, mut answer: Answer) -> Answer {
+        let link = format!("<{}/>; rel=\"service\"", self.base);
+        answer
+            .headers_mut()
+            .insert(header::LINK, header::HeaderValue::from_str(&link).unwrap());
+        answer
+    }
     async fn read(&self, req: Request<Incoming>) -> Result<Answer, Answer> {
         // Accept only origin-form requests for this particular listener.
         let mut hosts = req.headers().get_all(header::HOST).iter();
@@ -102,9 +113,13 @@ impl Local {
             _ => missing(),
         })?;
         let allowed: &[&str] = match &target {
-            Target::Show(_) => &["revision"],
-            Target::Scope("list") => &["includeSystem", "limit"],
-            Target::Root | Target::Scope("types" | "operations" | "capabilities") => &[],
+            Target::Show(_) => &["revision", "bdp-format", "bdp-page-size"],
+            Target::Scope("list") => &["includeSystem", "limit", "bdp-format", "bdp-page-size"],
+            Target::Page(_)
+            | Target::Root
+            | Target::Scope("types" | "operations" | "capabilities") => {
+                &["bdp-format", "bdp-page-size"]
+            }
             _ => return Err(problem(501, "capability-not-supported")),
         };
         if req.method() != hyper::Method::GET {
@@ -113,30 +128,66 @@ impl Local {
                 .insert(header::ALLOW, header::HeaderValue::from_static("GET"));
             return Err(p);
         }
-        let q = rc8::scalar_query(req.uri().query().unwrap_or_default(), allowed, &target)
-            .map_err(|_| invalid())?;
-        if let Some(accept) = req.headers().get(header::ACCEPT) {
-            if !matches!(accept.as_bytes(), b"application/json" | b"*/*") {
-                return Err(problem(406, "not-acceptable"));
-            }
+        let raw = req.uri().query().unwrap_or_default();
+        if let Target::Page(token) = target {
+            let preferred = rc8::page_format(raw).map_err(|_| invalid())?;
+            return self.resume(token, req.headers(), preferred.as_deref());
         }
+        let q = rc8::scalar_query(raw, allowed, &target).map_err(|_| invalid())?;
+        let preferred = q.get("bdp-format").map(String::as_str);
+        let format = media::choose(&target, req.headers(), preferred, None)?;
+        let paginable = matches!(target, Target::Scope("types" | "operations" | "list"));
+        let size = match q.get("bdp-page-size") {
+            Some(s)
+                if paginable
+                    && matches!(format, Format::Page | Format::Markdown)
+                    && s.bytes().all(|d| d.is_ascii_digit()) =>
+            {
+                let n = s
+                    .bytes()
+                    .fold(0_usize, |n, c| (10 * n + usize::from(c - b'0')).min(100));
+                if n == 0 {
+                    return Err(invalid());
+                }
+                Some(n)
+            }
+            Some(_) => return Err(invalid()),
+            None if format == Format::Page
+                || format == Format::Markdown && target == Target::Scope("list") =>
+            {
+                Some(100)
+            }
+            None => None,
+        };
         match &target {
             Target::Root => {
                 let base = &self.base;
                 let about=format!(
                     "[Capabilities]({base}/-/capabilities)\n\n[Types]({base}/-/types)\n\n[Operations]({base}/-/operations)"
                 );
+                if format == Format::Markdown {
+                    return Ok(media::front(
+                        &json!({"version":VERSION,"$bdp":{"bodyProperty":"about"}}),
+                        &about,
+                    ));
+                }
                 return Ok(json(json!({"version":VERSION,"about":about}).to_string()));
             }
             Target::Scope("capabilities") => {
                 let capabilities = json!({
                     "scope":{"idModel":"permanent","revisionModel":"versioned",
                              "provenance":true,"storageClasses":["durable"]},
+                    "pages":{"maxPageSize":100,"minLifetimeSeconds":60},
                     "intrinsics":{"show":{},"list":{},"types":{},"operations":{}}
                 });
-                return Ok(json(capabilities.to_string()));
+                if format == Format::Markdown {
+                    return Ok(self.linked(media::front(&capabilities, "")));
+                }
+                return Ok(self.linked(json(capabilities.to_string())));
             }
-            Target::Scope("operations" | "types") => return Ok(json("[]".into())),
+            Target::Scope("operations" | "types") => {
+                return self.collection(vec![], format, size, preferred)
+            }
             _ => {}
         }
         let cut = self
@@ -158,7 +209,10 @@ impl Local {
             if r.operation == "delete" && pin.is_none() {
                 return Err(problem(410, "resource-erased"));
             }
-            return Ok(json(r.representation));
+            if format == Format::Markdown {
+                return media::show(&r.representation).map(|r| self.linked(r));
+            }
+            return Ok(self.linked(json(r.representation)));
         }
         let system = match q.get("includeSystem").map(String::as_str) {
             Some("true") => true,
@@ -187,7 +241,7 @@ impl Local {
             .take(limit)
             .map(|(_, (_, v))| v)
             .collect::<Vec<_>>();
-        Ok(json(format!("[{}]", items.join(","))))
+        self.collection(items, format, size, preferred)
     }
 }
 
@@ -223,6 +277,7 @@ pub(super) async fn serve(scope: &str, mount: &str, port: u16) -> anyhow::Result
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
     let base = format!("http://{}{mount}", listener.local_addr()?);
     let local = Arc::new(Local {
+        windows: Default::default(),
         store,
         mount: mount.into(),
         base,
