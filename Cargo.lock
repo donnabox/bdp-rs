@@ -289,6 +289,8 @@ dependencies = [
  "bdp-jsonpatch",
  "bdp-primitives",
  "bytes",
+ "hex",
+ "ring",
  "serde_json",
  "tokio",
  "tokio-postgres",

@@ -13,6 +13,7 @@ use std::collections::BTreeSet;
 pub mod restore;
 pub mod history;
 mod binding;
+pub mod positions;
 
 use bdp_primitives::*;
 use bytes::Bytes;

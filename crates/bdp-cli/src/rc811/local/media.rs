@@ -261,9 +261,13 @@ impl Local {
     ) -> Result<Answer, Answer> {
         let (cut, start, size, previous) = {
             let windows = self.windows.0.lock().unwrap();
-            let window = windows
-                .get(token)
-                .ok_or_else(|| problem(410, "cursor-expired"))?;
+            let window = windows.get(token).ok_or_else(|| {
+                if self.positions.issued(token) {
+                    problem(410, "cursor-expired")
+                } else {
+                    missing()
+                }
+            })?;
             (
                 window.cut.clone(),
                 window.start,
@@ -287,7 +291,7 @@ impl Local {
         let end = size.map_or(cut.len(), |n| start.saturating_add(n).min(cut.len()));
         let next = if end < cut.len() {
             let mut windows = self.windows.0.lock().unwrap();
-            let token = || uuid::Uuid::new_v4().to_string();
+            let token = || self.positions.issue();
             let id = if let Some(key) = parent {
                 windows
                     .get_mut(key)

@@ -114,7 +114,7 @@ fn read_metadata(headers: &hyper::HeaderMap, post_call: bool) -> Result<(), Answ
     Ok(())
 }
 
-fn select_version(req: &Request<Incoming>) -> Result<(), Answer> {
+fn select_version<B>(req: &Request<B>, issued: impl FnOnce() -> bool) -> Result<(), Answer> {
     let mut values = req.headers().get_all("bdp-version").iter();
     if let Some(v) = values.next() {
         let v = v.to_str().map_err(|_| invalid())?;
@@ -122,7 +122,11 @@ fn select_version(req: &Request<Incoming>) -> Result<(), Answer> {
             return Err(invalid());
         }
         if v != VERSION {
-            return Err(problem(406, "unsupported-version"));
+            return Err(if issued() {
+                invalid()
+            } else {
+                problem(406, "unsupported-version")
+            });
         }
     }
     Ok(())
@@ -135,6 +139,7 @@ struct Local {
     catalog: Option<Arc<Installation>>,
     writes: tokio::sync::Mutex<bool>, // latched after an uncertain trace boundary
     history: revisions::History,
+    positions: bdp_postgres::positions::PagePositions,
     windows: media::Windows,
     store: Arc<PgScope>,
     mount: String,
@@ -174,7 +179,10 @@ fn conditional(match_any: bool, result: Result<Answer, Answer>) -> Answer {
 
 impl Local {
     async fn respond(&self, req: Request<Incoming>) -> Result<Answer, std::io::Error> {
-        let mut response = match select_version(&req) {
+        let mut response = match select_version(&req, || {
+            req.method() == hyper::Method::GET
+                && matches!(self.route(&req), Ok(Target::Page(token)) if self.positions.issued(token))
+        }) {
             Err(p) => p,
             Ok(()) => {
                 let mut answer = conditional(wildcard(&req), self.read(req).await);
@@ -204,7 +212,7 @@ impl Local {
             .insert(header::LINK, header::HeaderValue::from_str(&link).unwrap());
         answer
     }
-    async fn read(&self, req: Request<Incoming>) -> Result<Answer, Answer> {
+    fn route<'a, B>(&self, req: &'a Request<B>) -> Result<Target<'a>, Answer> {
         // Accept only origin-form requests for this particular listener.
         let mut hosts = req.headers().get_all(header::HOST).iter();
         if hosts.next().map(|h| h.as_bytes()) != Some(self.authority.as_bytes())
@@ -223,12 +231,18 @@ impl Local {
             rc8::Refusal::InvalidParameter => invalid(),
             _ => missing(),
         })?;
-        if let Some(c) = &self.catalog {
+        if self.catalog.is_some() {
             if req.headers().contains_key(header::ORIGIN)
                 || req.headers().contains_key("sec-fetch-site")
             {
                 return Err(problem(403, "forbidden"));
             }
+        }
+        Ok(target)
+    }
+    async fn read(&self, req: Request<Incoming>) -> Result<Answer, Answer> {
+        let target = self.route(&req)?;
+        if let Some(c) = &self.catalog {
             if c.graph_only()
                 && !self.graph_writes
                 && matches!(target, Target::Scope("import") | Target::Call(_))
@@ -472,6 +486,10 @@ pub(super) async fn serve(
         catalog: catalog.map(Arc::new),
         writes: Default::default(),
         history: Default::default(),
+        positions: store
+            .page_positions(&base, VERSION)
+            .await
+            .map_err(|e| anyhow::anyhow!("{e:?}"))?,
         windows: Default::default(),
         store: Arc::new(store),
         mount: mount.into(),
@@ -575,6 +593,28 @@ mod conditional_tests {
                 .unwrap()
                 .to_bytes()
                 .is_empty()
+        );
+    }
+}
+
+#[test]
+fn continuation_version_is_fixed_at_issue() {
+    for (version, issued, status) in [
+        (None, true, 200),
+        (Some(VERSION), true, 200),
+        (Some("0.2.3-rc.8"), true, 400),
+        (Some("0.2.3-rc.8"), false, 406),
+        (Some("invalid"), false, 400),
+    ] {
+        let mut req = Request::new(());
+        if let Some(v) = version {
+            req.headers_mut().insert("bdp-version", v.parse().unwrap());
+        }
+        assert_eq!(
+            select_version(&req, || issued)
+                .err()
+                .map_or(200, |p| p.status().as_u16()),
+            status
         );
     }
 }
