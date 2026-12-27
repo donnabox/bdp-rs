@@ -76,7 +76,11 @@ impl Installation {
 
     /// Use scratch copies so a failing second edit cannot leak the first.
     /// Only the two mutable values are available to JSON Patch.
-    pub fn edit_values(&self, live: &Value, args: &Value) -> Result<(Value, Value), Refusal> {
+    pub fn edit_values(
+        &self,
+        live: &Value,
+        args: &Value,
+    ) -> Result<(Value, Option<Value>), Refusal> {
         use Refusal::*;
         if live["authority"] != self.authority()
             || live["type"] != self.member()
@@ -86,8 +90,11 @@ impl Installation {
         }
         self.resolve_write(args, true)?;
         let body = edit(live.get("body"), args.get("body"))?;
-        let meta = edit(live.get("metadata"), args.get("metadata"))?;
-        if !self.accepts(&body) || !meta.is_object() {
+        let meta = match args.get("metadata") {
+            None => live.get("metadata").cloned(),
+            delta => Some(edit(live.get("metadata"), delta)?),
+        };
+        if !self.accepts(&body) || meta.as_ref().is_some_and(|v| !v.is_object()) {
             return Err(InvalidState);
         }
         Ok((body, meta))
@@ -162,16 +169,29 @@ mod tests {
         }
         let live = json!({"type":"Bin","authority":bound.authority(),"body":{"rack":"old","capacity":3},"metadata":{"map":{"a":1}}});
         let original = live.clone();
+        let mut bare = live.clone();
+        bare.as_object_mut().unwrap().remove("metadata");
+        for args in [
+            json!({}),
+            json!({"body":{"kind":"merge","value":{"rack":"B"}}}),
+        ] {
+            assert_eq!(bound.edit_values(&bare, &args).unwrap().1, None);
+        }
+        let explicit = json!({"metadata":{"kind":"replace","value":{}}});
+        assert_eq!(
+            bound.edit_values(&bare, &explicit).unwrap().1,
+            Some(json!({}))
+        );
         let mut args = json!({"body":{"kind":"merge","value":{"rack":"new"}},"metadata":{"kind":"merge","value":{"map":{"b":2},"n":null}}});
         assert_eq!(
             bound.edit_values(&live, &args),
             Ok((
                 json!({"rack":"new","capacity":3}),
-                json!({"map":{"b":2},"n":null})
+                Some(json!({"map":{"b":2},"n":null}))
             ))
         );
         args["metadata"] = json!({"kind":"jsonpatch","operations":[{"op":"remove","path":"/map"}]});
-        assert_eq!(bound.edit_values(&live, &args).unwrap().1, json!({}));
+        assert_eq!(bound.edit_values(&live, &args).unwrap().1, Some(json!({})));
         args["metadata"]["operations"][0]["path"] = json!("/missing");
         assert_eq!(bound.edit_values(&live, &args), Err(InvalidState));
         for bad in [
