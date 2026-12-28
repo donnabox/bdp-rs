@@ -126,6 +126,9 @@ impl Member {
     /// and POST arguments. No resource lookup or Call identity allocation.
     pub fn validate(self, base: &str, args: &Value) -> Result<(), Failure> {
         self.arguments(base, args)?;
+        if self == Self::List && args.get("select").is_some() {
+            return Err(Failure::Invalid);
+        }
         if args["ifAbsent"] == true
             || args.get("precondition").is_some()
             || args.get("ifAffected").is_some()
@@ -173,7 +176,12 @@ impl Member {
                 .get("limit")
                 .is_some_and(|v| !v.as_f64().is_some_and(|n| (0.0..=1000.0).contains(&n)))
                 || args.get("sort").is_some()
-                || args.get("select").is_some()
+                || args.get("select").is_some_and(|s| {
+                    matches!(
+                        super::selector::Selector::parse(&s.to_string()),
+                        Err(Invalid)
+                    )
+                })
                 || args["where"].as_array().is_some_and(|a| !a.is_empty()))
         {
             return Err(Invalid);
@@ -242,6 +250,26 @@ mod tests {
                 size: Some("1".into())
             }
         );
+    }
+
+    #[test]
+    fn list_selection_is_part_of_the_signature_but_disabled_locally() {
+        for selector in [
+            json!({}),
+            json!({"include":[]}),
+            json!({"include":["/body/title"],"omit":["/metadata"]}),
+            json!({"expand":["parent"]}),
+        ] {
+            let args = json!({"select":selector});
+            assert_eq!(List.arguments(BASE, &args), Ok(()));
+            assert_eq!(List.validate(BASE, &args), Err(Invalid));
+        }
+        for selector in [json!(null), json!({"include":["/bad~2"]})] {
+            assert_eq!(
+                List.arguments(BASE, &json!({"select":selector})),
+                Err(Invalid)
+            );
+        }
     }
 
     #[test]

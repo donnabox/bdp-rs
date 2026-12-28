@@ -53,6 +53,8 @@ enum Command {
     },
     /// Read the ordinary population, using installed Core List when visible.
     List {
+        #[command(flatten)]
+        projection: Projection,
         #[arg(long)]
         include_system: bool,
         #[arg(long)]
@@ -140,7 +142,7 @@ impl Projection {
         // selected remote binding has its own independent expansion offer.
         match Selector::parse(&raw) {
             Ok(_) | Err(Failure::Unsupported) => Ok(Some(serde_json::from_str(&raw)?)),
-            _ => Err(Refusal("invalid Show selector".into()).into()),
+            _ => Err(Refusal("invalid read selector".into()).into()),
         }
     }
 }
@@ -357,11 +359,16 @@ pub(super) async fn run(
             emit(a, markdown)?;
         }
         Command::List {
+            projection,
             include_system,
             limit,
         } => {
+            let select = projection.parse()?;
+            if select.is_some() && !selected.can_select_list() {
+                return Err(Refusal("List selection unavailable".into()).into());
+            }
             let a = selected
-                .list(include_system, limit, format)
+                .list_selected(include_system, limit, format, select)
                 .await
                 .map_err(anyhow::Error::msg)?;
             emit(a, markdown)?;

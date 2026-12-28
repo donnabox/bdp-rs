@@ -12,6 +12,10 @@ use crate::rc811::{
 use reqwest::Client;
 use url::Url;
 
+pub(super) fn permits_selection(limits: &Value) -> bool {
+    limits.is_object() && limits.get("selector").is_none_or(|v| v == true)
+}
+
 fn whole(template: &Value, mut actual: Value, when: &mut Option<Value>) -> bool {
     if template["type"] == "PackageDefinition" {
         let Some(body) = actual["body"].as_object_mut() else {
@@ -154,6 +158,9 @@ impl Operator {
         args: &Value,
     ) -> Result<(), String> {
         let limits = &self.points[address]["body"]["limits"];
+        if member == Member::List && args.get("select").is_some() && !permits_selection(limits) {
+            return Err("List selection unavailable".into());
+        }
         if self.scope != base.as_str()
             || caps["intrinsics"]["call"] != json!({})
             || caps["scope"]["revisionModel"] != "versioned"
@@ -287,6 +294,21 @@ impl Operator {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn list_selection_limits() {
+        for limits in [json!({}), json!({"selector":true})] {
+            assert!(permits_selection(&limits));
+        }
+        for limits in [
+            json!(null),
+            json!({"selector":false}),
+            json!({"selector":null}),
+            json!({"selector":1}),
+        ] {
+            assert!(!permits_selection(&limits));
+        }
+    }
 
     #[test]
     fn whole_point_substitutions() {
