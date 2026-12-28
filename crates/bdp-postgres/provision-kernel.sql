@@ -2,7 +2,7 @@
 \set ON_ERROR_STOP 1
 begin;
 set local search_path = public, pg_catalog;
-select pg_advisory_xact_lock(623, 1);
+do $$ begin perform pg_advisory_xact_lock(623, 1); end $$;
 do $$ begin
  if exists (select 1 from pg_class where relnamespace='public'::regnamespace) then
    raise exception 'expected an empty service database';
