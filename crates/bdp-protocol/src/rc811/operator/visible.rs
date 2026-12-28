@@ -95,7 +95,10 @@ impl Operator {
             Discovery::Answer(a) if a.status != 200 => return Ok(Selection::Refused(a)),
             Discovery::Answer(a) => a.json()?,
         };
-        let caps = &pair["capabilities"];
+        Self::visible(scope, name, &pair["capabilities"]).await
+    }
+
+    async fn visible(scope: &str, name: &str, caps: &Value) -> Result<Selection, String> {
         let (base, http) = endpoint(scope)?;
         let mut url = base.join("-/operations").map_err(|e| e.to_string())?;
         let mut inventory = Inventory::default();
@@ -144,6 +147,119 @@ impl Operator {
             _ => return Err("Core binding changed during discovery".into()),
         }
         Ok(result)
+    }
+}
+
+/// One verified discovery pair per command. No client connection or
+/// installation state survives into the next invocation.
+pub enum Route {
+    Legacy,
+    Refused(Answer),
+    Current(Box<Selected>),
+}
+
+pub struct Selected {
+    base: Url,
+    caps: Value,
+    name: String,
+    installed: Option<Box<Operator>>,
+}
+
+impl Route {
+    pub async fn resolve(scope: &str, name: &str) -> Result<Self, String> {
+        let mut pair = match discover(scope).await? {
+            Discovery::Legacy => return Ok(Self::Legacy),
+            Discovery::InvalidMetadata(e) => return Err(e),
+            Discovery::Answer(a) if a.status != 200 => return Ok(Self::Refused(a)),
+            Discovery::Answer(a) => a.json()?,
+        };
+        let caps = pair["capabilities"].take();
+        let installed = match Operator::visible(scope, name, &caps).await? {
+            Selection::Absent => None,
+            Selection::Refused(a) => return Ok(Self::Refused(a)),
+            Selection::Legacy => return Err("scope changed during discovery".into()),
+            Selection::Installed(map) => {
+                if matches!(name, "show" | "list") {
+                    map.ordinary(&map.address(name)?)?;
+                }
+                Some(map)
+            }
+        };
+        Ok(Self::Current(Box::new(Selected {
+            base: endpoint(scope)?.0,
+            caps,
+            name: name.into(),
+            installed,
+        })))
+    }
+}
+
+impl Selected {
+    pub fn supports_pins(&self) -> bool {
+        self.caps["scope"]["revisionModel"] == "versioned"
+    }
+
+    /// Direct whole Show preserves identity and pins. Never retry as Call.
+    pub async fn show(
+        &self,
+        id: String,
+        revision: Option<String>,
+        markdown: bool,
+    ) -> Result<Answer, String> {
+        use crate::rc811::{Read, execute};
+        if self.name != "show" || revision.is_some() && !self.supports_pins() {
+            return Err("incompatible Show request".into());
+        }
+        let (base, http) = endpoint(self.base.as_str())?;
+        execute(
+            base,
+            http,
+            self.caps.clone(),
+            Read::Show { id, revision },
+            markdown,
+        )
+        .await
+    }
+
+    /// Without installed evidence only the whole intrinsic population is eligible.
+    pub async fn list(
+        self,
+        include_system: bool,
+        limit: Option<u64>,
+        format: &str,
+    ) -> Result<Answer, String> {
+        use crate::rc811::{Read, call::Plan, execute};
+        if self.name != "list" {
+            return Err("wrong List binding".into());
+        }
+        let (base, http) = endpoint(self.base.as_str())?;
+        if let Some(map) = self.installed {
+            let mut args = serde_json::json!({});
+            if include_system {
+                args["includeSystem"] = Value::Bool(true);
+            }
+            if let Some(n) = limit {
+                args["limit"] = n.into();
+            }
+            let plan =
+                Plan::scoped(*map, "list", false, &args.to_string(), false)?.output(format)?;
+            return plan.send(&http, &base, &self.caps).await;
+        }
+        if !matches!(format, "json" | "markdown") {
+            return Err("unsupported intrinsic List format".into());
+        }
+        execute(
+            base,
+            http,
+            self.caps,
+            Read::List {
+                include_system,
+                limit,
+                page_size: None,
+            },
+            format == "markdown",
+        )
+        .await
     }
 }
 

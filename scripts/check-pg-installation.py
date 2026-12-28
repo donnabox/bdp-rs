@@ -129,6 +129,27 @@ def exercise(root, mount):
             points[name] = current
         return points
 
+    def reads():
+        client = dict(env, BDP_HOME=str(root / 'client'))
+        def run(*args, exit_code=0):
+            result = sp.run([BDP, *args], env=client, capture_output=True, timeout=15)
+            assert result.returncode == exit_code, (args, result)
+            return result.stdout
+
+        run('connect', f'http://{addr}{mount}/')
+        key = live['id']['id']
+        old = key + '@' + created['id']['rev']
+        assert json.loads(run('show', '--target', old)) == created
+        rows = run('--output-format', 'json', 'show', old, key, old)
+        assert [json.loads(r) for r in rows.splitlines()] == [created, live, created]
+        result = json.loads(run('list', '--limit', '1', '--output-format', 'json'))
+        assert result['callId'] and result['cause'] and result['outcome']['value'] == [live]
+        assert len(json.loads(run('list', '--include-system', '--limit', '2'))['outcome']['value']) == 2
+        for args in [('show', key, '--target', old), ('show', key, 'bad@'),
+                     ('list', '--include-system', '--include-system')]:
+            assert not run(*args, exit_code=1)
+        assert state() == stable
+
     with server(cfg) as addr:
         before = protected()
         assert query('-/capabilities')['intrinsics']['call'] == {}
@@ -148,7 +169,9 @@ def exercise(root, mount):
         fault = query('sys/packages/core/update/-/call', edit, 412)['problem']
         assert fault['code'] == 'revision-mismatch' and fault['retry'] == 'after-state-change'
         assert state() == stable
+        reads()
     with server(cfg) as addr:
+        reads()
         assert before == protected()
         assert query(quote(live['id']['id'])) == live and stable == state()
     sql("update resources set metadata='{}' where id='sys/packages/core'")

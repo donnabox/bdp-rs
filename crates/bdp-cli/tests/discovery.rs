@@ -81,6 +81,21 @@ async fn ordinary_discovery() {
                     }
                     caps
                 }
+            } else if mode.starts_with("route-") && path.ends_with("/-/operations") {
+                match mode {
+                    "route-bad" => json!({"items":[],"next":format!("{host}/wrong/-/pages/x")}),
+                    "route-duplicate" => json!({"items":[
+                        {"id":{"id":"one"},"type":"Operation","body":{"signature":{}}},
+                        {"id":{"id":"one"},"type":"Operation","body":{"signature":{}}}
+                    ]}),
+                    _ => json!({"items":[]}),
+                }
+            } else if mode == "route-good" && path.ends_with("/-/list") {
+                assert_eq!(req.query["includeSystem"], "true");
+                assert_eq!(req.query["limit"], "2");
+                json!([])
+            } else if mode == "route-good" && path.ends_with("/a") {
+                json!({"id":{"id":"a"},"type":"Note","body":false})
             } else if path.ends_with("/-/types") || path.ends_with("/-/operations") {
                 let kind = if path.ends_with("/-/types") {
                     "RelationshipType"
@@ -107,6 +122,10 @@ async fn ordinary_discovery() {
             let mut res = HttpResponse::json(status, serde_json::to_vec(&doc).unwrap());
             if path.ends_with("/-/types") || path.ends_with("/-/operations") {
                 match mode {
+                    s if s.starts_with("route-") => {
+                        res.headers.clear();
+                        res = res.header("Content-Type", "application/json;bdp=page");
+                    }
                     "lines" | "cut" | "empty-lines" => {
                         res.headers.clear();
                         res = res.header("Content-Type", "application/jsonl");
@@ -188,6 +207,7 @@ async fn ordinary_discovery() {
                         _ if !path.ends_with("/-/types") && !path.ends_with("/-/operations") => {
                             "application/json"
                         }
+                        s if s.starts_with("route-") => "application/json;bdp=page",
                         "markdown" => "text/markdown",
                         "lines" | "cut" | "empty-lines" => "application/jsonl",
                         _ => "application/json",
@@ -241,6 +261,41 @@ async fn ordinary_discovery() {
                 0o600
             );
         }
+        let mut discovery = pair(mount);
+        discovery.push(format!("{mount}-/operations"));
+        for args in [
+            &["show", "a"][..],
+            &["list", "--limit", "2", "--include-system"],
+        ] {
+            for mode in ["route-bad", "route-duplicate"] {
+                check(mode, args, None, 5, discovery.clone());
+            }
+            let mut paths = discovery.clone();
+            let show = args[0] == "show";
+            paths.push(format!("{mount}{}", if show { "a" } else { "-/list" }));
+            let output = check("route-good", args, None, 0, paths);
+            let value: Value = serde_json::from_slice(&output).unwrap();
+            if show {
+                assert_eq!(value["body"], false);
+            } else {
+                assert_eq!(value, json!([]));
+            }
+        }
+        for args in [
+            &["show", "a", "bad@"][..],
+            &["show", "a", "--target", "b"],
+            &["list", "--include-system", "--include-system"],
+        ] {
+            check("route-good", args, None, 1, discovery.clone());
+        }
+        check(
+            "route-good",
+            &["show", "a", "b@r"],
+            None,
+            5,
+            discovery.clone(),
+        );
+        assert_eq!(saved, fs::read(&file).unwrap());
         for env in [None, Some(alt.as_str())] {
             assert_eq!(
                 check("good", &["connect"], env, 0, vec![]),

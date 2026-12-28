@@ -2,6 +2,7 @@
 //! `bdp core` and in-process stores use the direct primitive interface.
 
 mod discovery;
+mod current;
 #[cfg(unix)]
 mod pg_service;
 mod dispatch;

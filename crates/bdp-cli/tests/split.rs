@@ -22,7 +22,17 @@ async fn split_discovery_routes_show_and_list_once() {
         for show in [true, false] {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let url = format!("http://{}", listener.local_addr().unwrap());
+            let meta = format!("{url}/sys/capabilities");
             let server = tokio::spawn(async move {
+                // Ordinary reads require positive legacy identification first.
+                if surface.is_empty() {
+                    let (mut stream, _) = listener.accept().await.unwrap();
+                    let root = read_request(&mut stream).await.unwrap();
+                    assert_eq!((root.method.as_str(), root.path.as_str()), ("GET", "/"));
+                    let body = json!({"version":"0.2.3","links":{"serviceMeta":meta}});
+                    write_response(&mut stream, &HttpResponse::json(200, body.to_string().into_bytes()))
+                        .await.unwrap();
+                }
                 let mut trace = vec![];
                 for _ in 0..3 {
                     let (mut stream, _) = listener.accept().await.unwrap();
