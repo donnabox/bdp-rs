@@ -7,6 +7,9 @@ mod current;
 mod pg_service;
 mod dispatch;
 mod rc811;
+mod exit;
+mod arguments;
+use exit::{Faulted, exit_status_for};
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -597,43 +600,7 @@ async fn main() -> std::process::ExitCode {
     }
 }
 
-/// `bdp-cli.md` §10: `0` ok · `1` usage · `3` capability-not-supported (501) · `4` a 4xx · `5` other.
-///
-/// Every failure used to exit `1`, so a script could not tell "this scope does not offer that"
-/// from "the resource is gone" from "the JSON you passed was malformed" without parsing stderr.
-/// `3` already had a path of its own (an unadvertised primitive, via [`unimpl`]); the 4xx/other
-/// split is what was missing, and it needs the status to survive the error, which is why [`be`]
-/// now carries it instead of formatting it into a string.
-fn exit_status_for(e: &anyhow::Error) -> u8 {
-    if e.is::<bdp_cli::project::Refusal>() { return 1; }
-    match e.downcast_ref::<Faulted>().map(|f| f.status) {
-        Some(501) => 3,
-        Some(s) if (400..500).contains(&s) => 4,
-        Some(_) => 5,
-        // Not a protocol fault at all — a bad flag value, an unreadable file. §10's "other".
-        None => 5,
-    }
-}
-
-/// A protocol fault, with its status kept so [`exit_status_for`] can map it.
-#[derive(Debug)]
-struct Faulted {
-    status: u16,
-    message: String,
-}
-
-impl std::fmt::Display for Faulted {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.message)
-    }
-}
-
-impl std::error::Error for Faulted {}
-
 async fn run() -> Result<()> {
-    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--rc811")) {
-        return rc811::run().await;
-    }
     let Some(cli) = dispatch::parse().await? else { return Ok(()) };
     if cli.output_mode == Some(OutputMode::Page) && !matches!(cli.cmd, Cmd::Types | Cmd::Operations) {
         return Err(bdp_cli::project::Refusal("Page requires a supported collection".into()).into());
@@ -691,7 +658,7 @@ async fn run() -> Result<()> {
             if !operation.split('/').all(bdp_protocol::route::rc8::name_segment) {
                 return Err(Refusal("expected a literal unpinned operation ID".into()).into());
             }
-            let raw = current::arguments(args, json_args).map_err(Refusal)?;
+            let raw = arguments::arguments(args, json_args).map_err(Refusal)?;
             request::decode(format!(r#"{{"arguments":{raw}}}"#).as_bytes())
                 .map_err(|_| Refusal("invalid or duplicate Call arguments".into()))?;
             match Route::addressed(&base, operation).await.map_err(anyhow::Error::msg)? {

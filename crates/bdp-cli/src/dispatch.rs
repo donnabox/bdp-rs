@@ -34,6 +34,7 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
                     .ok_or_else(|| Refusal("--request-metadata needs a JSON object".into()))?;
                 supplied = Some(text.parse::<bdp_protocol::rc811::Metadata>().map_err(Refusal)?);
             }
+            Some("--rc811") => return Err(Refusal("unknown option --rc811".into()).into()),
             Some("--output-mode") => return Err(Refusal("use --output-format instead of --output-mode".into()).into()),
             Some("--output-format") if format_seen => return Err(Refusal("duplicate --output-format".into()).into()),
             Some("--output-format") => format_seen = true,

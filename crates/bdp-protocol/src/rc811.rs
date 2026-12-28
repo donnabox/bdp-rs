@@ -701,7 +701,8 @@ async fn execute(
         media
     };
     let markdown = media == ReadMedia::Markdown;
-    let page = media == ReadMedia::Page || (markdown && matches!(read, Read::List { .. }));
+    let page = media == ReadMedia::Page
+        || (markdown && matches!(read, Read::List { .. } | Read::ListPage(_)));
     let answer = target_get(&http, url, &doc, fields, media).await?;
     if answer.status == 200 {
         let value = if markdown {

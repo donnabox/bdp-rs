@@ -1,4 +1,4 @@
-"""Run with the bdp executable as argv[1] and PG17 commands on PATH."""
+"""Run with the rehearsal example as argv[1] and PG17 commands on PATH."""
 import http.client
 import json
 import os
