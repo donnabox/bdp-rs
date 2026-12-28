@@ -156,6 +156,91 @@ pub(super) fn front(value: &impl serde::Serialize, body: &str) -> Answer {
     ))
 }
 
+// Render only the fields of this listener's own authorized document.
+// Intrinsic ceilings never describe installed operations behind Call.
+pub(super) fn capabilities(doc: &serde_json::Value) -> Answer {
+    front(doc, &summary(doc))
+}
+
+fn summary(doc: &serde_json::Value) -> String {
+    let scope = &doc["scope"];
+    let storage = scope["storageClasses"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(serde_json::Value::as_str)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut text = format!(
+        "# Capabilities\n\nStorage {storage}, {} revisions, {} IDs, provenance {}.\n\n",
+        scope["revisionModel"].as_str().unwrap(),
+        scope["idModel"].as_str().unwrap(),
+        scope["provenance"],
+    );
+    for (key, label) in [
+        ("show", "Show"),
+        ("list", "List"),
+        ("revisions", "Revisions"),
+        ("changes", "Changes"),
+        ("types", "Types"),
+        ("operations", "Operations"),
+        ("call", "Call"),
+        ("export", "Export"),
+        ("import", "Import"),
+    ] {
+        let Some(offer) = doc["intrinsics"].get(key) else {
+            continue;
+        };
+        let mut details = Vec::new();
+        for (field, name) in [
+            ("maxLimit", "limit up to"),
+            ("sse", "SSE"),
+            ("tracing", "tracing"),
+            ("history", "history"),
+            ("continuation", "continuation"),
+            ("atomic", "atomic"),
+            ("maxBytes", "maximum bytes"),
+        ] {
+            if let Some(value) = offer.get(field) {
+                details.push(format!("{name} {value}"));
+            }
+        }
+        text.push_str(&format!("- {label}"));
+        if !details.is_empty() {
+            text.push_str(&format!(" ({})", details.join(", ")));
+        }
+        text.push('\n');
+    }
+    if let Some(pages) = doc.get("pages") {
+        text.push_str("- Pages");
+        if let Some(max) = pages.get("maxPageSize") {
+            text.push_str(&format!(" (up to {max} items)"));
+        }
+        if let Some(seconds) = pages.get("minLifetimeSeconds") {
+            text.push_str(&format!(" (links valid for at least {seconds} seconds)"));
+        }
+        text.push('\n');
+    }
+    text
+}
+
+#[test]
+fn summary_keeps_false_and_only_declared_bounds() {
+    let doc = json!({
+        "scope":{"storageClasses":["durable"],"revisionModel":"unversioned","idModel":"reusable","provenance":false},
+        "intrinsics":{"list":{"maxLimit":7},"revisions":{},"changes":{"sse":false},"call":{}},
+        "pages":{"minLifetimeSeconds":20}
+    });
+    assert_eq!(
+        summary(&doc),
+        concat!(
+            "# Capabilities\n\nStorage durable, unversioned revisions, reusable IDs, provenance false.\n\n",
+            "- List (limit up to 7)\n- Revisions\n- Changes (SSE false)\n- Call\n",
+            "- Pages (links valid for at least 20 seconds)\n"
+        )
+    );
+}
+
 // Keep stored numbers as JSON tokens. Only the outer record is reshaped.
 type Fields<'a> = BTreeMap<String, &'a RawValue>;
 pub(super) fn show(text: &str) -> Result<Answer, Answer> {

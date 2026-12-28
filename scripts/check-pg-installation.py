@@ -119,20 +119,21 @@ def exercise(root, mount):
         finally:
             client.close()
 
+    def read(url, accept):
+        base = f'http://{addr}{mount}/'
+        assert url.startswith(base)
+        client = HTTPConnection(addr, timeout=5)
+        try:
+            client.request('GET', url[len('http://' + addr):],
+                           headers={'Accept': accept, 'BDP-Version': wire})
+            response = client.getresponse()
+            assert response.status == 200 and response.headers['BDP-Version'] == wire
+            return response.read().decode()
+        finally:
+            client.close()
+
     def inventory(name, rows):
         base = f'http://{addr}{mount}/'
-
-        def read(url, accept):
-            assert url.startswith(base)
-            client = HTTPConnection(addr, timeout=5)
-            try:
-                client.request('GET', url[len('http://' + addr):],
-                               headers={'Accept': accept, 'BDP-Version': wire})
-                response = client.getresponse()
-                assert response.status == 200 and response.headers['BDP-Version'] == wire
-                return response.read().decode()
-            finally:
-                client.close()
 
         def markdown(url):
             text = read(url, 'text/markdown')
@@ -270,7 +271,16 @@ def exercise(root, mount):
 
     with server(cfg) as addr:
         before = protected()
-        assert query('-/capabilities')['intrinsics']['call'] == {}
+        caps = query('-/capabilities')
+        assert caps['intrinsics']['call'] == {}
+        text = read(f'http://{addr}{mount}/-/capabilities', 'text/markdown')
+        front, prose = text.split('\n---\n', 1)
+        assert front.startswith('---\n') and json.loads(front[4:]) == caps
+        assert '- Call\n' in prose and '- Import' in prose
+        assert 'history false' in prose and 'atomic true' in prose
+        assert f"maximum bytes {caps['intrinsics']['import']['maxBytes']}" in prose
+        assert f"up to {caps['pages']['maxPageSize']} items" in prose
+        assert f"at least {caps['pages']['minLifetimeSeconds']} seconds" in prose
         for name, kinds in [('types', ('BeadType', 'RelationshipType')), ('operations', ('Operation',))]:
             rows = query('-/' + name)
             assert len(rows) == len({r['id']['id'] for r in rows})

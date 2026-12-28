@@ -103,6 +103,18 @@ def exercise(root):
                             vary(response.headers)
                             body = json.load(response)
                             if suffix == 'capabilities':
+                                with http.open(Request(url + '-/capabilities', headers={
+                                        **headers, 'Accept': 'text/markdown'}), timeout=5) as md:
+                                    vary(md.headers)
+                                    assert md.headers.get_content_type() == 'text/markdown'
+                                    assert md.headers.get_all('BDP-Version') == [WIRE]
+                                    front, prose = md.read().decode().split('\n---\n', 1)
+                                    assert front.startswith('---\n') and json.loads(front[4:]) == body
+                                    assert prose.startswith('# Capabilities\n\n')
+                                    assert 'history false' in prose and 'continuation false' in prose
+                                    assert '- List\n' in prose and '- Revisions\n' in prose
+                                    assert '- Import' not in prose and '- Call' not in prose
+                                    assert 'SSE true' in prose and 'provenance true' in prose
                                 assert 'list' in body['intrinsics'] and 'call' not in body['intrinsics']
                             else:
                                 assert body == []
