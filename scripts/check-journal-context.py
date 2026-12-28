@@ -51,6 +51,8 @@ class Handler(BaseHTTPRequestHandler):
             link = {
                 'joined': other_link + ', ' + successor,
                 'title': f'<{dest}{NEXT}>; title="a; rel=alternate"; rel="next"',
+                'anchor': successor + '; anchor="/elsewhere/"',
+                'escape': f'<{dest}{NEXT}>; rel=n\\ext',
                 'multiple': successor + ', ' + successor,
                 'ambiguous': successor + '; rel=alternate',
                 'broken': successor + '; title="unfinished',
@@ -121,7 +123,7 @@ for mount in ('/', '/v-bdp/'):
             print(mount, bad, got.returncode, trace)
             assert got.returncode == 5 and not got.stdout and trace == ['', '-/capabilities', FIRST]
             for lines in (False, True):
-                for bad in ('joined', 'title', 'multiple', 'ambiguous', 'broken', 'foreign', 'split'):
+                for bad in ('joined', 'title', 'anchor', 'escape', 'multiple', 'ambiguous', 'broken', 'foreign', 'split'):
                     trace.clear()
                     fmt = ['--output-format', 'jsonl'] if lines else []
                     got = run('revisions', 'a', '--limit', '1', *meta, *fmt)

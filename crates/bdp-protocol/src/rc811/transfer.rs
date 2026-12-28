@@ -96,6 +96,7 @@ pub(super) fn next_link(field: &str) -> Result<Option<&str>, &'static str> {
             return Err("invalid Link");
         };
         let mut relation = None;
+        let mut anchored = false;
         rest = params.trim_start();
         while let Some(param) = rest.strip_prefix(';') {
             // Delimiters inside a quoted title do not start another parameter
@@ -122,26 +123,43 @@ pub(super) fn next_link(field: &str) -> Result<Option<&str>, &'static str> {
             let (attr, tail) = param.split_at(end);
             rest = tail.trim_start();
             let (key, value) = attr.split_once('=').unwrap_or((attr, ""));
+            anchored |= key.trim().eq_ignore_ascii_case("anchor");
             if key.trim().eq_ignore_ascii_case("rel") {
                 let value = value.trim();
                 let value = if let Some(quoted) = value.strip_prefix('"') {
-                    quoted.strip_suffix('"').ok_or("invalid quoted relation")?
+                    let mut chars = quoted
+                        .strip_suffix('"')
+                        .ok_or("invalid quoted relation")?
+                        .chars();
+                    let mut decoded = String::new();
+                    while let Some(c) = chars.next() {
+                        match c {
+                            '\\' => decoded.push(chars.next().ok_or("unfinished quoted pair")?),
+                            '"' => return Err("invalid quoted relation"),
+                            c => decoded.push(c),
+                        }
+                    }
+                    decoded
                 } else {
-                    value
+                    if value.contains('\\') {
+                        return Err("invalid unquoted relation");
+                    }
+                    value.to_owned()
                 };
                 if relation.is_some() || value.trim().is_empty() || value.contains('"') {
                     return Err("ambiguous Link relation");
                 }
                 relation = Some(
                     value
-                        .replace('\\', "")
                         .split_ascii_whitespace()
                         .any(|s| s.eq_ignore_ascii_case("next")),
                 );
             }
         }
-        if relation.ok_or("missing Link relation")? && successor.replace(reference).is_some() {
-            return Err("multiple next links");
+        if relation.ok_or("missing Link relation")?
+            && (anchored || successor.replace(reference).is_some())
+        {
+            return Err("ambiguous next link");
         }
         if rest.is_empty() {
             return Ok(successor);
