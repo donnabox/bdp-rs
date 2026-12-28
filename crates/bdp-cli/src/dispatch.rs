@@ -104,7 +104,12 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
     if supplied.is_some_and(|metadata| !metadata.is_empty()) {
         return Err(Refusal("projected route cannot carry request metadata".into()).into());
     }
-    let target = resolve_target(&scope, &store)?;
+    let Some(target) = resolve_target(&scope, &store)? else {
+        if !surface && words.is_empty() {
+            return client(raw);
+        }
+        anyhow::bail!(NEED_TARGET);
+    };
     if surface && !target.starts_with("remote:") {
         let namespace = if reflected { "reflected" } else { "asdesired" };
         return Err(Refusal(format!("{namespace} requires an HTTP scope with reflection")).into());
@@ -113,10 +118,6 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
         return client(raw);
     }
     let root = words.is_empty() || matches!(words.as_slice(), [w] if matches!(w.as_str(), "help" | "-h" | "--help"));
-    if !surface && root && scope.is_none() && store.is_none() && read_connection()?.is_none()
-        && std::env::var("BDP_SCOPE").unwrap_or_default().trim().is_empty() {
-        return client(raw);
-    }
     let mode = <OutputMode as clap::ValueEnum>::from_str(output.as_deref().unwrap_or("markdown"), false)
         .map_err(|_| bdp_cli::project::Refusal("--output-format expects markdown, json or jsonl".into()))?;
     let Backend::Remote(mut remote) = open_store(&target).await? else { unreachable!() };

@@ -4,6 +4,15 @@ use anyhow::Context;
 use bdp_protocol::rc811::{Discovery, Index, IndexMedia, discover_with_metadata};
 use std::{fs, io::Write, path::Path};
 
+pub(super) fn remote_url(store: &str) -> Option<String> {
+    let host = store.strip_prefix("rust:").unwrap_or(store).strip_prefix("remote:")?;
+    Some(if host.contains("://") {
+        host.to_owned()
+    } else {
+        format!("http://{host}")
+    })
+}
+
 /// Local targets and positively identified legacy services continue through
 /// open_store. Neither a refusal nor an invalid response can reach that path.
 pub(super) async fn current(
@@ -11,20 +20,11 @@ pub(super) async fn current(
     index: Option<(Index, IndexMedia)>,
     metadata: &bdp_protocol::rc811::Metadata,
 ) -> Result<Option<Vec<u8>>> {
-    let Some(host) = store
-        .strip_prefix("rust:")
-        .unwrap_or(store)
-        .strip_prefix("remote:")
-    else {
+    let Some(base) = remote_url(store) else {
         if !metadata.is_empty() {
             return Err(bdp_cli::project::Refusal("local store cannot carry request metadata".into()).into());
         }
         return Ok(None);
-    };
-    let base = if host.contains("://") {
-        host.to_owned()
-    } else {
-        format!("http://{host}")
     };
     match discover_with_metadata(&base, index, metadata).await.map_err(anyhow::Error::msg)? {
         Discovery::InvalidMetadata(e) => Err(bdp_cli::project::Refusal(e).into()),

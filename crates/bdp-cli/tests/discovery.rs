@@ -193,7 +193,12 @@ async fn ordinary_discovery() {
                 0o600
             );
         }
-        check("good", &["connect"], None, 0, vec![]);
+        for env in [None, Some(alt.as_str())] {
+            assert_eq!(
+                check("good", &["connect"], env, 0, vec![]),
+                format!("{base}\n").as_bytes()
+            );
+        }
         for (args, env, m) in [
             (vec!["scope"], None, mount),
             (
@@ -314,6 +319,25 @@ async fn ordinary_discovery() {
             vec![other.into(), format!("{other}sys/capabilities")],
         );
         check("good", &["connect", "--clear"], None, 0, vec![]);
+        for argv in [
+            &["scope"][..],
+            &["types"],
+            &["operations"],
+            &["show", "a"],
+            &["list"],
+            &["delete", "a"],
+            &["call", "action"],
+            &["export"],
+        ] {
+            let missing = run(&home, argv, None);
+            assert_eq!(missing.status.code(), Some(5), "{argv:?}");
+            assert!(missing.stdout.is_empty());
+            assert!(
+                String::from_utf8_lossy(&missing.stderr).contains("bdp connect"),
+                "{argv:?}"
+            );
+        }
+        assert!(!file.exists());
         fs::create_dir(&file).unwrap();
         check("good", &["connect", &base], None, 5, pair(mount));
         assert_eq!(fs::read_dir(&home).unwrap().count(), 1);
