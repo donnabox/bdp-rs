@@ -602,8 +602,10 @@ async fn main() -> std::process::ExitCode {
 
 async fn run() -> Result<()> {
     let Some(cli) = dispatch::parse().await? else { return Ok(()) };
-    if cli.output_mode == Some(OutputMode::Page) && !matches!(cli.cmd, Cmd::Types | Cmd::Operations) {
-        return Err(bdp_cli::project::Refusal("Page requires a supported collection".into()).into());
+    if !matches!(cli.cmd, Cmd::Call { .. }) &&
+        (cli.output_mode == Some(OutputMode::Sse) ||
+         cli.output_mode == Some(OutputMode::Page) && !matches!(cli.cmd, Cmd::Types | Cmd::Operations)) {
+        return Err(bdp_cli::project::Refusal("format requires a supported collection".into()).into());
     }
     // `connect` must NOT open a store first: it decides what the target IS, and `--show`/`--clear`
     // have to work even when the remembered scope is unreachable.
@@ -670,14 +672,22 @@ async fn run() -> Result<()> {
                         return Err(Refusal("unsupported Call context".into()).into());
                     }
                     let format = match cli.output_mode {
+                        Some(OutputMode::Page) => "page",
+                        Some(OutputMode::Sse) => "sse",
                         Some(OutputMode::Markdown) => "markdown",
                         Some(OutputMode::Jsonl) => "jsonl",
                         _ => "json",
                     };
+                    if matches!(format, "page" | "sse" | "jsonl") && !selected.is_list() {
+                        return Err(Refusal("format requires a List target".into()).into());
+                    }
                     let answer = selected.call(&raw, format).await.map_err(anyhow::Error::msg)?;
                     return current::emit(answer, format == "markdown");
                 }
             }
+        }
+        if matches!(cli.output_mode, Some(OutputMode::Page | OutputMode::Sse)) {
+            return Err(bdp_cli::project::Refusal("format unavailable on a legacy Call".into()).into());
         }
         if !metadata.is_empty() {
             return Err(bdp_cli::project::Refusal("legacy Call cannot carry request metadata".into()).into());
@@ -1719,6 +1729,7 @@ enum OutputMode {
     Json,
     Jsonl,
     Page,
+    Sse,
     #[value(hide = true)]
     Raw,
 }
@@ -1727,7 +1738,7 @@ impl OutputMode {
     fn format(self) -> Result<bdp_protocol::client::OutputFormat> {
         use bdp_protocol::client::OutputFormat;
         Ok(match self {
-            Self::Page => return Err(bdp_cli::project::Refusal("Page unavailable for legacy output".into()).into()),
+            Self::Page | Self::Sse => return Err(bdp_cli::project::Refusal("format unavailable for legacy output".into()).into()),
             Self::Markdown => OutputFormat::Markdown,
             Self::Json | Self::Raw => OutputFormat::Json,
             Self::Jsonl => OutputFormat::Jsonl,
@@ -1991,7 +2002,7 @@ fn print_read(v: &serde_json::Value, mode: OutputMode) -> Result<()> {
                 .context("JSONL requires a collection")?;
             items.iter().try_for_each(|row| writeln!(out, "{row}"))
         }
-        OutputMode::Page => return Err(bdp_cli::project::Refusal("Page requires original response bytes".into()).into()),
+        OutputMode::Page | OutputMode::Sse => return Err(bdp_cli::project::Refusal("format requires original response bytes".into()).into()),
         OutputMode::Json => writeln!(out, "{}", render_json(v, 0, false)),
         OutputMode::Raw => writeln!(out, "{}", render_json(v, 0, true)),
         OutputMode::Markdown => {

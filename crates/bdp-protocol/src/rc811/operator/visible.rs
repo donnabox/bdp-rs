@@ -229,6 +229,14 @@ pub struct Addressed {
 }
 
 impl Addressed {
+    /// Decide from the resolved member identity, never the literal path spelling.
+    pub fn is_list(&self) -> bool {
+        matches!(
+            self.map.ordinary(&self.address),
+            Ok(crate::rc811::binding::Member::List)
+        )
+    }
+
     pub fn caller(
         &mut self,
         values: &crate::rc811::Metadata,

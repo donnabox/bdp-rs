@@ -147,8 +147,8 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
     }
     let root = words.is_empty() || matches!(words.as_slice(), [w] if matches!(w.as_str(), "help" | "-h" | "--help"));
     let mode = <OutputMode as clap::ValueEnum>::from_str(output.as_deref().unwrap_or("markdown"), false)
-        .map_err(|_| bdp_cli::project::Refusal("--output-format expects markdown, json or jsonl".into()))?;
-    if mode == OutputMode::Page { return Err(Refusal("Page unavailable for legacy output".into()).into()); }
+        .map_err(|_| bdp_cli::project::Refusal("--output-format expects markdown, json, jsonl, page or sse where supported".into()))?;
+    if matches!(mode, OutputMode::Page | OutputMode::Sse) { return Err(Refusal("format unavailable for legacy output".into()).into()); }
     let Backend::Remote(mut remote) = open_store(&target).await? else { unreachable!() };
     // Reflection can itself settle before the catalog parses the JSON flag.
     let discovery_mode = if output.is_none() && words.iter().take_while(|w| *w != "--").any(|w| w == "--json") {
