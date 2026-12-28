@@ -5,7 +5,7 @@ use crate::rc811::{
     Answer, Discovery, Index, IndexMedia, discover, endpoint, get, transfer, whole,
 };
 
-fn rows(answer: Answer) -> Result<Vec<Value>, String> {
+pub(super) fn rows(answer: Answer) -> Result<Vec<Value>, String> {
     if answer.status != 200 {
         return Err(format!("inventory refused: HTTP {}", answer.status));
     }
@@ -38,12 +38,31 @@ impl Operator {
                 .read(&http, &base, IndexMedia::Json, caps)
                 .await?,
         )?;
+        match Self::complete(&http, &base, caps, types, operations).await? {
+            Selection::Absent => Ok(None),
+            Selection::Installed(bound) => Ok(Some(*bound)),
+            Selection::Refused(a) => Err(format!("installation refused: HTTP {}", a.status)),
+            Selection::Legacy => Err("expected current scope".into()),
+        }
+    }
+
+    pub(super) async fn complete(
+        http: &reqwest::Client,
+        base: &url::Url,
+        caps: &Value,
+        types: Vec<Value>,
+        operations: Vec<Value>,
+    ) -> Result<Selection, String> {
         let mut packages = vec![];
         for kind in ["Package", "PackageDefinition"] {
             let mut url = base.join("-/list").map_err(|e| e.to_string())?;
             url.set_query(Some(&format!("includeSystem=true&type={kind}")));
-            for row in rows(get(&http, url, false).await?)? {
-                if !whole(&base, caps, &row)
+            let reply = get(http, url, false).await?;
+            if reply.status != 200 {
+                return Ok(Selection::Refused(reply));
+            }
+            for row in rows(reply)? {
+                if !whole(base, caps, &row)
                     || row["type"] != kind
                     || !row["body"].is_object()
                     || row["retired"] == true
@@ -54,7 +73,7 @@ impl Operator {
             }
         }
         if types.is_empty() && operations.is_empty() && packages.is_empty() {
-            return Ok(None);
+            return Ok(Selection::Absent);
         }
         if caps["scope"]["revisionModel"] != "versioned" {
             return Err("versioned installation required".into());
@@ -64,10 +83,10 @@ impl Operator {
             .inline_types
             .as_ref()
             .ok_or("missing type templates")?;
-        if let Some(refusal) = bound.verify_points(&http, &base, descriptors, None).await? {
-            return Err(format!("point refused: HTTP {}", refusal.status));
+        if let Some(refusal) = bound.verify_points(http, base, descriptors, None).await? {
+            return Ok(Selection::Refused(refusal));
         }
-        Ok(Some(bound))
+        Ok(Selection::Installed(Box::new(bound)))
     }
 }
 
