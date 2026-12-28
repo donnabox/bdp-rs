@@ -13,7 +13,7 @@ import subprocess
 import sys
 import tempfile
 from threading import Thread
-from urllib.parse import quote
+from urllib.parse import quote, unquote, urlsplit
 
 binary, catalog = sys.argv[1:]
 rows = json.loads(Path(catalog).read_bytes())
@@ -38,6 +38,10 @@ prefix = ['', '-/capabilities', ops, types, packages, packages + 'Definition']
 caps = dict(scope=dict(revisionModel='versioned', idModel='permanent',
                        storageClasses=['durable'], provenance=True),
             intrinsics=dict(show={}, list={}, types={}, operations={}, call={}))
+
+
+def requested(segment):
+    return any(segment in map(unquote, urlsplit(path).path.split('/')) for path in gets)
 
 
 def point(key):
@@ -142,7 +146,7 @@ for mount in ('/', '/v-bdp/'):
                         assert walk.index(key) < walk.index(point(key))
                 else:
                     assert result.returncode == (1 if case == 'duplicate' else 5), result.stderr
-                    assert not posts and not result.stdout and 'untrusted' not in gets
+                    assert not posts and not result.stdout and not requested('untrusted')
                     if case in ('duplicate', 'substitute'):
                         assert gets == prefix
                     else:
@@ -154,7 +158,7 @@ for mount in ('/', '/v-bdp/'):
                 show = case == 'core-show' or case.startswith('show-')
                 result = run('core', 'show', 'a@r') if show else run('core', 'list')
                 print(mount, case, result.returncode, len(gets), len(posts), flush=True)
-                assert 'a' not in gets and '-/list' not in gets and 'untrusted' not in gets
+                assert 'a' not in gets and '-/list' not in gets and not requested('untrusted')
                 if case.startswith('core-'):
                     assert result.returncode == 0, result.stderr
                     address = core['members']['show']['id'] if show else member
@@ -185,7 +189,7 @@ for mount in ('/', '/v-bdp/'):
                     assert gets[:8] == prefix + [types, ops]
                     assert Counter(gets[8:]) == Counter(list(family) + list(map(point, family)))
                 else:
-                    assert not posts and not result.stdout and 'untrusted' not in gets
+                    assert not posts and not result.stdout and not requested('untrusted')
                     if code == 1:
                         assert not gets
             bead = next(row['body'] for row in rows.values()

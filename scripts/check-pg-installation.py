@@ -159,6 +159,12 @@ def exercise(root, mount):
         for args in [('show', key, '--target', old), ('show', key, 'bad@'),
                      ('list', '--include-system', '--include-system')]:
             assert not run(*args, exit_code=1)
+        # Explicit literal Call uses the original operand and wire object.
+        show = ('call', 'sys/packages/core/show', '--arg-json', 'target=' + json.dumps(created['id']))
+        result = json.loads(run(*show))
+        assert result['callId'] and result['cause'] and result['outcome']['value'] == created
+        assert not run(*show, '--arg', 'target=ignored', exit_code=1)
+        assert state() == stable
         # limit controls the history window, not the total walk.
         walk = json.loads(run('revisions', key, '--limit', '1'))
         assert walk == [created, live]

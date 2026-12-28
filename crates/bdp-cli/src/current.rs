@@ -361,7 +361,7 @@ pub(super) fn arguments(text: &[String], json: &[String]) -> Result<String, Stri
             let (name, value) = input.split_once('=').ok_or("expected name=value")?;
             let raw = if typed {
                 serde_json::from_str::<&serde_json::value::RawValue>(value)
-                    .map_err(|_| "invalid --arg-json")?
+                    .map_err(|_| "--arg-json value is not JSON")?
                     .get()
                     .to_owned()
             } else {
