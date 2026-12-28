@@ -364,7 +364,7 @@ impl Local {
                     capabilities["intrinsics"]["changes"]["tracing"] = json!(true);
                 }
                 if format == Format::Markdown {
-                    return Ok(self.linked(media::front(&capabilities, "")));
+                    return Ok(self.linked(media::capabilities(&capabilities)));
                 }
                 return Ok(self.linked(json(capabilities.to_string())));
             }
