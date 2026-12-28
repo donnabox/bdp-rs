@@ -108,10 +108,12 @@ def exercise(root):
                                 assert body == []
                     for suffix in ('', '-/capabilities', '-/types', '-/operations'):
                         version_refusals(addr, mount + '/' + suffix)
-                    for command in (['connect', url], ['scope'], ['types'], ['operations']):
+                    for command in (['connect', url], ['scope'], ['types'], ['operations'], ['list']):
                         out = sp.check_output([BDP, *command], env=env, timeout=10)
-                        if command[0] in ('types', 'operations'):
+                        if command[0] in ('types', 'operations', 'list'):
                             assert json.loads(out) == []
+                    absent = sp.run([BDP, 'show', 'absent'], env=env, timeout=10, capture_output=True)
+                    assert absent.returncode == 4 and json.loads(absent.stdout)['code'] == 'resource-not-found'
         finally:
             if proc.poll() is None:
                 proc.terminate()

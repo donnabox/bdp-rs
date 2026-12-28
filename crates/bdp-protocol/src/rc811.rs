@@ -440,6 +440,19 @@ async fn read_as(scope: &str, read: Read, markdown: bool) -> Result<Answer, Stri
         return Ok(caps);
     }
     let doc = capabilities(&caps)?;
+    if matches!(read, Read::Scope) {
+        return scope_pair(&root, &caps);
+    }
+    execute(base, http, doc, read, markdown).await
+}
+
+async fn execute(
+    base: Url,
+    http: reqwest::Client,
+    doc: Value,
+    read: Read,
+    markdown: bool,
+) -> Result<Answer, String> {
     let (url, page) = match &read {
         Read::Backup(catalog, plan) => return plan.send(catalog, &http, &base, &doc).await,
         Read::Import(upload) => return upload.send(&http, &base, &doc).await,
@@ -474,7 +487,7 @@ async fn read_as(scope: &str, read: Read, markdown: bool) -> Result<Answer, Stri
             )
             .await;
         }
-        Read::Scope => return scope_pair(&root, &caps),
+        Read::Scope => return Err("scope already resolved".into()),
         Read::Revisions(id) => {
             if !doc["intrinsics"]["revisions"].is_object() {
                 return Err("history unavailable".into());

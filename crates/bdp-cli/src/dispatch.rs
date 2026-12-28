@@ -110,6 +110,13 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
         }
         anyhow::bail!(NEED_TARGET);
     };
+    if !surface && matches!(words.first().map(String::as_str), Some("show" | "list")) {
+        if let Some(base) = discovery::remote_url(&target) {
+            if current::run(&base, &words, output.as_deref(), principal.is_some()).await? {
+                return Ok(None);
+            }
+        }
+    }
     if surface && !target.starts_with("remote:") {
         let namespace = if reflected { "reflected" } else { "asdesired" };
         return Err(Refusal(format!("{namespace} requires an HTTP scope with reflection")).into());
