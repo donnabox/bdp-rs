@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 from threading import Thread
+from urllib.parse import quote
 
 VERSION = '0.2.3-rc.8.1.1'
 SCALAR = dict(kind='scalar', of='bool')
@@ -18,8 +19,6 @@ CAPS = dict(scope=dict(revisionModel='versioned', idModel='permanent',
 ROW = dict(id=dict(id='a', rev='r'), type='Note', body={'count': 1})
 EVENT = dict(kind='created', subject=ROW['id'], representation=ROW, transaction='tx',
              lastInTransaction=True, epoch='one', ordinal=3, at='2026-01-02T00:00:00Z')
-FIRST = 'a/-/revisions?limit=1'
-NEXT = 'a/-/revisions?after=r&limit=1'
 FEED = '-/changes?limit=1'
 
 
@@ -58,12 +57,14 @@ class Handler(BaseHTTPRequestHandler):
                 'broken': successor + '; title="unfinished',
                 'foreign': other_link + ', <https://example.invalid/' + NEXT + '>; rel=next',
             }.get(bad, successor)
+            if bad == 'spelling':
+                link = f'<{href}>; rel="next"'
             self.send_header('Link', link)
             if bad == 'split':
                 self.send_header('Link', successor)
             value = [ROW]
         elif path == NEXT:
-            value = [dict(ROW, id=dict(id='a', rev='s'))]
+            value = [dict(ROW, id=dict(ROW['id'], rev='s'))]
         else:
             assert path == FEED
             self.send_header('BDP-Change-Epoch', 'one')
@@ -95,8 +96,36 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
 
+def spelling_cases(origin):
+    query = '?after=r%2B1&limit=1'
+    suffix = '/-/revisions'
+    for resource, spelling, valid in [
+        ('a+b', 'a%2Bb', True), ('a+b', 'a+b', True), ('a+b', 'a%2bb', True), ('a+b', '%61+b', True),
+        ('a b', 'a%20b', True), ('a%2Bb', 'a%252Bb', True), ('a/b', '%61/b', True),
+        ('a+b', 'a%20b', False), ('a b', 'a+b', False), ('a+b', 'a%252Bb', False),
+        ('a%2Bb', 'a%2Bb', False), ('a/b', 'a%2Fb', False),
+        ('a+b', 'x/../a+b', False), ('a+b', '%2e/a+b', False),
+        ('a+b', 'x/%2E%2e/a+b', False), ('a+b', 'a%zzb', False),
+    ]:
+        yield resource, origin + mount + spelling + suffix + query, valid
+    for link in [
+        '/wrong/a+b' + suffix + query, mount + 'a+b/-/%72evisions' + query,
+        mount + 'a+b' + suffix + '?after=r&limit=2',
+        mount + 'a+b' + suffix + '?after=r',
+        mount + 'a+b' + suffix + '?after=r&limit=1&after=s',
+        mount + 'a+b' + suffix + '?after=r&limit=1&other=x',
+        mount + 'a+b' + suffix + query + '#fragment',
+        origin.replace('http://', 'http://user@') + mount + 'a+b' + suffix + query,
+        origin.replace('http:', 'https:') + mount + 'a+b' + suffix + query,
+    ]:
+        yield 'a+b', link, False
+
+
+all_failures = []
 for mount in ('/', '/v-bdp/'):
     with HTTPServer(('127.0.0.1', 0), Handler) as server, tempfile.TemporaryDirectory() as home:
+        FIRST, NEXT = 'a/-/revisions?limit=1', 'a/-/revisions?after=r&limit=1'
+        ROW['id']['id'] = 'a'
         thread = Thread(target=server.serve_forever)
         thread.start()
         trace, bad, follow, lines = [], False, False, False
@@ -148,6 +177,38 @@ for mount in ('/', '/v-bdp/'):
                 assert got.returncode == (5 if bad else 0), got.stderr
                 assert got.stdout == (b'' if bad else expected)
                 assert trace == ['', '-/capabilities', FIRST] + ([] if bad == 'drift' else [NEXT])
+            origin = f'http://127.0.0.1:{server.server_port}'
+            bad = 'spelling'
+            for resource, href, valid in spelling_cases(origin):
+                ROW['id']['id'] = resource
+                FIRST = quote(resource) + '/-/revisions?limit=1'
+                NEXT = href.removeprefix(origin + mount)
+                for lines in (False, True):
+                    trace.clear()
+                    fmt = 'jsonl' if lines else 'json'
+                    got = run('revisions', resource, '--limit', '1', *meta, '--output-format', fmt)
+                    print(mount, origin, resource, href, fmt, got.returncode, trace, flush=True)
+                    expected = ['', '-/capabilities', FIRST] + ([NEXT] if valid else [])
+                    if got.returncode != (0 if valid else 5) or trace != expected:
+                        all_failures.append((mount, resource, href, fmt, got.returncode, trace.copy()))
+                    elif valid:
+                        rows = [json.loads(row) for row in got.stdout.splitlines()] if lines else json.loads(got.stdout)
+                        assert [row['id'] for row in rows] == [dict(id=resource, rev=r) for r in ('r', 's')]
+                    else:
+                        assert not got.stdout
+            # The same opaque cursor cannot be replayed under another spelling.
+            ROW['id']['id'] = 'a+b'
+            FIRST = 'a%2Bb/-/revisions?limit=1&after=r%2B1'
+            NEXT = 'a+b/-/revisions?after=r+1&limit=1'
+            href = origin + mount + NEXT
+            for lines in (False, True):
+                trace.clear()
+                got = run('revisions', 'a+b', '--limit', '1', '--after', 'r+1', *meta,
+                          '--output-format', 'jsonl' if lines else 'json')
+                print(mount, origin, 'cycle', lines, got.returncode, trace, flush=True)
+                assert got.returncode == 5 and not got.stdout and trace == ['', '-/capabilities', FIRST]
         finally:
             server.shutdown()
             thread.join()
+
+assert not all_failures, all_failures
