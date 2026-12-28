@@ -140,6 +140,17 @@ def exercise(root, mount):
         key = live['id']['id']
         old = key + '@' + created['id']['rev']
         assert json.loads(run('show', '--target', old)) == created
+        identity = {'id': created['id'], 'type': created['type']}
+        assert json.loads(run('show', old, '--select', '{"include":[]}')) == identity
+        omitted = json.loads(run('show', old, '--omit', '/body'))
+        assert 'body' not in omitted and omitted['id'] == created['id']
+        selected = json.loads(run('show', old, '--include', '/body', '--omit', '/metadata'))
+        assert selected == dict(identity, body=created['body'])
+        source = run('show', old, '--select', '{"include":[]}', '--output-format', 'markdown')
+        assert b'bodyOmitted' in source and created['id']['rev'].encode() in source
+        for argv in [('list', '--include', '/body'), ('show', old, '--include', 'invalid'),
+                     ('show', old, '--select', '{"omit":[],"omit":[]}')]:
+            assert not run(*argv, exit_code=1)
         rows = run('--output-format', 'json', 'show', old, key, old)
         assert [json.loads(r) for r in rows.splitlines()] == [created, live, created]
         result = json.loads(run('list', '--limit', '1', '--output-format', 'json'))
