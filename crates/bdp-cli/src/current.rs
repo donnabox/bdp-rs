@@ -1,4 +1,5 @@
 //! Ordinary commands after verifying the selected HTTP service.
+mod edits;
 use super::{Faulted, Result, write_bytes};
 use bdp_cli::project::Refusal;
 use bdp_protocol::{
@@ -20,6 +21,10 @@ enum Command {
         #[command(flatten)]
         projection: Projection,
     },
+    /// Create through the verified installed Core operation.
+    Create(edits::Create),
+    /// Apply independent body and metadata edits in one installed Call.
+    Update(edits::Update),
     /// Preview retirement through installed Core. Only --dry-run=false commits.
     Delete {
         #[command(flatten)]
@@ -241,6 +246,20 @@ pub(super) async fn run(
             if let Some(e) = missing {
                 return Err(e);
             }
+        }
+        Command::Update(input) => {
+            let answer = selected
+                .write(&input.arguments()?, format)
+                .await
+                .map_err(anyhow::Error::msg)?;
+            emit(answer, markdown)?;
+        }
+        Command::Create(input) => {
+            let answer = selected
+                .write(&input.arguments()?, format)
+                .await
+                .map_err(anyhow::Error::msg)?;
+            emit(answer, markdown)?;
         }
         Command::Delete {
             guard,
