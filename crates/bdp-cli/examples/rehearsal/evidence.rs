@@ -1,7 +1,10 @@
 //! Application-level receipts for one dedicated local test
 //! listener. No request target, response data or header values are logged.
-use super::*;
+use super::service::local::{Answer, Export, Observer};
+use bdp_protocol::rc811::VERSION;
 use hyper::body::Body as _;
+use hyper::{Request, body::Incoming};
+use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{fs::File, io::Write, path::Path, sync::Mutex};
 
@@ -11,8 +14,6 @@ struct Log {
     run: uuid::Uuid,
 }
 pub(super) struct Sink(Mutex<Log>);
-#[derive(Clone)]
-pub(super) struct Export(pub String, pub usize);
 
 pub(super) fn digest(data: &[u8]) -> String {
     Sha256::digest(data)
@@ -62,7 +63,14 @@ impl Sink {
             run: uuid::Uuid::new_v4(),
         })))
     }
-    pub(super) fn record(&self, step: &str, id: Option<u64>, mut data: serde_json::Value) -> u64 {
+}
+
+impl Observer for Sink {
+    fn export(&self, bytes: &[u8]) -> Export {
+        (digest(bytes), bytes.len())
+    }
+
+    fn record(&self, step: &str, id: Option<u64>, mut data: serde_json::Value) -> u64 {
         let mut log = self.0.lock().unwrap();
         let n = id.unwrap_or_else(|| {
             log.attempt += 1;
@@ -77,14 +85,14 @@ impl Sink {
         }
         n
     }
-    pub(super) fn observe(&self, id: u64, req: &Request<Incoming>, local: &Local) {
+    fn observe(&self, id: u64, req: &Request<Incoming>, mount: &str, authority: &str) {
         let single = |name: &str, expected: &str| {
             let mut all = req.headers().get_all(name).iter();
             all.next().map(|v| v.as_bytes()) == Some(expected.as_bytes()) && all.next().is_none()
         };
         let uri = req.uri();
         let target = uri.path_and_query().map_or("", |s| s.as_str());
-        let export = uri.path() == format!("{}/-/export", local.mount);
+        let export = uri.path() == format!("{}/-/export", mount);
         self.record(
             "request",
             Some(id),
@@ -92,14 +100,14 @@ impl Sink {
                 "target":digest(target.as_bytes()),
                 "origin":uri.authority().is_none()&&uri.scheme().is_none()&&target.starts_with('/'),
                 "get":req.method()==hyper::Method::GET,
-                "host":single("host",&local.authority),
+                "host":single("host",authority),
                 "version":single("bdp-version",VERSION),
                 "accept":single("accept",if export{"application/jsonl"}else{"application/json"}),
                 "empty":req.body().is_end_stream()&&req.body().size_hint().exact()==Some(0)
             }),
         );
     }
-    pub(super) fn prepared(&self, id: u64, answer: &Answer) {
+    fn prepared(&self, id: u64, answer: &Answer) {
         let mut data =
             json!({"status":answer.status().as_u16(),"bytes":answer.body().size_hint().exact()});
         if let Some(e) = answer.extensions().get::<Export>() {

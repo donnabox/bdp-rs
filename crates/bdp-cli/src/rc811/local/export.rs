@@ -40,7 +40,7 @@ impl Local {
         let proof = self
             .evidence
             .as_ref()
-            .map(|_| evidence::Export(evidence::digest(body.as_bytes()), body.len()));
+            .map(|sink| sink.export(body.as_bytes()));
         let mut response = Format::Lines.response(body);
         if let Some(p) = proof {
             response.extensions_mut().insert(p);

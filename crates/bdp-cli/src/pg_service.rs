@@ -200,6 +200,14 @@ pub(super) async fn try_serve(cli: &Cli, target: &str) -> Result<()> {
         );
     }
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    rc811::local::prepared(store, listener, mount, catalog).await?;
+    let base = format!("http://{}{mount}", listener.local_addr()?);
+    let positions = store
+        .retained_positions(&base, bdp_protocol::rc811::VERSION)
+        .await
+        .map_err(|_| anyhow!("missing page domain"))?;
+    rc811::local::listen(
+        store, listener, base, mount, positions, catalog, false, false, None,
+    )
+    .await?;
     anyhow::bail!("listener stopped")
 }
