@@ -3,6 +3,7 @@
 
 mod discovery;
 mod current;
+mod terminal;
 #[cfg(unix)]
 mod pg_service;
 mod dispatch;
@@ -647,7 +648,7 @@ async fn run() -> Result<()> {
         };
         if let Some(mut bytes) = discovery::current(&target, Some((index, media)), metadata).await? {
             if media == IndexMedia::MarkdownPages {
-                return write_bytes(discovery::identity_table(&bytes)?.as_bytes());
+                return write_bytes(terminal::wrap(discovery::identity_table(&bytes)?).as_bytes());
             }
             if matches!(media, IndexMedia::Json | IndexMedia::Page) && !bytes.ends_with(b"\n") {
                 bytes.push(b'\n');

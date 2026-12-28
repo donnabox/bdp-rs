@@ -19,9 +19,10 @@ name = "bdp_cli"
 path = "src/lib.rs"
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1", features = ["fs", "process"] }
+rustix = { version = "1", features = ["fs", "process", "termios"] }
 
 [dependencies]
+unicode-width = "0.2"
 sha2 = "0.11"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 http-body-util = "0.1.5"

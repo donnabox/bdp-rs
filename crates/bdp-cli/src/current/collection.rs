@@ -56,7 +56,7 @@ pub(super) fn table(front: &str) -> Result<String> {
         }
         out.push('\n');
     }
-    Ok(out)
+    Ok(crate::terminal::wrap(out))
 }
 
 #[cfg(test)]
