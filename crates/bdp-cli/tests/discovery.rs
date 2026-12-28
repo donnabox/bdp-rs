@@ -147,10 +147,14 @@ async fn ordinary_discovery() {
                             res.body.extend(b"{");
                         }
                     }
-                    "markdown" => {
+                    "markdown" | "missing-front" => {
                         res.headers.clear();
                         res = res.header("Content-Type", "text/markdown");
-                        res.body = b"# Visible\n".to_vec();
+                        res.body = if mode == "missing-front" {
+                            b"# Visible\n".to_vec()
+                        } else {
+                            format!("---\n{doc}\n---\n# Visible\n").into_bytes()
+                        };
                     }
                     _ => {}
                 }
@@ -217,7 +221,7 @@ async fn ordinary_discovery() {
                             "application/json"
                         }
                         s if s.starts_with("route-") => "application/json;bdp=page",
-                        "markdown" => "text/markdown",
+                        "markdown" | "missing-front" => "text/markdown",
                         "lines" | "cut" | "empty-lines" => "application/jsonl",
                         _ => "application/json",
                     };
@@ -460,8 +464,15 @@ async fn ordinary_discovery() {
                     0,
                     paths.clone()
                 ),
-                b"# Visible\n"
+                [b"---\n".as_slice(), &single, b"---\n# Visible\n"].concat()
             );
+            assert!(check(
+                "missing-front",
+                &[name, "--output-format=markdown"],
+                None,
+                5,
+                paths.clone()
+            ).is_empty());
             for mode in ["wrong", "twice", "index-denied"] {
                 check(
                     mode,
