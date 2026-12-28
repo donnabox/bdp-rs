@@ -147,7 +147,7 @@ of scope it is: an HTTP(S) **service** by URL, or a **local backend** driven in-
 the scheme is the only thing that differs. Resolution order is
 
 ```
---scope <uri>  ›  $BDP_SCOPE  ›  the saved default (bdp connect <uri>)  ›  http://127.0.0.1:8787
+--scope <uri>  ›  $BDP_SCOPE  ›  the saved default (bdp connect <uri>)
 ```
 
 `--store <spelling>` is a **deprecated** alias for the local backends, kept for compatibility; it
@@ -178,9 +178,11 @@ refs come back pinned, and whether a retired id answers `410` or `404`.
 bdp connect https://bdp.example.com               # probe a service, then remember
 bdp connect rust:fs:/tmp/bdp                      # or a local backend
 bdp list --limit 2                                # no --scope needed
-bdp connect --show                                # what am I pointed at?
-bdp connect --clear                               # back to http://127.0.0.1:8787
+bdp connect                                       # display the saved target locally
+bdp connect --clear                               # forget the saved target
 ```
+
+Without a configured destination, client commands that need one ask you to run `bdp connect <url>`.
 
 `connect` **probes before remembering**, so a typo or a non-BDP URL fails once, here, instead of
 failing on every later command with an error that names the store rather than the mistake.
