@@ -14,6 +14,9 @@ pub enum IndexMedia {
     Jsonl,
     Page,
     Markdown,
+    /// Consume the entire bounded Markdown index for local presentation.
+    /// Returns a validated array, never the prose or a partial result.
+    MarkdownPages,
 }
 
 impl Index {
@@ -41,24 +44,6 @@ impl Index {
             Self::Operations => "-/operations",
         };
         let url = base.join(path).map_err(|e| e.to_string())?;
-        let accept = match media {
-            IndexMedia::Json => super::JSON,
-            IndexMedia::Page => super::PAGE,
-            IndexMedia::Jsonl => "application/jsonl",
-            IndexMedia::Markdown => "text/markdown",
-        };
-        let response = http
-            .get(url)
-            .headers(fields)
-            .header("BDP-Version", VERSION)
-            .header("Accept", accept)
-            .send()
-            .await
-            .map_err(|e| e.to_string())?;
-        if response.status() != 200 {
-            return checked(response, false).await;
-        }
-        metadata::reply(caps, response.headers())?;
         let mut ids = HashSet::new();
         let mut check = |row: &Value| {
             let kind = match self {
@@ -77,8 +62,70 @@ impl Index {
             }
             Ok(())
         };
+        let accept = match media {
+            IndexMedia::Json => super::JSON,
+            IndexMedia::Page => super::PAGE,
+            IndexMedia::Jsonl => "application/jsonl",
+            IndexMedia::Markdown => "text/markdown",
+            IndexMedia::MarkdownPages => {
+                let size = caps["pages"]["maxPageSize"]
+                    .as_u64()
+                    .unwrap_or(100)
+                    .clamp(1, 100);
+                let mut url = url;
+                url.set_query(Some(&format!("bdp-page-size={size}")));
+                let mut seen = HashSet::new();
+                let mut rows = Vec::new();
+                loop {
+                    let mut answer = super::target_get(
+                        http,
+                        url,
+                        caps,
+                        fields.clone(),
+                        super::ReadMedia::Markdown,
+                    )
+                    .await?;
+                    if answer.status != 200 {
+                        return Ok(answer);
+                    }
+                    let doc = markdown::value(&answer.bytes, false)?;
+                    let (items, successor) = page_rows(&doc, base, caps)?;
+                    if items.len() as u64 > size {
+                        return Err("oversized index page".into());
+                    }
+                    for row in items {
+                        check(row)?;
+                    }
+                    rows.extend_from_slice(items);
+                    // Empty intermediate pages are legal on either index.
+                    let Some(next) = successor else {
+                        answer.bytes = serde_json::to_vec(&rows).map_err(|e| e.to_string())?;
+                        return Ok(answer);
+                    };
+                    url = next;
+                    if !seen.insert(url.clone()) {
+                        return Err("repeated index continuation".into());
+                    }
+                }
+            }
+        };
+        let response = http
+            .get(url)
+            .headers(fields)
+            .header("BDP-Version", VERSION)
+            .header("Accept", accept)
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+        if response.status() != 200 {
+            return checked(response, false).await;
+        }
+        metadata::reply(caps, response.headers())?;
         match media {
             IndexMedia::Markdown => markdown::receive(response).await,
+            IndexMedia::MarkdownPages => {
+                unreachable!("walk completed before single-response request")
+            }
             IndexMedia::Json | IndexMedia::Page => {
                 let answer = checked(response, media == IndexMedia::Page).await?;
                 if answer.status == 200 {
@@ -87,7 +134,7 @@ impl Index {
                     }
                     let value = answer.json()?;
                     let rows = if media == IndexMedia::Page {
-                        page_rows(&value, base, caps)?
+                        page_rows(&value, base, caps)?.0
                     } else {
                         value.as_array().ok_or("expected index array")?
                     };
@@ -117,7 +164,11 @@ impl Index {
     }
 }
 
-fn page_rows<'a>(value: &'a Value, base: &Url, caps: &Value) -> Result<&'a [Value], String> {
+fn page_rows<'a>(
+    value: &'a Value,
+    base: &Url,
+    caps: &Value,
+) -> Result<(&'a [Value], Option<Url>), String> {
     let items = value["items"].as_array().ok_or("missing index items")?;
     if value
         .as_object()
@@ -128,10 +179,11 @@ fn page_rows<'a>(value: &'a Value, base: &Url, caps: &Value) -> Result<&'a [Valu
     {
         return Err("invalid index page".into());
     }
-    if let Some(next) = value.get("next") {
-        super::continuation(base, next.as_str().ok_or("invalid index next")?)?;
-    }
-    Ok(items)
+    let next = value
+        .get("next")
+        .map(|v| super::continuation(base, v.as_str().ok_or("invalid index next")?))
+        .transpose()?;
+    Ok((items, next))
 }
 
 #[cfg(test)]
@@ -162,9 +214,67 @@ mod tests {
                 json!({"items":[],"next":"https://elsewhere.example.org/-/pages/p"}),
                 json!({"items":[],"next":"https://example.org/other/-/pages/p"}),
                 json!({"items":[],"next":format!("{root}-/pages/")}),
+                json!({"items":[],"next":format!("{next}#fragment")}),
+                json!({"items":[],"next":format!("{next}/extra")}),
+                json!({"items":[],"next":next.replace("://","://me@")}),
             ] {
                 assert!(page_rows(&value, &base, &caps).is_err(), "{value}");
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn empty_markdown_index_page_preserves_target_and_context() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        for mount in ["/", "/v-bdp/"] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let root = format!("http://{}{mount}", listener.local_addr().unwrap());
+            let (base, http) = super::super::endpoint(&root).unwrap();
+            let suffix = "-/pages/a%2Bb?bdp-format=markdown";
+            let descriptor = json!({"id":{"id":"x","rev":"r"},"type":"Operation","body":{}});
+            let expected = json!([descriptor]);
+            let server = tokio::spawn(async move {
+                for (target, page) in [
+                    (
+                        "-/operations?bdp-page-size=2",
+                        json!({"items":[],"next":format!("{root}{suffix}")}),
+                    ),
+                    (suffix, json!({"items":[descriptor]})),
+                ] {
+                    let (stream, _) = listener.accept().await.unwrap();
+                    let mut stream = BufReader::new(stream);
+                    let mut lines = (&mut stream).lines();
+                    assert_eq!(
+                        lines.next_line().await.unwrap().unwrap(),
+                        format!("GET {mount}{target} HTTP/1.1")
+                    );
+                    let mut headers = Vec::new();
+                    while let Some(line) = lines.next_line().await.unwrap() {
+                        if line.is_empty() {
+                            break;
+                        }
+                        headers.push(line.to_ascii_lowercase());
+                    }
+                    for h in [
+                        "accept: text/markdown",
+                        "bdp-request-metadata: {\"app\":false}",
+                        &format!("bdp-version: {VERSION}"),
+                    ] {
+                        assert!(headers.iter().any(|v| v == h));
+                    }
+                    let body = format!("---\n{page}\n---\nignored summary");
+                    stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/markdown\r\nBDP-Version: {VERSION}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+                }
+            });
+            let mut fields = reqwest::header::HeaderMap::new();
+            fields.insert("bdp-request-metadata", r#"{"app":false}"#.parse().unwrap());
+            let caps = json!({"scope":{"revisionModel":"versioned"},"pages":{"maxPageSize":2}});
+            let result = Index::Operations
+                .request(&http, &base, IndexMedia::MarkdownPages, &caps, fields)
+                .await
+                .unwrap();
+            assert_eq!(result.json().unwrap(), expected);
+            server.await.unwrap();
         }
     }
 }
