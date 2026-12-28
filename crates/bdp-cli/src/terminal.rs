@@ -47,6 +47,7 @@ fn layout(text: &str, width: usize) -> String {
 
 #[test]
 fn collection_cells_keep_ids_destinations_and_combining_marks() {
+    assert_eq!(layout("No results.\n", 6), "No res\nults.\n");
     assert_eq!(layout("界e\\u\n", 3), "界e\n\\u\n");
     assert_eq!(layout("abce\u{301}d", 4), "abce\u{301}\nd");
     assert_eq!(layout("abc\txyz\n", 8), "abc\nxyz\n");
