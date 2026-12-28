@@ -11,7 +11,7 @@ struct Items {
     fault: Option<u16>,
 }
 impl Items {
-    fn push(&mut self, raw: &str, failure: Option<bool>) -> Option<()> {
+    fn push(&mut self, caps: &Value, raw: &str, failure: Option<bool>) -> Option<()> {
         if self.ended || !unique_names(raw.as_bytes()) {
             return None;
         }
@@ -26,7 +26,8 @@ impl Items {
         }
         row.as_object_mut()?.remove("$bdp");
         static REPLY: OnceLock<jsonschema::Validator> = OnceLock::new();
-        if !REPLY.get_or_init(|| compile("Reply")).is_valid(&row)
+        if !crate::rc811::metadata::reply_body(caps, raw.as_bytes())
+            || !REPLY.get_or_init(|| compile("Reply")).is_valid(&row)
             || row["callId"] == ""
             || row["cause"] == ""
         {
@@ -48,7 +49,7 @@ impl Items {
         self.ended = true;
         Some(())
     }
-    fn sse(&mut self, text: &str) -> Option<()> {
+    fn sse(&mut self, caps: &Value, text: &str) -> Option<()> {
         let mut data = String::new();
         let mut failure = None;
         let mut open = false;
@@ -59,7 +60,7 @@ impl Items {
             open = !line.is_empty();
             if !open {
                 if !data.is_empty() {
-                    self.push(&data, Some(failure.unwrap_or(false)))?
+                    self.push(caps, &data, Some(failure.unwrap_or(false)))?
                 } else if failure.is_some() {
                     return None;
                 }
@@ -93,17 +94,22 @@ impl Items {
     }
 }
 
-pub(super) fn check(expected: &Expected<'_>, bytes: &[u8], sse: bool) -> Result<Option<u16>, ()> {
+pub(super) fn check(
+    caps: &Value,
+    expected: &Expected<'_>,
+    bytes: &[u8],
+    sse: bool,
+) -> Result<Option<u16>, ()> {
     let text = std::str::from_utf8(bytes).map_err(|_| ())?;
     if !text.is_empty() && !text.ends_with('\n') {
         return Err(());
     }
     let mut items = Items::default();
     if sse {
-        items.sse(text).ok_or(())?;
+        items.sse(caps, text).ok_or(())?;
     } else {
         for line in text.split_terminator('\n') {
-            items.push(line, None).ok_or(())?
+            items.push(caps, line, None).ok_or(())?
         }
     }
     expected

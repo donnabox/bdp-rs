@@ -56,9 +56,9 @@ impl Delivery {
         caps: &Value,
     ) -> bool {
         if self == Self::Json || status != 200 {
-            return expected.accepts(status, headers, bytes);
+            return expected.accepts(caps, status, headers, bytes);
         }
-        if expected.accepts(status, headers, bytes) {
+        if expected.accepts(caps, status, headers, bytes) {
             // The only 200 JSON alternative to the requested representation.
             let Ok(doc) = serde_json::from_slice::<Value>(bytes) else {
                 return false;
@@ -105,6 +105,9 @@ impl Delivery {
         // including an array for List. Only machine Page has a wrapper.
         if self == Self::Markdown {
             return expected.success(&doc);
+        }
+        if crate::rc811::metadata::reply(caps, headers).is_err() {
+            return false;
         }
         let Some(items) = doc["items"].as_array() else {
             return false;

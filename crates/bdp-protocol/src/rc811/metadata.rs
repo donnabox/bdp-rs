@@ -227,6 +227,31 @@ impl Metadata {
     }
 }
 
+/// Whole and terminal Replies carry declared values in the body. The
+/// caller has already checked unique names throughout the original JSON.
+pub(super) fn reply_body(caps: &Value, bytes: &[u8]) -> bool {
+    let Some(declarations) = caps["replyMetadata"].as_array() else {
+        return true;
+    };
+    #[derive(serde::Deserialize)]
+    struct Reply<'a> {
+        #[serde(default, borrow)]
+        metadata: BTreeMap<String, &'a RawValue>,
+    }
+    let Ok(reply) = serde_json::from_slice::<Reply<'_>>(bytes) else {
+        return false;
+    };
+    declarations.iter().all(|d| {
+        let Some(name) = d["name"].as_str() else {
+            return false;
+        };
+        match reply.metadata.get(name) {
+            Some(value) => accepts(&d["type"], value),
+            None => d["required"] != true,
+        }
+    })
+}
+
 pub(super) fn reply(doc: &Value, headers: &HeaderMap) -> Result<(), String> {
     let mut seen = HashSet::new();
     let mut declared = BTreeMap::new();

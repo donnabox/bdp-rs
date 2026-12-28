@@ -52,15 +52,18 @@ class Fixture(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-    def answer(self, body, media='application/json'):
+    def answer(self, body, media='application/json', status=200):
         data = body if isinstance(body, bytes) else json.dumps(body).encode()
         if media == 'text/markdown':
             data = b'---\n' + data + b'\n---\n'
-        self.send_response(200)
+        self.send_response(status)
         self.send_header('Content-Type', media)
         self.send_header('Content-Length', str(len(data)))
         self.send_header('BDP-Version', version)
-        if 'replyMetadata' in caps and not (case == 'get-missing' and self.path == mount + 'a'):
+        if self.command == 'POST' and case == 'receipt':
+            for value in fields:
+                self.send_header('BDP-Meta-Result', value)
+        elif 'replyMetadata' in caps and not (case == 'get-missing' and self.path == mount + 'a'):
             self.send_header('BDP-Meta-Result', '1' if case == 'get-wrong' and self.path == mount + 'a' else 'true')
             if case == 'get-repeated' and self.path == mount + 'a':
                 self.send_header('BDP-Meta-Result', 'true')
@@ -161,6 +164,9 @@ class Fixture(BaseHTTPRequestHandler):
             assert self.rfile.read(int(self.headers['Content-Length'])) == backup
             return self.answer(dict(conflicts=[], created=0, imported=6, skipped=0, unchanged=6, updated=0))
         request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        if case == 'receipt':
+            assert request == dict(arguments={}, outputFormat=fmt)
+            return self.answer(payload, mime, status)
         if case == 'delivery':
             assert request == dict(arguments={}, outputFormat=fmt)
             assert self.headers.get_all('Accept') == [mime]
@@ -371,9 +377,62 @@ for mount in ('/', '/v-bdp/'):
             del caps['intrinsics']['export'], caps['intrinsics']['import']
             del caps['replyMetadata']
             del caps['requestMetadata']
-            case = 'delivery'
             row = b'{"id":{"id":"a","rev":"r"},"type":"Note","body":false}'
             page = b'{"items":[' + row + b']}'
+            case = 'receipt'
+            caps['replyMetadata'] = [dict(name='Result', type=scalar, required=True)]
+            problem = dict(type='urn:example:bad', status=400, code='invalid-parameter', title='bad', retry='never')
+            for fields, code in [([], 5), (['1'], 5), (['false', 'true'], 5), (['false'], 0)]:
+                fmt, mime, payload, status = 'page', 'application/json;bdp=page', page, 200
+                gets.clear()
+                posts.clear()
+                result = run('list', '--output-format', fmt)
+                print(mount, 'page fields', fields, result.returncode, flush=True)
+                assert posts == [(mount + member + '/-/call', tuple(gets))]
+                assert result.returncode == code, result.stderr
+                assert result.stdout == (b'' if code else page + b'\n')
+            # An HTTP field cannot discharge a whole or terminal Reply obligation.
+            fields = ['true']
+            for metadata, valid in [(None, False), ({'Result': 0}, False),
+                                    ({'Result': False, 'extra': 0}, True)]:
+                for fmt, kind in [('json', 'success'), ('page', 'canceled'), ('json', 'fault'),
+                                  ('jsonl', 'fault'), ('sse', 'fault')]:
+                    outcome = dict(kind=kind)
+                    if kind == 'success':
+                        outcome['value'] = []
+                    if kind == 'fault':
+                        outcome['problem'] = problem
+                    reply = dict(callId='one', cause='one', outcome=outcome)
+                    if metadata is not None:
+                        reply['metadata'] = metadata
+                    if fmt in ('jsonl', 'sse'):
+                        reply['$bdp'] = 'urn:bdp:stream:error'
+                    payload = json.dumps(reply).encode()
+                    mime, status = 'application/json', 400 if kind == 'fault' else 200
+                    if fmt == 'jsonl':
+                        mime, status = 'application/jsonl', 200
+                        payload = row + b'\n' + payload + b'\n'
+                    if fmt == 'sse':
+                        mime, status = 'text/event-stream', 200
+                        payload = b'data: ' + row + b'\n\nevent: failure\ndata: ' + payload + b'\n\n'
+                    gets.clear()
+                    posts.clear()
+                    result = run('list', '--output-format', fmt)
+                    print(mount, 'reply', metadata, fmt, kind, result.returncode, flush=True)
+                    assert posts == [(mount + member + '/-/call', tuple(gets))]
+                    code = (4 if kind == 'fault' else 0) if valid else 5
+                    assert result.returncode == code, result.stderr
+                    assert result.stdout == (payload + (b'' if payload.endswith(b'\n') else b'\n') if valid else b'')
+            # A bare Problem is not a Reply.
+            fields = []
+            fmt, mime, payload, status = 'json', 'application/problem+json', problem, 400
+            gets.clear()
+            posts.clear()
+            result = run('list', '--output-format', fmt)
+            assert posts == [(mount + member + '/-/call', tuple(gets))]
+            assert result.returncode == 4 and json.loads(result.stdout) == problem
+            del caps['replyMetadata']
+            case = 'delivery'
             for fmt, mime, payload, code in [
                 ('page', 'application/json;bdp=page', page, 0),
                 ('page', 'application/json;bdp=page', b'{"items":[],"next":"https://other/x"}', 5),

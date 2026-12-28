@@ -365,7 +365,8 @@ impl Plan {
             return Err(unknown.into());
         }
         let terminal_fault = if stream {
-            items::check(&expected, &bytes, self.output == Delivery::Events).map_err(|_| unknown)?
+            items::check(caps, &expected, &bytes, self.output == Delivery::Events)
+                .map_err(|_| unknown)?
         } else {
             None
         };
