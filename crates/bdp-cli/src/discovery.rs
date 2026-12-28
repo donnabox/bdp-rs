@@ -30,8 +30,14 @@ pub(super) async fn current(
         Discovery::InvalidMetadata(e) => Err(bdp_cli::project::Refusal(e).into()),
         Discovery::Legacy => Ok(None),
         Discovery::Answer(answer) if answer.status == 200 => Ok(Some(answer.bytes)),
-        Discovery::Answer(answer) => {
+        Discovery::Answer(mut answer) => {
+            // CLI §8. Preserve the validated wire body, including extension
+            // keys and number tokens, independently of the exit diagnostic.
             let fault: serde_json::Value = serde_json::from_slice(&answer.bytes)?;
+            if !answer.bytes.ends_with(b"\n") {
+                answer.bytes.push(b'\n');
+            }
+            super::write_bytes(&answer.bytes)?;
             Err(Faulted {
                 status: answer.status,
                 message: format!("discovery HTTP {} {}", answer.status, fault["code"]),
