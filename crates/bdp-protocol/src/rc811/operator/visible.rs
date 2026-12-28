@@ -715,7 +715,7 @@ impl Selected {
             // and logical bounds across opaque successor URLs too.
             let doc = crate::rc811::markdown::value(&answer.bytes, false)?;
             let next = walk.accept(&base, &doc, include_system, limit)?;
-            rows.extend_from_slice(doc["items"].as_array().ok_or("missing List items")?);
+            rows.extend(crate::rc811::markdown::page_rows(&answer.bytes)?);
             let Some(link) = next else {
                 answer.bytes = serde_json::to_vec(&rows).map_err(|e| e.to_string())?;
                 return Ok(answer);
