@@ -11,6 +11,46 @@ struct Manifest {
     database: String,
     role: String,
     epoch: String,
+    #[serde(default, deserialize_with = "installation")]
+    installation: Option<Approval>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Approval {
+    extension_sha256: String,
+    catalog_sha256: String,
+}
+
+fn installation<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<Approval>, D::Error> {
+    <Approval as serde::Deserialize>::deserialize(d).map(Some)
+}
+
+impl Approval {
+    fn verified(&self) -> Result<bdp_protocol::rc811::catalog::leaf::Installation> {
+        let home =
+            PathBuf::from(std::env::var_os("BDP_HOME").context("missing service directory")?);
+        let dir = home.join("installation");
+        private_directory(&dir)?;
+        for name in ["model.md", "core.md", "extension.md"] {
+            let meta = dir.join(name).symlink_metadata()?;
+            ensure!(
+                meta.is_file()
+                    && meta.nlink() == 1
+                    && meta.uid() == rustix::process::geteuid().as_raw()
+                    && meta.mode() & 0o077 == 0,
+                "expected private installation document"
+            );
+        }
+        let catalog = bdp_cli::workspace::open::documents(&dir, &self.extension_sha256)?;
+        ensure!(
+            catalog.fingerprint() == self.catalog_sha256,
+            "unverified catalog"
+        );
+        Ok(catalog)
+    }
 }
 
 fn private_directory(path: &Path) -> Result<()> {
@@ -125,6 +165,11 @@ pub(super) async fn try_serve(cli: &Cli, target: &str) -> Result<()> {
         base_url.is_none() || addr.port() != 0,
         "explicit base requires fixed port"
     );
+    let catalog = m
+        .installation
+        .as_ref()
+        .map(Approval::verified)
+        .transpose()?;
     let mut store = bdp_postgres::PgScope::reopen(
         conn,
         bdp_postgres::prepared::Prepared {
@@ -133,24 +178,28 @@ pub(super) async fn try_serve(cli: &Cli, target: &str) -> Result<()> {
             database: &m.database,
             role: &m.role,
             epoch: &m.epoch,
-            installation: None,
+            installation: catalog.as_ref().map(|c| c.fingerprint()),
         },
     )
     .await
     .map_err(|_| anyhow!("unverified database"))?;
-    store
-        .claim_workspace()
-        .await
-        .map_err(|_| anyhow!("workspace unavailable"))?;
-    let cut = store
-        .journal()
-        .await
-        .map_err(|_| anyhow!("unverified journal"))?;
-    ensure!(
-        cut.epoch == m.epoch && cut.revisions.is_empty() && cut.trace.frames.is_empty(),
-        "expected empty kernel journal"
-    );
+    if let Some(c) = &catalog {
+        store = bdp_cli::workspace::open::admit(store, c, false).await?;
+    } else {
+        store
+            .claim_workspace()
+            .await
+            .map_err(|_| anyhow!("workspace unavailable"))?;
+        let cut = store
+            .journal()
+            .await
+            .map_err(|_| anyhow!("unverified journal"))?;
+        ensure!(
+            cut.epoch == m.epoch && cut.revisions.is_empty() && cut.trace.frames.is_empty(),
+            "expected empty kernel journal"
+        );
+    }
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    rc811::local::kernel(store, listener, mount).await?;
+    rc811::local::prepared(store, listener, mount, catalog).await?;
     anyhow::bail!("listener stopped")
 }

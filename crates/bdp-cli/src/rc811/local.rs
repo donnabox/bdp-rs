@@ -501,10 +501,11 @@ pub(super) async fn serve(
 }
 
 #[cfg(unix)]
-pub(crate) async fn kernel(
+pub(crate) async fn prepared(
     store: PgScope,
     listener: tokio::net::TcpListener,
     mount: &str,
+    catalog: Option<Installation>,
 ) -> anyhow::Result<()> {
     let base = format!("http://{}{mount}", listener.local_addr()?);
     let positions = store
@@ -512,7 +513,7 @@ pub(crate) async fn kernel(
         .await
         .map_err(|_| anyhow::anyhow!("missing page domain"))?;
     listen(
-        store, listener, base, mount, positions, None, false, false, None,
+        store, listener, base, mount, positions, catalog, false, false, None,
     )
     .await
 }
