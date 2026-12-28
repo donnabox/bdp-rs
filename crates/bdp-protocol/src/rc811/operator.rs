@@ -3,7 +3,7 @@
 mod inline;
 mod resolve;
 mod visible;
-pub use visible::{Route, Selected, Selection};
+pub use visible::{Addressed, Route, Selected, Selection};
 mod verify;
 use super::{VERSION, binding::Member, id_path};
 use crate::server::operation::unique_names;

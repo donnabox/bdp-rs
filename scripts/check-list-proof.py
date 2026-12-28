@@ -98,7 +98,10 @@ class Fixture(BaseHTTPRequestHandler):
 
     def do_POST(self):
         posts.append((self.path, tuple(gets)))
-        self.rfile.read(int(self.headers['Content-Length']))
+        request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        if case == 'addressed':
+            assert request['arguments'] == {'limit': 1, 'includeSystem': False}
+            assert request['outputFormat'] == 'json'
         value = dict(id=dict(id='a', rev='r'), type='Note', body=False) if case == 'core-show' else []
         self.answer(dict(callId='one', cause='one', outcome=dict(kind='success', value=value)))
 
@@ -165,6 +168,26 @@ for mount in ('/', '/v-bdp/'):
                         assert case != 'show-drift' or gets[-1] == point(invoke)
                     else:
                         assert gets == (prefix + [types, ops] if case == 'late-collision' else prefix[:3])
+            for case, operand, flags, code in [
+                    ('addressed', member, ['--arg-json', 'limit=1', '--arg-json', 'includeSystem=false'], 0),
+                    ('substitute', member, [], 5), ('drift', member, [], 5),
+                    ('self', invoke, [], 5), ('unknown', 'untrusted', [], 5),
+                    ('dash', 'a/-', [], 1), ('pin', 'a@rev', [], 1),
+                    ('bad-json', member, ['--arg-json', 'limit=bad'], 1),
+                    ('repeat', member, ['--arg-json', 'limit=1', '--arg', 'limit=2'], 1)]:
+                gets.clear()
+                posts.clear()
+                result = run('call', operand, *flags)
+                print(mount, 'call', case, result.returncode, len(gets), len(posts), flush=True)
+                assert result.returncode == code, result.stderr
+                if code == 0:
+                    assert posts == [(mount + member + '/-/call', tuple(gets))]
+                    assert gets[:8] == prefix + [types, ops]
+                    assert Counter(gets[8:]) == Counter(list(family) + list(map(point, family)))
+                else:
+                    assert not posts and not result.stdout and 'untrusted' not in gets
+                    if code == 1:
+                        assert not gets
             bead = next(row['body'] for row in rows.values()
                         if row['type'] == 'BeadType' and row['id']['id'] not in family)
             for case in ('null', 'false', '[]', '0', '"text"'):
