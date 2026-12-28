@@ -11,6 +11,8 @@ pub mod create;
 mod index;
 pub use index::{Index, IndexMedia};
 mod markdown;
+mod metadata;
+pub use metadata::Metadata;
 mod named;
 pub mod operator;
 pub mod predicates;
@@ -143,6 +145,9 @@ async fn receive(response: reqwest::Response, page: bool) -> Result<Answer, Stri
         return Err(format!("unexpected HTTP {status}"));
     }
     if status != 200 {
+        if !crate::server::operation::unique_names(&bytes) {
+            return Err("ambiguous Problem".into());
+        }
         let problem: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
         let code = problem["code"].as_str().ok_or("missing Problem code")?;
         if problem["status"] != status
@@ -260,6 +265,7 @@ fn scope_pair(root: &Answer, caps: &Answer) -> Result<Answer, String> {
 /// Only a positively identified legacy root permits legacy discovery.
 /// An HTTP refusal is a final answer, never a reason to try another route.
 pub enum Discovery {
+    InvalidMetadata(String),
     Legacy,
     Answer(Answer),
 }
@@ -274,17 +280,64 @@ pub async fn discover_with_index(
     scope: &str,
     index: Option<(Index, IndexMedia)>,
 ) -> Result<Discovery, String> {
+    discover_with_metadata(scope, index, &Metadata::default()).await
+}
+
+/// Bind user metadata only after successful, unadorned discovery.
+pub async fn discover_with_metadata(
+    scope: &str,
+    index: Option<(Index, IndexMedia)>,
+    input: &Metadata,
+) -> Result<Discovery, String> {
+    let (base, http) = endpoint(scope)?;
+    let pair = discovery_pair(&base, &http, Default::default(), None).await?;
+    let Discovery::Answer(ref bootstrap) = pair else {
+        if !input.is_empty() {
+            return Ok(Discovery::InvalidMetadata(
+                "legacy discovery cannot carry request metadata".into(),
+            ));
+        }
+        return Ok(pair);
+    };
+    if bootstrap.status != 200 || (index.is_none() && input.is_empty()) {
+        return Ok(pair);
+    }
+    let prior = bootstrap.json()?;
+    let caps = &prior["capabilities"];
+    let fields = match input.fields(caps) {
+        Ok(fields) => fields,
+        Err(e) => return Ok(Discovery::InvalidMetadata(e)),
+    };
+    if let Some((index, media)) = index {
+        let answer = if fields.is_empty() {
+            index.read(&http, &base, media, caps).await?
+        } else {
+            index.request(&http, &base, media, caps, fields).await?
+        };
+        return Ok(Discovery::Answer(answer));
+    }
+    discovery_pair(&base, &http, fields, Some((&prior, &bootstrap.bytes))).await
+}
+
+async fn discovery_pair(
+    base: &Url,
+    http: &reqwest::Client,
+    fields: reqwest::header::HeaderMap,
+    expected: Option<(&Value, &[u8])>,
+) -> Result<Discovery, String> {
     use std::sync::OnceLock;
     static ROOT: OnceLock<jsonschema::Validator> = OnceLock::new();
     static CAPS: OnceLock<jsonschema::Validator> = OnceLock::new();
-    let (base, http) = endpoint(scope)?;
+
     let response = http
         .get(base.clone())
+        .headers(fields.clone())
         .header("BDP-Version", VERSION)
         .header("Accept", JSON)
         .send()
         .await
         .map_err(|e| e.to_string())?;
+    let root_headers = response.headers().clone();
     let legacy = response.status() == 200 && !response.headers().contains_key("BDP-Version");
     let root = if legacy {
         receive(response, false).await?
@@ -299,6 +352,9 @@ pub async fn discover_with_index(
     }
     let service = root.json()?;
     if legacy {
+        if expected.is_some() {
+            return Err("scope lost its selected version".into());
+        }
         let descriptor: crate::wire::WireServiceDescriptor =
             serde_json::from_slice(&root.bytes).map_err(|_| "unrecognized headerless service")?;
         if descriptor.version != crate::server::BDP_VERSION
@@ -328,7 +384,24 @@ pub async fn discover_with_index(
             return Err("selected version not advertised".into());
         }
     }
-    let caps = get(&http, base.join("-/capabilities").unwrap(), false).await?;
+    if let Some((prior, _)) = expected {
+        for key in ["scope", "authentication", "supportedVersions"] {
+            if service.get(key) != prior["service"].get(key) {
+                return Err("service identity or offers changed during discovery".into());
+            }
+        }
+        metadata::reply(&prior["capabilities"], &root_headers)?;
+    }
+    let response = http
+        .get(base.join("-/capabilities").unwrap())
+        .headers(fields)
+        .header("BDP-Version", VERSION)
+        .header("Accept", JSON)
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    let caps_headers = response.headers().clone();
+    let caps = checked(response, false).await?;
     if caps.status != 200 {
         return Ok(Discovery::Answer(caps));
     }
@@ -339,11 +412,18 @@ pub async fn discover_with_index(
     {
         return Err("invalid direct capabilities".into());
     }
-    let answer = match index {
-        None => scope_pair(&root, &caps)?,
-        Some((index, media)) => index.read(&http, &base, media, &doc).await?,
-    };
-    Ok(Discovery::Answer(answer))
+    metadata::validate(&doc, &caps.bytes)?;
+    if let Some((prior, bytes)) = expected {
+        for key in ["scope", "requestMetadata", "replyMetadata"] {
+            if doc.get(key) != prior["capabilities"].get(key) {
+                return Err("scope or declaration changed during discovery".into());
+            }
+        }
+        metadata::check_defaults(bytes, &caps.bytes)?;
+    }
+    metadata::reply(&doc, &caps_headers)?;
+    metadata::reply(&doc, &root_headers)?;
+    Ok(Discovery::Answer(scope_pair(&root, &caps)?))
 }
 
 async fn read_as(scope: &str, read: Read, markdown: bool) -> Result<Answer, String> {

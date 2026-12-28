@@ -120,7 +120,7 @@ async fn help_walks_the_reflected_command_tree_without_invoking_it() {
         .args(["reflected", "--help"]).output().unwrap();
     assert!(alias.status.success());
     assert_eq!(String::from_utf8(alias.stdout).unwrap(), root.replace("bdp asdesired", "bdp reflected"));
-    contains(&root, &["bdp asdesired", "dep", "list", "Show resources.", "--scope", "--output-mode"]);
+    contains(&root, &["bdp asdesired", "dep", "list", "Show resources.", "--scope", "--output-format"]);
     assert!(!root.contains("create-issue"), "hidden command in\n{root}");
 
     let group = help(&url, "dep --help");
@@ -129,7 +129,7 @@ async fn help_walks_the_reflected_command_tree_without_invoking_it() {
     assert_eq!(add, help(&url, "help dep add"));
     contains(&add, &[
         "bdp asdesired dep add <source> <target>", "Add a dependency.",
-        "--blocked-by", "--depends-on", "-t", "--type", "blocks", "--principal", "--output-mode",
+        "--blocked-by", "--depends-on", "-t", "--type", "blocks", "--principal", "--output-format",
     ]);
     contains(&help(&url, "dep rm -h"), &["dep remove", "dep rm", "Remove a dependency."]);
     contains(&help(&url, "list --help"), &["-n", "--limit", "default 50", "--status"]);

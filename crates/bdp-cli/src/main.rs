@@ -38,8 +38,11 @@ struct Cli {
     #[arg(long, global = true)]
     store: Option<String>,
     /// Markdown is the default. JSONL is for collections.
-    #[arg(long, global = true, value_enum)]
+    #[arg(long = "output-format", global = true, value_enum)]
     output_mode: Option<OutputMode>,
+    /// Request metadata object for the addressed read.
+    #[arg(long, global = true, value_name = "JSON")]
+    request_metadata: Option<bdp_protocol::rc811::Metadata>,
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -95,37 +98,23 @@ fn read_connection() -> Result<Option<Connection>> {
     Ok(Some(saved))
 }
 
-/// Resolve the target, `bdp-cli.md` §1:
-///
-/// ```text
-/// --scope <uri>  ›  $BDP_SCOPE  ›  the saved default (bdp connect <uri>)  ›  http://127.0.0.1:8787
-/// ```
-///
-/// `--store` sits AHEAD of all of it, as the more specific instruction ("drive exactly this
-/// store"), and is this CLI's own extension — §1 knows only scope URIs. The §1 fallback is a
-/// SERVICE URL, not a local directory: the old default was `fs:./bdp-store`, which silently made
-/// every unconfigured invocation create a store in the working directory instead of talking to the
-/// scope the spec says to assume.
-fn resolve_target(scope_flag: &Option<String>, store_flag: &Option<String>) -> Result<String> {
+/// Preserve explicit backend and environment precedence. Absence is local.
+fn resolve_target(scope_flag: &Option<String>, store_flag: &Option<String>) -> Result<Option<String>> {
     if let Some(s) = store_flag {
-        return Ok(s.clone());
+        return Ok(Some(s.clone()));
     }
     if let Some(s) = scope_flag {
-        return Ok(store_spelling(s));
+        return Ok(Some(store_spelling(s)));
     }
     if let Ok(s) = std::env::var("BDP_SCOPE") {
         if !s.trim().is_empty() {
-            return Ok(store_spelling(s.trim()));
+            return Ok(Some(store_spelling(s.trim())));
         }
     }
-    if let Some(c) = read_connection()? {
-        return Ok(c.store);
-    }
-    Ok(store_spelling(DEFAULT_SCOPE))
+    Ok(read_connection()?.map(|c| c.store))
 }
 
-/// §1's final fallback. A service URL, not a path.
-const DEFAULT_SCOPE: &str = "http://127.0.0.1:8787";
+const NEED_TARGET: &str = "No saved scope. Run bdp connect <url> first.";
 
 /// Normalize what a person types into a `--store` spelling.
 ///
@@ -149,13 +138,19 @@ async fn run_connect(mode: OutputMode, url: Option<String>, show: bool, clear: b
     let path = connection_path()?;
     if clear {
         match std::fs::remove_file(&path) {
-            Ok(()) => return print_value(mode, &format!("cleared; the scope now resolves to {DEFAULT_SCOPE}")),
+            Ok(()) => return print_value(mode, &"cleared saved scope"),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return print_value(mode, &"no scope was remembered"),
             Err(e) => return Err(e).with_context(|| format!("removing {}", path.display())),
         }
     }
     if show || url.is_none() {
         match read_connection()? {
+            Some(c) if !show => {
+                if let Some(host) = discovery::remote_url(&c.store) {
+                    return print_value(mode, &host);
+                }
+                print_value(mode, &c.store)?;
+            }
             Some(c) => print_value(mode, &serde_json::json!({
                 "store": c.store, "connectedAt": c.connected_at, "path": path.display().to_string()
             }))?,
@@ -165,7 +160,7 @@ async fn run_connect(mode: OutputMode, url: Option<String>, show: bool, clear: b
     }
     let target = url.expect("checked above");
     let store = store_spelling(&target);
-    if let Some(pair) = discovery::current(&store, None).await? {
+    if let Some(pair) = discovery::current(&store, None, &Default::default()).await? {
         let doc: serde_json::Value = serde_json::from_slice(&pair)?;
         let caps = &doc["capabilities"];
         discovery::remember(&path, &store)?;
@@ -261,8 +256,7 @@ enum Cmd {
         /// The scope URI: a service (`https://host[/prefix]`) or a local backend
         /// (`rust:inmem:` | `rust:git:<repo>` | `rust:issues:<directory>` | `rust:fs:<path>` | `rust:pg[:<conn>]`).
         uri: Option<String>,
-        /// Print the remembered scope instead of setting one. (`bdp connect` with no argument
-        /// does the same — §1.)
+        /// Print details of the remembered connection.
         #[arg(long)]
         show: bool,
         /// Forget the remembered scope. §1 spells this `--clear`.
@@ -642,16 +636,27 @@ async fn run() -> Result<()> {
     let Some(cli) = dispatch::parse().await? else { return Ok(()) };
     // `connect` must NOT open a store first: it decides what the target IS, and `--show`/`--clear`
     // have to work even when the remembered scope is unreachable.
+    let empty = Default::default();
+    let metadata = cli.request_metadata.as_ref().unwrap_or(&empty);
+    if !metadata.is_empty() && !matches!(&cli.cmd,
+        Cmd::Scope | Cmd::Types | Cmd::Operations | Cmd::Connect { uri: None, .. }) {
+        return Err(bdp_cli::project::Refusal("this route cannot carry request metadata".into()).into());
+    }
     if let Cmd::Connect { uri, show, clear } = cli.cmd {
         if cli.output_mode == Some(OutputMode::Jsonl) { anyhow::bail!("connect expects markdown or json") }
         return run_connect(cli.output_mode.unwrap_or_default(), uri, show, clear).await;
     }
-    let target = resolve_target(&cli.scope, &cli.store)?;
+    let target = match resolve_target(&cli.scope, &cli.store)? {
+        Some(target) => target,
+        // Existing server administration default, never a client destination.
+        None if matches!(cli.cmd, Cmd::Serve { .. }) => store_spelling("http://127.0.0.1:8787"),
+        None => anyhow::bail!(NEED_TARGET),
+    };
     if matches!(cli.cmd, Cmd::Scope) {
         if cli.output_mode == Some(OutputMode::Jsonl) {
             anyhow::bail!("JSONL is only available for collections")
         }
-        if let Some(mut pair) = discovery::current(&target, None).await? {
+        if let Some(mut pair) = discovery::current(&target, None, metadata).await? {
             pair.push(b'\n');
             return write_bytes(&pair);
         }
@@ -664,7 +669,7 @@ async fn run() -> Result<()> {
             Some(OutputMode::Jsonl) => IndexMedia::Jsonl,
             _ => IndexMedia::Json,
         };
-        if let Some(mut bytes) = discovery::current(&target, Some((index, media))).await? {
+        if let Some(mut bytes) = discovery::current(&target, Some((index, media)), metadata).await? {
             if media == IndexMedia::Json && !bytes.ends_with(b"\n") {
                 bytes.push(b'\n');
             }

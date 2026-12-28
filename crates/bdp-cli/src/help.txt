@@ -2,7 +2,8 @@ Usage: bdp [OPTIONS] <COMMAND> [ARGUMENTS]
 
 Client commands
   bdp connect URI        Remember a scope
-  bdp connect --show     Show the current connection
+  bdp connect            Display the saved target locally
+  bdp connect --show     Show connection details
   bdp core --help        Browse direct primitives
   bdp serve --help       Serve a local scope over HTTP
   bdp call --help        Invoke an operation by address
@@ -24,6 +25,7 @@ Connected HTTP scope
 
 Options
       --scope URI        Override the connection for one command
-      --output-mode MODE markdown (default), json or jsonl (collections)
+      --request-metadata JSON  Metadata for the requested read
+      --output-format MODE  markdown (default), json or jsonl (collections)
   -h, --help             Show this help offline
   -V, --version          Show the client version

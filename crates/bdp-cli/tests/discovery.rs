@@ -10,6 +10,18 @@ use std::{
 
 const V: &str = "0.2.3-rc.8.1.1";
 
+fn problem(status: u16) -> String {
+    let (code, retry) = match status {
+        404 => ("resource-not-found", "after-state-change"),
+        501 => ("capability-not-supported", "never"),
+        503 => ("temporarily-unavailable", "after-delay"),
+        _ => ("unauthenticated", "after-state-change"),
+    };
+    format!(
+        r#"{{"type":"tag:bdp.dev,2026:problem/{code}","title":"Refused","detail":"original","status":{status},"code":"{code}","retry":"{retry}","extra":{{"n":900719925474099312345,"other":[null,true]}}}}"#
+    )
+}
+
 fn run(home: &Path, args: &[&str], scope: Option<&str>) -> Output {
     let mut c = Command::new(env!("CARGO_BIN_EXE_bdp"));
     c.env("BDP_HOME", home).env_remove("BDP_SCOPE");
@@ -115,11 +127,34 @@ async fn ordinary_discovery() {
                     _ => {}
                 }
             }
-            if status == 401 {
+            status = match mode {
+                "unknown-root" if root => 404,
+                "bad-problem" | "duplicate-problem" if root => 404,
+                "no-capability" if !root => 501,
+                "index-unavailable"
+                    if path.ends_with("/-/operations") || path.ends_with("/-/types") =>
+                {
+                    503
+                }
+                _ => status,
+            };
+            if status >= 400 {
+                res = HttpResponse::json(
+                    status,
+                    if mode == "duplicate-problem" {
+                        problem(404).replacen('{', r#"{"sta\u0074us":404,"#, 1)
+                    } else if mode == "bad-problem" {
+                        problem(501)
+                    } else {
+                        problem(status)
+                    }
+                    .into_bytes(),
+                );
                 res.headers.clear();
-                res = res
-                    .header("Content-Type", "application/problem+json")
-                    .header("WWW-Authenticate", "Bearer");
+                res = res.header("Content-Type", "application/problem+json");
+                if status == 401 {
+                    res = res.header("WWW-Authenticate", "Bearer");
+                }
             }
             if status == 302 {
                 res = res.header("Location", "/elsewhere/");
@@ -170,7 +205,20 @@ async fn ordinary_discovery() {
                 }
             }
             assert_eq!(out.status.code(), Some(exit), "{mode} {out:?}");
-            if exit != 0 {
+            let fault = match mode {
+                "unknown-root" => Some(404),
+                "denied" | "index-denied" => Some(401),
+                "no-capability" => Some(501),
+                "index-unavailable" => Some(503),
+                _ => None,
+            };
+            if let Some(status) = fault {
+                assert_eq!(
+                    out.stdout,
+                    format!("{}\n", problem(status)).as_bytes(),
+                    "{mode} {argv:?}"
+                );
+            } else if exit != 0 {
                 assert!(out.stdout.is_empty());
             }
             out.stdout
@@ -193,16 +241,21 @@ async fn ordinary_discovery() {
                 0o600
             );
         }
-        check("good", &["connect"], None, 0, vec![]);
+        for env in [None, Some(alt.as_str())] {
+            assert_eq!(
+                check("good", &["connect"], env, 0, vec![]),
+                format!("{base}\n").as_bytes()
+            );
+        }
         for (args, env, m) in [
             (vec!["scope"], None, mount),
             (
-                vec!["--output-mode", "json", "scope"],
+                vec!["--output-format", "json", "scope"],
                 Some(alt.as_str()),
                 other,
             ),
             (
-                vec!["--scope", &base, "scope", "--output-mode=json"],
+                vec!["--scope", &base, "scope", "--output-format=json"],
                 Some(alt.as_str()),
                 mount,
             ),
@@ -211,6 +264,29 @@ async fn ordinary_discovery() {
                 serde_json::from_slice(&check("good", &args, env, 0, pair(m))).unwrap();
             assert_eq!(doc["service"]["version"], V);
             assert!(doc["capabilities"]["intrinsics"]["list"].is_object());
+        }
+        check(
+            "good",
+            &["--output-format", "json", "scope", "--output-mode=json"],
+            None,
+            1,
+            vec![],
+        );
+        check(
+            "good",
+            &["scope", "--output-format=json", "--output-format=json"],
+            None,
+            1,
+            vec![],
+        );
+        for args in [
+            vec!["--output-mode", "json", "scope"],
+            vec!["scope", "--output-mode=json"],
+            vec!["--output-mode=json", "list"],
+            vec!["list", "--output-mode", "json"],
+            vec!["--output-format=json", "scope", "--output-format", "json"],
+        ] {
+            check("good", &args, None, 1, vec![]);
         }
         for name in ["types", "operations"] {
             let mut paths = pair(mount);
@@ -221,8 +297,8 @@ async fn ordinary_discovery() {
                 "actions/42"
             );
             for argv in [
-                vec![name, "--output-mode", "json"],
-                vec!["--output-mode=json", name],
+                vec![name, "--output-format", "json"],
+                vec!["--output-format=json", name],
             ] {
                 assert_eq!(check("good", &argv, None, 0, paths.clone()), single);
             }
@@ -230,7 +306,7 @@ async fn ordinary_discovery() {
             assert_eq!(
                 check(
                     "markdown",
-                    &[name, "--output-mode=markdown"],
+                    &[name, "--output-format=markdown"],
                     None,
                     0,
                     paths.clone()
@@ -246,7 +322,8 @@ async fn ordinary_discovery() {
                     paths.clone(),
                 );
             }
-            let lines = ["--output-mode", "jsonl", name];
+            check("index-unavailable", &[name], None, 5, paths.clone());
+            let lines = ["--output-format", "jsonl", name];
             let data = check("lines", &lines, None, 0, paths.clone());
             assert_eq!(data.iter().filter(|&&b| b == b'\n').count(), 1);
             assert!(check("empty-lines", &lines, None, 0, paths.clone()).is_empty());
@@ -281,6 +358,23 @@ async fn ordinary_discovery() {
             );
             assert_eq!(fs::read(&file).unwrap(), saved);
         }
+        for (mode, exit) in [
+            ("unknown-root", 4),
+            ("bad-problem", 5),
+            ("duplicate-problem", 5),
+            ("no-capability", 3),
+        ] {
+            for (argv, m) in [(vec!["scope"], mount), (vec!["connect", &alt], other)] {
+                check(
+                    mode,
+                    &argv,
+                    None,
+                    exit,
+                    if exit == 3 { pair(m) } else { vec![m.into()] },
+                );
+                assert_eq!(fs::read(&file).unwrap(), saved);
+            }
+        }
         check("denied", &["scope"], None, 4, pair(mount));
         assert_eq!(fs::read(&file).unwrap(), saved);
         check(
@@ -291,6 +385,25 @@ async fn ordinary_discovery() {
             vec![other.into(), format!("{other}sys/capabilities")],
         );
         check("good", &["connect", "--clear"], None, 0, vec![]);
+        for argv in [
+            &["scope"][..],
+            &["types"],
+            &["operations"],
+            &["show", "a"],
+            &["list"],
+            &["delete", "a"],
+            &["call", "action"],
+            &["export"],
+        ] {
+            let missing = run(&home, argv, None);
+            assert_eq!(missing.status.code(), Some(5), "{argv:?}");
+            assert!(missing.stdout.is_empty());
+            assert!(
+                String::from_utf8_lossy(&missing.stderr).contains("bdp connect"),
+                "{argv:?}"
+            );
+        }
+        assert!(!file.exists());
         fs::create_dir(&file).unwrap();
         check("good", &["connect", &base], None, 5, pair(mount));
         assert_eq!(fs::read_dir(&home).unwrap().count(), 1);
@@ -306,4 +419,14 @@ async fn ordinary_discovery() {
     }
     server.abort();
     fs::remove_dir(home).unwrap();
+}
+
+#[test]
+fn a_literal_after_the_separator_is_not_a_format_flag() {
+    let home = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    for id in ["--output-mode", "--output-format=json"] {
+        let out = run(&home, &["--store", "inmem:", "show", "--", id], None);
+        assert_eq!(out.status.code(), Some(4), "{out:?}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains(id));
+    }
 }
