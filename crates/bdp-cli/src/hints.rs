@@ -44,8 +44,6 @@ type Bag = BTreeMap<String, Box<RawValue>>;
 struct Scan<'a> {
     flags: Vec<(usize, &'a str, Option<&'a str>)>,
     first: usize,
-    possible_values: Vec<usize>,
-    package: Option<usize>,
     scope: Option<String>,
     store: Option<String>,
     explicit: Option<(usize, usize)>,
@@ -55,11 +53,17 @@ struct Scan<'a> {
 // Find only plausible application invocations. Resolve value arity and the
 // actual command again after reading declarations, before removing ANY flag.
 fn scan(args: &[OsString]) -> Option<Scan<'_>> {
+    scan_command(args, None)
+}
+
+fn scan_command<'a>(
+    args: &'a [OsString],
+    declared: Option<&BTreeMap<&str, &Value>>,
+) -> Option<Scan<'a>> {
+    let mut package = false;
     let mut scan = Scan {
         flags: vec![],
         first: 0,
-        possible_values: vec![],
-        package: None,
         scope: None,
         store: None,
         explicit: None,
@@ -104,34 +108,41 @@ fn scan(args: &[OsString]) -> Option<Scan<'_>> {
                 maybe_value = false;
             } else {
                 scan.flags.push((i, key, v));
-                maybe_value = v.is_none();
+                if scan.first == 0 && v.is_none() {
+                    // The first pass can only identify a possible command.
+                    // Resolve leading values by declared arity on the second.
+                    if let Some(hints) = declared {
+                        let d = hints.get(key)?;
+                        if !scalar(&d["type"], "bool") {
+                            it.next()?.1.to_str().filter(|s| !s.starts_with("--"))?;
+                        }
+                    } else {
+                        maybe_value = true;
+                    }
+                } else {
+                    maybe_value = false;
+                }
             }
         } else if scan.first == 0 {
-            if s == "core" && scan.package.is_none() {
-                scan.package = Some(i);
+            if s == "core" && !package {
+                package = !maybe_value;
                 maybe_value = false;
                 continue;
             }
-            if scan.package.is_some() && matches!(s, "call" | "scope") {
-                return None;
-            }
-            if syntax(s).is_some() {
+            if syntax(s).is_some() && !(package && matches!(s, "call" | "scope")) {
                 scan.first = i;
-            } else if !maybe_value
-                || matches!(
-                    s,
-                    "connect" | "serve" | "service" | "reflected" | "asdesired" | "help"
-                )
-            {
+            } else if !maybe_value {
                 return None;
-            } else {
-                scan.possible_values.push(i);
             }
             maybe_value = false;
         }
     }
+    if scan.first == 0 {
+        return None;
+    }
     let cmd = syntax(args[scan.first].to_str()?)?;
-    scan.flags.retain(|(_, k, _)| !reserved(&cmd, k));
+    scan.flags
+        .retain(|(i, k, _)| (declared.is_none() && *i < scan.first) || !reserved(&cmd, k));
     (scan.help || !scan.flags.is_empty()).then_some(scan)
 }
 
@@ -161,8 +172,14 @@ fn scalar(t: &Value, kind: &str) -> bool {
 }
 
 fn bind(args: &[OsString], scan: &Scan<'_>, caps: &Value) -> Result<(Vec<OsString>, String)> {
-    let cmd = syntax(args[scan.first].to_str().unwrap()).unwrap();
     let mut hints = table(caps);
+    let resolved = scan_command(args, Some(&hints))
+        .ok_or_else(|| Refusal("expected an application command after service options".into()))?;
+    if resolved.scope != scan.scope || resolved.store != scan.store {
+        return Err(Refusal("ambiguous target".into()).into());
+    }
+    let scan = &resolved;
+    let cmd = syntax(args[scan.first].to_str().unwrap()).unwrap();
     hints.retain(|k, _| !reserved(&cmd, k));
     let mut removed = HashSet::new();
     let mut bag = Bag::new();
@@ -219,12 +236,6 @@ fn bind(args: &[OsString], scan: &Scan<'_>, caps: &Value) -> Result<(Vec<OsStrin
             return Err(Refusal(format!("duplicate request metadata {name}")).into());
         }
         removed.insert(i);
-    }
-    if removed.contains(&scan.first)
-        || scan.package.is_some_and(|i| removed.contains(&i))
-        || scan.possible_values.iter().any(|i| !removed.contains(i))
-    {
-        return Err(Refusal("service option consumed command".into()).into());
     }
     let mut out = vec![args[0].clone()];
     if !bag.is_empty() {
@@ -315,6 +326,36 @@ mod tests {
     }
 
     #[test]
+    fn leading_string_can_name_a_command() {
+        let caps = json!({"requestMetadata":[hint("a","actor")]});
+        for word in [
+            "show",
+            "core",
+            "list",
+            "connect",
+            "server",
+            "operations",
+            "scope",
+        ] {
+            let inline = format!("--actor={word}");
+            let args_scope = args(&["--actor", word, "scope"]);
+            let (result, _) = bind(&args_scope, &scan(&args_scope).unwrap(), &caps).unwrap();
+            let expected = format!("--request-metadata={}", json!({"a":word}));
+            assert_eq!(result, args(&[&expected, "scope"]));
+            for words in [
+                &["--actor", word, "list"][..],
+                &[&inline, "list"],
+                &["list", "--actor", word],
+            ] {
+                let raw = args(words);
+                let (result, _) = bind(&raw, &scan(&raw).unwrap(), &caps).unwrap();
+                let bag = format!("--request-metadata={}", json!({"a":word}));
+                assert_eq!(result, args(&[&bag, "list"]));
+            }
+        }
+    }
+
+    #[test]
     fn never_rewrite_command_or_consume_operands() {
         let caps = json!({"requestMetadata":[hint("a","actor"),hint("b","limit"),
             hint("c","type"),hint("d","if-revision"),hint("e","scope")]});
@@ -332,9 +373,9 @@ mod tests {
         }
         for words in [
             &["create", "--type", "--actor=x", "T"][..],
-            &["--actor", "core", "list"],
+            &["--actor", "show", "core", "serve"],
             &["--actor", "scope"],
-            &["--actor", "list", "scope"],
+            &["--actor", "list", "connect"],
             &["scope", "--actor", "--scope", "http://localhost/"],
         ] {
             let raw = args(words);

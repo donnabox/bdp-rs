@@ -152,6 +152,8 @@ async fn discovery_metadata() {
                 if i >= 2 && mode == "hints" {
                     let expected = if args.contains(&"--trace=false") {
                         json!({"attribution":"","budget":0,"detail":false})
+                    } else if args.contains(&"show") || args.contains(&"--actor=show") {
+                        json!({"attribution":"show"})
                     } else if args.contains(&"--trace") {
                         json!({"detail":true})
                     } else {
@@ -237,6 +239,9 @@ async fn discovery_metadata() {
             0,
             4,
         );
+        run("hints", &["--actor", "show", "scope"], 0, 4);
+        run("hints", &["scope", "--actor", "show"], 0, 4);
+        run("hints", &["--actor=show", "scope"], 0, 4);
         let help = String::from_utf8(run("hints", &["scope", "--help"], 0, 2)).unwrap();
         assert!(
             help.contains("--actor  Visible writer") && help.contains("--trace  [default: true]")
