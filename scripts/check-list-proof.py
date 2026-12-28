@@ -407,6 +407,23 @@ for mount in ('/', '/v-bdp/'):
                 posts.clear()
                 result = run(*argv)
                 assert result.returncode == 1 and not result.stdout and not posts and not requested('a')
+            # This installed List expressly disables selection. The intrinsic
+            # List has no selection argument, even when Show can project.
+            assert rows[member]['body']['limits']['selector'] is False
+            for case, command, expected in [
+                ('control', ['list'], prefix),
+                ('control', ['core', 'list'], prefix),
+                ('intrinsic', ['list'], prefix[:3]),
+            ]:
+                for flags in (['--select', '{"include":[]}'], ['--include', '/metadata'],
+                              ['--omit', '/body'], ['--expand', 'parent']):
+                    gets.clear()
+                    posts.clear()
+                    result = run(*command, *flags)
+                    print(mount, case, command, flags, result.returncode, flush=True)
+                    assert result.returncode == 1 and not result.stdout, result.stderr
+                    assert b'List selection unavailable' in result.stderr
+                    assert not posts and gets == expected, gets
             case = 'intrinsic'
             machine = 'application/json;bdp=page'
             lines = 'application/jsonl'

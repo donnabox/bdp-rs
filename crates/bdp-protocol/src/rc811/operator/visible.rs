@@ -440,6 +440,16 @@ impl Selected {
         self.name == "list" && self.installed.is_some()
     }
 
+    /// Selection requires the addressed installed List's own effective limits.
+    pub fn can_select_list(&self) -> bool {
+        self.installed_list()
+            && self.installed.as_ref().is_some_and(|map| {
+                map.address("list").is_ok_and(|id| {
+                    super::verify::permits_selection(&map.points[&id]["body"]["limits"])
+                })
+            })
+    }
+
     pub fn supports_pins(&self) -> bool {
         self.caps["scope"]["revisionModel"] == "versioned"
     }
@@ -586,13 +596,30 @@ impl Selected {
         limit: Option<u64>,
         format: &str,
     ) -> Result<Answer, String> {
+        self.list_selected(include_system, limit, format, None)
+            .await
+    }
+
+    pub async fn list_selected(
+        self,
+        include_system: bool,
+        limit: Option<u64>,
+        format: &str,
+        select: Option<Value>,
+    ) -> Result<Answer, String> {
         use crate::rc811::{Read, call::Plan, execute};
+        if select.is_some() && !self.can_select_list() {
+            return Err("List selection unavailable".into());
+        }
         if self.name != "list" {
             return Err("wrong List binding".into());
         }
         let (base, http) = endpoint(self.base.as_str())?;
         if let Some(map) = self.installed {
             let mut args = serde_json::json!({});
+            if let Some(selector) = select {
+                args["select"] = selector;
+            }
             if include_system {
                 args["includeSystem"] = Value::Bool(true);
             }
