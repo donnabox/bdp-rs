@@ -400,7 +400,7 @@ pub async fn discover_with_metadata(
     index: Option<(Index, IndexMedia)>,
     input: &Metadata,
 ) -> Result<Discovery, String> {
-    discover_read(scope, index, input, false).await
+    discover_read(scope, index, input, false, None).await
 }
 
 /// Keep bootstrap inventory separate from the explicitly requested GET.
@@ -409,7 +409,19 @@ pub async fn package_index(
     index: (Index, IndexMedia),
     input: &Metadata,
 ) -> Result<Discovery, String> {
-    discover_read(scope, Some(index), input, true).await
+    discover_read(scope, Some(index), input, true, None).await
+}
+
+type RenderPair = fn(&str, &str) -> Vec<u8>;
+
+/// Render the original two Markdown sources only after validating both
+/// requested reads against the initial JSON discovery view.
+pub async fn discover_markdown(
+    scope: &str,
+    input: &Metadata,
+    render: RenderPair,
+) -> Result<Discovery, String> {
+    discover_read(scope, None, input, false, Some(render)).await
 }
 
 async fn discover_read(
@@ -417,9 +429,10 @@ async fn discover_read(
     index: Option<(Index, IndexMedia)>,
     input: &Metadata,
     package: bool,
+    render: Option<RenderPair>,
 ) -> Result<Discovery, String> {
     let (base, http) = endpoint(scope)?;
-    let pair = discovery_pair(&base, &http, Default::default(), None).await?;
+    let pair = discovery_pair(&base, &http, Default::default(), None, None).await?;
     let Discovery::Answer(ref bootstrap) = pair else {
         if !input.is_empty() {
             return Ok(Discovery::InvalidMetadata(
@@ -428,7 +441,7 @@ async fn discover_read(
         }
         return Ok(pair);
     };
-    if bootstrap.status != 200 || (index.is_none() && input.is_empty()) {
+    if bootstrap.status != 200 || (index.is_none() && input.is_empty() && render.is_none()) {
         return Ok(pair);
     }
     let prior = bootstrap.json()?;
@@ -454,7 +467,7 @@ async fn discover_read(
         };
         return Ok(Discovery::Answer(answer));
     }
-    discovery_pair(&base, &http, fields, Some((&prior, &bootstrap.bytes))).await
+    discovery_pair(&base, &http, fields, Some((&prior, &bootstrap.bytes)), render).await
 }
 
 async fn discovery_pair(
@@ -462,28 +475,36 @@ async fn discovery_pair(
     http: &reqwest::Client,
     fields: reqwest::header::HeaderMap,
     expected: Option<(&Value, &[u8])>,
+    render: Option<RenderPair>,
 ) -> Result<Discovery, String> {
     use std::sync::OnceLock;
     static ROOT: OnceLock<jsonschema::Validator> = OnceLock::new();
     static CAPS: OnceLock<jsonschema::Validator> = OnceLock::new();
 
+    let accept = if render.is_some() { "text/markdown" } else { JSON };
     let response = http
         .get(base.clone())
         .headers(fields.clone())
         .header("BDP-Version", VERSION)
-        .header("Accept", JSON)
+        .header("Accept", accept)
         .send()
         .await
         .map_err(|e| e.to_string())?;
     let root_headers = response.headers().clone();
     let legacy = response.status() == 200 && !response.headers().contains_key("BDP-Version");
-    let root = if legacy {
+    let mut root = if render.is_some() {
+        markdown::receive(response).await?
+    } else if legacy {
         receive(response, false).await?
     } else {
         checked(response, false).await?
     };
     if root.status != 200 {
         return Ok(Discovery::Answer(root));
+    }
+    let mut sources = [String::new(), String::new()];
+    if render.is_some() {
+        sources[0] = markdown::discovery_source(&mut root, true)?;
     }
     if !crate::server::operation::unique_names(&root.bytes) {
         return Err("ambiguous service descriptor".into());
@@ -534,14 +555,21 @@ async fn discovery_pair(
         .get(base.join("-/capabilities").unwrap())
         .headers(fields)
         .header("BDP-Version", VERSION)
-        .header("Accept", JSON)
+        .header("Accept", accept)
         .send()
         .await
         .map_err(|e| e.to_string())?;
     let caps_headers = response.headers().clone();
-    let caps = checked(response, false).await?;
+    let mut caps = if render.is_some() {
+        markdown::receive(response).await?
+    } else {
+        checked(response, false).await?
+    };
     if caps.status != 200 {
         return Ok(Discovery::Answer(caps));
+    }
+    if render.is_some() {
+        sources[1] = markdown::discovery_source(&mut caps, false)?;
     }
     let doc = capabilities(&caps)?;
     if !CAPS
@@ -561,6 +589,10 @@ async fn discovery_pair(
     }
     metadata::reply(&doc, &caps_headers)?;
     metadata::reply(&doc, &root_headers)?;
+    if let Some(render) = render {
+        root.bytes = render(&sources[0], &sources[1]);
+        return Ok(Discovery::Answer(root));
+    }
     Ok(Discovery::Answer(scope_pair(&root, &caps)?))
 }
 
