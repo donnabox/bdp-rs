@@ -15,7 +15,7 @@ J, L, M = "application/json", "application/jsonl", "text/markdown"
 
 
 @contextmanager
-def server(flags, empty=False):
+def server(flags, empty=False, public=None):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         host = "127.0.0.1:%d" % sock.getsockname()[1]
@@ -25,7 +25,7 @@ def server(flags, empty=False):
     if empty:
         env["BDP_RC6_FIXTURE"] = "empty"
     proc = subprocess.Popen([binary, "--scope", "rust:inmem:demo", "serve", "--bind", host,
-                             "--base-url", base, *flags], stderr=subprocess.PIPE, env=env)
+                             "--base-url", public or base, *flags], stderr=subprocess.PIPE, env=env)
     try:
         line = proc.stderr.readline()
         assert b"serving BDP" in line, line
@@ -145,7 +145,10 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from threading import Thread
 from urllib.parse import urlsplit
 
-with server(["--rc7", "--presentation-fixture"]) as (base, get, cli):
+# The descriptor must advertise the actual public listener. Keep the
+# upstream private and relay its response bytes without modifying links.
+with HTTPServer(("127.0.0.1", 0), BaseHTTPRequestHandler) as proxy:
+    public = f"http://127.0.0.1:{proxy.server_port}"
     seen = []
     context = []
 
@@ -155,7 +158,7 @@ with server(["--rc7", "--presentation-fixture"]) as (base, get, cli):
             assert not self.headers.get_all("BDP-Metadata") and not self.headers.get_all("BDP-Meta-outputMode")
             context.append(None)
             upstream = HTTPConnection(urlsplit(base).netloc, timeout=10)
-            upstream.request("GET", urlsplit(base).path + self.path, headers={"Accept": self.headers.get("Accept", "")})
+            upstream.request("GET", self.path, headers={"Accept": self.headers.get("Accept", "")})
             reply = upstream.getresponse()
             self.send_response(reply.status)
             self.send_header("Content-Type", reply.getheader("Content-Type"))
@@ -173,7 +176,7 @@ with server(["--rc7", "--presentation-fixture"]) as (base, get, cli):
             context.append(request.get("metadata"))
             assert "outputMode" not in request["arguments"]
             upstream = HTTPConnection(urlsplit(base).netloc, timeout=10)
-            upstream.request("POST", urlsplit(base).path + self.path, data,
+            upstream.request("POST", self.path, data,
                              {"Accept": self.headers["Accept"], "Content-Type": J})
             reply = upstream.getresponse()
             self.send_response(reply.status)
@@ -187,7 +190,8 @@ with server(["--rc7", "--presentation-fixture"]) as (base, get, cli):
         def log_message(self, *args):
             pass
 
-    with HTTPServer(("127.0.0.1", 0), Capture) as proxy:
+    proxy.RequestHandlerClass = Capture
+    with server(["--rc7", "--presentation-fixture"], public=public) as (base, get, cli):
         worker = Thread(target=proxy.serve_forever, daemon=True)
         worker.start()
         try:
@@ -206,9 +210,12 @@ with server(["--rc7", "--presentation-fixture"]) as (base, get, cli):
                     (["core", "show", "sys/packages/core/show", "--output-mode", "json"], J)]:
                 seen.clear()
                 context.clear()
-                subprocess.run([binary, "--scope", f"http://127.0.0.1:{proxy.server_port}", *argv],
+                subprocess.run([binary, "--scope", public, *argv],
                                stdout=subprocess.DEVNULL, check=True, timeout=12)
-                assert seen[0] == ("/sys/capabilities", [J]), seen
+                if argv[0] in ("types", "operations"):
+                    assert seen == [("/", [J]), ("/sys/capabilities", [J]), ("/-/" + argv[0], [expected])], seen
+                else:
+                    assert seen[0] == ("/sys/capabilities", [J]), seen
                 assert seen[-1][1] == [expected], seen
                 mode = {J:"json", L:"jsonl", M:"markdown"}[expected.split(",")[0]]
                 last = {"outputMode":mode} if seen[-1][0].endswith("/-/call") and argv != ["list"] else None
