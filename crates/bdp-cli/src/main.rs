@@ -29,6 +29,8 @@ use bdp_protocol::wire;
 #[derive(Parser)]
 #[command(name = "bdp", about = "Connect to a BDP scope or run direct primitives")]
 struct Cli {
+    #[arg(skip)]
+    package_index: bool,
     /// The target scope, by URI. ONE flag for any scope: an HTTP(S) service by URL
     /// (`http(s)://host[/prefix]`), or a local backend driven in-process by the `rust:` scheme
     /// (`rust:inmem:` | `rust:git:<repo>` | `rust:issues:<directory>` | `rust:fs:<path>` | `rust:pg[:<conn>]`). The two are isomorphic — the same
@@ -646,7 +648,7 @@ async fn run() -> Result<()> {
             Some(OutputMode::Jsonl) => IndexMedia::Jsonl,
             _ => IndexMedia::Json,
         };
-        if let Some(mut bytes) = discovery::current(&target, Some((index, media)), metadata).await? {
+        if let Some(mut bytes) = discovery::current(&target, Some((index, media, cli.package_index)), metadata).await? {
             if media == IndexMedia::MarkdownPages {
                 return write_bytes(terminal::wrap(discovery::identity_table(&bytes)?).as_bytes());
             }

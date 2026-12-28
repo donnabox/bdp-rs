@@ -17,7 +17,7 @@ pub(super) fn remote_url(store: &str) -> Option<String> {
 /// open_store. Neither a refusal nor an invalid response can reach that path.
 pub(super) async fn current(
     store: &str,
-    index: Option<(Index, IndexMedia)>,
+    index: Option<(Index, IndexMedia, bool)>,
     metadata: &bdp_protocol::rc811::Metadata,
 ) -> Result<Option<Vec<u8>>> {
     let Some(base) = remote_url(store) else {
@@ -26,7 +26,11 @@ pub(super) async fn current(
         }
         return Ok(None);
     };
-    match discover_with_metadata(&base, index, metadata).await.map_err(anyhow::Error::msg)? {
+    let response = match index {
+        Some((kind, media, true)) => bdp_protocol::rc811::package_index(&base, (kind, media), metadata).await,
+        _ => discover_with_metadata(&base, index.map(|(kind, media, _)| (kind, media)), metadata).await,
+    };
+    match response.map_err(anyhow::Error::msg)? {
         Discovery::InvalidMetadata(e) => Err(bdp_cli::project::Refusal(e).into()),
         Discovery::Legacy => Ok(None),
         Discovery::Answer(answer) if answer.status == 200 => Ok(Some(answer.bytes)),

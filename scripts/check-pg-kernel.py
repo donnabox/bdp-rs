@@ -112,6 +112,10 @@ def exercise(root):
                         out = sp.check_output([BDP, *command], env=env, timeout=10)
                         if command[0] in ('types', 'operations', 'list'):
                             assert json.loads(out) == []
+                    for args in (['types'], ['operations'], ['revisions', 'a'], ['changes']):
+                        result = sp.run([BDP, 'core', *args], env=env, timeout=10, capture_output=True)
+                        assert result.returncode == 5 and not result.stdout, result.stderr
+                        assert b'no visible Core member' in result.stderr, result.stderr
                     for name in ('list', 'types', 'operations'):
                         page = sp.check_output([BDP, '--output-format', 'page', name], env=env, timeout=10)
                         assert json.loads(page) == {'items': []}

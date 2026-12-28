@@ -104,6 +104,23 @@ class Fixture(BaseHTTPRequestHandler):
             self.wfile.write(backup)
             return
         gets.append(path)
+        if case.startswith('special-') and self.headers.get('BDP-Request-Metadata'):
+            targets.append(path)
+            assert gets[:6] == prefix and len(gets) == 59
+            assert Counter(gets[6:-1]) == Counter(list(family) + list(map(point, family)))
+            assert json.loads(self.headers['BDP-Request-Metadata'])['probe'] is False
+            assert path == expected_get
+            if path == '-/changes?limit=1':
+                self.send_response(200)
+                self.send_header('BDP-Version', version)
+                self.send_header('BDP-Change-Epoch', 'one')
+                self.send_header('Content-Length', '0')
+                self.send_header('Content-Type', 'application/jsonl')
+                self.end_headers()
+                return
+            if path.startswith('a/-/revisions'):
+                return self.answer([dict(id=dict(id='a', rev='r'), type='Note', body={})])
+            return self.answer([])
         if 'replyMetadata' in caps and case.startswith('get-') and (path == 'a' or path.startswith('a?') or path == '-/list'):
             assert self.headers.get_all('BDP-Meta-Project') == ['false']
             assert not self.headers.get_all('BDP-Meta-Default')
@@ -133,6 +150,18 @@ class Fixture(BaseHTTPRequestHandler):
             group = deepcopy([v for v in rows.values() if v['type'] in kinds[path]])
             if path == ops and case in ('no-member', 'get-list', 'intrinsic'):
                 group = []
+            if path == ops and case.startswith('special-'):
+                selected = next(r for r in group if r['id']['id'] == address)
+                if case == 'special-hidden':
+                    group.remove(selected)
+                if case == 'special-duplicate':
+                    other = deepcopy(selected)
+                    other['id']['id'] = 'duplicate'
+                    group.append(other)
+                if case == 'special-shape':
+                    selected['body']['safe'] = False
+                if case == 'special-path':
+                    selected.pop('metadata')
             if path == ops and case == 'no-path':
                 next(r for r in group if r['id']['id'] == member).pop('metadata')
             if path == ops and (case == 'collision' or case == 'late-collision' and gets.count(ops) == 2):
@@ -153,6 +182,8 @@ class Fixture(BaseHTTPRequestHandler):
         if path == 'a':
             return self.answer(dict(id=dict(id='a', rev='r'), type='Note', body=False))
         row = deepcopy(rows[path.partition('?')[0]])
+        if case == 'special-drift' and path == point(address):
+            row['id']['rev'] = 'substituted'
         if (case in ('invoke', 'show-drift') and path == point(invoke)
                 or case == 'list' and path == member
                 or case == 'protected' and path == point('sys/packages/core')):
@@ -198,11 +229,41 @@ for mount in ('/', '/v-bdp/'):
         worker = Thread(target=server.serve_forever, daemon=True)
         worker.start()
         gets, posts = [], []
+        case = "connect"
         try:
             def run(*args):
                 return subprocess.run([binary, *args], env=dict(PATH=os.environ['PATH'], BDP_HOME=home),
                                       capture_output=True, timeout=15)
             assert run('connect', base).returncode == 0
+            # Specialized installed reads do not need Call. No bootstrap
+            # may carry the requested metadata, even for the same index.
+            offer = caps['intrinsics'].pop('call')
+            caps['intrinsics'].update(revisions={}, changes={'sse': True})
+            for name, args, expected_get in [
+                ('types', [], types), ('operations', [], ops),
+                ('revisions', ['a', '--limit', '1'], 'a/-/revisions?limit=1'),
+                ('changes', ['--limit', '1'], '-/changes?limit=1'),
+            ]:
+                address = core['members'][name]['id']
+                for case in ('special-ok', 'special-hidden', 'special-duplicate',
+                             'special-path', 'special-shape', 'special-drift'):
+                    targets = []
+                    gets.clear()
+                    posts.clear()
+                    meta = ['--request-metadata', '{"probe":false}']
+                    command = ['core', name, *args]
+                    result = run(*(meta + command if mount == '/' else command + meta))
+                    print(base, name, case, result.returncode, len(gets), targets, flush=True)
+                    assert not posts
+                    if case == 'special-ok':
+                        assert result.returncode == 0 and targets == [expected_get], result.stderr
+                        assert len(gets) == 59
+                    else:
+                        assert result.returncode == 5 and not targets and not result.stdout, result.stderr
+                        if case in ('special-hidden', 'special-duplicate', 'special-path'):
+                            assert gets == prefix[:3]
+            caps['intrinsics']['call'] = offer
+            del caps['intrinsics']['revisions'], caps['intrinsics']['changes']
             for case in ('list-ok', 'show', 'duplicate', 'substitute', 'missing',
                          'drift', 'invoke', 'list', 'protected'):
                 gets.clear()

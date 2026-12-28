@@ -6,7 +6,11 @@ Client commands
   bdp connect --show     Show connection details
   bdp core show ID       Require installed Show Call on current HTTP scopes
   bdp core list          Require installed List Call on current HTTP scopes
-  bdp core --help        Browse direct primitives
+  bdp core types         Require installed Types and read the Types index
+  bdp core operations    Require installed Operations and read its index
+  bdp core revisions ID  Require installed Revisions and read history
+  bdp core changes       Require installed Changes and read the feed
+  bdp core --help        Browse commands (installed Core on current HTTP scopes)
   bdp serve --help       Serve a local scope over HTTP
   bdp call --help        Invoke an operation by address
   bdp scope              Inspect the scope
