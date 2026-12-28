@@ -636,14 +636,19 @@ async fn run() -> Result<()> {
     }
     if matches!(cli.cmd, Cmd::Types | Cmd::Operations) {
         use bdp_protocol::rc811::{Index, IndexMedia};
+        use std::io::IsTerminal;
         let index = if matches!(cli.cmd, Cmd::Types) { Index::Types } else { Index::Operations };
         let media = match cli.output_mode {
+            None | Some(OutputMode::Markdown) if std::io::stdout().is_terminal() => IndexMedia::MarkdownPages,
             Some(OutputMode::Page) => IndexMedia::Page,
             Some(OutputMode::Markdown) => IndexMedia::Markdown,
             Some(OutputMode::Jsonl) => IndexMedia::Jsonl,
             _ => IndexMedia::Json,
         };
         if let Some(mut bytes) = discovery::current(&target, Some((index, media)), metadata).await? {
+            if media == IndexMedia::MarkdownPages {
+                return write_bytes(discovery::index_table(&bytes)?.as_bytes());
+            }
             if matches!(media, IndexMedia::Json | IndexMedia::Page) && !bytes.ends_with(b"\n") {
                 bytes.push(b'\n');
             }
