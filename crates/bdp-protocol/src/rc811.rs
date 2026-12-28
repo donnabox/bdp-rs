@@ -89,6 +89,7 @@ fn continuation(base: &Url, next: &str) -> Result<Url, String> {
     Ok(url)
 }
 
+#[derive(Clone)]
 pub struct Answer {
     pub status: u16,
     pub bytes: Vec<u8>,
@@ -266,6 +267,7 @@ fn scope_pair(root: &Answer, caps: &Answer) -> Result<Answer, String> {
 
 /// Only a positively identified legacy root permits legacy discovery.
 /// An HTTP refusal is a final answer, never a reason to try another route.
+#[derive(Clone)]
 pub enum Discovery {
     InvalidMetadata(String),
     Legacy,
@@ -424,6 +426,26 @@ pub async fn discover_markdown(
     discover_read(scope, None, input, false, Some(render)).await
 }
 
+tokio::task_local! {
+    static COMMAND_PAIR: (String, std::cell::Cell<Option<Discovery>>);
+}
+
+/// Bind provider flags using verified anonymous discovery. Hand off that pair
+/// only to the first discovery in this command, never to another task or scope.
+/// The caller cannot inject a pair or change the proof used for dispatch.
+pub async fn with_command_discovery<F: std::future::Future>(
+    scope: &str,
+    command: impl FnOnce(Discovery) -> F,
+) -> Result<F::Output, String> {
+    let pair = discover(scope).await?;
+    Ok(COMMAND_PAIR
+        .scope(
+            (scope.to_owned(), std::cell::Cell::new(Some(pair.clone()))),
+            command(pair),
+        )
+        .await)
+}
+
 async fn discover_read(
     scope: &str,
     index: Option<(Index, IndexMedia)>,
@@ -432,7 +454,17 @@ async fn discover_read(
     render: Option<RenderPair>,
 ) -> Result<Discovery, String> {
     let (base, http) = endpoint(scope)?;
-    let pair = discovery_pair(&base, &http, Default::default(), None, None).await?;
+    let prior = COMMAND_PAIR.try_with(|(bound, slot)| {
+        if bound != scope {
+            return Err("scope changed during flag binding");
+        }
+        Ok(slot.take())
+    });
+    let pair = match prior {
+        Ok(Err(e)) => return Err(e.into()),
+        Ok(Ok(Some(pair))) => pair,
+        _ => discovery_pair(&base, &http, Default::default(), None, None).await?,
+    };
     let Discovery::Answer(ref bootstrap) = pair else {
         if !input.is_empty() {
             return Ok(Discovery::InvalidMetadata(

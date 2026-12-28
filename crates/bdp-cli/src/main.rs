@@ -7,6 +7,7 @@ mod terminal;
 #[cfg(unix)]
 mod pg_service;
 mod dispatch;
+mod hints;
 mod rc811;
 mod exit;
 mod arguments;
@@ -594,7 +595,7 @@ async fn open_store(spec: &str) -> Result<Backend> {
 
 #[tokio::main]
 async fn main() -> std::process::ExitCode {
-    match run().await {
+    match dispatch::start().await {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("Error: {e:#}");
@@ -603,8 +604,8 @@ async fn main() -> std::process::ExitCode {
     }
 }
 
-async fn run() -> Result<()> {
-    let Some(cli) = dispatch::parse().await? else { return Ok(()) };
+async fn run(raw: Vec<std::ffi::OsString>) -> Result<()> {
+    let Some(cli) = dispatch::parse(raw).await? else { return Ok(()) };
     if cli.output_mode == Some(OutputMode::Jsonl) && matches!(cli.cmd, Cmd::Connect { .. } | Cmd::Scope) {
         return Err(bdp_cli::project::Refusal("JSONL is only available for collections".into()).into());
     }

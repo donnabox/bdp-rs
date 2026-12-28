@@ -22,8 +22,13 @@ fn parsed(result: Result<Cli, clap::Error>) -> Result<Option<Cli>> {
 
 /// Keep the original argv for clap. A remote operation's arguments are opaque until
 /// reflect answers. Only client-owned global options are removed from those words.
-pub(super) async fn parse() -> Result<Option<Cli>> {
-    let mut raw: Vec<_> = std::env::args_os().collect();
+pub(super) async fn start() -> Result<()> {
+    let raw: Vec<_> = std::env::args_os().collect();
+    controls(&raw)?;
+    hints::start(raw).await
+}
+
+fn controls(raw: &[std::ffi::OsString]) -> Result<Option<bdp_protocol::rc811::Metadata>> {
     // Check before any discovery, including the projected command path.
     // Literal operands after the separator are never flags.
     let mut format_seen = false;
@@ -45,6 +50,11 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
             _ => {}
         }
     }
+    Ok(supplied)
+}
+
+pub(super) async fn parse(mut raw: Vec<std::ffi::OsString>) -> Result<Option<Cli>> {
+    let supplied = controls(&raw)?;
     let mut scope = None;
     let mut store = None;
     let mut output = None;

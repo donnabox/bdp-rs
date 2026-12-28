@@ -177,6 +177,13 @@ def exercise(root, mount):
             return result.stdout
 
         run('connect', f'http://{addr}{mount}/')
+        before = state()
+        assert not run('--actor=probe','scope',exit_code=1)
+        assert not run('update',live['id']['id'],'--actor=probe','--set-property','count=7',exit_code=1)
+        assert '--actor' not in run('scope','--help').decode()
+        assert json.loads(run('scope','--request-metadata','{"attribution":"probe"}'))['capabilities']
+        assert state() == before
+        print('no service flags', mount or '/', addr, 'PASS', flush=True)
         key = live['id']['id']
         old = key + '@' + created['id']['rev']
         assert json.loads(run('show', '--target', old)) == created

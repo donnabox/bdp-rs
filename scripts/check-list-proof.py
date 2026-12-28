@@ -210,7 +210,8 @@ class Fixture(BaseHTTPRequestHandler):
             return self.answer(payload, mime)
         if case in ('context','expansion'):
             expected = dict(target=dict(id='a'), select=dict(expand=['parent'])) if case == 'expansion' else {}
-            assert request['metadata'] == bag and request['arguments'] == expected
+            assert request['metadata'] == bag and request['metadata']['Project'] is False
+            assert request['arguments'] == expected
             assert request['provenance'] == {'principals': [{'id': actor}]}
             assert self.headers.get_all('BDP-Meta-Project') == ['false']
             assert not self.headers.get_all('BDP-Meta-Default')
@@ -363,9 +364,15 @@ for mount in ('/', '/v-bdp/'):
             meta = ['--request-metadata', json.dumps(bag)]
             who = ['--principal', actor]
             scalar = dict(kind='scalar', of='bool')
-            caps['requestMetadata'] = [dict(name='Project', type=scalar, required=True),
+            caps['requestMetadata'] = [dict(name='Project', type=scalar, required=True,
+                                            metadata={'extern.cli': {'flag':'project-view'}}),
                                        dict(name='Default', type=scalar, default=True)]
+            hinted = ['--project-view=false', '--request-metadata', json.dumps({'other': bag['other']})]
             for argv, code in [(meta + ['list'] + who, 0),
+                               (hinted + ['list'] + who, 0),
+                               (['core','list'] + hinted + who, 0),
+                               (['call',member] + who + hinted, 0),
+                               (['list','--project-view=false'] + meta, 1),
                                (['call', member] + who + meta, 0),
                                (['core', 'list'] + meta + who, 0),
                                (['list'] + who, 1),
@@ -428,6 +435,8 @@ for mount in ('/', '/v-bdp/'):
             for route in ([], ['core']):
                 for case, cmd, code in [
                     ('download', meta + route + ['export'], 0),
+                    ('download', hinted + route + ['export'], 0),
+                    ('upload', route + ['import', '--file', str(file), '--conflict', 'fail'] + hinted, 0),
                     ('missing-reply', route + ['export'] + meta, 5),
                     ('required', route + ['export'], 1),
                     ('upload', route + ['import', '--file', str(file), '--conflict', 'fail'] + meta, 0),

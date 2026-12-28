@@ -34,6 +34,18 @@ async fn discovery_metadata() {
                 if mode != "normal" {
                     caps["requestMetadata"] = json!([{"name":"label","type":{"kind":"scalar","of":"string"},"required":true},{"name":"defaulted","type":{"kind":"scalar","of":"bool"},"default":false}]);
                     caps["replyMetadata"] = json!([{"name":"trace","type":{"kind":"scalar","of":"integer"},"required":true}]);
+                    if mode.starts_with("hints") {
+                        caps["requestMetadata"] = json!([
+                            {"name":"attribution","about":"Visible writer","type":{"kind":"scalar","of":"string"},"metadata":{"extern.cli":{"flag":"actor"}}},
+                            {"name":"detail","type":{"kind":"scalar","of":"bool"},"default":true,"metadata":{"extern.cli":{"flag":"trace"}}},
+                            {"name":"collision","type":{"kind":"scalar","of":"string"},"metadata":{"extern.cli":{"flag":"output-format"}}},
+                            {"name":"budget","type":{"kind":"scalar","of":"integer"},"default":10,"metadata":{"extern.cli":{"flag":"budget"}}}
+                        ]);
+                    }
+                    if mode == "hints-duplicate" {
+                        caps["requestMetadata"][1]["metadata"]["extern.cli"]["flag"] =
+                            json!("actor");
+                    }
                     if mode.starts_with("integer") {
                         caps["requestMetadata"] = json!([{"name":"n","type":{"kind":"scalar","of":"integer"},"default":"TOKEN"}]);
                     }
@@ -101,6 +113,15 @@ async fn discovery_metadata() {
                 .output()
                 .unwrap();
             let trace = std::mem::take(&mut state.lock().unwrap().1);
+            if mode.starts_with("hints") {
+                eprintln!(
+                    "{} {} {args:?} {:?} {} requests",
+                    mount,
+                    mode,
+                    out.status.code(),
+                    trace.len()
+                );
+            }
             assert_eq!(out.status.code(), Some(exit), "{mode} {args:?} {out:?}");
             assert_eq!(trace.len(), count, "{mode} {args:?}");
             if mode == "deny" {
@@ -128,6 +149,27 @@ async fn discovery_metadata() {
                             || k.eq_ignore_ascii_case("bdp-request-metadata")
                     })
                     .collect();
+                if i >= 2 && mode == "hints" {
+                    let expected = if args.contains(&"--trace=false") {
+                        json!({"attribution":"","budget":0,"detail":false})
+                    } else if args.contains(&"--trace") {
+                        json!({"detail":true})
+                    } else {
+                        json!({"attribution":"reader"})
+                    };
+                    let expected = expected.as_object().unwrap();
+                    assert_eq!(fields.len(), expected.len());
+                    for (name, value) in expected {
+                        let header = format!("bdp-meta-{name}");
+                        let raw = &fields
+                            .iter()
+                            .find(|f| f.0.eq_ignore_ascii_case(&header))
+                            .unwrap()
+                            .1;
+                        assert_eq!(&serde_json::from_str::<Value>(raw).unwrap(), value);
+                    }
+                    continue;
+                }
                 if i >= 2 && mode == "integer-drift" {
                     continue;
                 }
@@ -172,6 +214,51 @@ async fn discovery_metadata() {
             0,
             2,
         );
+        let bag = r#"{"attribution":"reader"}"#;
+        run("hints", &["scope", "--request-metadata", bag], 0, 4);
+        run("hints", &["--actor=reader", "scope"], 0, 4);
+        run("hints", &["scope", "--actor", "reader"], 0, 4);
+        run("hints", &["types", "--trace"], 0, 3);
+        run(
+            "hints",
+            &["--actor=", "operations", "--budget", "0", "--trace=false"],
+            0,
+            3,
+        );
+        run(
+            "hints",
+            &["scope", "--actor=reader", "--request-metadata", bag],
+            1,
+            2,
+        );
+        run(
+            "hints",
+            &["scope", "--actor=reader", "--output-format", "json"],
+            0,
+            4,
+        );
+        let help = String::from_utf8(run("hints", &["scope", "--help"], 0, 2)).unwrap();
+        assert!(
+            help.contains("--actor  Visible writer") && help.contains("--trace  [default: true]")
+        );
+        assert_eq!(help.matches("--output-format").count(), 1);
+        for args in [
+            &["scope", "--actor=reader", "--actor=reader"][..],
+            &["scope", "--actor", "--output-format", "json"],
+            &[
+                "scope",
+                "--actor=reader",
+                "--request-metadata",
+                r#"{"attr\u0069bution":"reader"}"#,
+            ],
+            &["types", "--trace=0"],
+            &["types", "--budget=1.5"],
+        ] {
+            run("hints", args, 1, 2);
+        }
+        run("hints-duplicate", &["types", "--actor=x"], 1, 2);
+        // A new view at the same address can withdraw all hints.
+        run("normal", &["--actor=x", "scope"], 1, 2);
         for mode in [
             "integer:1.0",
             "integer:1e0",
