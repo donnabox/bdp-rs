@@ -1,5 +1,5 @@
 //! CLI §3. A missing sibling or hidden Package cannot establish absence.
-use super::{Operator, inline::anchored::CORE, unique_names};
+use super::{Operator, inline::anchored::CORE, resolve::Points, unique_names};
 use crate::rc811::{
     Answer, Discovery, PAGE, VERSION, checked, continuation, create, discover, endpoint, metadata,
     transfer, whole,
@@ -95,10 +95,15 @@ impl Operator {
             Discovery::Answer(a) if a.status != 200 => return Ok(Selection::Refused(a)),
             Discovery::Answer(a) => a.json()?,
         };
-        Self::visible(scope, name, &pair["capabilities"]).await
+        Self::visible(scope, name, &pair["capabilities"], Points::Now).await
     }
 
-    async fn visible(scope: &str, name: &str, caps: &Value) -> Result<Selection, String> {
+    async fn visible(
+        scope: &str,
+        name: &str,
+        caps: &Value,
+        points: Points,
+    ) -> Result<Selection, String> {
         let (base, http) = endpoint(scope)?;
         let mut url = base.join("-/operations").map_err(|e| e.to_string())?;
         let mut inventory = Inventory::default();
@@ -136,7 +141,7 @@ impl Operator {
             return Ok(Selection::Refused(reply));
         }
         let types = super::resolve::rows(reply)?;
-        let result = Self::complete(&http, &base, caps, types, inventory.rows).await?;
+        let result = Self::complete(&http, &base, caps, types, inventory.rows, points).await?;
         match &result {
             Selection::Refused(_) => (),
             Selection::Installed(bound)
@@ -174,7 +179,12 @@ impl Route {
             Discovery::Answer(a) => a.json()?,
         };
         let caps = pair["capabilities"].take();
-        let installed = match Operator::visible(scope, name, &caps).await? {
+        let points = if name == "list" {
+            Points::AtListDispatch
+        } else {
+            Points::Now
+        };
+        let installed = match Operator::visible(scope, name, &caps, points).await? {
             Selection::Absent => None,
             Selection::Refused(a) => return Ok(Self::Refused(a)),
             Selection::Legacy => return Err("scope changed during discovery".into()),
@@ -243,7 +253,7 @@ impl Selected {
             }
             let plan =
                 Plan::scoped(*map, "list", false, &args.to_string(), false)?.output(format)?;
-            return plan.send(&http, &base, &self.caps).await;
+            return plan.send_selected_list(&http, &base, &self.caps).await;
         }
         if !matches!(format, "json" | "markdown") {
             return Err("unsupported intrinsic List format".into());

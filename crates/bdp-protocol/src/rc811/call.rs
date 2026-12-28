@@ -24,6 +24,7 @@ pub struct Plan {
     query: Option<String>,
     raw: String,
     output: Delivery,
+    require_complete_inventory: bool,
 }
 
 mod delivery;
@@ -152,7 +153,23 @@ impl Plan {
             query,
             raw: raw.to_owned(),
             output: Delivery::Json,
+            require_complete_inventory: false,
         })
+    }
+
+    /// The selected binding is anchored but its individual points have
+    /// not yet been read. Require even Invoke in this complete profile.
+    pub(super) async fn send_selected_list(
+        mut self,
+        http: &Client,
+        base: &Url,
+        caps: &Value,
+    ) -> Result<Answer, String> {
+        if self.member != Member::List || !matches!(self.catalog, Catalog::Operator(_)) {
+            return Err("expected selected Core List".into());
+        }
+        self.require_complete_inventory = true;
+        self.send(http, base, caps).await
     }
 
     async fn verify(
@@ -164,15 +181,9 @@ impl Plan {
         match &self.catalog {
             Catalog::Fixed(_) => self.catalog.inventory(http, base, true).await,
             Catalog::Operator(c) => {
-                c.verify(
-                    http,
-                    base,
-                    caps,
-                    self.member,
-                    &self.address,
-                    &self.arguments,
-                )
-                .await
+                c.admit(base, caps, self.member, &self.address, &self.arguments)?;
+                c.inventory(http, base, !self.require_complete_inventory)
+                    .await
             }
         }
     }
