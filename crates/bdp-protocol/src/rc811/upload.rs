@@ -101,6 +101,7 @@ impl Upload {
         http: &reqwest::Client,
         base: &url::Url,
         caps: &Value,
+        fields: reqwest::header::HeaderMap,
     ) -> Result<Answer, String> {
         if !self.offered(caps) {
             return Err("atomic current Import unavailable for this file".into());
@@ -120,6 +121,7 @@ impl Upload {
         };
         let response = http
             .post(url)
+            .headers(fields)
             .header("BDP-Version", VERSION)
             .header("Accept", JSON)
             .header("Content-Type", "application/jsonl")
