@@ -678,8 +678,9 @@ async fn run() -> Result<()> {
                     }
                     use std::io::IsTerminal;
                     let list = selected.is_list();
+                    let show = selected.is_show();
                     let format = match cli.output_mode {
-                        None if list && std::io::stdout().is_terminal() => "markdown",
+                        None if (list || show) && std::io::stdout().is_terminal() => "markdown",
                         Some(OutputMode::Page) => "page",
                         Some(OutputMode::Sse) => "sse",
                         Some(OutputMode::Markdown) => "markdown",
@@ -692,6 +693,9 @@ async fn run() -> Result<()> {
                     let answer = selected.call(&raw, format).await.map_err(anyhow::Error::msg)?;
                     if list {
                         return current::emit_list(answer, format == "markdown");
+                    }
+                    if show {
+                        return current::emit_show(answer, format == "markdown");
                     }
                     return current::emit(answer, format == "markdown");
                 }
