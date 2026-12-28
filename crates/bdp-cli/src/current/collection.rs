@@ -25,7 +25,7 @@ pub(crate) fn emit_list(answer: Answer, markdown: bool) -> Result<()> {
 pub(super) fn table(front: &str) -> Result<String> {
     let rows: Vec<BTreeMap<String, &RawValue>> = serde_json::from_str(front)?;
     if rows.is_empty() {
-        return Ok("No results.\n".into());
+        return Ok(crate::terminal::wrap("No results.\n".into()));
     }
     let mut out = String::from("ID\tType\tRevision\tValues\n");
     for mut row in rows {
@@ -56,7 +56,7 @@ pub(super) fn table(front: &str) -> Result<String> {
         }
         out.push('\n');
     }
-    Ok(out)
+    Ok(crate::terminal::wrap(out))
 }
 
 #[cfg(test)]
