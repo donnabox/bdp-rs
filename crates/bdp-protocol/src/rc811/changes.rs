@@ -41,10 +41,12 @@ pub(super) async fn catch_up(
     http: &reqwest::Client,
     base: &Url,
     q: &Checkpoint,
-    versioned: bool,
+    caps: &Value,
+    fields: reqwest::header::HeaderMap,
 ) -> Result<Answer, String> {
     let response = http
         .get(q.url(base)?)
+        .headers(fields)
         .header("BDP-Version", VERSION)
         .header("Accept", "application/jsonl")
         .send()
@@ -53,6 +55,8 @@ pub(super) async fn catch_up(
     if response.status() != 200 {
         return checked(response, false).await;
     }
+    metadata::reply(caps, response.headers())?;
+    let versioned = caps["scope"]["revisionModel"] == "versioned";
     finite_headers(&response)?;
     let epoch = checked_epoch(&response, q)?;
     let bytes = response.bytes().await.map_err(|e| e.to_string())?.to_vec();
@@ -182,7 +186,8 @@ impl Frame {
 pub(super) async fn follow(
     base: &Url,
     q: &Checkpoint,
-    versioned: bool,
+    caps: &Value,
+    fields: reqwest::header::HeaderMap,
     sink: Sink,
 ) -> Result<Answer, String> {
     // A live log can wait indefinitely between commits. Do not inherit the
@@ -196,6 +201,7 @@ pub(super) async fn follow(
         .map_err(|e| e.to_string())?;
     let mut response = client
         .get(q.url(base)?)
+        .headers(fields)
         .header("BDP-Version", VERSION)
         .header("Accept", "text/event-stream")
         .send()
@@ -204,6 +210,8 @@ pub(super) async fn follow(
     if response.status() != 200 {
         return checked(response, false).await;
     }
+    metadata::reply(caps, response.headers())?;
+    let versioned = caps["scope"]["revisionModel"] == "versioned";
     let headers = response.headers();
     if headers.get_all("bdp-version").iter().count() != 1
         || headers["bdp-version"] != VERSION

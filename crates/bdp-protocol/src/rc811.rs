@@ -278,6 +278,7 @@ pub enum Journal {
 }
 
 pub struct JournalScope {
+    fields: reqwest::header::HeaderMap,
     base: Url,
     http: reqwest::Client,
     caps: Value,
@@ -293,6 +294,7 @@ impl Journal {
         };
         let (base, http) = endpoint(scope)?;
         Ok(Self::Current(Box::new(JournalScope {
+            fields: Default::default(),
             base,
             http,
             caps: pair["capabilities"].take(),
@@ -301,6 +303,11 @@ impl Journal {
 }
 
 impl JournalScope {
+    pub fn caller(&mut self, values: &Metadata) -> Result<(), String> {
+        self.fields = values.target(&self.caps)?;
+        Ok(())
+    }
+
     pub async fn revisions(
         self,
         id: String,
@@ -324,7 +331,7 @@ impl JournalScope {
         if !query.is_empty() {
             url.set_query(Some(&query.join("&")));
         }
-        history(&self.http, &self.base, url, &id).await
+        history(&self.http, &self.base, url, &id, &self.caps, self.fields).await
     }
 
     pub async fn changes(
@@ -336,15 +343,7 @@ impl JournalScope {
             Some(sink) => Read::Follow(checkpoint, sink),
             None => Read::Changes(checkpoint),
         };
-        execute(
-            self.base,
-            self.http,
-            self.caps,
-            read,
-            false,
-            Default::default(),
-        )
-        .await
+        execute(self.base, self.http, self.caps, read, false, self.fields).await
     }
 }
 
@@ -581,25 +580,13 @@ async fn execute(
             if doc["intrinsics"]["changes"]["sse"] != true {
                 return Err("SSE Changes unavailable".into());
             }
-            return changes::follow(
-                &base,
-                checkpoint,
-                doc["scope"]["revisionModel"] == "versioned",
-                *sink,
-            )
-            .await;
+            return changes::follow(&base, checkpoint, &doc, fields, *sink).await;
         }
         Read::Changes(checkpoint) => {
             if !doc["intrinsics"]["changes"]["sse"].is_boolean() {
                 return Err("Changes unavailable".into());
             }
-            return changes::catch_up(
-                &http,
-                &base,
-                checkpoint,
-                doc["scope"]["revisionModel"] == "versioned",
-            )
-            .await;
+            return changes::catch_up(&http, &base, checkpoint, &doc, fields).await;
         }
         Read::Scope => return Err("scope already resolved".into()),
         Read::Revisions(id) => {
@@ -641,7 +628,7 @@ async fn execute(
         Read::ListPage(next) => (continuation(&base, next)?, true),
     };
     if let Read::Revisions(id) = &read {
-        return history(&http, &base, url, id).await;
+        return history(&http, &base, url, id, &doc, fields).await;
     }
     let page = page || (markdown && matches!(read, Read::List { .. }));
     let answer = target_get(&http, url, &doc, fields, page, markdown).await?;
@@ -745,6 +732,8 @@ async fn history(
     base: &Url,
     first: Url,
     id: &str,
+    caps: &Value,
+    fields: reqwest::header::HeaderMap,
 ) -> Result<Answer, String> {
     use serde_json::value::RawValue;
     let limit = first
@@ -759,7 +748,7 @@ async fn history(
         if !seen.insert(url.clone()) {
             return Err("cyclic history link".into());
         }
-        let answer = get(http, url.clone(), false).await?;
+        let answer = target_get(http, url.clone(), caps, fields.clone(), false, false).await?;
         if answer.status != 200 {
             return Ok(answer);
         }
