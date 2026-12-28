@@ -1,4 +1,4 @@
-"""Run with the path to a debug bdp binary. No external services or saved scopes."""
+"""Run with the path to the rehearsal example. No external services or saved scopes."""
 import json
 import subprocess
 import sys

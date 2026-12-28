@@ -1,5 +1,5 @@
 //! Explicit first-argument opt-in. Never consult or mutate the saved connection.
-pub(super) mod local;
+use super::startup;
 use super::{Faulted, Result};
 use bdp_protocol::rc811::{self, Read};
 use clap::{CommandFactory, Parser, Subcommand};
@@ -266,7 +266,7 @@ pub async fn run() -> Result<()> {
             arg_json,
             get,
         } => {
-            let raw = super::current::arguments(&arg, &arg_json).unwrap_or_else(|e| usage(e));
+            let raw = super::arguments::arguments(&arg, &arg_json).unwrap_or_else(|e| usage(e));
             let plan = binding.plan(&args.scope, path, true, &raw, get)?;
             Read::Installed(Box::new(plan))
         }
@@ -332,7 +332,7 @@ pub async fn run() -> Result<()> {
                     )
                 })
                 .transpose()?;
-            return local::serve(
+            return startup::serve(
                 &args.scope,
                 &mount,
                 port,

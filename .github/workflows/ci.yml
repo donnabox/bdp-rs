@@ -93,12 +93,15 @@ jobs:
       - name: Exercise installed PostgreSQL workspace on both mounts
         if: matrix.job == 'pg'
         run: |
+          python scripts/check-shipping-entry.py target/debug/bdp
+          cargo build --locked -p bdp-cli --example rehearsal
+          cargo test --locked -p bdp-cli --example rehearsal
           docs="$RUNNER_TEMP/rc811-docs"
           python scripts/rc811-documents.py rc811-source "$docs"
           BDP_DOCUMENTS="$docs" cargo test --locked -p bdp-protocol --lib operator::inline -- --include-ignored
           cp scripts/fixtures/warehouse.md "$docs/extension.md"
           for mount in / /v-bdp/; do
-            python scripts/rc811-workspace.py target/debug/bdp "$docs" "$mount"
+            python scripts/rc811-workspace.py target/debug/examples/rehearsal "$docs" "$mount"
           done
       - uses: actions/upload-artifact@v4
         if: always()

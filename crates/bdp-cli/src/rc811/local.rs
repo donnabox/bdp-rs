@@ -19,7 +19,16 @@ async fn projected_cut(
         None => Ok(cut),
     }
 }
-mod evidence;
+// The ordinary listener has no observer. The separate rehearsal target
+// supplies its own receipt writer for disposable profile tests.
+pub(crate) trait Observer: Send + Sync {
+    fn record(&self, step: &str, id: Option<u64>, data: serde_json::Value) -> u64;
+    fn observe(&self, id: u64, req: &Request<Incoming>, mount: &str, authority: &str);
+    fn prepared(&self, id: u64, answer: &Answer);
+    fn export(&self, bytes: &[u8]) -> Export;
+}
+
+pub(crate) type Export = (String, usize);
 use bdp_protocol::rc811::catalog::leaf::Installation;
 mod export;
 mod media;
@@ -39,7 +48,7 @@ use serde_json::json;
 use std::{collections::BTreeMap, sync::Arc};
 
 type Body = http_body_util::combinators::UnsyncBoxBody<Bytes, std::io::Error>;
-type Answer = Response<Body>;
+pub(crate) type Answer = Response<Body>;
 fn fixed(data: Bytes) -> Body {
     Full::new(data)
         .map_err(|never| match never {})
@@ -133,7 +142,7 @@ fn select_version<B>(req: &Request<B>, issued: impl FnOnce() -> bool) -> Result<
 }
 
 struct Local {
-    evidence: Option<evidence::Sink>,
+    evidence: Option<Box<dyn Observer>>,
     graph_writes: bool,
     trace_calls: bool,
     catalog: Option<Arc<Installation>>,
@@ -430,95 +439,7 @@ impl Local {
     }
 }
 
-pub(super) async fn serve(
-    scope: &str,
-    mount: &str,
-    port: u16,
-    catalog: Option<Installation>,
-    initialize: bool,
-    graph_writes: bool,
-    trace_calls: bool,
-    proof: Option<std::path::PathBuf>,
-) -> anyhow::Result<()> {
-    let mount = match mount {
-        "/" => "",
-        "/v-bdp/" | "/v-bdp" => "/v-bdp",
-        _ => anyhow::bail!("expected / or /v-bdp/"),
-    };
-    anyhow::ensure!(scope == "rust:pg", "expected --scope rust:pg");
-    let socket = std::env::var("BDP_PG_SOCKET")?;
-    anyhow::ensure!(
-        socket.starts_with('/')
-            && socket
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || b"/._-".contains(&c)),
-        "expected absolute local socket directory"
-    );
-    let evidence = proof.as_deref().map(evidence::Sink::create).transpose()?;
-    let mut store = PgScope::connect(
-        &format!("host={socket} dbname=postgres user=tester"),
-        if catalog.is_some() {
-            "rc811-bound"
-        } else {
-            "rc811-local"
-        },
-    )
-    .await
-    .map_err(|e| anyhow::anyhow!("{e:?}"))?;
-    if let Some(c) = &catalog {
-        if trace_calls {
-            store = store.with_trace();
-        }
-        store = bdp_cli::workspace::open::admit(store, c, initialize).await?;
-    } else {
-        store
-            .prepare_change_log()
-            .await
-            .map_err(|e| anyhow::anyhow!("{e:?}"))?;
-        store
-            .journal()
-            .await
-            .map_err(|e| anyhow::anyhow!("{e:?}"))?;
-    }
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
-    let base = format!("http://{}{mount}", listener.local_addr()?);
-    let positions = store
-        .page_positions(&base, VERSION)
-        .await
-        .map_err(|e| anyhow::anyhow!("{e:?}"))?;
-    listen(
-        store,
-        listener,
-        base,
-        mount,
-        positions,
-        catalog,
-        graph_writes,
-        trace_calls,
-        evidence,
-    )
-    .await
-}
-
-#[cfg(unix)]
-pub(crate) async fn prepared(
-    store: PgScope,
-    listener: tokio::net::TcpListener,
-    mount: &str,
-    catalog: Option<Installation>,
-) -> anyhow::Result<()> {
-    let base = format!("http://{}{mount}", listener.local_addr()?);
-    let positions = store
-        .retained_positions(&base, VERSION)
-        .await
-        .map_err(|_| anyhow::anyhow!("missing page domain"))?;
-    listen(
-        store, listener, base, mount, positions, catalog, false, false, None,
-    )
-    .await
-}
-
-async fn listen(
+pub(crate) async fn listen(
     store: PgScope,
     listener: tokio::net::TcpListener,
     base: String,
@@ -527,7 +448,7 @@ async fn listen(
     catalog: Option<Installation>,
     graph_writes: bool,
     trace_calls: bool,
-    evidence: Option<evidence::Sink>,
+    evidence: Option<Box<dyn Observer>>,
 ) -> anyhow::Result<()> {
     if let Some(sink) = &evidence {
         sink.record("open", Some(0), json!({"scope":format!("{base}/")}));
@@ -564,7 +485,7 @@ async fn listen(
                         let service = local.clone();
                         async move {
                             if let (Some(s), Some(n)) = (&service.evidence, id) {
-                                s.observe(n, &req, &service)
+                                s.observe(n, &req, &service.mount, &service.authority)
                             }
                             let response =
                                 if service.trace_calls && req.method() == hyper::Method::POST {
