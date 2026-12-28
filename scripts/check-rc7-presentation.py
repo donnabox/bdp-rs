@@ -214,6 +214,8 @@ with HTTPServer(("127.0.0.1", 0), BaseHTTPRequestHandler) as proxy:
                                stdout=subprocess.DEVNULL, check=True, timeout=12)
                 if argv[0] in ("types", "operations"):
                     assert seen == [("/", [J]), ("/sys/capabilities", [J]), ("/-/" + argv[0], [expected])], seen
+                elif argv[0] == "core":
+                    assert seen[:2] == [("/", [J]), ("/sys/capabilities", [J])] and len(seen) == 3, seen
                 elif argv[0] in ("show", "list"):
                     assert seen[:4] == [("/", [J]), ("/sys/capabilities", [J]),
                                         ("/-/operations", [J]), ("/-/types", [J])], seen

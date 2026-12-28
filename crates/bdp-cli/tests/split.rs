@@ -160,6 +160,12 @@ async fn split_primitive_list_uses_basis_without_reflection() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let root = read_request(&mut stream).await.unwrap();
+        assert_eq!((root.method.as_str(), root.path.as_str()), ("GET", "/"));
+        let meta = format!("http://{}/sys/capabilities", listener.local_addr().unwrap());
+        let body = json!({"version":"0.2.3","links":{"serviceMeta":meta}});
+        write_response(&mut stream, &HttpResponse::json(200, body.to_string().into_bytes())).await.unwrap();
         for path in ["/sys/capabilities", "/-/list"] {
             let (mut stream, _) = listener.accept().await.unwrap();
             let request = read_request(&mut stream).await.unwrap();

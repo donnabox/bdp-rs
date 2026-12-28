@@ -114,11 +114,14 @@ pub(super) async fn run(
     words: &[String],
     format: Option<&str>,
     principal: bool,
+    core: bool,
 ) -> Result<bool> {
-    let selected = match Route::resolve(base, &words[0])
-        .await
-        .map_err(anyhow::Error::msg)?
-    {
+    let route = if core {
+        Route::package(base, &words[0]).await
+    } else {
+        Route::resolve(base, &words[0]).await
+    };
+    let selected = match route.map_err(anyhow::Error::msg)? {
         Route::Legacy => return Ok(false),
         Route::Refused(a) => {
             emit(a, false)?;

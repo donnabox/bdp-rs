@@ -95,7 +95,7 @@ impl Operator {
             Discovery::Answer(a) if a.status != 200 => return Ok(Selection::Refused(a)),
             Discovery::Answer(a) => a.json()?,
         };
-        Self::visible(scope, name, &pair["capabilities"], Points::Now).await
+        Self::visible(scope, name, &pair["capabilities"], Points::Now, false).await
     }
 
     async fn visible(
@@ -103,6 +103,7 @@ impl Operator {
         name: &str,
         caps: &Value,
         points: Points,
+        package: bool,
     ) -> Result<Selection, String> {
         let (base, http) = endpoint(scope)?;
         let mut url = base.join("-/operations").map_err(|e| e.to_string())?;
@@ -133,6 +134,11 @@ impl Operator {
         let Some(row) = inventory.candidate else {
             return Ok(Selection::Absent);
         };
+        if package {
+            for operation in &inventory.rows {
+                check_path(operation, name, operation == &row)?;
+            }
+        }
         use crate::rc811::{Index, IndexMedia};
         let reply = Index::Types
             .read(&http, &base, IndexMedia::Json, caps)
@@ -170,8 +176,41 @@ pub struct Selected {
     installed: Option<Box<Operator>>,
 }
 
+// Authored names are not command placements. Repeat the collision
+// check on the final index, including rows outside the trusted family.
+pub(super) fn check_path(row: &Value, name: &str, intended: bool) -> Result<(), String> {
+    let words = serde_json::json!(["core", name]);
+    let mut found = false;
+    if let Some(paths) = row["metadata"].get("bdp.cli.paths") {
+        for path in paths.as_array().ok_or("invalid command placements")? {
+            if path["words"] == words {
+                if !intended || found || path["outside"] != false {
+                    return Err("ambiguous Core command placement".into());
+                }
+                found = true;
+            }
+        }
+    }
+    if intended && !found {
+        return Err("missing Core command placement".into());
+    }
+    Ok(())
+}
+
 impl Route {
     pub async fn resolve(scope: &str, name: &str) -> Result<Self, String> {
+        Self::choose(scope, name, false).await
+    }
+
+    /// Explicit package reads require a visible installed command and Call.
+    pub async fn package(scope: &str, name: &str) -> Result<Self, String> {
+        if !matches!(name, "show" | "list") {
+            return Err("unsupported package command".into());
+        }
+        Self::choose(scope, name, true).await
+    }
+
+    async fn choose(scope: &str, name: &str, package: bool) -> Result<Self, String> {
         let mut pair = match discover(scope).await? {
             Discovery::Legacy => return Ok(Self::Legacy),
             Discovery::InvalidMetadata(e) => return Err(e),
@@ -179,16 +218,23 @@ impl Route {
             Discovery::Answer(a) => a.json()?,
         };
         let caps = pair["capabilities"].take();
-        let points = if name == "list" {
-            Points::AtListDispatch
+        let points = if name == "list" || package {
+            Points::AtReadDispatch
         } else {
             Points::Now
         };
-        let installed = match Operator::visible(scope, name, &caps, points).await? {
+        let installed = match Operator::visible(scope, name, &caps, points, package).await? {
+            Selection::Absent if package => return Err("no visible Core member".into()),
             Selection::Absent => None,
             Selection::Refused(a) => return Ok(Self::Refused(a)),
             Selection::Legacy => return Err("scope changed during discovery".into()),
-            Selection::Installed(map) => {
+            Selection::Installed(mut map) => {
+                if package {
+                    if !caps["intrinsics"]["call"].is_object() {
+                        return Err("Call unavailable".into());
+                    }
+                    map.package_path = Some(name.into());
+                }
                 if matches!(name, "show" | "list") {
                     map.ordinary(&map.address(name)?)?;
                 }
@@ -227,8 +273,24 @@ impl Selected {
         use crate::rc811::{
             binding::Member, call::Plan, get, id_path, markdown as md, settlement::Expected,
         };
+        if let Some(map) = self.installed.as_ref().filter(|m| m.package_path.is_some()) {
+            if self.name != "show" || revision.is_some() && !self.supports_pins() {
+                return Err("incompatible Show request".into());
+            }
+            let (base, http) = endpoint(self.base.as_str())?;
+            let mut args = serde_json::json!({"target":{"id":id}});
+            if let Some(pin) = revision {
+                args["target"]["rev"] = pin.into();
+            }
+            if let Some(selector) = select {
+                args["select"] = selector.clone();
+            }
+            let plan = Plan::scoped(*map.clone(), "show", false, &args.to_string(), false)?
+                .output(if markdown { "markdown" } else { "json" })?;
+            return plan.send_selected_read(&http, &base, &self.caps).await;
+        }
         let Some(selector) = select else {
-            return self.show(id, revision, markdown).await;
+            return self.direct_show(id, revision, markdown).await;
         };
         if self.name != "show" || revision.is_some() && !self.supports_pins() {
             return Err("incompatible Show request".into());
@@ -288,8 +350,18 @@ impl Selected {
         Ok(answer)
     }
 
-    /// Direct whole Show preserves identity and pins. Never retry as Call.
+    /// Preserve the selected route even without a projection.
     pub async fn show(
+        &self,
+        id: String,
+        revision: Option<String>,
+        markdown: bool,
+    ) -> Result<Answer, String> {
+        self.show_selected(id, revision, markdown, None).await
+    }
+
+    /// Direct whole Show preserves identity and pins. Never retry as Call.
+    async fn direct_show(
         &self,
         id: String,
         revision: Option<String>,
@@ -332,7 +404,7 @@ impl Selected {
             }
             let plan =
                 Plan::scoped(*map, "list", false, &args.to_string(), false)?.output(format)?;
-            return plan.send_selected_list(&http, &base, &self.caps).await;
+            return plan.send_selected_read(&http, &base, &self.caps).await;
         }
         if !matches!(format, "json" | "markdown") {
             return Err("unsupported intrinsic List format".into());

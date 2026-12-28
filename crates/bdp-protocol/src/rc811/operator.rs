@@ -27,6 +27,7 @@ pub struct Operator {
     core: String,
     points: BTreeMap<String, Value>,
     types: BTreeMap<String, Value>,
+    package_path: Option<String>,
     inline_types: Option<BTreeMap<String, Value>>,
 }
 
@@ -138,6 +139,7 @@ impl Operator {
             core: f.core,
             points,
             types,
+            package_path: None,
             inline_types: None,
         };
         value.validate()?;
