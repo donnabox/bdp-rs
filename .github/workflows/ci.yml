@@ -96,6 +96,7 @@ jobs:
           python scripts/check-shipping-entry.py target/debug/bdp
           cargo build --locked -p bdp-cli --example rehearsal
           cargo test --locked -p bdp-cli --example rehearsal
+          python scripts/rc811-reads.py target/debug/examples/rehearsal
           docs="$RUNNER_TEMP/rc811-docs"
           python scripts/rc811-documents.py rc811-source "$docs"
           BDP_DOCUMENTS="$docs" cargo test --locked -p bdp-protocol --lib operator::inline -- --include-ignored
