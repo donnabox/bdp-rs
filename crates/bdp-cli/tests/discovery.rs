@@ -10,6 +10,18 @@ use std::{
 
 const V: &str = "0.2.3-rc.8.1.1";
 
+fn problem(status: u16) -> String {
+    let (code, retry) = match status {
+        404 => ("resource-not-found", "after-state-change"),
+        501 => ("capability-not-supported", "never"),
+        503 => ("temporarily-unavailable", "after-delay"),
+        _ => ("unauthenticated", "after-state-change"),
+    };
+    format!(
+        r#"{{"type":"tag:bdp.dev,2026:problem/{code}","title":"Refused","detail":"original","status":{status},"code":"{code}","retry":"{retry}","extra":{{"n":900719925474099312345,"other":[null,true]}}}}"#
+    )
+}
+
 fn run(home: &Path, args: &[&str], scope: Option<&str>) -> Output {
     let mut c = Command::new(env!("CARGO_BIN_EXE_bdp"));
     c.env("BDP_HOME", home).env_remove("BDP_SCOPE");
@@ -115,11 +127,34 @@ async fn ordinary_discovery() {
                     _ => {}
                 }
             }
-            if status == 401 {
+            status = match mode {
+                "unknown-root" if root => 404,
+                "bad-problem" | "duplicate-problem" if root => 404,
+                "no-capability" if !root => 501,
+                "index-unavailable"
+                    if path.ends_with("/-/operations") || path.ends_with("/-/types") =>
+                {
+                    503
+                }
+                _ => status,
+            };
+            if status >= 400 {
+                res = HttpResponse::json(
+                    status,
+                    if mode == "duplicate-problem" {
+                        problem(404).replacen('{', r#"{"sta\u0074us":404,"#, 1)
+                    } else if mode == "bad-problem" {
+                        problem(501)
+                    } else {
+                        problem(status)
+                    }
+                    .into_bytes(),
+                );
                 res.headers.clear();
-                res = res
-                    .header("Content-Type", "application/problem+json")
-                    .header("WWW-Authenticate", "Bearer");
+                res = res.header("Content-Type", "application/problem+json");
+                if status == 401 {
+                    res = res.header("WWW-Authenticate", "Bearer");
+                }
             }
             if status == 302 {
                 res = res.header("Location", "/elsewhere/");
@@ -170,7 +205,20 @@ async fn ordinary_discovery() {
                 }
             }
             assert_eq!(out.status.code(), Some(exit), "{mode} {out:?}");
-            if exit != 0 {
+            let fault = match mode {
+                "unknown-root" => Some(404),
+                "denied" | "index-denied" => Some(401),
+                "no-capability" => Some(501),
+                "index-unavailable" => Some(503),
+                _ => None,
+            };
+            if let Some(status) = fault {
+                assert_eq!(
+                    out.stdout,
+                    format!("{}\n", problem(status)).as_bytes(),
+                    "{mode} {argv:?}"
+                );
+            } else if exit != 0 {
                 assert!(out.stdout.is_empty());
             }
             out.stdout
@@ -274,6 +322,7 @@ async fn ordinary_discovery() {
                     paths.clone(),
                 );
             }
+            check("index-unavailable", &[name], None, 5, paths.clone());
             let lines = ["--output-format", "jsonl", name];
             let data = check("lines", &lines, None, 0, paths.clone());
             assert_eq!(data.iter().filter(|&&b| b == b'\n').count(), 1);
@@ -308,6 +357,23 @@ async fn ordinary_discovery() {
                 paths,
             );
             assert_eq!(fs::read(&file).unwrap(), saved);
+        }
+        for (mode, exit) in [
+            ("unknown-root", 4),
+            ("bad-problem", 5),
+            ("duplicate-problem", 5),
+            ("no-capability", 3),
+        ] {
+            for (argv, m) in [(vec!["scope"], mount), (vec!["connect", &alt], other)] {
+                check(
+                    mode,
+                    &argv,
+                    None,
+                    exit,
+                    if exit == 3 { pair(m) } else { vec![m.into()] },
+                );
+                assert_eq!(fs::read(&file).unwrap(), saved);
+            }
         }
         check("denied", &["scope"], None, 4, pair(mount));
         assert_eq!(fs::read(&file).unwrap(), saved);

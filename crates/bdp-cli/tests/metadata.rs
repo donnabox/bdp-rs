@@ -103,7 +103,12 @@ async fn discovery_metadata() {
             let trace = std::mem::take(&mut state.lock().unwrap().1);
             assert_eq!(out.status.code(), Some(exit), "{mode} {args:?} {out:?}");
             assert_eq!(trace.len(), count, "{mode} {args:?}");
-            if exit != 0 {
+            if mode == "deny" {
+                assert_eq!(
+                    serde_json::from_slice::<Value>(&out.stdout).unwrap(),
+                    json!({"status":403,"code":"forbidden","title":"Denied","retry":"never","type":"tag:bdp.dev,2026:problem/forbidden"})
+                );
+            } else if exit != 0 {
                 assert!(out.stdout.is_empty());
             }
             for (i, (path, headers)) in trace.iter().enumerate() {

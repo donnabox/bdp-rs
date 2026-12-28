@@ -145,6 +145,9 @@ async fn receive(response: reqwest::Response, page: bool) -> Result<Answer, Stri
         return Err(format!("unexpected HTTP {status}"));
     }
     if status != 200 {
+        if !crate::server::operation::unique_names(&bytes) {
+            return Err("ambiguous Problem".into());
+        }
         let problem: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
         let code = problem["code"].as_str().ok_or("missing Problem code")?;
         if problem["status"] != status
