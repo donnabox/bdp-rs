@@ -1,18 +1,7 @@
 //! Local JSON-compatible front matter. Validate structured identity and
 //! bounds without reserializing the displayed bytes or interpreting links.
-use super::{Answer, Url, VERSION, Value, checked};
+use super::{Answer, VERSION, Value, checked};
 use crate::server::operation::unique_names;
-
-pub(super) async fn get(http: &reqwest::Client, url: Url) -> Result<Answer, String> {
-    let response = http
-        .get(url)
-        .header("Accept", "text/markdown")
-        .header("BDP-Version", VERSION)
-        .send()
-        .await
-        .map_err(|e| e.to_string())?;
-    receive(response).await
-}
 
 pub(super) async fn receive(response: reqwest::Response) -> Result<Answer, String> {
     if response.status() != 200 {

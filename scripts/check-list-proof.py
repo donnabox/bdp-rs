@@ -54,16 +54,36 @@ class Fixture(BaseHTTPRequestHandler):
 
     def answer(self, body, media='application/json'):
         data = json.dumps(body).encode()
+        if media == 'text/markdown':
+            data = b'---\n' + data + b'\n---\n'
         self.send_response(200)
         self.send_header('Content-Type', media)
         self.send_header('Content-Length', str(len(data)))
         self.send_header('BDP-Version', version)
+        if 'replyMetadata' in caps and not (case == 'get-missing' and self.path == mount + 'a'):
+            self.send_header('BDP-Meta-Result', '1' if case == 'get-wrong' and self.path == mount + 'a' else 'true')
+            if case == 'get-repeated' and self.path == mount + 'a':
+                self.send_header('BDP-Meta-Result', 'true')
         self.end_headers()
         self.wfile.write(data)
 
     def do_GET(self):
         path = self.path.removeprefix(mount)
         gets.append(path)
+        if 'replyMetadata' in caps and case.startswith('get-') and (path == 'a' or path.startswith('a?') or path == '-/list'):
+            assert self.headers.get_all('BDP-Meta-Project') == ['false']
+            assert not self.headers.get_all('BDP-Meta-Default')
+            other, = self.headers.get_all('BDP-Request-Metadata')
+            assert json.loads(other) == {'other': bag['other']}
+            assert not self.headers.get_all('Authorization')
+            targets.append(path)
+            row = dict(id=dict(id='a', rev='r'), type='Note', body=False)
+            if self.headers['Accept'] == 'text/markdown':
+                front = {'$bdp': {'id': row['id']}, 'type': 'Note', 'count': 0}
+                return self.answer(front, 'text/markdown')
+            if 'select=' in path:
+                del row['body']
+            return self.answer([row] if path == '-/list' else row)
         assert not any(k.lower().startswith(('bdp-meta-', 'bdp-request-metadata', 'authorization'))
                        for k in self.headers)
         if not path:
@@ -74,7 +94,7 @@ class Fixture(BaseHTTPRequestHandler):
             kinds = {ops: ('Operation',), types: ('BeadType', 'RelationshipType'),
                      packages: ('Package',), packages + 'Definition': ('PackageDefinition',)}
             group = deepcopy([v for v in rows.values() if v['type'] in kinds[path]])
-            if path == ops and case == 'no-member':
+            if path == ops and case in ('no-member', 'get-list'):
                 group = []
             if path == ops and case == 'no-path':
                 next(r for r in group if r['id']['id'] == member).pop('metadata')
@@ -251,6 +271,27 @@ for mount in ('/', '/v-bdp/'):
             posts.clear()
             result = run('show', 'a', *who)
             assert result.returncode == 1 and not result.stdout and not posts and 'a' not in gets
+            caps['replyMetadata'] = [dict(name='Result', type=scalar, required=True)]
+            for case, argv, code in [
+                ('get-show', meta + ['show', 'a'], 0),
+                ('get-selected', ['show', 'a@r', '--select', '{"include":[]}'] + meta, 0),
+                ('get-list', ['list'] + meta, 0),
+                ('get-markdown', meta + ['show', 'a', '--output-format', 'markdown'], 0),
+                ('get-repeated', ['show', 'a', '--output-format', 'markdown'] + meta, 5),
+                ('get-wrong', ['show', 'a'] + meta, 5),
+                ('get-missing', ['show', 'a'] + meta, 5),
+                ('get-required', ['show', 'a'], 1),
+                ('get-principal', ['show', 'a'] + meta + who, 1),
+            ]:
+                targets = []
+                gets.clear()
+                posts.clear()
+                result = run(*argv)
+                print(mount, case, result.returncode, targets, flush=True)
+                assert result.returncode == code and not posts, result.stderr
+                assert len(targets) == (0 if code == 1 else 1)
+                assert bool(result.stdout) == (code == 0)
+            del caps['replyMetadata']
             del caps['requestMetadata']
         finally:
             server.shutdown()

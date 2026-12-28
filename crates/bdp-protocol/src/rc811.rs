@@ -336,7 +336,15 @@ impl JournalScope {
             Some(sink) => Read::Follow(checkpoint, sink),
             None => Read::Changes(checkpoint),
         };
-        execute(self.base, self.http, self.caps, read, false).await
+        execute(
+            self.base,
+            self.http,
+            self.caps,
+            read,
+            false,
+            Default::default(),
+        )
+        .await
     }
 }
 
@@ -513,7 +521,42 @@ async fn read_as(scope: &str, read: Read, markdown: bool) -> Result<Answer, Stri
     if matches!(read, Read::Scope) {
         return scope_pair(&root, &caps);
     }
-    execute(base, http, doc, read, markdown).await
+    execute(base, http, doc, read, markdown, Default::default()).await
+}
+
+// User headers are specific to the selected resource. Never put them on
+// the client used for discovery, lookup or installation verification.
+async fn target_get(
+    http: &reqwest::Client,
+    url: Url,
+    caps: &Value,
+    fields: reqwest::header::HeaderMap,
+    page: bool,
+    markdown: bool,
+) -> Result<Answer, String> {
+    let accept = if markdown {
+        "text/markdown"
+    } else if page {
+        PAGE
+    } else {
+        JSON
+    };
+    let response = http
+        .get(url)
+        .headers(fields)
+        .header("BDP-Version", VERSION)
+        .header("Accept", accept)
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    if response.status() == 200 {
+        metadata::reply(caps, response.headers())?;
+    }
+    if markdown {
+        markdown::receive(response).await
+    } else {
+        checked(response, page).await
+    }
 }
 
 async fn execute(
@@ -522,6 +565,7 @@ async fn execute(
     doc: Value,
     read: Read,
     markdown: bool,
+    fields: reqwest::header::HeaderMap,
 ) -> Result<Answer, String> {
     let (url, page) = match &read {
         Read::Backup(catalog, plan) => return plan.send(catalog, &http, &base, &doc).await,
@@ -600,11 +644,7 @@ async fn execute(
         return history(&http, &base, url, id).await;
     }
     let page = page || (markdown && matches!(read, Read::List { .. }));
-    let answer = if markdown {
-        markdown::get(&http, url).await?
-    } else {
-        get(&http, url, page).await?
-    };
+    let answer = target_get(&http, url, &doc, fields, page, markdown).await?;
     if answer.status == 200 {
         let value = if markdown {
             markdown::value(&answer.bytes, !page)?
