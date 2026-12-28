@@ -2,7 +2,7 @@
 //! needs the addressed capability and must recheck the binding at use.
 use super::*;
 use crate::rc811::{
-    Answer, Discovery, Index, IndexMedia, discover, endpoint, get, transfer, whole,
+    Answer, Discovery, Index, IndexMedia, discover, endpoint, proof_get, transfer, whole,
 };
 
 /// Only an installed Call plan can own a deferred point check.
@@ -65,7 +65,7 @@ impl Operator {
         for kind in ["Package", "PackageDefinition"] {
             let mut url = base.join("-/list").map_err(|e| e.to_string())?;
             url.set_query(Some(&format!("includeSystem=true&type={kind}")));
-            let reply = get(http, url, false).await?;
+            let reply = proof_get(http, url, caps).await?;
             if reply.status != 200 {
                 return Ok(Selection::Refused(reply));
             }
@@ -92,7 +92,10 @@ impl Operator {
             .as_ref()
             .ok_or("missing type templates")?;
         if matches!(points, Points::Now) {
-            if let Some(refusal) = bound.verify_points(http, base, descriptors, None).await? {
+            if let Some(refusal) = bound
+                .verify_points(http, base, caps, descriptors, None)
+                .await?
+            {
                 return Ok(Selection::Refused(refusal));
             }
         }

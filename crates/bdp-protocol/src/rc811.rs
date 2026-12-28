@@ -573,6 +573,12 @@ impl ReadMedia {
     }
 }
 
+/// Scope verification reads are internal. No user values are sent, but
+/// successful representations still have to satisfy reply declarations.
+async fn proof_get(http: &reqwest::Client, url: Url, caps: &Value) -> Result<Answer, String> {
+    target_get(http, url, caps, Default::default(), ReadMedia::Json).await
+}
+
 // User headers are specific to the selected resource. Never put them on
 // the client used for discovery, lookup or installation verification.
 async fn target_get(
