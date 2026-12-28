@@ -64,6 +64,9 @@ class Fixture(BaseHTTPRequestHandler):
             self.send_header('BDP-Meta-Result', '1' if case == 'get-wrong' and self.path == mount + 'a' else 'true')
             if case == 'get-repeated' and self.path == mount + 'a':
                 self.send_header('BDP-Meta-Result', 'true')
+        if self.path == mount + '-/list' and case == 'intrinsic' and media == 'application/jsonl':
+            relation = 'next' if payload == linked else 'alternate'
+            self.send_header('Link', f'<{mount}-/pages/more>; rel="{relation}"')
         self.end_headers()
         self.wfile.write(data)
 
@@ -396,6 +399,7 @@ for mount in ('/', '/v-bdp/'):
             case = 'intrinsic'
             machine = 'application/json;bdp=page'
             lines = 'application/jsonl'
+            linked = row + b' \n'
             for fmt, mime, payload, code in [
                 ('page', machine, page, 0),
                 ('page', machine, b'{"items":[],"items":[]}', 5),
@@ -403,6 +407,7 @@ for mount in ('/', '/v-bdp/'):
                 ('page', machine, b'{"items":[],"next":"' + base.encode() + b'-/pages/t"}', 5),
                 ('jsonl', lines, row + b'\n', 0),
                 ('jsonl', lines, b'', 0),
+                ('jsonl', lines, linked, 5),
                 ('jsonl', lines, row + b'\n' + row + b'\n', 5),
                 ('jsonl', lines, row + b'\n{', 5),
                 ('jsonl', lines, row.replace(b'"a"', b'"sys/a"') + b'\n', 5),

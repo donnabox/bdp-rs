@@ -583,6 +583,11 @@ async fn target_get(
         ReadMedia::Markdown => markdown::receive(response).await,
         ReadMedia::Lines if response.status() == 200 => {
             finite_headers(&response)?;
+            for field in response.headers().get_all("link") {
+                if !field.to_str().is_ok_and(transfer::final_links) {
+                    return Err("unexpected JSONL List continuation".into());
+                }
+            }
             Ok(Answer {
                 status: 200,
                 bytes: response.bytes().await.map_err(|e| e.to_string())?.to_vec(),
