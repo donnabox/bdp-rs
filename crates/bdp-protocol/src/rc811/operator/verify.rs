@@ -16,6 +16,27 @@ pub(super) fn permits_selection(limits: &Value) -> bool {
     limits.is_object() && limits.get("selector").is_none_or(|v| v == true)
 }
 
+// The client currently supports comparison predicates only. A field cost
+// hint is not an allowlist. The service decides whether to accept the cost.
+pub(super) fn check_order_and_filter(limits: &Value, args: &Value) -> Result<(), String> {
+    if args.get("sort").is_some()
+        && (!limits.is_object() || limits.get("sort").is_some_and(|v| v != true))
+    {
+        return Err("List sorting unavailable".into());
+    }
+    for test in args["where"].as_array().into_iter().flatten() {
+        if test["kind"] != "compare"
+            || !limits.is_object()
+            || limits
+                .get("conditions")
+                .is_some_and(|kinds| !kinds.as_array().is_some_and(|a| a.contains(&test["kind"])))
+        {
+            return Err("List comparison unavailable".into());
+        }
+    }
+    Ok(())
+}
+
 fn whole(template: &Value, mut actual: Value, when: &mut Option<Value>) -> bool {
     if template["type"] == "PackageDefinition" {
         let Some(body) = actual["body"].as_object_mut() else {
@@ -158,8 +179,11 @@ impl Operator {
         args: &Value,
     ) -> Result<(), String> {
         let limits = &self.points[address]["body"]["limits"];
-        if member == Member::List && args.get("select").is_some() && !permits_selection(limits) {
-            return Err("List selection unavailable".into());
+        if member == Member::List {
+            check_order_and_filter(limits, args)?;
+            if args.get("select").is_some() && !permits_selection(limits) {
+                return Err("List selection unavailable".into());
+            }
         }
         if self.scope != base.as_str()
             || caps["intrinsics"]["call"] != json!({})
@@ -331,4 +355,29 @@ mod tests {
             assert!(!whole(&expected, changed, &mut None));
         }
     }
+}
+
+#[test]
+fn list_limits_are_per_feature_and_cost_is_not_a_gate() {
+    let both = json!({"where":[{"kind":"compare","field":["body","n"],"op":"eq","value":0}],
+                      "sort":[{"field":["id","id"]}]});
+    let offered = json!({"conditions":["compare"],"sort":true,"filterFields":[],"sortFields":[]});
+    assert!(check_order_and_filter(&offered, &both).is_ok());
+    assert!(check_order_and_filter(&json!({}), &both).is_ok());
+    for limits in [
+        json!({"conditions":[]}),
+        json!({"sort":false}),
+        json!({"sort":null}),
+        Value::Null,
+    ] {
+        assert!(check_order_and_filter(&limits, &both).is_err());
+    }
+    assert!(
+        check_order_and_filter(
+            &offered,
+            &json!({"where":[{"kind":"has","field":["body"]}]})
+        )
+        .is_err()
+    );
+    assert!(check_order_and_filter(&json!({"sort":false}), &json!({"sort":[]})).is_err());
 }

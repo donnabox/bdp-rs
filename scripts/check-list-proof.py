@@ -277,6 +277,16 @@ for mount in ('/', '/v-bdp/'):
                     assert not posts and not result.stdout and not requested('untrusted')
                     if code == 1:
                         assert not gets
+            case = 'list-limits'
+            for flag in [
+                    'sort=[{"field":["body","title"]}]',
+                    'where=[{"kind":"compare","field":["body","title"],"op":"eq","value":"a"}]']:
+                gets.clear()
+                posts.clear()
+                result = run('call', member, '--arg-json', flag)
+                print(mount, case, flag, result.returncode, len(gets), len(posts), flush=True)
+                assert result.returncode == 1 and not result.stdout and not posts
+                assert gets == prefix
             bead = next(row['body'] for row in rows.values()
                         if row['type'] == 'BeadType' and row['id']['id'] not in family)
             for case in ('null', 'false', '[]', '0', '"text"'):

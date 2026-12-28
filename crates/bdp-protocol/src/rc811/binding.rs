@@ -126,7 +126,11 @@ impl Member {
     /// and POST arguments. No resource lookup or Call identity allocation.
     pub fn validate(self, base: &str, args: &Value) -> Result<(), Failure> {
         self.arguments(base, args)?;
-        if self == Self::List && args.get("select").is_some() {
+        if self == Self::List
+            && (args.get("select").is_some()
+                || args.get("sort").is_some()
+                || args["where"].as_array().is_some_and(|a| !a.is_empty()))
+        {
             return Err(Failure::Invalid);
         }
         if args["ifAbsent"] == true
@@ -175,14 +179,18 @@ impl Member {
             && (args
                 .get("limit")
                 .is_some_and(|v| !v.as_f64().is_some_and(|n| (0.0..=1000.0).contains(&n)))
-                || args.get("sort").is_some()
+                || args["sort"]
+                    .as_array()
+                    .is_some_and(|keys| !keys.iter().all(known_path))
                 || args.get("select").is_some_and(|s| {
                     matches!(
                         super::selector::Selector::parse(&s.to_string()),
                         Err(Invalid)
                     )
                 })
-                || args["where"].as_array().is_some_and(|a| !a.is_empty()))
+                || args["where"]
+                    .as_array()
+                    .is_some_and(|a| !a.iter().all(known_path)))
         {
             return Err(Invalid);
         }
@@ -269,6 +277,23 @@ mod tests {
                 List.arguments(BASE, &json!({"select":selector})),
                 Err(Invalid)
             );
+        }
+    }
+
+    #[test]
+    fn list_paths_before_profile_admission() {
+        let key = json!({"field":["body","a"],"direction":"desc"});
+        let test = json!({"kind":"compare","op":"eq","field":["body","a"],"value":false});
+        let args = json!({"sort":[key,{"field":["id","id"]}],"where":[test]});
+        assert_eq!(List.arguments(BASE, &args), Ok(()));
+        assert_eq!(List.validate(BASE, &args), Err(Invalid));
+        for field in [json!([]), json!(["title"])] {
+            for invalid in [
+                json!({"sort":[key,{"field":field}]}),
+                json!({"where":[test,{"kind":"not","condition":{"kind":"has","field":field}}]}),
+            ] {
+                assert_eq!(List.arguments(BASE, &invalid), Err(Invalid));
+            }
         }
     }
 

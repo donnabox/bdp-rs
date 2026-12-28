@@ -666,7 +666,7 @@ async fn run() -> Result<()> {
                 return Err(Refusal("expected a literal unpinned operation ID".into()).into());
             }
             let raw = arguments::arguments(args, json_args).map_err(Refusal)?;
-            request::decode(format!(r#"{{"arguments":{raw}}}"#).as_bytes())
+            let decoded = request::decode(format!(r#"{{"arguments":{raw}}}"#).as_bytes())
                 .map_err(|_| Refusal("invalid or duplicate Call arguments".into()))?;
             match Route::addressed(&base, operation).await.map_err(anyhow::Error::msg)? {
                 Route::Legacy => {}
@@ -678,6 +678,10 @@ async fn run() -> Result<()> {
                     }
                     use std::io::IsTerminal;
                     let list = selected.is_list();
+                    let supplied = &decoded["arguments"];
+                    if list && (supplied.get("sort").is_some() || supplied.get("where").is_some()) {
+                        selected.check_order_and_filter(supplied).map_err(Refusal)?;
+                    }
                     let show = selected.is_show();
                     let format = match cli.output_mode {
                         None if (list || show) && std::io::stdout().is_terminal() => "markdown",
