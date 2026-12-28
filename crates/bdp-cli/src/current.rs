@@ -459,3 +459,7 @@ fn ordered_csv_sort_keys() {
         assert!(sort_keys(&[bad.into()]).is_err());
     }
 }
+
+pub(crate) fn syntax() -> clap::Command {
+    <Command as clap::CommandFactory>::command()
+}

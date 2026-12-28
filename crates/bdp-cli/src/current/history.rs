@@ -126,3 +126,7 @@ pub(crate) async fn run(
     }
     Ok(true)
 }
+
+pub(crate) fn syntax() -> clap::Command {
+    <Command as clap::CommandFactory>::command()
+}
