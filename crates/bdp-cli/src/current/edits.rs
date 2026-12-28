@@ -161,6 +161,11 @@ impl Create {
         let mut args = json!({});
         let (fields, metadata) = self.initial.bind(&mut args)?;
         if let Some(body) = self.body.as_deref().map(parse).transpose()?.or(fields) {
+            // This projection has no independently established non-bead
+            // contract. Generic Create accepting any JSON is insufficient.
+            if !body.is_object() {
+                return Err(Refusal("expected a bead body object".into()).into());
+            }
             args["body"] = body;
         }
         if let Some(metadata) = metadata {
@@ -225,6 +230,9 @@ mod tests {
 
     #[test]
     fn create_preserves_whole_values_and_omission() {
+        for raw in ["null", "[]", "false", "0", r#""text""#] {
+            assert!(arguments(&["create", "--type", "Card", "--body", raw]).is_err());
+        }
         let expected =
             json!({"type":"Card","authority":"urn:cards","body":{"nested":[null,false,0]}});
         for flag in ["--properties", "--body"] {
