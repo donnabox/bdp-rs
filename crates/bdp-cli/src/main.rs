@@ -40,6 +40,9 @@ struct Cli {
     /// Markdown is the default. JSONL is for collections.
     #[arg(long = "output-format", global = true, value_enum)]
     output_mode: Option<OutputMode>,
+    /// Request metadata object for the addressed read.
+    #[arg(long, global = true, value_name = "JSON")]
+    request_metadata: Option<bdp_protocol::rc811::Metadata>,
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -157,7 +160,7 @@ async fn run_connect(mode: OutputMode, url: Option<String>, show: bool, clear: b
     }
     let target = url.expect("checked above");
     let store = store_spelling(&target);
-    if let Some(pair) = discovery::current(&store, None).await? {
+    if let Some(pair) = discovery::current(&store, None, &Default::default()).await? {
         let doc: serde_json::Value = serde_json::from_slice(&pair)?;
         let caps = &doc["capabilities"];
         discovery::remember(&path, &store)?;
@@ -633,6 +636,12 @@ async fn run() -> Result<()> {
     let Some(cli) = dispatch::parse().await? else { return Ok(()) };
     // `connect` must NOT open a store first: it decides what the target IS, and `--show`/`--clear`
     // have to work even when the remembered scope is unreachable.
+    let empty = Default::default();
+    let metadata = cli.request_metadata.as_ref().unwrap_or(&empty);
+    if !metadata.is_empty() && !matches!(&cli.cmd,
+        Cmd::Scope | Cmd::Types | Cmd::Operations | Cmd::Connect { uri: None, .. }) {
+        return Err(bdp_cli::project::Refusal("this route cannot carry request metadata".into()).into());
+    }
     if let Cmd::Connect { uri, show, clear } = cli.cmd {
         if cli.output_mode == Some(OutputMode::Jsonl) { anyhow::bail!("connect expects markdown or json") }
         return run_connect(cli.output_mode.unwrap_or_default(), uri, show, clear).await;
@@ -647,7 +656,7 @@ async fn run() -> Result<()> {
         if cli.output_mode == Some(OutputMode::Jsonl) {
             anyhow::bail!("JSONL is only available for collections")
         }
-        if let Some(mut pair) = discovery::current(&target, None).await? {
+        if let Some(mut pair) = discovery::current(&target, None, metadata).await? {
             pair.push(b'\n');
             return write_bytes(&pair);
         }
@@ -660,7 +669,7 @@ async fn run() -> Result<()> {
             Some(OutputMode::Jsonl) => IndexMedia::Jsonl,
             _ => IndexMedia::Json,
         };
-        if let Some(mut bytes) = discovery::current(&target, Some((index, media))).await? {
+        if let Some(mut bytes) = discovery::current(&target, Some((index, media)), metadata).await? {
             if media == IndexMedia::Json && !bytes.ends_with(b"\n") {
                 bytes.push(b'\n');
             }

@@ -1,7 +1,7 @@
 //! Ordinary scope inspection and verified connection persistence.
 use super::{Connection, Faulted, Result, now_utc};
 use anyhow::Context;
-use bdp_protocol::rc811::{Discovery, Index, IndexMedia, discover_with_index};
+use bdp_protocol::rc811::{Discovery, Index, IndexMedia, discover_with_metadata};
 use std::{fs, io::Write, path::Path};
 
 pub(super) fn remote_url(store: &str) -> Option<String> {
@@ -18,11 +18,16 @@ pub(super) fn remote_url(store: &str) -> Option<String> {
 pub(super) async fn current(
     store: &str,
     index: Option<(Index, IndexMedia)>,
+    metadata: &bdp_protocol::rc811::Metadata,
 ) -> Result<Option<Vec<u8>>> {
     let Some(base) = remote_url(store) else {
+        if !metadata.is_empty() {
+            return Err(bdp_cli::project::Refusal("local store cannot carry request metadata".into()).into());
+        }
         return Ok(None);
     };
-    match discover_with_index(&base, index).await.map_err(anyhow::Error::msg)? {
+    match discover_with_metadata(&base, index, metadata).await.map_err(anyhow::Error::msg)? {
+        Discovery::InvalidMetadata(e) => Err(bdp_cli::project::Refusal(e).into()),
         Discovery::Legacy => Ok(None),
         Discovery::Answer(answer) if answer.status == 200 => Ok(Some(answer.bytes)),
         Discovery::Answer(answer) => {

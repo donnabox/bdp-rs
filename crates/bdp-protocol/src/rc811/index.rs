@@ -1,5 +1,5 @@
 //! Whole inventories (Protocol §§4.6–4.7). No authorization is inferred.
-use super::{Answer, Url, VERSION, Value, checked, finite_headers, get, markdown, whole};
+use super::{Answer, Url, VERSION, Value, checked, finite_headers, markdown, metadata, whole};
 use crate::server::operation::unique_names;
 use std::collections::HashSet;
 
@@ -23,11 +23,40 @@ impl Index {
         media: IndexMedia,
         caps: &Value,
     ) -> Result<Answer, String> {
+        self.request(http, base, media, caps, Default::default())
+            .await
+    }
+
+    pub(super) async fn request(
+        self,
+        http: &reqwest::Client,
+        base: &Url,
+        media: IndexMedia,
+        caps: &Value,
+        fields: reqwest::header::HeaderMap,
+    ) -> Result<Answer, String> {
         let path = match self {
             Self::Types => "-/types",
             Self::Operations => "-/operations",
         };
         let url = base.join(path).map_err(|e| e.to_string())?;
+        let accept = match media {
+            IndexMedia::Json => super::JSON,
+            IndexMedia::Jsonl => "application/jsonl",
+            IndexMedia::Markdown => "text/markdown",
+        };
+        let response = http
+            .get(url)
+            .headers(fields)
+            .header("BDP-Version", VERSION)
+            .header("Accept", accept)
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+        if response.status() != 200 {
+            return checked(response, false).await;
+        }
+        metadata::reply(caps, response.headers())?;
         let mut ids = HashSet::new();
         let mut check = |row: &Value| {
             let kind = match self {
@@ -47,9 +76,9 @@ impl Index {
             Ok(())
         };
         match media {
-            IndexMedia::Markdown => markdown::get(http, url).await,
+            IndexMedia::Markdown => markdown::receive(response).await,
             IndexMedia::Json => {
-                let answer = get(http, url, false).await?;
+                let answer = checked(response, false).await?;
                 if answer.status == 200 {
                     if !unique_names(&answer.bytes) {
                         return Err("ambiguous index".into());
@@ -62,16 +91,6 @@ impl Index {
                 Ok(answer)
             }
             IndexMedia::Jsonl => {
-                let response = http
-                    .get(url)
-                    .header("BDP-Version", VERSION)
-                    .header("Accept", "application/jsonl")
-                    .send()
-                    .await
-                    .map_err(|e| e.to_string())?;
-                if response.status() != 200 {
-                    return checked(response, false).await;
-                }
                 finite_headers(&response)?;
                 let bytes = response.bytes().await.map_err(|e| e.to_string())?.to_vec();
                 for line in bytes.split_inclusive(|b| *b == b'\n') {

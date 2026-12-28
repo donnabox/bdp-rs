@@ -25,6 +25,7 @@ Connected HTTP scope
 
 Options
       --scope URI        Override the connection for one command
+      --request-metadata JSON  Metadata for the requested read
       --output-format MODE  markdown (default), json or jsonl (collections)
   -h, --help             Show this help offline
   -V, --version          Show the client version

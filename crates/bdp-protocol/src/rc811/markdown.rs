@@ -11,6 +11,10 @@ pub(super) async fn get(http: &reqwest::Client, url: Url) -> Result<Answer, Stri
         .send()
         .await
         .map_err(|e| e.to_string())?;
+    receive(response).await
+}
+
+pub(super) async fn receive(response: reqwest::Response) -> Result<Answer, String> {
     if response.status() != 200 {
         return checked(response, false).await;
     }
