@@ -9,7 +9,7 @@ use crate::rc811::catalog::{
 
 const MODEL: &str =
     "urn:bdp:rc7:d28d8d43034e0661cd027cb6e4766da89c0d23d4a86029f7464e1760e6e4a47c:model";
-const CORE: &str =
+pub(in crate::rc811::operator) const CORE: &str =
     "urn:bdp:rc7:d28d8d43034e0661cd027cb6e4766da89c0d23d4a86029f7464e1760e6e4a47c:core";
 
 impl Operator {

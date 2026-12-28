@@ -2,6 +2,8 @@
 //! attests exact local bytes. Neither the digest nor an ID is learned via HTTP.
 mod inline;
 mod resolve;
+mod visible;
+pub use visible::Selection;
 mod verify;
 use super::{VERSION, binding::Member, id_path};
 use crate::server::operation::unique_names;
