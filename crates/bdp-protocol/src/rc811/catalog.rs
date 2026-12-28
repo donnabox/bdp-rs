@@ -23,12 +23,13 @@ fn declaration(text: &str, expected: &str) -> Result<Yaml, String> {
     if digest(text.as_bytes()) != expected {
         return Err("wrong package document".into());
     }
-    let mapping = text
-        .strip_prefix("---\n")
-        .and_then(|s| s.split_once("\n---\n"))
-        .ok_or("invalid definition")?
-        .0;
-    serde_yaml::from_str(mapping).map_err(|e| e.to_string())
+    let (mapping, _) = super::markdown_parts(text)?;
+    // The installed schema uses machine numbers. Refuse unsupported precision
+    // before conversion. Decode JSON into the ordered representation directly
+    // to preserve parameter order without a second YAML scalar resolver.
+    bdp_primitives::reject_inexact_numbers("declaration", mapping.as_bytes())
+        .map_err(|_| "unsupported declaration precision")?;
+    serde_json::from_str(&mapping).map_err(|e| e.to_string())
 }
 
 // Traverse the pinned local JSON Schema graph once per reachable definition.
@@ -305,5 +306,57 @@ mod tests {
             .unwrap();
         assert_eq!(dry["metadata"]["extern.cli"]["default"], true);
         assert!(dry.get("default").is_none());
+    }
+}
+
+#[cfg(test)]
+mod profile {
+    use super::*;
+
+    fn read(front: &str) -> Result<Yaml, String> {
+        let doc = format!("---\n{front}\n---\nignored");
+        declaration(&doc, &digest(doc.as_bytes()))
+    }
+
+    #[test]
+    fn rehashed_documents_still_require_core_yaml() {
+        let mut accepted = Vec::new();
+        for bad in [
+            "package: !!str example",
+            "fields: !!map {key: value}",
+            "package: &p example",
+            "fields: [&x example, *x]",
+            "fields: {true: value}",
+            "fields: {007: value}",
+            "fields: {null: value}",
+            "x: .inf",
+            "x: .NaN",
+            r#"fields: [{a: 1, "\u0061": 2}]"#,
+            "x: 9007199254740993.1",
+            "x: 900719925474099312345",
+        ] {
+            if read(bad).is_ok() {
+                accepted.push(bad);
+            }
+        }
+        assert!(accepted.is_empty(), "{accepted:?}");
+    }
+
+    #[test]
+    fn ordered_package_fields_and_exact_scalars() {
+        let doc =
+            read("parameters:\n  z: 007\n  a: no\n  'true': [9007199254740993, '007', 2026-01-01]")
+                .unwrap();
+        let keys = doc["parameters"]
+            .as_mapping()
+            .unwrap()
+            .keys()
+            .map(|key| key.as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(keys, ["z", "a", "true"]);
+        assert_eq!(
+            json!(doc["parameters"]),
+            json!({"z":7,"a":"no","true":[9007199254740993u64,"007","2026-01-01"]})
+        );
     }
 }
