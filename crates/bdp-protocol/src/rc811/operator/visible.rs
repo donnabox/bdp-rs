@@ -199,6 +199,85 @@ impl Selected {
         self.caps["scope"]["revisionModel"] == "versioned"
     }
 
+    pub fn can_expand_show(&self) -> bool {
+        self.name == "show"
+            && (self.caps["intrinsics"]["show"]["expand"] == true
+                || self.installed.is_some() && self.caps["intrinsics"]["call"].is_object())
+    }
+
+    /// Preserve the entire selector on one request. An installed Show
+    /// can expand even when the independent intrinsic cannot.
+    pub async fn show_selected(
+        &self,
+        id: String,
+        revision: Option<String>,
+        markdown: bool,
+        select: Option<&Value>,
+    ) -> Result<Answer, String> {
+        use crate::rc811::{
+            binding::Member, call::Plan, get, id_path, markdown as md, settlement::Expected,
+        };
+        let Some(selector) = select else {
+            return self.show(id, revision, markdown).await;
+        };
+        if self.name != "show" || revision.is_some() && !self.supports_pins() {
+            return Err("incompatible Show request".into());
+        }
+        let (base, http) = endpoint(self.base.as_str())?;
+        let mut args = serde_json::json!({"target":{"id":id},"select":selector});
+        if let Some(pin) = &revision {
+            args["target"]["rev"] = pin.clone().into();
+        }
+        Member::Show
+            .validate(base.as_str(), &args)
+            .map_err(|_| "invalid Show arguments")?;
+        if selector["expand"].as_array().is_some_and(|a| !a.is_empty())
+            && self.caps["intrinsics"]["show"]["expand"] != true
+        {
+            let map = self
+                .installed
+                .as_ref()
+                .ok_or("Show expansion unavailable")?;
+            let plan = Plan::scoped(*map.clone(), "show", false, &args.to_string(), false)?
+                .output(if markdown { "markdown" } else { "json" })?;
+            return plan.send(&http, &base, &self.caps).await;
+        }
+        let mut url = base.join(&id_path(&id)?).map_err(|e| e.to_string())?;
+        let encode = crate::http::pct_encode;
+        let mut query = format!("select={}", encode(&selector.to_string()));
+        if let Some(pin) = revision {
+            query.push_str("&revision=");
+            query.push_str(&encode(&pin));
+        }
+        url.set_query(Some(&query));
+        let answer = if markdown {
+            md::get(&http, url).await?
+        } else {
+            get(&http, url, false).await?
+        };
+        if answer.status == 200 {
+            if !markdown && !unique_names(&answer.bytes) {
+                return Err("ambiguous Show response".into());
+            }
+            let value = if markdown {
+                md::value(&answer.bytes, true)?
+            } else {
+                answer.json()?
+            };
+            let expected = Expected {
+                base: &base,
+                member: Member::Show,
+                arguments: &args,
+                get: true,
+                versioned: self.supports_pins(),
+            };
+            if !expected.success(&value) {
+                return Err("invalid selected Show result".into());
+            }
+        }
+        Ok(answer)
+    }
+
     /// Direct whole Show preserves identity and pins. Never retry as Call.
     pub async fn show(
         &self,
