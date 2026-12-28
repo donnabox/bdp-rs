@@ -88,7 +88,7 @@ class Fixture(BaseHTTPRequestHandler):
         return self.answer(row)
 
     def do_POST(self):
-        posts.append(self.path)
+        posts.append((self.path, tuple(gets)))
         self.rfile.read(int(self.headers['Content-Length']))
         self.answer(dict(callId='one', cause='one', outcome=dict(kind='success', value=[])))
 
@@ -115,9 +115,18 @@ for mount in ('/', '/v-bdp/'):
                 assert gets[:6] == prefix
                 if case in ('show', 'list-ok'):
                     assert result.returncode == 0, result.stderr
-                    assert posts == ([] if case == 'show' else [mount + member + '/-/call'])
-                    extra = ['a'] if case == 'show' else [types, ops]
-                    assert Counter(gets) == Counter(prefix + extra + list(family) + list(map(point, family)))
+                    if case == 'show':
+                        assert not posts and gets[-1] == 'a'
+                        walk = gets[6:-1]
+                    else:
+                        # Snapshot the GET prefix at POST arrival. No late
+                        # read can satisfy a pre-dispatch proof.
+                        assert posts == [(mount + member + '/-/call', tuple(gets))]
+                        assert gets[6:8] == [types, ops]
+                        walk = gets[8:]
+                    assert Counter(walk) == Counter(list(family) + list(map(point, family)))
+                    for key in family:
+                        assert walk.index(key) < walk.index(point(key))
                 else:
                     assert result.returncode == (1 if case == 'duplicate' else 5), result.stderr
                     assert not posts and not result.stdout and 'untrusted' not in gets
