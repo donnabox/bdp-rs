@@ -141,6 +141,30 @@ fn seal(
 /// Derive all fixed points from both complete, byte-verified documents.
 /// Generation alone does not register a service or authorize any operation.
 pub fn fixed(model_doc: &str, core_doc: &str) -> Result<BTreeMap<String, Value>, String> {
+    placed(model_doc, core_doc, |pkg, kind, name| {
+        Ok(match kind {
+            "Package" => format!("sys/packages/{pkg}"),
+            "PackageDefinition" => format!("sys/definitions/{name}"),
+            _ => format!("sys/packages/{pkg}/{name}"),
+        })
+    })
+}
+
+/// Only addresses vary. Derive the entire expected closure from the two
+/// compiled document digests, including new pins for moved dependencies.
+pub(super) fn placed(
+    model_doc: &str,
+    core_doc: &str,
+    locate: impl Fn(&str, &str, &str) -> Result<String, String>,
+) -> Result<BTreeMap<String, Value>, String> {
+    let mut used = std::collections::BTreeSet::new();
+    let mut place = |pkg: &str, kind: &str, name: &str| {
+        let id = locate(pkg, kind, name)?;
+        if !used.insert(id.clone()) {
+            return Err("ambiguous placement".to_owned());
+        }
+        Ok(id)
+    };
     let model = declaration(model_doc, MODEL)?;
     let core = declaration(core_doc, CORE)?;
     let authority = model["authority"].as_str().unwrap();
@@ -151,11 +175,11 @@ pub fn fixed(model_doc: &str, core_doc: &str) -> Result<BTreeMap<String, Value>,
     for (decl, doc, hash) in [(&model, model_doc, MODEL), (&core, core_doc, CORE)] {
         let pkg = decl["package"].as_str().unwrap();
         let a = &decl["authority"];
-        let prefix = format!("sys/packages/{pkg}");
+        let prefix = place(pkg, "Package", "")?;
         let definition = seal(
             &mut rows,
             authority,
-            format!("sys/definitions/{hash}"),
+            place(pkg, "PackageDefinition", hash)?,
             "PackageDefinition",
             json!({"packageAuthority":a,"document":doc}),
         );
@@ -178,7 +202,7 @@ pub fn fixed(model_doc: &str, core_doc: &str) -> Result<BTreeMap<String, Value>,
             if t["abstract"] == true {
                 body["abstract"] = json!(true);
             }
-            let id = format!("{prefix}/{name}");
+            let id = place(pkg, "BeadType", name)?;
             members[name] = json!({"id":id});
             seal(&mut rows, authority, id, "BeadType", body);
         }
@@ -189,7 +213,7 @@ pub fn fixed(model_doc: &str, core_doc: &str) -> Result<BTreeMap<String, Value>,
                 body["definition"] = definition.clone();
                 body["memberName"] = json!(name);
                 body["packageAuthority"] = json!(a);
-                let id = format!("{prefix}/{name}");
+                let id = place(pkg, "Operation", name)?;
                 members[name] = json!({"id":id});
                 seal(&mut rows, authority, id, "Operation", body);
             }
@@ -231,7 +255,10 @@ mod tests {
         let rows = fixed(&model, &core).unwrap();
         assert_eq!(rows.len(), 26);
         for name in ["create", "update", "delete"] {
-            assert_eq!(rows[&format!("sys/packages/core/{name}")]["body"]["atomic"], true);
+            assert_eq!(
+                rows[&format!("sys/packages/core/{name}")]["body"]["atomic"],
+                true
+            );
         }
         let contract: Value = serde_json::from_str(include_str!("contract.json")).unwrap();
         for (path, row) in &rows {

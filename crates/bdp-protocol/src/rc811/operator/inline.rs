@@ -2,6 +2,7 @@
 //! independently attested Model/Core installation of the embedded contract.
 //! Keep original rows for exact inventory, current and pinned comparisons.
 use super::*;
+mod anchored;
 use crate::rc811::catalog::{digest, fixed, protected::protected};
 
 const MANIFEST: &str = "9ce698ea57428172cb49aa380dd808f33a99519890a9ba0bc73d11ed46718847";
