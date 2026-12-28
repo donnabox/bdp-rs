@@ -110,7 +110,8 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
     }
     let metadata = supplied.unwrap_or_default();
     let ordinary = !surface && matches!(words.first().map(String::as_str), Some("show" | "list" | "create" | "update" | "delete" | "export" | "import"));
-    if !ordinary && !metadata.is_empty() {
+    let journal = !surface && core.is_none() && matches!(words.first().map(String::as_str), Some("revisions" | "changes"));
+    if !ordinary && !journal && !metadata.is_empty() {
         return Err(Refusal("projected route cannot carry request metadata".into()).into());
     }
     let Some(target) = resolve_target(&scope, &store)? else {
@@ -119,13 +120,13 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
         }
         anyhow::bail!(NEED_TARGET);
     };
-    if !surface && core.is_none() && matches!(words.first().map(String::as_str), Some("revisions" | "changes")) {
+    if journal {
         if let Some(base) = discovery::remote_url(&target) {
-            if current::history::run(&base, &words, output.as_deref(), principal.is_some()).await? {
+            if current::history::run(&base, &words, output.as_deref(), principal.is_some(), &metadata).await? {
                 return Ok(None);
             }
         }
-        if words[0] == "changes" { return client(raw); }
+        if words[0] == "changes" && metadata.is_empty() { return client(raw); }
     }
     if ordinary {
         if let Some(base) = discovery::remote_url(&target) {

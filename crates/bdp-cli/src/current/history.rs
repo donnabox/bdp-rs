@@ -35,8 +35,9 @@ pub(crate) async fn run(
     words: &[String],
     format: Option<&str>,
     principal: bool,
+    metadata: &bdp_protocol::rc811::Metadata,
 ) -> Result<bool> {
-    let scope = match Journal::open(base).await.map_err(anyhow::Error::msg)? {
+    let mut scope = match Journal::open(base).await.map_err(anyhow::Error::msg)? {
         Journal::Legacy => return Ok(false),
         Journal::Refused(a) => {
             emit(a, false)?;
@@ -57,6 +58,7 @@ pub(crate) async fn run(
             return Ok(true);
         }
     };
+    scope.caller(metadata).map_err(Refusal)?;
     let answer = match command {
         Command::Revisions { id, limit, after } => {
             let (id, pin) = reference(id)?;

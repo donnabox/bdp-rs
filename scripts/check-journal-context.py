@@ -1,0 +1,97 @@
+"""Exercise ordinary saved journal reads against a declaring HTTP service."""
+from http.server import BaseHTTPRequestHandler, HTTPServer
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from threading import Thread
+
+VERSION = '0.2.3-rc.8.1.1'
+SCALAR = dict(kind='scalar', of='bool')
+CAPS = dict(scope=dict(revisionModel='versioned', idModel='permanent',
+                       storageClasses=['durable'], provenance=True),
+            intrinsics=dict(show={}, list={}, types={}, operations={},
+                            revisions={}, changes={'sse': True}),
+            requestMetadata=[dict(name='Project', type=SCALAR, required=True)],
+            replyMetadata=[dict(name='Result', type=SCALAR, required=True)])
+ROW = dict(id=dict(id='a', rev='r'), type='Note', body={'count': 1})
+EVENT = dict(kind='created', subject=ROW['id'], representation=ROW, transaction='tx',
+             lastInTransaction=True, epoch='one', ordinal=3, at='2026-01-02T00:00:00Z')
+FIRST = 'a/-/revisions?limit=1'
+NEXT = 'a/-/revisions?after=r&limit=1'
+FEED = '-/changes?limit=1'
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        path = self.path.removeprefix(mount)
+        trace.append(path)
+        context = path not in ('', '-/capabilities')
+        fields = self.headers.get_all('BDP-Meta-Project')
+        other = self.headers.get_all('BDP-Request-Metadata')
+        assert fields == (['false'] if context else None)
+        assert other == (['{"other":0}'] if context else None)
+        media = 'application/json'
+        self.send_response(200)
+        self.send_header('BDP-Version', VERSION)
+        if not (bad and path in (NEXT, FEED)):
+            self.send_header('BDP-Meta-Result', 'true')
+        if not path:
+            value = dict(version=VERSION, about='journal')
+        elif path == '-/capabilities':
+            value = CAPS
+        elif path == FIRST:
+            dest = '/different/' if bad == 'drift' else mount
+            self.send_header('Link', f'<{dest}{NEXT}>; rel="next"')
+            value = [ROW]
+        elif path == NEXT:
+            value = [dict(ROW, id=dict(id='a', rev='s'))]
+        else:
+            assert path == FEED
+            self.send_header('BDP-Change-Epoch', 'one')
+            media = 'text/event-stream' if follow else 'application/jsonl'
+            value = EVENT
+        data = json.dumps(value).encode() + b'\n'
+        if media == 'text/event-stream':
+            data = b'id: one:3\ndata: ' + data + b'\n'
+        assert self.headers.get_all('Accept') == [media]
+        self.send_header('Content-Type', media)
+        self.send_header('Content-Length', str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+for mount in ('/', '/v-bdp/'):
+    with HTTPServer(('127.0.0.1', 0), Handler) as server, tempfile.TemporaryDirectory() as home:
+        thread = Thread(target=server.serve_forever)
+        thread.start()
+        trace, bad, follow = [], False, False
+        try:
+            def run(*args):
+                return subprocess.run([sys.argv[1], *args], capture_output=True, timeout=12,
+                                      env=dict(PATH=os.environ['PATH'], BDP_HOME=home))
+            assert run('connect', f'http://127.0.0.1:{server.server_port}{mount}').returncode == 0
+            meta = ['--request-metadata', '{"Project":false,"other":0}']
+            for cmd in (['revisions', 'a'], ['changes'], ['changes', '--follow']):
+                follow = '--follow' in cmd
+                paths = [FIRST, NEXT] if cmd[0] == 'revisions' else [FEED]
+                for bad, extra, code in [(False, meta, 0), (True, meta, 5), (False, [], 1)]:
+                    trace.clear()
+                    args = cmd + ['--limit', '1']
+                    got = run(*(extra + args if follow else args + extra))
+                    print(mount, cmd, code, got.returncode, trace, flush=True)
+                    assert got.returncode == code, got.stderr
+                    assert trace == ['', '-/capabilities'] + (paths if extra else [])
+                    assert bool(got.stdout) == (code == 0)
+            bad = 'drift'
+            trace.clear()
+            got = run('revisions', 'a', '--limit', '1', *meta)
+            print(mount, bad, got.returncode, trace)
+            assert got.returncode == 5 and not got.stdout and trace == ['', '-/capabilities', FIRST]
+        finally:
+            server.shutdown()
+            thread.join()
