@@ -82,7 +82,7 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
     if let Some(index) = core {
         raw.remove(index);
         raw[0] = "bdp core".into();
-        if !matches!(words.first().map(String::as_str), Some("show" | "list")) {
+        if !matches!(words.first().map(String::as_str), Some("show" | "list" | "delete")) {
             return client(raw);
         }
     }
@@ -117,7 +117,7 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
         }
         anyhow::bail!(NEED_TARGET);
     };
-    if !surface && matches!(words.first().map(String::as_str), Some("show" | "list")) {
+    if !surface && matches!(words.first().map(String::as_str), Some("show" | "list" | "delete")) {
         if let Some(base) = discovery::remote_url(&target) {
             if current::run(&base, &words, output.as_deref(), principal.is_some(), core.is_some()).await? {
                 return Ok(None);
