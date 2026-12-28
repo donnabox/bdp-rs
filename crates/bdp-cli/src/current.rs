@@ -1,5 +1,6 @@
 //! Ordinary commands after verifying the selected HTTP service.
 mod edits;
+pub(super) mod history;
 use super::{Faulted, Result, write_bytes};
 use bdp_cli::project::Refusal;
 use bdp_protocol::{

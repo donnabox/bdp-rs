@@ -159,6 +159,21 @@ def exercise(root, mount):
         for args in [('show', key, '--target', old), ('show', key, 'bad@'),
                      ('list', '--include-system', '--include-system')]:
             assert not run(*args, exit_code=1)
+        # limit controls the history window, not the total walk.
+        walk = json.loads(run('revisions', key, '--limit', '1'))
+        assert walk == [created, live]
+        assert not run('revisions', old, exit_code=1)
+        assert not run('changes', '--after', '1', exit_code=1)
+        assert not run('changes', '--limit', '0', exit_code=1)
+        changes = list(map(json.loads, run('changes').splitlines()))
+        assert len(changes) == 8 and changes[-1]['subject'] == live['id']
+        previous = changes[-2]
+        position = ['--epoch', previous['epoch'], '--after', str(previous['ordinal']), '--limit', '1']
+        assert json.loads(run('--output-format', 'jsonl', 'changes', *position)) == changes[-1]
+        event = run('changes', '--follow', *position)
+        assert event.startswith(f"id: {previous['epoch']}:{changes[-1]['ordinal']}\n".encode())
+        assert json.loads(event.split(b'data: ', 1)[1]) == changes[-1]
+        assert not run('changes', '--epoch', previous['epoch'], '--after', str(changes[-1]['ordinal']))
         revision = live['id']['rev']
         for args in [('delete', key), ('core', 'delete', '--target', key, '--dry-run=true',
                                        '--if-revision', revision)]:
@@ -185,6 +200,9 @@ def exercise(root, mount):
             assert state() != stable
             assert json.loads(run('show', key, exit_code=4))['status'] == 410
             assert json.loads(run('show', old)) == created
+            history = json.loads(run('revisions', key, '-n', '1'))
+            assert history[:-1] == walk and history[-1]['retired'] and history[-1]['body'] is None
+            assert history[-1]['id'] == value['affected'][0]
 
     with server(cfg) as addr:
         before = protected()

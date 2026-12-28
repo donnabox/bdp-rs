@@ -69,7 +69,7 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
             continue;
         }
         if core.is_none() && words.is_empty() {
-            if matches!(s, "connect" | "serve" | "service" | "types" | "operations" | "capabilities" | "call" | "scope" | "changes") {
+            if matches!(s, "connect" | "serve" | "service" | "types" | "operations" | "capabilities" | "call" | "scope") {
                 return client(raw);
             }
             if s == "core" {
@@ -117,6 +117,14 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
         }
         anyhow::bail!(NEED_TARGET);
     };
+    if !surface && core.is_none() && matches!(words.first().map(String::as_str), Some("revisions" | "changes")) {
+        if let Some(base) = discovery::remote_url(&target) {
+            if current::history::run(&base, &words, output.as_deref(), principal.is_some()).await? {
+                return Ok(None);
+            }
+        }
+        if words[0] == "changes" { return client(raw); }
+    }
     if !surface && matches!(words.first().map(String::as_str), Some("show" | "list" | "create" | "update" | "delete")) {
         if let Some(base) = discovery::remote_url(&target) {
             if current::run(&base, &words, output.as_deref(), principal.is_some(), core.is_some()).await? {
