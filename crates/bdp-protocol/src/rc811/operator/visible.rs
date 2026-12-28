@@ -372,7 +372,7 @@ impl Selected {
                 "create" | "update" | "delete" | "list" => true,
                 _ => false,
             });
-        if !post && matches!(self.name.as_str(), "show" | "list") {
+        if !post && matches!(self.name.as_str(), "show" | "list" | "export" | "import") {
             if principal.is_some() {
                 return Err("principal requires POST Call".into());
             }
@@ -409,7 +409,7 @@ impl Selected {
             (None, Backup::Import(upload)) => Read::Import(upload),
         };
         let (base, http) = endpoint(self.base.as_str())?;
-        execute(base, http, self.caps, read, false, Default::default()).await
+        execute(base, http, self.caps, read, false, self.fields).await
     }
 
     /// Commit or preview a verified installed mutation exactly once.

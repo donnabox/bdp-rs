@@ -138,6 +138,7 @@ pub(super) async fn export(
     base: &url::Url,
     explicit: bool,
     caps: &Value,
+    fields: reqwest::header::HeaderMap,
 ) -> Result<super::Answer, String> {
     let mut url = base.join("-/export").unwrap();
     if explicit {
@@ -145,6 +146,7 @@ pub(super) async fn export(
     }
     let res = http
         .get(url)
+        .headers(fields)
         .header("BDP-Version", super::VERSION)
         .header("Accept", "application/jsonl")
         .send()
@@ -154,6 +156,7 @@ pub(super) async fn export(
         return super::checked(res, false).await;
     }
     super::finite_headers(&res)?;
+    super::metadata::reply(caps, res.headers())?;
     for link in res.headers().get_all("link") {
         if !link.to_str().is_ok_and(final_links) {
             return Err("unexpected export continuation".into());
@@ -313,6 +316,7 @@ impl Backup {
         http: &reqwest::Client,
         base: &url::Url,
         caps: &Value,
+        fields: reqwest::header::HeaderMap,
     ) -> Result<super::Answer, String> {
         use super::call::Catalog;
         let (name, offered) = match self {
@@ -337,8 +341,8 @@ impl Backup {
             return Ok(stop);
         }
         match self {
-            Self::Export { explicit } => export(http, base, *explicit, caps).await,
-            Self::Import(file) => file.send(http, base, caps).await,
+            Self::Export { explicit } => export(http, base, *explicit, caps, fields).await,
+            Self::Import(file) => file.send(http, base, caps, fields).await,
         }
     }
 }

@@ -67,8 +67,33 @@ class Fixture(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def transfer(self):
+        assert self.headers.get_all('BDP-Meta-Project') == ['false']
+        assert not self.headers.get_all('BDP-Meta-Default')
+        other, = self.headers.get_all('BDP-Request-Metadata')
+        assert json.loads(other) == {'other': bag['other']}
+        assert not self.headers.get_all('Authorization')
+        assert gets[:8] == prefix + [types, ops]
+        walk = gets[8:]
+        assert Counter(walk) == Counter(list(family) + list(map(point, family)))
+        for key in family:
+            assert walk.index(key) < walk.index(point(key))
+
     def do_GET(self):
         path = self.path.removeprefix(mount)
+        if path.startswith('-/export'):
+            exports.append(path)
+            self.transfer()
+            assert self.headers.get_all('Accept') == ['application/jsonl']
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/jsonl')
+            self.send_header('Content-Length', str(len(backup)))
+            self.send_header('BDP-Version', version)
+            if case != 'missing-reply':
+                self.send_header('BDP-Meta-Result', 'true')
+            self.end_headers()
+            self.wfile.write(backup)
+            return
         gets.append(path)
         if 'replyMetadata' in caps and case.startswith('get-') and (path == 'a' or path.startswith('a?') or path == '-/list'):
             assert self.headers.get_all('BDP-Meta-Project') == ['false']
@@ -124,6 +149,11 @@ class Fixture(BaseHTTPRequestHandler):
 
     def do_POST(self):
         posts.append((self.path, tuple(gets)))
+        if self.path.startswith(mount + '-/import'):
+            self.transfer()
+            assert self.headers.get_all('Content-Type') == ['application/jsonl']
+            assert self.rfile.read(int(self.headers['Content-Length'])) == backup
+            return self.answer(dict(conflicts=[], created=0, imported=6, skipped=0, unchanged=6, updated=0))
         request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         if case in ('context','expansion'):
             expected = dict(target=dict(id='a'), select=dict(expand=['parent'])) if case == 'expansion' else {}
@@ -291,6 +321,41 @@ for mount in ('/', '/v-bdp/'):
                 assert result.returncode == code and not posts, result.stderr
                 assert len(targets) == (0 if code == 1 else 1)
                 assert bool(result.stdout) == (code == 0)
+            protected = [v for v in rows.values() if v['type'] in ('Package', 'PackageDefinition')]
+            assert len(protected) == 6
+            start = dict(kind='export-begin', scope=base, cursor='opaque')
+            end = dict(kind='export-end', count=6)
+            backup = b''.join(json.dumps(r).encode() + b'\n' for r in [start, *protected, end])
+            file = Path(home) / 'current'
+            caps['intrinsics']['export'] = dict(history=False)
+            caps['intrinsics']['import'] = dict(history=False, atomic=True, maxBytes=10000000)
+            for route in ([], ['core']):
+                for case, cmd, code in [
+                    ('download', meta + route + ['export'], 0),
+                    ('missing-reply', route + ['export'] + meta, 5),
+                    ('required', route + ['export'], 1),
+                    ('upload', route + ['import', '--file', str(file), '--conflict', 'fail'] + meta, 0),
+                    ('broken', meta + route + ['import', '--file', str(file), '--conflict', 'fail'], 5),
+                    ('required', route + ['import', '--file', str(file), '--conflict', 'fail'], 1),
+                ]:
+                    gets.clear()
+                    posts.clear()
+                    exports = []
+                    file.write_bytes(backup.rsplit(b'\n', 2)[0] + b'\n' if case == 'broken' else backup)
+                    result = run(*cmd)
+                    print(mount, route, case, result.returncode, len(gets), len(posts), exports, flush=True)
+                    assert result.returncode == code, result.stderr
+                    assert exports == (['-/export'] if case in ('download', 'missing-reply') else [])
+                    if case == 'upload':
+                        assert posts == [(mount + '-/import?conflict=fail', tuple(gets))]
+                        count = json.loads(result.stdout)['unchanged']
+                        assert type(count) is int and count == 6
+                    else:
+                        assert not posts
+                        assert result.stdout == (backup if case == 'download' else b'')
+                    if case in ('broken', 'required'):
+                        assert gets == prefix
+            del caps['intrinsics']['export'], caps['intrinsics']['import']
             del caps['replyMetadata']
             del caps['requestMetadata']
         finally:

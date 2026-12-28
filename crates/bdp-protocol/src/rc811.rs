@@ -567,14 +567,14 @@ async fn execute(
     fields: reqwest::header::HeaderMap,
 ) -> Result<Answer, String> {
     let (url, page) = match &read {
-        Read::Backup(catalog, plan) => return plan.send(catalog, &http, &base, &doc).await,
-        Read::Import(upload) => return upload.send(&http, &base, &doc).await,
+        Read::Backup(catalog, plan) => return plan.send(catalog, &http, &base, &doc, fields).await,
+        Read::Import(upload) => return upload.send(&http, &base, &doc, fields).await,
         Read::Installed(plan) => return plan.send(&http, &base, &doc).await,
         Read::Export { history } => {
             if !doc["intrinsics"]["export"]["history"].is_boolean() || *history == Some(true) {
                 return Err("current export only".into());
             }
-            return transfer::export(&http, &base, history.is_some(), &doc).await;
+            return transfer::export(&http, &base, history.is_some(), &doc, fields).await;
         }
         Read::Follow(checkpoint, sink) => {
             if doc["intrinsics"]["changes"]["sse"] != true {
