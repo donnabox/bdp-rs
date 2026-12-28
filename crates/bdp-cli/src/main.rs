@@ -36,7 +36,7 @@ struct Cli {
     #[arg(long, global = true)]
     store: Option<String>,
     /// Markdown is the default. JSONL is for collections.
-    #[arg(long = "output-format", visible_alias = "output-mode", global = true, value_enum)]
+    #[arg(long = "output-format", global = true, value_enum)]
     output_mode: Option<OutputMode>,
     #[command(subcommand)]
     cmd: Cmd,

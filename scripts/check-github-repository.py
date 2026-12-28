@@ -83,7 +83,7 @@ def check(url, api):
             assert "accept" in response.headers["Vary"].lower()
             markdown = response.read().decode()
             rendered = subprocess.check_output(
-                ["target/debug/bdp", "--scope", url, "show", key, "--output-mode", "markdown"],
+                ["target/debug/bdp", "--scope", url, "show", key, "--output-format", "markdown"],
                 text=True, timeout=15)
             assert rendered.rstrip("\n") == markdown.rstrip("\n")
             _, front, text = markdown.split("---\n", 2)
@@ -106,9 +106,9 @@ def check(url, api):
     for kind in ["issue", "pr"]:
         # GitHub-specific list returns a page record. Only Core list is an array.
         refused = subprocess.run(["target/debug/bdp", "--scope", url, "github", kind,
-                                  "list", "--output-mode=jsonl"], capture_output=True, timeout=15)
+                                  "list", "--output-format=jsonl"], capture_output=True, timeout=15)
         assert refused.returncode != 0
-    lines = subprocess.check_output(["target/debug/bdp", "--scope", url, "list", "--output-mode=jsonl"],
+    lines = subprocess.check_output(["target/debug/bdp", "--scope", url, "list", "--output-format=jsonl"],
                                     text=True, timeout=15)
     assert [r for r in map(json.loads, lines.splitlines()) if r["storageClass"] != "intrinsic"] == rows
     assert numbers("issue") == [1, 3]

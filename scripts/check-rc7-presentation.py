@@ -72,12 +72,12 @@ with server(["--rc7", "--presentation-fixture"]) as (base, get, cli):
                 assert (base + link).encode() in md
         if cmd == "capabilities":
             assert b"maxLimit" in md and b"1000" in md
-        assert cli(cmd, "--output-mode", "markdown") == md
+        assert cli(cmd, "--output-format", "markdown") == md
         raw, jt = get(path, "*/*", expected=J)
         assert jt != mt
-        assert json.loads(cli("--output-mode", "json", cmd)) == json.loads(raw)
-        assert json.loads(cli(cmd, "--output-mode", "raw")) == json.loads(raw)
-        assert cli(cmd, "--output-mode", "text") == cli(cmd) == md
+        assert json.loads(cli("--output-format", "json", cmd)) == json.loads(raw)
+        assert json.loads(cli(cmd, "--output-format", "raw")) == json.loads(raw)
+        assert cli(cmd, "--output-format", "text") == cli(cmd) == md
         assert get(path, M, tag=mt, status=304)[0] == b""
         assert get(path, J, tag=mt, expected=J)[0] == raw
         assert get(path, "text/*;q=0.9, application/*;q=0.4", expected=M)[0] == md
@@ -85,7 +85,7 @@ with server(["--rc7", "--presentation-fixture"]) as (base, get, cli):
         get(path, "application/xml", status=406)
         if path.startswith("/-/"):
             lines, _ = get(path, "application/json;q=0.1,application/jsonl", expected=L)
-            assert lines == cli(cmd, "--output-mode", "jsonl")
+            assert lines == cli(cmd, "--output-format", "jsonl")
             assert list(map(json.loads, lines.splitlines())) == json.loads(raw)
             for row in json.loads(raw):
                 address = "/" + row["id"]["id"]
@@ -111,11 +111,11 @@ with server(["--rc7", "--presentation-fixture"]) as (base, get, cli):
         projected = get(path+"?"+urlencode({"select":json.dumps({"omit":["/body/title"]})}), expected=M)[0]
         assert b"# " not in projected and b"**details**" in projected
         get(path, L, status=406)
-        assert cli("show", name, "--output-mode", "markdown") == md
-        assert json.loads(cli("show", name, "--output-mode", "json")) == doc
-        assert cli("core", "show", name, "--output-mode", "markdown") == md
-        assert cli("show", name) == cli("--output-mode=text", "show", name) == md
-        assert cli("core", "show", name, "--output-mode", "text") == md
+        assert cli("show", name, "--output-format", "markdown") == md
+        assert json.loads(cli("show", name, "--output-format", "json")) == doc
+        assert cli("core", "show", name, "--output-format", "markdown") == md
+        assert cli("show", name) == cli("--output-format=text", "show", name) == md
+        assert cli("core", "show", name, "--output-format", "text") == md
     route = "/sys/packages/core/list/-/call"
     request = {"arguments":{"limit":1}, "metadata":{"outputMode":"jsonl"}}
     stream, _ = get(route, data=request, expected=L)
@@ -123,7 +123,7 @@ with server(["--rc7", "--presentation-fixture"]) as (base, get, cli):
     assert json.loads(item)["id"] and json.loads(terminal)["outcome"] == {"kind":"success","value":None}
     get(route, J, data=request, status=400)
     get(route, M, data={"arguments":{}, "metadata":{"outputMode":"markdown"}}, status=406)
-    rows = list(map(json.loads, cli("list", "--output-mode", "jsonl").splitlines()))
+    rows = list(map(json.loads, cli("list", "--output-format", "jsonl").splitlines()))
     assert {"memo", "work"}.issubset({row["id"]["id"] for row in rows})
     print("PASS mounted discovery, indexes, projected reads, validators and CLI modes")
 
@@ -136,7 +136,7 @@ with server(["--rc6"]) as (_, get, cli):
 with server(["--rc7"], empty=True) as (_, get, cli):
     for name in ["types", "operations"]:
         assert b"No installed" in get("/-/" + name, expected=M)[0]
-        assert cli(name, "--output-mode", "jsonl") == b""
+        assert cli(name, "--output-format", "jsonl") == b""
     print("PASS empty indexes")
 
 # A direct wire capture distinguishes an explicit JSON request from a client
@@ -192,18 +192,18 @@ with server(["--rc7", "--presentation-fixture"]) as (base, get, cli):
         worker.start()
         try:
             for argv, expected in [
-                    (["types", "--output-mode", "jsonl"], L),
+                    (["types", "--output-format", "jsonl"], L),
                     (["show", "sys/packages/core/show"], M + ", application/json;q=0.5"),
-                    (["operations", "--output-mode", "text"], M),
-                    (["core", "list", "--output-mode", "jsonl", "--limit", "1"], L),
-                    (["operations", "--output-mode", "markdown"], M),
-                    (["show", "sys/packages/core/show", "--output-mode", "markdown"], M),
+                    (["operations", "--output-format", "text"], M),
+                    (["core", "list", "--output-format", "jsonl", "--limit", "1"], L),
+                    (["operations", "--output-format", "markdown"], M),
+                    (["show", "sys/packages/core/show", "--output-format", "markdown"], M),
                     (["list"], J),
-                    (["list", "--output-mode", "jsonl"], L),
+                    (["list", "--output-format", "jsonl"], L),
                     (["list", "--json"], J),
-                    (["call", "sys/packages/core/list", "--output-mode", "json"], J),
-                    (["show", "sys/packages/core/show", "--output-mode", "raw"], J),
-                    (["core", "show", "sys/packages/core/show", "--output-mode", "json"], J)]:
+                    (["call", "sys/packages/core/list", "--output-format", "json"], J),
+                    (["show", "sys/packages/core/show", "--output-format", "raw"], J),
+                    (["core", "show", "sys/packages/core/show", "--output-format", "json"], J)]:
                 seen.clear()
                 context.clear()
                 subprocess.run([binary, "--scope", f"http://127.0.0.1:{proxy.server_port}", *argv],

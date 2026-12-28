@@ -26,8 +26,8 @@ You point the `bdp` CLI at a scope with one flag, `--scope <uri>`, and the schem
 - **a service over HTTP** — `--scope http(s)://host[/prefix]`, or remembered with `bdp connect`
 - **a local backend**, driven in-process — `--scope rust:<backend>`: `rust:fs:<path>` · [`rust:git:<repo>`](docs/heads/git.lumen.md) · `rust:pg[:<conn>]` · `rust:inmem:`
 
-Output defaults to text. Use `bdp --output-mode json reflect` for full member
-beads or `bdp reflect --member-type type --output-mode raw` for compact type schemas.
+Output defaults to text. Use `bdp --output-format json reflect` for full member
+beads or `bdp reflect --member-type type --output-format raw` for compact type schemas.
 The [Linear](docs/heads/linear.lumen.md) and [GitHub](docs/heads/github.lumen.md)
 packages declare the tracker types and lookups. Run `python3 scripts/tracker-members.py`
 with `lumen` on PATH to regenerate their embedded declarations, or add `--check` to verify them.

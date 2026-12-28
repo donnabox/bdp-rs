@@ -502,7 +502,7 @@ impl Catalog {
             ("-h, --help".into(), "Show help for this command".into()),
             ("    --scope <URI>".into(), "Connect to this scope".into()),
             ("    --principal <ID>".into(), "Acting principal for this call".into()),
-            ("    --output-format <markdown|json|jsonl> (alias --output-mode)".into(), "Markdown (default), JSON or JSONL (collections)".into()),
+            ("    --output-format <markdown|json|jsonl>".into(), "Markdown (default), JSON or JSONL (collections)".into()),
         ]);
         Ok(sections.join("\n\n"))
     }

@@ -31,7 +31,7 @@ fn store_dir(name: &str) -> String {
 }
 
 fn bdp(store: &str, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_bdp")).args((!args.contains(&"--output-mode")).then_some("--output-mode=json"))
+    Command::new(env!("CARGO_BIN_EXE_bdp")).args((!args.contains(&"--output-format")).then_some("--output-format=json"))
         // ISOLATED FROM THE MACHINE'S REMEMBERED CONNECTION. `--store` is optional now, so a
         // developer who has run `bdp connect` has a file that would otherwise be read by every test
         // here. These tests all pass `--store` explicitly and so are unaffected in behaviour — but
@@ -54,7 +54,7 @@ fn bdp_home() -> PathBuf {
 
 /// `bdp` with NO `--store`, which is what exercises the remembered connection.
 fn bdp_bare(home: &PathBuf, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_bdp")).arg("--output-mode=json")
+    Command::new(env!("CARGO_BIN_EXE_bdp")).arg("--output-format=json")
         .env("BDP_HOME", home)
         .args(args)
         .output()
@@ -537,7 +537,7 @@ fn connect_remembers_a_scope_and_clear_undoes_it() {
     // An explicit `--store` still wins over the remembered one.
     let other = store_dir("connect-override");
     put(&other, "z9", r#"{"n":2}"#);
-    let over = Command::new(env!("CARGO_BIN_EXE_bdp")).arg("--output-mode=json")
+    let over = Command::new(env!("CARGO_BIN_EXE_bdp")).arg("--output-format=json")
         .env("BDP_HOME", &home)
         .args(["--store", &other, "list"])
         .output()
@@ -658,7 +658,7 @@ fn scope_resolution_prefers_the_flag_then_the_environment() {
     let _ = std::fs::remove_dir_all(&home);
 
     // `--scope` wins over the (absent) remembered scope. Port 1 refuses fast.
-    let flagged = Command::new(env!("CARGO_BIN_EXE_bdp")).arg("--output-mode=json")
+    let flagged = Command::new(env!("CARGO_BIN_EXE_bdp")).arg("--output-format=json")
         .env("BDP_HOME", &home)
         .args(["--scope", "http://127.0.0.1:1", "list"])
         .output()
@@ -671,7 +671,7 @@ fn scope_resolution_prefers_the_flag_then_the_environment() {
     );
 
     // With no flag, `$BDP_SCOPE` is next. A DIFFERENT port, so the message distinguishes them.
-    let envd = Command::new(env!("CARGO_BIN_EXE_bdp")).arg("--output-mode=json")
+    let envd = Command::new(env!("CARGO_BIN_EXE_bdp")).arg("--output-format=json")
         .env("BDP_HOME", &home)
         .env("BDP_SCOPE", "http://127.0.0.1:2")
         .args(["list"])
@@ -696,7 +696,7 @@ fn reads_are_ordered_id_type_body_then_envelope() {
     let store = store_dir("order");
     put(&store, "a1", r#"{"status":"open","title":"t"}"#);
 
-    let rep = out_of(&bdp(&store, &["show", "a1", "--output-mode", "raw"]));
+    let rep = out_of(&bdp(&store, &["show", "a1", "--output-format", "raw"]));
     let want_prefix = r#"{"id":{"id":"a1"},"type":"issue","body":{"#;
     assert!(
         rep.starts_with(want_prefix),
@@ -704,7 +704,7 @@ fn reads_are_ordered_id_type_body_then_envelope() {
     );
 
     // A page is ordered as a page, and its items as reps — the ordering has to reach one level in.
-    let page = out_of(&bdp(&store, &["list", "--output-mode", "raw"]));
+    let page = out_of(&bdp(&store, &["list", "--output-format", "raw"]));
     assert!(page.starts_with(r#"{"items":[{"id":"#), "a page leads with items (§5): {page}");
     assert!(
         page.contains(r#"{"id":{"id":"a1"},"type":"issue","body":{"#),
@@ -749,15 +749,15 @@ fn select_lowers_to_include_and_omit() {
     let store = store_dir("select");
     put(&store, "a1", r#"{"status":"open","title":"t"}"#);
 
-    let long = out_of(&bdp(&store, &["show", "a1", "--include", "/body/title", "--output-mode", "raw"]));
+    let long = out_of(&bdp(&store, &["show", "a1", "--include", "/body/title", "--output-format", "raw"]));
     let short = out_of(&bdp(
         &store,
-        &["show", "a1", "--select", r#"{"include":["/body/title"]}"#, "--output-mode", "raw"],
+        &["show", "a1", "--select", r#"{"include":["/body/title"]}"#, "--output-format", "raw"],
     ));
     assert_eq!(long, short, "`--select` must lower to exactly the long form");
 
     // A leading `/` is optional on a pointer — the selector's normative line says so.
-    let bare = out_of(&bdp(&store, &["show", "a1", "--include", "body/title", "--output-mode", "raw"]));
+    let bare = out_of(&bdp(&store, &["show", "a1", "--include", "body/title", "--output-format", "raw"]));
     assert_eq!(long, bare, "a leading `/` on a pointer is optional");
 }
 
@@ -785,7 +785,7 @@ fn text_mode_renders_a_table_for_pages_and_a_property_view_for_one() {
     put(&store, "a1", r#"{"title":"Fix the login","status":"open","priority":2}"#);
     put(&store, "a2", r#"{"title":"Ship it","status":"done","priority":1}"#);
 
-    let table = out_of(&bdp(&store, &["list", "--output-mode", "text"]));
+    let table = out_of(&bdp(&store, &["list", "--output-format", "text"]));
     let mut lines = table.lines();
     let header = lines.next().unwrap_or_default();
     for col in ["ID", "TITLE", "STATUS", "PRIORITY"] {
@@ -795,7 +795,7 @@ fn text_mode_renders_a_table_for_pages_and_a_property_view_for_one() {
     assert_eq!(body.len(), 2, "one row per item: {table:?}");
     assert!(body.iter().any(|l| l.contains("Fix the login")), "{table:?}");
 
-    let view = out_of(&bdp(&store, &["show", "a1", "--output-mode", "text"]));
+    let view = out_of(&bdp(&store, &["show", "a1", "--output-format", "text"]));
     assert!(view.starts_with("id:"), "§5.1: id and type first: {view:?}");
     assert!(view.contains("type:  issue"), "{view:?}");
     assert!(view.contains("title:"), "then the body properties: {view:?}");
@@ -808,7 +808,7 @@ fn raw_output_mode_is_one_line_and_parses_the_same() {
     let store = store_dir("raw");
     put(&store, "a1", r#"{"n":1}"#);
 
-    let raw = out_of(&bdp(&store, &["show", "a1", "--output-mode", "raw"]));
+    let raw = out_of(&bdp(&store, &["show", "a1", "--output-format", "raw"]));
     assert_eq!(raw.trim().lines().count(), 1, "raw is one line: {raw:?}");
 
     let pretty = out_of(&bdp(&store, &["show", "a1"]));

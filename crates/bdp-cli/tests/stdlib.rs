@@ -56,7 +56,7 @@ impl Client {
     }
 
     fn run(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_bdp")).arg("--output-mode=json").env("BDP_HOME", &self.home).env_remove("BDP_SCOPE").args(args).output().unwrap()
+        Command::new(env!("CARGO_BIN_EXE_bdp")).arg("--output-format=json").env("BDP_HOME", &self.home).env_remove("BDP_SCOPE").args(args).output().unwrap()
     }
 
     /// `bdp call sys/packages/<member>` with each argument as JSON; the whole reply.
@@ -287,14 +287,14 @@ fn output_mode_is_global_and_defaults_to_text() {
     };
     assert!(run(&["reflect"]).contains("Operation  sys/packages/stdlib/count"));
     assert_eq!(run(&["count"]), "total: 0\n");
-    assert_eq!(run(&["count", "--output-mode=raw"]), "{\"total\":0}\n");
-    assert_eq!(run(&["--output-mode", "json", "count"]), run(&["count", "--output-mode", "json"]));
+    assert_eq!(run(&["count", "--output-format=raw"]), "{\"total\":0}\n");
+    assert_eq!(run(&["--output-format", "json", "count"]), run(&["count", "--output-format", "json"]));
     assert_eq!(run(&["--output-format=json", "count"]), run(&["count", "--output-format", "json"]));
-    assert_eq!(run(&["count", "--output-format", "json"]), run(&["count", "--output-mode=json"]));
-    assert!(run(&["count", "--help"]).contains("--output-mode"));
+
+    assert!(run(&["count", "--help"]).contains("--output-format"));
     for command in [&["core", "list"][..], &["connect", "--show"], &["scope"], &["call","sys/packages/stdlib/reflect"]] {
-        let raw = run(&[command, &["--output-mode", "raw"]].concat());
-        let pretty = run(&[&["--output-mode=json"][..], command].concat());
+        let raw = run(&[command, &["--output-format", "raw"]].concat());
+        let pretty = run(&[&["--output-format=json"][..], command].concat());
         assert_eq!(raw.lines().count(), 1);
         let parsed: Value = serde_json::from_str(&raw).unwrap();
         let pretty: Value = serde_json::from_str(&pretty).unwrap();

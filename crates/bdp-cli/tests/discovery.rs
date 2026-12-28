@@ -179,6 +179,15 @@ async fn ordinary_discovery() {
             1,
             vec![],
         );
+        for args in [
+            vec!["--output-mode", "json", "scope"],
+            vec!["scope", "--output-mode=json"],
+            vec!["--output-mode=json", "list"],
+            vec!["list", "--output-mode", "json"],
+            vec!["--output-format=json", "scope", "--output-format", "json"],
+        ] {
+            check("good", &args, None, 1, vec![]);
+        }
         for mode in [
             "foreign",
             "missing-root",
@@ -232,4 +241,14 @@ async fn ordinary_discovery() {
     }
     server.abort();
     fs::remove_dir(home).unwrap();
+}
+
+#[test]
+fn a_literal_after_the_separator_is_not_a_format_flag() {
+    let home = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    for id in ["--output-mode", "--output-format=json"] {
+        let out = run(&home, &["--store", "inmem:", "show", "--", id], None);
+        assert_eq!(out.status.code(), Some(4), "{out:?}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains(id));
+    }
 }
