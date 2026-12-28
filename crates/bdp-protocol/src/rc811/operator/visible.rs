@@ -349,16 +349,24 @@ impl Route {
 }
 
 impl Selected {
+    fn promoted_show(&self, selector: &Value) -> bool {
+        selector["expand"].as_array().is_some_and(|a| !a.is_empty())
+            && self.caps["intrinsics"]["show"]["expand"] != true
+    }
+
     pub fn caller(
         &mut self,
         values: &crate::rc811::Metadata,
         principal: Option<&str>,
+        selector: Option<&Value>,
     ) -> Result<(), String> {
         let post = self
             .installed
             .as_ref()
             .is_some_and(|m| match self.name.as_str() {
-                "show" => m.package_path.is_some(),
+                "show" => {
+                    m.package_path.is_some() || selector.is_some_and(|s| self.promoted_show(s))
+                }
                 "create" | "update" | "delete" | "list" => true,
                 _ => false,
             });
@@ -465,16 +473,17 @@ impl Selected {
         Member::Show
             .validate(base.as_str(), &args)
             .map_err(|_| "invalid Show arguments")?;
-        if selector["expand"].as_array().is_some_and(|a| !a.is_empty())
-            && self.caps["intrinsics"]["show"]["expand"] != true
-        {
+        if self.promoted_show(selector) {
             let map = self
                 .installed
                 .as_ref()
                 .ok_or("Show expansion unavailable")?;
             let plan = Plan::scoped(*map.clone(), "show", false, &args.to_string(), false)?
                 .output(if markdown { "markdown" } else { "json" })?;
-            return plan.send(&http, &base, &self.caps).await;
+            return plan
+                .context(self.post.clone())
+                .send(&http, &base, &self.caps)
+                .await;
         }
         let mut url = base.join(&id_path(&id)?).map_err(|e| e.to_string())?;
         let encode = crate::http::pct_encode;

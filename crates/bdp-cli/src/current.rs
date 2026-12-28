@@ -199,7 +199,6 @@ pub(super) async fn run(
         }
         Route::Current(c) => c,
     };
-    selected.caller(metadata, principal).map_err(Refusal)?;
     let cmd = match Command::try_parse_from(
         std::iter::once("bdp").chain(words.iter().map(String::as_str)),
     ) {
@@ -210,6 +209,11 @@ pub(super) async fn run(
             return Ok(true);
         }
     };
+    if !matches!(cmd, Command::Show { .. }) {
+        selected
+            .caller(metadata, principal, None)
+            .map_err(Refusal)?;
+    }
     let supplied = format;
     let format = format.unwrap_or(
         if stdout().is_terminal() && matches!(&cmd, Command::Show { .. }) {
@@ -268,6 +272,9 @@ pub(super) async fn run(
             projection,
         } => {
             let select = projection.parse()?;
+            selected
+                .caller(metadata, principal, select.as_ref())
+                .map_err(Refusal)?;
             if select
                 .as_ref()
                 .is_some_and(|s| s["expand"].as_array().is_some_and(|v| !v.is_empty()))
