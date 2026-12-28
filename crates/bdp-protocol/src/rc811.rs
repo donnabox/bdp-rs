@@ -913,6 +913,45 @@ fn local_identity(base: &Url, id: &Value) -> bool {
     scope.is_null() || scope.as_str() == Some(base.as_str())
 }
 
+// Check the raw path before URL resolution can erase traversal segments.
+// Only the resource ID may vary in spelling. The route parser decodes each
+// segment once, retaining literal plus and rejecting encoded separators.
+fn history_path(base: &Url, id: &str, reference: &str) -> bool {
+    if reference.starts_with('?') {
+        return true;
+    }
+    let path = reference.split('?').next().unwrap_or_default();
+    let path = path
+        .strip_prefix(&base[..url::Position::BeforePath])
+        .unwrap_or(path);
+    let mount = base.path().strip_suffix('/').unwrap_or(base.path());
+    matches!(
+        path.strip_prefix(mount).and_then(|tail| crate::route::rc8::target(tail).ok()),
+        Some(crate::route::rc8::Target::Revisions(resource)) if resource == id
+    )
+}
+
+#[test]
+fn history_path_respects_id_boundaries() {
+    let base = Url::parse("http://localhost/v-bdp/").unwrap();
+    for segment in ["a+b", "a%2Bb", "%61%2bb"] {
+        let link = format!("{base}{segment}/-/revisions?after=opaque");
+        assert!(history_path(&base, "a+b", &link));
+        assert!(!history_path(&base, "a b", &link));
+        assert!(!history_path(&base, "a%2Bb", &link));
+    }
+    for path in [
+        "/v-bdp/a%2Fb/-/revisions",
+        "/v-bdp/x/../a/b/-/revisions",
+        "/v-bdp/%2e/a/b/-/revisions",
+        "/%76-bdp/a/b/-/revisions",
+        "/v-bdp/a/b/%2D/revisions",
+        "/v-bdp/a/b/-/%72evisions",
+    ] {
+        assert!(!history_path(&base, "a/b", path));
+    }
+}
+
 // Finish one retained walk before exposing any prefix. Restrict links to
 // this exact resource path, mount and origin. Never restart from a lost cut.
 async fn history(
@@ -936,13 +975,14 @@ async fn history(
         .find(|(key, _)| key == "limit")
         .map(|(_, value)| value.into_owned());
     let mut url = first.clone();
-    let mut seen = std::collections::HashSet::new();
+    // An equivalent path spelling must not disguise a repeated cursor.
+    let mut positions = std::collections::HashSet::new();
+    if let Some((_, after)) = first.query_pairs().find(|(key, _)| key == "after") {
+        positions.insert(after.into_owned());
+    }
     let mut pins = std::collections::HashSet::new();
     let mut rows = Vec::<Box<RawValue>>::new();
     loop {
-        if !seen.insert(url.clone()) {
-            return Err("cyclic history link".into());
-        }
         let answer = target_get(http, url.clone(), caps, fields.clone(), media).await?;
         if answer.status != 200 {
             return Ok(answer);
@@ -997,9 +1037,11 @@ async fn history(
             let Some(reference) = transfer::next_link(&link)? else {
                 continue;
             };
+            if !history_path(base, id, reference) {
+                return Err("misdirected history link".into());
+            }
             let dest = url.join(reference).map_err(|e| e.to_string())?;
             if dest.origin() != first.origin()
-                || dest.path() != first.path()
                 || dest.fragment().is_some()
                 || !dest.username().is_empty()
                 || dest.password().is_some()
@@ -1015,8 +1057,14 @@ async fn history(
                 &crate::route::rc8::Target::Revisions(id.to_string()),
             )
             .map_err(|_| "invalid history query")?;
+            let after = q
+                .get("after")
+                .filter(|s| !s.is_empty())
+                .ok_or("invalid history position")?;
+            if !positions.insert(after.clone()) {
+                return Err("cyclic history link".into());
+            }
             if limit.as_ref().is_some_and(|n| q.get("limit") != Some(n))
-                || q.get("after").is_none_or(String::is_empty)
                 || q.get("limit")
                     .is_some_and(|n| n.parse::<u64>().unwrap_or(0) == 0)
                 || next.replace(dest).is_some()
