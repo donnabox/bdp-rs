@@ -1,5 +1,7 @@
 //! Ordinary commands after verifying the selected HTTP service.
 mod collection;
+mod sheet;
+pub(super) use sheet::emit_show;
 mod edits;
 pub(super) use collection::emit_list;
 pub(super) mod history;
@@ -313,7 +315,7 @@ pub(super) async fn run(
                     .await
                     .map_err(anyhow::Error::msg)?;
                 let miss = matches!(a.status, 404 | 410);
-                if let Err(e) = emit(a, markdown) {
+                if let Err(e) = emit_show(a, markdown) {
                     if !miss || !e.is::<Faulted>() {
                         return Err(e);
                     }

@@ -237,6 +237,13 @@ impl Addressed {
         )
     }
 
+    pub fn is_show(&self) -> bool {
+        matches!(
+            self.map.ordinary(&self.address),
+            Ok(crate::rc811::binding::Member::Show)
+        )
+    }
+
     pub fn caller(
         &mut self,
         values: &crate::rc811::Metadata,
