@@ -1,5 +1,5 @@
 //! Explicit first-argument opt-in. Never consult or mutate the saved connection.
-mod local;
+pub(super) mod local;
 use super::{Faulted, Result};
 use bdp_protocol::rc811::{self, Read};
 use clap::{CommandFactory, Parser, Subcommand};

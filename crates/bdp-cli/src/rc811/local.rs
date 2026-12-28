@@ -482,6 +482,52 @@ pub(super) async fn serve(
     }
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
     let base = format!("http://{}{mount}", listener.local_addr()?);
+    let positions = store
+        .page_positions(&base, VERSION)
+        .await
+        .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+    listen(
+        store,
+        listener,
+        base,
+        mount,
+        positions,
+        catalog,
+        graph_writes,
+        trace_calls,
+        evidence,
+    )
+    .await
+}
+
+#[cfg(unix)]
+pub(crate) async fn kernel(
+    store: PgScope,
+    listener: tokio::net::TcpListener,
+    mount: &str,
+) -> anyhow::Result<()> {
+    let base = format!("http://{}{mount}", listener.local_addr()?);
+    let positions = store
+        .retained_positions(&base, VERSION)
+        .await
+        .map_err(|_| anyhow::anyhow!("missing page domain"))?;
+    listen(
+        store, listener, base, mount, positions, None, false, false, None,
+    )
+    .await
+}
+
+async fn listen(
+    store: PgScope,
+    listener: tokio::net::TcpListener,
+    base: String,
+    mount: &str,
+    positions: bdp_postgres::positions::PagePositions,
+    catalog: Option<Installation>,
+    graph_writes: bool,
+    trace_calls: bool,
+    evidence: Option<evidence::Sink>,
+) -> anyhow::Result<()> {
     if let Some(sink) = &evidence {
         sink.record("open", Some(0), json!({"scope":format!("{base}/")}));
     }
@@ -492,10 +538,7 @@ pub(super) async fn serve(
         catalog: catalog.map(Arc::new),
         writes: Default::default(),
         history: Default::default(),
-        positions: store
-            .page_positions(&base, VERSION)
-            .await
-            .map_err(|e| anyhow::anyhow!("{e:?}"))?,
+        positions,
         store: Arc::new(store),
         mount: mount.into(),
         base,

@@ -2,6 +2,8 @@
 //! `bdp core` and in-process stores use the direct primitive interface.
 
 mod discovery;
+#[cfg(unix)]
+mod pg_service;
 mod dispatch;
 mod rc811;
 
@@ -654,6 +656,8 @@ async fn run() -> Result<()> {
             return write_bytes(&pair);
         }
     }
+    #[cfg(unix)]
+    pg_service::try_serve(&cli, &target).await?;
     let mut backend = open_store(&target).await?;
     let mode = cli.output_mode.unwrap_or_default();
     if !matches!(cli.cmd, Cmd::Serve { .. }) {
