@@ -77,7 +77,7 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
     if surface {
         words.remove(0);
     }
-    let target = resolve_target(&scope, &store);
+    let target = resolve_target(&scope, &store)?;
     if surface && !target.starts_with("remote:") {
         let namespace = if reflected { "reflected" } else { "asdesired" };
         return Err(Refusal(format!("{namespace} requires an HTTP scope with reflection")).into());
@@ -86,7 +86,7 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
         return client(raw);
     }
     let root = words.is_empty() || matches!(words.as_slice(), [w] if matches!(w.as_str(), "help" | "-h" | "--help"));
-    if !surface && root && scope.is_none() && store.is_none() && read_connection().is_none()
+    if !surface && root && scope.is_none() && store.is_none() && read_connection()?.is_none()
         && std::env::var("BDP_SCOPE").unwrap_or_default().trim().is_empty() {
         return client(raw);
     }

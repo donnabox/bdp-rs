@@ -1,6 +1,7 @@
 //! Connected HTTP scopes project operation commands from reflection.
 //! `bdp core` and in-process stores use the direct primitive interface.
 
+mod discovery;
 mod dispatch;
 mod rc811;
 
@@ -77,10 +78,19 @@ struct Connection {
     connected_at: String,
 }
 
-fn read_connection() -> Option<Connection> {
-    let p = connection_path().ok()?;
-    let text = std::fs::read_to_string(p).ok()?;
-    serde_json::from_str(&text).ok()
+fn read_connection() -> Result<Option<Connection>> {
+    let path = connection_path()?;
+    // Only absence permits the default. A corrupt or inaccessible target must
+    // never redirect a command (including a write) to another service.
+    match std::fs::symlink_metadata(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e).context("checking saved connection"),
+        Ok(_) => {}
+    }
+    let bytes = std::fs::read(&path).context("reading saved connection")?;
+    let saved: Connection = serde_json::from_slice(&bytes).context("invalid saved connection")?;
+    anyhow::ensure!(!saved.store.trim().is_empty(), "empty saved target");
+    Ok(Some(saved))
 }
 
 /// Resolve the target, `bdp-cli.md` §1:
@@ -94,22 +104,22 @@ fn read_connection() -> Option<Connection> {
 /// SERVICE URL, not a local directory: the old default was `fs:./bdp-store`, which silently made
 /// every unconfigured invocation create a store in the working directory instead of talking to the
 /// scope the spec says to assume.
-fn resolve_target(scope_flag: &Option<String>, store_flag: &Option<String>) -> String {
+fn resolve_target(scope_flag: &Option<String>, store_flag: &Option<String>) -> Result<String> {
     if let Some(s) = store_flag {
-        return s.clone();
+        return Ok(s.clone());
     }
     if let Some(s) = scope_flag {
-        return store_spelling(s);
+        return Ok(store_spelling(s));
     }
     if let Ok(s) = std::env::var("BDP_SCOPE") {
         if !s.trim().is_empty() {
-            return store_spelling(s.trim());
+            return Ok(store_spelling(s.trim()));
         }
     }
-    if let Some(c) = read_connection() {
-        return c.store;
+    if let Some(c) = read_connection()? {
+        return Ok(c.store);
     }
-    store_spelling(DEFAULT_SCOPE)
+    Ok(store_spelling(DEFAULT_SCOPE))
 }
 
 /// §1's final fallback. A service URL, not a path.
@@ -143,7 +153,7 @@ async fn run_connect(mode: OutputMode, url: Option<String>, show: bool, clear: b
         }
     }
     if show || url.is_none() {
-        match read_connection() {
+        match read_connection()? {
             Some(c) => print_value(mode, &serde_json::json!({
                 "store": c.store, "connectedAt": c.connected_at, "path": path.display().to_string()
             }))?,
@@ -153,6 +163,17 @@ async fn run_connect(mode: OutputMode, url: Option<String>, show: bool, clear: b
     }
     let target = url.expect("checked above");
     let store = store_spelling(&target);
+    if let Some(pair) = discovery::current(&store).await? {
+        let doc: serde_json::Value = serde_json::from_slice(&pair)?;
+        let caps = &doc["capabilities"];
+        discovery::remember(&path, &store)?;
+        return print_value(mode, &serde_json::json!({
+            "store": store,
+            "revisionModel": caps["scope"]["revisionModel"],
+            "idModel": caps["scope"]["idModel"],
+            "primitives": caps["intrinsics"].as_object().unwrap().len(),
+        }));
+    }
     // PROBE BEFORE REMEMBERING. `open_store` on a `remote:` runs discovery, so a typo, a dead host
     // or a URL that is not a BDP service fails right here with that error — rather than being
     // written down and failing identically on every command afterwards.
@@ -168,12 +189,7 @@ async fn run_connect(mode: OutputMode, url: Option<String>, show: bool, clear: b
         Backend::Remote(s) => (s.capabilities().len(), s.scope_capabilities()),
         Backend::V0(s) => (s.capabilities().len(), s.scope_capabilities()),
     };
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
-    }
-    let conn = Connection { store: store.clone(), connected_at: now_utc() };
-    std::fs::write(&path, serde_json::to_vec_pretty(&conn)?)
-        .with_context(|| format!("writing {}", path.display()))?;
+    discovery::remember(&path, &store)?;
     // To stderr: stdout stays machine-readable for the JSON below.
     eprintln!("connected to {store} ({ops} primitives advertised); remembered in {}", path.display());
     print_value(mode, &serde_json::json!({
@@ -628,7 +644,16 @@ async fn run() -> Result<()> {
         if cli.output_mode == Some(OutputMode::Jsonl) { anyhow::bail!("connect expects markdown or json") }
         return run_connect(cli.output_mode.unwrap_or_default(), uri, show, clear).await;
     }
-    let target = resolve_target(&cli.scope, &cli.store);
+    let target = resolve_target(&cli.scope, &cli.store)?;
+    if matches!(cli.cmd, Cmd::Scope) {
+        if cli.output_mode == Some(OutputMode::Jsonl) {
+            anyhow::bail!("JSONL is only available for collections")
+        }
+        if let Some(mut pair) = discovery::current(&target).await? {
+            pair.push(b'\n');
+            return write_bytes(&pair);
+        }
+    }
     let mut backend = open_store(&target).await?;
     let mode = cli.output_mode.unwrap_or_default();
     if !matches!(cli.cmd, Cmd::Serve { .. }) {
@@ -641,9 +666,6 @@ async fn run() -> Result<()> {
         Cmd::Types => Some("/-/types"),
         Cmd::Operations => Some("/-/operations"),
         Cmd::Capabilities => Some("/sys/capabilities"),
-        Cmd::Scope if mode == OutputMode::Jsonl => {
-            Some("/sys/capabilities")
-        }
         _ => None,
     };
     if let Some(path) = discovery {

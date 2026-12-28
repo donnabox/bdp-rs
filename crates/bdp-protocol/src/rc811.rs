@@ -110,6 +110,12 @@ async fn checked(response: reqwest::Response, page: bool) -> Result<Answer, Stri
     if (status == 200 || !versions.is_empty()) && (versions.len() != 1 || versions[0] != VERSION) {
         return Err("missing, repeated or incompatible BDP-Version".into());
     }
+    receive(response, page).await
+}
+
+async fn receive(response: reqwest::Response, page: bool) -> Result<Answer, String> {
+    let status = response.status().as_u16();
+    let headers = response.headers();
     if headers.get_all("content-type").iter().count() != 1 {
         return Err("missing or ambiguous media".into());
     }
@@ -177,7 +183,7 @@ pub async fn read_markdown(scope: &str, read: Read) -> Result<Answer, String> {
     read_as(scope, read, true).await
 }
 
-async fn read_as(scope: &str, read: Read, markdown: bool) -> Result<Answer, String> {
+fn endpoint(scope: &str) -> Result<(Url, reqwest::Client), String> {
     let base = Url::parse(scope).map_err(|e| e.to_string())?;
     if !matches!(base.scheme(), "http" | "https")
         || base.query().is_some()
@@ -199,17 +205,10 @@ async fn read_as(scope: &str, read: Read, markdown: bool) -> Result<Answer, Stri
         .timeout(std::time::Duration::from_secs(15))
         .build()
         .map_err(|e| e.to_string())?;
-    let root = get(&http, base.clone(), false).await?;
-    if root.status != 200 {
-        return Ok(root);
-    }
-    if !crate::server::operation::unique_names(&root.bytes) || root.json()?["version"] != VERSION {
-        return Err("incompatible service descriptor".into());
-    }
-    let caps = get(&http, base.join("-/capabilities").unwrap(), false).await?;
-    if caps.status != 200 {
-        return Ok(caps);
-    }
+    Ok((base, http))
+}
+
+fn capabilities(caps: &Answer) -> Result<Value, String> {
     if !crate::server::operation::unique_names(&caps.bytes) {
         return Err("invalid or ambiguous capabilities".into());
     }
@@ -233,6 +232,120 @@ async fn read_as(scope: &str, read: Read, markdown: bool) -> Result<Answer, Stri
     {
         return Err("invalid RC8.1.1 capabilities".into());
     }
+    Ok(doc)
+}
+
+fn scope_pair(root: &Answer, caps: &Answer) -> Result<Answer, String> {
+    // CLI §7: both documents, after both checks. Keep the original
+    // numeric tokens in metadata instead of serializing through f64.
+    #[derive(serde::Serialize)]
+    struct Discovery<'a> {
+        service: &'a serde_json::value::RawValue,
+        capabilities: &'a serde_json::value::RawValue,
+    }
+    let pair = Discovery {
+        service: serde_json::from_slice(&root.bytes).map_err(|e| e.to_string())?,
+        capabilities: serde_json::from_slice(&caps.bytes).map_err(|e| e.to_string())?,
+    };
+    Ok(Answer {
+        status: 200,
+        terminal_fault: None,
+        links: vec![],
+        bytes: serde_json::to_vec(&pair).map_err(|e| e.to_string())?,
+    })
+}
+
+/// Only a positively identified legacy root permits legacy discovery.
+/// An HTTP refusal is a final answer, never a reason to try another route.
+pub enum Discovery {
+    Legacy,
+    Answer(Answer),
+}
+
+/// Ordinary connect and scope. Keep legacy detection out of exact-version reads.
+pub async fn discover(scope: &str) -> Result<Discovery, String> {
+    use std::sync::OnceLock;
+    static ROOT: OnceLock<jsonschema::Validator> = OnceLock::new();
+    static CAPS: OnceLock<jsonschema::Validator> = OnceLock::new();
+    let (base, http) = endpoint(scope)?;
+    let response = http
+        .get(base.clone())
+        .header("BDP-Version", VERSION)
+        .header("Accept", JSON)
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    let legacy = response.status() == 200 && !response.headers().contains_key("BDP-Version");
+    let root = if legacy {
+        receive(response, false).await?
+    } else {
+        checked(response, false).await?
+    };
+    if root.status != 200 {
+        return Ok(Discovery::Answer(root));
+    }
+    if !crate::server::operation::unique_names(&root.bytes) {
+        return Err("ambiguous service descriptor".into());
+    }
+    let service = root.json()?;
+    if legacy {
+        let descriptor: crate::wire::WireServiceDescriptor =
+            serde_json::from_slice(&root.bytes).map_err(|_| "unrecognized headerless service")?;
+        if descriptor.version != crate::server::BDP_VERSION
+            || descriptor.links.service_meta.as_deref()
+                != Some(base.join("sys/capabilities").unwrap().as_str())
+            || service.get("supportedVersions").is_some()
+        {
+            return Err("unverified legacy service".into());
+        }
+        return Ok(Discovery::Legacy);
+    }
+    if service["version"] != VERSION
+        || !ROOT
+            .get_or_init(|| create::compile("ServiceDescriptor"))
+            .is_valid(&service)
+    {
+        return Err("incompatible service descriptor".into());
+    }
+    if let Some(versions) = service["supportedVersions"].as_array() {
+        let mut seen = std::collections::HashSet::new();
+        for entry in versions {
+            if !seen.insert(entry["version"].as_str().ok_or("missing version")?) {
+                return Err("duplicate supported version".into());
+            }
+        }
+        if !seen.contains(VERSION) {
+            return Err("selected version not advertised".into());
+        }
+    }
+    let caps = get(&http, base.join("-/capabilities").unwrap(), false).await?;
+    if caps.status != 200 {
+        return Ok(Discovery::Answer(caps));
+    }
+    let doc = capabilities(&caps)?;
+    if !CAPS
+        .get_or_init(|| create::compile("Capabilities"))
+        .is_valid(&doc)
+    {
+        return Err("invalid direct capabilities".into());
+    }
+    Ok(Discovery::Answer(scope_pair(&root, &caps)?))
+}
+
+async fn read_as(scope: &str, read: Read, markdown: bool) -> Result<Answer, String> {
+    let (base, http) = endpoint(scope)?;
+    let root = get(&http, base.clone(), false).await?;
+    if root.status != 200 {
+        return Ok(root);
+    }
+    if !crate::server::operation::unique_names(&root.bytes) || root.json()?["version"] != VERSION {
+        return Err("incompatible service descriptor".into());
+    }
+    let caps = get(&http, base.join("-/capabilities").unwrap(), false).await?;
+    if caps.status != 200 {
+        return Ok(caps);
+    }
+    let doc = capabilities(&caps)?;
     let (url, page) = match &read {
         Read::Backup(catalog, plan) => return plan.send(catalog, &http, &base, &doc).await,
         Read::Import(upload) => return upload.send(&http, &base, &doc).await,
@@ -267,25 +380,7 @@ async fn read_as(scope: &str, read: Read, markdown: bool) -> Result<Answer, Stri
             )
             .await;
         }
-        Read::Scope => {
-            // CLI §7: both documents, after both checks. Keep the original
-            // numeric tokens in metadata instead of serializing through f64.
-            #[derive(serde::Serialize)]
-            struct Discovery<'a> {
-                service: &'a serde_json::value::RawValue,
-                capabilities: &'a serde_json::value::RawValue,
-            }
-            let pair = Discovery {
-                service: serde_json::from_slice(&root.bytes).map_err(|e| e.to_string())?,
-                capabilities: serde_json::from_slice(&caps.bytes).map_err(|e| e.to_string())?,
-            };
-            return Ok(Answer {
-                status: 200,
-                terminal_fault: None,
-                links: vec![],
-                bytes: serde_json::to_vec(&pair).map_err(|e| e.to_string())?,
-            });
-        }
+        Read::Scope => return scope_pair(&root, &caps),
         Read::Revisions(id) => {
             if !doc["intrinsics"]["revisions"].is_object() {
                 return Err("history unavailable".into());
