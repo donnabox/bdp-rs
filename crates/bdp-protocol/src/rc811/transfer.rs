@@ -282,7 +282,14 @@ pub fn resources(data: &[u8]) -> Result<Vec<Value>, HttpResponse> {
 
 /// Equality for values already admitted by the local numeric profile.
 pub fn same_state(a: &Value, b: &Value) -> bool {
-    bdp_jsonpatch::json_equal(a, b)
+    // Compare the decimals a reader would see, not the nearest binary
+    // integer. Both admission paths reject lossy input before this point.
+    bdp_jsonpatch::json_equal_by(a, b, |x, y| {
+        use bdp_primitives::decimal;
+        decimal(&x.to_string())
+            .zip(decimal(&y.to_string()))
+            .is_some_and(|(left, right)| left == right)
+    })
 }
 
 #[cfg(test)]
@@ -382,5 +389,30 @@ impl Backup {
             Self::Export { explicit } => export(http, base, *explicit, caps, fields).await,
             Self::Import(file) => file.send(http, base, caps, fields).await,
         }
+    }
+}
+
+#[test]
+fn exact_nested_restore_comparison() {
+    let admitted = |n: &str| {
+        let doc = format!(r#"{{"arguments":{{"nest":[{{"n":{n}}}]}}}}"#);
+        super::request::decode(doc.as_bytes()).unwrap()
+    };
+    for (a, b) in [
+        ("1", "1.0"),
+        ("1e0", "1"),
+        ("-0.0", "0"),
+        ("1000000000000000100.0", "1000000000000000100"),
+        ("1.0000000000000001e18", "1000000000000000100"),
+    ] {
+        assert!(same_state(&admitted(a), &admitted(b)), "{a} vs {b}");
+    }
+    for (a, b) in [
+        ("1", "true"),
+        ("9007199254740993", "9007199254740992.0"),
+        ("1000000000000000100.0", "1000000000000000128"),
+        ("1000000000000000100.0", "1000000000000000101"),
+    ] {
+        assert!(!same_state(&admitted(a), &admitted(b)), "{a} vs {b}");
     }
 }
