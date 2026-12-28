@@ -1,0 +1,64 @@
+//! Ordinary scope inspection and verified connection persistence.
+use super::{Connection, Faulted, Result, now_utc};
+use anyhow::Context;
+use bdp_protocol::rc811::{Discovery, discover};
+use std::{fs, io::Write, path::Path};
+
+/// Local targets and positively identified legacy services continue through
+/// open_store. Neither a refusal nor an invalid response can reach that path.
+pub(super) async fn current(store: &str) -> Result<Option<Vec<u8>>> {
+    let Some(host) = store
+        .strip_prefix("rust:")
+        .unwrap_or(store)
+        .strip_prefix("remote:")
+    else {
+        return Ok(None);
+    };
+    let base = if host.contains("://") {
+        host.to_owned()
+    } else {
+        format!("http://{host}")
+    };
+    match discover(&base).await.map_err(anyhow::Error::msg)? {
+        Discovery::Legacy => Ok(None),
+        Discovery::Answer(answer) if answer.status == 200 => Ok(Some(answer.bytes)),
+        Discovery::Answer(answer) => {
+            let fault: serde_json::Value = serde_json::from_slice(&answer.bytes)?;
+            Err(Faulted {
+                status: answer.status,
+                message: format!("discovery HTTP {} {}", answer.status, fault["code"]),
+            }
+            .into())
+        }
+    }
+}
+
+/// Use a private sibling so a failed replacement leaves the last working
+/// target intact. No capabilities, credentials or operator maps are cached.
+pub(super) fn remember(path: &Path, store: &str) -> Result<()> {
+    let data = serde_json::to_vec_pretty(&Connection {
+        store: store.to_owned(),
+        connected_at: now_utc(),
+    })?;
+    let dir = path.parent().context("missing connection directory")?;
+    fs::create_dir_all(dir)?;
+    let tmp = dir.join(format!(".connection-{}", uuid::Uuid::new_v4()));
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut f = opts.open(&tmp)?;
+    let result = (|| -> std::io::Result<()> {
+        f.write_all(&data)?;
+        f.sync_all()?;
+        drop(f);
+        fs::rename(&tmp, path)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result.with_context(|| format!("saving {}", path.display()))
+}

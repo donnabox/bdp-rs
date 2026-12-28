@@ -1,0 +1,221 @@
+//! Exercise the shipping binary with no experimental flags or real home.
+use bdp_protocol::http::{HttpResponse, read_request, write_response};
+use serde_json::{Value, json};
+use std::{
+    fs,
+    path::Path,
+    process::{Command, Output},
+    sync::{Arc, Mutex},
+};
+
+const V: &str = "0.2.3-rc.8.1.1";
+
+fn run(home: &Path, args: &[&str], scope: Option<&str>) -> Output {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_bdp"));
+    c.env("BDP_HOME", home).env_remove("BDP_SCOPE");
+    if let Some(s) = scope {
+        c.env("BDP_SCOPE", s);
+    }
+    c.args(args).output().unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ordinary_discovery() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let home = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    fs::create_dir(&home).unwrap();
+    let file = home.join("connection.json");
+    let state = Arc::new(Mutex::new(("good", Vec::new())));
+    let watch = state.clone();
+    let host = origin.clone();
+    let server = tokio::spawn(async move {
+        loop {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let req = read_request(&mut stream).await.unwrap();
+            let path = &req.raw_path;
+            let mode = {
+                let mut s = watch.lock().unwrap();
+                s.1.push((req.method.clone(), path.clone(), req.headers.clone()));
+                s.0
+            };
+            let root = path == "/" || path == "/v-bdp/";
+            let legacy = mode == "legacy" || mode == "foreign";
+            let mut status = 200;
+            let doc = if root {
+                if legacy {
+                    let target = if mode == "foreign" {
+                        "/elsewhere/"
+                    } else {
+                        path
+                    };
+                    json!({"version":"0.2.3","links":{"serviceMeta":format!("{host}{target}sys/capabilities")}})
+                } else if mode == "redirect" {
+                    status = 302;
+                    json!({})
+                } else if mode == "disagree" {
+                    json!({"version":"0.2.3"})
+                } else {
+                    json!({"version":V,"about":"ordinary"})
+                }
+            } else if path.ends_with("/-/capabilities") {
+                if mode == "denied" {
+                    status = 401;
+                    json!({"type":"tag:bdp.dev,2026:problem/unauthenticated","title":"denied","status":401,"code":"unauthenticated","retry":"after-state-change"})
+                } else {
+                    let mut caps = json!({"scope":{"revisionModel":"unversioned","idModel":"reusable","storageClasses":["durable"],"provenance":false},"intrinsics":{"list":{},"show":{},"operations":{},"types":{}}});
+                    if mode == "invalid" {
+                        caps["intrinsics"]["show"] = Value::Null;
+                    }
+                    caps
+                }
+            } else if legacy && path.ends_with("/sys/capabilities") {
+                json!({"id":{"id":"sys/capabilities"},"type":"capabilities","body":{"scope":{"revisionModel":"unversioned","idModel":"reusable","storageClasses":["durable"]},"basis":{"list":{},"show":{}}}})
+            } else {
+                status = 404;
+                json!({})
+            };
+            let mut res = HttpResponse::json(status, serde_json::to_vec(&doc).unwrap());
+            if status == 401 {
+                res.headers.clear();
+                res = res
+                    .header("Content-Type", "application/problem+json")
+                    .header("WWW-Authenticate", "Bearer");
+            }
+            if status == 302 {
+                res = res.header("Location", "/elsewhere/");
+            }
+            let leg = if root { "root" } else { "caps" };
+            if !legacy && mode != format!("missing-{leg}") {
+                res = res.header("BDP-Version", V);
+            }
+            if mode == format!("duplicate-{leg}") {
+                res = res.header("BDP-Version", V);
+            }
+            write_response(&mut stream, &res).await.unwrap();
+        }
+    });
+    for (mount, other) in [("/", "/v-bdp/"), ("/v-bdp/", "/")] {
+        let base = format!("{origin}{mount}");
+        let alt = format!("{origin}{other}");
+        let check = |mode, argv: &[&str], env: Option<&str>, exit: i32, paths: Vec<String>| {
+            state.lock().unwrap().0 = mode;
+            let out = run(&home, argv, env);
+            let trace = std::mem::take(&mut state.lock().unwrap().1);
+            assert_eq!(
+                trace.iter().map(|r| r.1.clone()).collect::<Vec<_>>(),
+                paths,
+                "{mode} {argv:?} {out:?}"
+            );
+            for (method, path, headers) in trace {
+                assert_eq!(method, "GET");
+                if !path.ends_with("/sys/capabilities") {
+                    for (name, value) in [("Accept", "application/json"), ("BDP-Version", V)] {
+                        assert_eq!(
+                            headers
+                                .iter()
+                                .filter(|(k, _)| k.eq_ignore_ascii_case(name))
+                                .map(|(_, v)| v.as_str())
+                                .collect::<Vec<_>>(),
+                            [value]
+                        );
+                    }
+                }
+            }
+            assert_eq!(out.status.code(), Some(exit), "{mode} {out:?}");
+            if exit != 0 {
+                assert!(out.stdout.is_empty());
+            }
+            out.stdout
+        };
+        let pair = |m: &str| vec![m.to_string(), format!("{m}-/capabilities")];
+        check("good", &["connect", &base], Some(&alt), 0, pair(mount));
+        let saved = fs::read(&file).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&saved).unwrap()["store"],
+            format!("remote:{base}")
+        );
+        let stored: Value = serde_json::from_slice(&saved).unwrap();
+        assert_eq!(stored.as_object().unwrap().len(), 2);
+        assert!(stored["connectedAt"].is_string());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        check("good", &["connect"], None, 0, vec![]);
+        for (args, env, m) in [
+            (vec!["scope"], None, mount),
+            (
+                vec!["--output-mode", "json", "scope"],
+                Some(alt.as_str()),
+                other,
+            ),
+            (
+                vec!["--scope", &base, "scope", "--output-mode=json"],
+                Some(alt.as_str()),
+                mount,
+            ),
+        ] {
+            let doc: Value =
+                serde_json::from_slice(&check("good", &args, env, 0, pair(m))).unwrap();
+            assert_eq!(doc["service"]["version"], V);
+            assert!(doc["capabilities"]["intrinsics"]["list"].is_object());
+        }
+        for mode in [
+            "foreign",
+            "missing-root",
+            "duplicate-root",
+            "redirect",
+            "disagree",
+            "denied",
+            "missing-caps",
+            "duplicate-caps",
+            "invalid",
+        ] {
+            let paths = if matches!(
+                mode,
+                "denied" | "missing-caps" | "duplicate-caps" | "invalid"
+            ) {
+                pair(other)
+            } else {
+                vec![other.into()]
+            };
+            check(
+                mode,
+                &["connect", &alt],
+                None,
+                if mode == "denied" { 4 } else { 5 },
+                paths,
+            );
+            assert_eq!(fs::read(&file).unwrap(), saved);
+        }
+        check("denied", &["scope"], None, 4, pair(mount));
+        assert_eq!(fs::read(&file).unwrap(), saved);
+        check(
+            "legacy",
+            &["connect", &alt],
+            None,
+            0,
+            vec![other.into(), format!("{other}sys/capabilities")],
+        );
+        check("good", &["connect", "--clear"], None, 0, vec![]);
+        fs::create_dir(&file).unwrap();
+        check("good", &["connect", &base], None, 5, pair(mount));
+        assert_eq!(fs::read_dir(&home).unwrap().count(), 1);
+        let unreadable = run(&home, &["scope"], None);
+        assert!(String::from_utf8_lossy(&unreadable.stderr).contains("reading saved connection"));
+        fs::remove_dir(&file).unwrap();
+        fs::write(&file, b"{").unwrap();
+        let corrupt = run(&home, &["scope"], None);
+        assert!(String::from_utf8_lossy(&corrupt.stderr).contains("invalid saved connection"));
+        check("good", &["scope"], Some(&base), 0, pair(mount));
+        check("good", &["connect", "--clear"], None, 0, vec![]);
+        assert!(!file.exists());
+    }
+    server.abort();
+    fs::remove_dir(home).unwrap();
+}
