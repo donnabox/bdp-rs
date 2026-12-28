@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 from http.client import HTTPConnection
 import json
+import select
 import os
 from pathlib import Path
 import shutil
@@ -46,7 +47,7 @@ def exercise(root, mount):
     epoch = sp.check_output(psql, input=script).decode().strip()
     pins = {k: v['id']['rev'] for k, v in catalog.items()
             if v['type'] in ('Package', 'PackageDefinition')}
-    assert len(pins) == 6
+    assert len(pins) == 6 and len(catalog) == 29
     assert json.loads(sql("select json_object_agg(id,rev) from resources")) == pins
     saved = state()
     assert sp.run(psql, input=script, capture_output=True).returncode != 0
@@ -71,9 +72,8 @@ def exercise(root, mount):
                 assert proc.wait(timeout=5) != 0
                 assert state() == saved
             else:
-                import select
                 assert select.select([proc.stdout], [], [], 10)[0]
-                assert proc.stdout.readline().decode().strip() == url, proc.stderr.readline()
+                assert proc.stdout.readline().decode().strip() == url
             yield addr
         finally:
             if proc.poll() is None:
@@ -86,6 +86,14 @@ def exercise(root, mount):
         with server(settings, True):
             pass
     cfg['installation'] = descriptor
+    # Matching documents alone cannot authorize a different database binding.
+    sql("update bdp_installations set digest=repeat('0',64)")
+    saved = state()
+    with server(cfg, True):
+        pass
+    assert len(digest) == 64 and all(c in '0123456789abcdef' for c in digest)
+    sql(f"update bdp_installations set digest='{digest}'")
+    saved = state()
     for path in docs.iterdir():
         data = path.read_bytes()
         path.write_bytes(data + b' ')
@@ -143,6 +151,10 @@ def exercise(root, mount):
     with server(cfg) as addr:
         assert before == protected()
         assert query(quote(live['id']['id'])) == live and stable == state()
+    sql("update resources set metadata='{}' where id='sys/packages/core'")
+    saved = state()
+    with server(cfg, True):
+        pass
     print('PASS', mount + '/', 'rollback, refusal, protected set, inventories, guards, reopen')
 
 
