@@ -1,12 +1,15 @@
 //! Ordinary scope inspection and verified connection persistence.
 use super::{Connection, Faulted, Result, now_utc};
 use anyhow::Context;
-use bdp_protocol::rc811::{Discovery, discover};
+use bdp_protocol::rc811::{Discovery, Index, IndexMedia, discover_with_index};
 use std::{fs, io::Write, path::Path};
 
 /// Local targets and positively identified legacy services continue through
 /// open_store. Neither a refusal nor an invalid response can reach that path.
-pub(super) async fn current(store: &str) -> Result<Option<Vec<u8>>> {
+pub(super) async fn current(
+    store: &str,
+    index: Option<(Index, IndexMedia)>,
+) -> Result<Option<Vec<u8>>> {
     let Some(host) = store
         .strip_prefix("rust:")
         .unwrap_or(store)
@@ -19,7 +22,7 @@ pub(super) async fn current(store: &str) -> Result<Option<Vec<u8>>> {
     } else {
         format!("http://{host}")
     };
-    match discover(&base).await.map_err(anyhow::Error::msg)? {
+    match discover_with_index(&base, index).await.map_err(anyhow::Error::msg)? {
         Discovery::Legacy => Ok(None),
         Discovery::Answer(answer) if answer.status == 200 => Ok(Some(answer.bytes)),
         Discovery::Answer(answer) => {

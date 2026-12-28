@@ -8,6 +8,8 @@ pub mod call;
 pub mod catalog;
 pub mod changes;
 pub mod create;
+mod index;
+pub use index::{Index, IndexMedia};
 mod markdown;
 mod named;
 pub mod operator;
@@ -262,8 +264,16 @@ pub enum Discovery {
     Answer(Answer),
 }
 
-/// Ordinary connect and scope. Keep legacy detection out of exact-version reads.
+/// Ordinary connect, scope and inventory reads. Keep legacy detection out of exact-version reads.
 pub async fn discover(scope: &str) -> Result<Discovery, String> {
+    discover_with_index(scope, None).await
+}
+
+/// Read one inventory only after both discovery documents are verified.
+pub async fn discover_with_index(
+    scope: &str,
+    index: Option<(Index, IndexMedia)>,
+) -> Result<Discovery, String> {
     use std::sync::OnceLock;
     static ROOT: OnceLock<jsonschema::Validator> = OnceLock::new();
     static CAPS: OnceLock<jsonschema::Validator> = OnceLock::new();
@@ -329,7 +339,11 @@ pub async fn discover(scope: &str) -> Result<Discovery, String> {
     {
         return Err("invalid direct capabilities".into());
     }
-    Ok(Discovery::Answer(scope_pair(&root, &caps)?))
+    let answer = match index {
+        None => scope_pair(&root, &caps)?,
+        Some((index, media)) => index.read(&http, &base, media, &doc).await?,
+    };
+    Ok(Discovery::Answer(answer))
 }
 
 async fn read_as(scope: &str, read: Read, markdown: bool) -> Result<Answer, String> {
@@ -434,18 +448,7 @@ async fn read_as(scope: &str, read: Read, markdown: bool) -> Result<Answer, Stri
         } else {
             answer.json()?
         };
-        let valid = |v: &Value| {
-            local_identity(&base, &v["id"])
-                && v["id"]["id"].as_str().is_some_and(|s| id_path(s).is_ok())
-                && v["type"].is_string()
-                && match (doc["scope"]["revisionModel"].as_str(), v["id"].get("rev")) {
-                    (Some("versioned"), Some(pin)) => pin.as_str().is_some_and(|v| !v.is_empty()),
-                    (Some("versioned"), None) => v["storageClass"] == "intrinsic",
-                    (_, pin) => pin.is_none(),
-                }
-                && v.get("body")
-                    .is_some_and(|body| body.is_null() == (v["retired"] == true))
-        };
+        let valid = |v: &Value| whole(&base, &doc, v);
         if let Read::Show { id, revision } = read {
             if !valid(&value)
                 || value["id"]["id"] != id
@@ -512,6 +515,19 @@ async fn read_as(scope: &str, read: Read, markdown: bool) -> Result<Answer, Stri
     }
     // Return original bytes, including integers wider than a machine word.
     Ok(answer)
+}
+
+fn whole(base: &Url, doc: &Value, v: &Value) -> bool {
+    local_identity(base, &v["id"])
+        && v["id"]["id"].as_str().is_some_and(|s| id_path(s).is_ok())
+        && v["type"].is_string()
+        && match (doc["scope"]["revisionModel"].as_str(), v["id"].get("rev")) {
+            (Some("versioned"), Some(pin)) => pin.as_str().is_some_and(|v| !v.is_empty()),
+            (Some("versioned"), None) => v["storageClass"] == "intrinsic",
+            (_, pin) => pin.is_none(),
+        }
+        && v.get("body")
+            .is_some_and(|body| body.is_null() == (v["retired"] == true))
 }
 
 fn local_identity(base: &Url, id: &Value) -> bool {

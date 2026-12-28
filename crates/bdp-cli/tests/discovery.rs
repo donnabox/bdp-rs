@@ -69,6 +69,23 @@ async fn ordinary_discovery() {
                     }
                     caps
                 }
+            } else if path.ends_with("/-/types") || path.ends_with("/-/operations") {
+                let kind = if path.ends_with("/-/types") {
+                    "RelationshipType"
+                } else {
+                    "Operation"
+                };
+                let r = json!({"type":kind,"id":{"id":"actions/42"},"body":{"memberName":"test"}});
+                match mode {
+                    "index-denied" => {
+                        status = 401;
+                        json!({"type":"tag:bdp.dev,2026:problem/unauthenticated","title":"denied","status":401,"code":"unauthenticated","retry":"after-state-change"})
+                    }
+                    "empty" | "empty-lines" => json!([]),
+                    "twice" => json!([r, r]),
+                    "wrong" => json!([{"type":"Note","body":{},"id":{"id":"bad"}}]),
+                    _ => json!([r]),
+                }
             } else if legacy && path.ends_with("/sys/capabilities") {
                 json!({"id":{"id":"sys/capabilities"},"type":"capabilities","body":{"scope":{"revisionModel":"unversioned","idModel":"reusable","storageClasses":["durable"]},"basis":{"list":{},"show":{}}}})
             } else {
@@ -76,6 +93,28 @@ async fn ordinary_discovery() {
                 json!({})
             };
             let mut res = HttpResponse::json(status, serde_json::to_vec(&doc).unwrap());
+            if path.ends_with("/-/types") || path.ends_with("/-/operations") {
+                match mode {
+                    "lines" | "cut" | "empty-lines" => {
+                        res.headers.clear();
+                        res = res.header("Content-Type", "application/jsonl");
+                        res.body.clear();
+                        for row in doc.as_array().unwrap() {
+                            res.body.extend(serde_json::to_vec(row).unwrap());
+                            res.body.push(b'\n');
+                        }
+                        if mode == "cut" {
+                            res.body.extend(b"{");
+                        }
+                    }
+                    "markdown" => {
+                        res.headers.clear();
+                        res = res.header("Content-Type", "text/markdown");
+                        res.body = b"# Visible\n".to_vec();
+                    }
+                    _ => {}
+                }
+            }
             if status == 401 {
                 res.headers.clear();
                 res = res
@@ -110,7 +149,15 @@ async fn ordinary_discovery() {
             for (method, path, headers) in trace {
                 assert_eq!(method, "GET");
                 if !path.ends_with("/sys/capabilities") {
-                    for (name, value) in [("Accept", "application/json"), ("BDP-Version", V)] {
+                    let media = match mode {
+                        _ if !path.ends_with("/-/types") && !path.ends_with("/-/operations") => {
+                            "application/json"
+                        }
+                        "markdown" => "text/markdown",
+                        "lines" | "cut" | "empty-lines" => "application/jsonl",
+                        _ => "application/json",
+                    };
+                    for (name, value) in [("Accept", media), ("BDP-Version", V)] {
                         assert_eq!(
                             headers
                                 .iter()
@@ -164,6 +211,47 @@ async fn ordinary_discovery() {
                 serde_json::from_slice(&check("good", &args, env, 0, pair(m))).unwrap();
             assert_eq!(doc["service"]["version"], V);
             assert!(doc["capabilities"]["intrinsics"]["list"].is_object());
+        }
+        for name in ["types", "operations"] {
+            let mut paths = pair(mount);
+            paths.push(format!("{mount}-/{name}"));
+            let single = check("good", &[name], None, 0, paths.clone());
+            assert_eq!(
+                serde_json::from_slice::<Value>(&single).unwrap()[0]["id"]["id"],
+                "actions/42"
+            );
+            for argv in [
+                vec![name, "--output-mode", "json"],
+                vec!["--output-mode=json", name],
+            ] {
+                assert_eq!(check("good", &argv, None, 0, paths.clone()), single);
+            }
+            assert_eq!(check("empty", &[name], None, 0, paths.clone()), b"[]\n");
+            assert_eq!(
+                check(
+                    "markdown",
+                    &[name, "--output-mode=markdown"],
+                    None,
+                    0,
+                    paths.clone()
+                ),
+                b"# Visible\n"
+            );
+            for mode in ["wrong", "twice", "index-denied"] {
+                check(
+                    mode,
+                    &[name],
+                    None,
+                    if mode == "index-denied" { 4 } else { 5 },
+                    paths.clone(),
+                );
+            }
+            let lines = ["--output-mode", "jsonl", name];
+            let data = check("lines", &lines, None, 0, paths.clone());
+            assert_eq!(data.iter().filter(|&&b| b == b'\n').count(), 1);
+            assert!(check("empty-lines", &lines, None, 0, paths.clone()).is_empty());
+            check("cut", &lines, None, 5, paths.clone());
+            assert_eq!(fs::read(&file).unwrap(), saved);
         }
         for mode in [
             "foreign",
