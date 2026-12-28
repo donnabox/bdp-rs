@@ -218,8 +218,8 @@ impl Route {
             Discovery::Answer(a) => a.json()?,
         };
         let caps = pair["capabilities"].take();
-        let points = if name == "list" {
-            Points::AtListDispatch
+        let points = if name == "list" || package {
+            Points::AtReadDispatch
         } else {
             Points::Now
         };
@@ -287,7 +287,7 @@ impl Selected {
             }
             let plan = Plan::scoped(*map.clone(), "show", false, &args.to_string(), false)?
                 .output(if markdown { "markdown" } else { "json" })?;
-            return plan.send(&http, &base, &self.caps).await;
+            return plan.send_selected_read(&http, &base, &self.caps).await;
         }
         let Some(selector) = select else {
             return self.direct_show(id, revision, markdown).await;
@@ -404,7 +404,7 @@ impl Selected {
             }
             let plan =
                 Plan::scoped(*map, "list", false, &args.to_string(), false)?.output(format)?;
-            return plan.send_selected_list(&http, &base, &self.caps).await;
+            return plan.send_selected_read(&http, &base, &self.caps).await;
         }
         if !matches!(format, "json" | "markdown") {
             return Err("unsupported intrinsic List format".into());

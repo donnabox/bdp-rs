@@ -82,7 +82,7 @@ class Fixture(BaseHTTPRequestHandler):
                 if case == 'substitute':
                     next(r for r in group if r['id']['id'] == member)['id']['id'] = 'untrusted'
                 return self.answer(dict(items=group), 'application/json;bdp=page')
-            if path == ops and case == 'missing':
+            if path == ops and case in ('missing', 'show-missing'):
                 group = [r for r in group if r['id']['id'] != invoke]
             if path == ops and case == 'drift':
                 next(r for r in group if r['id']['id'] == member)['body']['limits']['selector'] = True
@@ -90,7 +90,7 @@ class Fixture(BaseHTTPRequestHandler):
         if path == 'a':
             return self.answer(dict(id=dict(id='a', rev='r'), type='Note', body=False))
         row = deepcopy(rows[path.partition('?')[0]])
-        if (case == 'invoke' and path == point(invoke)
+        if (case in ('invoke', 'show-drift') and path == point(invoke)
                 or case == 'list' and path == member
                 or case == 'protected' and path == point('sys/packages/core')):
             row['id']['rev'] = 'changed'
@@ -144,10 +144,11 @@ for mount in ('/', '/v-bdp/'):
                         assert gets == prefix
                     else:
                         assert gets[6:8] == [types, ops]
-            for case in ('core-list', 'core-show', 'no-member', 'no-path', 'collision', 'late-collision'):
+            for case in ('core-list', 'core-show', 'no-member', 'no-path', 'collision', 'late-collision',
+                         'show-missing', 'show-drift'):
                 gets.clear()
                 posts.clear()
-                show = case == 'core-show'
+                show = case == 'core-show' or case.startswith('show-')
                 result = run('core', 'show', 'a@r') if show else run('core', 'list')
                 print(mount, case, result.returncode, len(gets), len(posts), flush=True)
                 assert 'a' not in gets and '-/list' not in gets and 'untrusted' not in gets
@@ -155,9 +156,15 @@ for mount in ('/', '/v-bdp/'):
                     assert result.returncode == 0, result.stderr
                     address = core['members']['show']['id'] if show else member
                     assert posts == [(mount + address + '/-/call', tuple(gets))]
+                    assert gets[:8] == prefix + [types, ops]
+                    assert Counter(gets[8:]) == Counter(list(family) + list(map(point, family)))
                 else:
                     assert result.returncode == 5 and not result.stdout and not posts
-                    assert gets == (prefix + [types, ops] if case == 'late-collision' else prefix[:3])
+                    if show:
+                        assert gets[:8] == prefix + [types, ops]
+                        assert case != 'show-drift' or gets[-1] == point(invoke)
+                    else:
+                        assert gets == (prefix + [types, ops] if case == 'late-collision' else prefix[:3])
         finally:
             server.shutdown()
             worker.join()

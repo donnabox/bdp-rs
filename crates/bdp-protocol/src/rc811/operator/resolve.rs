@@ -5,11 +5,11 @@ use crate::rc811::{
     Answer, Discovery, Index, IndexMedia, discover, endpoint, get, transfer, whole,
 };
 
-/// Only the private ordinary List plan can own a deferred point check.
+/// Only an installed read plan can own a deferred point check.
 /// No candidate with pending checks leaves that route.
 pub(super) enum Points {
     Now,
-    AtListDispatch,
+    AtReadDispatch,
 }
 
 pub(super) fn rows(answer: Answer) -> Result<Vec<Value>, String> {

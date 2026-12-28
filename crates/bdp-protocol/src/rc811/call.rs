@@ -159,14 +159,16 @@ impl Plan {
 
     /// The selected binding is anchored but its individual points have
     /// not yet been read. Require even Invoke in this complete profile.
-    pub(super) async fn send_selected_list(
+    pub(super) async fn send_selected_read(
         mut self,
         http: &Client,
         base: &Url,
         caps: &Value,
     ) -> Result<Answer, String> {
-        if self.member != Member::List || !matches!(self.catalog, Catalog::Operator(_)) {
-            return Err("expected selected Core List".into());
+        if !matches!(self.member, Member::List | Member::Show)
+            || !matches!(self.catalog, Catalog::Operator(_))
+        {
+            return Err("expected selected Core read".into());
         }
         self.require_complete_inventory = true;
         self.send(http, base, caps).await
