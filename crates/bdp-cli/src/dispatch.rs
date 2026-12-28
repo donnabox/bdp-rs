@@ -87,8 +87,11 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
     if let Some(index) = core {
         raw.remove(index);
         raw[0] = "bdp core".into();
-        // Keep administration out of both the fallback parser and its
-        // generated help, including "help <command>" and error suggestions.
+        // Only these operations have explicit package commands. Invoke is
+        // dispatch semantics for root "call", never a Core command alias.
+        let member = |name: &str| matches!(name,
+            "show" | "list" | "create" | "update" | "delete" | "export" |
+            "import" | "revisions" | "changes" | "types" | "operations");
         use clap::{CommandFactory, FromArgMatches};
         let root = Cli::command();
         let mut package = clap::Command::new("bdp core")
@@ -96,7 +99,7 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
             .arg_required_else_help(true)
             .args(root.get_arguments().cloned())
             .subcommands(root.get_subcommands()
-                .filter(|c| !matches!(c.get_name(), "connect" | "serve")).cloned())
+                .filter(|c| member(c.get_name())).cloned())
             .about("On current HTTP scopes, explicit Core operations require a verified installed member.")
             .after_help("Types, Operations, Revisions and Changes use dedicated GETs. Omit core for the ordinary intrinsic forms.");
         if matches!(words.as_slice(), [flag] if matches!(flag.as_str(), "--help" | "-h" | "help")) {
@@ -108,7 +111,7 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
             if let Some(cli) = &mut parsed { cli.package_index = true; }
             return Ok(parsed);
         }
-        if !matches!(words.first().map(String::as_str), Some("show" | "list" | "create" | "update" | "delete" | "export" | "import" | "revisions" | "changes")) {
+        if !words.first().is_some_and(|word| member(word)) {
             return parsed(package.try_get_matches_from(raw).and_then(|mut m| Cli::from_arg_matches_mut(&mut m)));
         }
     }

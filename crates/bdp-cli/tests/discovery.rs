@@ -282,6 +282,17 @@ async fn ordinary_discovery() {
             vec!["core", "connect", "-h"],
             vec!["core", "help", "serve"],
             vec!["core", "help", "connect"],
+            vec!["core", "call", "sys/packages/core/list"],
+            vec!["core", "invoke", "sys/packages/core/list"],
+            vec!["core", "scope"],
+            vec!["core", "service"],
+            vec!["core", "capabilities"],
+            vec!["core", "put", "z", "--type", "Note"],
+            vec!["core", "apply", "--file", "absent"],
+            vec!["core", "alias", "set", "x", "z"],
+            vec!["core", "walk", "z"],
+            vec!["core", "help", "call"],
+            vec!["core", "--output-format=json", "put", "z", "--type", "Note"],
         ] {
             check("good", &args, None, 1, vec![]);
             assert_eq!(fs::read(&file).unwrap(), saved);
@@ -290,7 +301,14 @@ async fn ordinary_discovery() {
             let help = check("good", &["core", flag], None, 0, vec![]);
             let help = String::from_utf8(help).unwrap();
             let named = |name| help.lines().any(|line| line.split_whitespace().next() == Some(name));
-            assert!(named("types") && named("list") && !named("connect") && !named("serve"));
+            for command in ["show", "list", "create", "update", "delete", "revisions", "changes",
+                            "import", "export", "types", "operations"] {
+                assert!(named(command), "{command}");
+            }
+            for command in ["connect", "serve", "scope", "service", "capabilities", "put", "apply",
+                            "call", "invoke", "alias", "walk"] {
+                assert!(!named(command), "{command}");
+            }
         }
         assert_eq!(
             serde_json::from_slice::<Value>(&saved).unwrap()["store"],
@@ -550,6 +568,24 @@ async fn ordinary_discovery() {
     }
     server.abort();
     fs::remove_dir(home).unwrap();
+}
+
+#[test]
+fn core_refuses_root_only_commands_before_local_io() {
+    let home = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    let absent = home.join("missing.json");
+    for cmd in [
+        vec!["core", "apply", "--file", absent.to_str().unwrap()],
+        vec!["core", "alias", "set", "x", "z"],
+        vec!["core", "put", "z", "--type", "Note"],
+    ] {
+        let out = run(&home, &cmd, Some("rust:inmem:"));
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        assert!(out.stdout.is_empty());
+        assert!(String::from_utf8(out.stderr).unwrap().contains("unrecognized subcommand"));
+    }
+    assert!(!home.exists());
+    assert!(run(&home, &["put", "z", "--type", "Note"], Some("rust:inmem:")).status.success());
 }
 
 #[test]
