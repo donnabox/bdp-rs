@@ -130,9 +130,12 @@ fn edit(old: Option<&Value>, delta: Option<&Value>) -> Result<Value, Refusal> {
             let patch = d["value"].as_object().ok_or(Refusal::InvalidState)?;
             result.as_object_mut().ok_or(bad)?.extend(patch.clone());
         }
-        Some("jsonpatch") if old.is_some() => {
-            bdp_jsonpatch::apply_patch(&mut result, &d["operations"]).map_err(|_| bad)?
-        }
+        Some("jsonpatch") if old.is_some() => bdp_jsonpatch::apply_patch_with_test(
+            &mut result,
+            &d["operations"],
+            crate::rc811::transfer::same_state,
+        )
+        .map_err(|_| bad)?,
         _ => return Err(bad),
     }
     Ok(result)
@@ -252,6 +255,27 @@ mod tests {
         assert_eq!(
             other.resolve_write(&json!({"type":"warehouse/Package"}), false),
             Ok(())
+        );
+    }
+}
+
+#[test]
+fn exact_nested_patch_test() {
+    let before = json!({"n":[1, {"wide":1000000000000000100u64}]});
+    let patch = |wide: &str| {
+        let raw = format!(
+            r#"{{"arguments":{{"kind":"jsonpatch","operations":[{{"op":"test","path":"/n","value":[1.0,{{"wide":{wide}}}]}}]}}}}"#
+        );
+        crate::rc811::request::decode(raw.as_bytes()).unwrap()["arguments"].take()
+    };
+    assert_eq!(
+        edit(Some(&before), Some(&patch("1.0000000000000001e18"))).unwrap(),
+        before
+    );
+    for n in ["1000000000000000101", "1000000000000000128"] {
+        assert_eq!(
+            edit(Some(&before), Some(&patch(n))),
+            Err(Refusal::InvalidState)
         );
     }
 }

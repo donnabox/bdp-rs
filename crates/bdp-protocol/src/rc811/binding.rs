@@ -108,7 +108,7 @@ impl Member {
                     if value.trim() != value {
                         return Err(Invalid);
                     }
-                    bdp_primitives::reject_inexact_numbers("limit", value.as_bytes())
+                    super::request::exact_numbers("limit", value.as_bytes())
                         .map_err(|_| Invalid)?;
                     serde_json::from_str(&value).map_err(|_| Invalid)?
                 }
@@ -242,6 +242,8 @@ mod tests {
         for s in [
             "includeSystem=1",
             "limit=01",
+            "limit=1000000000000000.3",
+            "limit=-10000000000000003e-1",
             "limit=1+",
             "where=x",
             "limit=1&limit=2",

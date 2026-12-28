@@ -19,13 +19,19 @@ use serde_json::{Number, Value};
 /// (core.lumen#Rev, bdp#816): member order and whitespace do not count, numbers compare by numeric
 /// value, strings by their characters.
 pub fn json_equal(a: &Value, b: &Value) -> bool {
+    json_equal_by(a, b, numbers_equal)
+}
+
+/// Compare JSON trees with a caller-selected numeric policy. Callers must
+/// establish lossless numeric admission before discarding the raw tokens.
+pub fn json_equal_by(a: &Value, b: &Value, numbers: fn(&Number, &Number) -> bool) -> bool {
     match (a, b) {
-        (Value::Number(a), Value::Number(b)) => numbers_equal(a, b),
+        (Value::Number(a), Value::Number(b)) => numbers(a, b),
         (Value::Array(a), Value::Array(b)) => {
-            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| json_equal(a, b))
+            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| json_equal_by(a, b, numbers))
         }
         (Value::Object(a), Value::Object(b)) => {
-            a.len() == b.len() && a.iter().all(|(k, v)| b.get(k).is_some_and(|w| json_equal(v, w)))
+            a.len() == b.len() && a.iter().all(|(k, v)| b.get(k).is_some_and(|w| json_equal_by(v, w, numbers)))
         }
         _ => a == b,
     }
@@ -127,14 +133,23 @@ fn check_patchable(pointer: &str) -> Result<(), String> {
 /// This is the raw RFC 6902 applier, with no notion of a read-only envelope. A backend on the
 /// 0.2.3 representation wants [`apply_representation_patch`] instead.
 pub fn apply_patch(doc: &mut Value, patch: &Value) -> Result<(), String> {
+    apply_patch_with_test(doc, patch, Value::eq)
+}
+
+/// Use the same patch engine, supplying equality for the test operation only.
+pub fn apply_patch_with_test(
+    doc: &mut Value,
+    patch: &Value,
+    equal: fn(&Value, &Value) -> bool,
+) -> Result<(), String> {
     let ops = patch.as_array().ok_or_else(|| "patch must be a JSON array".to_string())?;
     for (i, op) in ops.iter().enumerate() {
-        apply_one(doc, op).map_err(|e| format!("patch op {i}: {e}"))?;
+        apply_one(doc, op, equal).map_err(|e| format!("patch op {i}: {e}"))?;
     }
     Ok(())
 }
 
-fn apply_one(doc: &mut Value, op: &Value) -> Result<(), String> {
+fn apply_one(doc: &mut Value, op: &Value, equal: fn(&Value, &Value) -> bool) -> Result<(), String> {
     let kind = op.get("op").and_then(Value::as_str).ok_or("missing \"op\"")?;
     let path = op.get("path").and_then(Value::as_str).ok_or("missing \"path\"")?;
     match kind {
@@ -153,7 +168,7 @@ fn apply_one(doc: &mut Value, op: &Value) -> Result<(), String> {
         "test" => {
             let want = op.get("value").ok_or("\"test\" missing \"value\"")?;
             let got = get(doc, &parse_pointer(path)?).ok_or("\"test\" target does not exist")?;
-            if got == want {
+            if equal(got, want) {
                 Ok(())
             } else {
                 Err("\"test\" failed".to_string())
@@ -393,4 +408,13 @@ mod equality_tests {
         assert!(!json_text_equal(r#"{"a":null}"#, "{}"));
         assert!(!json_text_equal("[1,2]", "[2,1]"));
     }
+}
+
+#[test]
+fn legacy_test_and_comparison_defaults_are_independent() {
+    let mut doc = serde_json::json!({"x":1});
+    let ops = serde_json::json!([{"op":"test","path":"/x","value":1.0}]);
+    assert!(json_equal(&doc["x"], &ops[0]["value"]));
+    assert!(apply_patch(&mut doc, &ops).is_err());
+    assert!(apply_patch_with_test(&mut doc, &ops, json_equal).is_ok());
 }

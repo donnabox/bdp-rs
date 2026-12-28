@@ -270,6 +270,18 @@ mod tests {
     }
 
     #[test]
+    fn check_raw_numbers_before_building_edit_values() {
+        for n in ["1000000000000000.3", "-10000000000000003e-1", "0.1"] {
+            let body = format!(r#"{{"a":[{n}]}}"#);
+            let field = format!("a={n}");
+            let create = arguments(&["create", "--type", "Card", "--body", &body]);
+            let update = arguments(&["update", "a", "--set-metadata", &field]);
+            assert_eq!(create.is_ok(), n == "0.1");
+            assert_eq!(update.is_ok(), n == "0.1");
+        }
+    }
+
+    #[test]
     fn compose_each_document_independently() {
         let result = arguments(&[
             "update",

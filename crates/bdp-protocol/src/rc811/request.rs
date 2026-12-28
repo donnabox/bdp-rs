@@ -44,6 +44,19 @@ pub fn metadata(bytes: &[u8]) -> Result<(), Invalid> {
     Ok(())
 }
 
+// Storage and serde_json can choose different shortest spellings at a
+// decimal tie. Require both round trips before discarding raw tokens.
+pub(super) fn exact_numbers(property: &str, bytes: &[u8]) -> Result<(), bdp_primitives::BdpError> {
+    use bdp_primitives::decimal;
+    bdp_primitives::reject_inexact_numbers_with(property, bytes, |raw| {
+        serde_json::from_str::<serde_json::Number>(raw)
+            .ok()
+            .and_then(|n| decimal(&n.to_string()))
+            .zip(decimal(raw))
+            .is_some_and(|(written, original)| written == original)
+    })
+}
+
 /// Decode one complete Request for the local JSON value profile. Refuse
 /// numbers outside that profile before they could round during conversion.
 pub fn decode(bytes: &[u8]) -> Result<Value, Invalid> {
@@ -76,7 +89,7 @@ pub fn decode(bytes: &[u8]) -> Result<Value, Invalid> {
         }
         request["metadata"] = value;
     }
-    bdp_primitives::reject_inexact_numbers("request", bytes).map_err(|_| InvalidParameter)?;
+    exact_numbers("request", bytes).map_err(|_| InvalidParameter)?;
     Ok(request)
 }
 
@@ -145,5 +158,31 @@ mod tests {
             decode(ok.as_bytes()).unwrap(),
             serde_json::from_str::<serde_json::Value>(ok).unwrap()
         );
+    }
+}
+
+#[test]
+fn admission_checks_actual_decimal_spelling() {
+    let parse = |n: &str| decode(format!(r#"{{"arguments":{{"nested":[{n}]}}}}"#).as_bytes());
+    for raw in [
+        "1000000000000000.3",
+        "-1000000000000000.3",
+        "1000000000000001.3",
+        "10000000000000003e-1",
+        "-10000000000000003e-1",
+        "1000000000000000.2",
+        "9007199254740993.1",
+    ] {
+        assert_eq!(parse(raw), Err(Invalid::InvalidParameter), "{raw}");
+    }
+    for raw in [
+        "1000000000000000.4",
+        "-1000000000000000.4",
+        "1.0000000000000001e18",
+        "0.1",
+        "9007199254740993",
+        r#""1000000000000000.3""#,
+    ] {
+        assert!(parse(raw).is_ok(), "{raw}");
     }
 }

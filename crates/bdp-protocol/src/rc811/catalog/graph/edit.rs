@@ -65,7 +65,12 @@ impl Graph {
                     if op["op"] == "move" {
                         check(&op["from"])?
                     }
-                    bdp_jsonpatch::apply_patch(&mut body, &json!([op])).map_err(|_| Invalid)?;
+                    bdp_jsonpatch::apply_patch_with_test(
+                        &mut body,
+                        &json!([op]),
+                        crate::rc811::transfer::same_state,
+                    )
+                    .map_err(|_| Invalid)?;
                     // Validate the private intermediate result. In particular,
                     // adding a whole link containing source then removing
                     // it is still a prohibited input.

@@ -1900,6 +1900,16 @@ pub enum ConstraintViolation {
 /// Refuse a number that would not read back unchanged (bdp#793). Numbers are carried as `i64`,
 /// `u64` or `f64`, so anything outside those would be silently rounded.
 pub fn reject_inexact_numbers(property: &str, json: &[u8]) -> Result<(), BdpError> {
+    reject_inexact_numbers_with(property, json, |_| true)
+}
+
+/// Apply an additional representation check to every number that passes
+/// storage admission. The caller must validate JSON syntax separately.
+pub fn reject_inexact_numbers_with(
+    property: &str,
+    json: &[u8],
+    accepts: fn(&str) -> bool,
+) -> Result<(), BdpError> {
     let mut i = 0;
     while i < json.len() {
         match json[i] {
@@ -1917,7 +1927,7 @@ pub fn reject_inexact_numbers(property: &str, json: &[u8]) -> Result<(), BdpErro
                     i += 1;
                 }
                 let number = String::from_utf8_lossy(&json[start..i]);
-                if !is_exact_number(&number) {
+                if !is_exact_number(&number) || !accepts(&number) {
                     return Err(BdpError::Conflict(ConstraintViolation::Fidelity {
                         property: property.into(),
                         detail: format!("this scope cannot store the number {number} exactly"),
@@ -1935,7 +1945,7 @@ fn is_exact_number(literal: &str) -> bool {
         return literal.parse::<i64>().is_ok() || literal.parse::<u64>().is_ok();
     }
     match literal.parse::<f64>() {
-        // `{:e}` prints the shortest digits that round-trip, which is what a read would send back.
+        // `{:e}` uses the storage spelling. A wire serializer may break ties differently.
         Ok(f) if f.is_finite() => decimal(literal) == decimal(&format!("{f:e}")),
         _ => false,
     }

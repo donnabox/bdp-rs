@@ -262,7 +262,7 @@ pub fn resources(data: &[u8]) -> Result<Vec<Value>, HttpResponse> {
     records
         .into_iter()
         .map(|line| {
-            bdp_primitives::reject_inexact_numbers("resource", line).map_err(|_| invalid())?;
+            super::request::exact_numbers("resource", line).map_err(|_| invalid())?;
             let row: Value = serde_json::from_slice(line).map_err(|_| malformed())?;
             let id = &row["id"];
             if !RESOURCE.get_or_init(|| compile("Resource")).is_valid(&row)
@@ -282,7 +282,14 @@ pub fn resources(data: &[u8]) -> Result<Vec<Value>, HttpResponse> {
 
 /// Equality for values already admitted by the local numeric profile.
 pub fn same_state(a: &Value, b: &Value) -> bool {
-    bdp_jsonpatch::json_equal(a, b)
+    // Compare the decimals a reader would see, not the nearest binary
+    // integer. Both admission paths reject lossy input before this point.
+    bdp_jsonpatch::json_equal_by(a, b, |x, y| {
+        use bdp_primitives::decimal;
+        decimal(&x.to_string())
+            .zip(decimal(&y.to_string()))
+            .is_some_and(|(left, right)| left == right)
+    })
 }
 
 #[cfg(test)]
@@ -328,6 +335,16 @@ mod tests {
             problem(&broken, "malformed-request");
         }
     }
+    #[test]
+    fn raw_framing_is_independent_of_machine_precision() {
+        for n in ["1000000000000000.3", "-10000000000000003e-1", "0.1"] {
+            let first = FIRST.replace("9999999999999999999999", n);
+            let file = format!("{START}{first}{SECOND}{END}");
+            assert!(current_lines(file.as_bytes()).is_ok());
+            assert_eq!(resources(file.as_bytes()).is_ok(), n == "0.1");
+        }
+    }
+
     #[test]
     fn positions_exclude_frames_and_ignore_source_revision() {
         for last in [
@@ -382,5 +399,30 @@ impl Backup {
             Self::Export { explicit } => export(http, base, *explicit, caps, fields).await,
             Self::Import(file) => file.send(http, base, caps, fields).await,
         }
+    }
+}
+
+#[test]
+fn exact_nested_restore_comparison() {
+    let admitted = |n: &str| {
+        let doc = format!(r#"{{"arguments":{{"nest":[{{"n":{n}}}]}}}}"#);
+        super::request::decode(doc.as_bytes()).unwrap()
+    };
+    for (a, b) in [
+        ("1", "1.0"),
+        ("1e0", "1"),
+        ("-0.0", "0"),
+        ("1000000000000000100.0", "1000000000000000100"),
+        ("1.0000000000000001e18", "1000000000000000100"),
+    ] {
+        assert!(same_state(&admitted(a), &admitted(b)), "{a} vs {b}");
+    }
+    for (a, b) in [
+        ("1", "true"),
+        ("9007199254740993", "9007199254740992.0"),
+        ("1000000000000000100.0", "1000000000000000128"),
+        ("1000000000000000100.0", "1000000000000000101"),
+    ] {
+        assert!(!same_state(&admitted(a), &admitted(b)), "{a} vs {b}");
     }
 }
