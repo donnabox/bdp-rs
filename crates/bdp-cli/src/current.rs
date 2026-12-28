@@ -155,7 +155,7 @@ fn reference(s: String) -> Result<(String, Option<String>)> {
     Ok((id.into(), rev.map(str::to_owned)))
 }
 
-fn emit(answer: Answer, markdown: bool) -> Result<()> {
+pub(super) fn emit(answer: Answer, markdown: bool) -> Result<()> {
     let status = answer.terminal_fault.unwrap_or(answer.status);
     if markdown && status == 200 && stdout().is_terminal() {
         super::print_text_read(bdp_protocol::client::TextRead::Markdown(String::from_utf8(
@@ -352,4 +352,24 @@ pub(super) async fn run(
         }
     }
     Ok(true)
+}
+
+pub(super) fn arguments(text: &[String], json: &[String]) -> Result<String, String> {
+    let mut fields = Vec::new();
+    for (inputs, typed) in [(text, false), (json, true)] {
+        for input in inputs {
+            let (name, value) = input.split_once('=').ok_or("expected name=value")?;
+            let raw = if typed {
+                serde_json::from_str::<&serde_json::value::RawValue>(value)
+                    .map_err(|_| "--arg-json value is not JSON")?
+                    .get()
+                    .to_owned()
+            } else {
+                serde_json::Value::from(value).to_string()
+            };
+            fields.push(format!("{}:{raw}", serde_json::Value::from(name)));
+        }
+    }
+    // Plan checks duplicate keys recursively before any JSON conversion.
+    Ok(format!("{{{}}}", fields.join(",")))
 }

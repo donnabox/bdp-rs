@@ -220,8 +220,11 @@ with HTTPServer(("127.0.0.1", 0), BaseHTTPRequestHandler) as proxy:
                     assert seen[:4] == [("/", [J]), ("/sys/capabilities", [J]),
                                         ("/-/operations", [J]), ("/-/types", [J])], seen
                     assert len(seen) == 5, seen
+                elif argv[0] == "call":
+                    assert seen == [("/", [J]), ("/sys/capabilities", [J]),
+                                    ("/" + argv[1] + "/-/call", [expected])], seen
                 else:
-                    assert seen[0] == ("/sys/capabilities", [J]), seen
+                    raise AssertionError(argv)
                 assert seen[-1][1] == [expected], seen
                 mode = {J:"json", L:"jsonl", M:"markdown"}[expected.split(",")[0]]
                 last = {"outputMode":mode} if seen[-1][0].endswith("/-/call") and argv != ["list"] else None

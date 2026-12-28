@@ -677,6 +677,34 @@ async fn run() -> Result<()> {
             return write_bytes(&bytes);
         }
     }
+    if let Cmd::Call { operation, args, json_args, principal, idempotency_key } = &cli.cmd {
+        if let Some(base) = discovery::remote_url(&target) {
+            use bdp_cli::project::Refusal;
+            use bdp_protocol::rc811::{operator::Route, request};
+            if !operation.split('/').all(bdp_protocol::route::rc8::name_segment) {
+                return Err(Refusal("expected a literal unpinned operation ID".into()).into());
+            }
+            let raw = current::arguments(args, json_args).map_err(Refusal)?;
+            request::decode(format!(r#"{{"arguments":{raw}}}"#).as_bytes())
+                .map_err(|_| Refusal("invalid or duplicate Call arguments".into()))?;
+            match Route::addressed(&base, operation).await.map_err(anyhow::Error::msg)? {
+                Route::Legacy => {}
+                Route::Refused(answer) => return current::emit(answer, false),
+                Route::Current(selected) => {
+                    if principal.is_some() || idempotency_key.is_some() {
+                        return Err(Refusal("unsupported Call context".into()).into());
+                    }
+                    let format = match cli.output_mode {
+                        Some(OutputMode::Markdown) => "markdown",
+                        Some(OutputMode::Jsonl) => "jsonl",
+                        _ => "json",
+                    };
+                    let answer = selected.call(&raw, format).await.map_err(anyhow::Error::msg)?;
+                    return current::emit(answer, format == "markdown");
+                }
+            }
+        }
+    }
     #[cfg(unix)]
     pg_service::try_serve(&cli, &target).await?;
     let mut backend = open_store(&target).await?;

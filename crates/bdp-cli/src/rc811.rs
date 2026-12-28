@@ -215,26 +215,6 @@ fn usage(reason: String) -> ! {
     std::process::exit(1)
 }
 
-fn arguments(text: &[String], json: &[String]) -> Result<String, String> {
-    let mut fields = Vec::new();
-    for (inputs, typed) in [(text, false), (json, true)] {
-        for input in inputs {
-            let (name, value) = input.split_once('=').ok_or("expected name=value")?;
-            let raw = if typed {
-                serde_json::from_str::<&serde_json::value::RawValue>(value)
-                    .map_err(|_| "invalid --arg-json")?
-                    .get()
-                    .to_owned()
-            } else {
-                serde_json::Value::from(value).to_string()
-            };
-            fields.push(format!("{}:{raw}", serde_json::Value::from(name)));
-        }
-    }
-    // Plan checks duplicate keys recursively before any JSON conversion.
-    Ok(format!("{{{}}}", fields.join(",")))
-}
-
 pub async fn run() -> Result<()> {
     let argv: Vec<_> = std::env::args_os().skip(1).collect();
     // clap propagates a global value from a subcommand to its parent,
@@ -286,7 +266,7 @@ pub async fn run() -> Result<()> {
             arg_json,
             get,
         } => {
-            let raw = arguments(&arg, &arg_json).unwrap_or_else(|e| usage(e));
+            let raw = super::current::arguments(&arg, &arg_json).unwrap_or_else(|e| usage(e));
             let plan = binding.plan(&args.scope, path, true, &raw, get)?;
             Read::Installed(Box::new(plan))
         }

@@ -25,12 +25,18 @@ struct Inventory {
     rows: Vec<Value>,
 }
 
+#[derive(Clone, Copy)]
+enum Lookup<'a> {
+    Member(&'a str),
+    Address(&'a str),
+}
+
 impl Inventory {
     fn page(
         &mut self,
         base: &Url,
         caps: &Value,
-        name: &str,
+        lookup: Lookup<'_>,
         data: &[u8],
     ) -> Result<Option<Url>, String> {
         static SCHEMA: OnceLock<jsonschema::Validator> = OnceLock::new();
@@ -65,7 +71,11 @@ impl Inventory {
                 return Err("invalid or duplicate Operation".into());
             }
             let body = &row["body"];
-            if body["packageAuthority"] == CORE && body["memberName"] == name {
+            let matches = match lookup {
+                Lookup::Member(name) => body["memberName"] == name,
+                Lookup::Address(address) => row["id"]["id"] == address,
+            };
+            if body["packageAuthority"] == CORE && matches {
                 if self.candidate.is_some() {
                     return Err("ambiguous Core member".into());
                 }
@@ -95,12 +105,19 @@ impl Operator {
             Discovery::Answer(a) if a.status != 200 => return Ok(Selection::Refused(a)),
             Discovery::Answer(a) => a.json()?,
         };
-        Self::visible(scope, name, &pair["capabilities"], Points::Now, false).await
+        Self::visible(
+            scope,
+            Lookup::Member(name),
+            &pair["capabilities"],
+            Points::Now,
+            false,
+        )
+        .await
     }
 
     async fn visible(
         scope: &str,
-        name: &str,
+        lookup: Lookup<'_>,
         caps: &Value,
         points: Points,
         package: bool,
@@ -126,7 +143,7 @@ impl Operator {
             if !answer.links.iter().all(|v| transfer::final_links(v)) {
                 return Err("conflicting Operations link".into());
             }
-            let Some(next) = inventory.page(&base, caps, name, &answer.bytes)? else {
+            let Some(next) = inventory.page(&base, caps, lookup, &answer.bytes)? else {
                 break;
             };
             url = next;
@@ -134,6 +151,9 @@ impl Operator {
         let Some(row) = inventory.candidate else {
             return Ok(Selection::Absent);
         };
+        let name = row["body"]["memberName"]
+            .as_str()
+            .ok_or("missing member name")?;
         if package {
             for operation in &inventory.rows {
                 check_path(operation, name, operation == &row)?;
@@ -163,10 +183,10 @@ impl Operator {
 
 /// One verified discovery pair per command. No client connection or
 /// installation state survives into the next invocation.
-pub enum Route {
+pub enum Route<T = Selected> {
     Legacy,
     Refused(Answer),
-    Current(Box<Selected>),
+    Current(Box<T>),
 }
 
 pub struct Selected {
@@ -195,6 +215,57 @@ pub(super) fn check_path(row: &Value, name: &str, intended: bool) -> Result<(), 
         return Err("missing Core command placement".into());
     }
     Ok(())
+}
+
+/// An addressed Call can only execute the original literal operand.
+pub struct Addressed {
+    base: Url,
+    caps: Value,
+    address: String,
+    map: Box<Operator>,
+}
+
+impl Addressed {
+    pub async fn call(self, raw: &str, format: &str) -> Result<Answer, String> {
+        let (base, http) = endpoint(self.base.as_str())?;
+        let plan = crate::rc811::call::Plan::scoped(*self.map, &self.address, true, raw, false)?
+            .output(format)?;
+        plan.send_selected(&http, &base, &self.caps).await
+    }
+}
+
+impl Route<Addressed> {
+    /// Match the literal ID, never a projected spelling or a member alias.
+    /// Do not use the supplied path to construct any discovery URL.
+    pub async fn addressed(scope: &str, address: &str) -> Result<Self, String> {
+        let mut pair = match discover(scope).await? {
+            Discovery::Legacy => return Ok(Self::Legacy),
+            Discovery::InvalidMetadata(e) => return Err(e),
+            Discovery::Answer(a) if a.status != 200 => return Ok(Self::Refused(a)),
+            Discovery::Answer(a) => a.json()?,
+        };
+        let caps = pair["capabilities"].take();
+        let map = match Operator::visible(
+            scope,
+            Lookup::Address(address),
+            &caps,
+            Points::AtDispatch,
+            false,
+        )
+        .await?
+        {
+            Selection::Refused(a) => return Ok(Self::Refused(a)),
+            Selection::Installed(map) => map,
+            _ => return Err("no verified operation at that address".into()),
+        };
+        map.ordinary(address)?;
+        Ok(Self::Current(Box::new(Addressed {
+            base: endpoint(scope)?.0,
+            caps,
+            address: address.to_owned(),
+            map,
+        })))
+    }
 }
 
 impl Route {
@@ -230,7 +301,8 @@ impl Route {
         } else {
             Points::Now
         };
-        let installed = match Operator::visible(scope, name, &caps, points, package).await? {
+        let lookup = Lookup::Member(name);
+        let installed = match Operator::visible(scope, lookup, &caps, points, package).await? {
             Selection::Absent if package || matches!(name, "create" | "update" | "delete") => {
                 return Err("no visible Core member".into());
             }
@@ -483,7 +555,12 @@ mod tests {
             let row = |id: &str, name: &str| json!({"id":{"id":id},"type":"Operation","body":{"packageAuthority":CORE,"memberName":name,"signature":{}}});
             let mut i = Inventory::default();
             let page = |i: &mut Inventory, p: Value| {
-                i.page(&base, &caps, "show", p.to_string().as_bytes())
+                i.page(
+                    &base,
+                    &caps,
+                    Lookup::Member("show"),
+                    p.to_string().as_bytes(),
+                )
             };
             assert_eq!(
                 page(&mut i, json!({"items":[],"next":link.as_str()})).unwrap(),
