@@ -313,14 +313,14 @@ pub async fn discover_with_metadata(
         };
         return Ok(Discovery::Answer(answer));
     }
-    discovery_pair(&base, &http, fields, Some(&prior)).await
+    discovery_pair(&base, &http, fields, Some((&prior, &bootstrap.bytes))).await
 }
 
 async fn discovery_pair(
     base: &Url,
     http: &reqwest::Client,
     fields: reqwest::header::HeaderMap,
-    expected: Option<&Value>,
+    expected: Option<(&Value, &[u8])>,
 ) -> Result<Discovery, String> {
     use std::sync::OnceLock;
     static ROOT: OnceLock<jsonschema::Validator> = OnceLock::new();
@@ -381,7 +381,7 @@ async fn discovery_pair(
             return Err("selected version not advertised".into());
         }
     }
-    if let Some(prior) = expected {
+    if let Some((prior, _)) = expected {
         for key in ["scope", "authentication", "supportedVersions"] {
             if service.get(key) != prior["service"].get(key) {
                 return Err("service identity or offers changed during discovery".into());
@@ -409,13 +409,14 @@ async fn discovery_pair(
     {
         return Err("invalid direct capabilities".into());
     }
-    metadata::validate(&doc)?;
-    if let Some(prior) = expected {
+    metadata::validate(&doc, &caps.bytes)?;
+    if let Some((prior, bytes)) = expected {
         for key in ["scope", "requestMetadata", "replyMetadata"] {
             if doc.get(key) != prior["capabilities"].get(key) {
                 return Err("scope or declaration changed during discovery".into());
             }
         }
+        metadata::check_defaults(bytes, &caps.bytes)?;
     }
     metadata::reply(&doc, &caps_headers)?;
     metadata::reply(&doc, &root_headers)?;

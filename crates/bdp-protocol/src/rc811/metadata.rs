@@ -73,36 +73,80 @@ fn valid_type(t: &Value) -> bool {
     }
 }
 
-fn accepts(t: &Value, v: &Value) -> bool {
+// Integer is a mathematical property of the JSON number. Neither a
+// machine-word range check nor a rounded floating-point value is sufficient.
+fn accepts(t: &Value, raw: &RawValue) -> bool {
+    let text = raw.get();
+    let numeric = matches!(text.as_bytes().first(), Some(b'-' | b'0'..=b'9'));
     match t["kind"].as_str() {
-        Some("literal") => t["value"] == *v,
+        Some("literal") => serde_json::from_str::<Value>(text).is_ok_and(|v| t["value"] == v),
         Some("union") => t["options"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|t| accepts(t, v)),
+            .any(|t| accepts(t, raw)),
         _ => match t["of"].as_str() {
-            Some("string") => v.is_string(),
-            Some("bool") => v.is_boolean(),
-            Some("integer") => v.is_i64() || v.is_u64(),
-            Some("number") => v.is_number(),
+            Some("string") => serde_json::from_str::<String>(text).is_ok(),
+            Some("bool") => matches!(text, "true" | "false"),
+            Some("integer") => {
+                numeric && bdp_primitives::decimal(text).is_some_and(|(_, _, power)| power >= 0)
+            }
+            Some("number") => numeric,
             _ => false,
         },
     }
 }
 
-pub(super) fn validate(doc: &Value) -> Result<(), String> {
+#[derive(serde::Deserialize)]
+struct Declarations<'a> {
+    #[serde(default, borrow, rename = "requestMetadata")]
+    request: Vec<BTreeMap<String, &'a RawValue>>,
+}
+
+// Value equality alone can miss a declaration change above binary64 precision.
+pub(super) fn check_defaults(pair: &[u8], caps: &[u8]) -> Result<(), String> {
+    #[derive(serde::Deserialize)]
+    struct Pair<'a> {
+        #[serde(borrow)]
+        capabilities: Declarations<'a>,
+    }
+    let old: Pair = serde_json::from_slice(pair).map_err(|e| e.to_string())?;
+    let new: Declarations = serde_json::from_slice(caps).map_err(|e| e.to_string())?;
+    // Structural equality (including presence, order and nonnumeric defaults)
+    // was checked by discovery_pair.
+    for (a, b) in old.capabilities.request.iter().zip(&new.request) {
+        if let (Some(x), Some(y)) = (a.get("default"), b.get("default")) {
+            if x.get() != y.get() && matches!(x.get().as_bytes().first(), Some(b'-' | b'0'..=b'9'))
+            {
+                let n = bdp_primitives::decimal(x.get()).ok_or("unsupported metadata exponent")?;
+                if Some(n) != bdp_primitives::decimal(y.get()) {
+                    return Err("metadata default changed during discovery".into());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn validate(doc: &Value, bytes: &[u8]) -> Result<(), String> {
+    let raw: Declarations =
+        serde_json::from_slice(bytes).map_err(|_| "invalid metadata declarations")?;
     for key in ["requestMetadata", "replyMetadata"] {
         let mut seen = HashSet::new();
-        for d in doc[key].as_array().into_iter().flatten() {
+        for (i, d) in doc[key].as_array().into_iter().flatten().enumerate() {
             let name = d["name"].as_str().ok_or("missing metadata name")?;
             if !name.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
                 || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
                 || name.eq_ignore_ascii_case("outputMode")
                 || !seen.insert(name.to_ascii_lowercase())
                 || !valid_type(&d["type"])
-                || d.get("default")
-                    .is_some_and(|v| key == "replyMetadata" || !accepts(&d["type"], v))
+                || (d.get("default").is_some()
+                    && (key == "replyMetadata"
+                        || !raw
+                            .request
+                            .get(i)
+                            .and_then(|fields| fields.get("default"))
+                            .is_some_and(|v| accepts(&d["type"], v))))
             {
                 return Err("invalid or unsupported metadata declaration".into());
             }
@@ -122,8 +166,7 @@ impl Metadata {
             let name = d["name"].as_str().unwrap();
             // Bootstrap and directly requested indexes waive missing values.
             if let Some(raw) = other.remove(name) {
-                let v = serde_json::from_str(raw.get()).map_err(|_| "invalid scalar")?;
-                if !accepts(&d["type"], &v) {
+                if !accepts(&d["type"], raw) {
                     return Err(format!("invalid metadata value for {name}"));
                 }
                 let field = HeaderName::from_bytes(format!("bdp-meta-{name}").as_bytes())
@@ -131,7 +174,9 @@ impl Metadata {
                 let mut value = HeaderValue::from_str(&ascii(raw.get()))
                     .map_err(|_| "invalid metadata scalar")?;
                 value.set_sensitive(true);
-                headers.insert(field, value);
+                headers
+                    .try_insert(field, value)
+                    .map_err(|_| "too many metadata fields")?;
             }
         }
         if !other.is_empty() {
@@ -139,7 +184,9 @@ impl Metadata {
             let mut value =
                 HeaderValue::from_str(&ascii(&raw)).map_err(|_| "invalid metadata field")?;
             value.set_sensitive(true);
-            headers.insert("bdp-request-metadata", value);
+            headers
+                .try_insert("bdp-request-metadata", value)
+                .map_err(|_| "too many metadata fields")?;
         }
         Ok(headers)
     }
@@ -156,9 +203,9 @@ pub(super) fn reply(doc: &Value, headers: &HeaderMap) -> Result<(), String> {
             continue;
         };
         let d = declared.get(key).ok_or("unknown reply metadata")?;
-        let v: Value = serde_json::from_str(value.to_str().map_err(|_| "non-ASCII metadata")?)
+        let v: &RawValue = serde_json::from_str(value.to_str().map_err(|_| "non-ASCII metadata")?)
             .map_err(|_| "invalid metadata field")?;
-        if !seen.insert(key) || !accepts(&d["type"], &v) {
+        if !seen.insert(key) || !accepts(&d["type"], v) {
             return Err("invalid or repeated reply metadata".into());
         }
     }
@@ -183,7 +230,7 @@ mod tests {
             {"name":"choice","type":{"kind":"union","options":[{"kind":"literal","value":"a"},{"kind":"literal","value":null}]}},
             {"name":"flag","type":{"kind":"scalar","of":"bool"},"default":true}
         ]});
-        validate(&doc).unwrap();
+        validate(&doc, doc.to_string().as_bytes()).unwrap();
         let m: Metadata = r#"{"n":0,"N":[null, {"π":false}], "flag":false,"choice":null}"#
             .parse()
             .unwrap();
@@ -203,10 +250,10 @@ mod tests {
         for name in ["N", "not_valid", "OutputMode", "1name", ""] {
             let mut invalid = doc.clone();
             invalid["requestMetadata"][1]["name"] = json!(name);
-            assert!(validate(&invalid).is_err());
+            assert!(validate(&invalid, invalid.to_string().as_bytes()).is_err());
         }
         let mut invalid = doc.clone();
         invalid["replyMetadata"] = invalid["requestMetadata"].take();
-        assert!(validate(&invalid).is_err());
+        assert!(validate(&invalid, invalid.to_string().as_bytes()).is_err());
     }
 }

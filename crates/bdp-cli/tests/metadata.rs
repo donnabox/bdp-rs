@@ -34,6 +34,9 @@ async fn discovery_metadata() {
                 if mode != "normal" {
                     caps["requestMetadata"] = json!([{"name":"label","type":{"kind":"scalar","of":"string"},"required":true},{"name":"defaulted","type":{"kind":"scalar","of":"bool"},"default":false}]);
                     caps["replyMetadata"] = json!([{"name":"trace","type":{"kind":"scalar","of":"integer"},"required":true}]);
+                    if mode.starts_with("integer") {
+                        caps["requestMetadata"] = json!([{"name":"n","type":{"kind":"scalar","of":"integer"},"default":"TOKEN"}]);
+                    }
                     if mode == "drift" && i == 3 {
                         caps["requestMetadata"] = json!([]);
                     }
@@ -48,8 +51,22 @@ async fn discovery_metadata() {
                 assert!(path.ends_with("/-/types") || path.ends_with("/-/operations"));
                 json!([])
             };
-            let mut res = HttpResponse::json(status, serde_json::to_vec(&doc).unwrap())
-                .header("BDP-Version", V);
+            let token = mode.strip_prefix("integer:").unwrap_or("1");
+            let default = if mode == "integer-drift" {
+                if i == 1 {
+                    "900719925474099312345"
+                } else {
+                    "900719925474099312346"
+                }
+            } else if mode == "integer-invalid-default" {
+                "9007199254740993.1"
+            } else if mode == "integer-invalid-reply" {
+                "1"
+            } else {
+                token
+            };
+            let body = doc.to_string().replace(r#""TOKEN""#, default);
+            let mut res = HttpResponse::json(status, body.into_bytes()).header("BDP-Version", V);
             if status == 403 {
                 res.headers
                     .retain(|(k, _)| !k.eq_ignore_ascii_case("content-type"));
@@ -58,7 +75,13 @@ async fn discovery_metadata() {
             if mode != "normal" && !(mode == "missing" && i == 0) {
                 res = res.header(
                     "BDP-Meta-Trace",
-                    if mode == "bad" && i == 1 { "true" } else { "1" },
+                    if mode == "bad" && i == 1 {
+                        "true"
+                    } else if mode == "integer-invalid-reply" {
+                        "9007199254740993.1"
+                    } else {
+                        token
+                    },
                 );
                 if mode == "double" && i == 2 {
                     res = res.header("BDP-Meta-trace", "1");
@@ -99,6 +122,15 @@ async fn discovery_metadata() {
                             || k.eq_ignore_ascii_case("bdp-request-metadata")
                     })
                     .collect();
+                if i >= 2 && mode == "integer-drift" {
+                    continue;
+                }
+                if i >= 2 && mode.starts_with("integer:") {
+                    assert_eq!(fields.len(), 1);
+                    assert!(fields[0].0.eq_ignore_ascii_case("bdp-meta-n"));
+                    assert_eq!(fields[0].1, mode.trim_start_matches("integer:"));
+                    continue;
+                }
                 if i < 2 || !args.contains(&BAG) {
                     assert!(fields.is_empty());
                     continue;
@@ -133,6 +165,21 @@ async fn discovery_metadata() {
             0,
             2,
         );
+        for mode in [
+            "integer:1.0",
+            "integer:1e0",
+            "integer:900719925474099312345",
+        ] {
+            let bag = format!(r#"{{"n":{}}}"#, mode.trim_start_matches("integer:"));
+            run(mode, &["scope", "--request-metadata", &bag], 0, 4);
+        }
+        run("integer-drift", &["scope", "--request-metadata", BAG], 5, 4);
+        for mode in ["integer-invalid-default", "integer-invalid-reply"] {
+            run(mode, &["types"], 5, 2);
+        }
+        for bad in [r#"{"n":1e-1}"#, r#"{"n":9007199254740993.1}"#] {
+            run("integer:1", &["types", "--request-metadata", bad], 1, 2);
+        }
         for mode in ["normal", "declared"] {
             run(mode, &["--request-metadata", BAG, "connect"], 0, 0);
             run(mode, &["scope", "--request-metadata={}"], 0, 2);
