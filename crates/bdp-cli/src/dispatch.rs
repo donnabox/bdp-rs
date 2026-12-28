@@ -6,6 +6,13 @@ use serde_json::{Value, json};
 /// clap normally exits 2 for usage errors. Keep its formatted diagnostics and
 /// success exits for help, with the same usage status as projected commands.
 fn client(args: Vec<std::ffi::OsString>) -> Result<Option<Cli>> {
+    // Clap propagates global values across the subcommand boundary. Do not
+    // let a later spelling silently replace an earlier selection.
+    if args.iter().skip(1).take_while(|a| *a != "--").filter(|arg| {
+        matches!(arg.to_str().and_then(|s| s.split('=').next()), Some("--output-mode" | "--output-format"))
+    }).count() > 1 {
+        return Err(Refusal("duplicate output format".into()).into());
+    }
     match Cli::try_parse_from(args) {
         Ok(cli) => Ok(Some(cli)),
         Err(e) if e.use_stderr() => Err(Refusal(e.to_string().trim_start_matches("error: ").trim_end().to_owned()).into()),
@@ -36,7 +43,7 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
             break;
         }
         let (key, inline) = s.split_once('=').map_or((s, None), |(k,v)| (k,Some(v)));
-        if matches!(key, "--scope" | "--store" | "--output-mode" | "--principal") {
+        if matches!(key, "--scope" | "--store" | "--output-mode" | "--output-format" | "--principal") {
             let value = inline.or_else(|| args.next()?.1.to_str().filter(|v| !v.starts_with('-')))
                 .filter(|s| !s.is_empty()).ok_or_else(|| Refusal(format!("{key} needs a value")))?;
             let slot = match key { "--scope" => &mut scope, "--store" => &mut store, "--principal" => &mut principal, _ => &mut output };

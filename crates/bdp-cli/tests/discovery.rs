@@ -150,12 +150,12 @@ async fn ordinary_discovery() {
         for (args, env, m) in [
             (vec!["scope"], None, mount),
             (
-                vec!["--output-mode", "json", "scope"],
+                vec!["--output-format", "json", "scope"],
                 Some(alt.as_str()),
                 other,
             ),
             (
-                vec!["--scope", &base, "scope", "--output-mode=json"],
+                vec!["--scope", &base, "scope", "--output-format=json"],
                 Some(alt.as_str()),
                 mount,
             ),
@@ -165,6 +165,20 @@ async fn ordinary_discovery() {
             assert_eq!(doc["service"]["version"], V);
             assert!(doc["capabilities"]["intrinsics"]["list"].is_object());
         }
+        check(
+            "good",
+            &["--output-format", "json", "scope", "--output-mode=json"],
+            None,
+            1,
+            vec![],
+        );
+        check(
+            "good",
+            &["scope", "--output-format=json", "--output-format=json"],
+            None,
+            1,
+            vec![],
+        );
         for mode in [
             "foreign",
             "missing-root",

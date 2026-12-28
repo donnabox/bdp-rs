@@ -289,6 +289,8 @@ fn output_mode_is_global_and_defaults_to_text() {
     assert_eq!(run(&["count"]), "total: 0\n");
     assert_eq!(run(&["count", "--output-mode=raw"]), "{\"total\":0}\n");
     assert_eq!(run(&["--output-mode", "json", "count"]), run(&["count", "--output-mode", "json"]));
+    assert_eq!(run(&["--output-format=json", "count"]), run(&["count", "--output-format", "json"]));
+    assert_eq!(run(&["count", "--output-format", "json"]), run(&["count", "--output-mode=json"]));
     assert!(run(&["count", "--help"]).contains("--output-mode"));
     for command in [&["core", "list"][..], &["connect", "--show"], &["scope"], &["call","sys/packages/stdlib/reflect"]] {
         let raw = run(&[command, &["--output-mode", "raw"]].concat());
