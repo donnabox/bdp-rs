@@ -63,6 +63,16 @@ bdp serve --scope rust:fs:/tmp/bdp --bind 127.0.0.1:8787
 bdp serve --scope rust:pg          --bind 127.0.0.1:8787 --base-url https://bdp.example.com
 ```
 
+When installed Core List offers sorting, both commands below order by
+`body.title` descending and then by `id.id` ascending. Repeated `--sort` flags
+append keys in order. Quote each JSON key as one CSV field and double its
+internal quotes. JSON field arrays start at the resource envelope.
+
+```sh
+bdp list --sort 'title:desc,"{""field"":[""id"",""id""],""direction"":""asc""}"'
+bdp core list --sort title:desc --sort '"{""field"":[""id"",""id""],""direction"":""asc""}"'
+```
+
 ## Crates
 
 **Core**

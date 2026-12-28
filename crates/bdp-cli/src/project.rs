@@ -1537,7 +1537,8 @@ pub fn convert(ty: &Value, raw: &str, flag: &str) -> Result<Value, Refusal> {
     }
 }
 
-fn sort_key(raw: &str, flag: &str) -> Result<Value, Refusal> {
+/// Lower one body-relative sort shorthand.
+pub fn sort_key(raw: &str, flag: &str) -> Result<Value, Refusal> {
     let (field, dir) = raw.split_once(':').unwrap_or((raw, ""));
     match dir {
         "" => Ok(json!({ "field": field_path(field) })),

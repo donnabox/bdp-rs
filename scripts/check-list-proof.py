@@ -505,6 +505,13 @@ for mount in ('/', '/v-bdp/'):
                 ('control', ['core', 'list'], prefix),
                 ('intrinsic', ['list'], prefix[:3]),
             ]:
+                for key in ('title:desc', '"{""field"":[""id"",""id""]}"'):
+                    gets.clear()
+                    posts.clear()
+                    result = run(*command, '--sort', key)
+                    assert result.returncode == 1 and not result.stdout, result.stderr
+                    assert b'List sorting unavailable' in result.stderr
+                    assert not posts and gets == expected, gets
                 for flags in (['--select', '{"include":[]}'], ['--include', '/metadata'],
                               ['--omit', '/body'], ['--expand', 'parent']):
                     gets.clear()
