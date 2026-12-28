@@ -104,8 +104,18 @@ impl PagePositions {
     }
 }
 
+/// A resource listing can include the same rows as a discovery index.
+/// Remember the originating collection even on a machine-to-Markdown switch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PageKind {
+    Resources,
+    Types,
+    Operations,
+}
+
 /// A previously issued position into immutable, already-projected rows.
 pub struct PageWindow {
+    pub kind: PageKind,
     pub rows: Vec<String>,
     pub start: usize,
     pub size: usize,
@@ -124,7 +134,7 @@ impl PagePositions {
         let row = store
             .client
             .query_opt(
-                "select c.items,w.first_row,w.page_size,w.markdown
+                "select c.items,w.first_row,w.page_size,w.markdown,c.cut
             from bdp_page_windows w join bdp_page_cuts c using(cut)
             where w.token=$1 and c.scope=$2 and w.expires>clock_timestamp()
             and w.first_row < cardinality(c.items)",
@@ -133,6 +143,11 @@ impl PagePositions {
             .await
             .map_err(be)?;
         Ok(row.map(|r| PageWindow {
+            kind: match r.get::<_, &str>(4).split_once(':') {
+                Some(("types", _)) => PageKind::Types,
+                Some(("operations", _)) => PageKind::Operations,
+                _ => PageKind::Resources,
+            },
             rows: r.get(0),
             start: r.get::<_, i32>(1) as usize,
             size: r.get::<_, i32>(2) as usize,
@@ -148,6 +163,28 @@ impl PagePositions {
         store: &PgScope,
         parent: Option<&str>,
         rows: &[String],
+        start: usize,
+        size: usize,
+        markdown: bool,
+    ) -> Result<String, BdpError> {
+        self.retain_cut(
+            store,
+            parent,
+            (PageKind::Resources, rows),
+            start,
+            size,
+            markdown,
+        )
+        .await
+    }
+
+    /// The private cut key is text. Existing untagged cuts retain their
+    /// original rendering. Descendants reuse their parent's key verbatim.
+    pub async fn retain_cut(
+        &self,
+        store: &PgScope,
+        parent: Option<&str>,
+        (kind, rows): (PageKind, &[String]),
         start: usize,
         size: usize,
         markdown: bool,
@@ -189,7 +226,12 @@ impl PagePositions {
             if rows.iter().map(String::len).sum::<usize>() > 8 * 1024 * 1024 {
                 return Err(BdpError::Backend("page snapshot too large".into()));
             }
-            let cut = Uuid::new_v4().to_string();
+            let id = Uuid::new_v4();
+            let cut = match kind {
+                PageKind::Resources => id.to_string(),
+                PageKind::Types => format!("types:{id}"),
+                PageKind::Operations => format!("operations:{id}"),
+            };
             tx.execute(
                 "insert into bdp_page_cuts(cut,items,scope) values($1,$2,$3)",
                 &[&cut, &rows, &store.scope_name],

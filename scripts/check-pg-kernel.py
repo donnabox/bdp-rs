@@ -119,6 +119,13 @@ def exercise(root):
                     for name in ('list', 'types', 'operations'):
                         page = sp.check_output([BDP, '--output-format', 'page', name], env=env, timeout=10)
                         assert json.loads(page) == {'items': []}
+                        source = sp.check_output([BDP, name, '--output-format=markdown'], env=env, timeout=10)
+                        front, prose = source[4:].decode().split('\n---\n', 1)
+                        if name == 'list':
+                            assert json.loads(front) == {'items': []} and not prose
+                        else:
+                            assert json.loads(front) == []
+                            assert prose == f'# {name.title()}\n\nNo visible {name}.\n'
                     assert sp.check_output([BDP, 'list', '--output-format', 'jsonl'], env=env, timeout=10) == b''
                     absent = sp.run([BDP, 'show', 'absent'], env=env, timeout=10, capture_output=True)
                     assert absent.returncode == 4 and json.loads(absent.stdout)['code'] == 'resource-not-found'

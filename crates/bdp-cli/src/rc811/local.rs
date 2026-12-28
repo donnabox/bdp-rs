@@ -383,7 +383,15 @@ impl Local {
                     })
                     .map(|r| r.to_string())
                     .collect();
-                return self.collection(rows, format, size, preferred).await;
+                use bdp_postgres::positions::PageKind;
+                let kind = if operations {
+                    PageKind::Operations
+                } else {
+                    PageKind::Types
+                };
+                return self
+                    .indexed_collection(kind, rows, format, size, preferred)
+                    .await;
             }
             _ => {}
         }
