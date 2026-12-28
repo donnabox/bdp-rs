@@ -7,13 +7,41 @@ import subprocess as sp
 import sys
 import tempfile
 import time
-from urllib.error import HTTPError
+from http.client import HTTPConnection
 from urllib.request import Request, ProxyHandler, build_opener
 
 BDP = Path(sys.argv[1]).resolve(strict=True)
 SQL = Path(__file__).resolve().parents[1] / 'crates/bdp-postgres/provision-kernel.sql'
 WIRE = '0.2.3-rc.8.1.1'
 http = build_opener(ProxyHandler({}))
+
+
+def vary(headers):
+    names = {name.strip().lower() for line in headers.get_all('Vary', [])
+             for name in line.split(',')}
+    assert {'accept', 'bdp-version'} <= names
+
+
+def version_refusals(addr, path):
+    for values, status, code in [(['0.2.3'], 406, 'unsupported-version'),
+                                 ([''], 400, 'invalid-parameter'),
+                                 ([WIRE, WIRE], 400, 'invalid-parameter')]:
+        conn = HTTPConnection(addr, timeout=5)
+        try:
+            conn.putrequest('GET', path)
+            conn.putheader('Accept', 'application/json')
+            for value in values:
+                conn.putheader('BDP-Version', value)
+            conn.endheaders()
+            reply = conn.getresponse()
+            assert reply.status == status
+            vary(reply.headers)
+            assert reply.headers.get_content_type() == 'application/problem+json'
+            body = json.load(reply)
+            assert body['code'] == code and body['status'] == status and body['retry'] == 'never'
+            assert not {'result', 'fault', 'callId', 'cause'} & body.keys()
+        finally:
+            conn.close()
 
 
 def run(*args):
@@ -67,21 +95,19 @@ def exercise(root):
                     assert json.load(response)['version'] == version
                     if version == WIRE:
                         assert response.headers.get_all('BDP-Version') == [WIRE]
+                        vary(response.headers)
                 if version == WIRE:
                     for suffix in ('capabilities', 'types', 'operations'):
                         with http.open(Request(url + '-/' + suffix, headers=headers), timeout=5) as response:
                             assert response.headers.get_all('BDP-Version') == [WIRE]
+                            vary(response.headers)
                             body = json.load(response)
                             if suffix == 'capabilities':
                                 assert 'list' in body['intrinsics'] and 'call' not in body['intrinsics']
                             else:
                                 assert body == []
-                    try:
-                        http.open(Request(url, headers={**headers, 'BDP-Version': '0.2.3'}), timeout=5)
-                    except HTTPError as error:
-                        assert error.code == 406
-                    else:
-                        raise AssertionError('version downgrade')
+                    for suffix in ('', '-/capabilities', '-/types', '-/operations'):
+                        version_refusals(addr, mount + '/' + suffix)
                     for command in (['connect', url], ['scope'], ['types'], ['operations']):
                         out = sp.check_output([BDP, *command], env=env, timeout=10)
                         if command[0] in ('types', 'operations'):
