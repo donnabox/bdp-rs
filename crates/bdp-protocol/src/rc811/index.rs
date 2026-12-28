@@ -12,6 +12,7 @@ pub enum Index {
 pub enum IndexMedia {
     Json,
     Jsonl,
+    Page,
     Markdown,
 }
 
@@ -42,6 +43,7 @@ impl Index {
         let url = base.join(path).map_err(|e| e.to_string())?;
         let accept = match media {
             IndexMedia::Json => super::JSON,
+            IndexMedia::Page => super::PAGE,
             IndexMedia::Jsonl => "application/jsonl",
             IndexMedia::Markdown => "text/markdown",
         };
@@ -77,14 +79,19 @@ impl Index {
         };
         match media {
             IndexMedia::Markdown => markdown::receive(response).await,
-            IndexMedia::Json => {
-                let answer = checked(response, false).await?;
+            IndexMedia::Json | IndexMedia::Page => {
+                let answer = checked(response, media == IndexMedia::Page).await?;
                 if answer.status == 200 {
                     if !unique_names(&answer.bytes) {
                         return Err("ambiguous index".into());
                     }
-                    let rows = answer.json()?;
-                    for row in rows.as_array().ok_or("expected index array")? {
+                    let value = answer.json()?;
+                    let rows = if media == IndexMedia::Page {
+                        page_rows(&value, base, caps)?
+                    } else {
+                        value.as_array().ok_or("expected index array")?
+                    };
+                    for row in rows {
                         check(row)?;
                     }
                 }
@@ -105,6 +112,58 @@ impl Index {
                     links: vec![],
                     terminal_fault: None,
                 })
+            }
+        }
+    }
+}
+
+fn page_rows<'a>(value: &'a Value, base: &Url, caps: &Value) -> Result<&'a [Value], String> {
+    let items = value["items"].as_array().ok_or("missing index items")?;
+    if value
+        .as_object()
+        .is_none_or(|v| v.keys().any(|k| k != "items" && k != "next"))
+        || caps["pages"]["maxPageSize"]
+            .as_u64()
+            .is_some_and(|max| items.len() as u64 > max)
+    {
+        return Err("invalid index page".into());
+    }
+    if let Some(next) = value.get("next") {
+        super::continuation(base, next.as_str().ok_or("invalid index next")?)?;
+    }
+    Ok(items)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn index_pages_allow_empty_intermediate_but_require_a_local_position() {
+        for root in ["https://example.org/", "https://example.org/v-bdp/"] {
+            let base = Url::parse(root).unwrap();
+            let caps = json!({"pages":{"maxPageSize":1}});
+            let next = format!("{root}-/pages/opaque%2520position");
+            for value in [
+                json!({"items":[]}),
+                json!({"items":[],"next":next}),
+                json!({"items":[{}]}),
+            ] {
+                assert!(page_rows(&value, &base, &caps).is_ok());
+            }
+            for value in [
+                json!([]),
+                json!({}),
+                json!({"items":{}}),
+                json!({"items":[{},{}]}),
+                json!({"items":[],"next":null}),
+                json!({"items":[],"extra":0}),
+                json!({"items":[],"next":"https://elsewhere.example.org/-/pages/p"}),
+                json!({"items":[],"next":"https://example.org/other/-/pages/p"}),
+                json!({"items":[],"next":format!("{root}-/pages/")}),
+            ] {
+                assert!(page_rows(&value, &base, &caps).is_err(), "{value}");
             }
         }
     }

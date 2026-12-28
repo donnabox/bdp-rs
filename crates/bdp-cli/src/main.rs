@@ -635,6 +635,9 @@ async fn run() -> Result<()> {
         return rc811::run().await;
     }
     let Some(cli) = dispatch::parse().await? else { return Ok(()) };
+    if cli.output_mode == Some(OutputMode::Page) && !matches!(cli.cmd, Cmd::Types | Cmd::Operations) {
+        return Err(bdp_cli::project::Refusal("Page requires a supported collection".into()).into());
+    }
     // `connect` must NOT open a store first: it decides what the target IS, and `--show`/`--clear`
     // have to work even when the remembered scope is unreachable.
     let empty = Default::default();
@@ -666,15 +669,19 @@ async fn run() -> Result<()> {
         use bdp_protocol::rc811::{Index, IndexMedia};
         let index = if matches!(cli.cmd, Cmd::Types) { Index::Types } else { Index::Operations };
         let media = match cli.output_mode {
+            Some(OutputMode::Page) => IndexMedia::Page,
             Some(OutputMode::Markdown) => IndexMedia::Markdown,
             Some(OutputMode::Jsonl) => IndexMedia::Jsonl,
             _ => IndexMedia::Json,
         };
         if let Some(mut bytes) = discovery::current(&target, Some((index, media)), metadata).await? {
-            if media == IndexMedia::Json && !bytes.ends_with(b"\n") {
+            if matches!(media, IndexMedia::Json | IndexMedia::Page) && !bytes.ends_with(b"\n") {
                 bytes.push(b'\n');
             }
             return write_bytes(&bytes);
+        }
+        if media == IndexMedia::Page {
+            return Err(bdp_cli::project::Refusal("Page requires a current HTTP index".into()).into());
         }
     }
     if let Cmd::Call { operation, args, json_args, principal, idempotency_key } = &cli.cmd {
@@ -715,7 +722,7 @@ async fn run() -> Result<()> {
     let mode = cli.output_mode.unwrap_or_default();
     if !matches!(cli.cmd, Cmd::Serve { .. }) {
         if let (Backend::Remote(remote), Some(selected)) = (&mut backend, cli.output_mode) {
-            remote.set_output_format(selected.format());
+            remote.set_output_format(selected.format()?);
         }
     }
     let discovery = match &cli.cmd {
@@ -1185,7 +1192,7 @@ async fn run_cmd<S: BdpScope>(scope: &S, cmd: Cmd, store: &str, selected: Option
                 "arguments": arguments,
             });
             if let Some(format) = selected {
-                req["metadata"] = serde_json::json!({"outputMode": format.format().name()});
+                req["metadata"] = serde_json::json!({"outputMode": format.format()?.name()});
             }
             if let Some(key) = key { req["idempotencyKey"] = key.into(); }
             if let Some(who) = &principal {
@@ -1744,18 +1751,20 @@ enum OutputMode {
     Markdown,
     Json,
     Jsonl,
+    Page,
     #[value(hide = true)]
     Raw,
 }
 
 impl OutputMode {
-    fn format(self) -> bdp_protocol::client::OutputFormat {
+    fn format(self) -> Result<bdp_protocol::client::OutputFormat> {
         use bdp_protocol::client::OutputFormat;
-        match self {
+        Ok(match self {
+            Self::Page => return Err(bdp_cli::project::Refusal("Page unavailable for legacy output".into()).into()),
             Self::Markdown => OutputFormat::Markdown,
             Self::Json | Self::Raw => OutputFormat::Json,
             Self::Jsonl => OutputFormat::Jsonl,
-        }
+        })
     }
 }
 
@@ -2015,6 +2024,7 @@ fn print_read(v: &serde_json::Value, mode: OutputMode) -> Result<()> {
                 .context("JSONL requires a collection")?;
             items.iter().try_for_each(|row| writeln!(out, "{row}"))
         }
+        OutputMode::Page => return Err(bdp_cli::project::Refusal("Page requires original response bytes".into()).into()),
         OutputMode::Json => writeln!(out, "{}", render_json(v, 0, false)),
         OutputMode::Raw => writeln!(out, "{}", render_json(v, 0, true)),
         OutputMode::Markdown => {
