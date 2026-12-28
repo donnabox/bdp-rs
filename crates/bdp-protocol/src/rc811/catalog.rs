@@ -27,7 +27,7 @@ fn declaration(text: &str, expected: &str) -> Result<Yaml, String> {
     // The installed schema uses machine numbers. Refuse unsupported precision
     // before conversion. Decode JSON into the ordered representation directly
     // to preserve parameter order without a second YAML scalar resolver.
-    bdp_primitives::reject_inexact_numbers("declaration", mapping.as_bytes())
+    super::request::exact_numbers("declaration", mapping.as_bytes())
         .map_err(|_| "unsupported declaration precision")?;
     serde_json::from_str(&mapping).map_err(|e| e.to_string())
 }
@@ -333,6 +333,8 @@ mod profile {
             "x: .NaN",
             r#"fields: [{a: 1, "\u0061": 2}]"#,
             "x: 9007199254740993.1",
+            "x: 1000000000000000.3",
+            "x: -10000000000000003e-1",
             "x: 900719925474099312345",
         ] {
             if read(bad).is_ok() {

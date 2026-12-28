@@ -262,7 +262,7 @@ pub fn resources(data: &[u8]) -> Result<Vec<Value>, HttpResponse> {
     records
         .into_iter()
         .map(|line| {
-            bdp_primitives::reject_inexact_numbers("resource", line).map_err(|_| invalid())?;
+            super::request::exact_numbers("resource", line).map_err(|_| invalid())?;
             let row: Value = serde_json::from_slice(line).map_err(|_| malformed())?;
             let id = &row["id"];
             if !RESOURCE.get_or_init(|| compile("Resource")).is_valid(&row)
@@ -335,6 +335,16 @@ mod tests {
             problem(&broken, "malformed-request");
         }
     }
+    #[test]
+    fn raw_framing_is_independent_of_machine_precision() {
+        for n in ["1000000000000000.3", "-10000000000000003e-1", "0.1"] {
+            let first = FIRST.replace("9999999999999999999999", n);
+            let file = format!("{START}{first}{SECOND}{END}");
+            assert!(current_lines(file.as_bytes()).is_ok());
+            assert_eq!(resources(file.as_bytes()).is_ok(), n == "0.1");
+        }
+    }
+
     #[test]
     fn positions_exclude_frames_and_ignore_source_revision() {
         for last in [
