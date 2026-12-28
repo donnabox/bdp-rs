@@ -9,6 +9,26 @@ pub struct PagePositions {
 }
 
 impl PgScope {
+    /// Read the provisioned domain without creating a table or a new key.
+    pub async fn retained_positions(
+        &self,
+        base: &str,
+        version: &str,
+    ) -> Result<PagePositions, BdpError> {
+        let row = self.client.query_one(
+            "select secret from bdp_page_domains join bdp_change_epochs using(scope,epoch) where scope=$1",
+            &[&self.scope_name],
+        ).await.map_err(be)?;
+        let key: &[u8] = row.try_get(0).map_err(be)?;
+        if key.len() != 32 {
+            return Err(BdpError::Backend("invalid page domain".into()));
+        }
+        Ok(PagePositions {
+            key: hmac::Key::new(hmac::HMAC_SHA256, key),
+            prefix: format!("page\0{base}\0{version}\0"),
+        })
+    }
+
     /// Open only after admission. A replacement epoch has its own domain.
     pub async fn page_positions(
         &mut self,

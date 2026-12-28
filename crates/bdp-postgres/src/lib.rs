@@ -13,6 +13,7 @@ use std::collections::BTreeSet;
 pub mod restore;
 pub mod history;
 mod binding;
+pub mod prepared;
 pub mod positions;
 
 use bdp_primitives::*;
@@ -174,6 +175,15 @@ impl PgScope {
 
     /// Connect and bind to `scope_name`. Spawns the connection driver on the current runtime.
     pub async fn connect(conn: &str, scope_name: impl Into<String>) -> Result<Self, BdpError> {
+        let mut me = Self::sessions(conn, scope_name.into()).await?;
+        if me.writer.as_mut().unwrap().get_mut().query_one("select to_regclass('public.bdp_server_identity') is not null", &[]).await.map_err(be)?.get::<_, bool>(0) {
+            return Err(BdpError::Backend("dedicated service database requires verified admission".into()));
+        }
+        me.migrate().await?;
+        Ok(me)
+    }
+
+    async fn sessions(conn: &str, scope_name: String) -> Result<Self, BdpError> {
         let (client, connection) = tokio_postgres::connect(conn, NoTls).await.map_err(be)?;
         tokio::spawn(async move {
             let _ = connection.await;
@@ -183,8 +193,7 @@ impl PgScope {
         for connection in [&client, &writer] {
             connection.batch_execute("set time zone 'UTC'; set datestyle to ISO, YMD").await.map_err(be)?;
         }
-        let mut me = Self { traced: false, common: false, importing: false, changed: false, client, scope_name: scope_name.into(), writer: Some(tokio::sync::Mutex::new(writer)) };
-        me.migrate().await?;
+        let me = Self { traced: false, common: false, importing: false, changed: false, client, scope_name, writer: Some(tokio::sync::Mutex::new(writer)) };
         Ok(me)
     }
 
@@ -195,6 +204,11 @@ impl PgScope {
         // Concurrent CREATE TABLE IF NOT EXISTS can still race on pg_type.
         let tx = self.client.transaction().await.map_err(be)?;
         tx.batch_execute("select pg_advisory_xact_lock(623, 1)").await.map_err(be)?;
+        // Independent of BDP_HOME. Never run a legacy migration on a
+        // provisioned service database, even after configuration loss.
+        if tx.query_one("select to_regclass('public.bdp_server_identity') is not null", &[]).await.map_err(be)?.get::<_, bool>(0) {
+            return Err(BdpError::Backend("dedicated service database requires verified admission".into()));
+        }
         for sql in [
             include_str!("../migrations/0001_init.sql"),
             include_str!("../migrations/0002_rel_as_resource.sql"),
