@@ -59,7 +59,7 @@ pub(super) struct Update {
 
 // Check duplicate names and numeric fidelity before constructing a Value.
 // RawValue also prevents a fragment from supplying extra argument fields.
-fn parse(raw: &str) -> Result<Value> {
+pub(super) fn parse(raw: &str) -> Result<Value> {
     let token = serde_json::from_str::<&serde_json::value::RawValue>(raw)
         .map_err(|_| Refusal("expected one JSON value".into()))?;
     let doc = format!(r#"{{"arguments":{{"value":{}}}}}"#, token.get());

@@ -61,6 +61,9 @@ enum Command {
         projection: Projection,
         #[arg(long)]
         include_system: bool,
+        /// Ordered CSV keys, each a body-relative field[:desc] or a JSON SortKey.
+        #[arg(long)]
+        sort: Vec<String>,
         #[arg(long)]
         limit: Option<u64>,
     },
@@ -367,9 +370,13 @@ pub(super) async fn run(
         Command::List {
             projection,
             include_system,
+            sort,
             limit,
         } => {
             let select = projection.parse()?;
+            if !sort.is_empty() {
+                selected.sort_by(sort_keys(&sort)?).map_err(Refusal)?;
+            }
             if select.is_some() && !selected.can_select_list() {
                 return Err(Refusal("List selection unavailable".into()).into());
             }
@@ -396,4 +403,59 @@ pub(super) async fn run(
         }
     }
     Ok(true)
+}
+
+fn sort_keys(flags: &[String]) -> Result<Vec<serde_json::Value>> {
+    use bdp_cli::project::{csv_list, sort_key};
+    let mut keys = Vec::new();
+    for flag in flags {
+        let fields = csv_list(flag).map_err(Refusal)?;
+        if fields.is_empty() {
+            return Err(Refusal("empty --sort".into()).into());
+        }
+        for field in fields {
+            let raw = field.trim();
+            if raw.starts_with('{') {
+                keys.push(edits::parse(raw)?);
+            } else {
+                let path = raw.split(':').next().unwrap_or_default();
+                if raw.contains(['{', '}', '[', ']'])
+                    || raw.ends_with(':')
+                    || path.split(['.', '/']).all(str::is_empty)
+                {
+                    return Err(Refusal("invalid --sort key".into()).into());
+                }
+                keys.push(sort_key(raw, "--sort")?);
+            }
+        }
+    }
+    Ok(keys)
+}
+
+#[test]
+fn ordered_csv_sort_keys() {
+    let exact = r#""{""field"":[""id"",""id""],""direction"":""asc""}""#;
+    let expected = serde_json::json!([
+        {"field":["body","title"],"direction":"desc"},
+        {"field":["id","id"],"direction":"asc"}
+    ]);
+    for flags in [
+        vec![format!("title:desc,{exact}")],
+        vec!["title:desc".into(), exact.into()],
+    ] {
+        assert_eq!(
+            serde_json::Value::Array(sort_keys(&flags).unwrap()),
+            expected
+        );
+    }
+    for bad in [
+        "",
+        " {bad",
+        "[]",
+        "field:",
+        ":desc",
+        r#""{""field"":[],""field"":[]}""#,
+    ] {
+        assert!(sort_keys(&[bad.into()]).is_err());
+    }
 }

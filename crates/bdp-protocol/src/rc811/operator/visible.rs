@@ -190,6 +190,7 @@ pub enum Route<T = Selected> {
 }
 
 pub struct Selected {
+    sort: Option<Value>,
     fields: reqwest::header::HeaderMap,
     post: metadata::Post,
     base: Url,
@@ -371,6 +372,7 @@ impl Route {
             }
         };
         Ok(Self::Current(Box::new(Selected {
+            sort: None,
             fields: Default::default(),
             post: Default::default(),
             base: endpoint(scope)?.0,
@@ -503,6 +505,25 @@ impl Selected {
     /// Only installed List has a verified Call delivery plan.
     pub fn installed_list(&self) -> bool {
         self.name == "list" && self.installed.is_some()
+    }
+
+    /// Admit ordering only against the selected installed List. The final
+    /// dispatch verifies the full arguments and installation independently.
+    pub fn sort_by(&mut self, keys: Vec<Value>) -> Result<(), String> {
+        let map = self
+            .installed
+            .as_ref()
+            .filter(|_| self.installed_list())
+            .ok_or("List sorting unavailable")?;
+        let id = map.address("list")?;
+        let mut args = serde_json::json!({"sort":keys});
+        crate::rc811::binding::Member::List
+            .arguments(self.base.as_str(), &args)
+            .map_err(|_| "invalid List sort keys")?;
+        super::verify::check_order_and_filter(&map.points[&id]["body"]["limits"], &args)
+            .map_err(|_| "List sorting unavailable")?;
+        self.sort = Some(args["sort"].take());
+        Ok(())
     }
 
     /// Selection requires the addressed installed List's own effective limits.
@@ -731,6 +752,9 @@ impl Selected {
         let (base, http) = endpoint(self.base.as_str())?;
         if let Some(map) = self.installed {
             let mut args = serde_json::json!({});
+            if let Some(sort) = self.sort {
+                args["sort"] = sort;
+            }
             if let Some(selector) = select {
                 args["select"] = selector;
             }
