@@ -1,0 +1,212 @@
+//! Protocol §3.5. Only the requested GETs may receive caller metadata.
+use super::{Value, request};
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
+use serde_json::value::RawValue;
+use std::collections::{BTreeMap, HashSet};
+use std::fmt::Write;
+
+#[derive(Default, Clone)]
+pub struct Metadata(BTreeMap<String, Box<RawValue>>);
+impl std::str::FromStr for Metadata {
+    type Err = String;
+    fn from_str(raw: &str) -> Result<Self, String> {
+        request::metadata(raw.as_bytes()).map_err(|_| "invalid or duplicate request metadata")?;
+        serde_json::from_str(raw)
+            .map(Self)
+            .map_err(|_| "expected a metadata object".into())
+    }
+}
+
+// Preserve number tokens, including those outside the binary64 exact range.
+fn ascii(raw: &str) -> String {
+    let mut result = String::new();
+    let (mut quoted, mut escaped) = (false, false);
+    for ch in raw.chars() {
+        if !quoted && ch.is_ascii_whitespace() {
+            continue;
+        }
+        if escaped {
+            escaped = false;
+        } else if ch == '\\' {
+            escaped = true;
+        } else if ch == '"' {
+            quoted = !quoted;
+        }
+        if ch.is_ascii() && ch != '\u{7f}' {
+            result.push(ch);
+        } else {
+            for unit in ch.encode_utf16(&mut [0; 2]) {
+                write!(&mut result, "\\u{unit:04x}").unwrap();
+            }
+        }
+    }
+    result
+}
+
+fn valid_type(t: &Value) -> bool {
+    match t["kind"].as_str() {
+        Some("scalar") => {
+            matches!(
+                t["of"].as_str(),
+                Some("bool" | "integer" | "number" | "string")
+            ) && t.get("constraints").is_none()
+        }
+        Some("union") => t["options"].as_array().is_some_and(|opts| {
+            let mut strings = HashSet::new();
+            let (mut null, mut scalar) = (false, false);
+            for opt in opts {
+                match opt["kind"].as_str() {
+                    Some("literal") if opt["value"].is_null() && !null => null = true,
+                    Some("literal")
+                        if opt["value"].is_string() && strings.insert(&opt["value"]) => {}
+                    Some("scalar") if !scalar && valid_type(opt) => scalar = true,
+                    _ => return false,
+                }
+            }
+            if scalar {
+                null && strings.is_empty()
+            } else {
+                !strings.is_empty()
+            }
+        }),
+        _ => false,
+    }
+}
+
+fn accepts(t: &Value, v: &Value) -> bool {
+    match t["kind"].as_str() {
+        Some("literal") => t["value"] == *v,
+        Some("union") => t["options"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| accepts(t, v)),
+        _ => match t["of"].as_str() {
+            Some("string") => v.is_string(),
+            Some("bool") => v.is_boolean(),
+            Some("integer") => v.is_i64() || v.is_u64(),
+            Some("number") => v.is_number(),
+            _ => false,
+        },
+    }
+}
+
+pub(super) fn validate(doc: &Value) -> Result<(), String> {
+    for key in ["requestMetadata", "replyMetadata"] {
+        let mut seen = HashSet::new();
+        for d in doc[key].as_array().into_iter().flatten() {
+            let name = d["name"].as_str().ok_or("missing metadata name")?;
+            if !name.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+                || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                || name.eq_ignore_ascii_case("outputMode")
+                || !seen.insert(name.to_ascii_lowercase())
+                || !valid_type(&d["type"])
+                || d.get("default")
+                    .is_some_and(|v| key == "replyMetadata" || !accepts(&d["type"], v))
+            {
+                return Err("invalid or unsupported metadata declaration".into());
+            }
+        }
+    }
+    Ok(())
+}
+
+impl Metadata {
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+    pub(super) fn fields(&self, doc: &Value) -> Result<HeaderMap, String> {
+        let mut headers = HeaderMap::new();
+        let mut other: BTreeMap<_, _> = self.0.iter().map(|(k, v)| (k.as_str(), v)).collect();
+        for d in doc["requestMetadata"].as_array().into_iter().flatten() {
+            let name = d["name"].as_str().unwrap();
+            // Bootstrap and directly requested indexes waive missing values.
+            if let Some(raw) = other.remove(name) {
+                let v = serde_json::from_str(raw.get()).map_err(|_| "invalid scalar")?;
+                if !accepts(&d["type"], &v) {
+                    return Err(format!("invalid metadata value for {name}"));
+                }
+                let field = HeaderName::from_bytes(format!("bdp-meta-{name}").as_bytes())
+                    .map_err(|_| "invalid metadata name")?;
+                let mut value = HeaderValue::from_str(&ascii(raw.get()))
+                    .map_err(|_| "invalid metadata scalar")?;
+                value.set_sensitive(true);
+                headers.insert(field, value);
+            }
+        }
+        if !other.is_empty() {
+            let raw = serde_json::to_string(&other).map_err(|_| "invalid metadata")?;
+            let mut value =
+                HeaderValue::from_str(&ascii(&raw)).map_err(|_| "invalid metadata field")?;
+            value.set_sensitive(true);
+            headers.insert("bdp-request-metadata", value);
+        }
+        Ok(headers)
+    }
+}
+
+pub(super) fn reply(doc: &Value, headers: &HeaderMap) -> Result<(), String> {
+    let mut seen = HashSet::new();
+    let mut declared = BTreeMap::new();
+    for d in doc["replyMetadata"].as_array().into_iter().flatten() {
+        declared.insert(d["name"].as_str().unwrap().to_ascii_lowercase(), d);
+    }
+    for (field, value) in headers {
+        let Some(key) = field.as_str().strip_prefix("bdp-meta-") else {
+            continue;
+        };
+        let d = declared.get(key).ok_or("unknown reply metadata")?;
+        let v: Value = serde_json::from_str(value.to_str().map_err(|_| "non-ASCII metadata")?)
+            .map_err(|_| "invalid metadata field")?;
+        if !seen.insert(key) || !accepts(&d["type"], &v) {
+            return Err("invalid or repeated reply metadata".into());
+        }
+    }
+    if declared
+        .iter()
+        .any(|(k, d)| d["required"] == true && !seen.contains(k.as_str()))
+    {
+        return Err("missing required reply metadata".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn exact_keys_and_json_scalars() {
+        let doc = json!({"requestMetadata":[
+            {"name":"n","type":{"kind":"scalar","of":"integer"}},
+            {"name":"choice","type":{"kind":"union","options":[{"kind":"literal","value":"a"},{"kind":"literal","value":null}]}},
+            {"name":"flag","type":{"kind":"scalar","of":"bool"},"default":true}
+        ]});
+        validate(&doc).unwrap();
+        let m: Metadata = r#"{"n":0,"N":[null, {"π":false}], "flag":false,"choice":null}"#
+            .parse()
+            .unwrap();
+        let h = m.fields(&doc).unwrap();
+        assert_eq!(h.len(), 4);
+        assert_eq!(h["bdp-meta-n"], "0");
+        assert_eq!(h["bdp-meta-flag"], "false");
+        assert_eq!(h["bdp-meta-choice"], "null");
+        assert_eq!(
+            h["bdp-request-metadata"],
+            r#"{"N":[null,{"\u03c0":false}]}"#
+        );
+        assert!(Metadata::default().fields(&doc).unwrap().is_empty());
+        for input in [r#"{"choice":"b"}"#, r#"{"n":false}"#, r#"{"flag":null}"#] {
+            assert!(input.parse::<Metadata>().unwrap().fields(&doc).is_err());
+        }
+        for name in ["N", "not_valid", "OutputMode", "1name", ""] {
+            let mut invalid = doc.clone();
+            invalid["requestMetadata"][1]["name"] = json!(name);
+            assert!(validate(&invalid).is_err());
+        }
+        let mut invalid = doc.clone();
+        invalid["replyMetadata"] = invalid["requestMetadata"].take();
+        assert!(validate(&invalid).is_err());
+    }
+}

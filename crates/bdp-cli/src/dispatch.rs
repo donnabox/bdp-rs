@@ -23,8 +23,17 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
     // Check before any discovery, including the projected command path.
     // Literal operands after the separator are never flags.
     let mut format_seen = false;
-    for arg in raw.iter().skip(1).take_while(|a| *a != "--") {
+    let mut supplied = None;
+    let mut controls = raw.iter().skip(1).take_while(|a| *a != "--");
+    while let Some(arg) = controls.next() {
         match arg.to_str().and_then(|s| s.split('=').next()) {
+            Some("--request-metadata") => {
+                if supplied.is_some() { return Err(Refusal("duplicate --request-metadata".into()).into()); }
+                let text = arg.to_str().unwrap().split_once('=').map(|(_,v)| v)
+                    .or_else(|| controls.next()?.to_str())
+                    .ok_or_else(|| Refusal("--request-metadata needs a JSON object".into()))?;
+                supplied = Some(text.parse::<bdp_protocol::rc811::Metadata>().map_err(Refusal)?);
+            }
             Some("--output-mode") => return Err(Refusal("use --output-format instead of --output-mode".into()).into()),
             Some("--output-format") if format_seen => return Err(Refusal("duplicate --output-format".into()).into()),
             Some("--output-format") => format_seen = true,
@@ -47,6 +56,10 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
             break;
         }
         let (key, inline) = s.split_once('=').map_or((s, None), |(k,v)| (k,Some(v)));
+        if key == "--request-metadata" {
+            if inline.is_none() { args.next(); }
+            continue;
+        }
         if matches!(key, "--scope" | "--store" | "--output-format" | "--principal") {
             let value = inline.or_else(|| args.next()?.1.to_str().filter(|v| !v.starts_with('-')))
                 .filter(|s| !s.is_empty()).ok_or_else(|| Refusal(format!("{key} needs a value")))?;
@@ -87,6 +100,9 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
     let surface = reflected || words.first().is_some_and(|w| w == "asdesired");
     if surface {
         words.remove(0);
+    }
+    if supplied.is_some_and(|metadata| !metadata.is_empty()) {
+        return Err(Refusal("projected route cannot carry request metadata".into()).into());
     }
     let target = resolve_target(&scope, &store)?;
     if surface && !target.starts_with("remote:") {
