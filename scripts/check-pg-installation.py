@@ -1,0 +1,165 @@
+"""Owner regression with independent documents, digests and a valid Create request."""
+from contextlib import contextmanager
+from http.client import HTTPConnection
+import json
+import os
+from pathlib import Path
+import shutil
+from urllib.parse import quote
+import socket
+import subprocess as sp
+import sys
+import tempfile
+
+BDP, provision, source, extension, digest, sample = sys.argv[1:]
+wire = '0.2.3-rc.8.1.1'
+request = json.loads(Path(sample).read_bytes())
+
+
+def exercise(root, mount):
+    home = root / 'home'
+    home.mkdir(mode=0o700)
+    docs = home / 'installation'
+    docs.mkdir(mode=0o700)
+    for name in ('model.md', 'core.md', 'extension.md'):
+        shutil.copyfile(Path(source) / name, docs / name)
+        (docs / name).chmod(0o600)
+    conn = f'host={root} port=54836 dbname=postgres user=owner'
+    psql = ['psql', '-XqAt', conn, '-v', 'ON_ERROR_STOP=1']
+
+    def sql(statement):
+        return sp.check_output(psql + ['-c', statement], text=True).strip()
+
+    def state():
+        return sql(''.join(f'select md5(row_to_json(t)::text) from {name} t order by 1;'
+                           for name in ('resources', 'edges', 'bdp_call_frames', 'bdp_call_replay',
+                                        'bdp_change_epochs', 'bdp_installations', 'bdp_server_identity')))
+
+    args = [provision, docs, extension]
+    catalog = json.loads(sp.check_output(args))
+    assert sp.run(args + ['0' * 64], capture_output=True).returncode != 0
+    script = sp.check_output(args + [digest])
+    assert script.count(b'commit;') == 1
+    # EOF after all rows have been staged, before final commit.
+    sp.run(psql, input=script.split(b'commit;')[0], check=True)
+    assert sql("select count(*) from pg_class where relnamespace='public'::regnamespace") == '0'
+    epoch = sp.check_output(psql, input=script).decode().strip()
+    pins = {k: v['id']['rev'] for k, v in catalog.items()
+            if v['type'] in ('Package', 'PackageDefinition')}
+    assert len(pins) == 6
+    assert json.loads(sql("select json_object_agg(id,rev) from resources")) == pins
+    saved = state()
+    assert sp.run(psql, input=script, capture_output=True).returncode != 0
+    assert saved == state()
+    descriptor = dict(extensionSha256=extension, catalogSha256=digest)
+    cfg = dict(socket=str(root), port=54836, database='postgres', role='owner', epoch=epoch)
+    manifest = home / 'server.json'
+    env = dict(PATH=os.environ['PATH'], HOME=str(root), BDP_HOME=str(home))
+
+    @contextmanager
+    def server(settings, refuse=False):
+        manifest.write_text(json.dumps(settings))
+        manifest.chmod(0o600)
+        with socket.socket() as listener:
+            listener.bind(('127.0.0.1', 0))
+            addr = f'127.0.0.1:{listener.getsockname()[1]}'
+        url = f'http://{addr}{mount}/'
+        command = [BDP, '--scope', 'rust:pg:' + conn, 'serve', '--bind', addr, '--base-url', url]
+        proc = sp.Popen(command, env=env, stdout=sp.PIPE, stderr=sp.PIPE)
+        try:
+            if refuse:
+                assert proc.wait(timeout=5) != 0
+                assert state() == saved
+            else:
+                import select
+                assert select.select([proc.stdout], [], [], 10)[0]
+                assert proc.stdout.readline().decode().strip() == url, proc.stderr.readline()
+            yield addr
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+            proc.communicate(timeout=5)
+
+    for settings in (cfg, dict(cfg, installation=None),
+                     dict(cfg, installation=dict(descriptor, extensionSha256='0' * 64)),
+                     dict(cfg, installation=dict(descriptor, catalogSha256='0' * 64))):
+        with server(settings, True):
+            pass
+    cfg['installation'] = descriptor
+    for path in docs.iterdir():
+        data = path.read_bytes()
+        path.write_bytes(data + b' ')
+        with server(cfg, True):
+            pass
+        path.write_bytes(data)
+
+    def query(path, body=None, status=200):
+        client = HTTPConnection(addr, timeout=5)
+        try:
+            headers = {'Accept': 'application/json', 'BDP-Version': wire}
+            if body is not None:
+                headers['Content-Type'] = 'application/json'
+            client.request('GET' if body is None else 'POST', mount + '/' + path,
+                           None if body is None else json.dumps(body), headers)
+            response = client.getresponse()
+            doc = json.load(response)
+            assert response.status == status and response.headers['BDP-Version'] == wire
+            if body is None:
+                return doc
+            assert doc['callId'] and doc['cause']
+            return doc['outcome']
+        finally:
+            client.close()
+
+    def protected():
+        points = {}
+        for name, pin in pins.items():
+            current = query(name)
+            assert current['id'] == catalog[name]['id']
+            assert current['body'] == catalog[name]['body']
+            assert current == query(name + '?revision=' + pin)
+            points[name] = current
+        return points
+
+    with server(cfg) as addr:
+        before = protected()
+        assert query('-/capabilities')['intrinsics']['call'] == {}
+        for name, kinds in [('types', ('BeadType', 'RelationshipType')), ('operations', ('Operation',))]:
+            rows = query('-/' + name)
+            assert len(rows) == len({r['id']['id'] for r in rows})
+            assert {r['id']['id']: r for r in rows} == {k: v for k, v in catalog.items() if v['type'] in kinds}
+        created = query('sys/packages/core/create/-/call', request)['value']
+        change = created['body'].copy()
+        key = next(k for k,v in change.items() if isinstance(v,(str,int)))
+        change[key] += ' edited' if isinstance(change[key], str) else 1
+        edit = {'arguments': {'target': {'id': created['id']['id']}, 'ifRevision': created['id']['rev'],
+                              'body': {'kind': 'replace', 'value': change}}}
+        live = query('sys/packages/core/update/-/call', edit)['value']
+        assert live['body'] == change and live['id']['rev'] != created['id']['rev']
+        stable = state()
+        fault = query('sys/packages/core/update/-/call', edit, 412)['problem']
+        assert fault['code'] == 'revision-mismatch' and fault['retry'] == 'after-state-change'
+        assert state() == stable
+    with server(cfg) as addr:
+        assert before == protected()
+        assert query(quote(live['id']['id'])) == live and stable == state()
+    print('PASS', mount + '/', 'rollback, refusal, protected set, inventories, guards, reopen')
+
+
+if __name__ == '__main__':
+    if not __debug__ or ' 17.' not in sp.check_output(['initdb', '--version'], text=True):
+        raise SystemExit('requires assertions and PostgreSQL 17')
+    for prefix in ('', '/v-bdp'):
+        with tempfile.TemporaryDirectory(dir='/tmp') as tmp:
+            root = Path(tmp).resolve()
+            db = root / 'db'
+            sp.check_output(['initdb', '-D', db, '-U', 'owner', '--auth-local=trust',
+                             '--auth-host=reject', '-E', 'UTF8', '--locale=C'])
+            sp.check_output(['pg_ctl', '-D', db, '-l', root / 'log', '-o',
+                             f"-h '' -p 54836 -k {root}", '-w', 'start'])
+            try:
+                exercise(root, prefix)
+            finally:
+                sp.check_output(['pg_ctl', '-D', db, '-m', 'fast', '-w', 'stop'])
+                assert not (db / 'postmaster.pid').exists()
+        assert not root.exists()
