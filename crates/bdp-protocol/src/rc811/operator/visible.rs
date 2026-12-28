@@ -1,8 +1,8 @@
 //! CLI §3. A missing sibling or hidden Package cannot establish absence.
 use super::{Operator, inline::anchored::CORE, resolve::Points, unique_names};
 use crate::rc811::{
-    Answer, Discovery, PAGE, VERSION, checked, continuation, create, discover, endpoint, metadata,
-    transfer, whole,
+    Answer, Discovery, PAGE, ReadMedia, VERSION, checked, continuation, create, discover, endpoint,
+    metadata, transfer, whole,
 };
 use serde_json::Value;
 use std::{collections::HashSet, sync::OnceLock};
@@ -409,7 +409,7 @@ impl Selected {
             (None, Backup::Import(upload)) => Read::Import(upload),
         };
         let (base, http) = endpoint(self.base.as_str())?;
-        execute(base, http, self.caps, read, false, self.fields).await
+        execute(base, http, self.caps, read, ReadMedia::Json, self.fields).await
     }
 
     /// Commit or preview a verified installed mutation exactly once.
@@ -507,8 +507,14 @@ impl Selected {
             query.push_str(&encode(&pin));
         }
         url.set_query(Some(&query));
-        let answer =
-            target_get(&http, url, &self.caps, self.fields.clone(), false, markdown).await?;
+        let answer = target_get(
+            &http,
+            url,
+            &self.caps,
+            self.fields.clone(),
+            ReadMedia::whole(markdown),
+        )
+        .await?;
         if answer.status == 200 {
             if !markdown && !unique_names(&answer.bytes) {
                 return Err("ambiguous Show response".into());
@@ -559,7 +565,7 @@ impl Selected {
             http,
             self.caps.clone(),
             Read::Show { id, revision },
-            markdown,
+            ReadMedia::whole(markdown),
             self.fields.clone(),
         )
         .await
@@ -592,9 +598,13 @@ impl Selected {
                 .send_selected(&http, &base, &self.caps)
                 .await;
         }
-        if !matches!(format, "json" | "markdown") {
-            return Err("unsupported intrinsic List format".into());
-        }
+        let media = match format {
+            "json" => ReadMedia::Json,
+            "markdown" => ReadMedia::Markdown,
+            "page" => ReadMedia::Page,
+            "jsonl" => ReadMedia::Lines,
+            _ => return Err("unsupported intrinsic List format".into()),
+        };
         execute(
             base,
             http,
@@ -604,7 +614,7 @@ impl Selected {
                 limit,
                 page_size: None,
             },
-            format == "markdown",
+            media,
             self.fields,
         )
         .await

@@ -111,6 +111,9 @@ class Fixture(BaseHTTPRequestHandler):
             return self.answer([row] if path == '-/list' else row)
         assert not any(k.lower().startswith(('bdp-meta-', 'bdp-request-metadata', 'authorization'))
                        for k in self.headers)
+        if path == '-/list' and case == 'intrinsic':
+            assert self.headers.get_all('Accept') == [mime]
+            return self.answer(payload, mime)
         if not path:
             return self.answer(dict(version=version, about='ordinary'))
         if path == '-/capabilities':
@@ -119,7 +122,7 @@ class Fixture(BaseHTTPRequestHandler):
             kinds = {ops: ('Operation',), types: ('BeadType', 'RelationshipType'),
                      packages: ('Package',), packages + 'Definition': ('PackageDefinition',)}
             group = deepcopy([v for v in rows.values() if v['type'] in kinds[path]])
-            if path == ops and case in ('no-member', 'get-list'):
+            if path == ops and case in ('no-member', 'get-list', 'intrinsic'):
                 group = []
             if path == ops and case == 'no-path':
                 next(r for r in group if r['id']['id'] == member).pop('metadata')
@@ -390,6 +393,28 @@ for mount in ('/', '/v-bdp/'):
                 posts.clear()
                 result = run(*argv)
                 assert result.returncode == 1 and not result.stdout and not posts and not requested('a')
+            case = 'intrinsic'
+            machine = 'application/json;bdp=page'
+            lines = 'application/jsonl'
+            for fmt, mime, payload, code in [
+                ('page', machine, page, 0),
+                ('page', machine, b'{"items":[],"items":[]}', 5),
+                ('page', machine, b'{"items":[' + row + b'],"next":"https://other/x"}', 5),
+                ('page', machine, b'{"items":[],"next":"' + base.encode() + b'-/pages/t"}', 5),
+                ('jsonl', lines, row + b'\n', 0),
+                ('jsonl', lines, b'', 0),
+                ('jsonl', lines, row + b'\n' + row + b'\n', 5),
+                ('jsonl', lines, row + b'\n{', 5),
+                ('jsonl', lines, row.replace(b'"a"', b'"sys/a"') + b'\n', 5),
+                ('sse', '', b'', 1),
+            ]:
+                gets.clear()
+                posts.clear()
+                result = run('--output-format', fmt, 'list')
+                print(mount, case, fmt, len(payload), result.returncode, flush=True)
+                assert result.returncode == code, result.stderr
+                assert not posts and gets == prefix[:3] + ([] if code == 1 else ['-/list'])
+                assert result.stdout == (b'' if code else payload + (b'\n' if fmt == 'page' else b''))
         finally:
             server.shutdown()
             worker.join()
