@@ -237,6 +237,22 @@ impl Addressed {
         )
     }
 
+    /// Classify local List argument errors before the final binding walk.
+    /// The plan independently enforces these checks again before sending.
+    pub fn check_order_and_filter(&self, args: &Value) -> Result<(), String> {
+        let member = self.map.ordinary(&self.address)?;
+        if member != crate::rc811::binding::Member::List {
+            return Err("expected a List target".into());
+        }
+        member
+            .arguments(self.base.as_str(), args)
+            .map_err(|_| "invalid List arguments")?;
+        super::verify::check_order_and_filter(
+            &self.map.points[&self.address]["body"]["limits"],
+            args,
+        )
+    }
+
     pub fn is_show(&self) -> bool {
         matches!(
             self.map.ordinary(&self.address),
