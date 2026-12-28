@@ -1,0 +1,130 @@
+"""Check ordinary List verification against an external provisioning catalog.
+
+Run with the bdp executable and the JSON output of the installation provisioner.
+These synthetic responses check request order and refusal, not provider behavior.
+"""
+from collections import Counter
+from copy import deepcopy
+from http.server import BaseHTTPRequestHandler, HTTPServer
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+from threading import Thread
+from urllib.parse import quote
+
+binary, catalog = sys.argv[1:]
+rows = json.loads(Path(catalog).read_bytes())
+version = '0.2.3-rc.8.1.1'
+stamp = '2026-01-01T00:00:00Z'
+for row in rows.values():
+    if row['type'] in ('Package', 'PackageDefinition'):
+        row.update(createdAt=stamp, provenance=dict(
+            inception='create', committedAt=stamp, principals=[],
+            creation=dict(committedAt=stamp, principals=[])))
+core = rows['sys/packages/core']['body']
+model = rows['sys/packages/model']['body']
+family = {key: row for key, row in rows.items()
+          if row['body']['packageAuthority'] in (core['packageAuthority'], model['packageAuthority'])}
+assert __debug__ and len(family) == 26
+member = core['members']['list']['id']
+invoke = core['members']['invoke']['id']
+ops = '-/operations'
+types = '-/types'
+packages = '-/list?includeSystem=true&type=Package'
+prefix = ['', '-/capabilities', ops, types, packages, packages + 'Definition']
+caps = dict(scope=dict(revisionModel='versioned', idModel='permanent',
+                       storageClasses=['durable'], provenance=True),
+            intrinsics=dict(show={}, list={}, types={}, operations={}, call={}))
+
+
+def point(key):
+    return key + '?revision=' + quote(family[key]['id']['rev'], safe='')
+
+
+class Fixture(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def answer(self, body, media='application/json'):
+        data = json.dumps(body).encode()
+        self.send_response(200)
+        self.send_header('Content-Type', media)
+        self.send_header('Content-Length', str(len(data)))
+        self.send_header('BDP-Version', version)
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        path = self.path.removeprefix(mount)
+        gets.append(path)
+        if not path:
+            return self.answer(dict(version=version, about='ordinary'))
+        if path == '-/capabilities':
+            return self.answer(caps)
+        if path in (types, ops, packages, packages + 'Definition'):
+            kinds = {ops: ('Operation',), types: ('BeadType', 'RelationshipType'),
+                     packages: ('Package',), packages + 'Definition': ('PackageDefinition',)}
+            group = deepcopy([v for v in rows.values() if v['type'] in kinds[path]])
+            if path == ops and gets.count(ops) == 1:
+                assert self.headers['Accept'] == 'application/json;bdp=page'
+                if case == 'substitute':
+                    next(r for r in group if r['id']['id'] == member)['id']['id'] = 'untrusted'
+                return self.answer(dict(items=group), 'application/json;bdp=page')
+            if path == ops and case == 'missing':
+                group = [r for r in group if r['id']['id'] != invoke]
+            if path == ops and case == 'drift':
+                next(r for r in group if r['id']['id'] == member)['body']['limits']['selector'] = True
+            return self.answer(group)
+        if path == 'a':
+            return self.answer(dict(id=dict(id='a', rev='r'), type='Note', body=False))
+        row = deepcopy(rows[path.partition('?')[0]])
+        if (case == 'invoke' and path == point(invoke)
+                or case == 'list' and path == member
+                or case == 'protected' and path == point('sys/packages/core')):
+            row['id']['rev'] = 'changed'
+        return self.answer(row)
+
+    def do_POST(self):
+        posts.append(self.path)
+        self.rfile.read(int(self.headers['Content-Length']))
+        self.answer(dict(callId='one', cause='one', outcome=dict(kind='success', value=[])))
+
+
+for mount in ('/', '/v-bdp/'):
+    with HTTPServer(('127.0.0.1', 0), Fixture) as server, tempfile.TemporaryDirectory() as home:
+        base = f'http://127.0.0.1:{server.server_port}{mount}'
+        worker = Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        gets, posts = [], []
+        try:
+            def run(*args):
+                return subprocess.run([binary, *args], env=dict(PATH=os.environ['PATH'], BDP_HOME=home),
+                                      capture_output=True, timeout=15)
+            assert run('connect', base).returncode == 0
+            for case in ('list-ok', 'show', 'duplicate', 'substitute', 'missing',
+                         'drift', 'invoke', 'list', 'protected'):
+                gets.clear()
+                posts.clear()
+                argv = {'show': ['show', 'a'],
+                        'duplicate': ['list', '--include-system', '--include-system']}.get(case, ['list'])
+                result = run(*argv)
+                print(mount, case, result.returncode, len(gets), len(posts), flush=True)
+                assert gets[:6] == prefix
+                if case in ('show', 'list-ok'):
+                    assert result.returncode == 0, result.stderr
+                    assert posts == ([] if case == 'show' else [mount + member + '/-/call'])
+                    extra = ['a'] if case == 'show' else [types, ops]
+                    assert Counter(gets) == Counter(prefix + extra + list(family) + list(map(point, family)))
+                else:
+                    assert result.returncode == (1 if case == 'duplicate' else 5), result.stderr
+                    assert not posts and not result.stdout and 'untrusted' not in gets
+                    if case in ('duplicate', 'substitute'):
+                        assert gets == prefix
+                    else:
+                        assert gets[6:8] == [types, ops]
+        finally:
+            server.shutdown()
+            worker.join()

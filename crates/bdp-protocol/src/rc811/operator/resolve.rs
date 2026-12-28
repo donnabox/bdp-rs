@@ -5,6 +5,13 @@ use crate::rc811::{
     Answer, Discovery, Index, IndexMedia, discover, endpoint, get, transfer, whole,
 };
 
+/// Only the private ordinary List plan can own a deferred point check.
+/// No candidate with pending checks leaves that route.
+pub(super) enum Points {
+    Now,
+    AtListDispatch,
+}
+
 pub(super) fn rows(answer: Answer) -> Result<Vec<Value>, String> {
     if answer.status != 200 {
         return Err(format!("inventory refused: HTTP {}", answer.status));
@@ -38,7 +45,7 @@ impl Operator {
                 .read(&http, &base, IndexMedia::Json, caps)
                 .await?,
         )?;
-        match Self::complete(&http, &base, caps, types, operations).await? {
+        match Self::complete(&http, &base, caps, types, operations, Points::Now).await? {
             Selection::Absent => Ok(None),
             Selection::Installed(bound) => Ok(Some(*bound)),
             Selection::Refused(a) => Err(format!("installation refused: HTTP {}", a.status)),
@@ -52,6 +59,7 @@ impl Operator {
         caps: &Value,
         types: Vec<Value>,
         operations: Vec<Value>,
+        points: Points,
     ) -> Result<Selection, String> {
         let mut packages = vec![];
         for kind in ["Package", "PackageDefinition"] {
@@ -83,8 +91,10 @@ impl Operator {
             .inline_types
             .as_ref()
             .ok_or("missing type templates")?;
-        if let Some(refusal) = bound.verify_points(http, base, descriptors, None).await? {
-            return Ok(Selection::Refused(refusal));
+        if matches!(points, Points::Now) {
+            if let Some(refusal) = bound.verify_points(http, base, descriptors, None).await? {
+                return Ok(Selection::Refused(refusal));
+            }
         }
         Ok(Selection::Installed(Box::new(bound)))
     }
