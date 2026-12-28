@@ -1,5 +1,7 @@
 //! Ordinary commands after verifying the selected HTTP service.
+mod collection;
 mod edits;
+pub(super) use collection::emit_list;
 pub(super) mod history;
 use super::{Faulted, Result, write_bytes};
 use bdp_cli::project::Refusal;
@@ -222,7 +224,9 @@ pub(super) async fn run(
     }
     let supplied = format;
     let format = format.unwrap_or(
-        if stdout().is_terminal() && matches!(&cmd, Command::Show { .. }) {
+        if stdout().is_terminal()
+            && (matches!(&cmd, Command::Show { .. }) || selected.installed_list())
+        {
             "markdown"
         } else {
             "json"
@@ -386,7 +390,7 @@ pub(super) async fn run(
                 .list_selected(include_system, limit, format, select)
                 .await
                 .map_err(anyhow::Error::msg)?;
-            emit(a, markdown)?;
+            emit_list(a, markdown)?;
         }
     }
     Ok(true)
