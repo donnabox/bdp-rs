@@ -163,7 +163,11 @@ pub(super) fn emit(answer: Answer, markdown: bool) -> Result<()> {
         )?))?;
     } else {
         write_bytes(&answer.bytes)?;
-        if (!markdown || status != 200) && !answer.bytes.ends_with(b"\n") {
+        // Empty, completed finite item streams contain no record separator.
+        if !answer.bytes.is_empty()
+            && (!markdown || status != 200)
+            && !answer.bytes.ends_with(b"\n")
+        {
             write_bytes(b"\n")?;
         }
     }
@@ -222,7 +226,11 @@ pub(super) async fn run(
             "json"
         },
     );
-    if !matches!(cmd, Command::Export { .. }) && !matches!(format, "json" | "markdown") {
+    if matches!(cmd, Command::List { .. }) && selected.installed_list() {
+        if !matches!(format, "json" | "markdown" | "page" | "jsonl" | "sse") {
+            return Err(Refusal("invalid List output format".into()).into());
+        }
+    } else if !matches!(cmd, Command::Export { .. }) && !matches!(format, "json" | "markdown") {
         return Err(Refusal("expected json or markdown".into()).into());
     }
     let markdown = format == "markdown";
