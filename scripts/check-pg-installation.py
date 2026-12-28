@@ -119,6 +119,45 @@ def exercise(root, mount):
         finally:
             client.close()
 
+    def inventory(name, rows):
+        base = f'http://{addr}{mount}/'
+
+        def read(url, accept):
+            assert url.startswith(base)
+            client = HTTPConnection(addr, timeout=5)
+            try:
+                client.request('GET', url[len('http://' + addr):],
+                               headers={'Accept': accept, 'BDP-Version': wire})
+                response = client.getresponse()
+                assert response.status == 200 and response.headers['BDP-Version'] == wire
+                return response.read().decode()
+            finally:
+                client.close()
+
+        def markdown(url):
+            text = read(url, 'text/markdown')
+            front, prose = text[4:].split('\n---\n', 1)
+            doc = json.loads(front)
+            members = doc if isinstance(doc, list) else doc['items']
+            assert prose.startswith(f'# {name.title()}\n\n') and '?revision=' not in prose
+            for row in members:
+                link = base + quote(row['id']['id'], safe='/')
+                assert prose.count('](' + link + ')') == 1
+                assert json.loads(read(link, 'application/json')) == row
+            return doc
+
+        url = base + '-/' + name
+        assert [json.loads(line) for line in read(url, 'application/jsonl').splitlines()] == rows
+        assert markdown(url) == rows
+        first = url + '?bdp-page-size=1'
+        page = json.loads(read(first, 'application/json;bdp=page'))
+        assert page['items'] == rows[:1]
+        assert markdown(first)['items'] == rows[:1]
+        for expected in rows[1:]:
+            page = markdown(page['next'])
+            assert page['items'] == [expected]
+        assert 'next' not in page
+
     def protected():
         points = {}
         for name, pin in pins.items():
@@ -236,6 +275,7 @@ def exercise(root, mount):
             rows = query('-/' + name)
             assert len(rows) == len({r['id']['id'] for r in rows})
             assert {r['id']['id']: r for r in rows} == {k: v for k, v in catalog.items() if v['type'] in kinds}
+            inventory(name, rows)
         created = query('sys/packages/core/create/-/call', request)['value']
         change = created['body'].copy()
         key = next(k for k,v in change.items() if isinstance(v,(str,int)))

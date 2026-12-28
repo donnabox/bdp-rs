@@ -1,5 +1,6 @@
 //! Protocol §3.2 and §4.8. A Page is not ordinary JSON on an initial GET.
 use super::*;
+use bdp_postgres::positions::PageKind;
 use serde_json::value::RawValue;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -193,6 +194,41 @@ pub(super) fn show(text: &str) -> Result<Answer, Answer> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn index_links_are_current_per_visible_id() {
+        let rows = [
+            json!({"id":{"id":"a/a b%","rev":"old"},"body":{"memberName":"Same",
+                "about":"www.example.org user@example.org <https://example.org>\n# Heading"}}),
+            json!({"id":{"id":"b/c#d","rev":"other"},"body":{"memberName":"Same"}}),
+            json!({"id":{"id":"c/d"},"body":{"memberName":"x](evil)[y","about":"[bad](link) `x` &copy;"}}),
+            json!({"id":{"id":"fallback"},"body":{"about":" "}}),
+        ].map(|v| serde_json::value::to_raw_value(&v).unwrap());
+        let items = rows.iter().map(AsRef::as_ref).collect::<Vec<_>>();
+        for mount in ["", "/v-bdp"] {
+            let base = format!("http://localhost{mount}");
+            let text = discovery_index(&base, PageKind::Operations, &items).unwrap();
+            assert_eq!(
+                text,
+                format!(
+                    r#"# Operations
+
+- [Same]({base}/a/a%20b%25) — www\.example\.org user\@example\.org \<https\:\/\/example\.org\> \# Heading
+- [Same]({base}/b/c%23d) — Installed operation
+- [x\]\(evil\)\[y]({base}/c/d) — \[bad\]\(link\) \`x\` \&copy\;
+- [fallback]({base}/fallback) — Installed operation
+"#
+                )
+            );
+            let subset = discovery_index(&base, PageKind::Types, &items[3..]).unwrap();
+            assert_eq!(
+                subset,
+                format!("# Types\n\n- [fallback]({base}/fallback) — Installed type\n")
+            );
+            let ordinary = resource_links(&base, &items[..1]).unwrap();
+            assert!(ordinary.contains("/a/a%20b%25?revision=old)"));
+        }
+    }
     #[test]
     fn specificity_and_overrides() {
         let mut h = hyper::HeaderMap::new();
@@ -222,9 +258,80 @@ mod tests {
     }
 }
 
+fn inline(text: &str) -> String {
+    let mut out = String::new();
+    for c in text.chars() {
+        // Include dots and @ to prevent GFM autolinks in descriptions.
+        if c.is_ascii_punctuation() {
+            out.push('\\');
+        }
+        out.push(if c.is_control() || c.is_whitespace() {
+            ' '
+        } else {
+            c
+        });
+    }
+    out
+}
+
+fn discovery_index(base: &str, kind: PageKind, items: &[&RawValue]) -> Result<String, Answer> {
+    let (title, empty, fallback) = match kind {
+        PageKind::Types => ("Types", "No visible types.", "Installed type"),
+        PageKind::Operations => (
+            "Operations",
+            "No visible operations.",
+            "Installed operation",
+        ),
+        PageKind::Resources => unreachable!(),
+    };
+    let mut out = format!("# {title}\n\n");
+    if items.is_empty() {
+        out.push_str(empty);
+        out.push('\n');
+    }
+    for item in items {
+        let row: serde_json::Value = serde_json::from_str(item.get()).map_err(|_| invalid())?;
+        let id = row["id"]["id"].as_str().ok_or_else(invalid)?;
+        let body = &row["body"];
+        let name = body["memberName"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(id);
+        let about = body["about"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(fallback);
+        let summary = about.chars().take(160).collect::<String>();
+        let path = id
+            .split('/')
+            .map(bdp_protocol::http::pct_encode)
+            .collect::<Vec<_>>()
+            .join("/");
+        out.push_str(&format!(
+            "- [{}]({base}/{path}) — {}\n",
+            inline(name),
+            inline(&summary)
+        ));
+    }
+    Ok(out)
+}
+
 impl Local {
     pub(super) async fn collection(
         &self,
+        rows: Vec<String>,
+        format: Format,
+        size: Option<usize>,
+        preferred: Option<&str>,
+    ) -> Result<Answer, Answer> {
+        self.indexed_collection(PageKind::Resources, rows, format, size, preferred)
+            .await
+    }
+
+    pub(super) async fn indexed_collection(
+        &self,
+        kind: PageKind,
         rows: Vec<String>,
         format: Format,
         size: Option<usize>,
@@ -239,7 +346,10 @@ impl Local {
                     out
                 })),
             ),
-            _ => self.window(&rows, 0, size, format, preferred, None).await,
+            _ => {
+                self.window((kind, &rows), 0, size, format, preferred, None)
+                    .await
+            }
         }
     }
 
@@ -261,7 +371,7 @@ impl Local {
         let previous = if w.markdown { Markdown } else { Page };
         let format = choose(&Target::Page(token), headers, preferred, Some(previous))?;
         self.window(
-            &w.rows,
+            (w.kind, &w.rows),
             w.start,
             Some(w.size),
             format,
@@ -273,7 +383,7 @@ impl Local {
 
     async fn window(
         &self,
-        cut: &[String],
+        (kind, cut): (PageKind, &[String]),
         start: usize,
         size: Option<usize>,
         format: Format,
@@ -284,10 +394,10 @@ impl Local {
         let next = if end < cut.len() {
             let id = self
                 .positions
-                .retain(
+                .retain_cut(
                     &self.store,
                     parent,
-                    cut,
+                    (kind, cut),
                     end,
                     size.unwrap(),
                     format == Markdown,
@@ -317,32 +427,11 @@ impl Local {
         if format == Page {
             return Ok(Page.response(serde_json::to_string(&page).unwrap()));
         }
-        let mut body = String::new();
-        for item in &items {
-            #[derive(serde::Deserialize)]
-            struct Entry {
-                id: Ref,
-            }
-            #[derive(serde::Deserialize)]
-            struct Ref {
-                id: String,
-                rev: Option<String>,
-            }
-            let Ref { id, rev } = serde_json::from_str::<Entry>(item.get())
-                .map_err(|_| invalid())?
-                .id;
-            let escape = bdp_protocol::http::pct_encode;
-            let path = id.split('/').map(escape).collect::<Vec<_>>().join("/");
-            let pin = rev.map_or_else(String::new, |r| format!("?revision={}", escape(&r)));
-            let label = id
-                .replace('\\', "\\\\")
-                .replace('[', "\\[")
-                .replace(']', "\\]")
-                .replace(['\n', '\r'], " ")
-                .replace('<', "&lt;")
-                .replace('>', "&gt;");
-            body.push_str(&format!("- [{label}]({}/{path}{pin})\n", self.base));
-        }
+        let mut body = if kind == PageKind::Resources {
+            resource_links(&self.base, &items)?
+        } else {
+            discovery_index(&self.base, kind, &items)?
+        };
         if let Some(link) = &next {
             body.push_str(&format!("\n[Next page]({link})\n"))
         }
@@ -352,4 +441,34 @@ impl Local {
             Ok(front(&items, &body))
         }
     }
+}
+
+fn resource_links(base: &str, items: &[&RawValue]) -> Result<String, Answer> {
+    let mut body = String::new();
+    for item in items {
+        #[derive(serde::Deserialize)]
+        struct Entry {
+            id: Ref,
+        }
+        #[derive(serde::Deserialize)]
+        struct Ref {
+            id: String,
+            rev: Option<String>,
+        }
+        let Ref { id, rev } = serde_json::from_str::<Entry>(item.get())
+            .map_err(|_| invalid())?
+            .id;
+        let escape = bdp_protocol::http::pct_encode;
+        let path = id.split('/').map(escape).collect::<Vec<_>>().join("/");
+        let pin = rev.map_or_else(String::new, |r| format!("?revision={}", escape(&r)));
+        let label = id
+            .replace('\\', "\\\\")
+            .replace('[', "\\[")
+            .replace(']', "\\]")
+            .replace(['\n', '\r'], " ")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;");
+        body.push_str(&format!("- [{label}]({base}/{path}{pin})\n"));
+    }
+    Ok(body)
 }
