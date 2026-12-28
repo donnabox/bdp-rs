@@ -222,7 +222,10 @@ for mount in ('/', '/v-bdp/'):
                 show = case == 'core-show' or case.startswith('show-')
                 result = run('core', 'show', 'a@r') if show else run('core', 'list')
                 print(mount, case, result.returncode, len(gets), len(posts), flush=True)
-                assert not requested('a') and '-/list' not in gets and not requested('untrusted')
+                assert not requested('a') and not requested('untrusted')
+                assert all(path in (packages, packages + 'Definition')
+                           or unquote(urlsplit(path).path).split('/')[-2:] != ['-', 'list']
+                           for path in gets)
                 if case.startswith('core-'):
                     assert result.returncode == 0, result.stderr
                     address = core['members']['show']['id'] if show else member
