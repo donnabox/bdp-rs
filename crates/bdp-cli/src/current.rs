@@ -182,7 +182,8 @@ pub(super) async fn run(
     base: &str,
     words: &[String],
     format: Option<&str>,
-    principal: bool,
+    principal: Option<&str>,
+    metadata: &bdp_protocol::rc811::Metadata,
     core: bool,
 ) -> Result<bool> {
     let route = if core {
@@ -190,7 +191,7 @@ pub(super) async fn run(
     } else {
         Route::resolve(base, &words[0]).await
     };
-    let selected = match route.map_err(anyhow::Error::msg)? {
+    let mut selected = match route.map_err(anyhow::Error::msg)? {
         Route::Legacy => return Ok(false),
         Route::Refused(a) => {
             emit(a, false)?;
@@ -198,9 +199,7 @@ pub(super) async fn run(
         }
         Route::Current(c) => c,
     };
-    if principal {
-        return Err(Refusal("this connection is anonymous".into()).into());
-    }
+    selected.caller(metadata, principal).map_err(Refusal)?;
     let cmd = match Command::try_parse_from(
         std::iter::once("bdp").chain(words.iter().map(String::as_str)),
     ) {

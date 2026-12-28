@@ -1,4 +1,4 @@
-//! Protocol §3.5. Only the requested GETs may receive caller metadata.
+//! Protocol §3.5. Keep caller metadata off bootstrap requests.
 use super::{Value, request};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use serde_json::value::RawValue;
@@ -155,10 +155,40 @@ pub(super) fn validate(doc: &Value, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+/// Prepared for one selected Call only. Undeclared keys are body-only.
+#[derive(Default, Clone)]
+pub(super) struct Post {
+    pub headers: HeaderMap,
+    pub suffix: String,
+}
+
 impl Metadata {
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
+    pub(super) fn post(&self, caps: &Value, principal: Option<&str>) -> Result<Post, String> {
+        let mut headers = self.fields(caps)?;
+        headers.remove("bdp-request-metadata");
+        for d in caps["requestMetadata"].as_array().into_iter().flatten() {
+            let name = d["name"].as_str().ok_or("invalid metadata declaration")?;
+            if d["required"] == true && d.get("default").is_none() && !self.0.contains_key(name) {
+                return Err(format!("missing required request metadata {name}"));
+            }
+        }
+        let mut suffix = String::new();
+        if !self.is_empty() {
+            let values = serde_json::to_string(&self.0).map_err(|_| "invalid request metadata")?;
+            write!(suffix, r#","metadata":{values}"#).unwrap();
+        }
+        if let Some(id) = principal {
+            let evidence = serde_json::json!({"principals":[{"id":id}]});
+            let envelope = format!(r#"{{"arguments":{{}},"provenance":{evidence}}}"#);
+            request::decode(envelope.as_bytes()).map_err(|_| "expected a principal URI")?;
+            write!(suffix, r#","provenance":{evidence}"#).unwrap();
+        }
+        Ok(Post { headers, suffix })
+    }
+
     pub(super) fn fields(&self, doc: &Value) -> Result<HeaderMap, String> {
         let mut headers = HeaderMap::new();
         let mut other: BTreeMap<_, _> = self.0.iter().map(|(k, v)| (k.as_str(), v)).collect();

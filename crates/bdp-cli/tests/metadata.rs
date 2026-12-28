@@ -115,6 +115,7 @@ async fn discovery_metadata() {
                 let suffix = match i {
                     0 => "",
                     2 if args.contains(&"types") => "-/types",
+                    2 if args.contains(&"call") || args.contains(&"list") => "-/operations",
                     2 if args.contains(&"operations") => "-/operations",
                     2 => "",
                     _ => "-/capabilities",
@@ -136,7 +137,8 @@ async fn discovery_metadata() {
                     assert_eq!(fields[0].1, mode.trim_start_matches("integer:"));
                     continue;
                 }
-                if i < 2 || !args.contains(&BAG) {
+                if i < 2 || !args.contains(&BAG) || args.contains(&"call") || args.contains(&"list")
+                {
                     assert!(fields.is_empty());
                     continue;
                 }
@@ -198,8 +200,17 @@ async fn discovery_metadata() {
                 run(mode, &["--request-metadata", BAG, index], 0, 3);
             }
         }
-        run("declared", &["--request-metadata", BAG, "list"], 1, 0);
-        run("declared", &["call", "x", "--request-metadata", BAG], 1, 0);
+        // The synthetic index returns an array instead of the requested Page.
+        // Do not send user values during resolution or dispatch after failure.
+        run("declared", &["--request-metadata", BAG, "list"], 5, 3);
+        run("declared", &["call", "x", "--request-metadata", BAG], 5, 3);
+        run("declared", &["--request-metadata", "null", "list"], 1, 0);
+        run(
+            "declared",
+            &["call", "x", "--request-metadata", "null"],
+            1,
+            0,
+        );
         run("declared", &["types", "--request-metadata"], 1, 0);
         run(
             "declared",

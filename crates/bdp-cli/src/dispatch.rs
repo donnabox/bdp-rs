@@ -108,7 +108,9 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
     if surface {
         words.remove(0);
     }
-    if supplied.is_some_and(|metadata| !metadata.is_empty()) {
+    let metadata = supplied.unwrap_or_default();
+    let ordinary = !surface && matches!(words.first().map(String::as_str), Some("show" | "list" | "create" | "update" | "delete" | "export" | "import"));
+    if !ordinary && !metadata.is_empty() {
         return Err(Refusal("projected route cannot carry request metadata".into()).into());
     }
     let Some(target) = resolve_target(&scope, &store)? else {
@@ -125,13 +127,14 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
         }
         if words[0] == "changes" { return client(raw); }
     }
-    if !surface && matches!(words.first().map(String::as_str), Some("show" | "list" | "create" | "update" | "delete" | "export" | "import")) {
+    if ordinary {
         if let Some(base) = discovery::remote_url(&target) {
-            if current::run(&base, &words, output.as_deref(), principal.is_some(), core.is_some()).await? {
+            if current::run(&base, &words, output.as_deref(), principal.as_deref(), &metadata, core.is_some()).await? {
                 return Ok(None);
             }
         }
     }
+    if !metadata.is_empty() { return Err(Refusal("legacy route cannot carry request metadata".into()).into()); }
     if core.is_some() { return client(raw); }
     if surface && !target.starts_with("remote:") {
         let namespace = if reflected { "reflected" } else { "asdesired" };

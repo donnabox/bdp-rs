@@ -190,6 +190,7 @@ pub enum Route<T = Selected> {
 }
 
 pub struct Selected {
+    post: metadata::Post,
     base: Url,
     caps: Value,
     name: String,
@@ -219,6 +220,7 @@ pub(super) fn check_path(row: &Value, name: &str, intended: bool) -> Result<(), 
 
 /// An addressed Call can only execute the original literal operand.
 pub struct Addressed {
+    post: metadata::Post,
     base: Url,
     caps: Value,
     address: String,
@@ -226,11 +228,22 @@ pub struct Addressed {
 }
 
 impl Addressed {
+    pub fn caller(
+        &mut self,
+        values: &crate::rc811::Metadata,
+        principal: Option<&str>,
+    ) -> Result<(), String> {
+        self.post = values.post(&self.caps, principal)?;
+        Ok(())
+    }
+
     pub async fn call(self, raw: &str, format: &str) -> Result<Answer, String> {
         let (base, http) = endpoint(self.base.as_str())?;
         let plan = crate::rc811::call::Plan::scoped(*self.map, &self.address, true, raw, false)?
             .output(format)?;
-        plan.send_selected(&http, &base, &self.caps).await
+        plan.context(self.post.clone())
+            .send_selected(&http, &base, &self.caps)
+            .await
     }
 }
 
@@ -260,6 +273,7 @@ impl Route<Addressed> {
         };
         map.ordinary(address)?;
         Ok(Self::Current(Box::new(Addressed {
+            post: Default::default(),
             base: endpoint(scope)?.0,
             caps,
             address: address.to_owned(),
@@ -325,6 +339,7 @@ impl Route {
             }
         };
         Ok(Self::Current(Box::new(Selected {
+            post: Default::default(),
             base: endpoint(scope)?.0,
             caps,
             name: name.into(),
@@ -334,6 +349,30 @@ impl Route {
 }
 
 impl Selected {
+    pub fn caller(
+        &mut self,
+        values: &crate::rc811::Metadata,
+        principal: Option<&str>,
+    ) -> Result<(), String> {
+        let post = self
+            .installed
+            .as_ref()
+            .is_some_and(|m| match self.name.as_str() {
+                "show" => m.package_path.is_some(),
+                "create" | "update" | "delete" | "list" => true,
+                _ => false,
+            });
+        if !post {
+            return if values.is_empty() && principal.is_none() {
+                Ok(())
+            } else {
+                Err("caller context requires POST Call".into())
+            };
+        }
+        self.post = values.post(&self.caps, principal)?;
+        Ok(())
+    }
+
     /// The installed member constrains the specialized endpoint. It is never
     /// invoked as a Call, even when both capabilities are present.
     pub async fn backup(self, plan: transfer::Backup) -> Result<Answer, String> {
@@ -366,7 +405,9 @@ impl Selected {
         let (base, http) = endpoint(self.base.as_str())?;
         let plan = crate::rc811::call::Plan::scoped(*map, &self.name, false, raw, false)?
             .output(format)?;
-        plan.send_selected(&http, &base, &self.caps).await
+        plan.context(self.post.clone())
+            .send_selected(&http, &base, &self.caps)
+            .await
     }
 
     pub fn supports_pins(&self) -> bool {
@@ -405,7 +446,10 @@ impl Selected {
             }
             let plan = Plan::scoped(*map.clone(), "show", false, &args.to_string(), false)?
                 .output(if markdown { "markdown" } else { "json" })?;
-            return plan.send_selected(&http, &base, &self.caps).await;
+            return plan
+                .context(self.post.clone())
+                .send_selected(&http, &base, &self.caps)
+                .await;
         }
         let Some(selector) = select else {
             return self.direct_show(id, revision, markdown).await;
@@ -522,7 +566,10 @@ impl Selected {
             }
             let plan =
                 Plan::scoped(*map, "list", false, &args.to_string(), false)?.output(format)?;
-            return plan.send_selected(&http, &base, &self.caps).await;
+            return plan
+                .context(self.post.clone())
+                .send_selected(&http, &base, &self.caps)
+                .await;
         }
         if !matches!(format, "json" | "markdown") {
             return Err("unsupported intrinsic List format".into());
