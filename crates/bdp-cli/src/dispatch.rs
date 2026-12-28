@@ -44,6 +44,7 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
     let mut store = None;
     let mut output = None;
     let mut principal = None;
+    let mut core = None;
     let mut words = Vec::new();
     let mut args = raw.iter().enumerate().skip(1);
     while let Some((i, arg)) = args.next() {
@@ -67,17 +68,23 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
             if slot.replace(value.to_owned()).is_some() { return Err(Refusal(format!("duplicate {key}")).into()); }
             continue;
         }
-        if words.is_empty() {
+        if core.is_none() && words.is_empty() {
             if matches!(s, "connect" | "serve" | "service" | "types" | "operations" | "capabilities" | "call" | "scope" | "changes") {
                 return client(raw);
             }
             if s == "core" {
-                raw.remove(i);
-                raw[0] = "bdp core".into();
-                return client(raw);
+                core = Some(i);
+                continue;
             }
         }
         words.push(s.to_owned());
+    }
+    if let Some(index) = core {
+        raw.remove(index);
+        raw[0] = "bdp core".into();
+        if !matches!(words.first().map(String::as_str), Some("show" | "list")) {
+            return client(raw);
+        }
     }
     // Explicit root help must work even when the remembered service is down.
     // Bare bdp and reflected help still show the live catalog.
@@ -112,11 +119,12 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
     };
     if !surface && matches!(words.first().map(String::as_str), Some("show" | "list")) {
         if let Some(base) = discovery::remote_url(&target) {
-            if current::run(&base, &words, output.as_deref(), principal.is_some()).await? {
+            if current::run(&base, &words, output.as_deref(), principal.is_some(), core.is_some()).await? {
                 return Ok(None);
             }
         }
     }
+    if core.is_some() { return client(raw); }
     if surface && !target.starts_with("remote:") {
         let namespace = if reflected { "reflected" } else { "asdesired" };
         return Err(Refusal(format!("{namespace} requires an HTTP scope with reflection")).into());

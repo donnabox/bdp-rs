@@ -4,6 +4,8 @@ Client commands
   bdp connect URI        Remember a scope
   bdp connect            Display the saved target locally
   bdp connect --show     Show connection details
+  bdp core show ID       Require installed Show Call on current HTTP scopes
+  bdp core list          Require installed List Call on current HTTP scopes
   bdp core --help        Browse direct primitives
   bdp serve --help       Serve a local scope over HTTP
   bdp call --help        Invoke an operation by address

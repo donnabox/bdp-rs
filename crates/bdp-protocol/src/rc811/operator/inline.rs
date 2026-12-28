@@ -133,6 +133,7 @@ impl Operator {
                 .iter()
                 .map(|(id, row)| (id.clone(), row["id"].clone()))
                 .collect(),
+            package_path: None,
             inline_types: Some(types),
         })
     }

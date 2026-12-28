@@ -202,6 +202,11 @@ impl Operator {
                 if !ids.insert(id.clone()) {
                     return Err("duplicate descriptor".into());
                 }
+                if group == "operations" {
+                    if let Some(name) = &self.package_path {
+                        super::visible::check_path(row, name, self.address(name)? == id)?;
+                    }
+                }
                 let owner = &row["body"]["packageAuthority"];
                 if owner != model
                     && owner != core
