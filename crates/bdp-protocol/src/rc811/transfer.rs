@@ -80,7 +80,7 @@ pub fn current_lines(body: &[u8]) -> Result<Vec<&[u8]>, HttpResponse> {
 
 // A complete single-response file cannot also have a successor. Keep
 // unrelated links independent. Never follow a server-supplied URL here.
-fn final_links(field: &str) -> bool {
+pub(super) fn final_links(field: &str) -> bool {
     let mut rest = field.trim();
     loop {
         let Some((_, params)) = rest.strip_prefix('<').and_then(|s| s.split_once('>')) else {
