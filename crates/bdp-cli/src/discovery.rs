@@ -78,15 +78,15 @@ pub(super) fn remember(path: &Path, store: &str) -> Result<()> {
 }
 
 /// Do not guess display roles from descriptor bodies or render server prose.
-pub(super) fn index_table(bytes: &[u8]) -> Result<String> {
+pub(super) fn identity_table(bytes: &[u8]) -> Result<String> {
     let rows: Vec<serde_json::Value> = serde_json::from_slice(bytes)?;
     if rows.is_empty() {
         return Ok("No results.\n".into());
     }
     let mut text = String::from("ID\tType\tRevision\n");
     for row in rows {
-        let id = row["id"]["id"].as_str().context("missing descriptor ID")?;
-        let kind = row["type"].as_str().context("missing descriptor type")?;
+        let id = row["id"]["id"].as_str().context("missing resource ID")?;
+        let kind = row["type"].as_str().context("missing resource type")?;
         let rev = row["id"]["rev"].as_str().unwrap_or_default();
         text.push_str(&format!("{}\t{}\t{}\n", id.escape_debug(), kind.escape_debug(), rev.escape_debug()));
     }
@@ -99,8 +99,8 @@ mod tests {
     fn terminal_inventory_uses_only_returned_identity_and_escapes_controls() {
         let data = br#"[{"id":{"id":"a/b","rev":"p\u001b[2J"},"type":"Operation","body":{"title":"secret"}},
             {"id":{"id":"z"},"type":"Operation"}]"#;
-        let rendered = super::index_table(data).unwrap();
+        let rendered = super::identity_table(data).unwrap();
         assert_eq!(rendered, "ID\tType\tRevision\na/b\tOperation\tp\\u{1b}[2J\nz\tOperation\t\n");
-        assert_eq!(super::index_table(b"[]").unwrap(), "No results.\n");
+        assert_eq!(super::identity_table(b"[]").unwrap(), "No results.\n");
     }
 }

@@ -367,6 +367,21 @@ pub(super) async fn run(
             if select.is_some() && !selected.can_select_list() {
                 return Err(Refusal("List selection unavailable".into()).into());
             }
+            if !selected.installed_list()
+                && stdout().is_terminal()
+                && (supplied.is_none() || markdown)
+            {
+                let a = selected
+                    .terminal_population(include_system, limit, markdown)
+                    .await
+                    .map_err(anyhow::Error::msg)?;
+                if a.status != 200 {
+                    emit(a, false)?;
+                } else {
+                    write_bytes(super::discovery::identity_table(&a.bytes)?.as_bytes())?;
+                }
+                return Ok(true);
+            }
             let a = selected
                 .list_selected(include_system, limit, format, select)
                 .await
