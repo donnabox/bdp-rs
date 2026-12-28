@@ -17,6 +17,8 @@ enum Command {
         ids: Vec<String>,
         #[arg(long)]
         target: Option<String>,
+        #[command(flatten)]
+        projection: Projection,
     },
     /// Read the ordinary population, using installed Core List when visible.
     List {
@@ -25,6 +27,53 @@ enum Command {
         #[arg(long)]
         limit: Option<u64>,
     },
+}
+
+#[derive(clap::Args)]
+struct Projection {
+    /// A complete Core selector including explicit empty arrays.
+    #[arg(long,conflicts_with_all=["include","omit","expand"])]
+    select: Option<String>,
+    /// Include this JSON Pointer from the envelope (repeatable).
+    #[arg(long)]
+    include: Vec<String>,
+    /// Omit this JSON Pointer after inclusion (repeatable).
+    #[arg(long)]
+    omit: Vec<String>,
+    /// Expand one direct reference property (repeatable).
+    #[arg(long)]
+    expand: Vec<String>,
+}
+
+impl Projection {
+    fn parse(self) -> Result<Option<serde_json::Value>> {
+        use bdp_protocol::rc811::{binding::Failure, selector::Selector};
+        let raw = match self.select {
+            Some(raw) => raw,
+            None => {
+                let mut fields = serde_json::Map::new();
+                for (key, values) in [
+                    ("include", self.include),
+                    ("omit", self.omit),
+                    ("expand", self.expand),
+                ] {
+                    if !values.is_empty() {
+                        fields.insert(key.into(), values.into());
+                    }
+                }
+                if fields.is_empty() {
+                    return Ok(None);
+                }
+                serde_json::Value::Object(fields).to_string()
+            }
+        };
+        // Unsupported is the local provider's expansion restriction. The
+        // selected remote binding has its own independent expansion offer.
+        match Selector::parse(&raw) {
+            Ok(_) | Err(Failure::Unsupported) => Ok(Some(serde_json::from_str(&raw)?)),
+            _ => Err(Refusal("invalid Show selector".into()).into()),
+        }
+    }
 }
 
 fn reference(s: String) -> Result<(String, Option<String>)> {
@@ -102,7 +151,19 @@ pub(super) async fn run(
     }
     let markdown = format == "markdown";
     match cmd {
-        Command::Show { ids, target } => {
+        Command::Show {
+            ids,
+            target,
+            projection,
+        } => {
+            let select = projection.parse()?;
+            if select
+                .as_ref()
+                .is_some_and(|s| s["expand"].as_array().is_some_and(|v| !v.is_empty()))
+                && !selected.can_expand_show()
+            {
+                return Err(Refusal("Show expansion is not offered".into()).into());
+            }
             let refs = ids
                 .into_iter()
                 .chain(target)
@@ -114,7 +175,7 @@ pub(super) async fn run(
             let mut missing = None;
             for (id, pin) in refs {
                 let a = selected
-                    .show(id, pin, markdown)
+                    .show_selected(id, pin, markdown, select.as_ref())
                     .await
                     .map_err(anyhow::Error::msg)?;
                 let miss = matches!(a.status, 404 | 410);

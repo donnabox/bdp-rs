@@ -21,6 +21,7 @@ struct File {
     type_refs: Vec<Value>,
 }
 
+#[derive(Clone)]
 pub struct Operator {
     scope: String,
     core: String,

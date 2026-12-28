@@ -94,6 +94,15 @@ async fn ordinary_discovery() {
                 assert_eq!(req.query["includeSystem"], "true");
                 assert_eq!(req.query["limit"], "2");
                 json!([])
+            } else if mode == "route-select" && path.ends_with("/a") {
+                assert_eq!(req.query.len(), 1);
+                assert_eq!(
+                    serde_json::from_str::<Value>(&req.query["select"]).unwrap(),
+                    json!({
+                        "include":["/body/a %40+b","/body/~0~1"],"omit":["/metadata"]
+                    })
+                );
+                json!({"id":{"id":"a"},"type":"Note"})
             } else if mode == "route-good" && path.ends_with("/a") {
                 json!({"id":{"id":"a"},"type":"Note","body":false})
             } else if path.ends_with("/-/types") || path.ends_with("/-/operations") {
@@ -263,6 +272,36 @@ async fn ordinary_discovery() {
         }
         let mut discovery = pair(mount);
         discovery.push(format!("{mount}-/operations"));
+        let mut one = discovery.clone();
+        one.push(format!("{mount}a"));
+        let value = check(
+            "route-select",
+            &[
+                "show",
+                "a",
+                "--include",
+                "/body/a %40+b",
+                "--include",
+                "/body/~0~1",
+                "--omit",
+                "/metadata",
+            ],
+            None,
+            0,
+            one,
+        );
+        assert_eq!(
+            serde_json::from_slice::<Value>(&value).unwrap(),
+            json!({"id":{"id":"a"},"type":"Note"})
+        );
+        for args in [
+            &["show", "a", "--expand", "owner"][..],
+            &["show", "a", "--select", "{}", "--include", "/body"],
+            &["list", "--include", "/body"],
+            &["show", "a", "--omit", "/a~2"],
+        ] {
+            check("route-good", args, None, 1, discovery.clone());
+        }
         for args in [
             &["show", "a"][..],
             &["list", "--limit", "2", "--include-system"],
