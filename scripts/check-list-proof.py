@@ -384,13 +384,24 @@ for mount in ('/', '/v-bdp/'):
                 ('sse', 'text/event-stream', b'', 0),
                 ('sse', 'text/event-stream', b'data: ' + row + b'\n', 5),
             ]:
+                for args in [('core', 'list', '--output-format', fmt),
+                             ('--output-format', fmt, 'call', member),
+                             ('call', member, '--output-format', fmt)]:
+                    gets.clear()
+                    posts.clear()
+                    result = run(*args)
+                    print(mount, case, args, len(payload), result.returncode, flush=True)
+                    assert result.returncode == code, result.stderr
+                    assert posts == [(mount + member + '/-/call', tuple(gets))]
+                    assert gets[:8] == prefix + [types, ops]
+                    assert Counter(gets[8:]) == Counter(list(family) + list(map(point, family)))
+                    assert result.stdout == (b'' if code else payload + (b'\n' if fmt == 'page' else b''))
+            for fmt in ('page', 'jsonl', 'sse'):
                 gets.clear()
                 posts.clear()
-                result = run('core', 'list', '--output-format', fmt)
-                print(mount, case, fmt, len(payload), result.returncode, flush=True)
-                assert result.returncode == code, result.stderr
-                assert posts == [(mount + member + '/-/call', tuple(gets))]
-                assert result.stdout == (b'' if code else payload + (b'\n' if fmt == 'page' else b''))
+                result = run('call', core['members']['show']['id'], '--arg-json',
+                             'target={"id":"a"}', '--output-format', fmt)
+                assert result.returncode == 1 and not result.stdout and not posts and not requested('a')
             for argv in [('list', '--output-format', 'bad'), ('show', 'a', '--output-format', 'sse')]:
                 gets.clear()
                 posts.clear()
