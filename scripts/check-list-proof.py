@@ -222,7 +222,7 @@ for mount in ('/', '/v-bdp/'):
                 show = case == 'core-show' or case.startswith('show-')
                 result = run('core', 'show', 'a@r') if show else run('core', 'list')
                 print(mount, case, result.returncode, len(gets), len(posts), flush=True)
-                assert 'a' not in gets and '-/list' not in gets and not requested('untrusted')
+                assert not requested('a') and '-/list' not in gets and not requested('untrusted')
                 if case.startswith('core-'):
                     assert result.returncode == 0, result.stderr
                     address = core['members']['show']['id'] if show else member
@@ -304,7 +304,7 @@ for mount in ('/', '/v-bdp/'):
             gets.clear()
             posts.clear()
             result = run('show', 'a', *who)
-            assert result.returncode == 1 and not result.stdout and not posts and 'a' not in gets
+            assert result.returncode == 1 and not result.stdout and not posts and not requested('a')
             caps['replyMetadata'] = [dict(name='Result', type=scalar, required=True)]
             for case, argv, code in [
                 ('get-show', meta + ['show', 'a'], 0),
@@ -386,7 +386,7 @@ for mount in ('/', '/v-bdp/'):
                 gets.clear()
                 posts.clear()
                 result = run(*argv)
-                assert result.returncode == 1 and not result.stdout and not posts and 'a' not in gets
+                assert result.returncode == 1 and not result.stdout and not posts and not requested('a')
         finally:
             server.shutdown()
             worker.join()
