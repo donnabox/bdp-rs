@@ -112,6 +112,9 @@ def exercise(root):
                         out = sp.check_output([BDP, *command], env=env, timeout=10)
                         if command[0] in ('types', 'operations', 'list'):
                             assert json.loads(out) == []
+                    page = sp.check_output([BDP, '--output-format', 'page', 'list'], env=env, timeout=10)
+                    assert json.loads(page) == {'items': []}
+                    assert sp.check_output([BDP, 'list', '--output-format', 'jsonl'], env=env, timeout=10) == b''
                     absent = sp.run([BDP, 'show', 'absent'], env=env, timeout=10, capture_output=True)
                     assert absent.returncode == 4 and json.loads(absent.stdout)['code'] == 'resource-not-found'
         finally:

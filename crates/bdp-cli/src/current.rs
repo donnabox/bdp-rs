@@ -226,8 +226,10 @@ pub(super) async fn run(
             "json"
         },
     );
-    if matches!(cmd, Command::List { .. }) && selected.installed_list() {
-        if !matches!(format, "json" | "markdown" | "page" | "jsonl" | "sse") {
+    if matches!(cmd, Command::List { .. }) {
+        if !matches!(format, "json" | "markdown" | "page" | "jsonl")
+            && !(format == "sse" && selected.installed_list())
+        {
             return Err(Refusal("invalid List output format".into()).into());
         }
     } else if !matches!(cmd, Command::Export { .. }) && !matches!(format, "json" | "markdown") {

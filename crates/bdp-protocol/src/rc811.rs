@@ -343,7 +343,15 @@ impl JournalScope {
             Some(sink) => Read::Follow(checkpoint, sink),
             None => Read::Changes(checkpoint),
         };
-        execute(self.base, self.http, self.caps, read, false, self.fields).await
+        execute(
+            self.base,
+            self.http,
+            self.caps,
+            read,
+            ReadMedia::Json,
+            self.fields,
+        )
+        .await
     }
 }
 
@@ -520,7 +528,29 @@ async fn read_as(scope: &str, read: Read, markdown: bool) -> Result<Answer, Stri
     if matches!(read, Read::Scope) {
         return scope_pair(&root, &caps);
     }
-    execute(base, http, doc, read, markdown, Default::default()).await
+    execute(
+        base,
+        http,
+        doc,
+        read,
+        ReadMedia::whole(markdown),
+        Default::default(),
+    )
+    .await
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum ReadMedia {
+    Json,
+    Markdown,
+    Page,
+    Lines,
+}
+
+impl ReadMedia {
+    fn whole(markdown: bool) -> Self {
+        if markdown { Self::Markdown } else { Self::Json }
+    }
 }
 
 // User headers are specific to the selected resource. Never put them on
@@ -530,15 +560,13 @@ async fn target_get(
     url: Url,
     caps: &Value,
     fields: reqwest::header::HeaderMap,
-    page: bool,
-    markdown: bool,
+    media: ReadMedia,
 ) -> Result<Answer, String> {
-    let accept = if markdown {
-        "text/markdown"
-    } else if page {
-        PAGE
-    } else {
-        JSON
+    let accept = match media {
+        ReadMedia::Markdown => "text/markdown",
+        ReadMedia::Page => PAGE,
+        ReadMedia::Json => JSON,
+        ReadMedia::Lines => "application/jsonl",
     };
     let response = http
         .get(url)
@@ -551,10 +579,23 @@ async fn target_get(
     if response.status() == 200 {
         metadata::reply(caps, response.headers())?;
     }
-    if markdown {
-        markdown::receive(response).await
-    } else {
-        checked(response, page).await
+    match media {
+        ReadMedia::Markdown => markdown::receive(response).await,
+        ReadMedia::Lines if response.status() == 200 => {
+            finite_headers(&response)?;
+            for field in response.headers().get_all("link") {
+                if !field.to_str().is_ok_and(transfer::final_links) {
+                    return Err("unexpected JSONL List continuation".into());
+                }
+            }
+            Ok(Answer {
+                status: 200,
+                bytes: response.bytes().await.map_err(|e| e.to_string())?.to_vec(),
+                terminal_fault: None,
+                links: vec![],
+            })
+        }
+        _ => checked(response, media == ReadMedia::Page).await,
     }
 }
 
@@ -563,7 +604,7 @@ async fn execute(
     http: reqwest::Client,
     doc: Value,
     read: Read,
-    markdown: bool,
+    media: ReadMedia,
     fields: reqwest::header::HeaderMap,
 ) -> Result<Answer, String> {
     let (url, page) = match &read {
@@ -630,12 +671,30 @@ async fn execute(
     if let Read::Revisions(id) = &read {
         return history(&http, &base, url, id, &doc, fields).await;
     }
-    let page = page || (markdown && matches!(read, Read::List { .. }));
-    let answer = target_get(&http, url, &doc, fields, page, markdown).await?;
+    let media = if page && media == ReadMedia::Json {
+        ReadMedia::Page
+    } else {
+        media
+    };
+    let markdown = media == ReadMedia::Markdown;
+    let page = media == ReadMedia::Page || (markdown && matches!(read, Read::List { .. }));
+    let answer = target_get(&http, url, &doc, fields, media).await?;
     if answer.status == 200 {
         let value = if markdown {
             markdown::value(&answer.bytes, !page)?
+        } else if media == ReadMedia::Lines {
+            let mut rows = Vec::new();
+            for line in answer.bytes.split_inclusive(|b| *b == b'\n') {
+                if !line.ends_with(b"\n") || !crate::server::operation::unique_names(line) {
+                    return Err("incomplete or ambiguous List row".into());
+                }
+                rows.push(serde_json::from_slice(line).map_err(|e| e.to_string())?);
+            }
+            Value::Array(rows)
         } else {
+            if media == ReadMedia::Page && !crate::server::operation::unique_names(&answer.bytes) {
+                return Err("ambiguous List page".into());
+            }
             answer.json()?
         };
         let valid = |v: &Value| whole(&base, &doc, v);
@@ -748,7 +807,7 @@ async fn history(
         if !seen.insert(url.clone()) {
             return Err("cyclic history link".into());
         }
-        let answer = target_get(http, url.clone(), caps, fields.clone(), false, false).await?;
+        let answer = target_get(http, url.clone(), caps, fields.clone(), ReadMedia::Json).await?;
         if answer.status != 200 {
             return Ok(answer);
         }
