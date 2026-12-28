@@ -166,15 +166,20 @@ impl Metadata {
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
-    pub(super) fn post(&self, caps: &Value, principal: Option<&str>) -> Result<Post, String> {
-        let mut headers = self.fields(caps)?;
-        headers.remove("bdp-request-metadata");
+    pub(super) fn target(&self, caps: &Value) -> Result<HeaderMap, String> {
+        let headers = self.fields(caps)?;
         for d in caps["requestMetadata"].as_array().into_iter().flatten() {
             let name = d["name"].as_str().ok_or("invalid metadata declaration")?;
             if d["required"] == true && d.get("default").is_none() && !self.0.contains_key(name) {
                 return Err(format!("missing required request metadata {name}"));
             }
         }
+        Ok(headers)
+    }
+
+    pub(super) fn post(&self, caps: &Value, principal: Option<&str>) -> Result<Post, String> {
+        let mut headers = self.target(caps)?;
+        headers.remove("bdp-request-metadata");
         let mut suffix = String::new();
         if !self.is_empty() {
             let values = serde_json::to_string(&self.0).map_err(|_| "invalid request metadata")?;

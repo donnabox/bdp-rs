@@ -190,6 +190,7 @@ pub enum Route<T = Selected> {
 }
 
 pub struct Selected {
+    fields: reqwest::header::HeaderMap,
     post: metadata::Post,
     base: Url,
     caps: Value,
@@ -339,6 +340,7 @@ impl Route {
             }
         };
         Ok(Self::Current(Box::new(Selected {
+            fields: Default::default(),
             post: Default::default(),
             base: endpoint(scope)?.0,
             caps,
@@ -370,6 +372,13 @@ impl Selected {
                 "create" | "update" | "delete" | "list" => true,
                 _ => false,
             });
+        if !post && matches!(self.name.as_str(), "show" | "list") {
+            if principal.is_some() {
+                return Err("principal requires POST Call".into());
+            }
+            self.fields = values.target(&self.caps)?;
+            return Ok(());
+        }
         if !post {
             return if values.is_empty() && principal.is_none() {
                 Ok(())
@@ -400,7 +409,7 @@ impl Selected {
             (None, Backup::Import(upload)) => Read::Import(upload),
         };
         let (base, http) = endpoint(self.base.as_str())?;
-        execute(base, http, self.caps, read, false).await
+        execute(base, http, self.caps, read, false, Default::default()).await
     }
 
     /// Commit or preview a verified installed mutation exactly once.
@@ -438,7 +447,7 @@ impl Selected {
         select: Option<&Value>,
     ) -> Result<Answer, String> {
         use crate::rc811::{
-            binding::Member, call::Plan, get, id_path, markdown as md, settlement::Expected,
+            binding::Member, call::Plan, id_path, markdown as md, settlement::Expected, target_get,
         };
         if let Some(map) = self.installed.as_ref().filter(|m| m.package_path.is_some()) {
             if self.name != "show" || revision.is_some() && !self.supports_pins() {
@@ -493,11 +502,8 @@ impl Selected {
             query.push_str(&encode(&pin));
         }
         url.set_query(Some(&query));
-        let answer = if markdown {
-            md::get(&http, url).await?
-        } else {
-            get(&http, url, false).await?
-        };
+        let answer =
+            target_get(&http, url, &self.caps, self.fields.clone(), false, markdown).await?;
         if answer.status == 200 {
             if !markdown && !unique_names(&answer.bytes) {
                 return Err("ambiguous Show response".into());
@@ -549,6 +555,7 @@ impl Selected {
             self.caps.clone(),
             Read::Show { id, revision },
             markdown,
+            self.fields.clone(),
         )
         .await
     }
@@ -593,6 +600,7 @@ impl Selected {
                 page_size: None,
             },
             format == "markdown",
+            self.fields,
         )
         .await
     }
