@@ -63,6 +63,9 @@ class Fixture(BaseHTTPRequestHandler):
         if self.command == 'POST' and case == 'receipt':
             for value in fields:
                 self.send_header('BDP-Meta-Result', value)
+        elif self.command == 'GET' and 'replyMetadata' in caps and case == 'proof' and len(gets) == stop:
+            for value in headers:
+                self.send_header('BDP-Meta-Result', value)
         elif 'replyMetadata' in caps and not (case == 'get-missing' and self.path == mount + 'a'):
             self.send_header('BDP-Meta-Result', '1' if case == 'get-wrong' and self.path == mount + 'a' else 'true')
             if case == 'get-repeated' and self.path == mount + 'a':
@@ -164,6 +167,9 @@ class Fixture(BaseHTTPRequestHandler):
             assert self.rfile.read(int(self.headers['Content-Length'])) == backup
             return self.answer(dict(conflicts=[], created=0, imported=6, skipped=0, unchanged=6, updated=0))
         request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        if case == 'proof':
+            return self.answer(dict(callId='one', cause='one', metadata={'Result': False},
+                                    outcome=dict(kind='success', value=[])))
         if case == 'receipt':
             assert request == dict(arguments={}, outputFormat=fmt)
             return self.answer(payload, mime, status)
@@ -379,8 +385,23 @@ for mount in ('/', '/v-bdp/'):
             del caps['requestMetadata']
             row = b'{"id":{"id":"a","rev":"r"},"type":"Note","body":false}'
             page = b'{"items":[' + row + b']}'
-            case = 'receipt'
+            # Package and definition listing, final index checks and both
+            # point walks must stop as soon as required evidence is invalid.
+            case = 'proof'
             caps['replyMetadata'] = [dict(name='Result', type=scalar, required=True)]
+            for argv, stop, headers in [
+                (['list'], 5, []), (['list'], 6, ['0']),
+                (['list'], 7, ['false', 'true']), (['list'], 8, []),
+                (['list'], 9, ['0']), (['list'], 60, []),
+                (['show', 'a'], 7, []), (['show', 'a'], 58, ['true', 'true']),
+            ]:
+                gets.clear()
+                posts.clear()
+                result = run(*argv)
+                print(mount, case, argv, stop, result.returncode, len(gets), len(posts), flush=True)
+                assert result.returncode == 5 and not result.stdout and not posts
+                assert len(gets) == stop and not requested('a')
+            case = 'receipt'
             problem = dict(type='urn:example:bad', status=400, code='invalid-parameter', title='bad', retry='never')
             for fields, code in [([], 5), (['1'], 5), (['false', 'true'], 5), (['false'], 0)]:
                 fmt, mime, payload, status = 'page', 'application/json;bdp=page', page, 200

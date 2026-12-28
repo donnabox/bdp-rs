@@ -337,7 +337,7 @@ impl Backup {
         if let Catalog::Operator(map) = catalog {
             map.check_backup(name)?;
         }
-        if let Some(stop) = catalog.inventory(http, base, false).await? {
+        if let Some(stop) = catalog.inventory(http, base, caps, false).await? {
             return Ok(stop);
         }
         match self {

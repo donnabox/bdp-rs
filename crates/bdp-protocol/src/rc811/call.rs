@@ -2,8 +2,8 @@
 //! Never infer authority from a path or fall back to a different operation.
 use super::operator::Operator;
 use super::{
-    Answer, JSON, VERSION, binding::Member, catalog::leaf::Installation, get, id_path, request,
-    settlement::Expected,
+    Answer, JSON, VERSION, binding::Member, catalog::leaf::Installation, id_path, proof_get,
+    request, settlement::Expected,
 };
 use crate::server::operation::unique_names;
 use reqwest::Client;
@@ -190,10 +190,10 @@ impl Plan {
         caps: &Value,
     ) -> Result<Option<Answer>, String> {
         match &self.catalog {
-            Catalog::Fixed(_) => self.catalog.inventory(http, base, true).await,
+            Catalog::Fixed(_) => self.catalog.inventory(http, base, caps, true).await,
             Catalog::Operator(c) => {
                 c.admit(base, caps, self.member, &self.address, &self.arguments)?;
-                c.inventory(http, base, !self.require_complete_inventory)
+                c.inventory(http, base, caps, !self.require_complete_inventory)
                     .await
             }
         }
@@ -205,17 +205,18 @@ impl Catalog {
         &self,
         http: &Client,
         base: &Url,
+        caps: &Value,
         calling: bool,
     ) -> Result<Option<Answer>, String> {
         let points = match self {
             Self::Fixed(c) => c.points(),
-            Self::Operator(c) => return c.inventory(http, base, calling).await,
+            Self::Operator(c) => return c.inventory(http, base, caps, calling).await,
         };
         // Core Invoke describes a binding. Calling a target never requires
         // separate visibility of Invoke, even at a relocated address.
         let invoke = points["sys/packages/core"]["body"]["members"]["invoke"]["id"].as_str();
         for index in ["types", "operations"] {
-            let answer = get(http, base.join(&format!("-/{index}")).unwrap(), false).await?;
+            let answer = proof_get(http, base.join(&format!("-/{index}")).unwrap(), caps).await?;
             if answer.status != 200 {
                 return Ok(Some(answer));
             }
@@ -263,7 +264,7 @@ impl Catalog {
                             .ok_or("missing installation pin")?,
                     );
                 }
-                let answer = get(http, url.clone(), false).await?;
+                let answer = proof_get(http, url.clone(), caps).await?;
                 if answer.status != 200 {
                     return Ok(Some(answer));
                 }

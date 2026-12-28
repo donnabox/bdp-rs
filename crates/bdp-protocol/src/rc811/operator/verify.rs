@@ -7,7 +7,7 @@ use crate::rc811::{
         digest,
         protected::{Context, matches_record},
     },
-    get,
+    proof_get,
 };
 use reqwest::Client;
 use url::Url;
@@ -182,6 +182,7 @@ impl Operator {
         &self,
         http: &Client,
         base: &Url,
+        caps: &Value,
         calling: bool,
     ) -> Result<Option<Answer>, String> {
         if self.scope != base.as_str() {
@@ -192,7 +193,7 @@ impl Operator {
         let core = &self.points[&self.core]["body"]["packageAuthority"];
         let mut ids = BTreeSet::new();
         for group in ["types", "operations"] {
-            let reply = get(http, base.join(&format!("-/{group}")).unwrap(), false).await?;
+            let reply = proof_get(http, base.join(&format!("-/{group}")).unwrap(), caps).await?;
             if reply.status != 200 {
                 return Ok(Some(reply));
             }
@@ -240,7 +241,7 @@ impl Operator {
         {
             return Err("incomplete inventory".into());
         }
-        self.verify_points(http, base, &inventory, invoke.as_ref())
+        self.verify_points(http, base, caps, &inventory, invoke.as_ref())
             .await
     }
 
@@ -248,6 +249,7 @@ impl Operator {
         &self,
         http: &Client,
         base: &Url,
+        caps: &Value,
         inventory: &BTreeMap<String, Value>,
         skip: Option<&String>,
     ) -> Result<Option<Answer>, String> {
@@ -269,7 +271,7 @@ impl Operator {
                     };
                     url.set_query(Some(&format!("revision={}", crate::http::pct_encode(pin))));
                 }
-                let reply = get(http, url.clone(), false).await?;
+                let reply = proof_get(http, url.clone(), caps).await?;
                 if reply.status != 200 {
                     return Ok(Some(reply));
                 }
