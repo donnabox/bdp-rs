@@ -11,6 +11,8 @@ pub mod create;
 mod index;
 pub use index::{Index, IndexMedia};
 mod markdown;
+mod front;
+pub use front::markdown_parts;
 mod metadata;
 pub use metadata::Metadata;
 mod named;
@@ -179,7 +181,7 @@ pub async fn read(scope: &str, read: Read) -> Result<Answer, String> {
     read_as(scope, read, false).await
 }
 
-/// Select the bounded JSON-front-matter presentation of the local profile.
+/// Select the bounded Markdown presentation of the local profile.
 pub async fn read_markdown(scope: &str, read: Read) -> Result<Answer, String> {
     if !matches!(
         read,

@@ -11,11 +11,9 @@ pub(crate) fn emit_list(answer: Answer, markdown: bool) -> Result<()> {
         && answer.status == 200
         && answer.bytes.starts_with(b"---\n")
     {
-        let front = std::str::from_utf8(&answer.bytes[4..])?
-            .split_once("\n---\n")
-            .context("invalid List front matter")?
-            .0;
-        write_bytes(table(front)?.as_bytes())
+        let (front, _) = bdp_protocol::rc811::markdown_parts(std::str::from_utf8(&answer.bytes)?)
+            .map_err(anyhow::Error::msg)?;
+        write_bytes(table(&front)?.as_bytes())
     } else {
         // Includes early JSON cancellation and fault envelopes.
         emit(answer, markdown)

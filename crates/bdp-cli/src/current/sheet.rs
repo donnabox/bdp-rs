@@ -32,11 +32,8 @@ fn field(out: &mut String, group: &str, key: &str, raw: &RawValue) -> Result<()>
 }
 
 fn sheet(source: &str) -> Result<String> {
-    let (front, prose) = source
-        .strip_prefix("---\n")
-        .and_then(|s| s.split_once("\n---\n"))
-        .context("missing front matter")?;
-    let mut body: Fields = serde_json::from_str(front)?;
+    let (front, prose) = bdp_protocol::rc811::markdown_parts(source).map_err(anyhow::Error::msg)?;
+    let mut body: Fields = serde_json::from_str(&front)?;
     let mut envelope: Fields =
         serde_json::from_str(body.remove("$bdp").context("missing envelope")?.get())?;
     let id: Fields = serde_json::from_str(envelope.remove("id").context("missing ID")?.get())?;
@@ -84,6 +81,13 @@ fn sheet(source: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::sheet;
+
+    #[test]
+    fn yaml_sheet_keeps_exact_tokens() {
+        let view = sheet("---\n$bdp: {id: {id: a, rev: r}}\ntype: Note\nn: 900719925474099312345\nlabel: no\n---\n").unwrap();
+        assert!(view.contains("body.n: 900719925474099312345\n"));
+        assert!(view.contains("body.label: \"no\"\n"));
+    }
 
     #[test]
     fn only_returned_properties_and_literal_text() {

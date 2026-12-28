@@ -1,7 +1,6 @@
-//! Local JSON-compatible front matter. Validate structured identity and
+//! Protocol front matter. Validate structured identity and
 //! bounds without reserializing the displayed bytes or interpreting links.
 use super::{Answer, VERSION, Value, checked};
-use crate::server::operation::unique_names;
 
 pub(super) async fn receive(response: reqwest::Response) -> Result<Answer, String> {
     if response.status() != 200 {
@@ -30,18 +29,6 @@ pub(super) async fn receive(response: reqwest::Response) -> Result<Answer, Strin
     })
 }
 
-fn front_matter(bytes: &[u8]) -> Result<(&str, &str), String> {
-    let (front, prose) = std::str::from_utf8(bytes)
-        .ok()
-        .and_then(|s| s.strip_prefix("---\n"))
-        .and_then(|s| s.split_once("\n---\n"))
-        .ok_or("invalid Markdown framing")?;
-    if !unique_names(front.as_bytes()) {
-        return Err("duplicate Markdown field".into());
-    }
-    Ok((front, prose))
-}
-
 // After validating a Page, carry the original row tokens across windows.
 // Parsing through Value would round numbers wider than a machine word.
 pub(super) fn page_rows(bytes: &[u8]) -> Result<Vec<Box<serde_json::value::RawValue>>, String> {
@@ -49,15 +36,17 @@ pub(super) fn page_rows(bytes: &[u8]) -> Result<Vec<Box<serde_json::value::RawVa
     struct Page {
         items: Vec<Box<serde_json::value::RawValue>>,
     }
-    let (front, _) = front_matter(bytes)?;
-    Ok(serde_json::from_str::<Page>(front)
+    let (front, _) =
+        super::markdown_parts(std::str::from_utf8(bytes).map_err(|_| "invalid UTF-8")?)?;
+    Ok(serde_json::from_str::<Page>(&front)
         .map_err(|_| "invalid Page rows")?
         .items)
 }
 
 pub(super) fn value(bytes: &[u8], show: bool) -> Result<Value, String> {
-    let (front, prose) = front_matter(bytes)?;
-    let doc: Value = serde_json::from_str(front).map_err(|_| "expected local JSON front matter")?;
+    let (front, prose) =
+        super::markdown_parts(std::str::from_utf8(bytes).map_err(|_| "invalid UTF-8")?)?;
+    let doc: Value = serde_json::from_str(&front).map_err(|_| "invalid decoded Markdown")?;
     if !show {
         return Ok(doc);
     }
@@ -190,4 +179,20 @@ fn page_rows_keep_nested_tokens_and_ignore_prose() {
     let rows = page_rows(page.as_bytes()).unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].get(), item);
+}
+
+#[cfg(test)]
+mod yaml_reader {
+    use super::*;
+    #[test]
+    fn block_and_flow_page_tokens() {
+        for input in [
+            "items:\n  - {id: {id: a}, n: 007, flag: no}",
+            "{items: [{id: {id: a}, n: 007, flag: no}]}",
+        ] {
+            let bytes = format!("---\n{input}\n---\n");
+            let rows = page_rows(bytes.as_bytes()).unwrap();
+            assert_eq!(rows[0].get(), r#"{"id":{"id":"a"},"n":7,"flag":"no"}"#);
+        }
+    }
 }
