@@ -202,9 +202,12 @@ impl Route {
         Self::choose(scope, name, false).await
     }
 
-    /// Explicit package commands require a visible installed command and Call.
+    /// Explicit commands require a visible package binding. Transfers use their own capabilities.
     pub async fn package(scope: &str, name: &str) -> Result<Self, String> {
-        if !matches!(name, "show" | "list" | "create" | "update" | "delete") {
+        if !matches!(
+            name,
+            "show" | "list" | "create" | "update" | "delete" | "export" | "import"
+        ) {
             return Err("unsupported package command".into());
         }
         Self::choose(scope, name, true).await
@@ -218,7 +221,11 @@ impl Route {
             Discovery::Answer(a) => a.json()?,
         };
         let caps = pair["capabilities"].take();
-        let points = if matches!(name, "list" | "create" | "update" | "delete") || package {
+        let points = if matches!(
+            name,
+            "list" | "create" | "update" | "delete" | "export" | "import"
+        ) || package
+        {
             Points::AtDispatch
         } else {
             Points::Now
@@ -232,7 +239,9 @@ impl Route {
             Selection::Legacy => return Err("scope changed during discovery".into()),
             Selection::Installed(mut map) => {
                 if package {
-                    if !caps["intrinsics"]["call"].is_object() {
+                    if !matches!(name, "export" | "import")
+                        && !caps["intrinsics"]["call"].is_object()
+                    {
                         return Err("Call unavailable".into());
                     }
                     map.package_path = Some(name.into());
@@ -253,6 +262,28 @@ impl Route {
 }
 
 impl Selected {
+    /// The installed member constrains the specialized endpoint. It is never
+    /// invoked as a Call, even when both capabilities are present.
+    pub async fn backup(self, plan: transfer::Backup) -> Result<Answer, String> {
+        use crate::rc811::{Read, call::Catalog, execute, transfer::Backup};
+        let verb = match &plan {
+            Backup::Export { .. } => "export",
+            Backup::Import(_) => "import",
+        };
+        if self.name != verb {
+            return Err("wrong backup binding".into());
+        }
+        let read = match (self.installed, plan) {
+            (Some(map), plan) => Read::Backup(Catalog::Operator(map), plan),
+            (None, Backup::Export { explicit }) => Read::Export {
+                history: explicit.then_some(false),
+            },
+            (None, Backup::Import(upload)) => Read::Import(upload),
+        };
+        let (base, http) = endpoint(self.base.as_str())?;
+        execute(base, http, self.caps, read, false).await
+    }
+
     /// Commit or preview a verified installed mutation exactly once.
     /// The caller supplies raw JSON so predicate operands retain precision.
     pub async fn write(self, raw: &str, format: &str) -> Result<Answer, String> {

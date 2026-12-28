@@ -4,7 +4,7 @@ pub(super) mod history;
 use super::{Faulted, Result, write_bytes};
 use bdp_cli::project::Refusal;
 use bdp_protocol::{
-    rc811::{Answer, operator::Route},
+    rc811::{Answer, operator::Route, transfer::Backup, upload::Upload},
     route::rc8::name_segment,
 };
 use clap::Parser;
@@ -13,6 +13,20 @@ use std::io::{IsTerminal, stdout};
 #[derive(Parser)]
 #[command(name = "bdp")]
 enum Command {
+    /// Write the current backup to stdout as JSON Lines.
+    Export {
+        #[arg(long, num_args=0..=1, require_equals=true, default_missing_value="true")]
+        history: Option<bool>,
+    },
+    /// Submit one complete current backup, preserving its original bytes.
+    Import {
+        #[arg(long)]
+        file: std::path::PathBuf,
+        #[arg(long, value_parser=["fail", "skip", "replace"])]
+        conflict: Option<String>,
+        #[arg(long, num_args=0..=1, require_equals=true, default_missing_value="true")]
+        dry_run: Option<bool>,
+    },
     /// Read one or more local IDs, optionally pinned as id@revision.
     Show {
         #[arg(required_unless_present = "target", conflicts_with = "target")]
@@ -197,6 +211,7 @@ pub(super) async fn run(
             return Ok(true);
         }
     };
+    let supplied = format;
     let format = format.unwrap_or(
         if stdout().is_terminal() && matches!(&cmd, Command::Show { .. }) {
             "markdown"
@@ -204,11 +219,50 @@ pub(super) async fn run(
             "json"
         },
     );
-    if !matches!(format, "json" | "markdown") {
+    if !matches!(cmd, Command::Export { .. }) && !matches!(format, "json" | "markdown") {
         return Err(Refusal("expected json or markdown".into()).into());
     }
     let markdown = format == "markdown";
     match cmd {
+        Command::Export { history } => {
+            if history == Some(true) || !matches!(supplied, None | Some("jsonl")) {
+                return Err(Refusal("expected current JSONL export".into()).into());
+            }
+            let plan = Backup::Export {
+                explicit: history.is_some(),
+            };
+            emit(
+                selected.backup(plan).await.map_err(anyhow::Error::msg)?,
+                false,
+            )?;
+            return Ok(true);
+        }
+        Command::Import {
+            file,
+            conflict,
+            dry_run,
+        } => {
+            if format != "json" {
+                return Err(Refusal("expected JSON import report".into()).into());
+            }
+            let bytes = if file.as_os_str() == "-" {
+                use std::io::Read;
+                let mut bytes = Vec::new();
+                std::io::stdin().lock().read_to_end(&mut bytes)?;
+                bytes
+            } else {
+                std::fs::read(file)?
+            };
+            let upload = Upload::new(bytes, conflict, dry_run).map_err(anyhow::Error::msg)?;
+            emit(
+                selected
+                    .backup(Backup::Import(upload))
+                    .await
+                    .map_err(anyhow::Error::msg)?,
+                false,
+            )?;
+            return Ok(true);
+        }
         Command::Show {
             ids,
             target,
