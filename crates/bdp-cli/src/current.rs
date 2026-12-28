@@ -20,6 +20,17 @@ enum Command {
         #[command(flatten)]
         projection: Projection,
     },
+    /// Preview retirement through installed Core. Only --dry-run=false commits.
+    Delete {
+        #[command(flatten)]
+        guard: Guard,
+        #[arg(long)]
+        if_affected: Option<String>,
+        #[arg(long, num_args=0..=1, require_equals=true, default_missing_value="true")]
+        cascade: Option<bool>,
+        #[arg(long, num_args=0..=1, require_equals=true, default_missing_value="true")]
+        dry_run: Option<bool>,
+    },
     /// Read the ordinary population, using installed Core List when visible.
     List {
         #[arg(long)]
@@ -27,6 +38,44 @@ enum Command {
         #[arg(long)]
         limit: Option<u64>,
     },
+}
+
+#[derive(clap::Args)]
+struct Guard {
+    #[arg(required_unless_present = "target", conflicts_with = "target")]
+    id: Option<String>,
+    #[arg(long)]
+    target: Option<String>,
+    #[arg(long)]
+    if_revision: Option<String>,
+    /// Supply the complete Core Filter as JSON.
+    #[arg(long)]
+    precondition: Option<String>,
+}
+
+impl Guard {
+    fn fields(self) -> Result<Vec<String>> {
+        let (id, pin) = reference(
+            self.id
+                .or(self.target)
+                .ok_or_else(|| Refusal("missing target".into()))?,
+        )?;
+        if pin.is_some() || self.if_revision.as_deref() == Some("") {
+            return Err(
+                Refusal("use an unpinned target and a nonempty --if-revision".into()).into(),
+            );
+        }
+        let mut fields = vec![format!(r#""target":{}"#, serde_json::json!({"id":id}))];
+        if let Some(rev) = self.if_revision {
+            fields.push(format!(r#""ifRevision":{}"#, serde_json::to_string(&rev)?));
+        }
+        if let Some(raw) = self.precondition {
+            serde_json::from_str::<&serde_json::value::RawValue>(&raw)
+                .map_err(|_| Refusal("invalid precondition".into()))?;
+            fields.push(format!(r#""precondition":{raw}"#));
+        }
+        Ok(fields)
+    }
 }
 
 #[derive(clap::Args)]
@@ -192,6 +241,30 @@ pub(super) async fn run(
             if let Some(e) = missing {
                 return Err(e);
             }
+        }
+        Command::Delete {
+            guard,
+            if_affected,
+            cascade,
+            dry_run,
+        } => {
+            let mut fields = guard.fields()?;
+            fields.push(format!(r#""dryRun":{}"#, dry_run.unwrap_or(true)));
+            if let Some(value) = cascade {
+                fields.push(format!(r#""cascade":{value}"#));
+            }
+            if let Some(token) = if_affected {
+                fields.push(format!(
+                    r#""ifAffected":{}"#,
+                    serde_json::to_string(&token)?
+                ));
+            }
+            let raw = format!("{{{}}}", fields.join(","));
+            let a = selected
+                .write(&raw, format)
+                .await
+                .map_err(anyhow::Error::msg)?;
+            emit(a, markdown)?;
         }
         Command::List {
             include_system,

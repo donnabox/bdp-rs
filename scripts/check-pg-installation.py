@@ -129,7 +129,7 @@ def exercise(root, mount):
             points[name] = current
         return points
 
-    def reads():
+    def reads(commit=False):
         client = dict(env, BDP_HOME=str(root / 'client'))
         def run(*args, exit_code=0):
             result = sp.run([BDP, *args], env=client, capture_output=True, timeout=15)
@@ -159,7 +159,32 @@ def exercise(root, mount):
         for args in [('show', key, '--target', old), ('show', key, 'bad@'),
                      ('list', '--include-system', '--include-system')]:
             assert not run(*args, exit_code=1)
-        assert state() == stable
+        revision = live['id']['rev']
+        for args in [('delete', key), ('core', 'delete', '--target', key, '--dry-run=true',
+                                       '--if-revision', revision)]:
+            reply = json.loads(run(*args))
+            value = reply['outcome']['value']
+            assert reply['callId'] and reply['cause']
+            assert value['dryRun'] and value['affected'] == [{'id': key}]
+            assert state() == stable
+        for args in [('delete', old), ('delete', key, '--target', key),
+                     ('delete', key, '--if-revision', revision, '--if-revision=' + revision),
+                     ('delete', key, '--dry-run=false', '--dry-run=true')]:
+            assert not run(*args, exit_code=1)
+        for flag, value in [('--if-affected', 'opaque'), ('--precondition', '[]')]:
+            assert not run('delete', key, flag, value, '--dry-run=false', exit_code=5)
+        stale = json.loads(run('delete', key, '--if-revision', created['id']['rev'],
+                               '--dry-run=false', exit_code=4))
+        problem = stale['outcome']['problem']
+        assert problem['status'] == 412 and problem['code'] == 'revision-mismatch'
+        assert problem['retry'] == 'after-state-change' and state() == stable
+        if commit:
+            done = json.loads(run('core', 'delete', key, '--if-revision=' + revision, '--dry-run=false'))
+            value = done['outcome']['value']
+            assert not value['dryRun'] and value['affected'][0]['rev'] != revision
+            assert state() != stable
+            assert json.loads(run('show', key, exit_code=4))['status'] == 410
+            assert json.loads(run('show', old)) == created
 
     with server(cfg) as addr:
         before = protected()
@@ -182,9 +207,10 @@ def exercise(root, mount):
         assert state() == stable
         reads()
     with server(cfg) as addr:
-        reads()
         assert before == protected()
         assert query(quote(live['id']['id'])) == live and stable == state()
+        reads(commit=True)
+        assert before == protected()
     sql("update resources set metadata='{}' where id='sys/packages/core'")
     saved = state()
     with server(cfg, True):

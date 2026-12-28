@@ -202,9 +202,9 @@ impl Route {
         Self::choose(scope, name, false).await
     }
 
-    /// Explicit package reads require a visible installed command and Call.
+    /// Explicit package commands require a visible installed command and Call.
     pub async fn package(scope: &str, name: &str) -> Result<Self, String> {
-        if !matches!(name, "show" | "list") {
+        if !matches!(name, "show" | "list" | "delete") {
             return Err("unsupported package command".into());
         }
         Self::choose(scope, name, true).await
@@ -218,13 +218,15 @@ impl Route {
             Discovery::Answer(a) => a.json()?,
         };
         let caps = pair["capabilities"].take();
-        let points = if name == "list" || package {
-            Points::AtReadDispatch
+        let points = if matches!(name, "list" | "delete") || package {
+            Points::AtDispatch
         } else {
             Points::Now
         };
         let installed = match Operator::visible(scope, name, &caps, points, package).await? {
-            Selection::Absent if package => return Err("no visible Core member".into()),
+            Selection::Absent if package || name == "delete" => {
+                return Err("no visible Core member".into());
+            }
             Selection::Absent => None,
             Selection::Refused(a) => return Ok(Self::Refused(a)),
             Selection::Legacy => return Err("scope changed during discovery".into()),
@@ -235,7 +237,7 @@ impl Route {
                     }
                     map.package_path = Some(name.into());
                 }
-                if matches!(name, "show" | "list") {
+                if matches!(name, "show" | "list" | "delete") {
                     map.ordinary(&map.address(name)?)?;
                 }
                 Some(map)
@@ -251,6 +253,19 @@ impl Route {
 }
 
 impl Selected {
+    /// Commit or preview a verified installed mutation exactly once.
+    /// The caller supplies raw JSON so predicate operands retain precision.
+    pub async fn write(self, raw: &str, format: &str) -> Result<Answer, String> {
+        if self.name != "delete" {
+            return Err("not a write binding".into());
+        }
+        let map = self.installed.ok_or("no installed write")?;
+        let (base, http) = endpoint(self.base.as_str())?;
+        let plan = crate::rc811::call::Plan::scoped(*map, &self.name, false, raw, false)?
+            .output(format)?;
+        plan.send_selected(&http, &base, &self.caps).await
+    }
+
     pub fn supports_pins(&self) -> bool {
         self.caps["scope"]["revisionModel"] == "versioned"
     }
@@ -287,7 +302,7 @@ impl Selected {
             }
             let plan = Plan::scoped(*map.clone(), "show", false, &args.to_string(), false)?
                 .output(if markdown { "markdown" } else { "json" })?;
-            return plan.send_selected_read(&http, &base, &self.caps).await;
+            return plan.send_selected(&http, &base, &self.caps).await;
         }
         let Some(selector) = select else {
             return self.direct_show(id, revision, markdown).await;
@@ -404,7 +419,7 @@ impl Selected {
             }
             let plan =
                 Plan::scoped(*map, "list", false, &args.to_string(), false)?.output(format)?;
-            return plan.send_selected_read(&http, &base, &self.caps).await;
+            return plan.send_selected(&http, &base, &self.caps).await;
         }
         if !matches!(format, "json" | "markdown") {
             return Err("unsupported intrinsic List format".into());
