@@ -64,14 +64,16 @@ pub(crate) async fn run(
             let (id, pin) = reference(id)?;
             if pin.is_some()
                 || after.as_deref() == Some("")
-                || !matches!(format, None | Some("json"))
+                || !matches!(format, None | Some("json" | "jsonl"))
             {
                 return Err(Refusal(
-                    "expected an unpinned ID, nonempty position and JSON output".into(),
+                    "expected an unpinned ID, nonempty position and JSON or JSONL output".into(),
                 )
                 .into());
             }
-            scope.revisions(id, limit, after).await
+            scope
+                .revisions_with_lines(id, limit, after, format == Some("jsonl"))
+                .await
         }
         Command::Changes {
             epoch,
