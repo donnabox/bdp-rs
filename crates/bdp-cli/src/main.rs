@@ -676,17 +676,23 @@ async fn run() -> Result<()> {
                     if idempotency_key.is_some() {
                         return Err(Refusal("unsupported Call context".into()).into());
                     }
+                    use std::io::IsTerminal;
+                    let list = selected.is_list();
                     let format = match cli.output_mode {
+                        None if list && std::io::stdout().is_terminal() => "markdown",
                         Some(OutputMode::Page) => "page",
                         Some(OutputMode::Sse) => "sse",
                         Some(OutputMode::Markdown) => "markdown",
                         Some(OutputMode::Jsonl) => "jsonl",
                         _ => "json",
                     };
-                    if matches!(format, "page" | "sse" | "jsonl") && !selected.is_list() {
+                    if matches!(format, "page" | "sse" | "jsonl") && !list {
                         return Err(Refusal("format requires a List target".into()).into());
                     }
                     let answer = selected.call(&raw, format).await.map_err(anyhow::Error::msg)?;
+                    if list {
+                        return current::emit_list(answer, format == "markdown");
+                    }
                     return current::emit(answer, format == "markdown");
                 }
             }
