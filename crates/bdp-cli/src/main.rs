@@ -605,6 +605,9 @@ async fn main() -> std::process::ExitCode {
 
 async fn run() -> Result<()> {
     let Some(cli) = dispatch::parse().await? else { return Ok(()) };
+    if cli.output_mode == Some(OutputMode::Jsonl) && matches!(cli.cmd, Cmd::Connect { .. } | Cmd::Scope) {
+        return Err(bdp_cli::project::Refusal("JSONL is only available for collections".into()).into());
+    }
     if !matches!(cli.cmd, Cmd::Call { .. }) &&
         (cli.output_mode == Some(OutputMode::Sse) ||
          cli.output_mode == Some(OutputMode::Page) && !matches!(cli.cmd, Cmd::Types | Cmd::Operations)) {
@@ -619,7 +622,6 @@ async fn run() -> Result<()> {
         return Err(bdp_cli::project::Refusal("this route cannot carry request metadata".into()).into());
     }
     if let Cmd::Connect { uri, show, clear } = cli.cmd {
-        if cli.output_mode == Some(OutputMode::Jsonl) { anyhow::bail!("connect expects markdown or json") }
         return run_connect(cli.output_mode.unwrap_or_default(), uri, show, clear).await;
     }
     let target = match resolve_target(&cli.scope, &cli.store)? {
@@ -629,9 +631,6 @@ async fn run() -> Result<()> {
         None => anyhow::bail!(NEED_TARGET),
     };
     if matches!(cli.cmd, Cmd::Scope) {
-        if cli.output_mode == Some(OutputMode::Jsonl) {
-            anyhow::bail!("JSONL is only available for collections")
-        }
         if let Some(mut pair) = discovery::current(&target, None, metadata).await? {
             pair.push(b'\n');
             return write_bytes(&pair);

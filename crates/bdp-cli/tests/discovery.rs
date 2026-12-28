@@ -253,8 +253,24 @@ async fn ordinary_discovery() {
             out.stdout
         };
         let pair = |m: &str| vec![m.to_string(), format!("{m}-/capabilities")];
+        let bad_format = || {
+            for cmd in [vec!["scope"], vec!["connect"], vec!["connect", &alt]] {
+                for args in [
+                    [&["--output-format", "jsonl"][..], &cmd].concat(),
+                    [&cmd[..], &["--output-format=jsonl"]].concat(),
+                ] {
+                    check("good", &args, None, 1, vec![]);
+                }
+            }
+        };
+        if !file.exists() {
+            bad_format();
+            assert!(!file.exists());
+        }
         check("good", &["connect", &base], Some(&alt), 0, pair(mount));
         let saved = fs::read(&file).unwrap();
+        bad_format();
+        assert_eq!(fs::read(&file).unwrap(), saved);
         assert_eq!(
             serde_json::from_slice::<Value>(&saved).unwrap()["store"],
             format!("remote:{base}")
