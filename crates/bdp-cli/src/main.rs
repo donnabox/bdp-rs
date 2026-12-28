@@ -640,7 +640,7 @@ async fn run() -> Result<()> {
     let empty = Default::default();
     let metadata = cli.request_metadata.as_ref().unwrap_or(&empty);
     if !metadata.is_empty() && !matches!(&cli.cmd,
-        Cmd::Scope | Cmd::Types | Cmd::Operations | Cmd::Connect { uri: None, .. }) {
+        Cmd::Scope | Cmd::Types | Cmd::Operations | Cmd::Call { .. } | Cmd::Connect { uri: None, .. }) {
         return Err(bdp_cli::project::Refusal("this route cannot carry request metadata".into()).into());
     }
     if let Cmd::Connect { uri, show, clear } = cli.cmd {
@@ -690,8 +690,9 @@ async fn run() -> Result<()> {
             match Route::addressed(&base, operation).await.map_err(anyhow::Error::msg)? {
                 Route::Legacy => {}
                 Route::Refused(answer) => return current::emit(answer, false),
-                Route::Current(selected) => {
-                    if principal.is_some() || idempotency_key.is_some() {
+                Route::Current(mut selected) => {
+                    selected.caller(metadata, principal.as_deref()).map_err(Refusal)?;
+                    if idempotency_key.is_some() {
                         return Err(Refusal("unsupported Call context".into()).into());
                     }
                     let format = match cli.output_mode {
@@ -703,6 +704,9 @@ async fn run() -> Result<()> {
                     return current::emit(answer, format == "markdown");
                 }
             }
+        }
+        if !metadata.is_empty() {
+            return Err(bdp_cli::project::Refusal("legacy Call cannot carry request metadata".into()).into());
         }
     }
     #[cfg(unix)]

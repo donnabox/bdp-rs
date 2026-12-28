@@ -182,7 +182,8 @@ pub(super) async fn run(
     base: &str,
     words: &[String],
     format: Option<&str>,
-    principal: bool,
+    principal: Option<&str>,
+    metadata: &bdp_protocol::rc811::Metadata,
     core: bool,
 ) -> Result<bool> {
     let route = if core {
@@ -190,7 +191,7 @@ pub(super) async fn run(
     } else {
         Route::resolve(base, &words[0]).await
     };
-    let selected = match route.map_err(anyhow::Error::msg)? {
+    let mut selected = match route.map_err(anyhow::Error::msg)? {
         Route::Legacy => return Ok(false),
         Route::Refused(a) => {
             emit(a, false)?;
@@ -198,9 +199,6 @@ pub(super) async fn run(
         }
         Route::Current(c) => c,
     };
-    if principal {
-        return Err(Refusal("this connection is anonymous".into()).into());
-    }
     let cmd = match Command::try_parse_from(
         std::iter::once("bdp").chain(words.iter().map(String::as_str)),
     ) {
@@ -211,6 +209,11 @@ pub(super) async fn run(
             return Ok(true);
         }
     };
+    if !matches!(cmd, Command::Show { .. }) {
+        selected
+            .caller(metadata, principal, None)
+            .map_err(Refusal)?;
+    }
     let supplied = format;
     let format = format.unwrap_or(
         if stdout().is_terminal() && matches!(&cmd, Command::Show { .. }) {
@@ -269,6 +272,9 @@ pub(super) async fn run(
             projection,
         } => {
             let select = projection.parse()?;
+            selected
+                .caller(metadata, principal, select.as_ref())
+                .map_err(Refusal)?;
             if select
                 .as_ref()
                 .is_some_and(|s| s["expand"].as_array().is_some_and(|v| !v.is_empty()))

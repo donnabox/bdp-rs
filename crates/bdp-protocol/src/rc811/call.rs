@@ -25,6 +25,7 @@ pub struct Plan {
     raw: String,
     output: Delivery,
     require_complete_inventory: bool,
+    post: super::metadata::Post,
 }
 
 mod delivery;
@@ -32,6 +33,11 @@ mod items;
 use delivery::Delivery;
 
 impl Plan {
+    pub(super) fn context(mut self, post: super::metadata::Post) -> Self {
+        self.post = post;
+        self
+    }
+
     pub fn output(mut self, format: &str) -> Result<Self, String> {
         self.output = match (format, self.member) {
             ("json", _) => Delivery::Json,
@@ -154,6 +160,7 @@ impl Plan {
             raw: raw.to_owned(),
             output: Delivery::Json,
             require_complete_inventory: false,
+            post: Default::default(),
         })
     }
 
@@ -316,11 +323,15 @@ impl Plan {
             }
             http.get(url)
         } else {
-            http.post(url).header("Content-Type", JSON).body(format!(
-                r#"{{"arguments":{},"outputFormat":"{}"}}"#,
-                self.raw,
-                self.output.name()
-            ))
+            http.post(url)
+                .headers(self.post.headers.clone())
+                .header("Content-Type", JSON)
+                .body(format!(
+                    r#"{{"arguments":{},"outputFormat":"{}"{}}}"#,
+                    self.raw,
+                    self.output.name(),
+                    self.post.suffix
+                ))
         };
         let unknown = "Call outcome unknown";
         let response = builder

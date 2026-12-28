@@ -64,6 +64,8 @@ class Fixture(BaseHTTPRequestHandler):
     def do_GET(self):
         path = self.path.removeprefix(mount)
         gets.append(path)
+        assert not any(k.lower().startswith(('bdp-meta-', 'bdp-request-metadata', 'authorization'))
+                       for k in self.headers)
         if not path:
             return self.answer(dict(version=version, about='ordinary'))
         if path == '-/capabilities':
@@ -103,10 +105,18 @@ class Fixture(BaseHTTPRequestHandler):
     def do_POST(self):
         posts.append((self.path, tuple(gets)))
         request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        if case in ('context','expansion'):
+            expected = dict(target=dict(id='a'), select=dict(expand=['parent'])) if case == 'expansion' else {}
+            assert request['metadata'] == bag and request['arguments'] == expected
+            assert request['provenance'] == {'principals': [{'id': actor}]}
+            assert self.headers.get_all('BDP-Meta-Project') == ['false']
+            assert not self.headers.get_all('BDP-Meta-Default')
+            assert not self.headers.get_all('BDP-Request-Metadata')
+            assert not self.headers.get_all('Authorization')
         if case == 'addressed':
             assert request['arguments'] == {'limit': 1, 'includeSystem': False}
             assert request['outputFormat'] == 'json'
-        value = dict(id=dict(id='a', rev='r'), type='Note', body=False) if case == 'core-show' else []
+        value = dict(id=dict(id='a', rev='r'), type='Note', body=False) if case in ('core-show', 'expansion') else []
         self.answer(dict(callId='one', cause='one', outcome=dict(kind='success', value=value)))
 
 
@@ -201,6 +211,47 @@ for mount in ('/', '/v-bdp/'):
                              bead['packageAuthority'], '--body', case)
                 print(mount, 'invalid-body', case, result.returncode, len(gets), len(posts), flush=True)
                 assert result.returncode == 1 and not result.stdout and not posts
+            case = 'context'
+            actor = 'urn:example:writer'
+            bag = {'Project': False, 'other': [None, 0, 'π']}
+            meta = ['--request-metadata', json.dumps(bag)]
+            who = ['--principal', actor]
+            scalar = dict(kind='scalar', of='bool')
+            caps['requestMetadata'] = [dict(name='Project', type=scalar, required=True),
+                                       dict(name='Default', type=scalar, default=True)]
+            for argv, code in [(meta + ['list'] + who, 0),
+                               (['call', member] + who + meta, 0),
+                               (['core', 'list'] + meta + who, 0),
+                               (['list'] + who, 1),
+                               (['call', member] + meta + ['--principal', 'relative'], 1),
+                               (['list', '--request-metadata', '{"Project":0}'], 1)]:
+                gets.clear()
+                posts.clear()
+                result = run(*argv)
+                print(mount, case, argv[0], result.returncode, len(gets), len(posts), flush=True)
+                assert result.returncode == code, result.stderr
+                if code == 0:
+                    assert posts == [(mount + member + '/-/call', tuple(gets))]
+                else:
+                    assert not result.stdout and not posts
+            case = 'expansion'
+            show = ['show', 'a', '--expand', 'parent']
+            for extra, code in [([], 1), (meta + who, 0)]:
+                gets.clear()
+                posts.clear()
+                result = run(*show, *extra)
+                print(mount, case, result.returncode, len(gets), len(posts), flush=True)
+                assert result.returncode == code, result.stderr
+                address = core['members']['show']['id']
+                if code == 0:
+                    assert posts == [(mount + address + '/-/call', tuple(gets))]
+                else:
+                    assert not posts and not result.stdout
+            gets.clear()
+            posts.clear()
+            result = run('show', 'a', *who)
+            assert result.returncode == 1 and not result.stdout and not posts and 'a' not in gets
+            del caps['requestMetadata']
         finally:
             server.shutdown()
             worker.join()
