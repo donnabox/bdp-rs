@@ -73,6 +73,8 @@ with server(["--rc7", "--presentation-fixture"]) as (base, get, cli):
         if cmd == "capabilities":
             assert b"maxLimit" in md and b"1000" in md
         assert cli(cmd, "--output-format", "markdown") == md
+        if cmd in ("types", "operations"):
+            assert cli("core", cmd, "--output-format", "markdown") == md
         raw, jt = get(path, "*/*", expected=J)
         assert jt != mt
         assert json.loads(cli("--output-format", "json", cmd)) == json.loads(raw)

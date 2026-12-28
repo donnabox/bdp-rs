@@ -83,7 +83,20 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
     if let Some(index) = core {
         raw.remove(index);
         raw[0] = "bdp core".into();
-        if !matches!(words.first().map(String::as_str), Some("show" | "list" | "create" | "update" | "delete" | "export" | "import")) {
+        if matches!(words.as_slice(), [flag] if matches!(flag.as_str(), "--help" | "-h" | "help")) {
+            use clap::CommandFactory;
+            let mut help = Cli::command().bin_name("bdp core")
+                .about("On current HTTP scopes, explicit Core operations require a verified installed member.")
+                .after_help("Types, Operations, Revisions and Changes use dedicated GETs. Omit core for the ordinary intrinsic forms.");
+            print_help_text(&help.render_long_help().to_string())?;
+            return Ok(None);
+        }
+        if matches!(words.first().map(String::as_str), Some("types" | "operations")) {
+            let mut parsed = client(raw)?;
+            if let Some(cli) = &mut parsed { cli.package_index = true; }
+            return Ok(parsed);
+        }
+        if !matches!(words.first().map(String::as_str), Some("show" | "list" | "create" | "update" | "delete" | "export" | "import" | "revisions" | "changes")) {
             return client(raw);
         }
     }
@@ -111,7 +124,7 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
     }
     let metadata = supplied.unwrap_or_default();
     let ordinary = !surface && matches!(words.first().map(String::as_str), Some("show" | "list" | "create" | "update" | "delete" | "export" | "import"));
-    let journal = !surface && core.is_none() && matches!(words.first().map(String::as_str), Some("revisions" | "changes"));
+    let journal = !surface && matches!(words.first().map(String::as_str), Some("revisions" | "changes"));
     if !ordinary && !journal && !metadata.is_empty() {
         return Err(Refusal("projected route cannot carry request metadata".into()).into());
     }
@@ -123,7 +136,7 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
     };
     if journal {
         if let Some(base) = discovery::remote_url(&target) {
-            if current::history::run(&base, &words, output.as_deref(), principal.is_some(), &metadata).await? {
+            if current::history::run(&base, &words, output.as_deref(), principal.is_some(), &metadata, core.is_some()).await? {
                 return Ok(None);
             }
         }
@@ -213,7 +226,7 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
                 println!("  {name}");
             }
         }
-        println!("\nClient commands\n  reflected <command>    Browse the reflected command tree (bdp reflected --help)\n  asdesired <command>    Browse the reflected command tree (bdp asdesired --help)\n  connect  serve  scope  call  changes  service  capabilities  types  operations\n  core <command>         Direct primitives (bdp core --help)\n\nUse bdp <command> --help for flags.");
+        println!("\nClient commands\n  reflected <command>    Browse the reflected command tree (bdp reflected --help)\n  asdesired <command>    Browse the reflected command tree (bdp asdesired --help)\n  connect  serve  scope  call  changes  service  capabilities  types  operations\n  core <command>         Installed Core on current scopes (bdp core --help)\n\nUse bdp <command> --help for flags.");
     } else if words[0] == "help" {
         println!("{}", catalog.help(&words[1..])?);
     } else if let Some(i) = help {

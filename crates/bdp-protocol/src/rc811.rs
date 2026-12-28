@@ -303,6 +303,11 @@ impl Journal {
 }
 
 impl JournalScope {
+    /// Explicit package journal reads must still use the dedicated GET.
+    pub async fn require_package(&self, name: &str) -> Result<Option<Answer>, String> {
+        operator::Operator::require_get(self.base.as_str(), name, &self.caps).await
+    }
+
     pub fn caller(&mut self, values: &Metadata) -> Result<(), String> {
         self.fields = values.target(&self.caps)?;
         Ok(())
@@ -393,6 +398,24 @@ pub async fn discover_with_metadata(
     index: Option<(Index, IndexMedia)>,
     input: &Metadata,
 ) -> Result<Discovery, String> {
+    discover_read(scope, index, input, false).await
+}
+
+/// Keep bootstrap inventory separate from the explicitly requested GET.
+pub async fn package_index(
+    scope: &str,
+    index: (Index, IndexMedia),
+    input: &Metadata,
+) -> Result<Discovery, String> {
+    discover_read(scope, Some(index), input, true).await
+}
+
+async fn discover_read(
+    scope: &str,
+    index: Option<(Index, IndexMedia)>,
+    input: &Metadata,
+    package: bool,
+) -> Result<Discovery, String> {
     let (base, http) = endpoint(scope)?;
     let pair = discovery_pair(&base, &http, Default::default(), None).await?;
     let Discovery::Answer(ref bootstrap) = pair else {
@@ -413,6 +436,15 @@ pub async fn discover_with_metadata(
         Err(e) => return Ok(Discovery::InvalidMetadata(e)),
     };
     if let Some((index, media)) = index {
+        if package {
+            let name = match index {
+                Index::Types => "types",
+                Index::Operations => "operations",
+            };
+            if let Some(refusal) = operator::Operator::require_get(scope, name, caps).await? {
+                return Ok(Discovery::Answer(refusal));
+            }
+        }
         let answer = if fields.is_empty() {
             index.read(&http, &base, media, caps).await?
         } else {

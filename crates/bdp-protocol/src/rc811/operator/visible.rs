@@ -115,6 +115,25 @@ impl Operator {
         .await
     }
 
+    // Specialized GETs have no Call plan to finish verification later.
+    // Require the exact anchored package surface and check all points now.
+    pub(in crate::rc811) async fn require_get(
+        scope: &str,
+        name: &str,
+        caps: &Value,
+    ) -> Result<Option<Answer>, String> {
+        if !matches!(name, "types" | "operations" | "revisions" | "changes")
+            || !caps["intrinsics"][name].is_object()
+        {
+            return Err("specialized GET unavailable".into());
+        }
+        match Self::visible(scope, Lookup::Member(name), caps, Points::Now, true).await? {
+            Selection::Installed(_) => Ok(None),
+            Selection::Refused(answer) => Ok(Some(answer)),
+            _ => Err("no visible Core member".into()),
+        }
+    }
+
     async fn visible(
         scope: &str,
         lookup: Lookup<'_>,

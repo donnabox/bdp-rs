@@ -36,6 +36,7 @@ pub(crate) async fn run(
     format: Option<&str>,
     principal: bool,
     metadata: &bdp_protocol::rc811::Metadata,
+    package: bool,
 ) -> Result<bool> {
     let mut scope = match Journal::open(base).await.map_err(anyhow::Error::msg)? {
         Journal::Legacy => return Ok(false),
@@ -59,6 +60,20 @@ pub(crate) async fn run(
         }
     };
     scope.caller(metadata).map_err(Refusal)?;
+    if package {
+        let name = match &command {
+            Command::Revisions { .. } => "revisions",
+            Command::Changes { .. } => "changes",
+        };
+        if let Some(refusal) = scope
+            .require_package(name)
+            .await
+            .map_err(anyhow::Error::msg)?
+        {
+            emit(refusal, false)?;
+            return Ok(true);
+        }
+    }
     let answer = match command {
         Command::Revisions { id, limit, after } => {
             let (id, pin) = reference(id)?;
