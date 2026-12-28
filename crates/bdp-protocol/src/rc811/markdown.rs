@@ -30,7 +30,7 @@ pub(super) async fn receive(response: reqwest::Response) -> Result<Answer, Strin
     })
 }
 
-pub(super) fn value(bytes: &[u8], show: bool) -> Result<Value, String> {
+fn front_matter(bytes: &[u8]) -> Result<(&str, &str), String> {
     let (front, prose) = std::str::from_utf8(bytes)
         .ok()
         .and_then(|s| s.strip_prefix("---\n"))
@@ -39,6 +39,24 @@ pub(super) fn value(bytes: &[u8], show: bool) -> Result<Value, String> {
     if !unique_names(front.as_bytes()) {
         return Err("duplicate Markdown field".into());
     }
+    Ok((front, prose))
+}
+
+// After validating a Page, carry the original row tokens across windows.
+// Parsing through Value would round numbers wider than a machine word.
+pub(super) fn page_rows(bytes: &[u8]) -> Result<Vec<Box<serde_json::value::RawValue>>, String> {
+    #[derive(serde::Deserialize)]
+    struct Page {
+        items: Vec<Box<serde_json::value::RawValue>>,
+    }
+    let (front, _) = front_matter(bytes)?;
+    Ok(serde_json::from_str::<Page>(front)
+        .map_err(|_| "invalid Page rows")?
+        .items)
+}
+
+pub(super) fn value(bytes: &[u8], show: bool) -> Result<Value, String> {
+    let (front, prose) = front_matter(bytes)?;
     let doc: Value = serde_json::from_str(front).map_err(|_| "expected local JSON front matter")?;
     if !show {
         return Ok(doc);
@@ -163,4 +181,13 @@ fn generated_summary_is_not_data() {
     assert!(read(&doc).is_err());
     doc["$bdp"]["bodyProperty"] = Value::String("text".into());
     assert!(read(&doc).is_err());
+}
+
+#[test]
+fn page_rows_keep_nested_tokens_and_ignore_prose() {
+    let item = r#"{"body":[null,false,0,900719925474099312345]}"#;
+    let page = format!("---\n{{\"items\":[{item}]}}\n---\nsummary");
+    let rows = page_rows(page.as_bytes()).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].get(), item);
 }

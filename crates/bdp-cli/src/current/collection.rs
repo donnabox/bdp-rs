@@ -22,7 +22,7 @@ pub(crate) fn emit_list(answer: Answer, markdown: bool) -> Result<()> {
     }
 }
 
-fn table(front: &str) -> Result<String> {
+pub(super) fn table(front: &str) -> Result<String> {
     let rows: Vec<BTreeMap<String, &RawValue>> = serde_json::from_str(front)?;
     if rows.is_empty() {
         return Ok("No results.\n".into());

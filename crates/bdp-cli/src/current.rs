@@ -391,7 +391,7 @@ pub(super) async fn run(
                 if a.status != 200 {
                     emit(a, false)?;
                 } else {
-                    write_bytes(super::discovery::identity_table(&a.bytes)?.as_bytes())?;
+                    write_bytes(collection::table(std::str::from_utf8(&a.bytes)?)?.as_bytes())?;
                 }
                 return Ok(true);
             }
