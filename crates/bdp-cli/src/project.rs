@@ -368,6 +368,7 @@ impl Catalog {
                 if op.hints.get("name").is_some() {
                     return refuse(format!("{}: a mode cannot also declare a command name", op.path));
                 }
+                check_client_flag(&op.path, flag)?;
                 let modes = c.modes.entry(of.to_string()).or_default();
                 if let Some((_, other)) = modes.iter().find(|(f, _)| f == flag) {
                     return refuse(format!("--{flag} on {of} selects both {} and {}", c.ops[*other].path, op.path));
@@ -1267,12 +1268,17 @@ struct Spec {
     ambiguous: HashMap<char, Vec<String>>,
 }
 
+fn check_client_flag(path: &str, flag: &str) -> Result<(), Refusal> {
+    if matches!(flag, "output-mode" | "output-format" | "request-metadata") {
+        return refuse(format!("{path}: --{flag} is reserved by the client"));
+    }
+    Ok(())
+}
+
 impl Spec {
     /// `cli-flag-clash`: no flag comes from two places on one command.
     fn add(&mut self, path: &str, flag: &str, kind: FlagKind) -> Result<(), Refusal> {
-        if matches!(flag, "output-mode" | "output-format" | "request-metadata") {
-            return refuse(format!("{path}: --{flag} is reserved by the client"));
-        }
+        check_client_flag(path, flag)?;
         if self.flags.insert(flag.to_string(), kind).is_some() {
             return refuse(format!("{path}: the package declares --{flag} twice"));
         }
@@ -1932,6 +1938,15 @@ mod tests {
             op("a/other", json!([]), hints)
         ]);
         assert!(Catalog::from_members(&members).unwrap_err().0.contains("--all on a/find"));
+        members.as_array_mut().unwrap().pop();
+        let c = Catalog::from_members(&members).unwrap();
+        assert_eq!(c.parse(&argv("find --all")).unwrap().path, "a/all");
+        assert!(c.surface_help(&argv("find")).unwrap().contains("--all"));
+        for flag in ["output-mode", "output-format", "request-metadata"] {
+            let mut bad = members.clone();
+            bad[1]["metadata"]["extern"]["cli"]["modeOf"]["flag"] = json!(flag);
+            assert!(Catalog::from_members(&bad).unwrap_err().0.contains(flag));
+        }
         members[1]["metadata"]["extern"]["cli"]["name"] = json!("listed");
         assert!(Catalog::from_members(&members).unwrap_err().0.contains("command name"));
     }
