@@ -20,6 +20,17 @@ fn client(args: Vec<std::ffi::OsString>) -> Result<Option<Cli>> {
 /// reflect answers. Only client-owned global options are removed from those words.
 pub(super) async fn parse() -> Result<Option<Cli>> {
     let mut raw: Vec<_> = std::env::args_os().collect();
+    // Check before any discovery, including the projected command path.
+    // Literal operands after the separator are never flags.
+    let mut format_seen = false;
+    for arg in raw.iter().skip(1).take_while(|a| *a != "--") {
+        match arg.to_str().and_then(|s| s.split('=').next()) {
+            Some("--output-mode") => return Err(Refusal("use --output-format instead of --output-mode".into()).into()),
+            Some("--output-format") if format_seen => return Err(Refusal("duplicate --output-format".into()).into()),
+            Some("--output-format") => format_seen = true,
+            _ => {}
+        }
+    }
     let mut scope = None;
     let mut store = None;
     let mut output = None;
@@ -36,7 +47,7 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
             break;
         }
         let (key, inline) = s.split_once('=').map_or((s, None), |(k,v)| (k,Some(v)));
-        if matches!(key, "--scope" | "--store" | "--output-mode" | "--principal") {
+        if matches!(key, "--scope" | "--store" | "--output-format" | "--principal") {
             let value = inline.or_else(|| args.next()?.1.to_str().filter(|v| !v.starts_with('-')))
                 .filter(|s| !s.is_empty()).ok_or_else(|| Refusal(format!("{key} needs a value")))?;
             let slot = match key { "--scope" => &mut scope, "--store" => &mut store, "--principal" => &mut principal, _ => &mut output };
@@ -92,7 +103,7 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
     }
     let root = words.is_empty() || matches!(words.as_slice(), [w] if matches!(w.as_str(), "help" | "-h" | "--help"));
     let mode = <OutputMode as clap::ValueEnum>::from_str(output.as_deref().unwrap_or("markdown"), false)
-        .map_err(|_| bdp_cli::project::Refusal("--output-mode expects markdown, json or jsonl".into()))?;
+        .map_err(|_| bdp_cli::project::Refusal("--output-format expects markdown, json or jsonl".into()))?;
     let Backend::Remote(mut remote) = open_store(&target).await? else { unreachable!() };
     // Reflection can itself settle before the catalog parses the JSON flag.
     let discovery_mode = if output.is_none() && words.iter().take_while(|w| *w != "--").any(|w| w == "--json") {
@@ -165,7 +176,7 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
     } else {
         let call = catalog.parse(&words)?;
         if call.json_output && output.is_some() && mode != OutputMode::Json {
-            return Err(Refusal("--json conflicts with the selected --output-mode".into()).into());
+            return Err(Refusal("--json conflicts with the selected --output-format".into()).into());
         }
         let mode = if call.json_output || (call.long_output && output.is_none()) { OutputMode::Json } else { mode };
         // Parse before sending the query. Only the installed parameters go on the wire.
@@ -242,7 +253,7 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
 
     }
     if root || words[0] == "help" || help.is_some() {
-        println!("\nGlobal options\n  --scope <URI>\n  --principal <ID>       Acting principal for a projected call\n  --output-mode <markdown|json|jsonl>  (default markdown)");
+        println!("\nGlobal options\n  --scope <URI>\n  --principal <ID>       Acting principal for a projected call\n  --output-format <markdown|json|jsonl>  (default markdown)");
     }
     Ok(None)
 }

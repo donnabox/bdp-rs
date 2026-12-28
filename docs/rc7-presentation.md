@@ -14,11 +14,11 @@ From a second shell in the repository root, try the following.
 
 ```sh
 export BDP_SCOPE=http://127.0.0.1:41871
-target/debug/bdp service --output-mode markdown
-target/debug/bdp capabilities --output-mode markdown
-target/debug/bdp types --output-mode jsonl
-target/debug/bdp operations --output-mode markdown
-target/debug/bdp show sys/packages/memory/Memory --output-mode markdown
+target/debug/bdp service --output-format markdown
+target/debug/bdp capabilities --output-format markdown
+target/debug/bdp types --output-format jsonl
+target/debug/bdp operations --output-format markdown
+target/debug/bdp show sys/packages/memory/Memory --output-format markdown
 curl -sS -H 'Accept:' "$BDP_SCOPE/-/types"
 curl -sS -H 'Accept: */*' "$BDP_SCOPE/-/types"
 ```
@@ -50,10 +50,10 @@ With Beads 5092e27c serving its experimental Core and Stdlib profile,
 use these commands from a connected client.
 
 ```sh
-bdp list --output-mode json
-bdp reflected core list --limit 2 --output-mode json
-bdp core list --limit 2 --output-mode json
-bdp show --target '{"id":"sys/packages/core/list"}' --output-mode json
+bdp list --output-format json
+bdp reflected core list --limit 2 --output-format json
+bdp core list --limit 2 --output-format json
+bdp show --target '{"id":"sys/packages/core/list"}' --output-format json
 ```
 
 The first two use the installed Core list operation. The third requests

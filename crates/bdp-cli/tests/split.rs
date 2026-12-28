@@ -168,7 +168,7 @@ async fn split_primitive_list_uses_basis_without_reflection() {
         }
     });
     let out = Command::new(env!("CARGO_BIN_EXE_bdp"))
-        .args(["--scope", &url, "core", "list", "--cursor", "demo/a+b", "--limit", "2", "--output-mode", "json"])
+        .args(["--scope", &url, "core", "list", "--cursor", "demo/a+b", "--limit", "2", "--output-format", "json"])
         .output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(serde_json::from_slice::<Value>(&out.stdout).unwrap(), json!([]));

@@ -202,12 +202,12 @@ async fn ordinary_discovery() {
         for (args, env, m) in [
             (vec!["scope"], None, mount),
             (
-                vec!["--output-mode", "json", "scope"],
+                vec!["--output-format", "json", "scope"],
                 Some(alt.as_str()),
                 other,
             ),
             (
-                vec!["--scope", &base, "scope", "--output-mode=json"],
+                vec!["--scope", &base, "scope", "--output-format=json"],
                 Some(alt.as_str()),
                 mount,
             ),
@@ -216,6 +216,29 @@ async fn ordinary_discovery() {
                 serde_json::from_slice(&check("good", &args, env, 0, pair(m))).unwrap();
             assert_eq!(doc["service"]["version"], V);
             assert!(doc["capabilities"]["intrinsics"]["list"].is_object());
+        }
+        check(
+            "good",
+            &["--output-format", "json", "scope", "--output-mode=json"],
+            None,
+            1,
+            vec![],
+        );
+        check(
+            "good",
+            &["scope", "--output-format=json", "--output-format=json"],
+            None,
+            1,
+            vec![],
+        );
+        for args in [
+            vec!["--output-mode", "json", "scope"],
+            vec!["scope", "--output-mode=json"],
+            vec!["--output-mode=json", "list"],
+            vec!["list", "--output-mode", "json"],
+            vec!["--output-format=json", "scope", "--output-format", "json"],
+        ] {
+            check("good", &args, None, 1, vec![]);
         }
         for name in ["types", "operations"] {
             let mut paths = pair(mount);
@@ -226,8 +249,8 @@ async fn ordinary_discovery() {
                 "actions/42"
             );
             for argv in [
-                vec![name, "--output-mode", "json"],
-                vec!["--output-mode=json", name],
+                vec![name, "--output-format", "json"],
+                vec!["--output-format=json", name],
             ] {
                 assert_eq!(check("good", &argv, None, 0, paths.clone()), single);
             }
@@ -235,7 +258,7 @@ async fn ordinary_discovery() {
             assert_eq!(
                 check(
                     "markdown",
-                    &[name, "--output-mode=markdown"],
+                    &[name, "--output-format=markdown"],
                     None,
                     0,
                     paths.clone()
@@ -251,7 +274,7 @@ async fn ordinary_discovery() {
                     paths.clone(),
                 );
             }
-            let lines = ["--output-mode", "jsonl", name];
+            let lines = ["--output-format", "jsonl", name];
             let data = check("lines", &lines, None, 0, paths.clone());
             assert_eq!(data.iter().filter(|&&b| b == b'\n').count(), 1);
             assert!(check("empty-lines", &lines, None, 0, paths.clone()).is_empty());
@@ -330,4 +353,14 @@ async fn ordinary_discovery() {
     }
     server.abort();
     fs::remove_dir(home).unwrap();
+}
+
+#[test]
+fn a_literal_after_the_separator_is_not_a_format_flag() {
+    let home = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    for id in ["--output-mode", "--output-format=json"] {
+        let out = run(&home, &["--store", "inmem:", "show", "--", id], None);
+        assert_eq!(out.status.code(), Some(4), "{out:?}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains(id));
+    }
 }

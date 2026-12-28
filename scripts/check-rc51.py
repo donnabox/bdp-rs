@@ -137,7 +137,7 @@ def exercise(tmp, store, fixture=None):
                         assert reply["callId"] and reply["outcome"]["value"] == rows
                         request(target, {"arguments":{"limit":1}}, 400)
                         request(target, {"arguments":{}, "idempotencyKey":"explicit"}, 501)
-                        output = subprocess.check_output([binary,"--scope",url,"call",path,"--output-mode","json"],cwd=tmp,env=env)
+                        output = subprocess.check_output([binary,"--scope",url,"call",path,"--output-format","json"],cwd=tmp,env=env)
                         result = json.loads(output)
                         if isinstance(result,dict):
                             result = result.get("outcome",result)["value"]
