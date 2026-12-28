@@ -19,6 +19,7 @@ pub(super) async fn current(
     store: &str,
     index: Option<(Index, IndexMedia, bool)>,
     metadata: &bdp_protocol::rc811::Metadata,
+    markdown_scope: bool,
 ) -> Result<Option<Vec<u8>>> {
     let Some(base) = remote_url(store) else {
         if !metadata.is_empty() {
@@ -27,6 +28,7 @@ pub(super) async fn current(
         return Ok(None);
     };
     let response = match index {
+        None if markdown_scope => bdp_protocol::rc811::discover_markdown(&base, metadata, render_scope).await,
         Some((kind, media, true)) => bdp_protocol::rc811::package_index(&base, (kind, media), metadata).await,
         _ => discover_with_metadata(&base, index.map(|(kind, media, _)| (kind, media)), metadata).await,
     };
@@ -107,4 +109,36 @@ mod tests {
         assert_eq!(rendered, "ID\tType\tRevision\na/b\tOperation\tp\\u{1b}[2J\nz\tOperation\t\n");
         assert_eq!(super::identity_table(b"[]").unwrap(), "No results.\n");
     }
+}
+
+fn render_scope(root: &str, caps: &str) -> Vec<u8> {
+    use std::io::IsTerminal;
+    if !std::io::stdout().is_terminal() {
+        return [root.as_bytes(), caps.as_bytes()].concat();
+    }
+    scope_sections(root, caps).into_bytes()
+}
+
+fn scope_sections(root: &str, caps: &str) -> String {
+    let mut text = String::new();
+    for (heading, source) in [("Service", root), ("Capabilities", caps)] {
+        text.push_str(&format!("== {heading} ==\n"));
+        for ch in source.chars() {
+            if matches!(ch, '\n' | '"' | '\\' | '\'') {
+                text.push(ch);
+            } else {
+                text.extend(ch.escape_debug());
+            }
+        }
+        if !text.ends_with('\n') {
+            text.push('\n');
+        }
+    }
+    text
+}
+
+#[test]
+fn scope_terminal_separates_documents_and_escapes_controls() {
+    let out = scope_sections("a\u{1b}[2J", "b\r\u{202e}");
+    assert_eq!(out, "== Service ==\na\\u{1b}[2J\n== Capabilities ==\nb\\r\\u{202e}\n");
 }

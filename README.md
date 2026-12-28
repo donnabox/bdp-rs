@@ -121,3 +121,16 @@ Postgres and the in-memory store are **event-sourced**: an append-only revision 
 ## License
 
 [MIT](LICENSE).
+
+### Scope output on current HTTP services
+
+`bdp scope` verifies the service descriptor and direct capabilities under
+the saved mount. A terminal displays two labeled sections. A pipe defaults
+to the JSON pair. Use `bdp scope --output-format json` for machine input.
+
+For explicit Markdown redirected to a file or pipe, the CLI writes the
+original root response immediately followed by the original capabilities
+response, after validating both. It adds no separator or newline. The root
+description may contain delimiters or end without a newline, so the boundary
+cannot reliably be recovered from the output. This provisional CLI convention
+does not define a protocol framing format.

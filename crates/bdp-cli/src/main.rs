@@ -167,7 +167,7 @@ async fn run_connect(mode: OutputMode, url: Option<String>, show: bool, clear: b
     }
     let target = url.expect("checked above");
     let store = store_spelling(&target);
-    if let Some(pair) = discovery::current(&store, None, &Default::default()).await? {
+    if let Some(pair) = discovery::current(&store, None, &Default::default(), false).await? {
         let doc: serde_json::Value = serde_json::from_slice(&pair)?;
         let caps = &doc["capabilities"];
         discovery::remember(&path, &store)?;
@@ -631,8 +631,13 @@ async fn run() -> Result<()> {
         None => anyhow::bail!(NEED_TARGET),
     };
     if matches!(cli.cmd, Cmd::Scope) {
-        if let Some(mut pair) = discovery::current(&target, None, metadata).await? {
-            pair.push(b'\n');
+        use std::io::IsTerminal;
+        let markdown = cli.output_mode == Some(OutputMode::Markdown)
+            || (cli.output_mode.is_none() && std::io::stdout().is_terminal());
+        if let Some(mut pair) = discovery::current(&target, None, metadata, markdown).await? {
+            if !markdown {
+                pair.push(b'\n');
+            }
             return write_bytes(&pair);
         }
     }
@@ -647,7 +652,7 @@ async fn run() -> Result<()> {
             Some(OutputMode::Jsonl) => IndexMedia::Jsonl,
             _ => IndexMedia::Json,
         };
-        if let Some(mut bytes) = discovery::current(&target, Some((index, media, cli.package_index)), metadata).await? {
+        if let Some(mut bytes) = discovery::current(&target, Some((index, media, cli.package_index)), metadata, false).await? {
             if media == IndexMedia::MarkdownPages {
                 return write_bytes(terminal::wrap(discovery::identity_table(&bytes)?).as_bytes());
             }

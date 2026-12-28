@@ -29,6 +29,36 @@ pub(super) async fn receive(response: reqwest::Response) -> Result<Answer, Strin
     })
 }
 
+// Keep the source for delivery and put only structured data through the
+// existing discovery validation. Only the root may extract a verbatim body.
+pub(super) fn discovery_source(answer: &mut Answer, root: bool) -> Result<String, String> {
+    use serde_json::value::RawValue;
+    use std::collections::BTreeMap;
+    let source = String::from_utf8(std::mem::take(&mut answer.bytes))
+        .map_err(|_| "invalid discovery UTF-8")?;
+    let (front, prose) = super::markdown_parts(&source)?;
+    let mut fields: BTreeMap<String, &RawValue> =
+        serde_json::from_str(&front).map_err(|_| "invalid discovery document")?;
+    if let Some(marker) = fields.remove("$bdp") {
+        let value: Value = serde_json::from_str(marker.get()).map_err(|_| "invalid marker")?;
+        if !root
+            || value != serde_json::json!({"bodyProperty":"about"})
+            || fields.contains_key("about")
+        {
+            return Err("invalid discovery body marker".into());
+        }
+        let about = serde_json::value::to_raw_value(prose).map_err(|e| e.to_string())?;
+        fields.insert("about".into(), &about);
+        answer.bytes = serde_json::to_vec(&fields).map_err(|e| e.to_string())?;
+    } else {
+        if root && (!prose.is_empty() || fields.contains_key("about")) {
+            return Err("expected verbatim about extraction".into());
+        }
+        answer.bytes = front.as_bytes().to_vec();
+    }
+    Ok(source)
+}
+
 // After validating a Page, carry the original row tokens across windows.
 // Parsing through Value would round numbers wider than a machine word.
 pub(super) fn page_rows(bytes: &[u8]) -> Result<Vec<Box<serde_json::value::RawValue>>, String> {
