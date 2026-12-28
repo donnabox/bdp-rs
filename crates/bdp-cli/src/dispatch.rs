@@ -6,7 +6,11 @@ use serde_json::{Value, json};
 /// clap normally exits 2 for usage errors. Keep its formatted diagnostics and
 /// success exits for help, with the same usage status as projected commands.
 fn client(args: Vec<std::ffi::OsString>) -> Result<Option<Cli>> {
-    match Cli::try_parse_from(args) {
+    parsed(Cli::try_parse_from(args))
+}
+
+fn parsed(result: Result<Cli, clap::Error>) -> Result<Option<Cli>> {
+    match result {
         Ok(cli) => Ok(Some(cli)),
         Err(e) if e.use_stderr() => Err(Refusal(e.to_string().trim_start_matches("error: ").trim_end().to_owned()).into()),
         Err(e) => {
@@ -83,12 +87,20 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
     if let Some(index) = core {
         raw.remove(index);
         raw[0] = "bdp core".into();
+        // Keep administration out of both the fallback parser and its
+        // generated help, including "help <command>" and error suggestions.
+        use clap::{CommandFactory, FromArgMatches};
+        let root = Cli::command();
+        let mut package = clap::Command::new("bdp core")
+            .subcommand_required(true)
+            .arg_required_else_help(true)
+            .args(root.get_arguments().cloned())
+            .subcommands(root.get_subcommands()
+                .filter(|c| !matches!(c.get_name(), "connect" | "serve")).cloned())
+            .about("On current HTTP scopes, explicit Core operations require a verified installed member.")
+            .after_help("Types, Operations, Revisions and Changes use dedicated GETs. Omit core for the ordinary intrinsic forms.");
         if matches!(words.as_slice(), [flag] if matches!(flag.as_str(), "--help" | "-h" | "help")) {
-            use clap::CommandFactory;
-            let mut help = Cli::command().bin_name("bdp core")
-                .about("On current HTTP scopes, explicit Core operations require a verified installed member.")
-                .after_help("Types, Operations, Revisions and Changes use dedicated GETs. Omit core for the ordinary intrinsic forms.");
-            print_help_text(&help.render_long_help().to_string())?;
+            print_help_text(&package.render_long_help().to_string())?;
             return Ok(None);
         }
         if matches!(words.first().map(String::as_str), Some("types" | "operations")) {
@@ -97,7 +109,7 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
             return Ok(parsed);
         }
         if !matches!(words.first().map(String::as_str), Some("show" | "list" | "create" | "update" | "delete" | "export" | "import" | "revisions" | "changes")) {
-            return client(raw);
+            return parsed(package.try_get_matches_from(raw).and_then(|mut m| Cli::from_arg_matches_mut(&mut m)));
         }
     }
     // Explicit root help must work even when the remembered service is down.

@@ -271,6 +271,27 @@ async fn ordinary_discovery() {
         let saved = fs::read(&file).unwrap();
         bad_format();
         assert_eq!(fs::read(&file).unwrap(), saved);
+        for args in [
+            vec!["core", "connect", "--clear"],
+            vec!["core", "connect"],
+            vec!["--output-format=json", "core", "connect", &alt],
+            vec!["core", "--output-format", "json", "connect", &alt],
+            vec!["core", "connect", &alt, "--output-format=json"],
+            vec!["core", "serve", "--help"],
+            vec!["core", "serve", "--bind", origin.strip_prefix("http://").unwrap()],
+            vec!["core", "connect", "-h"],
+            vec!["core", "help", "serve"],
+            vec!["core", "help", "connect"],
+        ] {
+            check("good", &args, None, 1, vec![]);
+            assert_eq!(fs::read(&file).unwrap(), saved);
+        }
+        for flag in ["--help", "-h", "help"] {
+            let help = check("good", &["core", flag], None, 0, vec![]);
+            let help = String::from_utf8(help).unwrap();
+            let named = |name| help.lines().any(|line| line.split_whitespace().next() == Some(name));
+            assert!(named("types") && named("list") && !named("connect") && !named("serve"));
+        }
         assert_eq!(
             serde_json::from_slice::<Value>(&saved).unwrap()["store"],
             format!("remote:{base}")
