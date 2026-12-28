@@ -262,7 +262,11 @@ mod tests {
                     ] {
                         assert!(headers.iter().any(|v| v == h));
                     }
-                    let body = format!("---\n{page}\n---\nignored summary");
+                    let body = match (mount, target) {
+                        ("/", _) => format!("---\n{page}\n---\nignored summary"),
+                        (_, t) if t == suffix => "---\n{items: [{id: {id: x, rev: r}, type: Operation, body: {}}]}\n---\n".to_owned(),
+                        _ => format!("---\nitems: []\nnext: '{root}{suffix}'\n---\n"),
+                    };
                     stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/markdown\r\nBDP-Version: {VERSION}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
                 }
             });

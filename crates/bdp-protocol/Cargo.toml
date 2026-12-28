@@ -23,6 +23,9 @@ publish = false
 [dependencies]
 semver = "1"
 serde_yaml = "0.9"
+saphyr-parser = "0.5"
+num-bigint = "0.4"
+regex = "1"
 jsonschema = {version = "0.64", default-features = false}
 sha2 = "0.11"
 uuid = { version = "1", features = ["v4"] }
