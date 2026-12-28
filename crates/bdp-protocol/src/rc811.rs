@@ -270,6 +270,76 @@ pub enum Discovery {
     Answer(Answer),
 }
 
+/// Intrinsic journal reads require a validated discovery pair only.
+pub enum Journal {
+    Legacy,
+    Refused(Answer),
+    Current(Box<JournalScope>),
+}
+
+pub struct JournalScope {
+    base: Url,
+    http: reqwest::Client,
+    caps: Value,
+}
+
+impl Journal {
+    pub async fn open(scope: &str) -> Result<Self, String> {
+        let mut pair = match discover(scope).await? {
+            Discovery::Legacy => return Ok(Self::Legacy),
+            Discovery::Answer(a) if a.status != 200 => return Ok(Self::Refused(a)),
+            Discovery::InvalidMetadata(e) => return Err(e),
+            Discovery::Answer(a) => a.json()?,
+        };
+        let (base, http) = endpoint(scope)?;
+        Ok(Self::Current(Box::new(JournalScope {
+            base,
+            http,
+            caps: pair["capabilities"].take(),
+        })))
+    }
+}
+
+impl JournalScope {
+    pub async fn revisions(
+        self,
+        id: String,
+        limit: Option<std::num::NonZeroU64>,
+        after: Option<String>,
+    ) -> Result<Answer, String> {
+        if !self.caps["intrinsics"]["revisions"].is_object() || after.as_deref() == Some("") {
+            return Err("invalid or unavailable Revisions request".into());
+        }
+        let mut url = self
+            .base
+            .join(&format!("{}/-/revisions", id_path(&id)?))
+            .map_err(|e| e.to_string())?;
+        let mut query = vec![];
+        if let Some(n) = limit {
+            query.push(format!("limit={n}"));
+        }
+        if let Some(cursor) = after {
+            query.push(format!("after={}", crate::http::pct_encode(&cursor)));
+        }
+        if !query.is_empty() {
+            url.set_query(Some(&query.join("&")));
+        }
+        history(&self.http, &self.base, url, &id).await
+    }
+
+    pub async fn changes(
+        self,
+        checkpoint: changes::Checkpoint,
+        sink: Option<changes::Sink>,
+    ) -> Result<Answer, String> {
+        let read = match sink {
+            Some(sink) => Read::Follow(checkpoint, sink),
+            None => Read::Changes(checkpoint),
+        };
+        execute(self.base, self.http, self.caps, read, false).await
+    }
+}
+
 /// Ordinary connect, scope and inventory reads. Keep legacy detection out of exact-version reads.
 pub async fn discover(scope: &str) -> Result<Discovery, String> {
     discover_with_index(scope, None).await
@@ -637,6 +707,10 @@ async fn history(
     id: &str,
 ) -> Result<Answer, String> {
     use serde_json::value::RawValue;
+    let limit = first
+        .query_pairs()
+        .find(|(key, _)| key == "limit")
+        .map(|(_, value)| value.into_owned());
     let mut url = first.clone();
     let mut seen = std::collections::HashSet::new();
     let mut pins = std::collections::HashSet::new();
@@ -651,6 +725,13 @@ async fn history(
         }
         let part: Vec<Box<RawValue>> =
             serde_json::from_slice(&answer.bytes).map_err(|e| e.to_string())?;
+        if !crate::server::operation::unique_names(&answer.bytes)
+            || limit
+                .as_ref()
+                .is_some_and(|s| part.len() as u64 > s.parse::<u64>().unwrap_or(0))
+        {
+            return Err("invalid revision window".into());
+        }
         if part.is_empty() {
             return Err("empty revision window".into());
         }
@@ -714,7 +795,8 @@ async fn history(
                 &crate::route::rc8::Target::Revisions(id.to_string()),
             )
             .map_err(|_| "invalid history query")?;
-            if q.get("after").is_none_or(String::is_empty)
+            if limit.as_ref().is_some_and(|n| q.get("limit") != Some(n))
+                || q.get("after").is_none_or(String::is_empty)
                 || q.get("limit")
                     .is_some_and(|n| n.parse::<u64>().unwrap_or(0) == 0)
                 || next.replace(dest).is_some()
