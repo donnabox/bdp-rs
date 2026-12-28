@@ -145,15 +145,14 @@ impl Operator {
             == (self.points[address]["body"]["limits"]["ifAffected"] == true)
     }
 
-    pub(crate) async fn verify(
+    pub(crate) fn admit(
         &self,
-        http: &Client,
         base: &Url,
         caps: &Value,
         member: Member,
         address: &str,
         args: &Value,
-    ) -> Result<Option<Answer>, String> {
+    ) -> Result<(), String> {
         let limits = &self.points[address]["body"]["limits"];
         if self.scope != base.as_str()
             || caps["intrinsics"]["call"] != json!({})
@@ -169,7 +168,7 @@ impl Operator {
         {
             return Err("unsupported operator scope, offer or limit".into());
         }
-        self.inventory(http, base, true).await
+        Ok(())
     }
 
     pub(crate) async fn inventory(
