@@ -358,6 +358,48 @@ impl Route {
     }
 }
 
+#[derive(Default)]
+struct Population {
+    positions: HashSet<Url>,
+    ids: HashSet<String>,
+}
+
+impl Population {
+    fn accept(
+        &mut self,
+        base: &Url,
+        doc: &Value,
+        include_system: bool,
+        limit: Option<u64>,
+    ) -> Result<Option<String>, String> {
+        if doc
+            .as_object()
+            .is_none_or(|v| v.keys().any(|k| k != "items" && k != "next"))
+        {
+            return Err("invalid List page".into());
+        }
+        for row in doc["items"].as_array().ok_or("missing List items")? {
+            let id = row["id"]["id"].as_str().ok_or("invalid List identity")?;
+            if (!include_system && id.starts_with("sys/")) || !self.ids.insert(id.to_owned()) {
+                return Err("unexpected List identity".into());
+            }
+        }
+        let more = doc.get("next");
+        let count = self.ids.len() as u64;
+        if limit.is_some_and(|n| n > 0 && (count > n || count == n && more.is_some())) {
+            return Err("List exceeded logical limit".into());
+        }
+        let Some(link) = more else {
+            return Ok(None);
+        };
+        let next = link.as_str().ok_or("invalid List next")?;
+        if !self.positions.insert(continuation(base, next)?) {
+            return Err("repeated List position".into());
+        }
+        Ok(Some(next.to_owned()))
+    }
+}
+
 impl Selected {
     fn promoted_show(&self, selector: &Value) -> bool {
         selector["expand"].as_array().is_some_and(|a| !a.is_empty())
@@ -589,6 +631,55 @@ impl Selected {
         .await
     }
 
+    /// Only an explicit terminal Markdown request pages the intrinsic
+    /// population. The default terminal uses the complete JSON array.
+    pub async fn terminal_population(
+        self,
+        include_system: bool,
+        limit: Option<u64>,
+        markdown: bool,
+    ) -> Result<Answer, String> {
+        use crate::rc811::{Read, execute};
+        if self.name != "list" || self.installed.is_some() {
+            return Err("expected intrinsic List".into());
+        }
+        if !markdown {
+            return self.list(include_system, limit, "json").await;
+        }
+        let (base, http) = endpoint(self.base.as_str())?;
+        let mut walk = Population::default();
+        let mut rows = Vec::new();
+        let mut read = Read::List {
+            include_system,
+            limit,
+            page_size: None,
+        };
+        loop {
+            let mut answer = execute(
+                base.clone(),
+                http.clone(),
+                self.caps.clone(),
+                read,
+                ReadMedia::Markdown,
+                self.fields.clone(),
+            )
+            .await?;
+            if answer.status != 200 {
+                return Ok(answer);
+            }
+            // execute validates each window. Retain population, identity
+            // and logical bounds across opaque successor URLs too.
+            let doc = crate::rc811::markdown::value(&answer.bytes, false)?;
+            let next = walk.accept(&base, &doc, include_system, limit)?;
+            rows.extend_from_slice(doc["items"].as_array().ok_or("missing List items")?);
+            let Some(link) = next else {
+                answer.bytes = serde_json::to_vec(&rows).map_err(|e| e.to_string())?;
+                return Ok(answer);
+            };
+            read = Read::ListPage(link);
+        }
+    }
+
     /// Without installed evidence only the whole intrinsic population is eligible.
     pub async fn list(
         self,
@@ -660,6 +751,45 @@ impl Selected {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn population_positions_keep_the_original_bounds() {
+        let base = Url::parse("https://example.org/m/").unwrap();
+        let row = |id: &str| json!({"id":{"id":id}});
+        let first = json!({"items":[row("a")],"next":"https://example.org/m/-/pages/x%2By"});
+        for (last, include_system, limit, ok) in [
+            (json!({"items":[row("a")]}), false, 2, false),
+            (json!({"items":[row("sys/x")]}), false, 2, false),
+            (json!({"items":[row("sys/x")]}), true, 2, true),
+            (json!({"items":[row("b"),row("c")]}), false, 2, false),
+            (json!({"items":[row("b"),row("c")]}), false, 0, true),
+            (
+                json!({"items":[row("b")],"next":first["next"]}),
+                false,
+                0,
+                false,
+            ),
+            (
+                json!({"items":[row("b")],"next":"https://example.org/m/-/pages/y"}),
+                false,
+                2,
+                false,
+            ),
+        ] {
+            let mut walk = Population::default();
+            assert_eq!(
+                walk.accept(&base, &first, include_system, Some(limit))
+                    .unwrap()
+                    .unwrap(),
+                first["next"]
+            );
+            assert_eq!(
+                walk.accept(&base, &last, include_system, Some(limit))
+                    .is_ok(),
+                ok
+            );
+        }
+    }
+
     #[test]
     fn visible_member_pages() {
         for mount in ["/", "/v-bdp/"] {
