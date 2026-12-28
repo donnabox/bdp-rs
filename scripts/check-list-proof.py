@@ -53,7 +53,7 @@ class Fixture(BaseHTTPRequestHandler):
         pass
 
     def answer(self, body, media='application/json'):
-        data = json.dumps(body).encode()
+        data = body if isinstance(body, bytes) else json.dumps(body).encode()
         if media == 'text/markdown':
             data = b'---\n' + data + b'\n---\n'
         self.send_response(200)
@@ -155,6 +155,10 @@ class Fixture(BaseHTTPRequestHandler):
             assert self.rfile.read(int(self.headers['Content-Length'])) == backup
             return self.answer(dict(conflicts=[], created=0, imported=6, skipped=0, unchanged=6, updated=0))
         request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        if case == 'delivery':
+            assert request == dict(arguments={}, outputFormat=fmt)
+            assert self.headers.get_all('Accept') == [mime]
+            return self.answer(payload, mime)
         if case in ('context','expansion'):
             expected = dict(target=dict(id='a'), select=dict(expand=['parent'])) if case == 'expansion' else {}
             assert request['metadata'] == bag and request['arguments'] == expected
@@ -218,7 +222,10 @@ for mount in ('/', '/v-bdp/'):
                 show = case == 'core-show' or case.startswith('show-')
                 result = run('core', 'show', 'a@r') if show else run('core', 'list')
                 print(mount, case, result.returncode, len(gets), len(posts), flush=True)
-                assert 'a' not in gets and '-/list' not in gets and not requested('untrusted')
+                assert not requested('a') and not requested('untrusted')
+                assert all(path in (packages, packages + 'Definition')
+                           or unquote(urlsplit(path).path).split('/')[-2:] != ['-', 'list']
+                           for path in gets)
                 if case.startswith('core-'):
                     assert result.returncode == 0, result.stderr
                     address = core['members']['show']['id'] if show else member
@@ -300,7 +307,7 @@ for mount in ('/', '/v-bdp/'):
             gets.clear()
             posts.clear()
             result = run('show', 'a', *who)
-            assert result.returncode == 1 and not result.stdout and not posts and 'a' not in gets
+            assert result.returncode == 1 and not result.stdout and not posts and not requested('a')
             caps['replyMetadata'] = [dict(name='Result', type=scalar, required=True)]
             for case, argv, code in [
                 ('get-show', meta + ['show', 'a'], 0),
@@ -358,6 +365,31 @@ for mount in ('/', '/v-bdp/'):
             del caps['intrinsics']['export'], caps['intrinsics']['import']
             del caps['replyMetadata']
             del caps['requestMetadata']
+            case = 'delivery'
+            row = b'{"id":{"id":"a","rev":"r"},"type":"Note","body":false}'
+            page = b'{"items":[' + row + b']}'
+            for fmt, mime, payload, code in [
+                ('page', 'application/json;bdp=page', page, 0),
+                ('page', 'application/json;bdp=page', b'{"items":[],"next":"https://other/x"}', 5),
+                ('jsonl', 'application/jsonl', row + b'\n', 0),
+                ('jsonl', 'application/jsonl', b'', 0),
+                ('jsonl', 'application/jsonl', row + b'\n{', 5),
+                ('sse', 'text/event-stream', b'data: ' + row + b'\n\n', 0),
+                ('sse', 'text/event-stream', b'', 0),
+                ('sse', 'text/event-stream', b'data: ' + row + b'\n', 5),
+            ]:
+                gets.clear()
+                posts.clear()
+                result = run('core', 'list', '--output-format', fmt)
+                print(mount, case, fmt, len(payload), result.returncode, flush=True)
+                assert result.returncode == code, result.stderr
+                assert posts == [(mount + member + '/-/call', tuple(gets))]
+                assert result.stdout == (b'' if code else payload + (b'\n' if fmt == 'page' else b''))
+            for argv in [('list', '--output-format', 'bad'), ('show', 'a', '--output-format', 'sse')]:
+                gets.clear()
+                posts.clear()
+                result = run(*argv)
+                assert result.returncode == 1 and not result.stdout and not posts and not requested('a')
         finally:
             server.shutdown()
             worker.join()

@@ -427,6 +427,11 @@ impl Selected {
             .await
     }
 
+    /// Only installed List has a verified Call delivery plan.
+    pub fn installed_list(&self) -> bool {
+        self.name == "list" && self.installed.is_some()
+    }
+
     pub fn supports_pins(&self) -> bool {
         self.caps["scope"]["revisionModel"] == "versioned"
     }
