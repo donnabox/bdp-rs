@@ -165,7 +165,7 @@ async fn run_connect(mode: OutputMode, url: Option<String>, show: bool, clear: b
     }
     let target = url.expect("checked above");
     let store = store_spelling(&target);
-    if let Some(pair) = discovery::current(&store).await? {
+    if let Some(pair) = discovery::current(&store, None).await? {
         let doc: serde_json::Value = serde_json::from_slice(&pair)?;
         let caps = &doc["capabilities"];
         discovery::remember(&path, &store)?;
@@ -651,9 +651,24 @@ async fn run() -> Result<()> {
         if cli.output_mode == Some(OutputMode::Jsonl) {
             anyhow::bail!("JSONL is only available for collections")
         }
-        if let Some(mut pair) = discovery::current(&target).await? {
+        if let Some(mut pair) = discovery::current(&target, None).await? {
             pair.push(b'\n');
             return write_bytes(&pair);
+        }
+    }
+    if matches!(cli.cmd, Cmd::Types | Cmd::Operations) {
+        use bdp_protocol::rc811::{Index, IndexMedia};
+        let index = if matches!(cli.cmd, Cmd::Types) { Index::Types } else { Index::Operations };
+        let media = match cli.output_mode {
+            Some(OutputMode::Markdown) => IndexMedia::Markdown,
+            Some(OutputMode::Jsonl) => IndexMedia::Jsonl,
+            _ => IndexMedia::Json,
+        };
+        if let Some(mut bytes) = discovery::current(&target, Some((index, media))).await? {
+            if media == IndexMedia::Json && !bytes.ends_with(b"\n") {
+                bytes.push(b'\n');
+            }
+            return write_bytes(&bytes);
         }
     }
     #[cfg(unix)]
