@@ -314,6 +314,16 @@ impl JournalScope {
         limit: Option<std::num::NonZeroU64>,
         after: Option<String>,
     ) -> Result<Answer, String> {
+        self.revisions_with_lines(id, limit, after, false).await
+    }
+
+    pub async fn revisions_with_lines(
+        self,
+        id: String,
+        limit: Option<std::num::NonZeroU64>,
+        after: Option<String>,
+        lines: bool,
+    ) -> Result<Answer, String> {
         if !self.caps["intrinsics"]["revisions"].is_object() || after.as_deref() == Some("") {
             return Err("invalid or unavailable Revisions request".into());
         }
@@ -331,7 +341,16 @@ impl JournalScope {
         if !query.is_empty() {
             url.set_query(Some(&query.join("&")));
         }
-        history(&self.http, &self.base, url, &id, &self.caps, self.fields).await
+        history(
+            &self.http,
+            &self.base,
+            url,
+            &id,
+            &self.caps,
+            self.fields,
+            lines,
+        )
+        .await
     }
 
     pub async fn changes(
@@ -545,6 +564,7 @@ enum ReadMedia {
     Markdown,
     Page,
     Lines,
+    HistoryLines,
 }
 
 impl ReadMedia {
@@ -566,7 +586,7 @@ async fn target_get(
         ReadMedia::Markdown => "text/markdown",
         ReadMedia::Page => PAGE,
         ReadMedia::Json => JSON,
-        ReadMedia::Lines => "application/jsonl",
+        ReadMedia::Lines | ReadMedia::HistoryLines => "application/jsonl",
     };
     let response = http
         .get(url)
@@ -581,10 +601,14 @@ async fn target_get(
     }
     match media {
         ReadMedia::Markdown => markdown::receive(response).await,
-        ReadMedia::Lines if response.status() == 200 => {
+        ReadMedia::Lines | ReadMedia::HistoryLines if response.status() == 200 => {
             finite_headers(&response)?;
+            let mut links = Vec::new();
             for field in response.headers().get_all("link") {
-                if !field.to_str().is_ok_and(transfer::final_links) {
+                let value = field.to_str().map_err(|_| "invalid Link")?;
+                if media == ReadMedia::HistoryLines {
+                    links.push(value.to_owned());
+                } else if !transfer::final_links(value) {
                     return Err("unexpected JSONL List continuation".into());
                 }
             }
@@ -592,7 +616,7 @@ async fn target_get(
                 status: 200,
                 bytes: response.bytes().await.map_err(|e| e.to_string())?.to_vec(),
                 terminal_fault: None,
-                links: vec![],
+                links,
             })
         }
         _ => checked(response, media == ReadMedia::Page).await,
@@ -669,7 +693,7 @@ async fn execute(
         Read::ListPage(next) => (continuation(&base, next)?, true),
     };
     if let Read::Revisions(id) = &read {
-        return history(&http, &base, url, id, &doc, fields).await;
+        return history(&http, &base, url, id, &doc, fields, false).await;
     }
     let media = if page && media == ReadMedia::Json {
         ReadMedia::Page
@@ -793,8 +817,15 @@ async fn history(
     id: &str,
     caps: &Value,
     fields: reqwest::header::HeaderMap,
+    lines: bool,
 ) -> Result<Answer, String> {
     use serde_json::value::RawValue;
+    let mut original = Vec::new();
+    let media = if lines {
+        ReadMedia::HistoryLines
+    } else {
+        ReadMedia::Json
+    };
     let limit = first
         .query_pairs()
         .find(|(key, _)| key == "limit")
@@ -807,16 +838,29 @@ async fn history(
         if !seen.insert(url.clone()) {
             return Err("cyclic history link".into());
         }
-        let answer = target_get(http, url.clone(), caps, fields.clone(), ReadMedia::Json).await?;
+        let answer = target_get(http, url.clone(), caps, fields.clone(), media).await?;
         if answer.status != 200 {
             return Ok(answer);
         }
-        let part: Vec<Box<RawValue>> =
-            serde_json::from_slice(&answer.bytes).map_err(|e| e.to_string())?;
-        if !crate::server::operation::unique_names(&answer.bytes)
-            || limit
-                .as_ref()
-                .is_some_and(|s| part.len() as u64 > s.parse::<u64>().unwrap_or(0))
+        let part: Vec<Box<RawValue>> = if lines {
+            let mut window = Vec::new();
+            for line in answer.bytes.split_inclusive(|b| *b == b'\n') {
+                if !line.ends_with(b"\n") || !crate::server::operation::unique_names(line) {
+                    return Err("incomplete or ambiguous revision row".into());
+                }
+                window.push(serde_json::from_slice(line).map_err(|e| e.to_string())?);
+            }
+            original.extend_from_slice(&answer.bytes);
+            window
+        } else {
+            if !crate::server::operation::unique_names(&answer.bytes) {
+                return Err("ambiguous revision window".into());
+            }
+            serde_json::from_slice(&answer.bytes).map_err(|e| e.to_string())?
+        };
+        if limit
+            .as_ref()
+            .is_some_and(|s| part.len() as u64 > s.parse::<u64>().unwrap_or(0))
         {
             return Err("invalid revision window".into());
         }
@@ -839,7 +883,9 @@ async fn history(
             {
                 return Err("invalid revision".into());
             }
-            rows.push(raw);
+            if !lines {
+                rows.push(raw);
+            }
         }
         let mut next = None;
         for link in answer.links {
@@ -899,7 +945,11 @@ async fn history(
     }
     Ok(Answer {
         status: 200,
-        bytes: serde_json::to_vec(&rows).map_err(|e| e.to_string())?,
+        bytes: if lines {
+            original
+        } else {
+            serde_json::to_vec(&rows).map_err(|e| e.to_string())?
+        },
         terminal_fault: None,
         links: Vec::new(),
     })

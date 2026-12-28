@@ -38,7 +38,7 @@ class Handler(BaseHTTPRequestHandler):
         media = 'application/json'
         self.send_response(200)
         self.send_header('BDP-Version', VERSION)
-        if not (bad and path in (NEXT, FEED)):
+        if not (bad is True and path in (NEXT, FEED)):
             self.send_header('BDP-Meta-Result', 'true')
         if not path:
             value = dict(version=VERSION, about='journal')
@@ -56,9 +56,25 @@ class Handler(BaseHTTPRequestHandler):
             media = 'text/event-stream' if follow else 'application/jsonl'
             value = EVENT
         data = json.dumps(value).encode() + b'\n'
+        if lines and path in (FIRST, NEXT):
+            media = 'application/jsonl'
+            data = json.dumps(value[0]).encode() + b'  \n'
+            if path == NEXT:
+                if bad == 'cut':
+                    data = data[:-1]
+                elif bad == 'duplicate':
+                    data = data.replace(b'"rev":', b'"rev":"x","rev":')
+                elif bad == 'repeat':
+                    data = json.dumps(ROW).encode() + b'\n'
+                elif bad == 'overflow':
+                    data += data
+                elif bad == 'empty':
+                    data = b''
+                elif bad == 'media':
+                    media = 'application/json'
         if media == 'text/event-stream':
             data = b'id: one:3\ndata: ' + data + b'\n'
-        assert self.headers.get_all('Accept') == [media]
+        assert self.headers.get_all('Accept') == ['application/jsonl' if bad == 'media' and path == NEXT else media]
         self.send_header('Content-Type', media)
         self.send_header('Content-Length', str(len(data)))
         self.end_headers()
@@ -69,7 +85,7 @@ for mount in ('/', '/v-bdp/'):
     with HTTPServer(('127.0.0.1', 0), Handler) as server, tempfile.TemporaryDirectory() as home:
         thread = Thread(target=server.serve_forever)
         thread.start()
-        trace, bad, follow = [], False, False
+        trace, bad, follow, lines = [], False, False, False
         try:
             def run(*args):
                 return subprocess.run([sys.argv[1], *args], capture_output=True, timeout=12,
@@ -92,6 +108,18 @@ for mount in ('/', '/v-bdp/'):
             got = run('revisions', 'a', '--limit', '1', *meta)
             print(mount, bad, got.returncode, trace)
             assert got.returncode == 5 and not got.stdout and trace == ['', '-/capabilities', FIRST]
+            lines = True
+            expected = b''.join(json.dumps(dict(ROW, id=dict(id='a', rev=pin))).encode() + b'  \n'
+                                for pin in ('r', 's'))
+            for bad in (False, True, 'drift', 'cut', 'duplicate', 'repeat', 'overflow', 'empty', 'media'):
+                trace.clear()
+                fmt = ['--output-format', 'jsonl']
+                cmd = ['revisions', 'a', '--limit', '1', *meta]
+                got = run(*(fmt + cmd if mount == '/' else cmd + fmt))
+                print(mount, 'lines', bad, got.returncode, trace, flush=True)
+                assert got.returncode == (5 if bad else 0), got.stderr
+                assert got.stdout == (b'' if bad else expected)
+                assert trace == ['', '-/capabilities', FIRST] + ([] if bad == 'drift' else [NEXT])
         finally:
             server.shutdown()
             thread.join()
