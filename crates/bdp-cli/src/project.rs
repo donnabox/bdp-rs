@@ -1270,6 +1270,9 @@ struct Spec {
 impl Spec {
     /// `cli-flag-clash`: no flag comes from two places on one command.
     fn add(&mut self, path: &str, flag: &str, kind: FlagKind) -> Result<(), Refusal> {
+        if matches!(flag, "output-mode" | "output-format" | "request-metadata") {
+            return refuse(format!("{path}: --{flag} is reserved by the client"));
+        }
         if self.flags.insert(flag.to_string(), kind).is_some() {
             return refuse(format!("{path}: the package declares --{flag} twice"));
         }
@@ -1951,6 +1954,25 @@ mod tests {
         )]))
         .unwrap();
         assert!(c.parse(&argv("x")).unwrap_err().0.contains("--same twice"));
+    }
+
+    #[test]
+    fn projected_flags_cannot_capture_format_controls() {
+        for flag in ["output-mode", "output-format", "request-metadata"] {
+            for (name, hints) in [
+                ("value", json!({"flag":flag, "short":"x"})),
+                ("value", json!({"aliases":[flag], "short":"x"})),
+                (flag, json!({"short":"x"})),
+            ] {
+                let c = Catalog::from_members(&json!([op("p/x", json!([{
+                    "name":name, "type":{"kind":"scalar","of":"string"},
+                    "metadata":{"extern":{"cli":hints}}
+                }]), Value::Null)])).unwrap();
+                assert!(c.parse(&argv("x -x data")).unwrap_err().0.contains(flag));
+                assert!(c.parse(&argv(&format!("x --{flag} data"))).unwrap_err().0.contains(flag));
+                assert!(c.surface_help(&argv("x")).unwrap_err().0.contains(flag));
+            }
+        }
     }
 
     #[test]
