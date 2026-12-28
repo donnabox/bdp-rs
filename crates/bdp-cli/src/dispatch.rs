@@ -82,7 +82,7 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
     if let Some(index) = core {
         raw.remove(index);
         raw[0] = "bdp core".into();
-        if !matches!(words.first().map(String::as_str), Some("show" | "list" | "create" | "update" | "delete")) {
+        if !matches!(words.first().map(String::as_str), Some("show" | "list" | "create" | "update" | "delete" | "export" | "import")) {
             return client(raw);
         }
     }
@@ -125,7 +125,7 @@ pub(super) async fn parse() -> Result<Option<Cli>> {
         }
         if words[0] == "changes" { return client(raw); }
     }
-    if !surface && matches!(words.first().map(String::as_str), Some("show" | "list" | "create" | "update" | "delete")) {
+    if !surface && matches!(words.first().map(String::as_str), Some("show" | "list" | "create" | "update" | "delete" | "export" | "import")) {
         if let Some(base) = discovery::remote_url(&target) {
             if current::run(&base, &words, output.as_deref(), principal.is_some(), core.is_some()).await? {
                 return Ok(None);

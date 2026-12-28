@@ -174,6 +174,25 @@ def exercise(root, mount):
         assert event.startswith(f"id: {previous['epoch']}:{changes[-1]['ordinal']}\n".encode())
         assert json.loads(event.split(b'data: ', 1)[1]) == changes[-1]
         assert not run('changes', '--epoch', previous['epoch'], '--after', str(changes[-1]['ordinal']))
+        if commit:
+            backup = root / 'current.jsonl'
+            for args in [('export',), ('core', 'export', '--history=false', '--output-format', 'jsonl')]:
+                raw = run(*args)
+                rows = list(map(json.loads, raw.splitlines()))
+                assert rows[0]['scope'] == f'http://{addr}{mount}/'
+                assert rows[0]['changeEpoch'] == changes[-1]['epoch']
+                assert rows[0]['changeOrdinal'] == changes[-1]['ordinal']
+                assert raw.endswith(b'\n') and rows[-1]['count'] == 7 and len(rows) == 9
+                assert live in rows and state() == stable
+            backup.write_bytes(raw.rsplit(b'\n', 2)[0] + b'\n')
+            args = ('import', '--file', str(backup), '--conflict', 'fail')
+            assert not run(*args, exit_code=5) and state() == stable
+            backup.write_bytes(raw)
+            for cmd in [('core', *args, '--dry-run=true'), args]:
+                report = json.loads(run(*cmd))
+                assert report['unchanged'] == report['imported'] == 7 and state() == stable
+            assert not run('export', '--history=true', exit_code=1)
+            assert not run(*args, '--conflict=skip', exit_code=1)
         revision = live['id']['rev']
         for args in [('delete', key), ('core', 'delete', '--target', key, '--dry-run=true',
                                        '--if-revision', revision)]:
