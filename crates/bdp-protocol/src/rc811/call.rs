@@ -353,6 +353,7 @@ impl Plan {
         let stream = status == 200 && self.output.is_stream(&headers);
         if headers.get_all("BDP-Version").iter().count() != 1
             || headers["BDP-Version"] != VERSION
+            || (stream && expected.get && super::metadata::reply(caps, &headers).is_err())
             || !stream
                 && !self
                     .output
@@ -365,7 +366,8 @@ impl Plan {
             return Err(unknown.into());
         }
         let terminal_fault = if stream {
-            items::check(&expected, &bytes, self.output == Delivery::Events).map_err(|_| unknown)?
+            items::check(caps, &expected, &bytes, self.output == Delivery::Events)
+                .map_err(|_| unknown)?
         } else {
             None
         };

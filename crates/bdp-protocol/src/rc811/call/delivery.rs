@@ -56,9 +56,9 @@ impl Delivery {
         caps: &Value,
     ) -> bool {
         if self == Self::Json || status != 200 {
-            return expected.accepts(status, headers, bytes);
+            return expected.accepts(caps, status, headers, bytes);
         }
-        if expected.accepts(status, headers, bytes) {
+        if expected.accepts(caps, status, headers, bytes) {
             // The only 200 JSON alternative to the requested representation.
             let Ok(doc) = serde_json::from_slice::<Value>(bytes) else {
                 return false;
@@ -104,7 +104,11 @@ impl Delivery {
         // No page size was requested. Markdown delivers the ordinary value,
         // including an array for List. Only machine Page has a wrapper.
         if self == Self::Markdown {
-            return expected.success(&doc);
+            return (!expected.get || crate::rc811::metadata::reply(caps, headers).is_ok())
+                && expected.success(&doc);
+        }
+        if crate::rc811::metadata::reply(caps, headers).is_err() {
+            return false;
         }
         let Some(items) = doc["items"].as_array() else {
             return false;
@@ -157,6 +161,13 @@ mod tests {
                 ok
             );
         }
+        let caps = json!({"replyMetadata":[{"name":"Result","required":true,"type":{"kind":"scalar","of":"bool"}}]});
+        let doc = json!({"type":"Bin","$bdp":{"id":{"id":"a","rev":"r"}},"title":"A"});
+        let bytes = format!("---\n{doc}\n---\n");
+        assert!(!Delivery::Markdown.accepts(&expected, 200, &h, bytes.as_bytes(), &caps));
+        h.insert("bdp-meta-result", "false".parse().unwrap());
+        assert!(Delivery::Markdown.accepts(&expected, 200, &h, bytes.as_bytes(), &caps));
+        h.remove("bdp-meta-result");
         h.insert("content-type", JSON.parse().unwrap());
         let canceled = br#"{"kind":"canceled"}"#;
         assert!(!Delivery::Markdown.accepts(&expected, 200, &h, canceled, &Value::Null));

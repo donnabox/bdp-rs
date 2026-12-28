@@ -37,7 +37,7 @@ pub struct Expected<'a> {
     pub versioned: bool,
 }
 impl Expected<'_> {
-    pub fn accepts(&self, status: u16, h: &HeaderMap, bytes: &[u8]) -> bool {
+    pub fn accepts(&self, caps: &Value, status: u16, h: &HeaderMap, bytes: &[u8]) -> bool {
         static REPLY: OnceLock<jsonschema::Validator> = OnceLock::new();
         static OUTCOME: OnceLock<jsonschema::Validator> = OnceLock::new();
         if !unique_names(bytes) {
@@ -67,7 +67,8 @@ impl Expected<'_> {
             return false;
         }
         let outcome = if self.get {
-            if !self.member.safe()
+            if super::metadata::reply(caps, h).is_err()
+                || !self.member.safe()
                 || !correlated(h)
                 || !OUTCOME
                     .get_or_init(|| compile("Outcome__any__any"))
@@ -77,7 +78,8 @@ impl Expected<'_> {
             }
             &doc
         } else {
-            if !REPLY.get_or_init(|| compile("Reply")).is_valid(&doc)
+            if !super::metadata::reply_body(caps, bytes)
+                || !REPLY.get_or_init(|| compile("Reply")).is_valid(&doc)
                 || doc["callId"] == ""
                 || doc["cause"] == ""
             {
@@ -200,18 +202,18 @@ mod tests {
         for name in ["bdp-call-id", "bdp-cause"] {
             h.insert(name, r#""c""#.parse().unwrap());
         }
-        assert!(check.accepts(200, &h, good));
+        assert!(check.accepts(&Value::Null, 200, &h, good));
         for name in ["bdp-call-id", "bdp-cause"] {
             let mut bad = h.clone();
             bad.remove(name);
-            assert!(!check.accepts(200, &bad, good));
+            assert!(!check.accepts(&Value::Null, 200, &bad, good));
             for raw in ["c", "null", "42", r#""""#] {
                 bad.insert(name, raw.parse().unwrap());
-                assert!(!check.accepts(200, &bad, good));
+                assert!(!check.accepts(&Value::Null, 200, &bad, good));
             }
             let mut repeated = h.clone();
             repeated.append(name, r#""c""#.parse().unwrap());
-            assert!(!check.accepts(200, &repeated, good));
+            assert!(!check.accepts(&Value::Null, 200, &repeated, good));
         }
         for value in [
             json!({"id":{"id":"a","rev":"r"},"type":"Bin"}),
@@ -219,12 +221,63 @@ mod tests {
             json!({"id":{"id":"b","rev":"r"},"type":"Bin","body":0}),
         ] {
             assert!(!check.accepts(
+                &Value::Null,
                 200,
                 &h,
                 &serde_json::to_vec(&json!({"kind":"success","value":value})).unwrap()
             ));
         }
-        assert!(!check.accepts(409, &h, good));
+        assert!(!check.accepts(&Value::Null, 409, &h, good));
+    }
+    #[test]
+    fn reply_declarations_follow_the_carrier() {
+        let base = Url::parse("http://localhost/").unwrap();
+        let mut check = Expected {
+            base: &base,
+            member: Member::List,
+            arguments: &json!({}),
+            versioned: true,
+            get: true,
+        };
+        let caps = json!({"replyMetadata":[{"name":"Count","type":{"kind":"scalar","of":"integer"},"required":true}]});
+        let mut h = HeaderMap::new();
+        h.insert("content-type", "application/json".parse().unwrap());
+        for name in ["bdp-call-id", "bdp-cause"] {
+            h.insert(name, r#""c""#.parse().unwrap());
+        }
+        for (status, raw) in [
+            (200, r#"{"kind":"success","value":[]}"#),
+            (200, r#"{"kind":"canceled"}"#),
+            (
+                400,
+                r#"{"kind":"fault","problem":{"type":"urn:example:bad","status":400,"code":"invalid-parameter","title":"bad","retry":"never"}}"#,
+            ),
+        ] {
+            h.remove("bdp-meta-count");
+            assert!(!check.accepts(&caps, status, &h, raw.as_bytes()));
+            h.insert("bdp-meta-count", "1e0".parse().unwrap());
+            assert!(check.accepts(&caps, status, &h, raw.as_bytes()));
+            h.append("bdp-meta-count", "1".parse().unwrap());
+            assert!(!check.accepts(&caps, status, &h, raw.as_bytes()));
+        }
+        check.get = false;
+        let h = HeaderMap::from_iter([(
+            reqwest::header::CONTENT_TYPE,
+            "application/json".parse().unwrap(),
+        )]);
+        for (raw, ok) in [
+            (r#"{"Count":900719925474099312345}"#, true),
+            (r#"{"Count":9007199254740993.1}"#, false),
+            (r#"{"Count":1.0,"extra":null}"#, true),
+            (r#"{"Count":1,"Co\u0075nt":2}"#, false),
+            (r#"{"count":1}"#, false),
+            ("null", false),
+        ] {
+            let bytes = format!(
+                r#"{{"callId":"c","cause":"c","outcome":{{"kind":"canceled"}},"metadata":{raw}}}"#
+            );
+            assert_eq!(check.accepts(&caps, 200, &h, bytes.as_bytes()), ok, "{raw}");
+        }
     }
     #[test]
     fn post_owns_its_correlation() {
@@ -240,13 +293,13 @@ mod tests {
         h.insert("content-type", "application/json".parse().unwrap());
         h.insert("bdp-call-id", r#""mirror""#.parse().unwrap());
         let good = br#"{"callId":"c","cause":"p","outcome":{"kind":"success","value":[]}}"#;
-        assert!(check.accepts(200, &h, good));
+        assert!(check.accepts(&Value::Null, 200, &h, good));
         for bad in [
             r#"{"cause":"p","outcome":{"kind":"success","value":[]}}"#,
             r#"{"callId":"c","cause":"p","outcome":{"kind":"success","value":[7]}}"#,
             r#"{"callId":"c","cause":"p","outcome":{"kind":"canceled","kind":"canceled"}}"#,
         ] {
-            assert!(!check.accepts(200, &h, bad.as_bytes()));
+            assert!(!check.accepts(&Value::Null, 200, &h, bad.as_bytes()));
         }
     }
     #[test]
