@@ -122,7 +122,16 @@ impl Index {
         }
         metadata::reply(caps, response.headers())?;
         match media {
-            IndexMedia::Markdown => markdown::receive(response).await,
+            IndexMedia::Markdown => {
+                // Without a page request the front matter is the whole
+                // inventory. Validate it before forwarding the original bytes.
+                let answer = markdown::receive(response).await?;
+                let doc = markdown::value(&answer.bytes, false)?;
+                for row in doc.as_array().ok_or("expected index array")? {
+                    check(row)?;
+                }
+                Ok(answer)
+            }
             IndexMedia::MarkdownPages => {
                 unreachable!("walk completed before single-response request")
             }
@@ -279,6 +288,57 @@ mod tests {
                 .unwrap();
             assert_eq!(result.json().unwrap(), expected);
             server.await.unwrap();
+        }
+    }
+    #[tokio::test]
+    async fn redirected_indexes_validate_before_returning_source() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        for (index, kind) in [(Index::Types, "BeadType"), (Index::Operations, "Operation")] {
+            let row = format!("{{id: {{id: a, rev: r}}, type: {kind}, body: {{n: 007}}}}");
+            for (front, accepted) in [
+                ("[]".to_owned(), true),
+                (format!("- {row}"), true),
+                (format!("[{row},{row}]"), false),
+                (format!("[{}]", row.replace("007", "!!str 1")), false),
+                ("items: []".to_owned(), false),
+                (
+                    format!("[{}]", row.replace("n: 007", r#"n: 1, "\u006e": 2"#)),
+                    false,
+                ),
+            ] {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let root = format!("http://{}/v-bdp/", listener.local_addr().unwrap());
+                let (base, http) = super::super::endpoint(&root).unwrap();
+                let source = format!("---\n{front}\n---\n# Summary\r\n");
+                let bytes = source.clone();
+                let server = tokio::spawn(async move {
+                    let (stream, _) = listener.accept().await.unwrap();
+                    let mut stream = BufReader::new(stream);
+                    let mut lines = (&mut stream).lines();
+                    while let Some(line) = lines.next_line().await.unwrap() {
+                        if line.is_empty() {
+                            break;
+                        }
+                    }
+                    stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/markdown\r\nBDP-Version: {VERSION}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{bytes}",bytes.len()).as_bytes()).await.unwrap();
+                });
+                let caps = json!({"scope":{"revisionModel":"versioned"}});
+                let answer = index
+                    .request(
+                        &http,
+                        &base,
+                        IndexMedia::Markdown,
+                        &caps,
+                        Default::default(),
+                    )
+                    .await;
+                server.await.unwrap();
+                if accepted {
+                    assert_eq!(answer.unwrap().bytes, source.as_bytes());
+                } else {
+                    assert!(answer.is_err(), "{front}");
+                }
+            }
         }
     }
 }
