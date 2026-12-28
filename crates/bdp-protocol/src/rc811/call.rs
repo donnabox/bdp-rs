@@ -165,8 +165,10 @@ impl Plan {
         base: &Url,
         caps: &Value,
     ) -> Result<Answer, String> {
-        if !matches!(self.member, Member::List | Member::Show | Member::Delete)
-            || !matches!(self.catalog, Catalog::Operator(_))
+        if !matches!(
+            self.member,
+            Member::List | Member::Show | Member::Create | Member::Update | Member::Delete
+        ) || !matches!(self.catalog, Catalog::Operator(_))
         {
             return Err("expected selected Core Call".into());
         }

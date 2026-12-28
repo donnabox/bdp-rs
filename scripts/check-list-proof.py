@@ -165,6 +165,15 @@ for mount in ('/', '/v-bdp/'):
                         assert case != 'show-drift' or gets[-1] == point(invoke)
                     else:
                         assert gets == (prefix + [types, ops] if case == 'late-collision' else prefix[:3])
+            bead = next(row['body'] for row in rows.values()
+                        if row['type'] == 'BeadType' and row['id']['id'] not in family)
+            for case in ('null', 'false', '[]', '0', '"text"'):
+                gets.clear()
+                posts.clear()
+                result = run('create', '--type', bead['memberName'], '--authority',
+                             bead['packageAuthority'], '--body', case)
+                print(mount, 'invalid-body', case, result.returncode, len(gets), len(posts), flush=True)
+                assert result.returncode == 1 and not result.stdout and not posts
         finally:
             server.shutdown()
             worker.join()

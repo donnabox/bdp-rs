@@ -204,7 +204,7 @@ impl Route {
 
     /// Explicit package commands require a visible installed command and Call.
     pub async fn package(scope: &str, name: &str) -> Result<Self, String> {
-        if !matches!(name, "show" | "list" | "delete") {
+        if !matches!(name, "show" | "list" | "create" | "update" | "delete") {
             return Err("unsupported package command".into());
         }
         Self::choose(scope, name, true).await
@@ -218,13 +218,13 @@ impl Route {
             Discovery::Answer(a) => a.json()?,
         };
         let caps = pair["capabilities"].take();
-        let points = if matches!(name, "list" | "delete") || package {
+        let points = if matches!(name, "list" | "create" | "update" | "delete") || package {
             Points::AtDispatch
         } else {
             Points::Now
         };
         let installed = match Operator::visible(scope, name, &caps, points, package).await? {
-            Selection::Absent if package || name == "delete" => {
+            Selection::Absent if package || matches!(name, "create" | "update" | "delete") => {
                 return Err("no visible Core member".into());
             }
             Selection::Absent => None,
@@ -237,7 +237,7 @@ impl Route {
                     }
                     map.package_path = Some(name.into());
                 }
-                if matches!(name, "show" | "list" | "delete") {
+                if matches!(name, "show" | "list" | "create" | "update" | "delete") {
                     map.ordinary(&map.address(name)?)?;
                 }
                 Some(map)
@@ -256,7 +256,7 @@ impl Selected {
     /// Commit or preview a verified installed mutation exactly once.
     /// The caller supplies raw JSON so predicate operands retain precision.
     pub async fn write(self, raw: &str, format: &str) -> Result<Answer, String> {
-        if self.name != "delete" {
+        if !matches!(self.name.as_str(), "create" | "update" | "delete") {
             return Err("not a write binding".into());
         }
         let map = self.installed.ok_or("no installed write")?;
