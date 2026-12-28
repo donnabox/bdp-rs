@@ -190,7 +190,12 @@ impl Operator {
             if reply.status != 200 {
                 return Ok(Some(reply));
             }
-            if !unique_names(&reply.bytes) {
+            if !reply
+                .links
+                .iter()
+                .all(|v| crate::rc811::transfer::final_links(v))
+                || !unique_names(&reply.bytes)
+            {
                 return Err("duplicate inventory key".into());
             }
             for row in reply.json()?.as_array().ok_or("invalid inventory")? {
@@ -224,13 +229,24 @@ impl Operator {
         {
             return Err("incomplete inventory".into());
         }
+        self.verify_points(http, base, &inventory, invoke.as_ref())
+            .await
+    }
+
+    pub(super) async fn verify_points(
+        &self,
+        http: &Client,
+        base: &Url,
+        inventory: &BTreeMap<String, Value>,
+        skip: Option<&String>,
+    ) -> Result<Option<Answer>, String> {
         let mut when = None;
         for (id, expected) in self.points.iter().chain(
             inventory
                 .iter()
                 .filter(|(id, _)| self.types.contains_key(*id)),
         ) {
-            if Some(id) == invoke.as_ref() {
+            if Some(id) == skip {
                 continue;
             }
             let mut url = base.join(&id_path(id)?).map_err(|e| e.to_string())?;
@@ -247,7 +263,11 @@ impl Operator {
                     return Ok(Some(reply));
                 }
                 let row = reply.json()?;
-                if !unique_names(&reply.bytes)
+                if !reply
+                    .links
+                    .iter()
+                    .all(|v| crate::rc811::transfer::final_links(v))
+                    || !unique_names(&reply.bytes)
                     || current.as_ref().is_some_and(|first| first != &row)
                     || !whole(expected, row.clone(), &mut when)
                 {
@@ -257,5 +277,30 @@ impl Operator {
             }
         }
         Ok(None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn whole_point_substitutions() {
+        let expected = json!({"type":"Operation","id":{"id":"moved/list","rev":"p"},
+            "body":{"memberName":"list","limits":{"maxLimit":1}}});
+        assert!(whole(&expected, expected.clone(), &mut None));
+        for (field, value) in [
+            ("id", json!({"id":"moved/list","rev":"q"})),
+            (
+                "id",
+                json!({"id":"moved/list","rev":"p","scope":"https://example.invalid/"}),
+            ),
+            ("body", json!({"memberName":"list","limits":{"maxLimit":2}})),
+            ("authority", json!("other")),
+        ] {
+            let mut changed = expected.clone();
+            changed[field] = value;
+            assert!(!whole(&expected, changed, &mut None));
+        }
     }
 }

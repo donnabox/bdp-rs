@@ -1,6 +1,7 @@
 //! Offline trust input for versioned anonymous development scopes. An operator
 //! attests exact local bytes. Neither the digest nor an ID is learned via HTTP.
 mod inline;
+mod resolve;
 mod verify;
 use super::{VERSION, binding::Member, id_path};
 use crate::server::operation::unique_names;
@@ -264,7 +265,7 @@ impl Operator {
         {
             return Err(format!("incompatible Core {name}"));
         }
-        // Only inline_installation can populate inline_types. It has already
+        // Both inline constructors populate inline_types only after they have
         // compared the entire operation (including its parameter and result
         // schemas) against the fixed documents. Inventory and both point
         // reads must still match the attested rows before transfer.
