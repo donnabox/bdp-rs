@@ -896,28 +896,9 @@ async fn history(
         }
         let mut next = None;
         for link in answer.links {
-            let (reference, attributes) = link
-                .trim()
-                .strip_prefix('<')
-                .and_then(|s| s.split_once('>'))
-                .ok_or("invalid history link")?;
-            if attributes.contains(',') {
-                return Err("ambiguous history links".into());
-            }
-            let relation = attributes
-                .split(';')
-                .filter_map(|a| a.trim().split_once('='))
-                .find(|(k, _)| k.trim().eq_ignore_ascii_case("rel"))
-                .ok_or("missing link relation")?
-                .1
-                .trim()
-                .trim_matches('"');
-            if !relation
-                .split_ascii_whitespace()
-                .any(|s| s.eq_ignore_ascii_case("next"))
-            {
+            let Some(reference) = transfer::next_link(&link)? else {
                 continue;
-            }
+            };
             let dest = url.join(reference).map_err(|e| e.to_string())?;
             if dest.origin() != first.origin()
                 || dest.path() != first.path()

@@ -81,11 +81,22 @@ pub fn current_lines(body: &[u8]) -> Result<Vec<&[u8]>, HttpResponse> {
 // A complete single-response file cannot also have a successor. Keep
 // unrelated links independent. Never follow a server-supplied URL here.
 pub(super) fn final_links(field: &str) -> bool {
+    matches!(next_link(field), Ok(None))
+}
+
+// A Link field may contain multiple links, with separators inside URI
+// references or quoted parameters. Return the untouched successor target.
+// Callers enforce uniqueness across fields and validate the destination.
+pub(super) fn next_link(field: &str) -> Result<Option<&str>, &'static str> {
+    let mut successor = None;
     let mut rest = field.trim();
     loop {
-        let Some((_, params)) = rest.strip_prefix('<').and_then(|s| s.split_once('>')) else {
-            return false;
+        let Some((reference, params)) = rest.strip_prefix('<').and_then(|s| s.split_once('>'))
+        else {
+            return Err("invalid Link");
         };
+        let mut relation = None;
+        let mut anchored = false;
         rest = params.trim_start();
         while let Some(param) = rest.strip_prefix(';') {
             // Delimiters inside a quoted title do not start another parameter
@@ -107,27 +118,54 @@ pub(super) fn final_links(field: &str) -> bool {
                 }
             }
             if quoted {
-                return false;
+                return Err("invalid Link");
             }
             let (attr, tail) = param.split_at(end);
             rest = tail.trim_start();
             let (key, value) = attr.split_once('=').unwrap_or((attr, ""));
+            anchored |= key.trim().eq_ignore_ascii_case("anchor");
             if key.trim().eq_ignore_ascii_case("rel") {
-                let value = value.trim().trim_matches('"').replace('\\', "");
-                if value.is_empty()
-                    || value
-                        .split_ascii_whitespace()
-                        .any(|s| s.eq_ignore_ascii_case("next"))
-                {
-                    return false;
+                let value = value.trim();
+                let value = if let Some(quoted) = value.strip_prefix('"') {
+                    let mut chars = quoted
+                        .strip_suffix('"')
+                        .ok_or("invalid quoted relation")?
+                        .chars();
+                    let mut decoded = String::new();
+                    while let Some(c) = chars.next() {
+                        match c {
+                            '\\' => decoded.push(chars.next().ok_or("unfinished quoted pair")?),
+                            '"' => return Err("invalid quoted relation"),
+                            c => decoded.push(c),
+                        }
+                    }
+                    decoded
+                } else {
+                    if value.contains('\\') {
+                        return Err("invalid unquoted relation");
+                    }
+                    value.to_owned()
+                };
+                if relation.is_some() || value.trim().is_empty() || value.contains('"') {
+                    return Err("ambiguous Link relation");
                 }
+                relation = Some(
+                    value
+                        .split_ascii_whitespace()
+                        .any(|s| s.eq_ignore_ascii_case("next")),
+                );
             }
         }
+        if relation.ok_or("missing Link relation")?
+            && (anchored || successor.replace(reference).is_some())
+        {
+            return Err("ambiguous next link");
+        }
         if rest.is_empty() {
-            return true;
+            return Ok(successor);
         }
         let Some(next) = rest.strip_prefix(',') else {
-            return false;
+            return Err("invalid Link");
         };
         rest = next.trim_start();
     }
@@ -250,8 +288,8 @@ pub fn same_state(a: &Value, b: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    const START:&str="{\"kind\":\"export-begin\",\"scope\":\"https://example.org/\",\"cursor\":\"abc\",\"metadata\":{\"example.org\":[null]}}\n";
-    const FIRST:&str="{\"id\":{\"id\":\"a\"},\"type\":\"Document\",\"body\":{\"wide\":9999999999999999999999}}\n";
+    const START: &str = "{\"kind\":\"export-begin\",\"scope\":\"https://example.org/\",\"cursor\":\"abc\",\"metadata\":{\"example.org\":[null]}}\n";
+    const FIRST: &str = "{\"id\":{\"id\":\"a\"},\"type\":\"Document\",\"body\":{\"wide\":9999999999999999999999}}\n";
     const SECOND: &str = "{\"id\":{\"id\":\"b\"},\"type\":\"Document\",\"body\":{}}\n";
     const END: &str = "{\"kind\":\"export-end\",\"count\":2}\n";
     fn problem(file: &str, code: &str) -> Value {

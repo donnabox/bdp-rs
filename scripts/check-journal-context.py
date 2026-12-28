@@ -46,7 +46,21 @@ class Handler(BaseHTTPRequestHandler):
             value = CAPS
         elif path == FIRST:
             dest = '/different/' if bad == 'drift' else mount
-            self.send_header('Link', f'<{dest}{NEXT}>; rel="next"')
+            successor = f'<{dest}{NEXT}>; rel="next"'
+            other_link = '<other,a>; title="a, b; rel=next"; rel=alternate'
+            link = {
+                'joined': other_link + ', ' + successor,
+                'title': f'<{dest}{NEXT}>; title="a; rel=alternate"; rel="next"',
+                'anchor': successor + '; anchor="/elsewhere/"',
+                'escape': f'<{dest}{NEXT}>; rel=n\\ext',
+                'multiple': successor + ', ' + successor,
+                'ambiguous': successor + '; rel=alternate',
+                'broken': successor + '; title="unfinished',
+                'foreign': other_link + ', <https://example.invalid/' + NEXT + '>; rel=next',
+            }.get(bad, successor)
+            self.send_header('Link', link)
+            if bad == 'split':
+                self.send_header('Link', successor)
             value = [ROW]
         elif path == NEXT:
             value = [dict(ROW, id=dict(id='a', rev='s'))]
@@ -108,6 +122,20 @@ for mount in ('/', '/v-bdp/'):
             got = run('revisions', 'a', '--limit', '1', *meta)
             print(mount, bad, got.returncode, trace)
             assert got.returncode == 5 and not got.stdout and trace == ['', '-/capabilities', FIRST]
+            for lines in (False, True):
+                for bad in ('joined', 'title', 'anchor', 'escape', 'multiple', 'ambiguous', 'broken', 'foreign', 'split'):
+                    trace.clear()
+                    fmt = ['--output-format', 'jsonl'] if lines else []
+                    got = run('revisions', 'a', '--limit', '1', *meta, *fmt)
+                    print(mount, f"127.0.0.1:{server.server_port}", lines, bad, got.returncode, trace, flush=True)
+                    valid = bad in ('joined', 'title')
+                    assert trace == ['', '-/capabilities', FIRST] + ([NEXT] if valid else [])
+                    assert got.returncode == (0 if valid else 5), got.stderr
+                    if valid:
+                        rows = [json.loads(row) for row in got.stdout.splitlines()] if lines else json.loads(got.stdout)
+                        assert [row['id']['rev'] for row in rows] == ['r', 's']
+                    else:
+                        assert not got.stdout
             lines = True
             expected = b''.join(json.dumps(dict(ROW, id=dict(id='a', rev=pin))).encode() + b'  \n'
                                 for pin in ('r', 's'))
