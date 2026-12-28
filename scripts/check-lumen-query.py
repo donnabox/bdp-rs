@@ -93,7 +93,7 @@ with server() as backend:
             posts.clear()
             where = [] if source is None else ["--where", source]
             cmd = [binary, "--scope", f"http://127.0.0.1:{proxy.server_port}", "query", *where,
-                   "--output-mode", "json", *options]
+                   "--output-format", "json", *options]
             p = subprocess.run(cmd, env=env, capture_output=True, timeout=12)
             if eval_error is not None:
                 assert p.returncode != 0 and b"--eval" in p.stderr and not p.stdout, (p.stderr, p.stdout)

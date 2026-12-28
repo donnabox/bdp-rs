@@ -46,7 +46,7 @@ fn serve<S: BdpScope + Send + 'static>(scope: S) -> String {
 }
 
 fn bdp(home: &PathBuf, args: &[String]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_bdp")).arg("--output-mode=json")
+    Command::new(env!("CARGO_BIN_EXE_bdp")).arg("--output-format=json")
         .env("BDP_HOME", home)
         .env_remove("BDP_SCOPE")
         .args(args)
@@ -89,7 +89,7 @@ fn check_corpus(name: &str, prefix: &[&str]) {
     ok_json(&bdp(&home, &["connect".into(), url]), "connect");
     let run = |args: &[String]| Command::new(env!("CARGO_BIN_EXE_bdp"))
         .env("BDP_HOME", &home).env_remove("BDP_SCOPE").env("BDP_DEFAULT_TYPE", "issue/task")
-        .arg("--output-mode=json").args(prefix).args(args).output().unwrap();
+        .arg("--output-format=json").args(prefix).args(args).output().unwrap();
 
     let graph = home.join("graph.json");
     std::fs::write(&graph, r#"{"nodes":[],"edges":[]}"#).unwrap();
@@ -309,7 +309,7 @@ fn usage_exits_one_for_client_core_and_projected_commands() {
         "unknown", "list --unknown", "list --limit nope", "count extra",
         "core unknown", "core show", "core show a b", "core show --bad",
         "core revisions a --limit nope", "call", "pull --transport bogus",
-        "list --scope", "list --output-mode invalid",
+        "list --scope", "list --output-format invalid",
     ] {
         let args: Vec<_> = line.split_whitespace().map(str::to_owned).collect();
         let out = bdp(&home, &args);

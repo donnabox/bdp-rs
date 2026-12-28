@@ -102,7 +102,7 @@ def stores(scope, pg):
         assert ("sys/packages/memory/forget" in ops) == pg
         a, b = {"id": "a"}, {"id": "b"}
         content = "    indented\n\n**test**\n"
-        cli("memory", "remember", "Hello", "--key", "a", "--body", content, "--output-mode", "json")
+        cli("memory", "remember", "Hello", "--key", "a", "--body", content, "--output-format", "json")
         call("memory/remember", key=b, title="Second", body="")
         assert request("a")["body"]["body"] == content
         assert "# Hello" in request("a", markdown=True)

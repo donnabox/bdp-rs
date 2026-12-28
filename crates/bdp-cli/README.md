@@ -5,18 +5,18 @@ Root help (`bdp --help`, `bdp -h`, `bdp help`) and version (`bdp --version`,
 BeadTypes or `bdp reflected --help` for the service's command tree.
 `bdp reflect` lists the
 BeadType and Operation beads together. For the complete schemas, run
-`bdp reflect --member-type type --output-mode json`.
+`bdp reflect --member-type type --output-format json`.
 
-Output defaults to text. The global `--output-mode` flag accepts `text`,
+Output defaults to text. The global `--output-format` flag accepts `text`,
 `json` (pretty), or `raw` (compact JSON), before or after the command.
 Backup exports keep their JSON Lines framing. Scripts that read JSON should
 select a machine-readable mode explicitly.
 
 ```sh
 bdp reflect
-bdp --output-mode json reflect --member-type operation
-bdp list --output-mode raw
-bdp core show ID --output-mode json
+bdp --output-format json reflect --member-type operation
+bdp list --output-format raw
+bdp core show ID --output-format json
 ```
 
 ## Try the asdesired command surface
@@ -57,7 +57,7 @@ no backing issue store.
   bdp asdesired create bug "Fix login" -p 1
   bdp asdesired list --status open,in_progress --sort priority:desc
   bdp asdesired update demo-1 demo-2 --claim -p 1
-  bdp core show sys/packages/issue/create --output-mode json
+  bdp core show sys/packages/issue/create --output-format json
 )
 ```
 
@@ -65,7 +65,7 @@ The example uses the [pinned asdesired fixture](tests/fixtures/asdesired/SOURCE.
 The default type supplies the signature for type-specific update flags and
 untyped creates. Use `--` before a title that matches a type word.
 For the CLI corpus, run `cargo test --locked -p bdp-cli --test project`.
-Prefer numeric priorities such as `--priority-min 1` and `--output-mode json`
+Prefer numeric priorities such as `--priority-min 1` and `--output-format json`
 for machine-readable output.
 
 ## Try real calls against a bd snapshot
@@ -272,6 +272,6 @@ Protocol faults in the 4xx range exit `4`. Other failures exit `5`. Today `apply
   and `1` bind to the same integer.
 - Projected commands accept `--json` and `--long` for the full JSON value
   when those names are free. An operation's own flags take precedence.
-  Use `--output-mode json` for the global spelling.
+  Use `--output-format json` for the global spelling.
 
 For a file per issue, see [Markdown Issue sync](../../docs/markdown-issues.md) and the `rust:issues:<directory>` backend.

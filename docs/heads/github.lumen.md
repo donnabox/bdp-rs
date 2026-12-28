@@ -103,9 +103,9 @@ repo_bdp github issue show 997
 repo_bdp github pr list --state closed --limit 5
 repo_bdp github pr show 1002 --json
 repo_bdp show issue/997
-repo_bdp show pr/1002 --output-mode markdown
-repo_bdp show pr/1002 --output-mode json
-repo_bdp list --output-mode jsonl
+repo_bdp show pr/1002 --output-format markdown
+repo_bdp show pr/1002 --output-format json
+repo_bdp list --output-format jsonl
 ```
 
 The two lists accept `--state open|closed|all` (default `all`), `--label`,
@@ -126,7 +126,7 @@ For both types, `titleProperty` selects `title` and `bodyProperty` selects
 fields in front matter. A null description stays in front matter.
 Use `curl -H 'Accept:' http://127.0.0.1:47352/pr/1002` to omit curl's
 default wildcard. Explicit `*/*` and `application/json` return JSON.
-The CLI defaults to `--output-mode markdown`, which requests Markdown for
+The CLI defaults to `--output-format markdown`, which requests Markdown for
 show and discovery and prints tables for lists. Use `json` for one JSON
 document or `jsonl` for one JSON value per line in a collection.
 An explicit mode sets only `Accept` on GET. Calls also carry
