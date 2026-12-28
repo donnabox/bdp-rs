@@ -202,7 +202,7 @@ impl Route {
         Self::choose(scope, name, false).await
     }
 
-    /// Explicit package commands require a visible installed command and Call.
+    /// Explicit commands require a visible package binding. Transfers use their own capabilities.
     pub async fn package(scope: &str, name: &str) -> Result<Self, String> {
         if !matches!(
             name,
