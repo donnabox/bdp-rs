@@ -178,9 +178,9 @@ def exercise(root, mount):
 
         run('connect', f'http://{addr}{mount}/')
         before = state()
-        assert not run('--actor=probe','scope',exit_code=1)
-        assert not run('update',live['id']['id'],'--actor=probe','--set-property','count=7',exit_code=1)
-        assert '--actor' not in run('scope','--help').decode()
+        assert not run('--requested-by=probe','scope',exit_code=1)
+        assert not run('update',live['id']['id'],'--requested-by=probe','--set-property','count=7',exit_code=1)
+        assert '--requested-by' not in run('scope','--help').decode()
         assert json.loads(run('scope','--request-metadata','{"attribution":"probe"}'))['capabilities']
         for prefix in [(), ('core',)]:
             for args in [('list', '--where', 'count = 43'), ('show', 'a', '--select', '{}'),

@@ -384,7 +384,12 @@ pub(super) fn argument(p: &Param, raw: &str, flag: &str) -> Result<Value, Refusa
         return reference(raw);
     }
     if is_array(&p.ty) && p.ty["element"]["kind"] == "ref" && !text.starts_with('[') {
-        return convert_list(raw, flag, reference);
+        return csv_record(raw, false)
+            .map_err(Refusal)?
+            .iter()
+            .map(|v| reference(v))
+            .collect::<Result<Vec<_>, _>>()
+            .map(Value::Array);
     }
     let typed = match p.ty["kind"].as_str() {
         Some("ref") => text.starts_with('{'),
@@ -456,4 +461,12 @@ fn pins_on_single_and_repeated_references() {
         json!({"value":{"id":"a+ b/%","rev":"r+1"},"items":[{"id":"a","rev":"1"},{"id":"b"},{"id":"a","rev":"1"}]})
     );
     assert!(reference("a@").is_err());
+    let parse = |raw: &str| c.parse(&["test", "--value", "one", "--items", raw].map(String::from));
+    for raw in ["a@r ", r#""a@r ""#] {
+        assert_eq!(
+            parse(raw).unwrap().arguments["items"],
+            json!([{"id":"a","rev":"r "}])
+        );
+    }
+    assert!(parse("a@1,,b").is_err());
 }

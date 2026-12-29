@@ -315,7 +315,7 @@ for mount in ('/', '/v-bdp/'):
                     assert gets[:8] == prefix + [types, ops]
                     assert Counter(gets[8:]) == Counter(list(family) + list(map(point, family)))
                 else:
-                    assert result.returncode == 5 and not result.stdout and not posts
+                    assert result.returncode == (1 if case == 'no-member' else 5) and not result.stdout and not posts
                     if show:
                         assert gets[:8] == prefix + [types, ops]
                         assert case != 'show-drift' or gets[-1] == point(invoke)
@@ -364,7 +364,7 @@ for mount in ('/', '/v-bdp/'):
             actor = 'urn:example:writer'
             bag = {'Project': False, 'other': [None, 0, 'π']}
             meta = ['--request-metadata', json.dumps(bag)]
-            who = ['--principal', actor]
+            who = ['--actor-id', actor]
             scalar = dict(kind='scalar', of='bool')
             caps['requestMetadata'] = [dict(name='Project', type=scalar, required=True,
                                             metadata={'extern.cli': {'flag':'project-view'}}),
@@ -378,7 +378,7 @@ for mount in ('/', '/v-bdp/'):
                                (['call', member] + who + meta, 0),
                                (['core', 'list'] + meta + who, 0),
                                (['list'] + who, 1),
-                               (['call', member] + meta + ['--principal', 'relative'], 1),
+                               (['call', member] + meta + ['--actor-id', 'relative'], 1),
                                (['list', '--request-metadata', '{"Project":0}'], 1)]:
                 gets.clear()
                 posts.clear()

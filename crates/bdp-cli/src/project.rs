@@ -1450,10 +1450,16 @@ fn convert_each(ty: &Value, raws: &[String], flag: &str) -> Result<Value, Refusa
 /// The values one comma list holds, as a CSV record: a field in double quotes may hold commas, and
 /// `""` inside it is a quote. An unquoted field is trimmed and dropped when empty (`a,,b` is two).
 pub fn csv_list(raw: &str) -> Result<Vec<String>, String> {
+    csv_record(raw, true)
+}
+
+// Preserve opaque IDs and pins in published CSV operands. Legacy projections
+// retain their original whitespace and empty-field behavior.
+fn csv_record(raw: &str, trim: bool) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
     let mut chars = raw.chars().peekable();
     loop {
-        while chars.peek().is_some_and(|c| *c == ' ' || *c == '\t') {
+        while trim && chars.peek().is_some_and(|c| *c == ' ' || *c == '\t') {
             chars.next();
         }
         if chars.peek() == Some(&'"') {
@@ -1470,7 +1476,7 @@ pub fn csv_list(raw: &str) -> Result<Vec<String>, String> {
                     None => return Err(format!("unterminated quote in {raw:?}")),
                 }
             }
-            while chars.peek().is_some_and(|c| *c == ' ' || *c == '\t') {
+            while trim && chars.peek().is_some_and(|c| *c == ' ' || *c == '\t') {
                 chars.next();
             }
             match chars.next() {
@@ -1491,8 +1497,8 @@ pub fn csv_list(raw: &str) -> Result<Vec<String>, String> {
                     Some(c) => field.push(c),
                 }
             };
-            let field = field.trim();
-            if !field.is_empty() {
+            let field = if trim {field.trim()} else {field.as_str()};
+            if !trim || !field.is_empty() {
                 out.push(field.to_string());
             }
             if ended {
