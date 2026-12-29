@@ -26,9 +26,12 @@ pub(super) struct Create {
     /// Complete JSON body instead of property initializers.
     #[arg(long, conflicts_with_all=["properties","properties_set"])]
     body: Option<String>,
-    /// A Core requestedId JSON object.
-    #[arg(long)]
-    requested_id: Option<String>,
+    /// Request exactly this ID. Omit both ID options to delegate allocation.
+    #[arg(long, conflicts_with="id_prefix", value_parser=clap::builder::NonEmptyStringValueParser::new())]
+    id: Option<String>,
+    /// Allocate with this literal prefix, including any trailing slash.
+    #[arg(long, value_parser=clap::builder::NonEmptyStringValueParser::new())]
+    id_prefix: Option<String>,
 }
 
 #[derive(clap::Args)]
@@ -171,8 +174,10 @@ impl Create {
         if let Some(metadata) = metadata {
             args["metadata"] = metadata;
         }
-        if let Some(id) = self.requested_id {
-            args["requestedId"] = parse(&id)?;
+        if let Some(id) = self.id {
+            args["requestedId"] = json!({"kind":"exact","value":id});
+        } else if let Some(prefix) = self.id_prefix {
+            args["requestedId"] = json!({"kind":"prefix","value":prefix});
         }
         Ok(args.to_string())
     }
@@ -226,6 +231,23 @@ mod tests {
             _ => unreachable!(),
         };
         Ok(serde_json::from_str(&raw)?)
+    }
+
+    #[test]
+    fn create_identity() {
+        for (flag, kind) in [("--id", "exact"), ("--id-prefix", "prefix")] {
+            assert_eq!(
+                arguments(&["create", flag, "notes/"]).unwrap(),
+                json!({"requestedId":{"kind":kind,"value":"notes/"}})
+            );
+            for tail in [vec![], vec![""], vec!["a", flag, "b"]] {
+                let mut a = vec!["create", flag];
+                a.extend(tail);
+                assert!(arguments(&a).is_err());
+            }
+        }
+        assert!(arguments(&["create", "--id", "a", "--id-prefix", "x"]).is_err());
+        assert!(arguments(&["create", "--requested-id", "{}"]).is_err());
     }
 
     #[test]

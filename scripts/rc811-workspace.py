@@ -23,7 +23,7 @@ def sql():
 
 def request(path, body=None, status=200, accept="application/json", mime="application/json"):
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
-    headers = {"Accept": accept, "BDP-Version": "0.2.3-rc.8.1.1"}
+    headers = {"Accept": accept, "BDP-Version": "0.2.3-rc.8.1.2"}
     if body is not None:
         headers["Content-Type"] = mime
         if not isinstance(body, bytes):
@@ -108,7 +108,7 @@ def check_client(backup):
             self.send_response(200)
             self.send_header("Content-Length", "100")
             self.send_header("Content-Type", "application/json")
-            self.send_header("BDP-Version", "0.2.3-rc.8.1.1")
+            self.send_header("BDP-Version", "0.2.3-rc.8.1.2")
             self.end_headers()
             self.wfile.write(b"{")
 
@@ -119,7 +119,7 @@ def check_client(backup):
             path = self.path[len(mount):]
             conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
             conn.request("GET", self.path, headers={"Accept": "application/json",
-                                                    "BDP-Version": "0.2.3-rc.8.1.1"})
+                                                    "BDP-Version": "0.2.3-rc.8.1.2"})
             response = conn.getresponse()
             data = response.read()
             conn.close()
@@ -163,7 +163,7 @@ def check_client(backup):
                 calls.append(self.path)
                 # Deliberately omit the required correlation headers.
             self.send_response(200)
-            self.send_header("BDP-Version", "0.2.3-rc.8.1.1")
+            self.send_header("BDP-Version", "0.2.3-rc.8.1.2")
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
@@ -303,7 +303,7 @@ def failed_commit():
         args = {"type":"Bin", "requestedId":{"kind":"exact","value":"uncommitted"}, "body":{"rack":"A"}}
         conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
         conn.request("POST", mount + "sys/packages/core/create/-/call", json.dumps({"arguments":args}),
-                     {"Content-Type":"application/json", "Accept":"application/json", "BDP-Version":"0.2.3-rc.8.1.1"})
+                     {"Content-Type":"application/json", "Accept":"application/json", "BDP-Version":"0.2.3-rc.8.1.2"})
         try:
             response = conn.getresponse()
             raise AssertionError(("unexpected settlement", response.status))

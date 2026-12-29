@@ -1,37 +1,40 @@
 Usage: bdp [OPTIONS] <COMMAND> [ARGUMENTS]
 
-Client commands
-  bdp connect URI        Remember a scope
-  bdp connect            Display the saved target locally
-  bdp connect --show     Show connection details
-  bdp core show ID       Require installed Show Call on current HTTP scopes
-  bdp core list          Require installed List Call on current HTTP scopes
-  bdp core types         Require installed Types and read the Types index
-  bdp core operations    Require installed Operations and read its index
-  bdp core revisions ID  Require installed Revisions and read history
-  bdp core changes       Require installed Changes and read the feed
-  bdp core --help        Browse commands (installed Core on current HTTP scopes)
-  bdp serve --help       Serve a local scope over HTTP
-  bdp call --help        Invoke an operation by address
-  bdp scope              Inspect the scope
+Commands
+  bdp connect       Save a verified URL, display it locally or clear it
+  bdp scope         Read the live descriptor and capabilities
+  bdp create        Create a bead through installed Core
+  bdp show          Read current or pinned beads
+  bdp list          Find matching beads
+  bdp update        Edit a bead through installed Core
+  bdp delete        Preview deletion by default through installed Core
+  bdp revisions     Read the history of a bead
+  bdp changes       Read or follow the changefeed
+  bdp types         List installed types
+  bdp operations    Inspect installed operations and their limits
+  bdp call          Invoke an operation by its installed address
+  bdp export        Write a whole current backup by default
+  bdp import        Restore a supported backup file
+  bdp core --help   Browse explicit package commands where Core is installed
+
+Other client commands
+  bdp serve              Serve a local scope over HTTP
   bdp service            Read the service overview
   bdp capabilities       Show service capabilities
-  bdp types              List installed types
-  bdp operations         List installed operations
-  bdp changes            Read the changefeed
-
-Connected HTTP scope
-  Installed Core and Stdlib commands run at the root, for example
-  bdp list, bdp show ID, bdp create, bdp update, bdp delete and bdp query.
-
-  bdp                    List live commands and bead types
   bdp reflected --help   Browse the service's command tree
-  bdp reflect            Inspect member descriptors
-  bdp <command> --help   Show flags for a projected command
+
+Availability depends on the connected scope. Use bdp <command> --help
+for details. Running bdp without arguments loads the live catalog.
 
 Options
-      --scope URI        Override the connection for one command
-      --request-metadata JSON  Metadata for the requested read
-      --output-format MODE  markdown (default), json or jsonl (collections)
-  -h, --help             Show this help offline
-  -V, --version          Show the client version
+      --scope URI             Override the connection for one command
+      --request-metadata JSON Metadata for the requested operation
+      --output-format FORMAT  json, markdown, jsonl, page or sse where supported
+  -h, --help                  Show available commands and installed paths when connected
+  -V, --version               Show the client version
+
+POST Call attribution
+  --actor NAME and --actor-id URI identify one caller. Use --provenance JSON
+  instead of both for a complete record. These assertions do not authenticate.
+  Writes default to BEADS_ACTOR, Git user.name, then USER when available.
+  Example: bdp --actor Alex call actions/save

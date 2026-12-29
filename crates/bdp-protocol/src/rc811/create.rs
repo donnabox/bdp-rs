@@ -4,12 +4,12 @@ use crate::{http::HttpResponse, wire::WireProblem};
 use serde_json::{json, Value};
 use std::sync::OnceLock;
 
-// gastownhall/bdp f9dc15d225461f46b4ef4541e45037a500ef97cb,
+// gastownhall/bdp d69a6d4e0e889c91dc8ab1833f101620b5d81f65,
 // specs/generated/combined/set1.schema.json, unmodified. No peer schema.
 const CONTRACT: &str = include_str!("contract.json");
 
 pub(super) fn compile(key: &str) -> jsonschema::Validator {
-    let mut schema: Value = serde_json::from_str(CONTRACT).expect("embedded RC8.1.1 contract");
+    let mut schema: Value = serde_json::from_str(CONTRACT).expect("embedded RC8.1.2 contract");
     schema["$ref"] = Value::String(format!("#/$defs/core.{key}"));
     // Request includes CallerPrincipal.id. The AbsoluteUri scheme
     // pattern alone does not validate the remainder of the URI.
@@ -80,7 +80,7 @@ mod tests {
                 .iter()
                 .map(|b| format!("{b:02x}"))
                 .collect::<String>(),
-            "877db98d0c479c57cc361d9543b5279addbbab53dd524b7712fe2072b961f414"
+            "ceab8b05f9196367d285ecc0ad9eb9166c671f825d3856671d7af2c12aa3be45"
         );
         let bare = compile("Problem");
         let reply = compile("Reply");

@@ -27,6 +27,7 @@ struct Inventory {
 
 #[derive(Clone, Copy)]
 enum Lookup<'a> {
+    All,
     Member(&'a str),
     Address(&'a str),
 }
@@ -61,7 +62,9 @@ impl Inventory {
                 || !SCHEMA
                     .get_or_init(|| create::compile("rep__model.Operation"))
                     .is_valid(row)
-                || !self.ids.insert(
+                // Published commands isolate repeated IDs across the complete cut.
+                // A Core proof must still reject any duplicated identity here.
+                || !matches!(lookup, Lookup::All) && !self.ids.insert(
                     row["id"]["id"]
                         .as_str()
                         .ok_or("missing operation ID")?
@@ -72,6 +75,7 @@ impl Inventory {
             }
             let body = &row["body"];
             let matches = match lookup {
+                Lookup::All => false,
                 Lookup::Member(name) => body["memberName"] == name,
                 Lookup::Address(address) => row["id"]["id"] == address,
             };
@@ -142,31 +146,21 @@ impl Operator {
         package: bool,
     ) -> Result<Selection, String> {
         let (base, http) = endpoint(scope)?;
-        let mut url = base.join("-/operations").map_err(|e| e.to_string())?;
-        let mut inventory = Inventory::default();
-        loop {
-            let response = http
-                .get(url)
-                .header("BDP-Version", VERSION)
-                .header("Accept", PAGE)
-                .send()
-                .await
-                .map_err(|e| e.to_string())?;
-            if response.status() == 200 {
-                metadata::reply(caps, response.headers())?
-            }
-            let answer = checked(response, true).await?;
-            if answer.status != 200 {
-                return Ok(Selection::Refused(answer));
-            }
-            if !answer.links.iter().all(|v| transfer::final_links(v)) {
-                return Err("conflicting Operations link".into());
-            }
-            let Some(next) = inventory.page(&base, caps, lookup, &answer.bytes)? else {
-                break;
-            };
-            url = next;
-        }
+        let inventory = match operations(&base, &http, caps, lookup).await? {
+            Ok(rows) => rows,
+            Err(stop) => return Ok(Selection::Refused(stop)),
+        };
+        Self::verified(&base, &http, caps, points, package, inventory).await
+    }
+
+    async fn verified(
+        base: &Url,
+        http: &reqwest::Client,
+        caps: &Value,
+        points: Points,
+        package: bool,
+        inventory: Inventory,
+    ) -> Result<Selection, String> {
         let Some(row) = inventory.candidate else {
             return Ok(Selection::Absent);
         };
@@ -180,13 +174,13 @@ impl Operator {
         }
         use crate::rc811::{Index, IndexMedia};
         let reply = Index::Types
-            .read(&http, &base, IndexMedia::Json, caps)
+            .read(http, base, IndexMedia::Json, caps)
             .await?;
         if reply.status != 200 {
             return Ok(Selection::Refused(reply));
         }
         let types = super::resolve::rows(reply)?;
-        let result = Self::complete(&http, &base, caps, types, inventory.rows, points).await?;
+        let result = Self::complete(http, base, caps, types, inventory.rows, points).await?;
         match &result {
             Selection::Refused(_) => (),
             Selection::Installed(bound)
@@ -209,6 +203,8 @@ pub enum Route<T = Selected> {
 }
 
 pub struct Selected {
+    filter: Option<Value>,
+    predicates: Vec<(String, String)>,
     sort: Option<Value>,
     fields: reqwest::header::HeaderMap,
     post: metadata::Post,
@@ -245,22 +241,46 @@ pub struct Addressed {
     base: Url,
     caps: Value,
     address: String,
-    map: Box<Operator>,
+    target: Target,
 }
 
+enum Target {
+    Core(Box<Operator>),
+    Domain(Reflection),
+}
 impl Addressed {
+    pub fn writes(&self) -> bool {
+        match &self.target {
+            Target::Core(_) => matches!(
+                self.member(),
+                Ok(crate::rc811::binding::Member::Create
+                    | crate::rc811::binding::Member::Update
+                    | crate::rc811::binding::Member::Delete)
+            ),
+            Target::Domain(d) => d
+                .operation(&self.address)
+                .is_ok_and(|r| r["body"]["safe"] == false),
+        }
+    }
+
+    fn core(&self) -> Result<&Operator, String> {
+        match &self.target {
+            Target::Core(map) => Ok(map),
+            _ => Err("not a Core member".into()),
+        }
+    }
+    fn member(&self) -> Result<crate::rc811::binding::Member, String> {
+        self.core()?.ordinary(&self.address)
+    }
     /// Decide from the resolved member identity, never the literal path spelling.
     pub fn is_list(&self) -> bool {
-        matches!(
-            self.map.ordinary(&self.address),
-            Ok(crate::rc811::binding::Member::List)
-        )
+        matches!(self.member(), Ok(crate::rc811::binding::Member::List))
     }
 
     /// Classify local List argument errors before the final binding walk.
     /// The plan independently enforces these checks again before sending.
     pub fn check_order_and_filter(&self, args: &Value) -> Result<(), String> {
-        let member = self.map.ordinary(&self.address)?;
+        let member = self.member()?;
         if member != crate::rc811::binding::Member::List {
             return Err("expected a List target".into());
         }
@@ -268,16 +288,13 @@ impl Addressed {
             .arguments(self.base.as_str(), args)
             .map_err(|_| "invalid List arguments")?;
         super::verify::check_order_and_filter(
-            &self.map.points[&self.address]["body"]["limits"],
+            &self.core()?.points[&self.address]["body"]["limits"],
             args,
         )
     }
 
     pub fn is_show(&self) -> bool {
-        matches!(
-            self.map.ordinary(&self.address),
-            Ok(crate::rc811::binding::Member::Show)
-        )
+        matches!(self.member(), Ok(crate::rc811::binding::Member::Show))
     }
 
     pub fn caller(
@@ -290,8 +307,17 @@ impl Addressed {
     }
 
     pub async fn call(self, raw: &str, format: &str) -> Result<Answer, String> {
+        let map = match self.target {
+            Target::Core(map) => map,
+            Target::Domain(service) => {
+                if format != "json" {
+                    return Err("installed command requires JSON".into());
+                }
+                return service.send(&self.address, raw, self.post).await;
+            }
+        };
         let (base, http) = endpoint(self.base.as_str())?;
-        let plan = crate::rc811::call::Plan::scoped(*self.map, &self.address, true, raw, false)?
+        let plan = crate::rc811::call::Plan::scoped(*map, &self.address, true, raw, false)?
             .output(format)?;
         plan.context(self.post.clone())
             .send_selected(&http, &base, &self.caps)
@@ -310,26 +336,43 @@ impl Route<Addressed> {
             Discovery::Answer(a) => a.json()?,
         };
         let caps = pair["capabilities"].take();
-        let map = match Operator::visible(
-            scope,
-            Lookup::Address(address),
-            &caps,
-            Points::AtDispatch,
-            false,
-        )
-        .await?
-        {
-            Selection::Refused(a) => return Ok(Self::Refused(a)),
-            Selection::Installed(map) => map,
-            _ => return Err("no verified operation at that address".into()),
+        let (base, http) = endpoint(scope)?;
+        let inventory = match operations(&base, &http, &caps, Lookup::Address(address)).await? {
+            Ok(inv) => inv,
+            Err(stop) => return Ok(Self::Refused(stop)),
         };
+        if inventory.candidate.is_none() {
+            let domain = Reflection {
+                base: base.clone(),
+                http,
+                caps: caps.clone(),
+                rows: inventory.rows,
+                packages: Vec::new(),
+            };
+            domain.operation(address)?;
+            return Ok(Self::Current(Box::new(Addressed {
+                post: Default::default(),
+                base,
+                caps,
+                address: address.into(),
+                target: Target::Domain(domain),
+            })));
+        }
+        let map =
+            match Operator::verified(&base, &http, &caps, Points::AtDispatch, false, inventory)
+                .await?
+            {
+                Selection::Refused(a) => return Ok(Self::Refused(a)),
+                Selection::Installed(map) => map,
+                _ => return Err("no verified operation at that address".into()),
+            };
         map.ordinary(address)?;
         Ok(Self::Current(Box::new(Addressed {
             post: Default::default(),
-            base: endpoint(scope)?.0,
+            base,
             caps,
             address: address.to_owned(),
-            map,
+            target: Target::Core(map),
         })))
     }
 }
@@ -391,6 +434,8 @@ impl Route {
             }
         };
         Ok(Self::Current(Box::new(Selected {
+            filter: None,
+            predicates: Vec::new(),
             sort: None,
             fields: Default::default(),
             post: Default::default(),
@@ -400,6 +445,42 @@ impl Route {
             installed,
         })))
     }
+}
+
+fn intrinsic_predicates(tests: &Value) -> Result<Vec<(String, String)>, String> {
+    let mut result = Vec::new();
+    for item in tests.as_array().ok_or("expected List predicates")? {
+        if item["kind"] == "is-type"
+            && item["match"] == "exact"
+            && item["type"].get("authority").is_none()
+            && !result.iter().any(|(k, _)| k == "type")
+        {
+            result.push((
+                "type".to_string(),
+                super::text(&item["type"]["type"])?.to_string(),
+            ));
+            continue;
+        }
+        let field = item["field"]
+            .as_array()
+            .ok_or("intrinsic List requires a direct field")?;
+        if item["kind"] != "compare"
+            || item["op"] != "eq"
+            || field.len() != 2
+            || field[0] != "body"
+            || item["value"].is_array()
+            || item["value"].is_object()
+            || item.get("value").is_none()
+        {
+            return Err("predicate unavailable on intrinsic List".into());
+        }
+        let key = format!("body.{}", super::text(&field[1])?);
+        if result.iter().any(|(k, _)| k == &key) {
+            return Err("repeated intrinsic List field".into());
+        }
+        result.push((key, item["value"].to_string()));
+    }
+    Ok(result)
 }
 
 #[derive(Default)]
@@ -497,7 +578,14 @@ impl Selected {
         }
         let read = match (self.installed, plan) {
             (Some(map), plan) => Read::Backup(Catalog::Operator(map), plan),
-            (None, Backup::Export { explicit }) => Read::Export {
+            (
+                None,
+                Backup::Export {
+                    explicit,
+                    data_false,
+                },
+            ) => Read::Export {
+                data_false,
                 history: explicit.then_some(false),
             },
             (None, Backup::Import(upload)) => Read::Import(upload),
@@ -521,9 +609,129 @@ impl Selected {
             .await
     }
 
+    /// Property declarations inform CLI parsing only. A package-qualified
+    /// hint must resolve to a unique binding and matching installed type.
+    pub async fn property_types(&self, name: Option<&str>) -> Result<(Vec<Value>, String), String> {
+        use crate::rc811::{Index, IndexMedia, proof_get};
+        if self.name != "list" {
+            return Err("expected List".into());
+        }
+        let source = match name {
+            Some(n) => n,
+            None => {
+                let map = self.installed.as_ref().ok_or("expected --type")?;
+                let params = &map.points[&map.address("list")?]["body"]["signature"]["parameters"];
+                params
+                    .as_array()
+                    .and_then(|ps| ps.iter().find(|p| p["name"] == "where"))
+                    .and_then(|p| p["metadata"]["extern.cli"]["filters"]["from"].as_str())
+                    .ok_or("missing filter source")?
+            }
+        };
+        let (_, http) = endpoint(self.base.as_str())?;
+        let rows = super::resolve::rows(
+            Index::Types
+                .read(&http, &self.base, IndexMedia::Json, &self.caps)
+                .await?,
+        )?;
+        let mut ids = HashSet::new();
+        let mut types = vec![];
+        for r in rows {
+            if !whole(&self.base, &self.caps, &r)
+                || !ids.insert(super::text(&r["id"]["id"])?.to_owned())
+            {
+                return Err("invalid Types".into());
+            }
+            if r["type"] == "BeadType"
+                && r["authority"] == super::inline::anchored::MODEL
+                && r["retired"] != true
+                && r["body"]["memberName"].is_string()
+                && r["body"]["packageAuthority"].is_string()
+            {
+                types.push(r)
+            }
+        }
+        if let Some((package, member)) = source
+            .split_once('/')
+            .filter(|_| !types.iter().any(|t| t["id"]["id"] == source))
+        {
+            let url = self
+                .base
+                .join("-/list?includeSystem=true&type=Package")
+                .map_err(|e| e.to_string())?;
+            let bindings = super::resolve::rows(proof_get(&http, url, &self.caps).await?)?;
+            let mut found = bindings.iter().filter(|b| b["body"]["name"] == package);
+            if let Some(binding) = found.next() {
+                if found.next().is_some()
+                    || !whole(&self.base, &self.caps, binding)
+                    || binding["type"] != "Package"
+                    || binding["authority"] != super::inline::anchored::MODEL
+                    || binding["retired"] == true
+                {
+                    return Err("invalid package binding".into());
+                }
+                let body = &binding["body"];
+                let id = super::text(&body["members"][member]["id"])?;
+                types.retain(|t| {
+                    t["id"]["id"] != id
+                        || (t["body"]["packageAuthority"] == body["packageAuthority"]
+                            && t["body"]["definition"] == body["definition"]
+                            && t["body"]["memberName"] == member)
+                });
+                if !types.iter().any(|t| t["id"]["id"] == id) {
+                    return Err("unresolved type binding".into());
+                }
+                return Ok((types, id.to_string()));
+            }
+        }
+        Ok((types, source.to_string()))
+    }
+
     /// Only installed List has a verified Call delivery plan.
     pub fn installed_list(&self) -> bool {
         self.name == "list" && self.installed.is_some()
+    }
+
+    /// Check the addressed limits before accepting any predicates. An
+    /// intrinsic request can carry only distinct direct scalar equalities.
+    pub fn filter_by(&mut self, tests: Vec<Value>) -> Result<(), String> {
+        if self.name != "list" || tests.is_empty() {
+            return Err("expected List predicates".into());
+        }
+        let mut args = serde_json::json!({"where": tests});
+        crate::rc811::binding::Member::List
+            .arguments(self.base.as_str(), &args)
+            .map_err(|_| "invalid List predicates")?;
+        if let Some(map) = &self.installed {
+            let id = map.address("list")?;
+            super::verify::check_order_and_filter(&map.points[&id]["body"]["limits"], &args)?;
+            self.filter = Some(args["where"].take());
+        } else {
+            self.predicates = intrinsic_predicates(&args["where"])?;
+        }
+        Ok(())
+    }
+
+    pub fn comparisons(&self) -> bool {
+        self.installed_list()
+            && self.installed.as_ref().is_some_and(|m| {
+                m.address("list").is_ok_and(|id| {
+                    let limits = &m.points[&id]["body"]["limits"];
+                    limits.is_object()
+                        && limits.get("conditions").is_none_or(|v| {
+                            v.as_array()
+                                .is_some_and(|a| a.iter().any(|k| k == "compare"))
+                        })
+                })
+            })
+    }
+
+    pub fn affected_guard(&self) -> bool {
+        self.name == "delete"
+            && self.installed.as_ref().is_some_and(|m| {
+                m.address("delete")
+                    .is_ok_and(|id| m.points[&id]["body"]["limits"]["ifAffected"] == true)
+            })
     }
 
     /// Admit ordering only against the selected installed List. The final
@@ -713,6 +921,7 @@ impl Selected {
         let mut walk = Population::default();
         let mut rows = Vec::new();
         let mut read = Read::List {
+            predicates: self.predicates,
             include_system,
             limit,
             page_size: None,
@@ -771,6 +980,9 @@ impl Selected {
         let (base, http) = endpoint(self.base.as_str())?;
         if let Some(map) = self.installed {
             let mut args = serde_json::json!({});
+            if let Some(filter) = self.filter {
+                args["where"] = filter;
+            }
             if let Some(sort) = self.sort {
                 args["sort"] = sort;
             }
@@ -802,6 +1014,7 @@ impl Selected {
             http,
             self.caps,
             Read::List {
+                predicates: self.predicates,
                 include_system,
                 limit,
                 page_size: None,
@@ -916,5 +1129,252 @@ async fn select_installed() {
             map.points[&map.address(name).unwrap()]["body"]["memberName"],
             name
         );
+    }
+}
+
+async fn operations(
+    base: &Url,
+    http: &reqwest::Client,
+    caps: &Value,
+    lookup: Lookup<'_>,
+) -> Result<Result<Inventory, Answer>, String> {
+    let mut url = base.join("-/operations").map_err(|e| e.to_string())?;
+    let mut inventory = Inventory::default();
+    loop {
+        let response = http
+            .get(url)
+            .header("BDP-Version", VERSION)
+            .header("Accept", PAGE)
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+        if response.status() == 200 {
+            metadata::reply(caps, response.headers())?
+        }
+        let answer = checked(response, true).await?;
+        if answer.status != 200 {
+            return Ok(Err(answer));
+        }
+        if !answer.links.iter().all(|v| transfer::final_links(v)) {
+            return Err("conflicting Operations link".into());
+        }
+        let Some(next) = inventory.page(base, caps, lookup, &answer.bytes)? else {
+            break;
+        };
+        url = next;
+    }
+
+    Ok(Ok(inventory))
+}
+
+/// A command's complete, caller-visible snapshot. Never used as a Core trust anchor.
+pub struct Reflection {
+    base: Url,
+    http: reqwest::Client,
+    caps: Value,
+    rows: Vec<Value>,
+    packages: Vec<Value>,
+}
+impl Reflection {
+    pub async fn open(scope: &str) -> Result<Route<Self>, String> {
+        let pair = match discover(scope).await? {
+            Discovery::Legacy => return Ok(Route::Legacy),
+            Discovery::InvalidMetadata(e) => return Err(e),
+            Discovery::Answer(a) if a.status != 200 => return Ok(Route::Refused(a)),
+            Discovery::Answer(a) => a.json()?,
+        };
+        let caps = pair["capabilities"].clone();
+        let (base, http) = endpoint(scope)?;
+        let rows = match operations(&base, &http, &caps, Lookup::All).await? {
+            Ok(inv) => inv.rows,
+            Err(a) => return Ok(Route::Refused(a)),
+        };
+        let mut service = Self {
+            base,
+            http,
+            caps,
+            rows,
+            packages: Vec::new(),
+        };
+        let needed = service
+            .domains()
+            .any(|row| row["metadata"].get("bdp.cli.paths").is_none());
+        if needed && service.caps["intrinsics"]["list"].is_object() {
+            // Partial or inaccessible bindings authorize no inferred command.
+            // Explicit paths remain usable even when the Package is hidden.
+            let url = service
+                .base
+                .join("-/list?includeSystem=true&type=Package")
+                .map_err(|e| e.to_string())?;
+            service.packages = crate::rc811::proof_get(&service.http, url, &service.caps)
+                .await
+                .and_then(super::resolve::rows)
+                .unwrap_or_default();
+        }
+        Ok(Route::Current(Box::new(service)))
+    }
+
+    /// Join by declared member reference, never by an installed ID prefix.
+    /// Keep the Operation unmodified for the point check before dispatch.
+    pub fn binding(&self, row: &Value) -> Option<&Value> {
+        let op = &row["body"];
+        let key = op["memberName"].as_str()?;
+        let definition = &op["definition"];
+        let local = |id: &Value| {
+            id.get("scope")
+                .is_none_or(|s| s.as_str() == Some(self.base.as_str()))
+        };
+        if !local(definition)
+            || definition["id"].as_str()?.trim().is_empty()
+            || crate::rc811::id_path(definition["id"].as_str()?).is_err()
+            || definition["rev"].as_str()?.trim().is_empty()
+            || op["packageAuthority"].as_str()?.is_empty()
+        {
+            return None;
+        }
+        let mut matches = self.packages.iter().filter(|pkg| {
+            let body = &pkg["body"];
+            body["packageAuthority"] == op["packageAuthority"]
+                && body["members"][key]["id"] == row["id"]["id"]
+        });
+        let pkg = matches.next()?;
+        let body = &pkg["body"];
+        let pin = &body["definition"];
+        let name = body["name"].as_str()?;
+        static RESOURCE: OnceLock<jsonschema::Validator> = OnceLock::new();
+        static PACKAGE: OnceLock<jsonschema::Validator> = OnceLock::new();
+        if matches.next().is_some()
+            || pkg["type"] != "Package"
+            || pkg["authority"] != super::inline::anchored::MODEL
+            || !whole(&self.base, &self.caps, pkg)
+            || !RESOURCE
+                .get_or_init(|| create::compile("Resource"))
+                .is_valid(pkg)
+            || !PACKAGE
+                .get_or_init(|| {
+                    let mut schema: Value = serde_json::from_str(include_str!("../contract.json"))
+                        .expect("embedded Model contract");
+                    schema["$ref"] = serde_json::json!("#/$defs/model.Package");
+                    jsonschema::validator_for(&schema).expect("embedded Package schema")
+                })
+                .is_valid(body)
+            || !local(pin)
+            || pin["id"] != definition["id"]
+            || pin["rev"] != definition["rev"]
+            || self.packages.iter().any(|other| {
+                !std::ptr::eq(other, pkg)
+                    && (other["id"]["id"] == pkg["id"]["id"] || other["body"]["name"] == name)
+            })
+        {
+            return None;
+        }
+        Some(pkg)
+    }
+
+    pub fn domains(&self) -> impl Iterator<Item = &Value> {
+        // An ID claimed by a non-domain row cannot become a domain route
+        // simply because its other claimant has a visible placement.
+        let excluded: HashSet<_> = self
+            .rows
+            .iter()
+            .filter(|r| {
+                r["authority"] != super::inline::anchored::MODEL
+                    || !r["body"]["packageAuthority"].is_string()
+                    || r["body"]["packageAuthority"] == CORE
+            })
+            .filter_map(|r| r["id"]["id"].as_str())
+            .collect();
+        self.rows.iter().filter(move |r| {
+            r["id"]["id"]
+                .as_str()
+                .is_some_and(|id| !excluded.contains(id))
+        })
+    }
+    pub async fn invoke(
+        &self,
+        id: &str,
+        args: Value,
+        fields: &crate::rc811::Metadata,
+        principal: Option<&str>,
+    ) -> Result<Answer, String> {
+        self.send(id, &args.to_string(), fields.post(&self.caps, principal)?)
+            .await
+    }
+    fn operation(&self, id: &str) -> Result<&Value, String> {
+        let mut matching = self.domains().filter(|v| v["id"]["id"] == id);
+        let row = matching.next().ok_or("unknown operation")?;
+        if matching.next().is_some() {
+            return Err("ambiguous operation".into());
+        }
+        Ok(row)
+    }
+    async fn send(&self, id: &str, args: &str, post: metadata::Post) -> Result<Answer, String> {
+        use crate::rc811::{JSON, id_path, proof_get, request, settlement};
+        let row = self.operation(id)?;
+        if !self.caps["intrinsics"]["call"].is_object() {
+            return Err("Call unavailable".into());
+        }
+
+        let body = format!(
+            r#"{{"arguments":{args},"outputFormat":"json"{}}}"#,
+            post.suffix
+        );
+        serde_json::from_str::<&serde_json::value::RawValue>(args)
+            .map_err(|_| "invalid arguments")?;
+        request::decode(body.as_bytes()).map_err(|_| "invalid Request")?;
+        let path = id_path(id)?;
+        let point = proof_get(
+            &self.http,
+            self.base.join(&path).map_err(|e| e.to_string())?,
+            &self.caps,
+        )
+        .await?;
+        if point.status != 200 {
+            return Ok(point);
+        }
+        if !unique_names(&point.bytes) || point.json()? != *row {
+            return Err("Operation changed before dispatch".into());
+        }
+        let dst = self
+            .base
+            .join(&format!("{path}/-/call"))
+            .map_err(|e| e.to_string())?;
+        let unknown = "Call outcome unknown";
+        let res = self
+            .http
+            .post(dst)
+            .headers(post.headers)
+            .header("Content-Type", JSON)
+            .header("Accept", JSON)
+            .header("BDP-Version", VERSION)
+            .body(body)
+            .send()
+            .await
+            .map_err(|_| unknown)?;
+        let h = res.headers().clone();
+        let status = res.status().as_u16();
+        let bytes = res.bytes().await.map_err(|_| unknown)?.to_vec();
+        if h.get_all("BDP-Version").iter().count() != 1
+            || h["BDP-Version"] != VERSION
+            || request::exact_numbers("Reply", &bytes).is_err()
+            || !settlement::outcome(
+                &self.caps,
+                status,
+                &h,
+                &bytes,
+                false,
+                false,
+                row["body"]["signature"].get("failure"),
+                |value| settlement::conforms(&row["body"]["signature"]["success"], value),
+            )
+        {
+            return Err(unknown.into());
+        }
+        Ok(Answer {
+            status,
+            bytes,
+            terminal_fault: None,
+            links: vec![],
+        })
     }
 }

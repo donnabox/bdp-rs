@@ -1,5 +1,5 @@
 //! Offline installation for the two fixed packages of gastownhall/bdp
-//! f9dc15d225461f46b4ef4541e45037a500ef97cb. See scripts/rc811-documents.py.
+//! d69a6d4e0e889c91dc8ab1833f101620b5d81f65. See scripts/rc811-documents.py.
 //! No authority or schema is obtained from the service under test.
 pub mod graph;
 pub mod leaf;
@@ -9,8 +9,8 @@ use serde_yaml::Value as Yaml;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
-const MODEL: &str = "da6fdaca70fd174b0d1937e989dd3af810d36d4335b16cf447ac5c900085aa09";
-const CORE: &str = "44f346941e5cc116aae6a6a33e8502087916c58fc08882ee13a264dd8fba588f";
+const MODEL: &str = "c1fccbf52659a93a017733c85109bbc4dfc6514140c8b1660931553ee07b2d51";
+const CORE: &str = "68c592557a34783d0ee58131d1338ad883a0e26f6fd9cea1a58492173738df6e";
 
 pub(super) fn digest(data: &[u8]) -> String {
     Sha256::digest(data)

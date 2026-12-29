@@ -106,7 +106,6 @@ pub(super) fn choose(
         Target::Scope("export") => &[Lines],
         Target::Scope("changes") => &[Lines, Events],
         Target::Revisions(_) => &[Json, Lines],
-        Target::Show(_) => &[Json, Markdown],
         Target::Scope("list" | "types" | "operations") => &[Page, Markdown, Json, Lines],
         Target::Page(_) if previous == Some(Markdown) => &[Markdown, Page],
         Target::Page(_) => &[Page, Markdown],
@@ -321,7 +320,18 @@ mod tests {
         let show = Target::Show("a".into());
         assert_eq!(choose(&show, &h, None, None).unwrap(), Markdown);
         h.append(header::ACCEPT, "*/*".parse().unwrap());
-        assert_eq!(choose(&show, &h, None, None).unwrap(), Json);
+        assert_eq!(choose(&show, &h, None, None).unwrap(), Markdown);
+        for (accept, expected) in [
+            ("application/json,text/markdown", Markdown),
+            ("text/markdown,application/json", Markdown),
+            ("text/html,*/*;q=0.8", Markdown),
+            ("application/json,text/markdown;q=0.5", Json),
+            ("text/markdown;q=0,*/*", Json),
+        ] {
+            let mut headers = hyper::HeaderMap::new();
+            headers.insert(header::ACCEPT, accept.parse().unwrap());
+            assert_eq!(choose(&show, &headers, None, None).unwrap(), expected);
+        }
         assert_eq!(choose(&list, &h, None, None).unwrap(), Markdown);
         h.append(header::ACCEPT, "application/json;q=0".parse().unwrap());
         assert_eq!(choose(&show, &h, None, None).unwrap(), Markdown);

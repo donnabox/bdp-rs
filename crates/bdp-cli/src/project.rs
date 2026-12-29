@@ -160,6 +160,7 @@ impl Param {
 
 #[derive(Debug, Clone)]
 struct Op {
+    published: bool,
     asbuilt: bool,
     standard: bool,
     stdlib_query: bool,
@@ -322,7 +323,7 @@ impl Catalog {
                     let asbuilt = authority["scope"] == "uri"
                         && authority["id"] == bdp_v0::V0_AUTHORITY_URL
                         && address.starts_with(bdp_v0::OP_PREFIX);
-                    c.ops.push(Op { asbuilt, standard, stdlib_query, about, path: path.to_string(), address, params, hints });
+                    c.ops.push(Op { published:false, asbuilt, standard, stdlib_query, about, path: path.to_string(), address, params, hints });
                 }
                 Some(kind) if is_bead_type(kind) => {
                     let props = body["bodySchema"]["properties"]
@@ -551,6 +552,7 @@ impl Catalog {
         if !op.about.is_empty() {
             sections.push(op.about.clone());
         }
+        if let Some(long) = op.hints["longHelp"].as_str() { sections.push(long.to_owned()); }
         if op.stdlib_query {
             sections.push(r#"--where accepts a JSON QueryExpr or a quoted Lumen predicate.
   Example: --where 'body.status == "open" && body.priority < 3'"#.to_owned());
@@ -889,7 +891,7 @@ impl Catalog {
                     // Check the bound parameter so a second spelling cannot
                     // replace a guard or switch already supplied by its alias.
                     let revision_guard = p.name == "ifRevision" && !is_array(&p.ty);
-                    if (p.bool_flag() || revision_guard) && args.contains_key(&p.name)
+                    if (p.bool_flag() || revision_guard || op.published && !is_array(&p.ty)) && args.contains_key(&p.name)
                     {
                         return refuse(format!("duplicate --{name}"));
                     }
@@ -900,6 +902,9 @@ impl Catalog {
                         }
                     } else {
                         let raw = take(&mut k)?;
+                        if op.published && inline.is_none() && raw.starts_with("--") {
+                            return refuse(format!("--{name} needs a value"));
+                        }
                         if revision_guard && raw.is_empty() {
                             return refuse(format!("--{name} needs a revision"));
                         }
@@ -909,7 +914,9 @@ impl Catalog {
                             k += 1;
                             continue;
                         }
-                        if op.stdlib_query && p.name == "where" {
+                        if op.published {
+                            published::argument(p,&raw,&format!("--{name}"))?
+                        } else if op.stdlib_query && p.name == "where" {
                             if args.contains_key("where") {
                                 return refuse("duplicate --where");
                             }
@@ -984,7 +991,10 @@ impl Catalog {
             let stdin_ok = p.hints.pointer("/source/stdin") == Some(&Value::Bool(true));
             // A positional value is one element, never a comma list (asdesired "Array arguments at
             // the CLI", bdp#871 56a64765): `close "a,b"` is the one ref `a,b`. Only flags split.
-            let v = if is_array(&p.ty) && last {
+            let v = if op.published && is_array(&p.ty) && p.ty["element"]["kind"]=="ref" {
+                let n=if last {queue.len()} else {1};
+                Value::Array(queue.drain(..n).map(|s| published::reference(&s)).collect::<Result<_,_>>()?)
+            } else if is_array(&p.ty) && last {
                 let vals: Vec<String> = queue.drain(..).collect();
                 convert_each(&p.ty, &vals, &format!("<{}>", dashed(&p.name)))?
             } else {
@@ -995,7 +1005,8 @@ impl Catalog {
                 } else if is_array(&p.ty) {
                     convert_each(&p.ty, &[tok], &format!("<{}>", dashed(&p.name)))?
                 } else {
-                    p.convert(&tok, &format!("<{}>", dashed(&p.name)))?
+                    if op.published { published::argument(p,&tok,&format!("<{}>",dashed(&p.name)))? }
+                    else { p.convert(&tok, &format!("<{}>", dashed(&p.name)))? }
                 }
             };
             // A positional array and its flag fill one parameter, positionals first.
@@ -2044,3 +2055,5 @@ mod tests {
         assert_eq!(convert(&fp, "status", "--group-by").unwrap(), json!(["body", "status"]));
     }
 }
+
+mod published;

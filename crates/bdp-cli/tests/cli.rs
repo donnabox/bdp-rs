@@ -515,7 +515,7 @@ fn connect_remembers_a_scope_and_clear_undoes_it() {
     put(&store, "c1", r#"{"n":1}"#);
 
     // Nothing remembered yet.
-    let shown = bdp_bare(&home, &["connect", "--show"]);
+    let shown = bdp_bare(&home, &["connect"]);
     assert!(shown.status.success(), "{}", err_of(&shown));
     assert_eq!(out_of(&shown).trim(), "null", "no connection is `null`, not an error");
 
@@ -548,7 +548,7 @@ fn connect_remembers_a_scope_and_clear_undoes_it() {
     // `--clear` (§1's spelling) returns to the default, which is NOT the remembered scope.
     let f = bdp_bare(&home, &["connect", "--clear"]);
     assert!(f.status.success(), "{}", err_of(&f));
-    let shown = bdp_bare(&home, &["connect", "--show"]);
+    let shown = bdp_bare(&home, &["connect"]);
     assert_eq!(out_of(&shown).trim(), "null", "forgotten means forgotten");
 }
 
@@ -566,7 +566,7 @@ fn connect_refuses_to_remember_a_target_that_is_not_a_scope() {
     let bad = bdp_bare(&home, &["connect", "http://127.0.0.1:1"]);
     assert!(!bad.status.success(), "connecting to a dead address must fail: {}", out_of(&bad));
 
-    let shown = bdp_bare(&home, &["connect", "--show"]);
+    let shown = bdp_bare(&home, &["connect"]);
     assert_eq!(
         out_of(&shown).trim(),
         "null",

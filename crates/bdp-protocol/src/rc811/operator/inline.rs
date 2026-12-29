@@ -5,7 +5,7 @@ use super::*;
 pub(super) mod anchored;
 use crate::rc811::catalog::{digest, fixed, protected::protected};
 
-const MANIFEST: &str = "9ce698ea57428172cb49aa380dd808f33a99519890a9ba0bc73d11ed46718847";
+const MANIFEST: &str = "f8c2817d9d8ed9534f530553587ff5c32ccddede8fff25f5637cb56c98e00122";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -70,6 +70,25 @@ fn apply_profile(expected: &mut Value) {
         let name = expected["body"]["memberName"].as_str().unwrap().to_owned();
         expected["metadata"]["bdp.path"] = json!(format!("core/{name}"));
         expected["body"]["atomic"] = json!(!matches!(name.as_str(), "changes" | "invoke"));
+        // The alternate renderer builds signatures from argument schemas.
+        // Derive its exact annotations locally, never strip peer fields.
+        for parameter in expected["body"]["signature"]["parameters"]
+            .as_array_mut()
+            .unwrap()
+        {
+            parameter.as_object_mut().unwrap().remove("about");
+            match parameter["name"].as_str() {
+                Some("includeSystem") => {
+                    parameter["about"] =
+                        json!("Include visible system resources alongside ordinary resources.");
+                }
+                Some("select") => parameter["metadata"] = json!({"extern.cli":{"flag":"select"}}),
+                Some("dataOnly") => {
+                    parameter.as_object_mut().unwrap().remove("metadata");
+                }
+                _ => {}
+            }
+        }
         if name == "list" {
             expected["body"]["limits"] =
                 json!({"conditions":["compare"],"sort":true,"selector":true,"maxLimit":1000});
@@ -182,6 +201,14 @@ mod tests {
             .find(|r| r["id"]["id"] == "sys/packages/core/list")
             .unwrap();
         let list = &op["body"];
+        let params = list["signature"]["parameters"].as_array().unwrap();
+        let param = |name: &str| params.iter().find(|p| p["name"] == name).unwrap();
+        assert_eq!(param("select")["metadata"]["extern.cli"]["flag"], "select");
+        assert!(param("where").get("about").is_none());
+        assert_eq!(
+            param("includeSystem")["about"],
+            "Include visible system resources alongside ordinary resources."
+        );
         assert!(!Member::List.matches_named(
             &list["signature"],
             list["packageAuthority"].as_str().unwrap(),

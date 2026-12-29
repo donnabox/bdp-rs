@@ -268,7 +268,7 @@ impl Local {
         }
         let allowed: &[&str] = match &target {
             Target::ImportSegment(_) => return Err(api::decline_segment(&req)),
-            Target::Scope("export") => &["history", "bdp-format"],
+            Target::Scope("export") => &["history", "dataOnly", "bdp-format"],
             Target::Scope("changes") => &["epoch", "after", "limit", "bdp-format"],
             Target::Revisions(_) => &["after", "limit", "bdp-format", "bdp-page-size"],
             Target::Show(_) => &["revision", "select", "bdp-format", "bdp-page-size"],

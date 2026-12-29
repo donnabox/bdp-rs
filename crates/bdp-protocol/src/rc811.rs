@@ -24,7 +24,7 @@ pub mod settlement;
 pub mod transfer;
 pub mod upload;
 
-pub const VERSION: &str = "0.2.3-rc.8.1.1";
+pub const VERSION: &str = "0.2.3-rc.8.1.2";
 const PAGE: &str = "application/json;bdp=page";
 const JSON: &str = "application/json";
 
@@ -36,6 +36,7 @@ pub enum Read {
     Changes(changes::Checkpoint),
     Follow(changes::Checkpoint, changes::Sink),
     Export {
+        data_false: bool,
         history: Option<bool>,
     },
     Types,
@@ -46,6 +47,7 @@ pub enum Read {
         revision: Option<String>,
     },
     List {
+        predicates: Vec<(String, String)>,
         include_system: bool,
         limit: Option<u64>,
         page_size: Option<std::num::NonZeroU32>,
@@ -739,11 +741,15 @@ async fn execute(
         Read::Backup(catalog, plan) => return plan.send(catalog, &http, &base, &doc, fields).await,
         Read::Import(upload) => return upload.send(&http, &base, &doc, fields).await,
         Read::Installed(plan) => return plan.send(&http, &base, &doc).await,
-        Read::Export { history } => {
+        Read::Export {
+            history,
+            data_false,
+        } => {
             if !doc["intrinsics"]["export"]["history"].is_boolean() || *history == Some(true) {
                 return Err("current export only".into());
             }
-            return transfer::export(&http, &base, history.is_some(), &doc, fields).await;
+            return transfer::export(&http, &base, history.is_some(), *data_false, &doc, fields)
+                .await;
         }
         Read::Follow(checkpoint, sink) => {
             if doc["intrinsics"]["changes"]["sse"] != true {
@@ -777,6 +783,7 @@ async fn execute(
             (url, false)
         }
         Read::List {
+            predicates,
             include_system,
             limit,
             page_size,
@@ -791,6 +798,20 @@ async fn execute(
             if let Some(n) = page_size {
                 u.query_pairs_mut()
                     .append_pair("bdp-page-size", &n.to_string());
+            }
+            if !predicates.is_empty() {
+                let mut parts: Vec<_> = u.query().map(str::to_owned).into_iter().collect();
+                for (k, v) in predicates {
+                    if k != "type" && !k.starts_with("body.") {
+                        return Err("invalid intrinsic predicate".into());
+                    }
+                    parts.push(format!(
+                        "{}={}",
+                        crate::http::pct_encode(k),
+                        crate::http::pct_encode(v)
+                    ));
+                }
+                u.set_query(Some(&parts.join("&")));
             }
             (u, page_size.is_some())
         }

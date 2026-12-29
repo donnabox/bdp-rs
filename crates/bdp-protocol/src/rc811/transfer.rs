@@ -34,6 +34,14 @@ pub fn current_lines(body: &[u8]) -> Result<Vec<&[u8]>, HttpResponse> {
         serde_json::from_slice(line).map_err(|_| malformed())
     };
     let begin = parse(lines.next().ok_or_else(malformed)?)?;
+    if begin["kind"] == "data-export-begin" {
+        return Err(refusal(
+            501,
+            "capability-not-supported",
+            "Data-only restore unavailable",
+            None,
+        ));
+    }
     let end = parse(lines.next_back().ok_or_else(malformed)?)?;
     if !BEGIN
         .get_or_init(|| compile("ExportBegin"))
@@ -175,12 +183,16 @@ pub(super) async fn export(
     http: &reqwest::Client,
     base: &url::Url,
     explicit: bool,
+    data_false: bool,
     caps: &Value,
     fields: reqwest::header::HeaderMap,
 ) -> Result<super::Answer, String> {
     let mut url = base.join("-/export").unwrap();
     if explicit {
-        url.set_query(Some("history=false"));
+        url.query_pairs_mut().append_pair("history", "false");
+    }
+    if data_false {
+        url.query_pairs_mut().append_pair("dataOnly", "false");
     }
     let res = http
         .get(url)
@@ -314,6 +326,16 @@ mod tests {
         p
     }
     #[test]
+    fn unsupported_data_file_cannot_become_a_whole_restore() {
+        let input = START.replace("export-begin", "data-export-begin");
+        let err = current_lines(input.as_bytes()).unwrap_err();
+        assert_eq!(err.status, 501);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&err.body).unwrap()["code"],
+            "capability-not-supported"
+        );
+    }
+    #[test]
     fn frame_count_and_termination() {
         let prefix = format!("{START}{FIRST}{SECOND}");
         let file = format!("{prefix}{END}");
@@ -360,7 +382,7 @@ mod tests {
 
 /// Installed Core backup members use the intrinsic endpoints and never Call.
 pub enum Backup {
-    Export { explicit: bool },
+    Export { explicit: bool, data_false: bool },
     Import(super::upload::Upload),
 }
 
@@ -396,7 +418,10 @@ impl Backup {
             return Ok(stop);
         }
         match self {
-            Self::Export { explicit } => export(http, base, *explicit, caps, fields).await,
+            Self::Export {
+                explicit,
+                data_false,
+            } => export(http, base, *explicit, *data_false, caps, fields).await,
             Self::Import(file) => file.send(http, base, caps, fields).await,
         }
     }

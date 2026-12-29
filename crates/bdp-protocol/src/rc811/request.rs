@@ -2,9 +2,9 @@
 //! negotiation or binding an operation. Protocol §§3.5, 5.2 and 5.3.
 use super::create::compile;
 use crate::server::operation::unique_names;
-use serde::de::{self, MapAccess, Visitor};
 use serde::Deserializer;
-use serde_json::{value::RawValue, Value};
+use serde::de::{self, MapAccess, Visitor};
+use serde_json::{Value, value::RawValue};
 use std::{collections::BTreeMap, sync::OnceLock};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -81,6 +81,19 @@ pub fn decode(bytes: &[u8]) -> Result<Value, Invalid> {
     {
         return Err(MalformedRequest);
     }
+    // Core CallerPrincipal has two optional fields, but a participant
+    // must supply at least one identity. Do not invent an ID for a name.
+    if let Some(participants) = request
+        .pointer("/provenance/principals")
+        .and_then(Value::as_array)
+    {
+        if participants
+            .iter()
+            .any(|p| p.get("id").is_none() && p["displayName"].as_str().is_none_or(str::is_empty))
+        {
+            return Err(MalformedRequest);
+        }
+    }
     if let Some(raw) = metadata {
         self::metadata(raw.get().as_bytes())?;
         let value: Value = serde_json::from_str(raw.get()).map_err(|_| InvalidParameter)?;
@@ -95,15 +108,20 @@ pub fn decode(bytes: &[u8]) -> Result<Value, Invalid> {
 
 #[cfg(test)]
 mod tests {
-    use super::{decode, metadata, Invalid::*};
+    use super::{Invalid::*, decode, metadata};
     #[test]
     fn closed_caller_evidence() {
+        let name = br#"{"arguments":{},"provenance":{"principals":[{"displayName":"A"}]}}"#;
+        let participant = &decode(name).unwrap()["provenance"]["principals"][0];
+        assert_eq!(participant, &serde_json::json!({"displayName":"A"}));
         for bad in [
             r#"null"#,
             r#"{"message":1}"#,
             r#"{"metadata":[]}"#,
             r#"{"committedAt":"now"}"#,
             r#"{"principals":[{}]}"#,
+            r#"{"principals":[{"displayName":""}]}"#,
+            r#"{"principals":[{"roles":["author"]}]}"#,
             r#"{"principals":[{"id":"relative"}]}"#,
             r#"{"principals":[{"id":"urn:bad space"}]}"#,
             r#"{"principals":[{"id":"urn:%xx"}]}"#,

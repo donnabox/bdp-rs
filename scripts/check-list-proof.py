@@ -17,7 +17,7 @@ from urllib.parse import quote, unquote, urlsplit
 
 binary, catalog = sys.argv[1:]
 rows = json.loads(Path(catalog).read_bytes())
-version = '0.2.3-rc.8.1.1'
+version = '0.2.3-rc.8.1.2'
 stamp = '2026-01-01T00:00:00Z'
 for row in rows.values():
     if row['type'] in ('Package', 'PackageDefinition'):
@@ -137,6 +137,8 @@ class Fixture(BaseHTTPRequestHandler):
             return self.answer([row] if path == '-/list' else row)
         assert not any(k.lower().startswith(('bdp-meta-', 'bdp-request-metadata', 'authorization'))
                        for k in self.headers)
+        if path.startswith('-/list?body.') and case == 'intrinsic':
+            return self.answer([])
         if path == '-/list' and case == 'intrinsic':
             assert self.headers.get_all('Accept') == [mime]
             return self.answer(payload, mime)
@@ -407,7 +409,7 @@ for mount in ('/', '/v-bdp/'):
             caps['replyMetadata'] = [dict(name='Result', type=scalar, required=True)]
             for case, argv, code in [
                 ('get-show', meta + ['show', 'a'], 0),
-                ('get-selected', ['show', 'a@r', '--select', '{"include":[]}'] + meta, 0),
+                ('get-selected', ['show', 'a@r', '--include', '/id'] + meta, 0),
                 ('get-list', ['list'] + meta, 0),
                 ('get-markdown', meta + ['show', 'a', '--output-format', 'markdown'], 0),
                 ('get-repeated', ['show', 'a', '--output-format', 'markdown'] + meta, 5),
@@ -435,6 +437,9 @@ for mount in ('/', '/v-bdp/'):
             for route in ([], ['core']):
                 for case, cmd, code in [
                     ('download', meta + route + ['export'], 0),
+                    ('whole', meta + route + ['export', '--data-only=false'], 0),
+                    ('partial', meta + route + ['export', '--data-only'], 1),
+                    ('partial', meta + route + ['export', '--data-only=true', '--history'], 1),
                     ('download', hinted + route + ['export'], 0),
                     ('upload', route + ['import', '--file', str(file), '--conflict', 'fail'] + hinted, 0),
                     ('missing-reply', route + ['export'] + meta, 5),
@@ -450,15 +455,18 @@ for mount in ('/', '/v-bdp/'):
                     result = run(*cmd)
                     print(mount, route, case, result.returncode, len(gets), len(posts), exports, flush=True)
                     assert result.returncode == code, result.stderr
-                    assert exports == (['-/export'] if case in ('download', 'missing-reply') else [])
+                    expected_exports = ['-/export'] if case in ('download', 'missing-reply') else []
+                    if case == 'whole':
+                        expected_exports = ['-/export?dataOnly=false']
+                    assert exports == expected_exports
                     if case == 'upload':
                         assert posts == [(mount + '-/import?conflict=fail', tuple(gets))]
                         count = json.loads(result.stdout)['unchanged']
                         assert type(count) is int and count == 6
                     else:
                         assert not posts
-                        assert result.stdout == (backup if case == 'download' else b'')
-                    if case in ('broken', 'required'):
+                        assert result.stdout == (backup if case in ('download', 'whole') else b'')
+                    if case in ('broken', 'required', 'partial'):
                         assert gets == prefix
             del caps['intrinsics']['export'], caps['intrinsics']['import']
             del caps['replyMetadata']
@@ -589,8 +597,27 @@ for mount in ('/', '/v-bdp/'):
                     result = run(*command, *flags)
                     print(mount, case, command, flags, result.returncode, flush=True)
                     assert result.returncode == 1 and not result.stdout, result.stderr
-                    assert b'List selection unavailable' in result.stderr
+                    diagnostic = b'--select' if flags[0] == '--select' else b'List selection unavailable'
+                    assert diagnostic in result.stderr
                     assert not posts and gets == expected, gets
+                for flag in ['count > 42', 'count = 43 OR count = 44', 'not count = 43']:
+                    gets.clear()
+                    posts.clear()
+                    result = run(*command, '--where', flag)
+                    assert result.returncode == 1 and not result.stdout, result.stderr
+                    assert not posts and gets == expected, gets
+            case = 'intrinsic'
+            for args, query in [
+                (['count = 43'], 'body.count=43'),
+                (['count = "43"'], 'body.count=%2243%22'),
+                (['title = "A and B"', 'active = false and count = null'],
+                 'body.title=%22A%20and%20B%22&body.active=false&body.count=null'),
+            ]:
+                gets.clear()
+                posts.clear()
+                result = run('list', *(arg for expr in args for arg in ('--where', expr)))
+                assert result.returncode == 0 and json.loads(result.stdout) == [], result
+                assert not posts and gets == prefix[:3] + ['-/list?' + query], gets
             case = 'intrinsic'
             machine = 'application/json;bdp=page'
             lines = 'application/jsonl'
