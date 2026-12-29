@@ -1588,7 +1588,9 @@ fn scalar(ty: &Value, raw: &str, flag: &str) -> Result<Value, Refusal> {
         }
         "number" => {
             let n: f64 = raw.parse().map_err(|_| Refusal(format!("{flag}: `{raw}` is not a number")))?;
-            Ok(json!(n))
+            serde_json::Number::from_f64(n)
+                .map(Value::Number)
+                .ok_or_else(|| Refusal(format!("{flag}: `{raw}` is not a finite number")))
         }
         _ => {
             let s = match c["format"].as_str() {
@@ -1671,6 +1673,23 @@ pub fn timestamp(raw: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn projected_numbers_refuse_nonfinite_and_overflow_before_dispatch() {
+        let param = json!({"name":"ratio","required":false,"type":{"kind":"scalar","of":"number"}});
+        let row = op("tools/measure", json!([param]), Value::Null);
+        let catalog = Catalog::from_members(&json!([row])).unwrap();
+        for raw in ["NaN", "-NaN", "+nan", "inf", "-Inf", "+Infinity", "-infinity", "1e309", "-1E+309", "2e308"] {
+            for flag in [format!("--ratio {raw}"), format!("--ratio={raw}")] {
+                let err = catalog.parse(&argv(&format!("measure {flag}"))).unwrap_err();
+                assert!(err.0.contains("--ratio"), "{flag}: {err:?}");
+            }
+        }
+        for (raw, expected) in [("-0.125", -0.125), ("0", 0.0), ("1e308", 1e308), ("-1e308", -1e308)] {
+            let call = catalog.parse(&argv(&format!("measure --ratio {raw}"))).unwrap();
+            assert_eq!(call.arguments["ratio"].as_f64(), Some(expected));
+        }
+    }
+
     #[test]
     fn revision_guard_is_scalar_even_on_relocated_commands() {
         for name in ["update", "delete"] {
