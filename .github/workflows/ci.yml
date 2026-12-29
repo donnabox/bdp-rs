@@ -78,12 +78,30 @@ jobs:
       - run: cargo build --locked -p bdp-cli --bin bdp
       - name: Run vendored witnesses on the candidate binary
         run: python scripts/check-vendored.py ${{ matrix.job }} --out "$RUNNER_TEMP/evidence"
-      - name: Fetch pinned public RC8.1.1 document sources
+      - name: Check out the pinned public CLI suite
+        if: matrix.job == 'client'
+        uses: actions/checkout@v4
+        with:
+          repository: gastownhall/bdp
+          ref: f2fbbe719895abad90f9152bf506cbc4d8c5e3dd
+          persist-credentials: false
+          path: cli-suite
+      - name: Require full CLI conformance on the default executable
+        if: matrix.job == 'client'
+        working-directory: cli-suite
+        run: |
+          python3 -m venv "$RUNNER_TEMP/cli-env"
+          source "$RUNNER_TEMP/cli-env/bin/activate"
+          python3 -m pip install -r conformance/v3/client/requirements.txt
+          python3 conformance/v3/client/product_ci.py \
+            --executable "$GITHUB_WORKSPACE/target/debug/bdp" \
+            --output "$RUNNER_TEMP/evidence/cli"
+      - name: Fetch pinned public RC8.1.2 document sources
         if: matrix.job == 'pg'
         uses: actions/checkout@v4
         with:
           repository: gastownhall/bdp
-          ref: f9dc15d225461f46b4ef4541e45037a500ef97cb
+          ref: d69a6d4e0e889c91dc8ab1833f101620b5d81f65
           path: rc811-source
           persist-credentials: false
           sparse-checkout: |
