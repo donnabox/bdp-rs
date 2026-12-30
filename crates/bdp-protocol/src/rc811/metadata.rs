@@ -185,10 +185,10 @@ impl Metadata {
             let values = serde_json::to_string(&self.0).map_err(|_| "invalid request metadata")?;
             write!(suffix, r#","metadata":{values}"#).unwrap();
         }
-        if let Some(id) = principal {
-            let evidence = serde_json::json!({"principals":[{"id":id}]});
+        if let Some(evidence) = principal {
+            serde_json::from_str::<&RawValue>(evidence).map_err(|_| "invalid caller evidence")?;
             let envelope = format!(r#"{{"arguments":{{}},"provenance":{evidence}}}"#);
-            request::decode(envelope.as_bytes()).map_err(|_| "expected a principal URI")?;
+            request::decode(envelope.as_bytes()).map_err(|_| "invalid caller evidence")?;
             write!(suffix, r#","provenance":{evidence}"#).unwrap();
         }
         Ok(Post { headers, suffix })

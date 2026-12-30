@@ -38,61 +38,16 @@ pub struct Expected<'a> {
 }
 impl Expected<'_> {
     pub fn accepts(&self, caps: &Value, status: u16, h: &HeaderMap, bytes: &[u8]) -> bool {
-        static REPLY: OnceLock<jsonschema::Validator> = OnceLock::new();
-        static OUTCOME: OnceLock<jsonschema::Validator> = OnceLock::new();
-        if !unique_names(bytes) {
-            return false;
-        }
-        let Ok(doc) = serde_json::from_slice::<Value>(bytes) else {
-            return false;
-        };
-        let mut media = h.get_all("content-type").iter();
-        let Some(ty) = media.next().and_then(|m| m.to_str().ok()) else {
-            return false;
-        };
-        if media.next().is_some() {
-            return false;
-        }
-        let mut parts = ty.split(';').map(str::trim);
-        let mime = parts.next().unwrap();
-        if !parts.all(|p| p.eq_ignore_ascii_case("charset=utf-8")) {
-            return false;
-        }
-        if mime.eq_ignore_ascii_case("application/problem+json") {
-            return !h.contains_key("bdp-call-id")
-                && !h.contains_key("bdp-cause")
-                && problem(status, &doc);
-        }
-        if !mime.eq_ignore_ascii_case("application/json") {
-            return false;
-        }
-        let outcome = if self.get {
-            if super::metadata::reply(caps, h).is_err()
-                || !self.member.safe()
-                || !correlated(h)
-                || !OUTCOME
-                    .get_or_init(|| compile("Outcome__any__any"))
-                    .is_valid(&doc)
-            {
-                return false;
-            }
-            &doc
-        } else {
-            if !super::metadata::reply_body(caps, bytes)
-                || !REPLY.get_or_init(|| compile("Reply")).is_valid(&doc)
-                || doc["callId"] == ""
-                || doc["cause"] == ""
-            {
-                return false;
-            }
-            &doc["outcome"]
-        };
-        match outcome["kind"].as_str() {
-            Some("fault") => problem(status, &outcome["problem"]),
-            Some("canceled") => status == 200,
-            Some("success") => status == 200 && self.success(&outcome["value"]),
-            _ => false,
-        }
+        outcome(
+            caps,
+            status,
+            h,
+            bytes,
+            self.get,
+            self.member.safe(),
+            None,
+            |v| self.success(v),
+        )
     }
     pub(super) fn success(&self, v: &Value) -> bool {
         use Member::*;
@@ -376,4 +331,266 @@ mod tests {
             }
         }
     }
+}
+
+pub(super) fn outcome(
+    caps: &Value,
+    status: u16,
+    h: &HeaderMap,
+    bytes: &[u8],
+    get: bool,
+    safe: bool,
+    failure: Option<&Value>,
+    success: impl FnOnce(&Value) -> bool,
+) -> bool {
+    static REPLY: OnceLock<jsonschema::Validator> = OnceLock::new();
+    static OUTCOME: OnceLock<jsonschema::Validator> = OnceLock::new();
+    if !unique_names(bytes) {
+        return false;
+    }
+    let Ok(doc) = serde_json::from_slice::<Value>(bytes) else {
+        return false;
+    };
+    let mut media = h.get_all("content-type").iter();
+    let Some(ty) = media.next().and_then(|m| m.to_str().ok()) else {
+        return false;
+    };
+    if media.next().is_some() {
+        return false;
+    }
+    let mut parts = ty.split(';').map(str::trim);
+    let mime = parts.next().unwrap();
+    if !parts.all(|p| p.eq_ignore_ascii_case("charset=utf-8")) {
+        return false;
+    }
+    if mime.eq_ignore_ascii_case("application/problem+json") {
+        return !h.contains_key("bdp-call-id")
+            && !h.contains_key("bdp-cause")
+            && problem(status, &doc);
+    }
+    if !mime.eq_ignore_ascii_case("application/json") {
+        return false;
+    }
+    let outcome = if get {
+        if super::metadata::reply(caps, h).is_err()
+            || !safe
+            || !correlated(h)
+            || !OUTCOME
+                .get_or_init(|| compile("Outcome__any__any"))
+                .is_valid(&doc)
+        {
+            return false;
+        }
+        &doc
+    } else {
+        if !super::metadata::reply_body(caps, bytes)
+            || !REPLY.get_or_init(|| compile("Reply")).is_valid(&doc)
+            || doc["callId"] == ""
+            || doc["cause"] == ""
+        {
+            return false;
+        }
+        &doc["outcome"]
+    };
+    match outcome["kind"].as_str() {
+        Some("fault") => problem(status, &outcome["problem"]),
+        Some("failure") => {
+            status == 409 && failure.is_some_and(|ty| conforms(ty, &outcome["error"]))
+        }
+        Some("canceled") => status == 200,
+        Some("success") => status == 200 && success(&outcome["value"]),
+        _ => false,
+    }
+}
+
+/// Validate the reflected result before exposing a successful or failed Reply.
+/// Unknown declarations do not establish compatibility.
+pub(super) fn conforms(ty: &Value, value: &Value) -> bool {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    match ty["kind"].as_str() {
+        Some("scalar") => match ty["of"].as_str() {
+            Some("string") => value.is_string(),
+            Some("bytes") => value.as_str().is_some_and(|s| STANDARD.decode(s).is_ok()),
+            Some("bool") => value.is_boolean(),
+            Some("integer") => {
+                value.is_number()
+                    && bdp_primitives::decimal(&value.to_string()).is_some_and(|(_, _, p)| p >= 0)
+            }
+            Some("number") => value.is_number(),
+            _ => false,
+        },
+        Some("any") => true,
+        Some("literal") => ty
+            .get("value")
+            .is_some_and(|v| super::transfer::same_state(v, value)),
+        Some("array" | "set") => value.as_array().is_some_and(|items| {
+            items.iter().all(|item| conforms(&ty["element"], item))
+                && (ty["kind"] == "array" || distinct(ty, items))
+        }),
+        Some("union") => ty["options"]
+            .as_array()
+            .is_some_and(|options| options.iter().any(|option| conforms(option, value))),
+        Some("ref") => value.as_object().is_some_and(|obj| {
+            obj.keys().all(|k| matches!(k.as_str(), "id" | "rev"))
+                && value["id"].as_str().is_some_and(|id| id_path(id).is_ok())
+                && value
+                    .get("rev")
+                    .is_none_or(|rev| rev.as_str().is_some_and(|r| !r.is_empty()))
+        }),
+        Some("record") => value
+            .as_object()
+            .zip(ty["properties"].as_array())
+            .is_some_and(|(obj, props)| {
+                (ty["open"] == true || obj.keys().all(|k| props.iter().any(|p| p["name"] == *k)))
+                    && props.iter().all(|p| {
+                        p["name"].as_str().is_some_and(|name| match obj.get(name) {
+                            None => p["required"] == false,
+                            Some(v) => conforms(&p["type"], v),
+                        })
+                    })
+            }),
+        _ => false,
+    }
+}
+
+#[test]
+fn reflected_scalar_shapes() {
+    use serde_json::json;
+    let int = json!({"kind":"scalar","of":"integer"});
+    let bytes = json!({"kind":"scalar","of":"bytes"});
+    assert!(conforms(&int, &json!(1.0)));
+    assert!(!conforms(&int, &json!(1.5)));
+    assert!(!conforms(&int, &json!("1")));
+    assert!(conforms(&bytes, &json!("AAH/")));
+    assert!(!conforms(&bytes, &json!("bad!")));
+}
+
+#[test]
+fn declared_settlement_checks_both_arms() {
+    use serde_json::json;
+    let mut headers = HeaderMap::new();
+    headers.insert("content-type", "application/json".parse().unwrap());
+    for (kind, pass, fail) in [
+        ("bytes", json!("AAH/"), json!("bad!")),
+        ("integer", json!(1.0), json!(1.5)),
+        ("integer", json!(1), json!("1")),
+    ] {
+        let ty = json!({"kind":"scalar","of":kind});
+        for (v, valid) in [(pass, true), (fail, false)] {
+            for (status, arm) in [
+                (200, json!({"kind":"success","value":v})),
+                (409, json!({"kind":"failure","error":v})),
+            ] {
+                let reply = json!({"callId":"c","cause":"c","outcome":arm});
+                assert_eq!(
+                    outcome(
+                        &Value::Null,
+                        status,
+                        &headers,
+                        reply.to_string().as_bytes(),
+                        false,
+                        false,
+                        Some(&ty),
+                        |v| conforms(&ty, v)
+                    ),
+                    valid,
+                    "{reply}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn declared_set_keys() {
+    use serde_json::json;
+    let mut ty = json!({"kind":"array","element":{"kind":"scalar","of":"string"}});
+    let twice = json!(["a", "a"]);
+    assert!(conforms(&ty, &twice));
+    ty["kind"] = json!("set");
+    assert!(!conforms(&ty, &twice));
+    assert!(conforms(&ty, &json!(["a", "b"])));
+    let keyed = json!({"kind":"set","on":["i","j"],"element":{"kind":"record","open":true,"properties":[
+        {"name":"i","type":{"kind":"scalar","of":"integer"},"required":true},
+        {"name":"j","type":{"kind":"scalar","of":"string"},"required":true}
+    ]}});
+    assert!(!conforms(
+        &keyed,
+        &json!([{"i":1,"j":"a","v":0},{"j":"a","i":1.0,"v":2}])
+    ));
+    assert!(conforms(
+        &keyed,
+        &json!([{"i":1,"j":"a"},{"i":1.0,"j":"b"}])
+    ));
+}
+
+// Keys are typed, so JSON numbers do not collide with strings. Nested
+// declared sets compare by membership, while arrays preserve order.
+#[derive(PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum Key<'a> {
+    Null,
+    Bool(bool),
+    Text(&'a str),
+    Number(bool, String, i64),
+    Seq(Vec<Key<'a>>),
+    Map(std::collections::BTreeMap<&'a str, Key<'a>>),
+}
+
+fn key<'a>(ty: &Value, v: &'a Value) -> Option<Key<'a>> {
+    Some(match v {
+        Value::Null => Key::Null,
+        Value::Bool(b) => Key::Bool(*b),
+        Value::String(s) => Key::Text(s),
+        Value::Number(n) => {
+            let (sign, digits, power) = bdp_primitives::decimal(&n.to_string())?;
+            Key::Number(sign, digits, power)
+        }
+        Value::Array(items) => {
+            let mut values = items
+                .iter()
+                .map(|item| key(&ty["element"], item))
+                .collect::<Option<Vec<_>>>()?;
+            if ty["kind"] == "set" {
+                values.sort_unstable()
+            }
+            Key::Seq(values)
+        }
+        Value::Object(obj) => Key::Map(
+            obj.iter()
+                .map(|(k, v)| Some((k.as_str(), key(property(ty, k), v)?)))
+                .collect::<Option<_>>()?,
+        ),
+    })
+}
+
+fn property<'a>(ty: &'a Value, k: &str) -> &'a Value {
+    ty["properties"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|p| p["name"] == k)
+        .map_or(&Value::Null, |p| &p["type"])
+}
+
+fn distinct(ty: &Value, items: &[Value]) -> bool {
+    let mut seen = std::collections::HashSet::new();
+    let element = &ty["element"];
+    items.iter().all(|v| {
+        let identity = if let Some(on) = ty.get("on") {
+            on.as_array()
+                .and_then(|names| {
+                    names
+                        .iter()
+                        .map(|n| {
+                            let k = n.as_str()?;
+                            key(property(element, k), v.get(k)?)
+                        })
+                        .collect::<Option<Vec<_>>>()
+                })
+                .map(Key::Seq)
+        } else {
+            key(element, v)
+        };
+        identity.is_some_and(|id| seen.insert(id))
+    })
 }

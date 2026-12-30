@@ -8,7 +8,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-const V: &str = "0.2.3-rc.8.1.1";
+const V: &str = "0.2.3-rc.8.1.2";
 
 fn problem(status: u16) -> String {
     let (code, retry) = match status {
@@ -534,6 +534,14 @@ async fn ordinary_discovery() {
                 );
                 assert_eq!(fs::read(&file).unwrap(), saved);
             }
+        }
+        for argv in [
+            vec!["connect","--show"],vec!["connect","--clear","--clear"],
+            vec!["connect",&alt,"--clear"],vec!["connect","--clear",&alt],
+            vec!["connect",&alt,&alt],
+        ] {
+            check("good",&argv,None,1,vec![]);
+            assert_eq!(fs::read(&file).unwrap(),saved);
         }
         check("denied", &["scope"], None, 4, pair(mount));
         assert_eq!(fs::read(&file).unwrap(), saved);

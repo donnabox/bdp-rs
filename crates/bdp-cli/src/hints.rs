@@ -28,10 +28,10 @@ fn bare(name: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
 }
 
-fn reserved(cmd: &clap::Command, name: &str) -> bool {
+pub(crate) fn reserved(cmd: &clap::Command, name: &str) -> bool {
     matches!(
         name,
-        "help" | "version" | "output-mode" | "rc811" | "principal"
+        "help" | "version" | "output-mode" | "rc811" | "actor" | "actor-id" | "provenance" | "principal" | "select" | "requested-id" | "id-root"
     ) || Cli::command()
         .get_arguments()
         .chain(cmd.get_arguments())
@@ -87,7 +87,7 @@ fn scan_command<'a>(
                 .map_or((opt, None), |(k, v)| (k, Some(v)));
             if matches!(
                 key,
-                "scope" | "store" | "principal" | "output-format" | "request-metadata"
+                "scope" | "store" | "actor" | "actor-id" | "provenance" | "principal" | "output-format" | "request-metadata"
             ) {
                 let value = match v {
                     Some(x) => x,
@@ -194,6 +194,7 @@ fn bind(args: &[OsString], scan: &Scan<'_>, caps: &Value) -> Result<(Vec<OsStrin
         removed.extend(i..end);
     }
     for &(i, key, inline) in &scan.flags {
+        if cmd.get_name()=="list" && i>scan.first && !hints.contains_key(key){continue}
         let d = hints
             .get(key)
             .ok_or_else(|| Refusal(format!("unknown option --{key}")))?;
@@ -310,24 +311,24 @@ mod tests {
     }
     #[test]
     fn eligible_long_names_only() {
-        let caps = json!({"requestMetadata":[hint("a","actor"),hint("b","scope"),
+        let caps = json!({"requestMetadata":[hint("a","requested-by"),hint("b","scope"),
             hint("c","output-format"),hint("d","limit"),hint("e","limit"),
             hint("f","_bad"),hint("g","badName"),hint("h","cursor"),
-            hint("i","after"),hint("j","one-2")],
+            hint("i","after"),hint("j","one-2"),hint("z","actor")],
             "replyMetadata":[hint("k","other")]});
         let words = args(&["core", "revisions", "--help"]);
         let (out, help) = bind(&words, &scan(&words).unwrap(), &caps).unwrap();
         assert_eq!(out, words);
         assert_eq!(
             help.split_whitespace().collect::<Vec<_>>(),
-            ["--actor", "--one-2"]
+            ["--one-2", "--requested-by"]
         );
         assert!(!table(&caps).contains_key("limit"));
     }
 
     #[test]
     fn leading_string_can_name_a_command() {
-        let caps = json!({"requestMetadata":[hint("a","actor")]});
+        let caps = json!({"requestMetadata":[hint("a","requested-by")]});
         for word in [
             "show",
             "core",
@@ -337,15 +338,15 @@ mod tests {
             "operations",
             "scope",
         ] {
-            let inline = format!("--actor={word}");
-            let args_scope = args(&["--actor", word, "scope"]);
+            let inline = format!("--requested-by={word}");
+            let args_scope = args(&["--requested-by", word, "scope"]);
             let (result, _) = bind(&args_scope, &scan(&args_scope).unwrap(), &caps).unwrap();
             let expected = format!("--request-metadata={}", json!({"a":word}));
             assert_eq!(result, args(&[&expected, "scope"]));
             for words in [
-                &["--actor", word, "list"][..],
+                &["--requested-by", word, "list"][..],
                 &[&inline, "list"],
-                &["list", "--actor", word],
+                &["list", "--requested-by", word],
             ] {
                 let raw = args(words);
                 let (result, _) = bind(&raw, &scan(&raw).unwrap(), &caps).unwrap();
@@ -357,14 +358,14 @@ mod tests {
 
     #[test]
     fn never_rewrite_command_or_consume_operands() {
-        let caps = json!({"requestMetadata":[hint("a","actor"),hint("b","limit"),
+        let caps = json!({"requestMetadata":[hint("a","requested-by"),hint("b","limit"),
             hint("c","type"),hint("d","if-revision"),hint("e","scope")]});
         for words in [
             &["core", "connect", "--clear"][..],
             &["serve", "--bind", "127.0.0.1:0"],
-            &["connect", "--actor=x"],
-            &["core", "call", "--actor=x"],
-            &["show", "--", "--actor=x"],
+            &["connect", "--requested-by=x"],
+            &["core", "call", "--requested-by=x"],
+            &["show", "--", "--requested-by=x"],
             &["list", "--limit", "1"],
             &["core", "create", "--type", "T"],
             &["delete", "a", "--if-revision=r"],
@@ -372,11 +373,11 @@ mod tests {
             assert!(scan(&args(words)).is_none(), "{words:?}");
         }
         for words in [
-            &["create", "--type", "--actor=x", "T"][..],
-            &["--actor", "show", "core", "serve"],
-            &["--actor", "scope"],
-            &["--actor", "list", "connect"],
-            &["scope", "--actor", "--scope", "http://localhost/"],
+            &["create", "--type", "--requested-by=x", "T"][..],
+            &["--requested-by", "show", "core", "serve"],
+            &["--requested-by", "scope"],
+            &["--requested-by", "list", "connect"],
+            &["scope", "--requested-by", "--scope", "http://localhost/"],
         ] {
             let raw = args(words);
             assert!(
@@ -385,13 +386,13 @@ mod tests {
             );
         }
         let words = args(&[
-            "--actor=--scope",
+            "--requested-by=--scope",
             "core",
             "list",
             "--limit",
             "1",
             "--",
-            "--actor=x",
+            "--requested-by=x",
         ]);
         let (bound, _) = bind(&words, &scan(&words).unwrap(), &caps).unwrap();
         assert_eq!(
@@ -403,7 +404,7 @@ mod tests {
                 "--limit",
                 "1",
                 "--",
-                "--actor=x"
+                "--requested-by=x"
             ])
         );
     }

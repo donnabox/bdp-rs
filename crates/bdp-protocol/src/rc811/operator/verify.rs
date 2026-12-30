@@ -2,12 +2,11 @@
 //! Discovery can veto an operator binding but cannot supply one.
 use super::*;
 use crate::rc811::{
-    Answer,
     catalog::{
         digest,
-        protected::{Context, matches_record},
+        protected::{matches_record, Context},
     },
-    proof_get,
+    proof_get, Answer,
 };
 use reqwest::Client;
 use url::Url;
@@ -16,7 +15,7 @@ pub(super) fn permits_selection(limits: &Value) -> bool {
     limits.is_object() && limits.get("selector").is_none_or(|v| v == true)
 }
 
-// The client currently supports comparison predicates only. A field cost
+// The client supports comparisons and negated comparisons. A field cost
 // hint is not an allowlist. The service decides whether to accept the cost.
 pub(super) fn check_order_and_filter(limits: &Value, args: &Value) -> Result<(), String> {
     if args.get("sort").is_some()
@@ -25,12 +24,25 @@ pub(super) fn check_order_and_filter(limits: &Value, args: &Value) -> Result<(),
         return Err("List sorting unavailable".into());
     }
     for test in args["where"].as_array().into_iter().flatten() {
-        if test["kind"] != "compare"
-            || !limits.is_object()
-            || limits
-                .get("conditions")
-                .is_some_and(|kinds| !kinds.as_array().is_some_and(|a| a.contains(&test["kind"])))
-        {
+        let enabled = |kind: &str| {
+            limits.is_object()
+                && limits.get("conditions").is_none_or(|kinds| {
+                    kinds
+                        .as_array()
+                        .is_some_and(|a| a.iter().any(|v| v == kind))
+                })
+        };
+        if test["kind"] == "is-type" && enabled("is-type") {
+            continue;
+        }
+        let mut inner = test;
+        while inner["kind"] == "not" {
+            if !enabled("not") {
+                return Err("List negation unavailable".into());
+            }
+            inner = &inner["condition"];
+        }
+        if inner["kind"] != "compare" || !enabled("compare") {
             return Err("List comparison unavailable".into());
         }
     }
@@ -361,6 +373,11 @@ mod tests {
 fn list_limits_are_per_feature_and_cost_is_not_a_gate() {
     let both = json!({"where":[{"kind":"compare","field":["body","n"],"op":"eq","value":0}],
                       "sort":[{"field":["id","id"]}]});
+    let negated = json!({"where":[{"kind":"not","condition":both["where"][0]}]});
+    for kinds in [json!([]), json!(["not"]), json!(["compare"])] {
+        assert!(check_order_and_filter(&json!({"conditions":kinds}), &negated).is_err());
+    }
+    assert!(check_order_and_filter(&json!({"conditions":["not","compare"]}), &negated).is_ok());
     let offered = json!({"conditions":["compare"],"sort":true,"filterFields":[],"sortFields":[]});
     assert!(check_order_and_filter(&offered, &both).is_ok());
     assert!(check_order_and_filter(&json!({}), &both).is_ok());
@@ -372,12 +389,10 @@ fn list_limits_are_per_feature_and_cost_is_not_a_gate() {
     ] {
         assert!(check_order_and_filter(&limits, &both).is_err());
     }
-    assert!(
-        check_order_and_filter(
-            &offered,
-            &json!({"where":[{"kind":"has","field":["body"]}]})
-        )
-        .is_err()
-    );
+    assert!(check_order_and_filter(
+        &offered,
+        &json!({"where":[{"kind":"has","field":["body"]}]})
+    )
+    .is_err());
     assert!(check_order_and_filter(&json!({"sort":false}), &json!({"sort":[]})).is_err());
 }

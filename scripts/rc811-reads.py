@@ -5,7 +5,7 @@ import sys
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
-VERSION = "0.2.3-rc.8.1.1"
+VERSION = "0.2.3-rc.8.1.2"
 JSON = "application/json"
 PAGE = JSON + ";bdp=page"
 CAPS = {"scope": {"revisionModel": "unversioned", "idModel": "reusable",

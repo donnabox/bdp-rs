@@ -30,10 +30,15 @@ fn current(base: &str, cut: Journal) -> String {
 
 impl Local {
     pub(super) async fn export(&self, q: &BTreeMap<String, String>) -> Result<Answer, Answer> {
-        match q.get("history").map(String::as_str) {
-            Some("true") => return Err(problem(501, "capability-not-supported")),
-            Some("false") | None => {}
-            _ => return Err(invalid()),
+        let flag = |name: &str| match q.get(name).map(String::as_str) {
+            Some("true") => Ok(true),
+            Some("false") | None => Ok(false),
+            _ => Err(invalid()),
+        };
+        match (flag("history")?, flag("dataOnly")?) {
+            (true, true) => return Err(invalid()),
+            (false, false) => {}
+            _ => return Err(problem(501, "capability-not-supported")),
         }
         let cut = projected_cut(&self.store, self.catalog.as_deref(), At::Current).await?;
         let body = current(&self.base, cut);

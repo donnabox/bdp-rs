@@ -3,7 +3,7 @@
 mod inline;
 mod resolve;
 mod visible;
-pub use visible::{Addressed, Route, Selected, Selection};
+pub use visible::{Reflection, Addressed, Route, Selected, Selection};
 mod verify;
 use super::{VERSION, binding::Member, id_path};
 use crate::server::operation::unique_names;
@@ -283,7 +283,7 @@ impl Operator {
         let boolean = json!({"kind":"scalar","of":"bool"});
         let expected = match name {
             "export" => {
-                json!({"parameters":[{"name":"history","type":boolean,"required":false}],"success":records})
+                json!({"parameters":[{"name":"history","type":boolean,"required":false},{"name":"dataOnly","type":boolean,"required":false}],"success":records})
             }
             "import" => json!({"parameters":[
                 {"name":"records","type":records,"required":true},
@@ -312,7 +312,7 @@ mod tests {
     }
     #[test]
     fn reject_bad_input_before_resolution() {
-        let raw=br#"{"scope":"http://127.0.0.1:12457/v-bdp/","version":"0.2.3-rc.8.1.1","core":"k","records":[],"typeRefs":[]}"#;
+        let raw=br#"{"scope":"http://127.0.0.1:12457/v-bdp/","version":"0.2.3-rc.8.1.2","core":"k","records":[],"typeRefs":[]}"#;
         let sha = super::super::catalog::digest(raw);
         assert_eq!(read(raw).err().unwrap(), "missing Core");
         for base in ["http://127.0.0.1:12457/", "http://127.0.0.1:12458/v-bdp/"] {

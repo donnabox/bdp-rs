@@ -5,7 +5,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-const V: &str = "0.2.3-rc.8.1.1";
+const V: &str = "0.2.3-rc.8.1.2";
 const CAPS: &str = r#"{"scope":{"revisionModel":"unversioned","idModel":"reusable","storageClasses":["durable"],"provenance":false},"intrinsics":{"list":{},"show":{},"operations":{},"types":{}}}"#;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

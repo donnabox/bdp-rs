@@ -160,6 +160,7 @@ impl Param {
 
 #[derive(Debug, Clone)]
 struct Op {
+    published: bool,
     asbuilt: bool,
     standard: bool,
     stdlib_query: bool,
@@ -322,7 +323,7 @@ impl Catalog {
                     let asbuilt = authority["scope"] == "uri"
                         && authority["id"] == bdp_v0::V0_AUTHORITY_URL
                         && address.starts_with(bdp_v0::OP_PREFIX);
-                    c.ops.push(Op { asbuilt, standard, stdlib_query, about, path: path.to_string(), address, params, hints });
+                    c.ops.push(Op { published:false, asbuilt, standard, stdlib_query, about, path: path.to_string(), address, params, hints });
                 }
                 Some(kind) if is_bead_type(kind) => {
                     let props = body["bodySchema"]["properties"]
@@ -551,6 +552,7 @@ impl Catalog {
         if !op.about.is_empty() {
             sections.push(op.about.clone());
         }
+        if let Some(long) = op.hints["longHelp"].as_str() { sections.push(long.to_owned()); }
         if op.stdlib_query {
             sections.push(r#"--where accepts a JSON QueryExpr or a quoted Lumen predicate.
   Example: --where 'body.status == "open" && body.priority < 3'"#.to_owned());
@@ -889,7 +891,7 @@ impl Catalog {
                     // Check the bound parameter so a second spelling cannot
                     // replace a guard or switch already supplied by its alias.
                     let revision_guard = p.name == "ifRevision" && !is_array(&p.ty);
-                    if (p.bool_flag() || revision_guard) && args.contains_key(&p.name)
+                    if (p.bool_flag() || revision_guard || op.published && !is_array(&p.ty)) && args.contains_key(&p.name)
                     {
                         return refuse(format!("duplicate --{name}"));
                     }
@@ -900,6 +902,9 @@ impl Catalog {
                         }
                     } else {
                         let raw = take(&mut k)?;
+                        if op.published && inline.is_none() && raw.starts_with("--") {
+                            return refuse(format!("--{name} needs a value"));
+                        }
                         if revision_guard && raw.is_empty() {
                             return refuse(format!("--{name} needs a revision"));
                         }
@@ -909,7 +914,9 @@ impl Catalog {
                             k += 1;
                             continue;
                         }
-                        if op.stdlib_query && p.name == "where" {
+                        if op.published {
+                            published::argument(p,&raw,&format!("--{name}"))?
+                        } else if op.stdlib_query && p.name == "where" {
                             if args.contains_key("where") {
                                 return refuse("duplicate --where");
                             }
@@ -984,7 +991,10 @@ impl Catalog {
             let stdin_ok = p.hints.pointer("/source/stdin") == Some(&Value::Bool(true));
             // A positional value is one element, never a comma list (asdesired "Array arguments at
             // the CLI", bdp#871 56a64765): `close "a,b"` is the one ref `a,b`. Only flags split.
-            let v = if is_array(&p.ty) && last {
+            let v = if op.published && is_array(&p.ty) && p.ty["element"]["kind"]=="ref" {
+                let n=if last {queue.len()} else {1};
+                Value::Array(queue.drain(..n).map(|s| published::reference(&s)).collect::<Result<_,_>>()?)
+            } else if is_array(&p.ty) && last {
                 let vals: Vec<String> = queue.drain(..).collect();
                 convert_each(&p.ty, &vals, &format!("<{}>", dashed(&p.name)))?
             } else {
@@ -995,7 +1005,8 @@ impl Catalog {
                 } else if is_array(&p.ty) {
                     convert_each(&p.ty, &[tok], &format!("<{}>", dashed(&p.name)))?
                 } else {
-                    p.convert(&tok, &format!("<{}>", dashed(&p.name)))?
+                    if op.published { published::argument(p,&tok,&format!("<{}>",dashed(&p.name)))? }
+                    else { p.convert(&tok, &format!("<{}>", dashed(&p.name)))? }
                 }
             };
             // A positional array and its flag fill one parameter, positionals first.
@@ -1439,10 +1450,16 @@ fn convert_each(ty: &Value, raws: &[String], flag: &str) -> Result<Value, Refusa
 /// The values one comma list holds, as a CSV record: a field in double quotes may hold commas, and
 /// `""` inside it is a quote. An unquoted field is trimmed and dropped when empty (`a,,b` is two).
 pub fn csv_list(raw: &str) -> Result<Vec<String>, String> {
+    csv_record(raw, true)
+}
+
+// Preserve opaque IDs and pins in published CSV operands. Legacy projections
+// retain their original whitespace and empty-field behavior.
+fn csv_record(raw: &str, trim: bool) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
     let mut chars = raw.chars().peekable();
     loop {
-        while chars.peek().is_some_and(|c| *c == ' ' || *c == '\t') {
+        while trim && chars.peek().is_some_and(|c| *c == ' ' || *c == '\t') {
             chars.next();
         }
         if chars.peek() == Some(&'"') {
@@ -1459,7 +1476,7 @@ pub fn csv_list(raw: &str) -> Result<Vec<String>, String> {
                     None => return Err(format!("unterminated quote in {raw:?}")),
                 }
             }
-            while chars.peek().is_some_and(|c| *c == ' ' || *c == '\t') {
+            while trim && chars.peek().is_some_and(|c| *c == ' ' || *c == '\t') {
                 chars.next();
             }
             match chars.next() {
@@ -1480,8 +1497,8 @@ pub fn csv_list(raw: &str) -> Result<Vec<String>, String> {
                     Some(c) => field.push(c),
                 }
             };
-            let field = field.trim();
-            if !field.is_empty() {
+            let field = if trim {field.trim()} else {field.as_str()};
+            if !trim || !field.is_empty() {
                 out.push(field.to_string());
             }
             if ended {
@@ -1571,7 +1588,9 @@ fn scalar(ty: &Value, raw: &str, flag: &str) -> Result<Value, Refusal> {
         }
         "number" => {
             let n: f64 = raw.parse().map_err(|_| Refusal(format!("{flag}: `{raw}` is not a number")))?;
-            Ok(json!(n))
+            serde_json::Number::from_f64(n)
+                .map(Value::Number)
+                .ok_or_else(|| Refusal(format!("{flag}: `{raw}` is not a finite number")))
         }
         _ => {
             let s = match c["format"].as_str() {
@@ -1654,6 +1673,23 @@ pub fn timestamp(raw: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn projected_numbers_refuse_nonfinite_and_overflow_before_dispatch() {
+        let param = json!({"name":"ratio","required":false,"type":{"kind":"scalar","of":"number"}});
+        let row = op("tools/measure", json!([param]), Value::Null);
+        let catalog = Catalog::from_members(&json!([row])).unwrap();
+        for raw in ["NaN", "-NaN", "+nan", "inf", "-Inf", "+Infinity", "-infinity", "1e309", "-1E+309", "2e308"] {
+            for flag in [format!("--ratio {raw}"), format!("--ratio={raw}")] {
+                let err = catalog.parse(&argv(&format!("measure {flag}"))).unwrap_err();
+                assert!(err.0.contains("--ratio"), "{flag}: {err:?}");
+            }
+        }
+        for (raw, expected) in [("-0.125", -0.125), ("0", 0.0), ("1e308", 1e308), ("-1e308", -1e308)] {
+            let call = catalog.parse(&argv(&format!("measure --ratio {raw}"))).unwrap();
+            assert_eq!(call.arguments["ratio"].as_f64(), Some(expected));
+        }
+    }
+
     #[test]
     fn revision_guard_is_scalar_even_on_relocated_commands() {
         for name in ["update", "delete"] {
@@ -2044,3 +2080,5 @@ mod tests {
         assert_eq!(convert(&fp, "status", "--group-by").unwrap(), json!(["body", "status"]));
     }
 }
+
+mod published;

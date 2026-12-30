@@ -5,7 +5,7 @@ use std::{
     process::Command,
     sync::{Arc, Mutex},
 };
-const V: &str = "0.2.3-rc.8.1.1";
+const V: &str = "0.2.3-rc.8.1.2";
 const BAG: &str = r#"{"label":"π😀","n":900719925474099312345,"extra":[false,null,0]}"#;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -36,7 +36,7 @@ async fn discovery_metadata() {
                     caps["replyMetadata"] = json!([{"name":"trace","type":{"kind":"scalar","of":"integer"},"required":true}]);
                     if mode.starts_with("hints") {
                         caps["requestMetadata"] = json!([
-                            {"name":"attribution","about":"Visible writer","type":{"kind":"scalar","of":"string"},"metadata":{"extern.cli":{"flag":"actor"}}},
+                            {"name":"attribution","about":"Visible writer","type":{"kind":"scalar","of":"string"},"metadata":{"extern.cli":{"flag":"requested-by"}}},
                             {"name":"detail","type":{"kind":"scalar","of":"bool"},"default":true,"metadata":{"extern.cli":{"flag":"trace"}}},
                             {"name":"collision","type":{"kind":"scalar","of":"string"},"metadata":{"extern.cli":{"flag":"output-format"}}},
                             {"name":"budget","type":{"kind":"scalar","of":"integer"},"default":10,"metadata":{"extern.cli":{"flag":"budget"}}}
@@ -44,7 +44,7 @@ async fn discovery_metadata() {
                     }
                     if mode == "hints-duplicate" {
                         caps["requestMetadata"][1]["metadata"]["extern.cli"]["flag"] =
-                            json!("actor");
+                            json!("requested-by");
                     }
                     if mode.starts_with("integer") {
                         caps["requestMetadata"] = json!([{"name":"n","type":{"kind":"scalar","of":"integer"},"default":"TOKEN"}]);
@@ -152,7 +152,7 @@ async fn discovery_metadata() {
                 if i >= 2 && mode == "hints" {
                     let expected = if args.contains(&"--trace=false") {
                         json!({"attribution":"","budget":0,"detail":false})
-                    } else if args.contains(&"show") || args.contains(&"--actor=show") {
+                    } else if args.contains(&"show") || args.contains(&"--requested-by=show") {
                         json!({"attribution":"show"})
                     } else if args.contains(&"--trace") {
                         json!({"detail":true})
@@ -218,41 +218,41 @@ async fn discovery_metadata() {
         );
         let bag = r#"{"attribution":"reader"}"#;
         run("hints", &["scope", "--request-metadata", bag], 0, 4);
-        run("hints", &["--actor=reader", "scope"], 0, 4);
-        run("hints", &["scope", "--actor", "reader"], 0, 4);
+        run("hints", &["--requested-by=reader", "scope"], 0, 4);
+        run("hints", &["scope", "--requested-by", "reader"], 0, 4);
         run("hints", &["types", "--trace"], 0, 3);
         run(
             "hints",
-            &["--actor=", "operations", "--budget", "0", "--trace=false"],
+            &["--requested-by=", "operations", "--budget", "0", "--trace=false"],
             0,
             3,
         );
         run(
             "hints",
-            &["scope", "--actor=reader", "--request-metadata", bag],
+            &["scope", "--requested-by=reader", "--request-metadata", bag],
             1,
             2,
         );
         run(
             "hints",
-            &["scope", "--actor=reader", "--output-format", "json"],
+            &["scope", "--requested-by=reader", "--output-format", "json"],
             0,
             4,
         );
-        run("hints", &["--actor", "show", "scope"], 0, 4);
-        run("hints", &["scope", "--actor", "show"], 0, 4);
-        run("hints", &["--actor=show", "scope"], 0, 4);
+        run("hints", &["--requested-by", "show", "scope"], 0, 4);
+        run("hints", &["scope", "--requested-by", "show"], 0, 4);
+        run("hints", &["--requested-by=show", "scope"], 0, 4);
         let help = String::from_utf8(run("hints", &["scope", "--help"], 0, 2)).unwrap();
         assert!(
-            help.contains("--actor  Visible writer") && help.contains("--trace  [default: true]")
+            help.contains("--requested-by  Visible writer") && help.contains("--trace  [default: true]")
         );
         assert_eq!(help.matches("--output-format").count(), 1);
         for args in [
-            &["scope", "--actor=reader", "--actor=reader"][..],
-            &["scope", "--actor", "--output-format", "json"],
+            &["scope", "--requested-by=reader", "--requested-by=reader"][..],
+            &["scope", "--requested-by", "--output-format", "json"],
             &[
                 "scope",
-                "--actor=reader",
+                "--requested-by=reader",
                 "--request-metadata",
                 r#"{"attr\u0069bution":"reader"}"#,
             ],
@@ -261,9 +261,9 @@ async fn discovery_metadata() {
         ] {
             run("hints", args, 1, 2);
         }
-        run("hints-duplicate", &["types", "--actor=x"], 1, 2);
+        run("hints-duplicate", &["types", "--requested-by=x"], 1, 2);
         // A new view at the same address can withdraw all hints.
-        run("normal", &["--actor=x", "scope"], 1, 2);
+        run("normal", &["--requested-by=x", "scope"], 1, 2);
         for mode in [
             "integer:1.0",
             "integer:1e0",

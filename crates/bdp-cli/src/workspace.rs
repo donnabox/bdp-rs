@@ -288,7 +288,7 @@ version: 1.0.0
 authority: urn:example:warehouse
 imports:
   model:
-    authority: urn:bdp:rc7:d28d8d43034e0661cd027cb6e4766da89c0d23d4a86029f7464e1760e6e4a47c:model
+    authority: urn:bdp:rc7:5999b9c0cebb08d29e7e9b880f86b759bc4b0afd0c618e287f5fbe02abd33c39:model
     version: 0.2.3
 beadTypes:
   Bin:
@@ -475,7 +475,7 @@ beadTypes:
             &model,
             &core,
             DOC,
-            "323bf5956451a1c968c00a669889afcb2bd5dfd5b8fb8fd047e5b5547d114b78",
+            "a7cad3d8065c32ddc10455d7e5164d34755896cd6750e5b832e212073f716451",
         )
         .unwrap()
     }

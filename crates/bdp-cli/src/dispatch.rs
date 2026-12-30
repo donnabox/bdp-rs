@@ -59,6 +59,7 @@ pub(super) async fn parse(mut raw: Vec<std::ffi::OsString>) -> Result<Option<Cli
     let mut store = None;
     let mut output = None;
     let mut principal = None;
+    let mut attribution=attribution::Attribution::default();
     let mut core = None;
     let mut words = Vec::new();
     let mut args = raw.iter().enumerate().skip(1);
@@ -72,6 +73,12 @@ pub(super) async fn parse(mut raw: Vec<std::ffi::OsString>) -> Result<Option<Cli
             break;
         }
         let (key, inline) = s.split_once('=').map_or((s, None), |(k,v)| (k,Some(v)));
+        if matches!(key,"--actor"|"--actor-id"|"--provenance") {
+            let value=inline.or_else(||args.next()?.1.to_str().filter(|v|!v.starts_with("--"))).ok_or_else(||Refusal(format!("{key} needs a value")))?;
+            let slot=match key {"--actor"=>&mut attribution.actor,"--actor-id"=>&mut attribution.actor_id,_=>&mut attribution.provenance};
+            if slot.replace(value.to_owned()).is_some(){return Err(Refusal(format!("duplicate {key}")).into())}
+            continue;
+        }
         if key == "--request-metadata" {
             if inline.is_none() { args.next(); }
             continue;
@@ -130,7 +137,11 @@ pub(super) async fn parse(mut raw: Vec<std::ffi::OsString>) -> Result<Option<Cli
     if let [flag] = words.as_slice() {
         match flag.as_str() {
             "help" | "-h" | "--help" => {
-                print_help_text(include_str!("help.txt"))?;
+                let installed = match resolve_target(&scope,&store).ok().flatten().and_then(|t|discovery::remote_url(&t)){
+                    Some(base)=>reflection::root(&base).await.unwrap_or_default(),
+                    None=>String::new(),
+                };
+                print_help_text(&format!("{}\n{installed}", include_str!("help.txt")))?;
                 return Ok(None);
             }
             "-V" | "--version" => {
@@ -147,21 +158,23 @@ pub(super) async fn parse(mut raw: Vec<std::ffi::OsString>) -> Result<Option<Cli
     if surface {
         words.remove(0);
     }
+    let evidence=attribution.evidence(matches!(words.first().map(String::as_str),Some("create"|"update"|"delete")))?;
     let metadata = supplied.unwrap_or_default();
     let ordinary = !surface && matches!(words.first().map(String::as_str), Some("show" | "list" | "create" | "update" | "delete" | "export" | "import"));
     let journal = !surface && matches!(words.first().map(String::as_str), Some("revisions" | "changes"));
-    if !ordinary && !journal && !metadata.is_empty() {
+    if surface && !metadata.is_empty() {
         return Err(Refusal("projected route cannot carry request metadata".into()).into());
     }
     let Some(target) = resolve_target(&scope, &store)? else {
         if !surface && words.is_empty() {
             return client(raw);
         }
+        if ordinary && current::offline_help(&words,core.is_some())? { return Ok(None); }
         anyhow::bail!(NEED_TARGET);
     };
     if journal {
         if let Some(base) = discovery::remote_url(&target) {
-            if current::history::run(&base, &words, output.as_deref(), principal.is_some(), &metadata, core.is_some()).await? {
+            if current::history::run(&base, &words, output.as_deref(), principal.is_some() || attribution.explicit(), &metadata, core.is_some()).await? {
                 return Ok(None);
             }
         }
@@ -169,11 +182,17 @@ pub(super) async fn parse(mut raw: Vec<std::ffi::OsString>) -> Result<Option<Cli
     }
     if ordinary {
         if let Some(base) = discovery::remote_url(&target) {
-            if current::run(&base, &words, output.as_deref(), principal.as_deref(), &metadata, core.is_some()).await? {
+            if current::run(&base, &words, output.as_deref(), evidence.as_deref(), principal.is_some(), &metadata, core.is_some()).await? {
                 return Ok(None);
             }
         }
     }
+    if !ordinary && !journal && !surface && core.is_none() {
+        if let Some(base)=discovery::remote_url(&target) {
+            if reflection::run(&base,&words,output.as_deref(),&attribution,principal.is_some(),&metadata).await? {return Ok(None);}
+        }
+    }
+    if attribution.explicit() {return Err(Refusal("caller evidence requires a current POST Call".into()).into());}
     if !metadata.is_empty() { return Err(Refusal("legacy route cannot carry request metadata".into()).into()); }
     if core.is_some() { return client(raw); }
     if surface && !target.starts_with("remote:") {
@@ -442,3 +461,5 @@ mod success_tests {
         assert!(check_success(&ty(json!({"$ref":"https://other.invalid/#/$defs/ShowResult"})), &json!(false)).is_ok());
     }
 }
+
+mod reflection;

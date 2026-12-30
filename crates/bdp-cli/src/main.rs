@@ -11,6 +11,7 @@ mod hints;
 mod rc811;
 mod exit;
 mod arguments;
+mod attribution;
 use exit::{Faulted, exit_status_for};
 
 use std::collections::BTreeMap;
@@ -30,6 +31,8 @@ use bdp_protocol::wire;
 #[derive(Parser)]
 #[command(name = "bdp", about = "Connect to a BDP scope or run direct primitives")]
 struct Cli {
+    #[command(flatten)]
+    attribution: attribution::Attribution,
     #[arg(skip)]
     package_index: bool,
     /// The target scope, by URI. ONE flag for any scope: an HTTP(S) service by URL
@@ -142,7 +145,7 @@ fn store_spelling(target: &str) -> String {
     }
 }
 
-async fn run_connect(mode: OutputMode, url: Option<String>, show: bool, clear: bool) -> Result<()> {
+async fn run_connect(mode: OutputMode, url: Option<String>, clear: bool) -> Result<()> {
     let path = connection_path()?;
     if clear {
         match std::fs::remove_file(&path) {
@@ -151,17 +154,14 @@ async fn run_connect(mode: OutputMode, url: Option<String>, show: bool, clear: b
             Err(e) => return Err(e).with_context(|| format!("removing {}", path.display())),
         }
     }
-    if show || url.is_none() {
+    if url.is_none() {
         match read_connection()? {
-            Some(c) if !show => {
+            Some(c) => {
                 if let Some(host) = discovery::remote_url(&c.store) {
                     return print_value(mode, &host);
                 }
                 print_value(mode, &c.store)?;
             }
-            Some(c) => print_value(mode, &serde_json::json!({
-                "store": c.store, "connectedAt": c.connected_at, "path": path.display().to_string()
-            }))?,
             None => return ok_null(),
         }
         return Ok(());
@@ -256,19 +256,14 @@ enum Cmd {
     Operations,
     /// Read the complete capabilities resource.
     Capabilities,
-    /// connect — remember a scope so later commands need no `--scope` flag.
-    ///
-    /// Probes the scope's discovery floor and records it only if that succeeds, so a typo or a
-    /// non-BDP URL fails HERE, once, rather than on every later command.
+    /// Save a verified URL, display the saved target locally or clear it.
+    #[command(override_usage = "bdp connect <URL>\n       bdp connect\n       bdp connect --clear")]
     Connect {
-        /// The scope URI: a service (`https://host[/prefix]`) or a local backend
-        /// (`rust:inmem:` | `rust:git:<repo>` | `rust:issues:<directory>` | `rust:fs:<path>` | `rust:pg[:<conn>]`).
+        /// Probe this service URL before saving it. Omit to print the saved target.
+        #[arg(value_name = "URL")]
         uri: Option<String>,
-        /// Print details of the remembered connection.
-        #[arg(long)]
-        show: bool,
-        /// Forget the remembered scope. §1 spells this `--clear`.
-        #[arg(long)]
+        /// Forget the saved target without contacting the service.
+        #[arg(long, conflicts_with = "uri")]
         clear: bool,
     },
     /// Serve the `--scope` as a BDP service over HTTP.
@@ -471,7 +466,9 @@ enum Cmd {
         #[arg(long)]
         id_root: Option<String>,
     },
-    /// call — invoke an Operation bead.
+    /// Invoke an Operation bead. Caller assertions do not authenticate.
+    #[command(after_help="Combine --actor and --actor-id or replace both with --provenance JSON. Writes default to BEADS_ACTOR, Git user.name, then USER. Example: bdp --actor Alex call actions/save")]
+
     Call {
         /// The operation's path.
         operation: String,
@@ -481,17 +478,7 @@ enum Cmd {
         /// One argument of any other type, `name=JSON`: `n=1`, `dry=true`, `tags=["a","b"]`.
         #[arg(long = "arg-json")]
         json_args: Vec<String>,
-        /// The acting principal's identity URI, carried in `Request.provenance.principals`.
-        ///
-        /// `call`-ONLY, and that is not an omission. core.lumen#Request declares `provenance` as
-        /// "the caller's part of provenance only (principals/message/metadata)", so a call is the
-        /// one place a caller may state who is acting. On a WRITE there is no such channel:
-        /// core.lumen lists `provenance` among the SERVICE-SET envelope members, ignored on `put`
-        /// and refused `400 invalid-parameter` on `create` because "a writer MUST NOT forge such a
-        /// value at birth" — admitted in `WriteBody` only so a `get` -> `put` round-trip
-        /// validates. On a write, who is acting reaches the service by authentication, never by a
-        /// flag, and a service "MUST NOT invent a principal to fill an absent role".
-        #[arg(long)]
+        #[arg(long,hide=true)]
         principal: Option<String>,
         /// Collapses a retried call onto the first effect. Generated per invocation when omitted,
         /// which is right for a FRESH call and wrong for a retry: to retry, pass the SAME key the
@@ -614,16 +601,19 @@ async fn run(raw: Vec<std::ffi::OsString>) -> Result<()> {
          cli.output_mode == Some(OutputMode::Page) && !matches!(cli.cmd, Cmd::Types | Cmd::Operations)) {
         return Err(bdp_cli::project::Refusal("format requires a supported collection".into()).into());
     }
-    // `connect` must NOT open a store first: it decides what the target IS, and `--show`/`--clear`
+    // `connect` must NOT open a store first: it decides what the target IS, and local status and `--clear`
     // have to work even when the remembered scope is unreachable.
+    if cli.attribution.explicit() && !matches!(cli.cmd,Cmd::Call{..}) {
+        return Err(bdp_cli::project::Refusal("caller evidence requires a POST Call".into()).into());
+    }
     let empty = Default::default();
     let metadata = cli.request_metadata.as_ref().unwrap_or(&empty);
     if !metadata.is_empty() && !matches!(&cli.cmd,
         Cmd::Scope | Cmd::Types | Cmd::Operations | Cmd::Call { .. } | Cmd::Connect { uri: None, .. }) {
         return Err(bdp_cli::project::Refusal("this route cannot carry request metadata".into()).into());
     }
-    if let Cmd::Connect { uri, show, clear } = cli.cmd {
-        return run_connect(cli.output_mode.unwrap_or_default(), uri, show, clear).await;
+    if let Cmd::Connect { uri, clear } = cli.cmd {
+        return run_connect(cli.output_mode.unwrap_or_default(), uri, clear).await;
     }
     let target = match resolve_target(&cli.scope, &cli.store)? {
         Some(target) => target,
@@ -680,7 +670,9 @@ async fn run(raw: Vec<std::ffi::OsString>) -> Result<()> {
                 Route::Legacy => {}
                 Route::Refused(answer) => return current::emit(answer, false),
                 Route::Current(mut selected) => {
-                    selected.caller(metadata, principal.as_deref()).map_err(Refusal)?;
+                    if principal.is_some(){return Err(Refusal("use --actor-id instead of --principal".into()).into())}
+                    let evidence=cli.attribution.evidence(selected.writes())?;
+                    selected.caller(metadata, evidence.as_deref()).map_err(Refusal)?;
                     if idempotency_key.is_some() {
                         return Err(Refusal("unsupported Call context".into()).into());
                     }
@@ -713,6 +705,7 @@ async fn run(raw: Vec<std::ffi::OsString>) -> Result<()> {
                 }
             }
         }
+        if cli.attribution.explicit(){return Err(bdp_cli::project::Refusal("caller evidence requires current HTTP Call".into()).into())}
         if matches!(cli.output_mode, Some(OutputMode::Page | OutputMode::Sse)) {
             return Err(bdp_cli::project::Refusal("format unavailable on a legacy Call".into()).into());
         }

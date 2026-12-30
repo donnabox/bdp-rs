@@ -1,8 +1,8 @@
 //! Ordinary Calls of the fixed local Core installation (Protocol §5.2).
 //! Specialized members intentionally have no ordinary method here.
 use super::{catalog::leaf::Installation, create::compile, id_path};
-use crate::route::rc8::{Target, scalar_query};
-use serde_json::{Value, json};
+use crate::route::rc8::{scalar_query, Target};
+use serde_json::{json, Value};
 use std::sync::OnceLock;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -171,7 +171,12 @@ impl Member {
         }
         if let Some(requested) = args.get("requestedId") {
             let id = requested["value"].as_str().ok_or(Invalid)?;
-            if id_path(id).is_err() || id == "sys" || id.starts_with("sys/") {
+            let check = if requested["kind"] == "prefix" {
+                id.strip_suffix('/').unwrap_or(id)
+            } else {
+                id
+            };
+            if id_path(check).is_err() || id == "sys" || id.starts_with("sys/") {
                 return Err(Invalid);
             }
         }

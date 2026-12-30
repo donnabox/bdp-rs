@@ -11,7 +11,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import quote
 
 MODEL, CORE = "urn:test:foundation", "urn:test:ordinary"
-VERSION = "0.2.3-rc.8.1.1"
+VERSION = "0.2.3-rc.8.1.2"
 
 
 def sha(b):

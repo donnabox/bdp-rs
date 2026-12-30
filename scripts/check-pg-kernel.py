@@ -12,7 +12,7 @@ from urllib.request import Request, ProxyHandler, build_opener
 
 BDP = Path(sys.argv[1]).resolve(strict=True)
 SQL = Path(__file__).resolve().parents[1] / 'crates/bdp-postgres/provision-kernel.sql'
-WIRE = '0.2.3-rc.8.1.1'
+WIRE = '0.2.3-rc.8.1.2'
 http = build_opener(ProxyHandler({}))
 
 

@@ -3,28 +3,37 @@ mod collection;
 mod sheet;
 pub(super) use sheet::emit_show;
 mod edits;
+mod filter;
+mod list_flags;
 pub(super) use collection::emit_list;
 pub(super) mod history;
-use super::{Faulted, Result, write_bytes};
+use super::{write_bytes, Faulted, Result};
 use bdp_cli::project::Refusal;
 use bdp_protocol::{
-    rc811::{Answer, operator::Route, transfer::Backup, upload::Upload},
+    rc811::{operator::Route, transfer::Backup, upload::Upload, Answer},
     route::rc8::name_segment,
 };
 use clap::Parser;
-use std::io::{IsTerminal, stdout};
+use std::io::{stdout, IsTerminal};
 
 #[derive(Parser)]
 #[command(name = "bdp")]
 enum Command {
-    /// Write the current backup to stdout as JSON Lines.
+    /// Write a current backup to stdout as JSON Lines.
     Export {
         #[arg(long, num_args=0..=1, require_equals=true, default_missing_value="true")]
+        /// Only --history=false is supported here.
         history: Option<bool>,
+        /// Data-only backups are partial transfers requiring matching installed packages.
+        /// Omit or set false for a whole backup. Incompatible with --history=true.
+        #[arg(long, num_args=0..=1, require_equals=true, default_missing_value="true")]
+        data_only: Option<bool>,
     },
-    /// Submit one complete current backup, preserving its original bytes.
+    /// Submit a whole or data-only current file unchanged. Data-only files require
+    /// matching packages. Ad hoc types keep their names subject to destination admission.
     Import {
-        #[arg(long)]
+        /// Read stdin when omitted or set to -.
+        #[arg(long, default_value = "-")]
         file: std::path::PathBuf,
         #[arg(long, value_parser=["fail", "skip", "replace"])]
         conflict: Option<String>,
@@ -49,6 +58,9 @@ enum Command {
         #[command(flatten)]
         guard: Guard,
         #[arg(long)]
+        /// Commit with the actual preview token unchanged on the same scope and target.
+        /// It guards affected incarnations. Keep --if-revision and cascade consent separate.
+        /// After a 412, preview and review the deletion again.
         if_affected: Option<String>,
         #[arg(long, num_args=0..=1, require_equals=true, default_missing_value="true")]
         cascade: Option<bool>,
@@ -61,6 +73,18 @@ enum Command {
         projection: Projection,
         #[arg(long)]
         include_system: bool,
+        /// Match this type and its refinements.
+        #[arg(long="type")]
+        type_name:Option<String>,
+        /// Restrict the match to the exact type.
+        #[arg(long)]
+        exact_type:Option<String>,
+        /// Qualify the type with its package authority.
+        #[arg(long)]
+        authority:Option<String>,
+        /// Match rows with PATH OP JSON. Repeat to require every condition.
+        #[arg(long = "where", value_name = "TEST")]
+        predicates: Vec<String>,
         /// Ordered CSV keys, each a body-relative field[:desc] or a JSON SortKey.
         #[arg(long)]
         sort: Vec<String>,
@@ -109,9 +133,6 @@ impl Guard {
 
 #[derive(clap::Args)]
 struct Projection {
-    /// A complete Core selector including explicit empty arrays.
-    #[arg(long,conflicts_with_all=["include","omit","expand"])]
-    select: Option<String>,
     /// Include this JSON Pointer from the envelope (repeatable).
     #[arg(long)]
     include: Vec<String>,
@@ -126,24 +147,21 @@ struct Projection {
 impl Projection {
     fn parse(self) -> Result<Option<serde_json::Value>> {
         use bdp_protocol::rc811::{binding::Failure, selector::Selector};
-        let raw = match self.select {
-            Some(raw) => raw,
-            None => {
-                let mut fields = serde_json::Map::new();
-                for (key, values) in [
-                    ("include", self.include),
-                    ("omit", self.omit),
-                    ("expand", self.expand),
-                ] {
-                    if !values.is_empty() {
-                        fields.insert(key.into(), values.into());
-                    }
+        let raw = {
+            let mut fields = serde_json::Map::new();
+            for (key, values) in [
+                ("include", self.include),
+                ("omit", self.omit),
+                ("expand", self.expand),
+            ] {
+                if !values.is_empty() {
+                    fields.insert(key.into(), values.into());
                 }
-                if fields.is_empty() {
-                    return Ok(None);
-                }
-                serde_json::Value::Object(fields).to_string()
             }
+            if fields.is_empty() {
+                return Ok(None);
+            }
+            serde_json::Value::Object(fields).to_string()
         };
         // Unsupported is the local provider's expansion restriction. The
         // selected remote binding has its own independent expansion offer.
@@ -190,12 +208,75 @@ pub(super) fn emit(answer: Answer, markdown: bool) -> Result<()> {
     Ok(())
 }
 
+fn help_notes(name: &str, core: bool, selected: Option<&bdp_protocol::rc811::operator::Selected>) {
+    let prefix = if core { "bdp core" } else { "bdp" };
+    match name {
+        "list" | "show" => {
+            println!(
+                "\nChoose fields with --include and --omit. Matching rows is a separate List operation.\nWhole resources are the default. On supported routes, repeat each flag for more fields.\nExpand authorized local references first, then include fields, then omit fields. The id and type remain.\n  {prefix} {name} --include /id\n  {prefix} {name} --expand owner --expand author --include /body/title --include /body/count --omit /body/count --omit /body/private"
+            );
+            if name == "list" {
+                println!(
+                    "\nMatch rows with --where. Join tests with lowercase 'and' or repeat --where. Every test must match before sorting and limits.\n  {prefix} list --where 'count = 43'\n  {prefix} list --where 'count >= 43 and metadata.team = \"export\"'\nInspect conditions and selector limits with bdp operations. Empty conditions disable predicates. Intrinsic List returns whole resources and supports direct scalar body equality only."
+                );
+                if let Some(route) = selected {
+                    if route.installed_list() {
+                        if !route.can_select_list() {
+                            println!("Selection is unavailable on this installed List.");
+                        }
+                        if !route.comparisons() {
+                            println!("--where is unavailable on this installed List.");
+                        }
+                    } else {
+                        println!("This scope uses intrinsic List.");
+                    }
+                }
+            }
+        }
+        "delete" => {
+            println!(
+                "\nPreview first. Nothing changes until you request --dry-run=false. Review all affected beads and give cascade consent separately."
+            );
+            match selected.map(|r| r.affected_guard()) {
+                Some(false) => println!(
+                    "This operation provides no token. --if-affected is unavailable and membership may change."
+                ),
+                Some(true) => println!("Use --if-affected with the token returned by the preview."),
+                None => println!(
+                    "Check the operation's ifAffected limit. Without support there is no token and membership may change."
+                ),
+            }
+        }
+        "export" => println!(
+            "\nData-only export requires a matching service offer. Historical export is unavailable."
+        ),
+        _ => {}
+    }
+}
+
+pub(super) fn offline_help(words: &[String], core: bool) -> Result<bool> {
+    let [name, flag] = words else {
+        return Ok(false);
+    };
+    if !matches!(flag.as_str(), "-h" | "--help") {
+        return Ok(false);
+    }
+    let mut command = syntax();
+    let Some(child) = command.find_subcommand_mut(name) else {
+        return Ok(false);
+    };
+    child.print_long_help()?;
+    help_notes(name, core, None);
+    Ok(true)
+}
+
 /// Only a positively identified legacy root returns false.
 pub(super) async fn run(
     base: &str,
     words: &[String],
     format: Option<&str>,
     principal: Option<&str>,
+    legacy_principal: bool,
     metadata: &bdp_protocol::rc811::Metadata,
     core: bool,
 ) -> Result<bool> {
@@ -204,7 +285,13 @@ pub(super) async fn run(
     } else {
         Route::resolve(base, &words[0]).await
     };
-    let mut selected = match route.map_err(anyhow::Error::msg)? {
+    let mut selected = match route.map_err(|e| {
+        if core && e == "no visible Core member" {
+            anyhow::Error::new(Refusal(e))
+        } else {
+            anyhow::Error::msg(e)
+        }
+    })? {
         Route::Legacy => return Ok(false),
         Route::Refused(a) => {
             emit(a, false)?;
@@ -212,6 +299,10 @@ pub(super) async fn run(
         }
         Route::Current(c) => c,
     };
+    if legacy_principal {
+        return Err(Refusal("use --actor-id instead of --principal".into()).into());
+    }
+    let (words,conditions)=list_flags::parse(words,&selected).await?;
     let cmd = match Command::try_parse_from(
         std::iter::once("bdp").chain(words.iter().map(String::as_str)),
     ) {
@@ -219,6 +310,7 @@ pub(super) async fn run(
         Err(e) if e.use_stderr() => return Err(Refusal(e.to_string()).into()),
         Err(e) => {
             e.print()?;
+            help_notes(&words[0], core, Some(&selected));
             return Ok(true);
         }
     };
@@ -248,12 +340,23 @@ pub(super) async fn run(
     }
     let markdown = format == "markdown";
     match cmd {
-        Command::Export { history } => {
+        Command::Export { history, data_only } => {
+            if data_only == Some(true) {
+                if history == Some(true) {
+                    return Err(
+                        Refusal("--history and --data-only cannot both be true".into()).into(),
+                    );
+                }
+                if !selected.data_only_offered() {
+                    return Err(Refusal("data-only export unavailable".into()).into());
+                }
+            }
             if history == Some(true) || !matches!(supplied, None | Some("jsonl")) {
                 return Err(Refusal("expected current JSONL export".into()).into());
             }
             let plan = Backup::Export {
                 explicit: history.is_some(),
+                data_only,
             };
             emit(
                 selected.backup(plan).await.map_err(anyhow::Error::msg)?,
@@ -278,6 +381,9 @@ pub(super) async fn run(
                 std::fs::read(file)?
             };
             let upload = Upload::new(bytes, conflict, dry_run).map_err(anyhow::Error::msg)?;
+            if upload.data_only() && !selected.data_only_offered() {
+                return Err(Refusal("data-only import unavailable".into()).into());
+            }
             emit(
                 selected
                     .backup(Backup::Import(upload))
@@ -355,6 +461,9 @@ pub(super) async fn run(
                 fields.push(format!(r#""cascade":{value}"#));
             }
             if let Some(token) = if_affected {
+                if !selected.affected_guard() {
+                    return Err(Refusal("--if-affected unavailable on this Delete".into()).into());
+                }
                 fields.push(format!(
                     r#""ifAffected":{}"#,
                     serde_json::to_string(&token)?
@@ -371,9 +480,14 @@ pub(super) async fn run(
             projection,
             include_system,
             sort,
-            limit,
+            limit, ..
         } => {
             let select = projection.parse()?;
+            if !conditions.is_empty() {
+                selected
+                    .filter_by(conditions)
+                    .map_err(Refusal)?;
+            }
             if !sort.is_empty() {
                 selected.sort_by(sort_keys(&sort)?).map_err(Refusal)?;
             }

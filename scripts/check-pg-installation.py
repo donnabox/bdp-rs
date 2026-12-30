@@ -13,7 +13,7 @@ import sys
 import tempfile
 
 BDP, provision, source, extension, digest, sample = sys.argv[1:]
-wire = '0.2.3-rc.8.1.1'
+wire = '0.2.3-rc.8.1.2'
 request = json.loads(Path(sample).read_bytes())
 
 
@@ -178,22 +178,32 @@ def exercise(root, mount):
 
         run('connect', f'http://{addr}{mount}/')
         before = state()
-        assert not run('--actor=probe','scope',exit_code=1)
-        assert not run('update',live['id']['id'],'--actor=probe','--set-property','count=7',exit_code=1)
-        assert '--actor' not in run('scope','--help').decode()
+        assert not run('--requested-by=probe','scope',exit_code=1)
+        assert not run('update',live['id']['id'],'--requested-by=probe','--set-property','count=7',exit_code=1)
+        assert '--requested-by' not in run('scope','--help').decode()
         assert json.loads(run('scope','--request-metadata','{"attribution":"probe"}'))['capabilities']
+        for prefix in [(), ('core',)]:
+            for args in [('list', '--where', 'count = 43'), ('show', 'a', '--select', '{}'),
+                         ('list', '--select', '{}'), ('export', '--data-only'),
+                         ('export', '--data-only=false', '--data-only=false'),
+                         ('export', '--history', '--data-only'), ('export', '--data-only', '--history')]:
+                assert not run(*prefix, *args, exit_code=1)
+            assert b'no token' in run(*prefix, 'delete', '--help')
+            assert b'--where is unavailable' in run(*prefix, 'list', '--help')
+            whole = run(*prefix, 'export', '--data-only=false')
+            assert json.loads(whole.splitlines()[0])['kind'] == 'export-begin'
         assert state() == before
         print('no service flags', mount or '/', addr, 'PASS', flush=True)
         key = live['id']['id']
         old = key + '@' + created['id']['rev']
         assert json.loads(run('show', '--target', old)) == created
         identity = {'id': created['id'], 'type': created['type']}
-        assert json.loads(run('show', old, '--select', '{"include":[]}')) == identity
+        assert json.loads(run('show', old, '--include', '/id')) == identity
         omitted = json.loads(run('show', old, '--omit', '/body'))
         assert 'body' not in omitted and omitted['id'] == created['id']
         selected = json.loads(run('show', old, '--include', '/body', '--omit', '/metadata'))
         assert selected == dict(identity, body=created['body'])
-        source = run('show', old, '--select', '{"include":[]}', '--output-format', 'markdown')
+        source = run('show', old, '--include', '/id', '--output-format', 'markdown')
         assert b'bodyOmitted' in source and created['id']['rev'].encode() in source
         for argv in [('list', '--include', '/body'), ('show', old, '--include', 'invalid'),
                      ('show', old, '--select', '{"omit":[],"omit":[]}')]:
@@ -258,8 +268,8 @@ def exercise(root, mount):
                      ('delete', key, '--if-revision', revision, '--if-revision=' + revision),
                      ('delete', key, '--dry-run=false', '--dry-run=true')]:
             assert not run(*args, exit_code=1)
-        for flag, value in [('--if-affected', 'opaque'), ('--precondition', '[]')]:
-            assert not run('delete', key, flag, value, '--dry-run=false', exit_code=5)
+        assert not run('delete', key, '--if-affected', 'opaque', '--dry-run=false', exit_code=1)
+        assert not run('delete', key, '--precondition', '[]', '--dry-run=false', exit_code=5)
         stale = json.loads(run('delete', key, '--if-revision', created['id']['rev'],
                                '--dry-run=false', exit_code=4))
         problem = stale['outcome']['problem']

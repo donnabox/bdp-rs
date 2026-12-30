@@ -45,7 +45,7 @@ def exercise(binary, mount):
             conn.close()
             return value
 
-        version = "0.2.3-rc.8.1.1"
+        version = "0.2.3-rc.8.1.2"
         pair = cli("scope")
         assert pair["service"]["version"] == version
         assert base + "-/capabilities" in pair["service"]["about"]

@@ -1,7 +1,7 @@
-"""Render the two local RC8.1.1 installation inputs from gastownhall/bdp.
+"""Render the two local RC8.1.2 installation inputs from gastownhall/bdp.
 
 Usage: python3 scripts/rc811-documents.py BDP_CHECKOUT NEW_DIRECTORY
-Revision f9dc15d225461f46b4ef4541e45037a500ef97cb. No network access.
+Revision d69a6d4e0e889c91dc8ab1833f101620b5d81f65. No network access.
 """
 import hashlib
 import json
@@ -19,7 +19,7 @@ def verified(path, digest):
 def render(root, dest):
     generated = root / "specs/generated/combined"
     manifest = json.loads(verified(generated / "manifest.json",
-                                  "9ce698ea57428172cb49aa380dd808f33a99519890a9ba0bc73d11ed46718847"))
+                                  "f8c2817d9d8ed9534f530553587ff5c32ccddede8fff25f5637cb56c98e00122"))
     verified(Path(__file__).resolve().parents[1] / "crates/bdp-protocol/src/rc811/contract.json",
              manifest["sha256"]["set1.schema.json"])
     documents = {}

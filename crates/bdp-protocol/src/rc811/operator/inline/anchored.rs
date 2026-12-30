@@ -7,10 +7,55 @@ use crate::rc811::catalog::{
     protected::{Context, matches_record},
 };
 
-const MODEL: &str =
-    "urn:bdp:rc7:d28d8d43034e0661cd027cb6e4766da89c0d23d4a86029f7464e1760e6e4a47c:model";
+pub(in crate::rc811::operator) const MODEL: &str =
+    "urn:bdp:rc7:5999b9c0cebb08d29e7e9b880f86b759bc4b0afd0c618e287f5fbe02abd33c39:model";
 pub(in crate::rc811::operator) const CORE: &str =
-    "urn:bdp:rc7:d28d8d43034e0661cd027cb6e4766da89c0d23d4a86029f7464e1760e6e4a47c:core";
+    "urn:bdp:rc7:5999b9c0cebb08d29e7e9b880f86b759bc4b0afd0c618e287f5fbe02abd33c39:core";
+
+// Limits are per installation. Validate against the pinned Core schema,
+// rederive the descriptor revision locally, and still compare the entire
+// descriptor and repeat inventory and point checks before dispatch.
+fn with_limits(mut expected: Value, row: &Value) -> Result<Value, String> {
+    use crate::rc811::create::compile;
+    use std::sync::OnceLock;
+    static LIST: OnceLock<jsonschema::Validator> = OnceLock::new();
+    static DELETE: OnceLock<jsonschema::Validator> = OnceLock::new();
+    static UPDATE: OnceLock<jsonschema::Validator> = OnceLock::new();
+    if expected["type"] != "Operation" {
+        return Ok(expected);
+    }
+    let check = match expected["body"]["memberName"].as_str() {
+        Some("list") => LIST.get_or_init(|| compile("ListLimits")),
+        Some("delete") => DELETE.get_or_init(|| compile("DeleteLimits")),
+        Some("update") => UPDATE.get_or_init(|| compile("UpdateLimits")),
+        _ => return Ok(expected),
+    };
+    let limits = &row["body"]["limits"];
+    if !check.is_valid(limits) {
+        return Err("invalid installed limits".into());
+    }
+    // Permit only a display hint on the existing where parameter.
+    if expected["body"]["memberName"] == "list" {
+        for (i, p) in expected["body"]["signature"]["parameters"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .enumerate()
+        {
+            if p["name"] == "where" {
+                let source = &row["body"]["signature"]["parameters"][i]["metadata"]["extern.cli"]["filters"]
+                    ["from"];
+                if let Some(source) = source.as_str() {
+                    p["metadata"] = json!({"extern.cli":{"filters":{"from":source}}});
+                }
+            }
+        }
+    }
+    expected["body"]["limits"] = limits.clone();
+    expected["id"].as_object_mut().unwrap().remove("rev");
+    expected["id"]["rev"] = json!(digest(expected.to_string().as_bytes()));
+    Ok(expected)
+}
 
 impl Operator {
     /// Input must be complete, unique-key decoded whole rows from this scope.
@@ -86,6 +131,7 @@ impl Operator {
         let (mut plain, mut alternate) = (true, true);
         for (id, template) in expected {
             let row = rows[&id];
+            let template = with_limits(template, row)?;
             if protected(&template) {
                 if !matches_record(&template, row, Context::Point)
                     || when.get_or_insert_with(|| row["createdAt"].clone()) != &row["createdAt"]

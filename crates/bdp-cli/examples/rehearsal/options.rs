@@ -290,6 +290,7 @@ pub async fn run() -> Result<()> {
                 let plan = match (member.as_str(), history, file) {
                     ("export", None | Some(false), None) => Backup::Export {
                         explicit: history.is_some(),
+                        data_only: None,
                     },
                     ("import", None, Some(path)) => Backup::Import(upload(path, conflict, dry_run)),
                     _ => usage("expected current export or import --file".into()),
@@ -349,7 +350,10 @@ pub async fn run() -> Result<()> {
             conflict,
             dry_run,
         } => Read::Import(upload(file, conflict, dry_run)),
-        Action::Export { history } => Read::Export { history },
+        Action::Export { history } => Read::Export {
+            history,
+            data_only: None,
+        },
         Action::Changes {
             follow,
             epoch,
@@ -408,6 +412,7 @@ pub async fn run() -> Result<()> {
             limit,
             page_size,
         } => Read::List {
+            predicates: Vec::new(),
             include_system,
             limit,
             page_size,

@@ -292,7 +292,7 @@ fn output_mode_is_global_and_defaults_to_text() {
     assert_eq!(run(&["--output-format=json", "count"]), run(&["count", "--output-format", "json"]));
 
     assert!(run(&["count", "--help"]).contains("--output-format"));
-    for command in [&["core", "list"][..], &["connect", "--show"], &["scope"], &["call","sys/packages/stdlib/reflect"]] {
+    for command in [&["core", "list"][..], &["connect"], &["scope"], &["call","sys/packages/stdlib/reflect"]] {
         let raw = run(&[command, &["--output-format", "raw"]].concat());
         let pretty = run(&[&["--output-format=json"][..], command].concat());
         assert_eq!(raw.lines().count(), 1);
