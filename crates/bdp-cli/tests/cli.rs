@@ -1007,7 +1007,7 @@ fn authority_takes_a_ref_and_refuses_json() {
 fn export_then_import_lands_the_rows_in_a_second_store() {
     let src = store_dir("import-src");
     let dst = store_dir("import-dst");
-    for (id, title) in [("r1", "one"), ("r2", "two"), ("r3", "three")] {
+    for (id, title) in [("r1", "one"), ("r2", "two"), ("r3", "--scope --store BDP_SCOPE")] {
         ok_json(&put(&src, id, &format!(r#"{{"title":"{title}"}}"#)));
     }
 
@@ -1045,7 +1045,7 @@ fn export_then_import_lands_the_rows_in_a_second_store() {
         vec![
             ("r1".to_string(), "one".to_string()),
             ("r2".to_string(), "two".to_string()),
-            ("r3".to_string(), "three".to_string()),
+            ("r3".to_string(), "--scope --store BDP_SCOPE".to_string()),
         ],
         "the destination must hold what the stream carried, bodies included: {page}"
     );

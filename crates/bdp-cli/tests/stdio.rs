@@ -86,9 +86,17 @@ fn refuses_ambiguous_activation() {
         vec!["--remote", "stdio:'unfinished", "list"],
         vec!["serve", "--stdio", "--bind", "127.0.0.1:0"],
     ] {
+        let expected = if args.contains(&"--store") {
+            "unexpected option --store"
+        } else {
+            "stdio"
+        };
         let out = Command::new(BIN).args(args).output().unwrap();
-        assert!(!out.status.success());
-        assert!(String::from_utf8_lossy(&out.stderr).contains("stdio"));
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains(expected),
+            "{out:?}"
+        );
     }
 }
 
