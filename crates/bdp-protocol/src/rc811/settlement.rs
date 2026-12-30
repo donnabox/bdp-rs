@@ -36,6 +36,16 @@ pub struct Expected<'a> {
     pub get: bool,
     pub versioned: bool,
 }
+/// Protocol §§2.4, 6.1. Show and List never carry backup markers.
+/// Selection can omit the body, so the caller checks its presence separately.
+pub(super) fn read_shape(r: &Value, versioned: bool) -> bool {
+    static PROJECTED: OnceLock<jsonschema::Validator> = OnceLock::new();
+    PROJECTED
+        .get_or_init(|| compile("ProjectedResource"))
+        .is_valid(r)
+        && (versioned || r["provenance"].get("previousRevision").is_none())
+}
+
 impl Expected<'_> {
     pub fn accepts(&self, caps: &Value, status: u16, h: &HeaderMap, bytes: &[u8]) -> bool {
         outcome(
@@ -52,7 +62,6 @@ impl Expected<'_> {
     pub(super) fn success(&self, v: &Value) -> bool {
         use Member::*;
         static REP: OnceLock<jsonschema::Validator> = OnceLock::new();
-        static PROJECTED: OnceLock<jsonschema::Validator> = OnceLock::new();
         static DELETE: OnceLock<jsonschema::Validator> = OnceLock::new();
         let args = self.arguments;
         let target = &args["target"];
@@ -65,10 +74,10 @@ impl Expected<'_> {
         };
         let row = |r: &Value| {
             let write = matches!(self.member, Create | Update);
-            let schema = if write {
-                REP.get_or_init(|| compile("rep__any"))
+            let valid = if write {
+                REP.get_or_init(|| compile("rep__any")).is_valid(r)
             } else {
-                PROJECTED.get_or_init(|| compile("ProjectedResource"))
+                read_shape(r, self.versioned)
             };
             // A partial descendant can be absent. Selecting the entire
             // body (also the default) still requires a body in the result.
@@ -81,7 +90,7 @@ impl Expected<'_> {
             let may_omit = self.member.safe()
                 && (covers_body(&select["omit"])
                     || (select["include"].is_array() && !covers_body(&select["include"])));
-            schema.is_valid(r)
+            valid
                 && local(&r["id"])
                 && match (self.versioned, r["id"].get("rev")) {
                     (false, Some(_)) => false,

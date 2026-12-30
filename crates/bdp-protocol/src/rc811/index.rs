@@ -173,12 +173,12 @@ impl Index {
     }
 }
 
-fn page_rows<'a>(
+pub(super) fn page_rows<'a>(
     value: &'a Value,
     base: &Url,
     caps: &Value,
 ) -> Result<(&'a [Value], Option<Url>), String> {
-    let items = value["items"].as_array().ok_or("missing index items")?;
+    let items = value["items"].as_array().ok_or("missing page items")?;
     if value
         .as_object()
         .is_none_or(|v| v.keys().any(|k| k != "items" && k != "next"))
@@ -186,11 +186,11 @@ fn page_rows<'a>(
             .as_u64()
             .is_some_and(|max| items.len() as u64 > max)
     {
-        return Err("invalid index page".into());
+        return Err("invalid page".into());
     }
     let next = value
         .get("next")
-        .map(|v| super::continuation(base, v.as_str().ok_or("invalid index next")?))
+        .map(|v| super::continuation(base, v.as_str().ok_or("invalid page next")?))
         .transpose()?;
     Ok((items, next))
 }

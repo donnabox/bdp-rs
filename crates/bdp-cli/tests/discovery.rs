@@ -90,6 +90,24 @@ async fn ordinary_discovery() {
                     ]}),
                     _ => json!({"items":[]}),
                 }
+            } else if mode.starts_with("route-row-") && (path.ends_with("/a") || path.ends_with("/-/list")) {
+                let mut row = json!({"id":{"id":"a"},"type":"free/Note",
+                    "body":{"current":false,"transaction":0,"title":"one","metadata":null}});
+                match mode {
+                    "route-row-current" => row["current"] = json!(false),
+                    "route-row-transaction" => row["transaction"] = json!("commit"),
+                    "route-row-rev" => row["id"]["rev"] = json!("r"),
+                    "route-row-previous" => row["provenance"] = json!({
+                        "principals":[],"committedAt":"2026-01-01T00:00:00Z",
+                        "inception":"create","previousRevision":"r"
+                    }),
+                    _ => {}
+                }
+                if mode.starts_with("route-row-page") {
+                    let mut page = json!({"items":[row],"next":format!("{host}{}/-/pages/opaque%2Bvalue",path.trim_end_matches("/-/list"))});
+                    if mode == "route-row-page-extra" { page["extra"] = json!(true); }
+                    page
+                } else if path.ends_with("/a") { row } else { json!([row]) }
             } else if mode == "route-good" && path.ends_with("/-/list") {
                 assert_eq!(req.query["includeSystem"], "true");
                 assert_eq!(req.query["limit"], "2");
@@ -129,6 +147,13 @@ async fn ordinary_discovery() {
                 json!({})
             };
             let mut res = HttpResponse::json(status, serde_json::to_vec(&doc).unwrap());
+            if mode.starts_with("route-row-page") && path.ends_with("/-/list") {
+                res.headers.clear();
+                res = res.header("Content-Type", "application/json;bdp=page");
+            }
+            if mode == "route-row-duplicate" && (path.ends_with("/a") || path.ends_with("/-/list")) {
+                res.body = doc.to_string().replace(r#""title":"one""#, r#""title":"one","ti\u0074le":"two""#).into_bytes();
+            }
             if path.ends_with("/-/types") || path.ends_with("/-/operations") {
                 match mode {
                     s if s.starts_with("route-") => {
@@ -235,6 +260,7 @@ async fn ordinary_discovery() {
                 assert_eq!(method, "GET");
                 if !path.ends_with("/sys/capabilities") {
                     let media = match mode {
+                        s if s.starts_with("route-row-page") && path.ends_with("/-/list") => "application/json;bdp=page",
                         _ if !path.ends_with("/-/types") && !path.ends_with("/-/operations") => {
                             "application/json"
                         }
@@ -408,6 +434,14 @@ async fn ordinary_discovery() {
             let mut paths = discovery.clone();
             let show = args[0] == "show";
             paths.push(format!("{mount}{}", if show { "a" } else { "-/list" }));
+            for mode in ["route-row-current","route-row-transaction","route-row-rev","route-row-previous","route-row-duplicate"] {
+                check(mode, args, None, 5, paths.clone());
+            }
+            let rows = check("route-row-valid", args, None, 0, paths.clone());
+            let rows: Value = serde_json::from_slice(&rows).unwrap();
+            let row = if show { &rows } else { &rows[0] };
+            assert_eq!(row, &json!({"id":{"id":"a"},"type":"free/Note",
+                "body":{"current":false,"transaction":0,"title":"one","metadata":null}}));
             let output = check("route-good", args, None, 0, paths);
             let value: Value = serde_json::from_slice(&output).unwrap();
             if show {
@@ -416,6 +450,14 @@ async fn ordinary_discovery() {
                 assert_eq!(value, json!([]));
             }
         }
+        let mut paths = discovery.clone();
+        paths.push(format!("{mount}-/list"));
+        let args = ["list", "--output-format=page"];
+        let page = check("route-row-page", &args, None, 0, paths.clone());
+        let page: Value = serde_json::from_slice(&page).unwrap();
+        assert_eq!(page["items"][0]["body"]["current"], false);
+        assert_eq!(page["next"], format!("{base}-/pages/opaque%2Bvalue"));
+        check("route-row-page-extra", &args, None, 5, paths);
         for args in [
             &["show", "a", "bad@"][..],
             &["show", "a", "--target", "b"],
