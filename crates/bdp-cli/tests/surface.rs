@@ -81,8 +81,9 @@ async fn native_inline_scope_is_supplied_by_the_connection() {
     }]);
     let url = serve(members.clone(), &calls).await;
     let page = help(&url, "search --help");
-    assert_eq!(page.matches("--scope").count(), 1, "{page}");
-    assert!(page.contains("--scope <URI>") && page.contains("search <text>"), "{page}");
+    assert!(!page.contains("--scope"), "{page}");
+    assert_eq!(page.matches("--remote").count(), 1, "{page}");
+    assert!(page.contains("-R, --remote <TARGET>") && page.contains("search <text>"), "{page}");
     assert_eq!(calls.load(Ordering::SeqCst), 0);
 
     let args = ["search".into(), "example".into()];
@@ -120,7 +121,8 @@ async fn help_walks_the_reflected_command_tree_without_invoking_it() {
         .args(["reflected", "--help"]).output().unwrap();
     assert!(alias.status.success());
     assert_eq!(String::from_utf8(alias.stdout).unwrap(), root.replace("bdp asdesired", "bdp reflected"));
-    contains(&root, &["bdp asdesired", "dep", "list", "Show resources.", "--scope", "--output-format"]);
+    contains(&root, &["bdp asdesired", "dep", "list", "Show resources.", "-R", "--remote", "--output-format"]);
+    assert!(!root.contains("--scope"), "{root}");
     assert!(!root.contains("create-issue"), "hidden command in\n{root}");
 
     let group = help(&url, "dep --help");
