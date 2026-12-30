@@ -56,7 +56,6 @@ fn controls(raw: &[std::ffi::OsString]) -> Result<Option<bdp_protocol::rc811::Me
 pub(super) async fn parse(mut raw: Vec<std::ffi::OsString>) -> Result<Option<Cli>> {
     let supplied = controls(&raw)?;
     let mut scope = None;
-    let mut store = None;
     let mut output = None;
     let mut principal = None;
     let mut attribution=attribution::Attribution::default();
@@ -83,10 +82,10 @@ pub(super) async fn parse(mut raw: Vec<std::ffi::OsString>) -> Result<Option<Cli
             if inline.is_none() { args.next(); }
             continue;
         }
-        if matches!(key, "--scope" | "--store" | "--output-format" | "--principal") {
+        if matches!(key, "--remote" | "-R" | "--output-format" | "--principal") {
             let value = inline.or_else(|| args.next()?.1.to_str().filter(|v| !v.starts_with('-')))
                 .filter(|s| !s.is_empty()).ok_or_else(|| Refusal(format!("{key} needs a value")))?;
-            let slot = match key { "--scope" => &mut scope, "--store" => &mut store, "--principal" => &mut principal, _ => &mut output };
+            let slot = match key { "--remote" | "-R" => &mut scope, "--principal" => &mut principal, _ => &mut output };
             if slot.replace(value.to_owned()).is_some() { return Err(Refusal(format!("duplicate {key}")).into()); }
             continue;
         }
@@ -137,7 +136,7 @@ pub(super) async fn parse(mut raw: Vec<std::ffi::OsString>) -> Result<Option<Cli
     if let [flag] = words.as_slice() {
         match flag.as_str() {
             "help" | "-h" | "--help" => {
-                let installed = match resolve_target(&scope,&store).ok().flatten().and_then(|t|discovery::remote_url(&t)){
+                let installed = match resolve_target(&scope).ok().flatten().and_then(|t|discovery::remote_url(&t)){
                     Some(base)=>reflection::root(&base).await.unwrap_or_default(),
                     None=>String::new(),
                 };
@@ -165,7 +164,7 @@ pub(super) async fn parse(mut raw: Vec<std::ffi::OsString>) -> Result<Option<Cli
     if surface && !metadata.is_empty() {
         return Err(Refusal("projected route cannot carry request metadata".into()).into());
     }
-    let Some(target) = resolve_target(&scope, &store)? else {
+    let Some(target) = resolve_target(&scope)? else {
         if !surface && words.is_empty() {
             return client(raw);
         }
@@ -289,9 +288,13 @@ pub(super) async fn parse(mut raw: Vec<std::ffi::OsString>) -> Result<Option<Cli
         if let Some(format) = selected {
             remote.set_output_format(format);
         }
-        let arguments = call.arguments;
+        let mut arguments = call.arguments;
         let member = members.as_array().into_iter().flatten()
             .find(|m| m["id"]["id"] == call.address);
+        // Direct endpoints use the same declared reference rules as named remotes.
+        if let Some(m) = member {
+            remotes::qualify(m, &mut arguments)?;
+        }
         let core_show = member.is_some_and(|m| {
             let body = &m["body"];
             body["memberName"] == "show"

@@ -63,7 +63,7 @@ fn refuse<T>(msg: impl Into<String>) -> Result<T, Refusal> {
 /// The flags every command accepts (bdp-cli §2). They shape the request or the printing, not the
 /// arguments, so the projection consumes them and leaves them to the client.
 const UNIVERSAL: &[(&str, bool)] = &[
-    ("scope", true),
+    ("remote", true),
     ("principal", true),
     ("select", true),
     ("include", true),

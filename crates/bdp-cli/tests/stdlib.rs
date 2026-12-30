@@ -56,7 +56,7 @@ impl Client {
     }
 
     fn run(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_bdp")).arg("--output-format=json").env("BDP_HOME", &self.home).env_remove("BDP_SCOPE").args(args).output().unwrap()
+        Command::new(env!("CARGO_BIN_EXE_bdp")).arg("--output-format=json").env("BDP_HOME", &self.home).env_remove("BDP_REMOTE").args(args).output().unwrap()
     }
 
     /// `bdp call sys/packages/<member>` with each argument as JSON; the whole reply.
@@ -281,7 +281,7 @@ fn output_mode_is_global_and_defaults_to_text() {
     let client = Client::connect("output-mode", &url);
     let run = |args: &[&str]| {
         let output = Command::new(env!("CARGO_BIN_EXE_bdp"))
-            .env("BDP_HOME", &client.home).env_remove("BDP_SCOPE").args(args).output().unwrap();
+            .env("BDP_HOME", &client.home).env_remove("BDP_REMOTE").args(args).output().unwrap();
         assert!(output.status.success(), "{args:?}: {}", String::from_utf8_lossy(&output.stderr));
         String::from_utf8(output.stdout).unwrap()
     };

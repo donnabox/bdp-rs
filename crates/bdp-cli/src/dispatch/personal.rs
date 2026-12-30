@@ -2,7 +2,6 @@ use super::*;
 async fn parse(mut raw: Vec<std::ffi::OsString>) -> Result<Option<Cli>> {
     let mut named = None;
     let mut scope = None;
-    let mut store = None;
     let mut output = None;
     let mut principal = None;
     let mut words = Vec::new();
@@ -21,18 +20,14 @@ async fn parse(mut raw: Vec<std::ffi::OsString>) -> Result<Option<Cli>> {
             break;
         }
         let (key, inline) = s.split_once('=').map_or((s, None), |(k, v)| (k, Some(v)));
-        if matches!(
-            key,
-            "--remote" | "-R" | "--scope" | "--store" | "--output-format" | "--principal"
-        ) {
+        if matches!(key, "--remote" | "-R" | "--output-format" | "--principal") {
             let value = inline
                 .or_else(|| args.next()?.1.to_str().filter(|v| !v.starts_with('-')))
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| Refusal(format!("{key} needs a value")))?;
             let slot = match key {
+                "-R" | "--remote" if transport(value) => &mut scope,
                 "-R" | "--remote" => &mut named,
-                "--scope" => &mut scope,
-                "--store" => &mut store,
                 "--principal" => &mut principal,
                 _ => &mut output,
             };
@@ -51,7 +46,7 @@ async fn parse(mut raw: Vec<std::ffi::OsString>) -> Result<Option<Cli>> {
             .map_err(|_| Refusal("expected markdown, json or jsonl".into()))
     };
     if words.first().is_some_and(|s| s == "remote") {
-        if named.is_some() || scope.is_some() || store.is_some() {
+        if named.is_some() || scope.is_some() {
             return Err(Refusal("conflicting remote selectors".into()).into());
         }
         if remotes::management(&words) {
@@ -65,7 +60,7 @@ async fn parse(mut raw: Vec<std::ffi::OsString>) -> Result<Option<Cli>> {
         named = Some(words.remove(0));
     }
     if named.is_some() {
-        if scope.is_some() || store.is_some() {
+        if scope.is_some() {
             return Err(Refusal("conflicting remote selectors".into()).into());
         }
         if words.is_empty()
@@ -97,11 +92,11 @@ async fn parse(mut raw: Vec<std::ffi::OsString>) -> Result<Option<Cli>> {
         if principal.is_some() {
             return Err(Refusal("qualified show does not accept principal".into()).into());
         }
-        if remotes::mixed(&words, &scope, &store, named.as_deref(), requested_mode()?).await? {
+        if remotes::mixed(&words, &scope, named.as_deref(), requested_mode()?).await? {
             return Ok(None);
         }
     }
-    let explicit = scope.is_some() || store.is_some();
+    let explicit = scope.is_some();
     if matches!(words.as_slice(), [core, verb, ..] if core=="core" && matches!(verb.as_str(),"update"|"delete"|"show"))
         && words.iter().any(|w| w.starts_with("//"))
     {
@@ -162,7 +157,6 @@ async fn parse(mut raw: Vec<std::ffi::OsString>) -> Result<Option<Cli>> {
 
     let mut login = None;
     if scope.is_none()
-        && store.is_none()
         && (named.is_some() || (!remotes::ambient_off() && connection_path().is_ok()))
     {
         let (selected, binding, current) = remotes::Registry::load()?
@@ -177,7 +171,7 @@ async fn parse(mut raw: Vec<std::ffi::OsString>) -> Result<Option<Cli>> {
             }
             let mut argv = vec![
                 raw[0].clone(),
-                format!("--scope={}", selected.context("missing current URL")?).into(),
+                format!("--remote={}", selected.context("missing current URL")?).into(),
             ];
             if let Some(mode) = output {
                 argv.push(format!("--output-format={mode}").into());
@@ -209,11 +203,7 @@ async fn parse(mut raw: Vec<std::ffi::OsString>) -> Result<Option<Cli>> {
     });
     if direct || matches!(words.first().map(String::as_str), Some("import" | "export")) {
         raw.truncate(1);
-        for (key, v) in [
-            ("--scope", &scope),
-            ("--store", &store),
-            ("--output-format", &output),
-        ] {
+        for (key, v) in [("--remote", &scope), ("--output-format", &output)] {
             if let Some(value) = v {
                 raw.push(format!("{key}={value}").into());
             }
@@ -245,7 +235,7 @@ async fn parse(mut raw: Vec<std::ffi::OsString>) -> Result<Option<Cli>> {
     if surface {
         words.remove(0);
     }
-    let destination = Destination::resolve(&scope, &store)?;
+    let destination = Destination::resolve(&scope)?;
     if surface && !destination.target.starts_with("remote:") {
         let namespace = if reflected { "reflected" } else { "asdesired" };
         return Err(Refusal(format!(
@@ -262,16 +252,7 @@ async fn parse(mut raw: Vec<std::ffi::OsString>) -> Result<Option<Cli>> {
     }
     let root = words.is_empty()
         || matches!(words.as_slice(), [w] if matches!(w.as_str(), "help" | "-h" | "--help"));
-    if !surface
-        && root
-        && scope.is_none()
-        && store.is_none()
-        && read_connection()?.is_none()
-        && std::env::var("BDP_SCOPE")
-            .unwrap_or_default()
-            .trim()
-            .is_empty()
-    {
+    if !surface && root && scope.is_none() && read_connection()?.is_none() {
         return client(raw);
     }
     let mode =
@@ -642,8 +623,6 @@ fn core_member(m: &Value, verb: &str) -> bool {
 // existing verified HTTP path for anonymous URLs, including explicit -R URLs.
 pub(super) async fn start(mut raw: Vec<std::ffi::OsString>) -> Result<()> {
     let mut selector = None;
-    let mut legacy = false;
-    let mut private = false;
     let mut command = None;
     let mut qualified = false;
     let mut idx = 1;
@@ -658,11 +637,13 @@ pub(super) async fn start(mut raw: Vec<std::ffi::OsString>) -> Result<()> {
         let (key, inline) = text
             .split_once('=')
             .map_or((text, None), |(k, v)| (k, Some(v)));
+        if key == "--scope" || (key == "--store" && command != Some("serve")) {
+            return Err(Refusal(format!("unexpected option {key}")).into());
+        }
         if matches!(
             key,
             "--remote"
                 | "-R"
-                | "--scope"
                 | "--store"
                 | "--output-format"
                 | "--request-metadata"
@@ -686,10 +667,6 @@ pub(super) async fn start(mut raw: Vec<std::ffi::OsString>) -> Result<()> {
                     return Err(Refusal("expected one remote".into()).into());
                 }
             }
-            if matches!(key, "--scope" | "--store") {
-                legacy = true;
-                private |= key == "--scope" && transport(value);
-            }
         } else {
             if command.is_none() && !key.starts_with('-') {
                 command = Some(key);
@@ -697,9 +674,6 @@ pub(super) async fn start(mut raw: Vec<std::ffi::OsString>) -> Result<()> {
             qualified |= text.starts_with("//") || text.starts_with("--target=//");
         }
         idx += 1;
-    }
-    if selector.is_some() && legacy {
-        return Err(Refusal("use -R or --remote without --store or --scope".into()).into());
     }
     if command == Some("serve")
         && raw
@@ -714,13 +688,7 @@ pub(super) async fn start(mut raw: Vec<std::ffi::OsString>) -> Result<()> {
             .find_subcommand("serve")
             .unwrap()
             .clone()
-            .bin_name("bdp serve")
-            .arg(
-                root.get_arguments()
-                    .find(|a| a.get_id() == "store")
-                    .unwrap()
-                    .clone(),
-            );
+            .bin_name("bdp serve");
         serve.print_long_help()?;
         println!();
         return Ok(());
@@ -732,20 +700,8 @@ pub(super) async fn start(mut raw: Vec<std::ffi::OsString>) -> Result<()> {
         return run(raw).await;
     }
     let namespace = command == Some("remote");
-    let explicit = selector.is_some() || legacy || namespace;
-    // Only selectors within one family can override each other. Check this
-    // before reading the registry, starting a private child or probing a URL.
+    let explicit = selector.is_some() || namespace;
     let ambient = !explicit && !qualified && !remotes::ambient_off() && command.is_some();
-    let old_env = std::env::var_os("BDP_SCOPE")
-        .is_some_and(|s| s.to_str().is_none_or(|v| !v.trim().is_empty()));
-    let new_env =
-        !remotes::ambient_off() && std::env::var_os("BDP_REMOTE").is_some_and(|s| !s.is_empty());
-    if (old_env && selector.is_some()) || (new_env && legacy) || (ambient && old_env && new_env) {
-        return Err(Refusal(
-            "cannot mix --scope or BDP_SCOPE with -R, --remote or BDP_REMOTE".into(),
-        )
-        .into());
-    }
     let has_url_login = |value: &str| -> Result<bool> {
         if remotes::ambient_off() || !value.starts_with("http") {
             return Ok(false);
@@ -757,7 +713,7 @@ pub(super) async fn start(mut raw: Vec<std::ffi::OsString>) -> Result<()> {
         }
         Ok(false)
     };
-    let mut personal = namespace || private || qualified;
+    let mut personal = namespace || qualified;
     if ambient {
         let env = std::env::var_os("BDP_REMOTE")
             .unwrap_or_default()
@@ -768,11 +724,11 @@ pub(super) async fn start(mut raw: Vec<std::ffi::OsString>) -> Result<()> {
                 return Err(Refusal("private transport requires explicit selection".into()).into());
             }
             if endpoint(&env) && !has_url_login(&env)? {
-                raw.insert(1, format!("--scope={env}").into());
+                raw.insert(1, format!("--remote={env}").into());
             } else {
                 personal = true;
             }
-        } else if !old_env {
+        } else {
             if let Ok(p) = connection_path() {
                 if p.with_file_name("remotes.json").try_exists()? {
                     personal = remotes::Registry::load()?.selected()?;
@@ -786,9 +742,8 @@ pub(super) async fn start(mut raw: Vec<std::ffi::OsString>) -> Result<()> {
             && (endpoint(&value) || transport(&value))
             && !has_url_login(&value)?
         {
-            private = transport(&value);
-            personal = private;
-            raw.splice(first..=last, [format!("--scope={value}").into()]);
+            personal = transport(&value);
+            raw.splice(first..=last, [format!("--remote={value}").into()]);
         } else {
             personal = true;
         }

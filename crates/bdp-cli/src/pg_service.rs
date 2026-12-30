@@ -103,6 +103,7 @@ fn manifest() -> Result<Option<Manifest>> {
 
 pub(super) async fn try_serve(cli: &Cli, target: &str) -> Result<()> {
     let Cmd::Serve {
+        store,
         bind,
         base_url,
         rc51,
@@ -135,7 +136,7 @@ pub(super) async fn try_serve(cli: &Cli, target: &str) -> Result<()> {
         .strip_prefix("pg:")
         .context("explicit local connection required")?;
     ensure!(
-        cli.scope.is_some() != cli.store.is_some(),
+        store.is_some(),
         "explicit local scope required"
     );
     private_directory(&m.socket)?;

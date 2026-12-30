@@ -49,7 +49,7 @@ async fn scope_sources_or_one_problem() {
             state.lock().unwrap().0 = replies.clone();
             let out = Command::new(env!("CARGO_BIN_EXE_bdp"))
                 .env("BDP_HOME", &dir)
-                .env_remove("BDP_SCOPE")
+                .env_remove("BDP_REMOTE")
                 .args(args)
                 .output()
                 .unwrap();

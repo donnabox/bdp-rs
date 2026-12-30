@@ -39,11 +39,11 @@ fn home(name: &str) -> PathBuf {
     p
 }
 
-/// `bdp` with NO `--scope`: the target is whatever `bdp connect` remembered in this `BDP_HOME`.
+/// `bdp` with NO `--remote`: the target is whatever `bdp connect` remembered in this `BDP_HOME`.
 fn bdp(home: &PathBuf, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_bdp")).arg("--output-format=json")
         .env("BDP_HOME", home)
-        .env_remove("BDP_SCOPE")
+        .env_remove("BDP_REMOTE")
         .args(args)
         .output()
         .expect("running bdp")
@@ -239,7 +239,7 @@ fn legacy_array_is_opt_in_and_an_error_never_retries() {
     let h = home("legacy-array");
     for legacy in [false, true] {
         let mut args = vec![
-            "--scope",
+            "--remote",
             &url,
             "call",
             "sys/packages/asbuilt/createIssue",

@@ -46,11 +46,9 @@ struct Cli {
     login: Option<authn::Binding>,
     #[arg(skip)]
     personal: bool,
-    #[arg(long, global = true, hide = true)]
+    /// Select a named remote or explicit endpoint.
+    #[arg(short='R', long="remote", global=true, value_name="NAME|URI")]
     scope: Option<String>,
-    /// Local backend (inmem:, fs:<path>, git:<repo>, issues:<dir> or pg[:<connection>]).
-    #[arg(long, global = true)]
-    store: Option<String>,
     /// Markdown is the default. JSONL is for collections.
     #[arg(long = "output-format", global = true, value_enum)]
     output_mode: Option<OutputMode>,
@@ -91,7 +89,7 @@ fn connection_path() -> Result<PathBuf> {
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Connection {
-    /// A `--store` spelling, so one resolver serves both this and the flag.
+    /// An internal backend spelling, so one resolver serves both this and the flag.
     store: String,
     #[serde(rename = "connectedAt")]
     connected_at: String,
@@ -113,24 +111,16 @@ fn read_connection() -> Result<Option<Connection>> {
 }
 
 /// Preserve explicit backend and environment precedence. Absence is local.
-fn resolve_target(scope_flag: &Option<String>, store_flag: &Option<String>) -> Result<Option<String>> {
-    if let Some(s) = store_flag {
-        return Ok(Some(s.clone()));
-    }
+fn resolve_target(scope_flag: &Option<String>) -> Result<Option<String>> {
     if let Some(s) = scope_flag {
         return Ok(Some(store_spelling(s)));
-    }
-    if let Ok(s) = std::env::var("BDP_SCOPE") {
-        if !s.trim().is_empty() {
-            return Ok(Some(store_spelling(s.trim())));
-        }
     }
     Ok(read_connection()?.map(|c| c.store))
 }
 
 const NEED_TARGET: &str = "No saved scope. Run bdp connect <url> first.";
 
-/// Normalize what a person types into a `--store` spelling.
+/// Normalize what a person types into an internal backend spelling.
 ///
 /// A bare `https://…` or `host:port` means a remote scope — `bdp connect https://x` should not
 /// require the user to know the `remote:` prefix, which is an internal spelling of this CLI.
@@ -274,6 +264,9 @@ enum Cmd {
     /// Serve a local --store backend over HTTP or a private transport.
     /// Defaults to an isolated in-memory store (rust:inmem:). Ignores client destinations.
     Serve {
+        /// Local backend (inmem:, fs:<path>, git:<repo>, issues:<dir> or pg[:<connection>]).
+        #[arg(long)]
+        store: Option<String>,
         /// Require a bearer from an owner-only file (at least 32 characters).
         #[arg(long)]
         bearer_file: Option<PathBuf>,
@@ -417,7 +410,7 @@ enum Cmd {
         limit: Option<u32>,
         /// The absolute HTTP URL to stamp on the begin line. `ExportBegin.scope` is REQUIRED and
         /// typed `AbsoluteHttpUrl`, which a local store simply does not have — it is not serving
-        /// anything. With `--store remote:<addr>` this defaults to that address; for a local store
+        /// anything. With `-R <url>` this defaults to that address; for a local store
         /// the store URI is emitted instead, which is NOT a conformant value, so pass this flag
         /// when the file has to be read by something that checks.
         #[arg(long = "scope-url")]
@@ -544,7 +537,7 @@ enum Backend {
 }
 
 async fn open_store(spec: &str) -> Result<Backend> {
-    // `--scope rust:<backend>` drives a local backend in-process (no HTTP). `rust:` is the spec's
+    // `--remote rust:<backend>` drives a local backend in-process (no HTTP). `rust:` is the spec's
     // in-process form; strip it and dispatch on the inner backend spelling. (`--store` passes that
     // inner spelling directly, without the prefix — one resolver serves both.)
     let spec = spec.strip_prefix("rust:").unwrap_or(spec);
@@ -646,17 +639,14 @@ async fn run_parsed(cli: Cli) -> Result<()> {
     if usp && matches!(&cli.cmd, Cmd::Serve{stdio,bind,base_url,..} if *stdio || bind.is_some() || base_url.is_some()) {
         anyhow::bail!("inherited pipe conflicts with --stdio, --bind and --base-url");
     }
-    let destination = if matches!(cli.cmd, Cmd::Serve {..}) {
-        if cli.store.is_some() && cli.scope.is_some() {
-            return Err(bdp_cli::project::Refusal("select one local backend".into()).into());
-        }
-        let target = cli.store.clone().or_else(||cli.scope.clone()).unwrap_or_else(||"rust:inmem:".into());
+    let destination = if let Cmd::Serve {store,..} = &cli.cmd {
+        let target = store.clone().unwrap_or_else(||"rust:inmem:".into());
         if !(remotes::local_store(&target) || matches!(target.as_str(),"rust:pg"|"pg")) {
             return Err(bdp_cli::project::Refusal("serve requires a local --store backend".into()).into());
         }
         Destination {target,provider:None}
     } else {
-        Destination::resolve(&cli.scope,&cli.store)?
+        Destination::resolve(&cli.scope)?
     };
     let target = destination.target.clone();
     if cli.login.is_none() && destination.provider.is_none() && !cli.personal {
@@ -756,7 +746,7 @@ async fn run_parsed(cli: Cli) -> Result<()> {
     #[cfg(unix)]
     pg_service::try_serve(&cli, &target).await?;
     let mut backend = destination.open(cli.login.as_ref()).await?;
-    if let Cmd::Serve { bearer_file, stdio, bind, base_url, rc51, rc6, rc7, operations, presentation_fixture } = cli.cmd {
+    if let Cmd::Serve { bearer_file, stdio, bind, base_url, rc51, rc6, rc7, operations, presentation_fixture, .. } = cli.cmd {
         if presentation_fixture && !matches!(backend,Backend::InMem(_)){anyhow::bail!("presentation fixture requires in-memory store")}
 
         let rc6 = rc7 || rc6 || std::env::var("BDP_RC6").as_deref()==Ok("1");
@@ -969,7 +959,7 @@ async fn serve<S: BdpScope + 'static>(scope: S, bind: Option<&str>, base_url: Op
 
 // ---- command dispatch (generic over any BdpScope) -------------------------------
 
-/// `store` is the `--store` string, needed only by `export`: `ExportBegin.scope` is an absolute
+/// `store` is the resolved backend, needed only by `export`: `ExportBegin.scope` is an absolute
 /// HTTP URL, and for a `remote:` store that URL is the address being driven.
 async fn run_cmd<S: BdpScope>(scope: &S, cmd: Cmd, store: &str, selected: Option<OutputMode>, auto_key: bool) -> Result<()> {
     let mode = selected.unwrap_or_default();
@@ -1529,7 +1519,7 @@ fn write_out(mode: OutputMode, r: Result<p::BdpResult<p::ResourceId>, p::BdpErro
 
 /// The default value for `ExportBegin.scope` when `--scope-url` was not given.
 ///
-/// NEVER THE WHOLE `--store` STRING, and this was caught by running the thing rather than reading
+/// NEVER THE WHOLE BACKEND STRING, and this was caught by running the thing rather than reading
 /// it. The first version stamped the store URI on the begin line, which for
 /// `pg:host=… password=… dbname=…` wrote the DATABASE PASSWORD into the export file — a credential
 /// in a backup artifact that then gets copied, shipped and restored elsewhere. The leak is in the

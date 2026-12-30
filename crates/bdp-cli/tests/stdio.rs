@@ -57,8 +57,8 @@ fn native_and_reflected_commands_ignore_ambient_scope() {
         ("show", "sys/capabilities"),
     ] {
         let mut cmd = Command::new(BIN);
-        cmd.env("BDP_SCOPE", "rust:inmem:").args([
-            "--scope",
+        cmd.env("BDP_REMOTE", "rust:inmem:").args([
+            "--remote",
             &format!("stdio:'{BIN}' serve --stdio --rc7"),
             "--output-format",
             "json",
@@ -81,9 +81,9 @@ fn native_and_reflected_commands_ignore_ambient_scope() {
 #[test]
 fn refuses_ambiguous_activation() {
     for args in [
-        vec!["--scope", "stdio:/bin/false", "--store", "inmem:", "list"],
-        vec!["--scope", "stdio:relative", "service"],
-        vec!["--scope", "stdio:'unfinished", "list"],
+        vec!["--remote", "stdio:/bin/false", "--store", "inmem:", "list"],
+        vec!["--remote", "stdio:relative", "service"],
+        vec!["--remote", "stdio:'unfinished", "list"],
         vec!["serve", "--stdio", "--bind", "127.0.0.1:0"],
     ] {
         let out = Command::new(BIN).args(args).output().unwrap();
@@ -115,7 +115,7 @@ fn pipe_keeps_noisy_stdout_and_stdin_off_the_wire() {
     );
     let mut child = Command::new(BIN)
         .args([
-            "--scope",
+            "--remote",
             &endpoint,
             "--output-format",
             "json",
@@ -165,7 +165,7 @@ async fn uds_attaches_to_existing_listener() {
     let server = bdp_protocol::Server::new(bdp_inmem::InMemScope::new("uds"));
     let mut cmd = tokio::process::Command::new(BIN);
     cmd.args([
-        "--scope",
+        "--remote",
         &format!("uds:{}", path.display()),
         "service",
         "--output-format",
@@ -190,7 +190,7 @@ async fn uds_attaches_to_existing_listener() {
 #[test]
 fn prototype_spelling_reports_the_replacement() {
     let out = Command::new(BIN)
-        .args(["--scope", "usp:/unused", "service"])
+        .args(["--remote", "usp:/unused", "service"])
         .output()
         .unwrap();
     assert!(!out.status.success());
@@ -202,15 +202,15 @@ fn prototype_spelling_reports_the_replacement() {
 fn pipe_is_only_activated_explicitly() {
     let scope = format!("pipe:'{BIN}' serve");
     let out = Command::new(BIN)
-        .env("BDP_SCOPE", scope)
+        .env("BDP_REMOTE", scope)
         .arg("service")
         .output()
         .unwrap();
     assert!(!out.status.success());
-    assert!(String::from_utf8_lossy(&out.stderr).contains("explicit --scope"));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("explicit selection"));
     for scope in ["pipe:3", "pipe:relative --flag", "uds:relative"] {
         let out = Command::new(BIN)
-            .args(["--scope", scope, "service"])
+            .args(["--remote", scope, "service"])
             .output()
             .unwrap();
         assert!(!out.status.success());

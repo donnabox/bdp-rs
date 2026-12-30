@@ -32,14 +32,14 @@ fn store_dir(name: &str) -> String {
 
 fn bdp(store: &str, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_bdp")).args((!args.contains(&"--output-format")).then_some("--output-format=json"))
-        // ISOLATED FROM THE MACHINE'S REMEMBERED CONNECTION. `--store` is optional now, so a
+        // ISOLATED FROM THE MACHINE'S REMEMBERED CONNECTION. `-R` is optional now, so a
         // developer who has run `bdp connect` has a file that would otherwise be read by every test
-        // here. These tests all pass `--store` explicitly and so are unaffected in behaviour — but
+        // here. These tests all pass `-R` explicitly and so are unaffected in behaviour — but
         // "unaffected because every caller happens to override it" is a property no test states,
-        // and the next test that omits `--store` would silently talk to whatever that file names.
+        // and the next test that omits `-R` would silently talk to whatever that file names.
         .env("BDP_HOME", bdp_home())
-        .arg("--store")
-        .arg(store)
+        .arg("-R")
+        .arg(format!("rust:{store}"))
         .args(args)
         .output()
         .expect("running bdp")
@@ -52,7 +52,7 @@ fn bdp_home() -> PathBuf {
     p
 }
 
-/// `bdp` with NO `--store`, which is what exercises the remembered connection.
+/// `bdp` with NO `-R`, which is what exercises the remembered connection.
 fn bdp_bare(home: &PathBuf, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_bdp")).arg("--output-format=json")
         .env("BDP_HOME", home)
@@ -441,7 +441,7 @@ fn malformed_body_json_is_rejected_before_the_store() {
     fails_with(&bdp(&store, &["show", "a1"]), 404, "resource-not-found");
 }
 
-/// An unknown `--store` names the forms it accepts, rather than failing with a parse error.
+/// An unknown `-R` names the forms it accepts, rather than failing with a parse error.
 #[test]
 fn an_unknown_store_names_the_forms_it_accepts() {
     let o = bdp("bogus:whatever", &["scope"]);
@@ -452,9 +452,9 @@ fn an_unknown_store_names_the_forms_it_accepts() {
     }
 }
 
-/// `--scope rust:<backend>` drives a LOCAL store in-process — the one flag, the `rust:` scheme.
+/// `--remote rust:<backend>` drives a LOCAL store in-process — the one flag, the `rust:` scheme.
 ///
-/// This is the surface the deprecated `--store` is giving way to: the same resolver, the same
+/// The explicit selector and a saved connection use the same resolver, the same
 /// store underneath. Driven over `fs:` so the row persists across the two processes (the module
 /// header explains why `fs:` is the backbone for anything that spans commands).
 #[test]
@@ -464,10 +464,10 @@ fn scope_rust_scheme_drives_a_local_store() {
     let scope = format!("rust:{}", store_dir("scope-rust-fs"));
     let created = ok_json(&bdp_bare(
         &home,
-        &["--scope", &scope, "create", "--type", "issue/task", "--body", r#"{"title":"via rust scheme"}"#],
+        &["--remote", &scope, "create", "--type", "issue/task", "--body", r#"{"title":"via rust scheme"}"#],
     ));
     let id = created["id"].as_str().expect("create returns an id").to_owned();
-    let listed = ok_json(&bdp_bare(&home, &["--scope", &scope, "list"]));
+    let listed = ok_json(&bdp_bare(&home, &["--remote", &scope, "list"]));
     let ids: Vec<&str> = listed["items"]
         .as_array()
         .expect("list returns items")
@@ -476,7 +476,7 @@ fn scope_rust_scheme_drives_a_local_store() {
         .collect();
     assert!(
         ids.contains(&id.as_str()),
-        "the row created via `--scope rust:fs:` should list via the same scope: {listed}"
+        "the row created via `--remote rust:fs:` should list via the same scope: {listed}"
     );
 }
 
@@ -502,9 +502,9 @@ fn walk_exits_3_because_no_backend_implements_evaluate() {
     assert!(err_of(&o).contains("not implemented"), "{}", err_of(&o));
 }
 
-/// `bdp connect` remembers a scope, later commands need no `--store`, and `--clear` undoes it.
+/// `bdp connect` remembers a scope, later commands need no `-R`, and `--clear` undoes it.
 ///
-/// The whole point of the command (passing `--store` on every call is untenable),
+/// The whole point of the command (passing `-R` on every call is untenable),
 /// so the walk is end to end rather than a unit check of the file format.
 #[test]
 fn connect_remembers_a_scope_and_clear_undoes_it() {
@@ -519,14 +519,14 @@ fn connect_remembers_a_scope_and_clear_undoes_it() {
     assert!(shown.status.success(), "{}", err_of(&shown));
     assert_eq!(out_of(&shown).trim(), "null", "no connection is `null`, not an error");
 
-    // Remember a LOCAL store: `connect` is about not retyping `--store`, and that is as true of a
+    // Remember a LOCAL store: `connect` is about not retyping `-R`, and that is as true of a
     // path as of a URL. It also keeps this test off the network.
-    // `store_dir` already yields a `--store` spelling (`fs:/path`), which is exactly what
+    // `store_dir` already yields a `-R` spelling (`fs:/path`), which is exactly what
     // `connect` accepts — no second prefix.
     let c = bdp_bare(&home, &["connect", &store]);
     assert!(c.status.success(), "connect failed: {}", err_of(&c));
 
-    // The payoff: no `--store`, and it reads the connected scope.
+    // The payoff: no `-R`, and it reads the connected scope.
     let listed = bdp_bare(&home, &["list"]);
     assert!(listed.status.success(), "bare list failed: {}", err_of(&listed));
     let page: serde_json::Value = serde_json::from_str(&out_of(&listed)).expect("a page");
@@ -534,16 +534,16 @@ fn connect_remembers_a_scope_and_clear_undoes_it() {
         page["items"].as_array().expect("items").iter().map(|r| r["id"]["id"].as_str().unwrap_or("?")).collect();
     assert_eq!(ids, ["c1"], "the remembered scope was read: {page:#}");
 
-    // An explicit `--store` still wins over the remembered one.
+    // An explicit `-R` still wins over the remembered one.
     let other = store_dir("connect-override");
     put(&other, "z9", r#"{"n":2}"#);
     let over = Command::new(env!("CARGO_BIN_EXE_bdp")).arg("--output-format=json")
         .env("BDP_HOME", &home)
-        .args(["--store", &other, "list"])
+        .args(["-R", &format!("rust:{other}"), "list"])
         .output()
         .expect("running bdp");
     let page: serde_json::Value = serde_json::from_str(&out_of(&over)).expect("a page");
-    assert_eq!(page["items"][0]["id"]["id"], "z9", "--store overrides the remembered scope");
+    assert_eq!(page["items"][0]["id"]["id"], "z9", "-R overrides the remembered scope");
 
     // `--clear` (§1's spelling) returns to the default, which is NOT the remembered scope.
     let f = bdp_bare(&home, &["connect", "--clear"]);
@@ -646,7 +646,7 @@ fn revisions_reads_a_page_on_a_versioned_store_and_is_unoffered_on_fs() {
     );
 }
 
-/// §1's resolution order: `--scope` is honoured, and `$BDP_SCOPE` is the next rung.
+/// §1's resolution order: `--remote` is honoured, and `$BDP_REMOTE` is the next rung.
 ///
 /// Asserted by pointing both at an address nothing serves and reading the failure: the point is
 /// WHICH target was chosen, and a connection refused to the named host proves the choice without
@@ -657,10 +657,10 @@ fn scope_resolution_prefers_the_flag_then_the_environment() {
     home.push(format!("bdp-resolve-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);
 
-    // `--scope` wins over the (absent) remembered scope. Port 1 refuses fast.
+    // `--remote` wins over the (absent) remembered scope. Port 1 refuses fast.
     let flagged = Command::new(env!("CARGO_BIN_EXE_bdp")).arg("--output-format=json")
         .env("BDP_HOME", &home)
-        .args(["--scope", "http://127.0.0.1:1", "list"])
+        .args(["--remote", "http://127.0.0.1:1", "list"])
         .output()
         .expect("running bdp");
     assert!(!flagged.status.success());
@@ -670,17 +670,17 @@ fn scope_resolution_prefers_the_flag_then_the_environment() {
         err_of(&flagged)
     );
 
-    // With no flag, `$BDP_SCOPE` is next. A DIFFERENT port, so the message distinguishes them.
+    // With no flag, `$BDP_REMOTE` is next. A DIFFERENT port, so the message distinguishes them.
     let envd = Command::new(env!("CARGO_BIN_EXE_bdp")).arg("--output-format=json")
         .env("BDP_HOME", &home)
-        .env("BDP_SCOPE", "http://127.0.0.1:2")
+        .env("BDP_REMOTE", "http://127.0.0.1:2")
         .args(["list"])
         .output()
         .expect("running bdp");
     assert!(!envd.status.success());
     assert!(
         err_of(&envd).contains("127.0.0.1:2"),
-        "with no --scope, $BDP_SCOPE is the target: {}",
+        "with no --remote, $BDP_REMOTE is the target: {}",
         err_of(&envd)
     );
 }

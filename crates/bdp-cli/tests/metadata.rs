@@ -108,7 +108,7 @@ async fn discovery_metadata() {
             state.lock().unwrap().0 = mode;
             let out = Command::new(env!("CARGO_BIN_EXE_bdp"))
                 .env("BDP_HOME", &dir)
-                .env_remove("BDP_SCOPE")
+                .env_remove("BDP_REMOTE")
                 .args(args)
                 .output()
                 .unwrap();

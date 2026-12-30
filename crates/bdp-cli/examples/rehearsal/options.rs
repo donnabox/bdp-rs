@@ -11,7 +11,7 @@ use rc811::{call::Catalog, transfer::Backup};
     about = "Experimental RC8.1.1 anonymous scope access"
 )]
 struct Options {
-    #[arg(long)]
+    #[arg(short = 'R', long = "remote")]
     scope: String,
     /// Select an explicitly supported wire representation before dispatch.
     #[arg(long, global = true)]
