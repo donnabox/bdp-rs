@@ -98,6 +98,14 @@ async fn scope_sources_or_one_problem() {
         let md = |s: &str| (200, "text/markdown", s.to_owned());
         let plain = format!("---\n{root}\n---\n");
         let marked = format!("---\nversion: {V}\n$bdp: {{bodyProperty: about}}\n---\n");
+        for (verb, expected) in [("service", &plain), ("capabilities", &caps)] {
+            run(
+                &[verb, "--output-format", "markdown"],
+                vec![md(&plain), md(&caps)],
+                0,
+                expected,
+            );
+        }
         for first in [
             plain.clone(),
             marked.clone(),
