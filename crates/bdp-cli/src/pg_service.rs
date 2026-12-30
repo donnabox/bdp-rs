@@ -110,6 +110,8 @@ pub(super) async fn try_serve(cli: &Cli, target: &str) -> Result<()> {
         rc7,
         operations,
         presentation_fixture,
+        bearer_file,
+        stdio,
     } = &cli.cmd
     else {
         return Ok(());
@@ -120,7 +122,7 @@ pub(super) async fn try_serve(cli: &Cli, target: &str) -> Result<()> {
     }
     let Some(m) = manifest()? else { return Ok(()) };
     ensure!(
-        !*rc51
+        bearer_file.is_none() && !*stdio && std::env::var_os("BDP_USP_FD").is_none() && !*rc51
             && !*rc6
             && !*rc7
             && !*operations
@@ -133,11 +135,11 @@ pub(super) async fn try_serve(cli: &Cli, target: &str) -> Result<()> {
         .strip_prefix("pg:")
         .context("explicit local connection required")?;
     ensure!(
-        cli.scope.is_some() && cli.store.is_none(),
+        cli.scope.is_some() != cli.store.is_some(),
         "explicit local scope required"
     );
     private_directory(&m.socket)?;
-    let addr: SocketAddr = bind.parse()?;
+    let addr: SocketAddr = bind.as_deref().unwrap_or("127.0.0.1:8080").parse()?;
     ensure!(addr.ip().is_loopback(), "expected loopback listener");
     let origin = format!("http://{addr}");
     let mount = base_url

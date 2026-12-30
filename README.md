@@ -6,7 +6,7 @@ Any discrepancies between the BDP spec and this repo are defects that need to be
 
 The reference implementation is organized around a single Rust trait, **`BdpScope`**, which is the conformance boundary: every storage backend implements it, and the two front ends — a command-line client and an HTTP service — are thin facades over it. A local read and a remote read of the same resource return the same answer, because both run the same trait. That isomorphism — the trait and the HTTP wire being two faces of one surface — is the spine of the whole repo.
 
-[Try Memory and Issue on RC7](docs/common-packages.md)
+[Try Memory and Issue on RC7](docs/common-packages.md) · [Run a BDP scope over private pipes or Unix sockets](docs/stdio.md)
 
 ## What's in this repo?
 
@@ -21,10 +21,12 @@ The **`BdpScope`** trait, in the [`bdp-primitives`](crates/bdp-primitives) crate
 
 The translation of that trait to and from the BDP HTTP protocol lives in the [`bdp-protocol`](crates/bdp-protocol) crate — it serves any `impl BdpScope` as an HTTP service, and its client speaks to any service as if it were the trait again. Because both ends run the same trait, a local read and a remote read of the same resource return the same answer.
 
-You point the `bdp` CLI at a scope with one flag, `--scope <uri>`, and the scheme says which kind:
+Use `bdp -R TARGET` or `bdp --remote TARGET` to override the saved target. You can also set `BDP_REMOTE`.
 
-- **a service over HTTP** — `--scope http(s)://host[/prefix]`, or remembered with `bdp connect`
-- **a local backend**, driven in-process — `--scope rust:<backend>`: `rust:fs:<path>` · [`rust:git:<repo>`](docs/heads/git.lumen.md) · `rust:pg[:<conn>]` · `rust:inmem:`
+- **a personal remote** — register it offline with `bdp remote add work https://bdp.example.com`, then use `bdp -R work scope`
+
+- **a service over HTTP** — `--remote http(s)://host[/prefix]`, or remembered with `bdp connect`
+- **a local backend**, driven in-process — `--remote rust:<backend>`: `rust:fs:<path>` · [`rust:git:<repo>`](docs/heads/git.lumen.md) · `rust:pg[:<conn>]` · `rust:inmem:`
 
 Output defaults to text. Use `bdp --output-format json reflect` for full member
 beads or `bdp reflect --member-type type --output-format raw` for compact type schemas.
@@ -48,19 +50,19 @@ bdp --help
 bdp reflect
 bdp count
 bdp list
-bdp list --scope https://bdp.example.com          # override for one command
+bdp list --remote https://bdp.example.com          # override for one command
 
 # drive a local store directly, in-process — no service needed
-bdp --scope rust:fs:/tmp/bdp create --type issue/task --body '{"title":"first"}'
-bdp --scope rust:inmem: list
+bdp --remote rust:fs:/tmp/bdp create --type issue/task --body '{"title":"first"}'
+bdp --remote rust:inmem: list
 ```
 
-`bdp serve` turns any backend into an HTTP service: it wraps the store in the `bdp-protocol` server and listens. `--bind` is the socket; `--base-url` sets the public URL to advertise in self-links (for TLS or behind a proxy), defaulting to the bind address.
+`bdp serve` turns a local backend into an HTTP service. It ignores personal remotes and saved targets. It wraps the store in the `bdp-protocol` server and listens. `--bind` is the socket; `--base-url` sets the public URL to advertise in self-links (for TLS or behind a proxy), defaulting to the bind address.
 
 ```bash
-bdp serve --scope rust:inmem:      --bind 127.0.0.1:8787
-bdp serve --scope rust:fs:/tmp/bdp --bind 127.0.0.1:8787
-bdp serve --scope rust:pg          --bind 127.0.0.1:8787 --base-url https://bdp.example.com
+bdp serve --store rust:inmem:      --bind 127.0.0.1:8787
+bdp serve --store rust:fs:/tmp/bdp --bind 127.0.0.1:8787
+bdp serve --store rust:pg          --bind 127.0.0.1:8787 --base-url https://bdp.example.com
 ```
 
 When installed Core List offers sorting, both commands below order by

@@ -24,7 +24,7 @@ fn problem(status: u16) -> String {
 
 fn run(home: &Path, args: &[&str], scope: Option<&str>) -> Output {
     let mut c = Command::new(env!("CARGO_BIN_EXE_bdp"));
-    c.env("BDP_HOME", home).env_remove("BDP_SCOPE");
+    c.env("BDP_HOME", home).env_remove("BDP_SCOPE").env_remove("BDP_REMOTE");
     if let Some(s) = scope {
         c.env("BDP_SCOPE", s);
     }
@@ -204,6 +204,24 @@ async fn ordinary_discovery() {
     for (mount, other) in [("/", "/v-bdp/"), ("/v-bdp/", "/")] {
         let base = format!("{origin}{mount}");
         let alt = format!("{origin}{other}");
+        let isolated = home.with_file_name(uuid::Uuid::new_v4().to_string());
+        for args in [vec!["remote","add","current",&base],vec!["-R","current","scope"],vec!["scope","--remote",&base]] {
+            let out=run(&isolated,&args,None);
+            assert!(out.status.success(),"{out:?}");
+            let seen=std::mem::take(&mut state.lock().unwrap().1);
+            let mut expected=vec![];
+            if args[0]!="remote" {
+                if args[0]=="-R" {expected.push(mount.to_owned());}
+                expected.extend([mount.to_owned(),format!("{mount}-/capabilities")]);
+            }
+            assert_eq!(seen.iter().map(|v|v.1.clone()).collect::<Vec<_>>(),expected);
+        }
+        state.lock().unwrap().0="denied";
+        let denied=run(&isolated,&["-R","current","scope"],None);
+        assert_eq!(denied.status.code(),Some(4),"{denied:?}");
+        assert_eq!(std::mem::take(&mut state.lock().unwrap().1).len(),3);
+        state.lock().unwrap().0="good";
+        fs::remove_dir_all(&isolated).unwrap();
         let check = |mode, argv: &[&str], env: Option<&str>, exit: i32, paths: Vec<String>| {
             state.lock().unwrap().0 = mode;
             let out = run(&home, argv, env);
