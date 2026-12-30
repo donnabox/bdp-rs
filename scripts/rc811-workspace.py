@@ -12,7 +12,7 @@ binary, directory, mount = sys.argv[1:]
 assert mount in ("/", "/v-bdp/")
 
 pin = "a7cad3d8065c32ddc10455d7e5164d34755896cd6750e5b832e212073f716451"
-start = [binary, "--rc811", "--scope", "rust:pg", "serve", "--mount", mount,
+start = [binary, "--rc811", "--remote", "rust:pg", "serve", "--mount", mount,
          "--installation", directory, "--extension-sha256", pin, "--allow-writes"]
 
 
@@ -62,7 +62,7 @@ def upload(data, status=200, extra=""):
 
 
 def cli(name, args, get=False, code=0):
-    cmd = [binary, "--rc811", "--scope", url.geturl(), "core", name, "--output-format", "json",
+    cmd = [binary, "--rc811", "--remote", url.geturl(), "core", name, "--output-format", "json",
            "--installation", directory, "--extension-sha256", pin,
            "--arguments", json.dumps(args)]
     result = subprocess.run(cmd + (["--get"] if get else []), capture_output=True, timeout=30)
@@ -78,7 +78,7 @@ def cli(name, args, get=False, code=0):
 def restore(data, *flags, code=0):
     file = socket / "current.jsonl"
     file.write_bytes(data)
-    result = subprocess.run([binary, "--rc811", "--scope", url.geturl(), "import",
+    result = subprocess.run([binary, "--rc811", "--remote", url.geturl(), "import",
                              "--file", str(file), *flags], capture_output=True, timeout=30)
     assert result.returncode == code, result
     if code:
@@ -184,7 +184,7 @@ def check_client(backup):
                                    for bad in ("missing", "false", "string")]:
 
                 calls.clear()
-                cmd = [binary, "--rc811", "--scope", base, "--output-format", "json", "core",
+                cmd = [binary, "--rc811", "--remote", base, "--output-format", "json", "core",
                        "list" if read else "create", "--installation", directory,
                        "--extension-sha256", pin]
                 cmd += ["--get"] if read else ["--arguments", '{"type":"Bin","body":{"rack":"X"}}']
@@ -202,7 +202,7 @@ def check_client(backup):
             for preview in ("false", "true"):
                 calls.clear()
                 files.clear()
-                cmd = [binary, "--rc811", "--scope", base, "import", "--file", str(file),
+                cmd = [binary, "--rc811", "--remote", base, "import", "--file", str(file),
                        "--dry-run=" + preview]
                 result = subprocess.run(cmd, capture_output=True, timeout=30)
                 assert result.returncode == 5 and not result.stdout
@@ -351,7 +351,7 @@ def exercise():
     cli("create", create, True, 1)
     first = cli("create", dict(create, body={"rack": "A"}))
     assert request("a") == first
-    invoke = [binary, "--rc811", "--scope", url.geturl(), "call"]
+    invoke = [binary, "--rc811", "--remote", url.geturl(), "call"]
     trust = ["--installation", directory, "--extension-sha256", pin]
     address = "sys/packages/core/list"
     answer = subprocess.check_output(invoke + [address] + trust + ["--arg-json","limit=1"],timeout=20)
@@ -362,7 +362,7 @@ def exercise():
         failed = subprocess.run(invoke + args + trust, capture_output=True, timeout=20)
         assert failed.returncode == 1 and not failed.stdout, failed
     rev = first["id"]["rev"]
-    md = [binary, "--rc811", "--scope", url.geturl(), "--output-format=markdown"]
+    md = [binary, "--rc811", "--remote", url.geturl(), "--output-format=markdown"]
     assert subprocess.check_output(md+["show", "a@"+rev],timeout=20) == request("a",accept="text/markdown")
     assert subprocess.check_output(md+["list"],timeout=20) == request("-/list",accept="text/markdown")
     show = "sys/packages/core/show/-/call?target=a"
@@ -389,7 +389,7 @@ def exercise():
     assert request(show, accept="text/markdown").startswith(b"---")
     edit = {"target": {"id": "a"}, "ifRevision": rev,
             "body": {"kind": "merge", "value": {"rack": "B"}}}
-    changes = [binary, "--rc811", "--scope", url.geturl(), "changes", "--epoch", last["epoch"], "--after", str(last["ordinal"])]
+    changes = [binary, "--rc811", "--remote", url.geturl(), "changes", "--epoch", last["epoch"], "--after", str(last["ordinal"])]
     import select
     with subprocess.Popen(changes + ["--follow", "--limit", "2", "--output-format", "sse"],
                           stdout=subprocess.PIPE) as reader:

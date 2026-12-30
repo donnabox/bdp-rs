@@ -15,10 +15,10 @@ uses `LINEAR_API_KEY` or a `LINEAR_KEY_FILE` pointing to a private file with a
 key, name or UUID (default `BDP`). An optional port follows the provider name.
 
 ```sh
-bdp --scope http://127.0.0.1:47352 ready -n 5
-bdp --scope http://127.0.0.1:47352 dep list 885
-bdp --scope http://127.0.0.1:47351 status
-bdp --scope http://127.0.0.1:47351 state BDP-1 priority
+bdp --remote http://127.0.0.1:47352 ready -n 5
+bdp --remote http://127.0.0.1:47352 dep list 885
+bdp --remote http://127.0.0.1:47351 status
+bdp --remote http://127.0.0.1:47351 state BDP-1 priority
 ```
 
 The [GitHub](../../docs/heads/github.lumen.md) and

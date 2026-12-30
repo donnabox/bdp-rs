@@ -7,9 +7,9 @@ Only serve repositories whose entire committed history may be read by the
 audience, including deleted files. The example binds to loopback.
 
 ```sh
-bdp --scope "rust:git:$PWD" serve --bind 127.0.0.1:47400
+bdp --store "rust:git:$PWD" serve --bind 127.0.0.1:47400
 # In a second shell
-export BDP_SCOPE=http://127.0.0.1:47400
+export BDP_REMOTE=http://127.0.0.1:47400
 bdp reflect
 bdp show sys/packages/git/File
 bdp list -n 5

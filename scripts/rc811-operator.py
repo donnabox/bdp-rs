@@ -228,7 +228,7 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Peer) as
         seen = []
         for binding in (["--installation", tmp, "--extension-sha256", "0"*64],
                         ["--core-map", pathlib.Path(tmp) / "absent", "--core-map-sha256", "0"*64]):
-            result = subprocess.run([sys.argv[1], "--rc811", "--scope", base, "core", "list", *binding],
+            result = subprocess.run([sys.argv[1], "--rc811", "--remote", base, "core", "list", *binding],
                                     capture_output=True, timeout=20)
             assert result.returncode == 5 and not result.stdout and not seen
         for pin, computed, mode in [(x, c, "positive") for x in ("r 1", "r+1", "r%201") for c in (True, False)] + [
@@ -271,7 +271,7 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Peer) as
                 argv = ["core", "list"] if verb == "POST" else ["call", "moved/list", "--get"]
                 if mode == "literal":
                     argv = ["call", "sys/packages/core/list"]
-                result = subprocess.run([sys.argv[1], "--rc811", "--scope", base, *argv,
+                result = subprocess.run([sys.argv[1], "--rc811", "--remote", base, *argv,
                                          "--core-map", path, "--core-map-sha256", "0"*64 if mode == "digest" else sha(data)],
                                         capture_output=True, timeout=20)
                 sent = [x for x in seen if x[1].endswith("/-/call")]
@@ -303,7 +303,7 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Peer) as
                 for verb in ("POST", "GET"):
                     seen = []
                     argv = ["core", "invoke"] + ([target] if target else []) + (["--get"] if verb == "GET" else [])
-                    result = subprocess.run([sys.argv[1], "--rc811", "--scope", base, *argv,
+                    result = subprocess.run([sys.argv[1], "--rc811", "--remote", base, *argv,
                                              "--core-map", path, "--core-map-sha256", sha(data)],
                                             capture_output=True, timeout=20)
                     sent = [x for x in seen if x[1].endswith("/-/call")]
@@ -337,7 +337,7 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Peer) as
             doc = {"$bdp": dict({"id": target}, **extra), "type": "Note"}
             presentation = ("---\n" + json.dumps(doc) + "\n---\n" + text).encode()
             seen = []
-            result = subprocess.run([sys.argv[1], "--rc811", "--scope", base, "core", "show",
+            result = subprocess.run([sys.argv[1], "--rc811", "--remote", base, "core", "show",
                                      "--arguments", json.dumps(arguments), "--output-format", fmt,
                                      "--core-map", path, "--core-map-sha256", sha(data)],
                                     capture_output=True, timeout=20)
@@ -350,7 +350,7 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Peer) as
                 outcome = dict(kind="success", value=dict(id=target, type="Note"))
                 presentation = json.dumps(dict(callId="1", cause="2", outcome=outcome)).encode()
                 seen = []
-                result = subprocess.run([sys.argv[1], "--rc811", "--scope", base, "core", "show",
+                result = subprocess.run([sys.argv[1], "--rc811", "--remote", base, "core", "show",
                                          "--arguments", json.dumps(arguments), "--output-format", fmt,
                                          "--core-map", path, "--core-map-sha256", sha(data)],
                                         capture_output=True, timeout=20)
@@ -378,7 +378,7 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Peer) as
                     opts = ["--output-format", fmt]
                     argv = (opts + ["core", "list", "--get"] if verb == "GET" else
                             ["core", "invoke", "moved/list"] + opts)
-                    result = subprocess.run([sys.argv[1], "--rc811", "--scope", base, *argv,
+                    result = subprocess.run([sys.argv[1], "--rc811", "--remote", base, *argv,
                                              "--core-map", path, "--core-map-sha256", sha(data)],
                                             capture_output=True, timeout=20)
                     sent = [x for x in seen if x[1].endswith("/-/call") or x[1].startswith("-/pages/")]
@@ -410,7 +410,7 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Peer) as
                 for verb in ("GET", "POST"):
                     seen = []
                     argv = ["core", "list", "--output-format", fmt] + (["--get"] if verb == "GET" else [])
-                    result = subprocess.run([sys.argv[1], "--rc811", "--scope", base, *argv,
+                    result = subprocess.run([sys.argv[1], "--rc811", "--remote", base, *argv,
                                              "--core-map", path, "--core-map-sha256", sha(data)],
                                             capture_output=True, timeout=20)
                     sent = [x for x in seen if x[1].endswith("/-/call")]
@@ -439,7 +439,7 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Peer) as
                 preview = "false" if case == "commit" else "true"
                 flags = (["--history=false", "--output-format", "jsonl"] if exporting else
                          ["--file", file, "--conflict", "replace", "--dry-run=" + preview])
-                result = subprocess.run([sys.argv[1], "--rc811", "--scope", base, "core", operation,
+                result = subprocess.run([sys.argv[1], "--rc811", "--remote", base, "core", operation,
                                          *flags, "--core-map", path, "--core-map-sha256", sha(data)],
                                         capture_output=True, timeout=20)
                 sent = [x for x in seen if x[1].endswith("/-/call") or x[1] in ("-/export", "-/import")]
@@ -490,7 +490,7 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Peer) as
             raw = json.dumps(arguments)
             if case == "duplicate":
                 raw = '{"ifAffected":"other",' + raw[1:]
-            result = subprocess.run([sys.argv[1], "--rc811", "--scope", base, "core", operation,
+            result = subprocess.run([sys.argv[1], "--rc811", "--remote", base, "core", operation,
                                      "--arguments", raw, "--core-map", path, "--core-map-sha256", sha(data)],
                                     capture_output=True, timeout=20)
             sent = [x for x in seen if x[1].endswith("/-/call")]

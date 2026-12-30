@@ -1,4 +1,4 @@
-"""The installed client must never enter the rehearsal parser or contact a target."""
+"""Reject rehearsal and retired selectors before contacting any target."""
 import json
 import os
 from pathlib import Path
@@ -34,7 +34,7 @@ for mount in ('/', '/v-bdp/'):
         original = json.dumps(dict(store='remote:' + url, connectedAt='t')).encode()
         saved.write_bytes(original)
         env = dict(PATH=os.environ['PATH'], BDP_HOME=home, HOME=home)
-        for args in (['--help'], ['--scope', url, 'scope'], ['--scope', 'rust:pg', 'serve']):
+        for args in (['--help'], ['--remote', url, 'scope'], ['--store', 'rust:pg', 'serve']):
             result = subprocess.run([sys.argv[1], '--rc811', *args], capture_output=True,
                                     env=env, timeout=5)
             print(url, args, result.returncode, len(hits), flush=True)
@@ -42,6 +42,21 @@ for mount in ('/', '/v-bdp/'):
             assert not hits and saved.read_bytes() == original
         status = subprocess.check_output([sys.argv[1], 'connect'], env=env, timeout=5)
         assert status.strip() == url.encode() and not hits
+        for flag in ('--scope', '--store'):
+            for args in ([flag, url, 'scope'], ['scope', f'{flag}={url}']):
+                result = subprocess.run([sys.argv[1], *args], capture_output=True,
+                                        env=env, timeout=5)
+                assert result.returncode and not result.stdout, (args, result)
+                assert not hits and saved.read_bytes() == original
+        saved.unlink()
+        # With no saved target an obsolete variable must have no effect.
+        def inspect(environment):
+            result = subprocess.run([sys.argv[1], 'scope'], capture_output=True,
+                                    env=environment, timeout=5)
+            assert result.returncode and not result.stdout
+            return result.returncode, result.stderr
+
+        assert inspect(dict(env, BDP_SCOPE=url)) == inspect(env)
         trap.close()
         worker.join(timeout=1)
-        assert not worker.is_alive()
+        assert not worker.is_alive() and not hits and not saved.exists()

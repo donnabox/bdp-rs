@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 
 def check(url, versioned):
     def cli(*args, fails=False):
-        r = subprocess.run(["target/debug/bdp", "--scope", url, "--output-format", "json", *args],
+        r = subprocess.run(["target/debug/bdp", "--remote", url, "--output-format", "json", *args],
                            capture_output=True, text=True, timeout=15)
         assert (r.returncode != 0) == fails, (args, r.stdout, r.stderr)
         if not fails:

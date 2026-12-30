@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -32,7 +33,7 @@ def kit(binary, backend, out):
     from witness.service_smoke import launch
     db = postgres() if backend == "pg" else contextlib.nullcontext("demo")
     with db as store, tempfile.TemporaryDirectory() as home, launch(
-        [str(binary), "--scope", f"rust:{backend}:{store}", "serve", "--bind"],
+        [str(binary), "--store", f"rust:{backend}:{store}", "serve", "--bind"],
         home, {"HOME": home, "PATH": os.environ["PATH"]},
     ) as port:
         result = subprocess.run([
@@ -116,6 +117,20 @@ def client(binary, out):
           f"client coverage changed: {totals}")
 
 
+def stage_witnesses(destination):
+    """Adapt only the RC6 launch selectors after verification of the vendor tree."""
+    shutil.copytree(SERVICE.parent, destination)
+    for module, old, new in (
+        ("client/witness/projected.py", 'env["BDP_SCOPE"] = url', 'env["BDP_REMOTE"] = url'),
+        ("client/witness/cli_package.py", 'env["BDP_SCOPE"] = url', 'env["BDP_REMOTE"] = url'),
+        ("service/witness/identity_matrix.py", '"--scope",', '"--store",'),
+    ):
+        path = destination / module
+        source = path.read_bytes()
+        check(source.count(old.encode()) == 1, f"unexpected launcher in {module}")
+        path.write_bytes(source.replace(old.encode(), new.encode()))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("job", choices=["client", "inmem", "pg", "fs", "kit-inmem", "kit-pg"])
@@ -131,10 +146,14 @@ def main():
     write(out / "build.json", {"job": args.job, "sha256": sha,
           "source": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()})
     os.environ.update(V3_CORE_PROFILE="named", BDP_V3_SUITE="client" if args.job == "client" else "service")
-    if args.job == "client":
-        client(binary, out)
-    else:
-        service(binary, args.job, out)
+    with tempfile.TemporaryDirectory() as tmp:
+        staged = Path(tmp) / "v3"
+        stage_witnesses(staged)
+        os.environ["BDP_V3_LAUNCHERS"] = str(staged)
+        if args.job == "client":
+            client(binary, out)
+        else:
+            service(binary, args.job, out)
     with binary.open("rb") as stream:
         check(hashlib.file_digest(stream, "sha256").hexdigest() == sha, "binary changed during run")
 

@@ -14,7 +14,7 @@ def run(*args):
 
 def exercise(binary, mount):
     server = subprocess.Popen(
-        [binary, "--rc811", "--scope", "rust:pg", "serve", "--mount", mount],
+        [binary, "--rc811", "--remote", "rust:pg", "serve", "--mount", mount],
         stdout=subprocess.PIPE, text=True)
     try:
         base = server.stdout.readline().strip()
@@ -22,7 +22,7 @@ def exercise(binary, mount):
         assert url.hostname == "127.0.0.1" and url.path == mount
 
         def cli(*args):
-            return json.loads(run(binary, "--rc811", "--scope", base, *args))
+            return json.loads(run(binary, "--rc811", "--remote", base, *args))
 
         def check(route, versions, status, prefix=mount, hosts=None, fields=()):
             conn = http.client.HTTPConnection(url.hostname, url.port, timeout=5)
@@ -166,7 +166,7 @@ def exercise(binary, mount):
         assert run("psql", "-XAtc", "select count(*) from resources") == "6"
         events = feed()
         def client_changes(*args):
-            return subprocess.check_output([binary,"--rc811","--scope",base,"changes",*args])
+            return subprocess.check_output([binary,"--rc811","--remote",base,"changes",*args])
         raw = client_changes()
         assert raw.endswith(b"\n") and [json.loads(line) for line in raw.splitlines()] == events
         assert client_changes("--after","0") == raw
@@ -187,7 +187,7 @@ def exercise(binary, mount):
         assert len(heads) == 3 and all(v["id"]["id"] != "b" for v in heads)
         restore_input(backup(), positions[-1], heads)
         for flags in ([], ["--history=false"]):
-            file = subprocess.check_output([binary, "--rc811", "--scope", base, "export", *flags])
+            file = subprocess.check_output([binary, "--rc811", "--remote", base, "export", *flags])
             opening, *rows, closing = [json.loads(line) for line in file.splitlines()]
             assert rows == heads and closing["count"] == len(heads)
             assert (opening["changeEpoch"],opening["changeOrdinal"]) == (epoch,positions[-1])

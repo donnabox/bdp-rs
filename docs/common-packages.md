@@ -5,14 +5,14 @@ the service running. Use an empty directory or a disposable database.
 
 ```sh
 cargo build --locked -p bdp-cli --bin bdp
-target/debug/bdp --scope "rust:fs:$(mktemp -d)" serve --rc7 --bind 127.0.0.1:8787
+target/debug/bdp --store "rust:fs:$(mktemp -d)" serve --rc7 --bind 127.0.0.1:8787
 ```
 
 For PostgreSQL, set BDP_PG to the connection string for a database where
 the provider can create its tables. Use the following server command instead.
 
 ```sh
-target/debug/bdp --scope "rust:pg:${BDP_PG:?set BDP_PG first}" serve --rc7 --bind 127.0.0.1:8787
+target/debug/bdp --store "rust:pg:${BDP_PG:?set BDP_PG first}" serve --rc7 --bind 127.0.0.1:8787
 ```
 
 In another terminal at the repository root, use a subshell to keep the
@@ -21,20 +21,20 @@ connection local to the example. Both stores serve Memory.
 ```sh
 (
   export PATH="$PWD/target/debug:$PATH"
-  bdp --scope remote:http://127.0.0.1:8787 remember "Design notes" --key notes --body '**Use Markdown**'
-  bdp --scope remote:http://127.0.0.1:8787 show notes
-  bdp --scope remote:http://127.0.0.1:8787 memory --help
+  bdp --remote http://127.0.0.1:8787 remember "Design notes" --key notes --body '**Use Markdown**'
+  bdp --remote http://127.0.0.1:8787 show notes
+  bdp --remote http://127.0.0.1:8787 memory --help
 )
 ```
 
 PostgreSQL also serves Issue. The draft mounts its commands at the root.
 
 ```sh
-target/debug/bdp --scope remote:http://127.0.0.1:8787 create --type issue/task \
+target/debug/bdp --remote http://127.0.0.1:8787 create --type issue/task \
   --requested-id '{"kind":"exact","value":"demo"}' \
   --body '{"title":"Check layout","description":"Review the **Markdown**."}'
-target/debug/bdp --scope remote:http://127.0.0.1:8787 show demo
-target/debug/bdp --scope remote:http://127.0.0.1:8787 ready --json
+target/debug/bdp --remote http://127.0.0.1:8787 show demo
+target/debug/bdp --remote http://127.0.0.1:8787 ready --json
 ```
 
 A GET without Accept and a default CLI show use the declared title as a

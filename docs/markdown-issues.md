@@ -16,7 +16,7 @@ bdp show 1
 bdp update 1 --body '{"kind":"merge","value":{"status":"closed"}}'
 bdp count --where "$ISSUE_QUERY"
 bdp search Hello
-bdp --scope "$MD_ISSUES" list --where "$ISSUE_FILTER"
+bdp --remote "$MD_ISSUES" list --where "$ISSUE_FILTER"
 ```
 
 The launcher supplies both filters. Plain `bdp list` and `bdp count`
@@ -47,15 +47,15 @@ The separate `rust:fs:` backend keeps its existing resource format.
 
 ```sh
 cargo build --locked -p bdp-cli
-target/debug/bdp --scope "rust:issues:$PWD/issues" serve --bind 127.0.0.1:7345
+target/debug/bdp --store "rust:issues:$PWD/issues" serve --bind 127.0.0.1:7345
 ```
 
 In a second shell, use the installed Issue operations through reflection.
 
 ```sh
-target/debug/bdp --scope http://127.0.0.1:7345 reflected issue sync create-issue \
+target/debug/bdp --remote http://127.0.0.1:7345 reflected issue sync create-issue \
   --fields '{"title":"Make tea","priority":2,"description":"## Supplies\n\n- Tea\n- Water\n"}'
-target/debug/bdp --scope http://127.0.0.1:7345 reflected issue sync fetch-issues
+target/debug/bdp --remote http://127.0.0.1:7345 reflected issue sync fetch-issues
 ```
 
 You can also create `issues/tea.md` in an editor.
@@ -75,8 +75,8 @@ Find a **two-cup** pot.
 ```
 
 ```sh
-target/debug/bdp --scope http://127.0.0.1:7345 reflected issue sync fetch-issue --target '{"id":"tea"}'
-target/debug/bdp --scope http://127.0.0.1:7345 reflected issue sync update-issue \
+target/debug/bdp --remote http://127.0.0.1:7345 reflected issue sync fetch-issue --target '{"id":"tea"}'
+target/debug/bdp --remote http://127.0.0.1:7345 reflected issue sync update-issue \
   --target '{"id":"tea"}' --fields '{"status":"closed"}'
 ```
 

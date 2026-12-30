@@ -6,7 +6,8 @@ from pathlib import Path
 vendor = Path(__file__).resolve().parents[3] / "third_party/bdp"
 v3 = vendor / "spec/conformance/v3"
 suite = os.environ["BDP_V3_SUITE"]
-__path__ = [str(v3 / suite / "witness")]
+launchers = Path(os.environ.get("BDP_V3_LAUNCHERS", v3))
+__path__ = [str(launchers / suite / "witness")]
 named = vendor / "named"
 lock = json.loads((v3 / "client/rc6-lock.json").read_bytes())
 

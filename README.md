@@ -21,7 +21,7 @@ The **`BdpScope`** trait, in the [`bdp-primitives`](crates/bdp-primitives) crate
 
 The translation of that trait to and from the BDP HTTP protocol lives in the [`bdp-protocol`](crates/bdp-protocol) crate — it serves any `impl BdpScope` as an HTTP service, and its client speaks to any service as if it were the trait again. Because both ends run the same trait, a local read and a remote read of the same resource return the same answer.
 
-Use `bdp -R TARGET` or `bdp --remote TARGET` to override the saved target. You can also set `BDP_REMOTE`.
+Use `bdp -R TARGET` or `bdp --remote TARGET` for one command. An explicit target takes precedence over `BDP_REMOTE`. Run `bdp scope` to inspect the selected service.
 
 - **a personal remote** — register it offline with `bdp remote add work https://bdp.example.com`, then use `bdp -R work scope`
 
@@ -57,7 +57,7 @@ bdp --remote rust:fs:/tmp/bdp create --type issue/task --body '{"title":"first"}
 bdp --remote rust:inmem: list
 ```
 
-`bdp serve` turns a local backend into an HTTP service. It ignores personal remotes and saved targets. It wraps the store in the `bdp-protocol` server and listens. `--bind` is the socket; `--base-url` sets the public URL to advertise in self-links (for TLS or behind a proxy), defaulting to the bind address.
+`bdp serve` starts with a fresh in-memory backend unless you choose one with `--store`. It ignores saved client connections and `BDP_REMOTE`. Use `--bind` for the listening address and `--base-url` for the public URL advertised in links when it differs from the listening address.
 
 ```bash
 bdp serve --store rust:inmem:      --bind 127.0.0.1:8787

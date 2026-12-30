@@ -26,7 +26,7 @@ def exchange(port, path, body=None):
 
 @contextmanager
 def serve(root):
-    with subprocess.Popen(["target/debug/bdp", "--scope", "rust:issues:" + str(root),
+    with subprocess.Popen(["target/debug/bdp", "--store", "rust:issues:" + str(root),
                            "serve", "--bind", "127.0.0.1:0"], stderr=subprocess.PIPE, text=True) as proc:
         try:
             banner = proc.stderr.readline()
