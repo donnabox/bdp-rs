@@ -565,6 +565,12 @@ impl Selected {
         Ok(())
     }
 
+    /// Data-only support is independent in each transfer direction.
+    pub fn data_only_offered(&self) -> bool {
+        matches!(self.name.as_str(), "export" | "import")
+            && self.caps["intrinsics"][&self.name]["dataOnly"] == true
+    }
+
     /// The installed member constrains the specialized endpoint. It is never
     /// invoked as a Call, even when both capabilities are present.
     pub async fn backup(self, plan: transfer::Backup) -> Result<Answer, String> {
@@ -582,10 +588,10 @@ impl Selected {
                 None,
                 Backup::Export {
                     explicit,
-                    data_false,
+                    data_only,
                 },
             ) => Read::Export {
-                data_false,
+                data_only,
                 history: explicit.then_some(false),
             },
             (None, Backup::Import(upload)) => Read::Import(upload),

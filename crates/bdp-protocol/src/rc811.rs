@@ -36,7 +36,7 @@ pub enum Read {
     Changes(changes::Checkpoint),
     Follow(changes::Checkpoint, changes::Sink),
     Export {
-        data_false: bool,
+        data_only: Option<bool>,
         history: Option<bool>,
     },
     Types,
@@ -743,12 +743,12 @@ async fn execute(
         Read::Installed(plan) => return plan.send(&http, &base, &doc).await,
         Read::Export {
             history,
-            data_false,
+            data_only,
         } => {
             if !doc["intrinsics"]["export"]["history"].is_boolean() || *history == Some(true) {
                 return Err("current export only".into());
             }
-            return transfer::export(&http, &base, history.is_some(), *data_false, &doc, fields)
+            return transfer::export(&http, &base, history.is_some(), *data_only, &doc, fields)
                 .await;
         }
         Read::Follow(checkpoint, sink) => {

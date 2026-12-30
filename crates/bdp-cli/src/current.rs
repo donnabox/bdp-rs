@@ -19,7 +19,7 @@ use std::io::{stdout, IsTerminal};
 #[derive(Parser)]
 #[command(name = "bdp")]
 enum Command {
-    /// Write the current backup to stdout as JSON Lines.
+    /// Write a current backup to stdout as JSON Lines.
     Export {
         #[arg(long, num_args=0..=1, require_equals=true, default_missing_value="true")]
         /// Only --history=false is supported here.
@@ -29,9 +29,11 @@ enum Command {
         #[arg(long, num_args=0..=1, require_equals=true, default_missing_value="true")]
         data_only: Option<bool>,
     },
-    /// Submit one complete current backup, preserving its original bytes.
+    /// Submit a whole or data-only current file unchanged. Data-only files require
+    /// matching packages. Ad hoc types keep their names subject to destination admission.
     Import {
-        #[arg(long)]
+        /// Read stdin when omitted or set to -.
+        #[arg(long, default_value = "-")]
         file: std::path::PathBuf,
         #[arg(long, value_parser=["fail", "skip", "replace"])]
         conflict: Option<String>,
@@ -246,7 +248,7 @@ fn help_notes(name: &str, core: bool, selected: Option<&bdp_protocol::rc811::ope
             }
         }
         "export" => println!(
-            "\nThis client reads whole current backups only. --data-only=true and --history=true are unavailable."
+            "\nData-only export requires a matching service offer. Historical export is unavailable."
         ),
         _ => {}
     }
@@ -345,17 +347,16 @@ pub(super) async fn run(
                         Refusal("--history and --data-only cannot both be true".into()).into(),
                     );
                 }
-                // No reader for data-export-begin. Never request a whole file instead.
-                return Err(
-                    Refusal("--data-only transfer unavailable in this client".into()).into(),
-                );
+                if !selected.data_only_offered() {
+                    return Err(Refusal("data-only export unavailable".into()).into());
+                }
             }
             if history == Some(true) || !matches!(supplied, None | Some("jsonl")) {
                 return Err(Refusal("expected current JSONL export".into()).into());
             }
             let plan = Backup::Export {
                 explicit: history.is_some(),
-                data_false: data_only == Some(false),
+                data_only,
             };
             emit(
                 selected.backup(plan).await.map_err(anyhow::Error::msg)?,
@@ -380,6 +381,9 @@ pub(super) async fn run(
                 std::fs::read(file)?
             };
             let upload = Upload::new(bytes, conflict, dry_run).map_err(anyhow::Error::msg)?;
+            if upload.data_only() && !selected.data_only_offered() {
+                return Err(Refusal("data-only import unavailable".into()).into());
+            }
             emit(
                 selected
                     .backup(Backup::Import(upload))

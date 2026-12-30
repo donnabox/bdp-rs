@@ -21,6 +21,16 @@ fn malformed() -> HttpResponse {
 /// This does not authorize or validate the proposed resource states.
 /// Source revisions do not distinguish duplicate IDs in a current file.
 pub fn current_lines(body: &[u8]) -> Result<Vec<&[u8]>, HttpResponse> {
+    Ok(frame(body, false)?.records)
+}
+
+struct Frame<'a> {
+    begin: Value,
+    records: Vec<&'a [u8]>,
+}
+
+fn frame(body: &[u8], allow_data: bool) -> Result<Frame<'_>, HttpResponse> {
+    static DATA: OnceLock<jsonschema::Validator> = OnceLock::new();
     static BEGIN: OnceLock<jsonschema::Validator> = OnceLock::new();
     static END: OnceLock<jsonschema::Validator> = OnceLock::new();
     let mut lines = body
@@ -34,7 +44,8 @@ pub fn current_lines(body: &[u8]) -> Result<Vec<&[u8]>, HttpResponse> {
         serde_json::from_slice(line).map_err(|_| malformed())
     };
     let begin = parse(lines.next().ok_or_else(malformed)?)?;
-    if begin["kind"] == "data-export-begin" {
+    let data = begin["kind"] == "data-export-begin";
+    if data && !allow_data {
         return Err(refusal(
             501,
             "capability-not-supported",
@@ -43,9 +54,12 @@ pub fn current_lines(body: &[u8]) -> Result<Vec<&[u8]>, HttpResponse> {
         ));
     }
     let end = parse(lines.next_back().ok_or_else(malformed)?)?;
-    if !BEGIN
-        .get_or_init(|| compile("ExportBegin"))
-        .is_valid(&begin)
+    let schema = if data {
+        DATA.get_or_init(|| compile("DataExportBegin"))
+    } else {
+        BEGIN.get_or_init(|| compile("ExportBegin"))
+    };
+    if !schema.is_valid(&begin)
         || !END.get_or_init(|| compile("ExportEnd")).is_valid(&end)
         || begin.get("changeEpoch").is_some() != begin.get("changeOrdinal").is_some()
     {
@@ -59,6 +73,7 @@ pub fn current_lines(body: &[u8]) -> Result<Vec<&[u8]>, HttpResponse> {
             None,
         ));
     }
+    let mut authorities = Vec::new();
     let mut positions = HashMap::new();
     let mut records = Vec::new();
     for line in lines {
@@ -67,6 +82,11 @@ pub fn current_lines(body: &[u8]) -> Result<Vec<&[u8]>, HttpResponse> {
             return Err(malformed());
         }
         let id = value["id"]["id"].as_str().ok_or_else(malformed)?;
+        if data {
+            if let Some(authority) = value.get("authority") {
+                authorities.push(authority.as_str().ok_or_else(malformed)?.to_owned());
+            }
+        }
         let n = records.len() + 1;
         if let Some(first) = positions.insert(id.to_owned(), n) {
             return Err(refusal(
@@ -83,7 +103,41 @@ pub fn current_lines(body: &[u8]) -> Result<Vec<&[u8]>, HttpResponse> {
     if end["count"].as_u64() != Some(records.len() as u64) {
         return Err(malformed());
     }
-    Ok(records)
+    if data {
+        let mut requirements = HashMap::new();
+        for item in begin["requirements"].as_array().ok_or_else(malformed)? {
+            let key = item["authority"].as_str().ok_or_else(malformed)?;
+            if requirements.insert(key, &item["imports"]).is_some() {
+                return Err(malformed());
+            }
+        }
+        // Verify the manifest graph, not trust in the declared installations.
+        // Only the two services can verify actual lineage and document digests.
+        let mut seen = std::collections::HashSet::new();
+        while let Some(authority) = authorities.pop() {
+            if seen.insert(authority.clone()) {
+                let imports = requirements.get(authority.as_str()).ok_or_else(malformed)?;
+                for dependency in imports.as_object().ok_or_else(malformed)?.values() {
+                    authorities.push(dependency.as_str().ok_or_else(malformed)?.to_owned());
+                }
+            }
+        }
+        if seen.len() != requirements.len() {
+            return Err(malformed());
+        }
+    }
+    Ok(Frame { begin, records })
+}
+
+pub(super) fn data_fits(offer: &Value, packages: usize, records: usize, bytes: usize) -> bool {
+    if offer["dataOnly"] != true {
+        return false;
+    }
+    let Some(limits) = offer.get("dataOnlyLimits") else { return true };
+    static LIMITS: OnceLock<jsonschema::Validator> = OnceLock::new();
+    LIMITS.get_or_init(|| compile("DataOnlyLimits")).is_valid(limits)
+        && [("maxPackages", packages), ("maxRecords", records), ("maxBytes", bytes)]
+            .into_iter().all(|(key, size)| limits.get(key).is_none_or(|v| v.as_u64().is_some_and(|max| max >= size as u64)))
 }
 
 // A complete single-response file cannot also have a successor. Keep
@@ -183,7 +237,7 @@ pub(super) async fn export(
     http: &reqwest::Client,
     base: &url::Url,
     explicit: bool,
-    data_false: bool,
+    data_only: Option<bool>,
     caps: &Value,
     fields: reqwest::header::HeaderMap,
 ) -> Result<super::Answer, String> {
@@ -191,8 +245,12 @@ pub(super) async fn export(
     if explicit {
         url.query_pairs_mut().append_pair("history", "false");
     }
-    if data_false {
-        url.query_pairs_mut().append_pair("dataOnly", "false");
+    let offer = &caps["intrinsics"]["export"];
+    if let Some(data) = data_only {
+        if data && !data_fits(offer, 0, 0, 0) {
+            return Err("data-only export unavailable".into());
+        }
+        url.query_pairs_mut().append_pair("dataOnly", if data { "true" } else { "false" });
     }
     let res = http
         .get(url)
@@ -213,9 +271,13 @@ pub(super) async fn export(
         }
     }
     let bytes = res.bytes().await.map_err(|e| e.to_string())?.to_vec();
-    let records = current_lines(&bytes).map_err(|_| "invalid current backup")?;
-    let begin: Value = serde_json::from_slice(bytes.split(|b| *b == b'\n').next().unwrap())
-        .map_err(|e| e.to_string())?;
+    let Frame { begin, records } = frame(&bytes, true).map_err(|_| "invalid current backup")?;
+    let requirements = begin["requirements"].as_array();
+    if requirements.is_some() != data_only.unwrap_or(false)
+        || requirements.is_some_and(|items| !data_fits(offer, items.len(), records.len(), bytes.len()))
+    {
+        return Err("wrong export mode or file exceeds advertised limits".into());
+    }
     if begin["scope"] != base.as_str()
         || caps["intrinsics"]["changes"].is_object() != begin.get("changeEpoch").is_some()
         || begin
@@ -237,6 +299,7 @@ pub(super) async fn export(
         if !RESOURCE.get_or_init(|| compile("Resource")).is_valid(&row)
             || !super::local_identity(base, id)
             || super::id_path(id["id"].as_str().ok_or("missing backup ID")?).is_err()
+            || row.get("storageClass").is_some_and(|v| v != "durable")
             || !valid_revision
             || row["body"].is_null()
             || row["retired"] == true
@@ -256,10 +319,13 @@ pub(super) async fn export(
 /// Parse a complete, current-only import for the bounded local value
 /// profile. Never convert a source-qualified external ID into a local one.
 pub fn resources(data: &[u8]) -> Result<Vec<Value>, HttpResponse> {
+    Ok(decode(data, false)?.0)
+}
+
+pub(super) fn decode(data: &[u8], allow_data: bool) -> Result<(Vec<Value>, Option<usize>), HttpResponse> {
     static RESOURCE: OnceLock<jsonschema::Validator> = OnceLock::new();
-    let records = current_lines(data)?;
-    let opening: Value = serde_json::from_slice(data.split(|b| *b == b'\n').next().unwrap())
-        .map_err(|_| malformed())?;
+    let Frame { begin: opening, records } = frame(data, allow_data)?;
+    let packages = opening["requirements"].as_array().map(Vec::len);
     let invalid = || refusal(400, "invalid-parameter", "Invalid current record", None);
     let source = opening["scope"].as_str().ok_or_else(invalid)?;
     let base = url::Url::parse(source).map_err(|_| invalid())?;
@@ -271,7 +337,7 @@ pub fn resources(data: &[u8]) -> Result<Vec<Value>, HttpResponse> {
     {
         return Err(invalid());
     }
-    records
+    let rows = records
         .into_iter()
         .map(|line| {
             super::request::exact_numbers("resource", line).map_err(|_| invalid())?;
@@ -289,7 +355,8 @@ pub fn resources(data: &[u8]) -> Result<Vec<Value>, HttpResponse> {
             }
             Ok(row)
         })
-        .collect()
+        .collect::<Result<Vec<_>, HttpResponse>>()?;
+    Ok((rows, packages))
 }
 
 /// Equality for values already admitted by the local numeric profile.
@@ -382,7 +449,7 @@ mod tests {
 
 /// Installed Core backup members use the intrinsic endpoints and never Call.
 pub enum Backup {
-    Export { explicit: bool, data_false: bool },
+    Export { explicit: bool, data_only: Option<bool> },
     Import(super::upload::Upload),
 }
 
@@ -420,8 +487,8 @@ impl Backup {
         match self {
             Self::Export {
                 explicit,
-                data_false,
-            } => export(http, base, *explicit, *data_false, caps, fields).await,
+                data_only,
+            } => export(http, base, *explicit, *data_only, caps, fields).await,
             Self::Import(file) => file.send(http, base, caps, fields).await,
         }
     }
