@@ -96,6 +96,21 @@ jobs:
           python3 conformance/v3/client/product_ci.py \
             --executable "$GITHUB_WORKSPACE/target/debug/bdp" \
             --output "$RUNNER_TEMP/evidence/cli"
+      - name: Check out the pinned CLI stress suite
+        if: matrix.job == 'client'
+        uses: actions/checkout@v4
+        with:
+          repository: gastownhall/bdp
+          ref: 9af6d0f3401aaebd2665357107cd6aed889e918d
+          persist-credentials: false
+          path: cli-stress
+      - name: Require CLI stress cases on the same executable
+        if: matrix.job == 'client'
+        run: |
+          source "$RUNNER_TEMP/cli-env/bin/activate"
+          python scripts/check-cli-stress.py --suite cli-stress \
+            --executable "$GITHUB_WORKSPACE/target/debug/bdp" \
+            --output "$RUNNER_TEMP/evidence/cli-stress"
       - name: Fetch pinned public RC8.1.2 document sources
         if: matrix.job == 'pg'
         uses: actions/checkout@v4
