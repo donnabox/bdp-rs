@@ -842,12 +842,13 @@ async fn execute(
             }
             Value::Array(rows)
         } else {
-            if media == ReadMedia::Page && !crate::server::operation::unique_names(&answer.bytes) {
-                return Err("ambiguous List page".into());
+            if !crate::server::operation::unique_names(&answer.bytes) {
+                return Err("ambiguous resource response".into());
             }
             answer.json()?
         };
-        let valid = |v: &Value| whole(&base, &doc, v);
+        let versioned = doc["scope"]["revisionModel"] == "versioned";
+        let valid = |v: &Value| whole(&base, &doc, v) && settlement::read_shape(v, versioned);
         if let Read::Show { id, revision } = read {
             if !valid(&value)
                 || value["id"]["id"] != id
@@ -859,15 +860,14 @@ async fn execute(
                 return Err("wrong Show resource".into());
             }
         } else {
-            let items = if page {
-                if let Some(link) = value.get("next") {
-                    continuation(&base, link.as_str().ok_or("invalid next")?)?;
-                }
-                &value["items"]
+            let rows = if page {
+                index::page_rows(&value, &base, &doc)?.0
             } else {
-                &value
+                value
+                    .as_array()
+                    .ok_or("expected a resource array")?
+                    .as_slice()
             };
-            let rows = items.as_array().ok_or("expected a resource array")?;
             let hide_system = matches!(
                 read,
                 Read::List {
@@ -902,13 +902,6 @@ async fn execute(
                 if page_size.is_some_and(|n| count > u64::from(n.get())) {
                     return Err("List exceeded requested page size".into());
                 }
-            }
-            if page
-                && doc["pages"]["maxPageSize"]
-                    .as_u64()
-                    .is_some_and(|n| count > n)
-            {
-                return Err("page exceeded advertised maximum".into());
             }
         }
     }
