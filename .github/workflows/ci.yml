@@ -229,6 +229,7 @@ jobs:
           unset BDP_PG
           export PATH="$(pg_config --bindir):$PATH"
           python3 -B scripts/check-authn.py --postgres
+          python3 -B scripts/check-remotes-postgres.py
       # Every live crate's own tests, incl. the default (Direct, inmem+postgres) conformance runner.
       # full-grid is a feature, so it is NOT enabled here — that is the conformance-grid job's job.
       - name: test (live crates = default-members)
