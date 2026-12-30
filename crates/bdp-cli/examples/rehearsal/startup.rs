@@ -21,7 +21,7 @@ pub(super) async fn serve(
         "/v-bdp/" | "/v-bdp" => "/v-bdp",
         _ => anyhow::bail!("expected / or /v-bdp/"),
     };
-    anyhow::ensure!(scope == "rust:pg", "expected --scope rust:pg");
+    anyhow::ensure!(scope == "rust:pg", "expected --remote rust:pg");
     let socket = std::env::var("BDP_PG_SOCKET")?;
     anyhow::ensure!(
         socket.starts_with('/')

@@ -31,7 +31,7 @@ fn bare(name: &str) -> bool {
 pub(crate) fn reserved(cmd: &clap::Command, name: &str) -> bool {
     matches!(
         name,
-        "help" | "version" | "output-mode" | "rc811" | "actor" | "actor-id" | "provenance" | "principal" | "select" | "requested-id" | "id-root"
+        "help" | "version" | "scope" | "store" | "output-mode" | "rc811" | "actor" | "actor-id" | "provenance" | "principal" | "select" | "requested-id" | "id-root"
     ) || Cli::command()
         .get_arguments()
         .chain(cmd.get_arguments())
@@ -45,7 +45,6 @@ struct Scan<'a> {
     flags: Vec<(usize, &'a str, Option<&'a str>)>,
     first: usize,
     scope: Option<String>,
-    store: Option<String>,
     explicit: Option<(usize, usize)>,
     help: bool,
 }
@@ -65,7 +64,6 @@ fn scan_command<'a>(
         flags: vec![],
         first: 0,
         scope: None,
-        store: None,
         explicit: None,
         help: false,
     };
@@ -87,18 +85,15 @@ fn scan_command<'a>(
                 .map_or((opt, None), |(k, v)| (k, Some(v)));
             if matches!(
                 key,
-                "scope" | "store" | "actor" | "actor-id" | "provenance" | "principal" | "output-format" | "request-metadata"
+                "remote" | "actor" | "actor-id" | "provenance" | "principal" | "output-format" | "request-metadata"
             ) {
                 let value = match v {
                     Some(x) => x,
                     None => it.next()?.1.to_str().filter(|x| !x.starts_with('-'))?,
                 };
                 match key {
-                    "scope" => {
+                    "remote" => {
                         scan.scope = Some(value.into());
-                    }
-                    "store" => {
-                        scan.store = Some(value.into());
                     }
                     "request-metadata" => {
                         scan.explicit = Some((i, i + if v.is_some() { 1 } else { 2 }))
@@ -175,7 +170,7 @@ fn bind(args: &[OsString], scan: &Scan<'_>, caps: &Value) -> Result<(Vec<OsStrin
     let mut hints = table(caps);
     let resolved = scan_command(args, Some(&hints))
         .ok_or_else(|| Refusal("expected an application command after service options".into()))?;
-    if resolved.scope != scan.scope || resolved.store != scan.store {
+    if resolved.scope != scan.scope {
         return Err(Refusal("ambiguous target".into()).into());
     }
     let scan = &resolved;
@@ -270,7 +265,7 @@ pub(super) async fn start(args: Vec<OsString>) -> Result<()> {
     let Some(scan) = scan(&args) else {
         return run(args).await;
     };
-    let Some(base) = resolve_target(&scan.scope, &scan.store)?
+    let Some(base) = resolve_target(&scan.scope)?
         .as_deref()
         .and_then(discovery::remote_url)
     else {
@@ -311,7 +306,7 @@ mod tests {
     }
     #[test]
     fn eligible_long_names_only() {
-        let caps = json!({"requestMetadata":[hint("a","requested-by"),hint("b","scope"),
+        let caps = json!({"requestMetadata":[hint("a","requested-by"),hint("b","scope"),hint("x","store"),hint("y","remote"),
             hint("c","output-format"),hint("d","limit"),hint("e","limit"),
             hint("f","_bad"),hint("g","badName"),hint("h","cursor"),
             hint("i","after"),hint("j","one-2"),hint("z","actor")],
@@ -377,7 +372,7 @@ mod tests {
             &["--requested-by", "show", "core", "serve"],
             &["--requested-by", "scope"],
             &["--requested-by", "list", "connect"],
-            &["scope", "--requested-by", "--scope", "http://localhost/"],
+            &["scope", "--requested-by", "--remote", "http://localhost/"],
         ] {
             let raw = args(words);
             assert!(

@@ -30,7 +30,7 @@ def stop(proc):
 
 def main():
     os.umask(0o077)
-    os.environ.pop("BDP_SCOPE", None)
+    os.environ.pop("BDP_REMOTE", None)
     os.environ.setdefault("BDP_RC6", "1")
     os.environ["PATH"] = f"{bin_dir}:/opt/homebrew/opt/postgresql@17/bin:" + os.environ["PATH"]
     for package, args in [("bdp-cli", []), ("bdp-sync", ["--example", "postgres", "--example", "sync"])]:
@@ -69,7 +69,7 @@ def main():
                 sys.exit("Service startup failed. " + line)
             return proc, match[0], match[1]
 
-        md, markdown, mp = service(["bdp", "--scope", f"rust:issues:{files}", "serve",
+        md, markdown, mp = service(["bdp", "serve", "--store", f"rust:issues:{files}",
                                      "--bind", "127.0.0.1:0"], "stderr")
         pg, postgres, pp = service([examples / "postgres", socket] + (["--init"] if first else []), "stdout")
 
@@ -102,7 +102,7 @@ First pass  {writes} writes. Sync runs every 2 seconds. Edit one side at a time.
   bdp count --where "$ISSUE_QUERY"
   bdp show 1
   bdp update 1 --body '{{"kind":"merge","value":{{"status":"closed"}}}}'
-  bdp --scope "$MD_ISSUES" list --where "$ISSUE_FILTER"
+  bdp --remote "$MD_ISSUES" list --where "$ISSUE_FILTER"
 
 Unfiltered list and count include system resources.
 Use the ID returned by create. Close paired issues to sync their status.

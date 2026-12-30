@@ -96,7 +96,7 @@ In another terminal in this checkout, define a helper for this endpoint.
 It leaves your default connection alone.
 
 ```sh
-repo_bdp() { target/debug/bdp --scope http://127.0.0.1:47352 "$@"; }
+repo_bdp() { target/debug/bdp --remote http://127.0.0.1:47352 "$@"; }
 repo_bdp github --help
 repo_bdp github issue list --state open --limit 5
 repo_bdp github issue show 997

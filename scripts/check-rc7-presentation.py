@@ -24,7 +24,7 @@ def server(flags, empty=False, public=None):
     env = {"PATH": os.environ["PATH"]}
     if empty:
         env["BDP_RC6_FIXTURE"] = "empty"
-    proc = subprocess.Popen([binary, "--scope", "rust:inmem:demo", "serve", "--bind", host,
+    proc = subprocess.Popen([binary, "serve", "--store", "rust:inmem:demo", "--bind", host,
                              "--base-url", public or base, *flags], stderr=subprocess.PIPE, env=env)
     try:
         line = proc.stderr.readline()
@@ -52,7 +52,7 @@ def server(flags, empty=False, public=None):
             return body, response.getheader("ETag")
 
         def cli(*args):
-            p = subprocess.run([binary, "--scope", base, *args], capture_output=True, env=env, timeout=12)
+            p = subprocess.run([binary, "--remote", base, *args], capture_output=True, env=env, timeout=12)
             assert p.returncode == 0, (args, p.stderr[:400])
             return p.stdout
 
@@ -212,7 +212,7 @@ with HTTPServer(("127.0.0.1", 0), BaseHTTPRequestHandler) as proxy:
                     (["core", "show", "sys/packages/core/show", "--output-format", "json"], J)]:
                 seen.clear()
                 context.clear()
-                subprocess.run([binary, "--scope", public, *argv],
+                subprocess.run([binary, "--remote", public, *argv],
                                stdout=subprocess.DEVNULL, check=True, timeout=12)
                 if argv[0] in ("types", "operations"):
                     assert seen == [("/", [J]), ("/sys/capabilities", [J]), ("/-/" + argv[0], [expected])], seen

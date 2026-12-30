@@ -35,7 +35,7 @@ diffed against is in [`induced-v0/`](induced-v0/README.md).
 
 | Phase | Work | Done when |
 |---|---|---|
-| P0 Harness | One script starts the stack: temp `bd init`, then `bd serve`, then `bdp serve --scope rust:v0:…` | Humans and every end-to-end test use it |
+| P0 Harness | One script starts the stack: temp `bd init`, then `bd serve`, then `bdp serve --store rust:v0:…` | Humans and every end-to-end test use it |
 | P1 bdp `call` plumbing | 02, 03, tested first with a test-only echo scope | `bdp call` round-trips without v0 |
 | P2 `rust:v0` | 01: generator and table, argument and outcome translation | `bdp call v0/getIssue` returns the issue |
 | P3 bd dispatcher | 04, 05 | Hello world: `bd show`, then `bd create`, over bdp |
@@ -76,7 +76,7 @@ cd service
 bd init --prefix xx --server
 bd create "Hello, world" --id xx-foo
 bd serve --addr 127.0.0.1:54321
-bdp --scope rust:v0:http://127.0.0.1:54321 serve --bind 127.0.0.1:12345
+bdp serve --store rust:v0:http://127.0.0.1:54321 --bind 127.0.0.1:12345
 
 # CLIENT SIDE: bdp CLI (01, 02, 03)
 cd ../client

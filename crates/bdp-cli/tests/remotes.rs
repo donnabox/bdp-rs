@@ -92,7 +92,7 @@ fn named_child_help_list_and_ordered_reads() {
 }
 
 #[test]
-fn activation_requires_a_personal_entry_or_explicit_scope() {
+fn activation_requires_a_personal_entry_or_explicit_remote() {
     let h = Home::new();
     let marker = h.0.join("invoked");
     let endpoint = format!("pipe:/usr/bin/touch '{}'", marker.display());
@@ -100,10 +100,13 @@ fn activation_requires_a_personal_entry_or_explicit_scope() {
     h.run(&["remote", "rename", "local", "ext"]);
     h.run(&["remote", "default", "ext"]);
     h.run(&["remote", "list"]);
-    for key in ["BDP_REMOTE", "BDP_SCOPE"] {
-        let out = h.cli().env(key, &endpoint).arg("service").output().unwrap();
-        assert!(!out.status.success());
-    }
+    let out = h
+        .cli()
+        .env("BDP_REMOTE", &endpoint)
+        .arg("service")
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
     assert!(!h
         .cli()
         .args(["remote", "remove", "ext"])
@@ -140,7 +143,7 @@ fn local_aliases_share_storage_without_sending_the_launch_spec() {
     std::fs::create_dir(&root).unwrap();
     for (alias, scheme, mode) in [("ext", "pipe", ""), ("pipe", "stdio", "--stdio")] {
         let endpoint = format!(
-            "{scheme}:'{BIN}' --scope 'rust:fs:{}' serve --rc7 {mode}",
+            "{scheme}:'{BIN}' serve --store 'rust:fs:{}' --rc7 {mode}",
             root.display()
         );
         h.run(&["remote", "add", alias, &endpoint]);
@@ -480,7 +483,7 @@ fn qualified_writes_are_single_target_and_ignore_ambient_selection() {
             "add",
             name,
             &format!(
-                "pipe:'{BIN}' --scope 'rust:fs:{}' serve --rc7",
+                "pipe:'{BIN}' serve --store 'rust:fs:{}' --rc7",
                 dir.display()
             ),
         ]);
@@ -526,7 +529,7 @@ fn qualified_writes_are_single_target_and_ignore_ambient_selection() {
             "--body",
             body,
         ],
-        &["--scope", "rust:inmem:", "delete", target],
+        &["-R", "rust:inmem:", "delete", target],
     ] {
         assert!(
             !h.cli().args(args).output().unwrap().status.success(),
@@ -799,11 +802,7 @@ fn server_uses_only_local_backend_settings() {
     // Binding to an occupied local port proves admission reached the listener
     // without needing a long-running child or relying on a startup timeout.
     let addr = trap.local_addr().unwrap().to_string();
-    for args in [
-        vec!["serve"],
-        vec!["--scope", "rust:inmem:", "serve"],
-        vec!["serve", "--store", "inmem:"],
-    ] {
+    for args in [vec!["serve"], vec!["serve", "--store", "inmem:"]] {
         let mut full = args;
         full.extend(["--bind", &addr, "--base-url", &url]);
         let o = run(&full);
@@ -817,7 +816,7 @@ fn server_uses_only_local_backend_settings() {
         vec!["-R", "Work", "serve"],
         vec!["serve", "--store", "rust:remote:localhost"],
         vec!["serve", "--scope", &url],
-        vec!["scope"],
+        vec!["--scope", "rust:inmem:", "serve"],
         vec!["--scope", &url, "scope", "--remote", "Work"],
     ] {
         let o = run(&args);
@@ -831,42 +830,51 @@ fn server_uses_only_local_backend_settings() {
 }
 
 #[test]
-fn cross_family_selectors_stop_before_dispatch_and_same_family_flags_win() {
+fn retired_selectors_never_choose_a_destination() {
     let home = Home::new();
     let trap = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     trap.set_nonblocking(true).unwrap();
     let url = format!("http://{}/", trap.local_addr().unwrap());
-    let run = |key: &str, value: &str, args: &[&str]| {
-        home.cli().env(key, value).args(args).output().unwrap()
-    };
-    for (key, value, args) in [
-        (
-            "BDP_SCOPE",
-            "rust:inmem:",
-            vec!["-R", "rust:inmem:", "core", "list"],
-        ),
-        (
-            "BDP_REMOTE",
-            "missing",
-            vec!["--scope", "rust:inmem:", "core", "list"],
-        ),
-        ("BDP_SCOPE", "rust:inmem:", vec!["scope", "--remote", &url]),
-        ("BDP_REMOTE", "missing", vec!["scope", "--scope", &url]),
-    ] {
-        let o = run(key, value, &args);
-        assert_eq!(o.status.code(), Some(1), "{args:?} {o:?}");
-        assert!(o.stdout.is_empty());
-        let err = String::from_utf8(o.stderr).unwrap();
-        assert!(err.contains("cannot mix") && !err.contains(value) && !err.contains(&url));
+    for flag in ["--scope", "--store"] {
+        let inline = format!("{flag}={url}");
+        for args in [
+            vec![flag, &url, "scope"],
+            vec!["scope", &inline],
+            vec![flag, "rust:inmem:", "serve"],
+        ] {
+            let o = home
+                .cli()
+                .env("BDP_REMOTE", &url)
+                .args(&args)
+                .output()
+                .unwrap();
+            assert_eq!(o.status.code(), Some(1), "{args:?} {o:?}");
+            assert!(o.stdout.is_empty());
+            assert!(!String::from_utf8_lossy(&o.stderr).contains(&url));
+        }
     }
-    for selector in ["-R", "--remote", "--scope"] {
-        let key = if selector == "--scope" {
-            "BDP_SCOPE"
-        } else {
-            "BDP_REMOTE"
-        };
-        let o = run(key, &url, &[selector, "rust:inmem:", "core", "list"]);
-        assert!(o.status.success(), "{o:?}");
+    let o = home
+        .cli()
+        .env("BDP_SCOPE", "rust:inmem:")
+        .env_remove("BDP_REMOTE")
+        .args(["core", "list"])
+        .output()
+        .unwrap();
+    assert!(!o.status.success(), "{o:?}");
+    for args in [
+        vec!["-R", "rust:inmem:", "core", "list"],
+        vec!["core", "list", "--remote=rust:inmem:"],
+        vec!["core", "list"],
+    ] {
+        let env = if args.len() == 2 { "rust:inmem:" } else { &url };
+        let o = home
+            .cli()
+            .env("BDP_SCOPE", &url)
+            .env("BDP_REMOTE", env)
+            .args(&args)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{args:?} {o:?}");
     }
     assert_eq!(
         trap.accept().unwrap_err().kind(),

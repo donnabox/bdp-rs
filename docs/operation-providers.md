@@ -11,9 +11,9 @@ cargo build --locked -p bdp-cli -p bdp-trackers --bin bdp --example tracker
 Choose one endpoint. Use a disposable directory or database for experiments. The PostgreSQL connection string uses libpq key/value syntax. The GitHub repository example reads public issues and pull requests.
 
 ```sh
-target/debug/bdp --scope "rust:fs:$(mktemp -d)/store" serve --rc6 --operations --bind 127.0.0.1:47401
-target/debug/bdp --scope "rust:issues:$(mktemp -d)" serve --rc6 --operations --bind 127.0.0.1:47402
-target/debug/bdp --scope "rust:pg:${BDP_PG:?set a disposable PostgreSQL DSN}" serve --rc6 --operations --bind 127.0.0.1:47403
+target/debug/bdp serve --store "rust:fs:$(mktemp -d)/store" --rc6 --operations --bind 127.0.0.1:47401
+target/debug/bdp serve --store "rust:issues:$(mktemp -d)" --rc6 --operations --bind 127.0.0.1:47402
+target/debug/bdp serve --store "rust:pg:${BDP_PG:?set a disposable PostgreSQL DSN}" --rc6 --operations --bind 127.0.0.1:47403
 BDP_OPERATIONS=1 target/debug/examples/tracker github gastownhall/bdp 47404
 ```
 
@@ -21,9 +21,9 @@ In another terminal, set the URL to the chosen port. The client discovers the co
 
 ```sh
 url=http://127.0.0.1:47401
-target/debug/bdp --scope "$url" operation --help
-target/debug/bdp --scope "$url" operation eval --expr '{"kind":"literal","value":3}' --json
-target/debug/bdp --scope "$url" operation map \
+target/debug/bdp --remote "$url" operation --help
+target/debug/bdp --remote "$url" operation eval --expr '{"kind":"literal","value":3}' --json
+target/debug/bdp --remote "$url" operation map \
   --items '{"kind":"call","op":{"id":"sys/packages/core/list"},"arguments":{}}' \
   --apply '{"kind":"block","body":{"steps":[],"result":{"kind":"bindingRef","name":"item","path":["id","id"]}}}' --json
 ```

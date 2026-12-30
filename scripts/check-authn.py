@@ -434,7 +434,7 @@ def postgres(root):
         secret = root/'secret'
         secret.write_text(token)
         scope = f'rust:pg:host={root} dbname=postgres user={os.environ["USER"]}'
-        server = subprocess.Popen([BDP, '--store', scope, 'serve', '--rc7', '--bind', '127.0.0.1:0',
+        server = subprocess.Popen([BDP, 'serve', '--store', scope, '--rc7', '--bind', '127.0.0.1:0',
                                    '--bearer-file', secret], env={'BDP_HOME':str(root/'server-home')}, stderr=subprocess.PIPE)
         try:
             line = server.stderr.readline().decode()

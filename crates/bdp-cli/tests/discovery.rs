@@ -24,9 +24,9 @@ fn problem(status: u16) -> String {
 
 fn run(home: &Path, args: &[&str], scope: Option<&str>) -> Output {
     let mut c = Command::new(env!("CARGO_BIN_EXE_bdp"));
-    c.env("BDP_HOME", home).env_remove("BDP_SCOPE").env_remove("BDP_REMOTE");
+    c.env("BDP_HOME", home).env_remove("BDP_REMOTE");
     if let Some(s) = scope {
-        c.env("BDP_SCOPE", s);
+        c.env("BDP_REMOTE", s);
     }
     c.args(args).output().unwrap()
 }
@@ -426,7 +426,7 @@ async fn ordinary_discovery() {
                 other,
             ),
             (
-                vec!["--scope", &base, "scope", "--output-format=json"],
+                vec!["--remote", &base, "scope", "--output-format=json"],
                 Some(alt.as_str()),
                 mount,
             ),
@@ -628,8 +628,8 @@ fn core_refuses_root_only_commands_before_local_io() {
 #[test]
 fn a_literal_after_the_separator_is_not_a_format_flag() {
     let home = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
-    for id in ["--output-mode", "--output-format=json"] {
-        let out = run(&home, &["--store", "inmem:", "show", "--", id], None);
+    for id in ["--output-mode", "--output-format=json", "--scope", "--store"] {
+        let out = run(&home, &["-R", "rust:inmem:", "show", "--", id], None);
         assert_eq!(out.status.code(), Some(4), "{out:?}");
         assert!(String::from_utf8_lossy(&out.stderr).contains(id));
     }

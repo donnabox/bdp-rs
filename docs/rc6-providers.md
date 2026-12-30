@@ -10,13 +10,13 @@ separately. The RC5.1 profile uses its own catalog.
 
 ```sh
 cargo build --locked -p bdp-cli
-target/debug/bdp --scope rust:inmem:demo serve --rc6 --bind 127.0.0.1:47128
+target/debug/bdp serve --store rust:inmem:demo --rc6 --bind 127.0.0.1:47128
 ```
 
 From another shell in this checkout, use an explicit URL to leave your current connection alone.
 
 ```sh
-bdp_demo() { target/debug/bdp --scope http://127.0.0.1:47128 "$@"; }
+bdp_demo() { target/debug/bdp --remote http://127.0.0.1:47128 "$@"; }
 bdp_demo reflect
 bdp_demo create --type note --body '{"title":"sample"}'
 bdp_demo list

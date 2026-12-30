@@ -18,7 +18,7 @@ No bdp scope implements `call`. `BdpScope::call` defaults to not-implemented
 ## Change
 
 1. Add a new crate `bdp-v0` containing `V0Scope: BdpScope`, opened by
-   `--scope rust:v0:<v0-base-url>`. Add a `"v0"` arm to `open_store` and the `Backend` enum
+   `--store rust:v0:<v0-base-url>`. Add a `"v0"` arm to `open_store` and the `Backend` enum
    (`crates/bdp-cli/src/main.rs:516-523`).
 2. **Translation table generated from bd's OpenAPI spec.** Vendor
    `internal/httpapi/spec/openapi.v0.yaml` from gascity/beads at a pinned commit (pin file +
@@ -68,7 +68,7 @@ that lowering.
 
 ## Acceptance
 
-- `bdp serve --scope rust:v0:http://127.0.0.1:54321 --bind 127.0.0.1:12345` starts against
+- `bdp serve --store rust:v0:http://127.0.0.1:54321 --bind 127.0.0.1:12345` starts against
   a vanilla `bd serve`.
 - Through 02 and 03, `bdp call v0/getIssue --arg id=<id>` returns the issue as
   `success.value`, identical to `GET /v0/beads/issues/<id>`.

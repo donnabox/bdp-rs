@@ -48,7 +48,7 @@ fn serve<S: BdpScope + Send + 'static>(scope: S) -> String {
 fn bdp(home: &PathBuf, args: &[String]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_bdp")).arg("--output-format=json")
         .env("BDP_HOME", home)
-        .env_remove("BDP_SCOPE")
+        .env_remove("BDP_REMOTE")
         .args(args)
         .output()
         .expect("running bdp")
@@ -88,7 +88,7 @@ fn check_corpus(name: &str, prefix: &[&str]) {
     let home = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("bdp-project-home-{name}-{}", std::process::id()));
     ok_json(&bdp(&home, &["connect".into(), url]), "connect");
     let run = |args: &[String]| Command::new(env!("CARGO_BIN_EXE_bdp"))
-        .env("BDP_HOME", &home).env_remove("BDP_SCOPE").env("BDP_DEFAULT_TYPE", "issue/task")
+        .env("BDP_HOME", &home).env_remove("BDP_REMOTE").env("BDP_DEFAULT_TYPE", "issue/task")
         .arg("--output-format=json").args(prefix).args(args).output().unwrap();
 
     let graph = home.join("graph.json");
@@ -247,7 +247,7 @@ fn reconnect_changes_projected_commands_and_dispatches_to_the_declared_address()
     assert!(help().contains("demo/lookup"));
     assert!(help().contains("demo/Item"));
     let listing = Command::new(env!("CARGO_BIN_EXE_bdp"))
-        .env("BDP_HOME", &home).env_remove("BDP_SCOPE").arg("reflect").output().unwrap();
+        .env("BDP_HOME", &home).env_remove("BDP_REMOTE").arg("reflect").output().unwrap();
     let text = String::from_utf8(listing.stdout).unwrap();
     assert!(text.lines().any(|s| s.starts_with("BeadType") && s.contains("demo/Item")));
     assert!(text.lines().any(|s| s.starts_with("Operation") && s.contains("demo/lookup")));
@@ -309,7 +309,7 @@ fn usage_exits_one_for_client_core_and_projected_commands() {
         "unknown", "list --unknown", "list --limit nope", "count extra",
         "core unknown", "core show", "core show a b", "core show --bad",
         "core revisions a --limit nope", "call", "pull --transport bogus",
-        "list --scope", "list --output-format invalid",
+        "list --remote", "list --output-format invalid",
     ] {
         let args: Vec<_> = line.split_whitespace().map(str::to_owned).collect();
         let out = bdp(&home, &args);

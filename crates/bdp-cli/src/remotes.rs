@@ -54,7 +54,7 @@ pub(super) fn endpoint(raw: &str) -> Result<String> {
         if raw.chars().any(char::is_control) {
             return Err(Refusal("invalid endpoint".into()).into());
         }
-        Destination::resolve(&Some(raw.into()), &None)?;
+        Destination::resolve(&Some(raw.into()))?;
         return Ok(raw.into());
     }
     let invalid = || {
@@ -340,9 +340,6 @@ impl Registry {
                 return Ok(Some(n));
             }
         }
-        if std::env::var("BDP_SCOPE").is_ok_and(|s| !s.trim().is_empty()) {
-            return Ok(None);
-        }
         match self.nearest()? {
             Some((_, Selection::Named(n))) => Ok(Some(n.to_owned())),
             Some((_, Selection::Anonymous(_))) => Ok(None),
@@ -427,35 +424,33 @@ impl Registry {
             None => match self.ambient()? {
                 Some(n) => n,
                 None => {
-                    if !std::env::var("BDP_SCOPE").is_ok_and(|s| !s.trim().is_empty()) {
-                        if let Some((_, Selection::Anonymous(c))) = self.nearest()? {
-                            if let Some(uri) = c.store.strip_prefix("remote:") {
-                                if self
-                                    .url_binding(uri)
-                                    .or_else(|| c.binding.clone())
-                                    .is_some_and(|b| b.signed_out)
-                                {
-                                    return Err(Refusal(
-                                        "signed out, run bdp remote login URL".into(),
-                                    )
-                                    .into());
-                                }
-                                let binding = self.url_binding(uri).or_else(|| c.binding.clone());
-                                let current = if binding.is_none() {
-                                    let info = discovery::public(uri).await?;
-                                    c.pins.check(&info.pins)?;
-                                    info.current
-                                } else {
-                                    c.pins.verify(uri).await?;
-                                    false
-                                };
-                                if let Some((_, pins)) = self.urls.get(uri) {
-                                    pins.check(&c.pins)?;
-                                }
-                                return Ok((Some(uri.into()), binding, current));
+                    if let Some((_, Selection::Anonymous(c))) = self.nearest()? {
+                        if let Some(uri) = c.store.strip_prefix("remote:") {
+                            if self
+                                .url_binding(uri)
+                                .or_else(|| c.binding.clone())
+                                .is_some_and(|b| b.signed_out)
+                            {
+                                return Err(Refusal(
+                                    "signed out, run bdp remote login URL".into(),
+                                )
+                                .into());
                             }
-                            return Ok((Some(c.store.clone()), None, false));
+                            let binding = self.url_binding(uri).or_else(|| c.binding.clone());
+                            let current = if binding.is_none() {
+                                let info = discovery::public(uri).await?;
+                                c.pins.check(&info.pins)?;
+                                info.current
+                            } else {
+                                c.pins.verify(uri).await?;
+                                false
+                            };
+                            if let Some((_, pins)) = self.urls.get(uri) {
+                                pins.check(&c.pins)?;
+                            }
+                            return Ok((Some(uri.into()), binding, current));
                         }
+                        return Ok((Some(c.store.clone()), None, false));
                     }
                     if let Some(t) = self.connection_target()? {
                         if let Some(binding) = t.binding {
@@ -499,9 +494,6 @@ impl Registry {
         self.urls.get(uri).map(|(b, _)| b.clone())
     }
     fn connection_target(&self) -> Result<Option<LoginTarget>> {
-        if std::env::var("BDP_SCOPE").is_ok_and(|s| !s.trim().is_empty()) {
-            return Ok(None);
-        }
         if let Some((_, Selection::Anonymous(c))) = self.nearest()? {
             return Ok(c.store.strip_prefix("remote:").map(|uri| LoginTarget {
                 name: None,
@@ -2007,7 +1999,6 @@ pub fn qualify(member: &Value, arguments: &mut serde_json::Map<String, Value>) -
 pub async fn mixed(
     words: &[String],
     scope: &Option<String>,
-    store: &Option<String>,
     named: Option<&str>,
     mode: OutputMode,
 ) -> Result<bool> {
@@ -2065,8 +2056,7 @@ pub async fn mixed(
     let registry = Registry::load()?;
     // A fully addressed read needs no implicit fallback. Explicit selectors
     // must still be validated, even when no operand uses their destination.
-    let (fallback, binding) = if store.is_none()
-        && scope.is_none()
+    let (fallback, binding) = if scope.is_none()
         && (named.is_some() || operands.iter().any(|(alias, _)| alias.is_none()))
     {
         registry.select(named).await?
@@ -2081,9 +2071,9 @@ pub async fn mixed(
             if verified.insert(n) {
                 registry.verify(n).await?;
             }
-            Destination::resolve(&Some(registry.lookup(n)?.into()), &None)?
+            Destination::resolve(&Some(registry.lookup(n)?.into()))?
         } else {
-            Destination::resolve(&fallback, store)?
+            Destination::resolve(&fallback)?
         };
         if !dest.target.starts_with("remote:") {
             return Err(Refusal("mixed show requires a service".into()).into());

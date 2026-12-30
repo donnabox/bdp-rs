@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # v0 bridge hello world (S7 harness).
-#   SERVICE: temp bd workspace -> bd serve (v0) -> bdp serve --scope rust:v0:<bd url>
+#   SERVICE: temp bd workspace -> bd serve (v0) -> bdp serve --store rust:v0:<bd url>
 #   CLIENT:  bdp call v0/getIssue; then bd connect --protocol v0 and bdp, bd show, bd create
 # Usage: hello-world.sh [BIN_DIR]   (BIN_DIR holds bd and bdp; default: this script's dir)
 set -euo pipefail
@@ -56,8 +56,8 @@ cd "$ROOT/service"
 PIDS+=($!)
 wait_listen "$!" "$V0_PORT" "$ROOT/bd-serve.log"
 
-step "SERVICE: bdp serve --scope rust:v0:http://127.0.0.1:$V0_PORT on :$BDP_PORT"
-"$BDP" --scope "rust:v0:http://127.0.0.1:$V0_PORT" serve --bind "127.0.0.1:$BDP_PORT" \
+step "SERVICE: bdp serve --store rust:v0:http://127.0.0.1:$V0_PORT on :$BDP_PORT"
+"$BDP" serve --store "rust:v0:http://127.0.0.1:$V0_PORT" --bind "127.0.0.1:$BDP_PORT" \
   > "$ROOT/bdp-serve.log" 2>&1 &
 PIDS+=($!)
 wait_listen "$!" "$BDP_PORT" "$ROOT/bdp-serve.log"
@@ -65,7 +65,7 @@ wait_listen "$!" "$BDP_PORT" "$ROOT/bdp-serve.log"
 cd "$ROOT/client"
 
 step "CLIENT (bdp): bdp call v0/getIssue --arg id=xx-foo"
-"$BDP" --scope "remote:127.0.0.1:$BDP_PORT" call v0/getIssue --arg id=xx-foo
+"$BDP" --remote "http://127.0.0.1:$BDP_PORT" call v0/getIssue --arg id=xx-foo
 
 step "CLIENT (bd over v0): bd connect, bd show xx-foo"
 "$BD" init --prefix yy --quiet </dev/null > "$ROOT/client-init.log" 2>&1 || true

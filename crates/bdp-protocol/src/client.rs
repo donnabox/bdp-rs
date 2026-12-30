@@ -414,7 +414,7 @@ impl RemoteScope {
 /// stripped because every request target in this file already begins with one.
 fn normalize_base(target: &str) -> Result<String, p::BdpError> {
     if ["pipe:", "stdio:", "uds:", "usp:"].iter().any(|scheme|target.starts_with(scheme)) {
-        return Err(p::BdpError::Backend("local transports require an explicit --scope".into()));
+        return Err(p::BdpError::Backend("local transports require an explicit --remote".into()));
     }
     let with_scheme = if target.contains("://") {
         target.to_string()

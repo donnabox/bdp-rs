@@ -55,7 +55,7 @@ def check(url, api):
             return json.load(response)
 
     def cli(*args, fails=False):
-        p = subprocess.run(["target/debug/bdp", "--scope", url, *args, "--json"],
+        p = subprocess.run(["target/debug/bdp", "--remote", url, *args, "--json"],
                            timeout=15, capture_output=True, text=True)
         assert bool(p.returncode) == fails, (args, p.stderr, p.stdout[:200])
         if not fails:
@@ -83,7 +83,7 @@ def check(url, api):
             assert "accept" in response.headers["Vary"].lower()
             markdown = response.read().decode()
             rendered = subprocess.check_output(
-                ["target/debug/bdp", "--scope", url, "show", key, "--output-format", "markdown"],
+                ["target/debug/bdp", "--remote", url, "show", key, "--output-format", "markdown"],
                 text=True, timeout=15)
             assert rendered.rstrip("\n") == markdown.rstrip("\n")
             _, front, text = markdown.split("---\n", 2)
@@ -105,10 +105,10 @@ def check(url, api):
         return [r["body"]["number"] for r in items]
     for kind in ["issue", "pr"]:
         # GitHub-specific list returns a page record. Only Core list is an array.
-        refused = subprocess.run(["target/debug/bdp", "--scope", url, "github", kind,
+        refused = subprocess.run(["target/debug/bdp", "--remote", url, "github", kind,
                                   "list", "--output-format=jsonl"], capture_output=True, timeout=15)
         assert refused.returncode != 0
-    lines = subprocess.check_output(["target/debug/bdp", "--scope", url, "list", "--output-format=jsonl"],
+    lines = subprocess.check_output(["target/debug/bdp", "--remote", url, "list", "--output-format=jsonl"],
                                     text=True, timeout=15)
     assert [r for r in map(json.loads, lines.splitlines()) if r["storageClass"] != "intrinsic"] == rows
     assert numbers("issue") == [1, 3]

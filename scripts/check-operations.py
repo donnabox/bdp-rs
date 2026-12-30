@@ -42,7 +42,7 @@ def launch(command, marker, **env):
 
 
 def local(scope, enabled=True):
-    return launch([binary, "--scope", scope, "serve", "--rc6", "--bind", "127.0.0.1:0",
+    return launch([binary, "serve", "--store", scope, "--rc6", "--bind", "127.0.0.1:0",
                    *(["--operations"] if enabled else [])], " on ")
 
 
@@ -82,7 +82,7 @@ def step(label, name, **values):
 
 
 def exercise(port, label):
-    cli = [binary, "--scope", f"http://127.0.0.1:{port}", "operation"]
+    cli = [binary, "--remote", f"http://127.0.0.1:{port}", "operation"]
     usage = subprocess.check_output([*cli, "--help"], text=True, timeout=20)
     for name in EXAMPLES:
         assert "operation " + name in usage

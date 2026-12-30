@@ -57,7 +57,7 @@ def exercise(server, mount):
         if argv == ["scope"] and exit_code == 0:
             expected = {"service": root[-1], "capabilities": caps[-1]}
         server.trace = []
-        result = subprocess.run([sys.argv[1], "--rc811", "--scope", base, *argv],
+        result = subprocess.run([sys.argv[1], "--rc811", "--remote", base, *argv],
                                 capture_output=True, timeout=8)
         assert result.returncode == exit_code, (argv, result)
         assert not server.answers and server.trace == [
@@ -208,7 +208,7 @@ def exercise(server, mount):
             paths.append(step)
             server.answers.append((404, "application/problem+json", VERSION, problem)
                                   if second == problem else (200, JSON, VERSION, second))
-        run = subprocess.run([sys.argv[1], "--rc811", "--scope", base,
+        run = subprocess.run([sys.argv[1], "--rc811", "--remote", base,
                               "revisions", "a/one"], capture_output=True, timeout=10)
         assert run.returncode == code and not server.answers, (link, run, server.trace)
         assert [v[0] for v in server.trace] == [mount + "/" + x for x in paths]
@@ -232,7 +232,7 @@ def exercise(server, mount):
             headers.append(("Content-Length", str(len(data) + framing)))
         server.trace = []
         server.answers = [root, (200, JSON, VERSION, changes), (200, media, VERSION, data, *headers)]
-        result = subprocess.run([sys.argv[1], "--rc811", "--scope", base, "changes", *args],
+        result = subprocess.run([sys.argv[1], "--rc811", "--remote", base, "changes", *args],
                                 capture_output=True, timeout=8)
         assert result.returncode == code and result.stdout == (data if code == 0 else b""), result
         assert not server.answers and len(server.trace) == 3
@@ -269,7 +269,7 @@ def exercise(server, mount):
                           (200, "Application/JsonL", VERSION, data,
                            ("Content-Length", str(len(data)+int(cut))), *(("Link", s) for s in links))]
         flags = ["--history=false"] if explicit else []
-        run = subprocess.run([sys.argv[1], "--rc811", "--scope", base, "export", *flags],
+        run = subprocess.run([sys.argv[1], "--rc811", "--remote", base, "export", *flags],
                              capture_output=True, timeout=10)
         assert run.returncode == code and run.stdout == (data if code == 0 else b""), run
         assert len(server.trace) == 3 and not server.answers

@@ -7,20 +7,20 @@ The opt-in profile targets the GET behavior in gastownhall/bdp #996 and
 cargo build --locked -p bdp-cli --bin bdp
 python3 scripts/check-rc7-presentation.py
 cargo test --locked -p bdp-protocol --test rc7_presentation
-target/debug/bdp --scope rust:inmem:demo serve --rc7 --presentation-fixture --bind 127.0.0.1:41871
+target/debug/bdp serve --store rust:inmem:demo --rc7 --presentation-fixture --bind 127.0.0.1:41871
 ```
 
 From a second shell in the repository root, try the following.
 
 ```sh
-export BDP_SCOPE=http://127.0.0.1:41871
+export BDP_REMOTE=http://127.0.0.1:41871
 target/debug/bdp service --output-format markdown
 target/debug/bdp capabilities --output-format markdown
 target/debug/bdp types --output-format jsonl
 target/debug/bdp operations --output-format markdown
 target/debug/bdp show sys/packages/memory/Memory --output-format markdown
-curl -sS -H 'Accept:' "$BDP_SCOPE/-/types"
-curl -sS -H 'Accept: */*' "$BDP_SCOPE/-/types"
+curl -sS -H 'Accept:' "$BDP_REMOTE/-/types"
+curl -sS -H 'Accept: */*' "$BDP_REMOTE/-/types"
 ```
 
 The HTTP client explicitly requests JSON for structured reads. The first

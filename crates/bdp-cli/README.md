@@ -147,8 +147,7 @@ wins. Otherwise the client checks `BDP_REMOTE`, the nearest directory
 selection, the saved connection and finally the personal default.
 A failed lookup stops the command. Supply executable addresses explicitly.
 
-Existing scripts can still pass the old address-only selector or environment
-variable. Do not combine both selector families. Use `bdp scope` to inspect
+Use `bdp scope` to inspect
 the live destination. For a server use `bdp serve --store rust:inmem:`,
 `--bind` and `--base-url`. Server startup ignores personal destinations.
 

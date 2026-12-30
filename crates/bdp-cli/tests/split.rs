@@ -82,7 +82,7 @@ async fn split_discovery_routes_show_and_list_once() {
                 trace
             });
             let mut command = Command::new(env!("CARGO_BIN_EXE_bdp"));
-            command.args(["--scope", &url]);
+            command.args(["--remote", &url]);
             if !surface.is_empty() {
                 command.args([surface, "core"]);
             }
@@ -148,7 +148,7 @@ async fn installed_list_uses_one_unkeyed_call_with_empty_type_inventory() {
         }
     });
     let out = Command::new(env!("CARGO_BIN_EXE_bdp"))
-        .args(["--scope", &url, "reflected", "core", "list", "--json"])
+        .args(["--remote", &url, "reflected", "core", "list", "--json"])
         .output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     server.await.unwrap();
@@ -184,7 +184,7 @@ async fn split_primitive_list_uses_basis_without_reflection() {
         }
     });
     let out = Command::new(env!("CARGO_BIN_EXE_bdp"))
-        .args(["--scope", &url, "core", "list", "--cursor", "demo/a+b", "--limit", "2", "--output-format", "json"])
+        .args(["--remote", &url, "core", "list", "--cursor", "demo/a+b", "--limit", "2", "--output-format", "json"])
         .output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(serde_json::from_slice::<Value>(&out.stdout).unwrap(), json!([]));

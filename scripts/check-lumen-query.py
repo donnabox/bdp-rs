@@ -28,7 +28,7 @@ def server():
                        env=env, check=True)
         try:
             scope = f"rust:pg:host={tmp} user=fixture dbname=postgres"
-            with subprocess.Popen([binary, "--scope", scope, "serve", "--rc7", "--bind", "127.0.0.1:0"],
+            with subprocess.Popen([binary, "serve", "--store", scope, "--rc7", "--bind", "127.0.0.1:0"],
                                   env=env, stderr=subprocess.PIPE, text=True) as proc:
                 try:
                     line = proc.stderr.readline()
@@ -92,7 +92,7 @@ with server() as backend:
         def query(source, *options, refuse=False, eval_error=None):
             posts.clear()
             where = [] if source is None else ["--where", source]
-            cmd = [binary, "--scope", f"http://127.0.0.1:{proxy.server_port}", "query", *where,
+            cmd = [binary, "--remote", f"http://127.0.0.1:{proxy.server_port}", "query", *where,
                    "--output-format", "json", *options]
             p = subprocess.run(cmd, env=env, capture_output=True, timeout=12)
             if eval_error is not None:

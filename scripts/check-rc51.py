@@ -44,7 +44,7 @@ def exercise(tmp, store, fixture=None):
         env["BDP_RC6_FIXTURE"] = fixture
     if options.discovery_experiment:
         env["BDP_EXPERIMENTAL_DISCOVERY"] = "1"
-    cmd = [binary, "--scope", store, "serve", "--rc6" if options.rc6 or options.discovery_experiment else "--rc51", "--bind", "127.0.0.1:0"]
+    cmd = [binary, "serve", "--store", store, "--rc6" if options.rc6 or options.discovery_experiment else "--rc51", "--bind", "127.0.0.1:0"]
     with subprocess.Popen(cmd, env=env, cwd=tmp, stderr=subprocess.PIPE, text=True) as service:
         try:
             first = service.stderr.readline()
@@ -137,7 +137,7 @@ def exercise(tmp, store, fixture=None):
                         assert reply["callId"] and reply["outcome"]["value"] == rows
                         request(target, {"arguments":{"limit":1}}, 400)
                         request(target, {"arguments":{}, "idempotencyKey":"explicit"}, 501)
-                        output = subprocess.check_output([binary,"--scope",url,"call",path,"--output-format","json"],cwd=tmp,env=env)
+                        output = subprocess.check_output([binary,"--remote",url,"call",path,"--output-format","json"],cwd=tmp,env=env)
                         result = json.loads(output)
                         if isinstance(result,dict):
                             result = result.get("outcome",result)["value"]
@@ -164,7 +164,7 @@ def exercise(tmp, store, fixture=None):
                 for kind, rows in (("Operation", ops), ("BeadType", types)):
                     for row in rows:
                         assert row["type"] == kind and row["authority"] == model, row["id"]
-                report = subprocess.check_output([binary, "--scope", url, "reflect"], cwd=tmp, env=env, text=True)
+                report = subprocess.check_output([binary, "--remote", url, "reflect"], cwd=tmp, env=env, text=True)
                 for row in ops + types:
                     assert row["id"]["id"] in report, row["id"]
             if store.startswith("rust:git:"):
@@ -234,7 +234,7 @@ def exercise(tmp, store, fixture=None):
                 assert call("stdlib/graph", {"roots":[target]}) == {
                     "nodes":[{"resource":created["id"],"depth":0}], "edges":[]}
                 for command in (["count"], ["search","first"], ["list"], ["show",target["id"]]):
-                    output = subprocess.check_output([binary,"--scope",url,*command,"--json"],cwd=tmp,env=env)
+                    output = subprocess.check_output([binary,"--remote",url,*command,"--json"],cwd=tmp,env=env)
                     assert json.loads(output)
                 if "rev" not in created["id"]:
                     assert core("delete", dict(target=target, ifRevision="wrong"), 501)["code"]=="capability-not-supported"
@@ -260,7 +260,7 @@ def exercise(tmp, store, fixture=None):
             else:
                 request(path + "?revision=unknown", status=400)
             for surface in ("asdesired", "reflected"):
-                output = subprocess.check_output([binary, "--scope", url, surface, "core", "show", "--target",
+                output = subprocess.check_output([binary, "--remote", url, surface, "core", "show", "--target",
                                                   json.dumps(target), "--json"], cwd=tmp, env=env)
                 assert json.loads(output) == updated
             assert not core("delete", dict(target=target, dryRun=False))["dryRun"]

@@ -16,7 +16,7 @@ pub(super) enum Provider {
 }
 
 impl Destination {
-    pub fn resolve(scope: &Option<String>, store: &Option<String>) -> Result<Self> {
+    pub fn resolve(scope: &Option<String>) -> Result<Self> {
         use bdp_cli::project::Refusal;
         if scope.as_deref().is_some_and(|s| s.starts_with("usp:")) {
             return Err(Refusal("use pipe: instead of the prototype usp: spelling".into()).into());
@@ -27,13 +27,10 @@ impl Destination {
             .filter(|(k, _)| matches!(*k, "pipe" | "stdio" | "uds"))
         else {
             return Ok(Self {
-                target: resolve_target(scope, store)?.context(NEED_TARGET)?,
+                target: resolve_target(scope)?.context(NEED_TARGET)?,
                 provider: None,
             });
         };
-        if store.is_some() {
-            return Err(Refusal(format!("{scheme}: conflicts with --store")).into());
-        }
         #[cfg(not(unix))]
         if scheme != "stdio" {
             anyhow::bail!("{scheme}: requires Unix")

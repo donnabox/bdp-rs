@@ -27,13 +27,13 @@ fn version_is_local_and_help_survives_unavailable_saved_target() {
     let run = |args: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_bdp"))
             .env("BDP_HOME", &home)
-            .env_remove("BDP_SCOPE")
+            .env_remove("BDP_REMOTE")
             .args(args)
             .output()
             .unwrap()
     };
     for flag in ["--version", "-V", "--help", "-h", "help"] {
-        for args in [&[flag][..], &["--scope", &url, flag][..]] {
+        for args in [&[flag][..], &["--remote", &url, flag][..]] {
             let result = run(args);
             assert!(result.status.success(), "{args:?}: {result:?}");
             assert!(result.stderr.is_empty());
@@ -95,7 +95,7 @@ fn offline_current_help() {
         ] {
             let r = Command::new(env!("CARGO_BIN_EXE_bdp"))
                 .env("BDP_HOME", &home)
-                .env_remove("BDP_SCOPE")
+                .env_remove("BDP_REMOTE")
                 .args(&prefix)
                 .args([name, "--help"])
                 .output()

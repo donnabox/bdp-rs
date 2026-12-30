@@ -43,7 +43,7 @@ async fn serve(members: Value, calls: &Arc<AtomicUsize>) -> String {
 
 fn help(url: &str, words: &str) -> String {
     let out = Command::new(env!("CARGO_BIN_EXE_bdp"))
-        .env("BDP_SCOPE", url)
+        .env("BDP_REMOTE", url)
         .env_remove("BDP_DEFAULT_TYPE")
         .arg("asdesired")
         .args(words.split_whitespace())
@@ -117,7 +117,7 @@ async fn help_walks_the_reflected_command_tree_without_invoking_it() {
     let members = serde_json::from_str(include_str!("fixtures/asdesired/members.json")).unwrap();
     let url = serve(members, &calls).await;
     let root = help(&url, "--help");
-    let alias = Command::new(env!("CARGO_BIN_EXE_bdp")).env("BDP_SCOPE", &url)
+    let alias = Command::new(env!("CARGO_BIN_EXE_bdp")).env("BDP_REMOTE", &url)
         .args(["reflected", "--help"]).output().unwrap();
     assert!(alias.status.success());
     assert_eq!(String::from_utf8(alias.stdout).unwrap(), root.replace("bdp asdesired", "bdp reflected"));
@@ -259,7 +259,7 @@ async fn projected_cancellation_is_terminal_and_problems_are_json() {
     })).collect();
     let url = serve(Value::Array(members), &calls).await;
     for (command, exit) in [("cancel-test", 0), ("missing", 4)] {
-        let out = Command::new(env!("CARGO_BIN_EXE_bdp")).env("BDP_SCOPE", &url)
+        let out = Command::new(env!("CARGO_BIN_EXE_bdp")).env("BDP_REMOTE", &url)
             .args(["reflected", command, "--json"]).output().unwrap();
         assert_eq!(out.status.code(), Some(exit), "{}", String::from_utf8_lossy(&out.stderr));
         let body: Value = serde_json::from_slice(&out.stdout).unwrap();
