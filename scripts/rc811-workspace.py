@@ -11,7 +11,7 @@ import tempfile
 binary, directory, mount = sys.argv[1:]
 assert mount in ("/", "/v-bdp/")
 
-pin = "323bf5956451a1c968c00a669889afcb2bd5dfd5b8fb8fd047e5b5547d114b78"
+pin = "a7cad3d8065c32ddc10455d7e5164d34755896cd6750e5b832e212073f716451"
 start = [binary, "--rc811", "--scope", "rust:pg", "serve", "--mount", mount,
          "--installation", directory, "--extension-sha256", pin, "--allow-writes"]
 
