@@ -272,7 +272,7 @@ enum Cmd {
     /// Remove this directory's connection without signing out.
     Disconnect,
     /// Serve a local --store backend over HTTP or a private transport.
-    /// Defaults to in-memory. Does not use saved client connections.
+    /// Defaults to an isolated in-memory store (rust:inmem:). Ignores client destinations.
     Serve {
         /// Require a bearer from an owner-only file (at least 32 characters).
         #[arg(long)]

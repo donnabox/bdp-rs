@@ -733,7 +733,19 @@ pub(super) async fn start(mut raw: Vec<std::ffi::OsString>) -> Result<()> {
     }
     let namespace = command == Some("remote");
     let explicit = selector.is_some() || legacy || namespace;
+    // Only selectors within one family can override each other. Check this
+    // before reading the registry, starting a private child or probing a URL.
     let ambient = !explicit && !qualified && !remotes::ambient_off() && command.is_some();
+    let old_env = std::env::var_os("BDP_SCOPE")
+        .is_some_and(|s| s.to_str().is_none_or(|v| !v.trim().is_empty()));
+    let new_env =
+        !remotes::ambient_off() && std::env::var_os("BDP_REMOTE").is_some_and(|s| !s.is_empty());
+    if (old_env && selector.is_some()) || (new_env && legacy) || (ambient && old_env && new_env) {
+        return Err(Refusal(
+            "cannot mix --scope or BDP_SCOPE with -R, --remote or BDP_REMOTE".into(),
+        )
+        .into());
+    }
     let has_url_login = |value: &str| -> Result<bool> {
         if remotes::ambient_off() || !value.starts_with("http") {
             return Ok(false);
@@ -752,9 +764,6 @@ pub(super) async fn start(mut raw: Vec<std::ffi::OsString>) -> Result<()> {
             .into_string()
             .map_err(|_| Refusal("invalid BDP_REMOTE".into()))?;
         if !env.is_empty() {
-            if std::env::var("BDP_SCOPE").is_ok_and(|s| !s.trim().is_empty()) {
-                return Err(Refusal("use BDP_REMOTE without BDP_SCOPE".into()).into());
-            }
             if transport(&env) {
                 return Err(Refusal("private transport requires explicit selection".into()).into());
             }
@@ -763,7 +772,7 @@ pub(super) async fn start(mut raw: Vec<std::ffi::OsString>) -> Result<()> {
             } else {
                 personal = true;
             }
-        } else if !std::env::var("BDP_SCOPE").is_ok_and(|s| !s.trim().is_empty()) {
+        } else if !old_env {
             if let Ok(p) = connection_path() {
                 if p.with_file_name("remotes.json").try_exists()? {
                     personal = remotes::Registry::load()?.selected()?;

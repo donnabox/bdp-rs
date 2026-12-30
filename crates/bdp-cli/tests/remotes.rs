@@ -776,7 +776,14 @@ fn server_uses_only_local_backend_settings() {
         let o = run(&args);
         assert!(o.status.success());
         let help = String::from_utf8(o.stdout).unwrap();
-        for required in ["--bind", "--base-url", "--store", "--stdio"] {
+        for required in [
+            "--bind",
+            "--base-url",
+            "--store",
+            "--stdio",
+            "isolated in-memory",
+            "rust:inmem:",
+        ] {
             assert!(help.contains(required));
         }
         for client in [
@@ -816,6 +823,50 @@ fn server_uses_only_local_backend_settings() {
         let o = run(&args);
         assert_eq!(o.status.code(), Some(1), "{args:?} {o:?}");
         assert!(o.stdout.is_empty());
+    }
+    assert_eq!(
+        trap.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}
+
+#[test]
+fn cross_family_selectors_stop_before_dispatch_and_same_family_flags_win() {
+    let home = Home::new();
+    let trap = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    trap.set_nonblocking(true).unwrap();
+    let url = format!("http://{}/", trap.local_addr().unwrap());
+    let run = |key: &str, value: &str, args: &[&str]| {
+        home.cli().env(key, value).args(args).output().unwrap()
+    };
+    for (key, value, args) in [
+        (
+            "BDP_SCOPE",
+            "rust:inmem:",
+            vec!["-R", "rust:inmem:", "core", "list"],
+        ),
+        (
+            "BDP_REMOTE",
+            "missing",
+            vec!["--scope", "rust:inmem:", "core", "list"],
+        ),
+        ("BDP_SCOPE", "rust:inmem:", vec!["scope", "--remote", &url]),
+        ("BDP_REMOTE", "missing", vec!["scope", "--scope", &url]),
+    ] {
+        let o = run(key, value, &args);
+        assert_eq!(o.status.code(), Some(1), "{args:?} {o:?}");
+        assert!(o.stdout.is_empty());
+        let err = String::from_utf8(o.stderr).unwrap();
+        assert!(err.contains("cannot mix") && !err.contains(value) && !err.contains(&url));
+    }
+    for selector in ["-R", "--remote", "--scope"] {
+        let key = if selector == "--scope" {
+            "BDP_SCOPE"
+        } else {
+            "BDP_REMOTE"
+        };
+        let o = run(key, &url, &[selector, "rust:inmem:", "core", "list"]);
+        assert!(o.status.success(), "{o:?}");
     }
     assert_eq!(
         trap.accept().unwrap_err().kind(),

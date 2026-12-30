@@ -504,7 +504,7 @@ impl Catalog {
         }
         help_rows(&mut sections, "Global Flags", vec![
             ("-h, --help".into(), "Show help for this command".into()),
-            ("    --scope <URI>".into(), "Connect to this scope".into()),
+            ("-R, --remote <TARGET>".into(), "Select a registered name or endpoint".into()),
             ("    --principal <ID>".into(), "Acting principal for this call".into()),
             ("    --output-format <markdown|json|jsonl>".into(), "Markdown (default), JSON or JSONL (collections)".into()),
         ]);
@@ -1901,6 +1901,10 @@ mod tests {
         assert!(leaf.contains("team review, team check") && leaf.contains("More detail."));
         assert!(leaf.contains("open, closed") && leaf.contains("default \"open\""));
         assert!(!leaf.contains("internal"));
+        for help in [root, group, leaf] {
+            assert!(help.contains("-R, --remote <TARGET>"));
+            assert!(!help.contains("--scope"));
+        }
     }
 
     #[test]
