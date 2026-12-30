@@ -161,7 +161,7 @@ async fn run_connect(mode: OutputMode, url: Option<String>, clear: bool) -> Resu
     }
     let target = url.expect("checked above");
     let store = store_spelling(&target);
-    if let Some(pair) = discovery::current(&store, None, &Default::default(), false).await? {
+    if let Some(pair) = discovery::current(&store, None, &Default::default(), None).await? {
         let doc: serde_json::Value = serde_json::from_slice(&pair)?;
         let caps = &doc["capabilities"];
         discovery::remember(&path, &store)?;
@@ -600,7 +600,7 @@ async fn run(raw: Vec<std::ffi::OsString>) -> Result<()> {
 }
 
 async fn run_parsed(cli: Cli) -> Result<()> {
-    if cli.output_mode == Some(OutputMode::Jsonl) && matches!(cli.cmd, Cmd::Connect { .. } | Cmd::Scope) {
+    if cli.output_mode == Some(OutputMode::Jsonl) && matches!(cli.cmd, Cmd::Connect { .. } | Cmd::Scope | Cmd::Service | Cmd::Capabilities) {
         return Err(bdp_cli::project::Refusal("JSONL is only available for collections".into()).into());
     }
     if !matches!(cli.cmd, Cmd::Call { .. }) &&
@@ -650,15 +650,12 @@ async fn run_parsed(cli: Cli) -> Result<()> {
     };
     let target = destination.target.clone();
     if cli.login.is_none() && destination.provider.is_none() && !cli.personal {
-    if matches!(cli.cmd, Cmd::Scope) {
+    if matches!(cli.cmd, Cmd::Scope | Cmd::Service | Cmd::Capabilities) {
         use std::io::IsTerminal;
         let markdown = cli.output_mode == Some(OutputMode::Markdown)
             || (cli.output_mode.is_none() && std::io::stdout().is_terminal());
-        if let Some(mut pair) = discovery::current(&target, None, metadata, markdown).await? {
-            if !markdown {
-                pair.push(b'\n');
-            }
-            return write_bytes(&pair);
+        if let Some(bytes) = discovery::inspect(&target, &cli.cmd, metadata, markdown).await? {
+            return write_bytes(&bytes);
         }
     }
     if matches!(cli.cmd, Cmd::Types | Cmd::Operations) {
@@ -672,7 +669,7 @@ async fn run_parsed(cli: Cli) -> Result<()> {
             Some(OutputMode::Jsonl) => IndexMedia::Jsonl,
             _ => IndexMedia::Json,
         };
-        if let Some(mut bytes) = discovery::current(&target, Some((index, media, cli.package_index)), metadata, false).await? {
+        if let Some(mut bytes) = discovery::current(&target, Some((index, media, cli.package_index)), metadata, None).await? {
             if media == IndexMedia::MarkdownPages {
                 return write_bytes(terminal::wrap(discovery::identity_table(&bytes)?).as_bytes());
             }

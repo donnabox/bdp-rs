@@ -13,13 +13,43 @@ pub(super) fn remote_url(store: &str) -> Option<String> {
     })
 }
 
+type Renderer = fn(&str, &str) -> Vec<u8>;
+
+/// Select one source only after the same checks as scope. Never split
+/// the concatenated Markdown output or round JSON numbers through Value.
+pub(super) async fn inspect(
+    store: &str,
+    command: &super::Cmd,
+    metadata: &bdp_protocol::rc811::Metadata,
+    markdown: bool,
+) -> Result<Option<Vec<u8>>> {
+    let (key, render): (_, Renderer) = match command {
+        super::Cmd::Service => (Some("service"), |root, _| render_sections(&[("Service", root)])),
+        super::Cmd::Capabilities => (Some("capabilities"), |_, caps| render_sections(&[("Capabilities", caps)])),
+        super::Cmd::Scope => (None, |root, caps| render_sections(&[("Service", root), ("Capabilities", caps)])),
+        _ => unreachable!(),
+    };
+    let Some(mut bytes) = current(store, None, metadata, markdown.then_some(render)).await? else {
+        return Ok(None);
+    };
+    if !markdown {
+        if let Some(key) = key {
+            let pair: std::collections::BTreeMap<String, &serde_json::value::RawValue> =
+                serde_json::from_slice(&bytes)?;
+            bytes = pair.get(key).context("missing discovery document")?.get().as_bytes().to_vec();
+        }
+        bytes.push(b'\n');
+    }
+    Ok(Some(bytes))
+}
+
 /// Local targets and positively identified legacy services continue through
 /// open_store. Neither a refusal nor an invalid response can reach that path.
 pub(super) async fn current(
     store: &str,
     index: Option<(Index, IndexMedia, bool)>,
     metadata: &bdp_protocol::rc811::Metadata,
-    markdown_scope: bool,
+    render: Option<Renderer>,
 ) -> Result<Option<Vec<u8>>> {
     let Some(base) = remote_url(store) else {
         if !metadata.is_empty() {
@@ -27,9 +57,9 @@ pub(super) async fn current(
         }
         return Ok(None);
     };
-    let response = match index {
-        None if markdown_scope => bdp_protocol::rc811::discover_markdown(&base, metadata, render_scope).await,
-        Some((kind, media, true)) => bdp_protocol::rc811::package_index(&base, (kind, media), metadata).await,
+    let response = match (index, render) {
+        (None, Some(f)) => bdp_protocol::rc811::discover_markdown(&base, metadata, f).await,
+        (Some((kind, media, true)), _) => bdp_protocol::rc811::package_index(&base, (kind, media), metadata).await,
         _ => discover_with_metadata(&base, index.map(|(kind, media, _)| (kind, media)), metadata).await,
     };
     match response.map_err(anyhow::Error::msg)? {
@@ -111,17 +141,17 @@ mod tests {
     }
 }
 
-fn render_scope(root: &str, caps: &str) -> Vec<u8> {
+fn render_sections(sections: &[(&str, &str)]) -> Vec<u8> {
     use std::io::IsTerminal;
     if !std::io::stdout().is_terminal() {
-        return [root.as_bytes(), caps.as_bytes()].concat();
+        return sections.iter().flat_map(|(_, s)| s.bytes()).collect();
     }
-    scope_sections(root, caps).into_bytes()
+    scope_sections(sections).into_bytes()
 }
 
-fn scope_sections(root: &str, caps: &str) -> String {
+fn scope_sections(sections: &[(&str, &str)]) -> String {
     let mut text = String::new();
-    for (heading, source) in [("Service", root), ("Capabilities", caps)] {
+    for (heading, source) in sections {
         text.push_str(&format!("== {heading} ==\n"));
         for ch in source.chars() {
             if matches!(ch, '\n' | '"' | '\\' | '\'') {
@@ -139,6 +169,6 @@ fn scope_sections(root: &str, caps: &str) -> String {
 
 #[test]
 fn scope_terminal_separates_documents_and_escapes_controls() {
-    let out = scope_sections("a\u{1b}[2J", "b\r\u{202e}");
+    let out = scope_sections(&[("Service", "a\u{1b}[2J"), ("Capabilities", "b\r\u{202e}")]);
     assert_eq!(out, "== Service ==\na\\u{1b}[2J\n== Capabilities ==\nb\\r\\u{202e}\n");
 }

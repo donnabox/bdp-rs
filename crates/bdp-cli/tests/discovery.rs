@@ -276,7 +276,7 @@ async fn ordinary_discovery() {
         };
         let pair = |m: &str| vec![m.to_string(), format!("{m}-/capabilities")];
         let bad_format = || {
-            for cmd in [vec!["scope"], vec!["connect"], vec!["connect", &alt]] {
+            for cmd in [vec!["scope"], vec!["service"], vec!["capabilities"], vec!["connect"], vec!["connect", &alt]] {
                 for args in [
                     [&["--output-format", "jsonl"][..], &cmd].concat(),
                     [&cmd[..], &["--output-format=jsonl"]].concat(),
@@ -291,6 +291,25 @@ async fn ordinary_discovery() {
         }
         check("good", &["connect", &base], Some(&alt), 0, pair(mount));
         let saved = fs::read(&file).unwrap();
+        for verb in ["service", "capabilities"] {
+            for args in [
+                vec!["--output-format", "json", verb],
+                vec!["-R", &alt, verb, "--output-format=json"],
+            ] {
+                let m = if args[0] == "-R" { other } else { mount };
+                let doc = check("good", &args, None, 0, pair(m));
+                let doc: Value = serde_json::from_slice(&doc).unwrap();
+                if verb == "service" {
+                    assert_eq!(doc, json!({"version":V,"about":"ordinary"}));
+                } else {
+                    assert_eq!(doc["scope"]["revisionModel"], "unversioned");
+                    assert!(doc["intrinsics"]["list"].is_object());
+                    assert!(doc.get("service").is_none());
+                }
+                check("denied", &args, None, 4, pair(m));
+                check("invalid", &args, None, 5, pair(m));
+            }
+        }
         bad_format();
         assert_eq!(fs::read(&file).unwrap(), saved);
         for args in [
@@ -570,6 +589,13 @@ async fn ordinary_discovery() {
             0,
             vec![other.into(), format!("{other}sys/capabilities")],
         );
+        for (verb, suffix) in [("service", ""), ("capabilities", "sys/capabilities")] {
+            let out = run(&home, &[verb, "--output-format=json"], None);
+            assert!(out.status.success(), "{out:?}");
+            let trace = std::mem::take(&mut state.lock().unwrap().1);
+            assert_eq!(trace.iter().map(|r| r.1.clone()).collect::<Vec<_>>(),
+                [other.to_owned(),format!("{other}sys/capabilities"),format!("{other}{suffix}")]);
+        }
         check("good", &["connect", "--clear"], None, 0, vec![]);
         for argv in [
             &["scope"][..],

@@ -2213,7 +2213,7 @@ mod tests {
 async fn verify_current(uri: &str) -> Result<()> {
     let target = store_spelling(uri);
     anyhow::ensure!(
-        super::discovery::current(&target, None, &Default::default(), false)
+        super::discovery::current(&target, None, &Default::default(), None)
             .await?
             .is_some(),
         "service changed during discovery"
