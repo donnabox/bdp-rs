@@ -1,5 +1,6 @@
 [package]
 name = "bdp-cli"
+default-run = "bdp"
 version.workspace = true
 edition.workspace = true
 publish = false
@@ -22,13 +23,20 @@ path = "src/lib.rs"
 rustix = { version = "1", features = ["fs", "process", "termios"] }
 
 [dependencies]
-unicode-width = "0.2"
-sha2 = "0.11"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
+getrandom = "0.4"
+hmac = "0.13"
 http-body-util = "0.1.5"
 hyper = { version = "1.13.0", default-features = false, features = ["server", "http1"] }
 hyper-util = { version = "0.1.21", default-features = false, features = ["tokio"] }
+libc = "0.2"
+regex = "1"
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] }
 semver = "1"
+sha2 = "0.11"
+shlex = "2"
+unicode-width = "0.2"
+url = "2"
 uuid = { version = "1", features = ["v4"] }
 bdp-primitives = { path = "../bdp-primitives" }
 bdp-protocol = { path = "../bdp-protocol" }
@@ -38,7 +46,7 @@ bdp-postgres = { path = "../bdp-postgres" }
 bdp-v0 = { path = "../bdp-v0" }
 clap = { version = "4", features = ["derive"] }
 serde = "1"
-tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "signal", "io-util", "sync", "time"] }
 serde_json = { version = "1", features = ["raw_value"] }
 bytes = "1"
 anyhow = "1"
@@ -59,3 +67,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "net"] }
 # scripts/build-lumen-client.py sets this only for a separately built client.
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(bdp_lumen)'] }
+
+[[bin]]
+name = "bdp-credential-ini"
+path = "src/ini_helper.rs"

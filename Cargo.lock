@@ -186,17 +186,24 @@ dependencies = [
  "bytes",
  "clap",
  "futures-util",
+ "getrandom 0.4.3",
+ "hmac",
  "http-body-util",
  "hyper",
  "hyper-util",
+ "libc",
+ "regex",
+ "reqwest",
  "rustix",
  "semver",
  "serde",
  "serde_json",
  "sha2",
+ "shlex",
  "time",
  "tokio",
  "unicode-width",
+ "url",
  "uuid",
 ]
 
@@ -328,6 +335,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "jsonschema",
+ "libc",
  "num-bigint",
  "regex",
  "reqwest",
@@ -338,6 +346,21 @@ dependencies = [
  "serde_yaml",
  "sha2",
  "tokio",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "bdp-remotes-postgres"
+version = "0.0.0"
+dependencies = [
+ "bdp-primitives",
+ "bdp-protocol",
+ "serde",
+ "serde_json",
+ "shlex",
+ "tokio",
+ "tokio-postgres",
  "url",
  "uuid",
 ]

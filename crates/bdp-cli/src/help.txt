@@ -19,6 +19,8 @@ Commands
 
 Other client commands
   bdp serve              Serve a local scope over HTTP
+  bdp remote            Manage personal remotes and external helpers
+  bdp disconnect        Remove this directory’s selection
   bdp service            Read the service overview
   bdp capabilities       Show service capabilities
   bdp reflected --help   Browse the service's command tree
@@ -27,7 +29,7 @@ Availability depends on the connected scope. Use bdp <command> --help
 for details. Running bdp without arguments loads the live catalog.
 
 Options
-      --scope URI             Override the connection for one command
+  -R, --remote NAME|URI       Select a remote or endpoint (default BDP_REMOTE)
       --request-metadata JSON Metadata for the requested operation
       --output-format FORMAT  json, markdown, jsonl, page or sse where supported
   -h, --help                  Show available commands and installed paths when connected

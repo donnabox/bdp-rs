@@ -25,7 +25,7 @@ fn parsed(result: Result<Cli, clap::Error>) -> Result<Option<Cli>> {
 pub(super) async fn start() -> Result<()> {
     let raw: Vec<_> = std::env::args_os().collect();
     controls(&raw)?;
-    hints::start(raw).await
+    personal::start(raw).await
 }
 
 fn controls(raw: &[std::ffi::OsString]) -> Result<Option<bdp_protocol::rc811::Metadata>> {
@@ -91,7 +91,7 @@ pub(super) async fn parse(mut raw: Vec<std::ffi::OsString>) -> Result<Option<Cli
             continue;
         }
         if core.is_none() && words.is_empty() {
-            if matches!(s, "connect" | "serve" | "service" | "types" | "operations" | "capabilities" | "call" | "scope") {
+            if matches!(s, "connect" | "disconnect" | "serve" | "service" | "types" | "operations" | "capabilities" | "call" | "scope") {
                 return client(raw);
             }
             if s == "core" {
@@ -255,7 +255,7 @@ pub(super) async fn parse(mut raw: Vec<std::ffi::OsString>) -> Result<Option<Cli
         }
     }
     if root {
-        println!("Usage: bdp [--scope URI] <command> [arguments]\n\nReflected operations");
+        println!("Usage: bdp [-R NAME|URI] <command> [arguments]\n\nReflected operations");
         for (name, path) in catalog.listing() {
             let summary = catalog.summary(path);
             println!("  {name:22} {path:30} {summary}");
@@ -355,7 +355,7 @@ pub(super) async fn parse(mut raw: Vec<std::ffi::OsString>) -> Result<Option<Cli
 
     }
     if root || words[0] == "help" || help.is_some() {
-        println!("\nGlobal options\n  --scope <URI>\n  --principal <ID>       Acting principal for a projected call\n  --output-format <markdown|json|jsonl>  (default markdown)");
+        println!("\nGlobal options\n  -R, --remote NAME|URI\n  --principal <ID>       Acting principal for a projected call\n  --output-format <markdown|json|jsonl>  (default markdown)");
     }
     Ok(None)
 }
@@ -463,3 +463,6 @@ mod success_tests {
 }
 
 mod reflection;
+
+mod personal;
+pub(super) use personal::core_show;

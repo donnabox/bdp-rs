@@ -49,7 +49,7 @@ no backing issue store.
 
 ```sh
 (
-  export BDP_SCOPE=http://127.0.0.1:47353 BDP_DEFAULT_TYPE=issue/task
+  export BDP_REMOTE=http://127.0.0.1:47353 BDP_DEFAULT_TYPE=issue/task
   bdp asdesired --help
   bdp asdesired dep --help
   bdp asdesired dep add --help
@@ -92,7 +92,7 @@ In another shell, these commands read and modify that database.
 
 ```sh
 (
-  export BDP_SCOPE=http://127.0.0.1:47355
+  export BDP_REMOTE=http://127.0.0.1:47355
   bdp --help
   bdp reflect
   bdp show sys/packages/issue/Task
@@ -139,24 +139,22 @@ export PATH="$HOME/.rustup/toolchains/stable-aarch64-apple-darwin/bin:$PATH"
 cargo build -p bdp-cli          # produces target/debug/bdp
 ```
 
-## Picking a scope — one flag, `--scope <uri>`
+## Selecting a target
 
-`--scope <uri>` is the spec's name for the target (`bdp-cli.md` §1), and the scheme says which kind
-of scope it is: an HTTP(S) **service** by URL, or a **local backend** driven in-process by the
-`rust:` scheme. Both are the same `BdpScope` trait with a different scheme in front — one flag, and
-the scheme is the only thing that differs. Resolution order is
+Use `-R TARGET` or `--remote TARGET` with a registered name, HTTP(S) URL,
+local backend or [private transport](../../docs/stdio.md). An explicit target
+wins. Otherwise the client checks `BDP_REMOTE`, the nearest directory
+selection, the saved connection and finally the personal default.
+A failed lookup stops the command. Supply executable addresses explicitly.
 
-```
---scope <uri>  ›  $BDP_SCOPE  ›  the saved default (bdp connect <uri>)
-```
-
-`--store <spelling>` is a **deprecated** alias for the local backends, kept for compatibility; it
-wins over `--scope` when both are given. Prefer `--scope rust:<backend>`, and expect `--store` to be
-removed once callers migrate.
+Existing scripts can still pass the old address-only selector or environment
+variable. Do not combine both selector families. Use `bdp scope` to inspect
+the live destination. For a server use `bdp serve --store rust:inmem:`,
+`--bind` and `--base-url`. Server startup ignores personal destinations.
 
 ## Scopes by scheme
 
-| `--scope` spelling          | backend              | revisions / ids              |
+| `-R` spelling          | backend              | revisions / ids              |
 |-----------------------------|----------------------|------------------------------|
 | `http(s)://host[/prefix]`   | bdp-protocol client  | whatever the peer advertises |
 | `rust:fs:<path>`            | bdp-fs               | unversioned · reusable ids   |
@@ -164,20 +162,18 @@ removed once callers migrate.
 | `rust:inmem:`               | bdp-inmem            | versioned · permanent ids    |
 
 `rust:pg`'s default conn is `host=localhost port=5433 dbname=bdp user=postgres password=bdp`; a
-service URL speaks **https** as well as http. The deprecated `--store` takes the same local backends
-without the `rust:` prefix (`fs:<path>` · `pg[:<conn>]` · `inmem:`), plus `remote:<uri>` for a
-service.
+service URL speaks **https** as well as http.
 
 Always read `bdp scope` first. It prints both levels: the per-primitive set under `core` and the
 scope-wide traits under `scope`. Those traits decide how every other answer must be read — whether
 refs come back pinned, and whether a retired id answers `410` or `404`.
 
-## `bdp connect` — stop retyping `--scope`
+## Directory connections and the user fallback
 
 ```
 bdp connect https://bdp.example.com               # probe a service, then remember
 bdp connect rust:fs:/tmp/bdp                      # or a local backend
-bdp list --limit 2                                # no --scope needed
+bdp list --limit 2                                # use the saved target
 bdp connect                                       # display the saved target locally
 bdp connect --clear                               # forget the saved target
 ```
@@ -187,10 +183,50 @@ Without a configured destination, client commands that need one ask you to run `
 `connect` **probes before remembering**, so a typo or a non-BDP URL fails once, here, instead of
 failing on every later command with an error that names the store rather than the mistake.
 
-It remembers the **address only, never the advertisement**. `/sys/capabilities` is live
-per-deployment (core.lumen:1655), so capabilities are re-read on each command; caching them would
-mean enforcing yesterday's guarantees. The record lives at `$BDP_HOME/connection.json`, else
-`$XDG_CONFIG_HOME/bdp/`, else `~/.config/bdp/`. An explicit `--scope` always wins.
+```sh
+bdp remote add work https://bdp.example.com
+bdp connect work
+bdp list --limit 2
+bdp connect
+bdp disconnect
+bdp connect https://bdp.example.com
+bdp disconnect
+
+bdp remote default work
+bdp remote default
+bdp remote default --clear
+```
+
+For HTTP(S), `bdp remote add NAME URL` and `bdp connect URL` accept
+`--protocol auto` (the default) or `--protocol bdp`. This client only speaks
+BDP. It refuses `--protocol v0` without contacting the target. Use
+`bdp connect NAME` to keep the registered preference.
+
+Registration is offline. `bdp remote list` shows
+`NAME AUTH DEFAULT PROTOCOL ENDPOINT`. Before verification the protocol
+column reads `auto` or `BDP` for forced BDP. After verification it reads
+`BDP`. Use `bdp remote show NAME` for detail. JSON separates
+`protocolPreference` from verified `protocol`. Older verified entries
+without a recorded preference omit `protocolPreference`.
+
+Registration leaves the selected target unchanged. A named connection uses
+the registration’s login. An unnamed login belongs to the exact URL,
+including its mount and trailing slash. Disconnecting never logs out.
+After signing out, use `bdp remote login URL --provider ID` to recover that
+URL even when disconnected. A repeat logout for a known signed-out URL
+succeeds without contacting the helper. An unknown URL or a repeat named
+logout reports no selected login.
+
+Plain `bdp connect URL` verifies the service before replacing the saved URL.
+Use `bdp connect` for offline status and `bdp connect --clear` to forget it.
+Named connections, explicitly protocol-selected addresses and local stores
+can be attached to a directory. The nearest selection applies down to the
+next Git or Beads workspace. Run `bdp disconnect` where you made the selection.
+Clearing a directory selection reveals the inherited or saved target.
+
+Set `BDP_NO_PERSONAL_REMOTES=1` to suppress implicit personal selection.
+This leaves explicit names and qualified operands available. See the
+[helper and account documentation](../../docs/extensions/README.md).
 
 ## Direct primitives
 
