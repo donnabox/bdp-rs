@@ -34,7 +34,7 @@ for mount in ('/', '/v-bdp/'):
         original = json.dumps(dict(store='remote:' + url, connectedAt='t')).encode()
         saved.write_bytes(original)
         env = dict(PATH=os.environ['PATH'], BDP_HOME=home, HOME=home)
-        for args in (['--help'], ['--remote', url, 'scope'], ['--store', 'rust:pg', 'serve']):
+        for args in (['--help'], ['--remote', url, 'scope'], ['serve', '--store', 'rust:pg']):
             result = subprocess.run([sys.argv[1], '--rc811', *args], capture_output=True,
                                     env=env, timeout=5)
             print(url, args, result.returncode, len(hits), flush=True)

@@ -44,7 +44,7 @@ def exercise(tmp, store, fixture=None):
         env["BDP_RC6_FIXTURE"] = fixture
     if options.discovery_experiment:
         env["BDP_EXPERIMENTAL_DISCOVERY"] = "1"
-    cmd = [binary, "--store", store, "serve", "--rc6" if options.rc6 or options.discovery_experiment else "--rc51", "--bind", "127.0.0.1:0"]
+    cmd = [binary, "serve", "--store", store, "--rc6" if options.rc6 or options.discovery_experiment else "--rc51", "--bind", "127.0.0.1:0"]
     with subprocess.Popen(cmd, env=env, cwd=tmp, stderr=subprocess.PIPE, text=True) as service:
         try:
             first = service.stderr.readline()

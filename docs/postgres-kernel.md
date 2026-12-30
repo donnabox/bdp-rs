@@ -31,7 +31,7 @@ with open(os.path.join(os.environ['BDP_HOME'], 'server.json'), 'x') as out:
     json.dump(dict(socket=socket, port=int(port), database=database,
                    role=role, epoch=epoch), out)
 PY
-bdp --store "rust:pg:$conn" serve --bind 127.0.0.1:8080
+bdp serve --store "rust:pg:$conn" --bind 127.0.0.1:8080
 ```
 
 For a mounted origin add `--base-url http://127.0.0.1:8080/v-bdp/`.
@@ -109,7 +109,7 @@ with open(os.path.join(os.environ['BDP_HOME'], 'server.json'), 'x') as out:
                    role=role, epoch=epoch, installation=dict(
                        extensionSha256=extension, catalogSha256=catalog)), out)
 PY
-bdp --store "rust:pg:$conn" serve --bind 127.0.0.1:8080
+bdp serve --store "rust:pg:$conn" --bind 127.0.0.1:8080
 ```
 
 The same mount option and reopen rules apply. On failure after committing

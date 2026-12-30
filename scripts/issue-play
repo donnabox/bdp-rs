@@ -69,7 +69,7 @@ def main():
                 sys.exit("Service startup failed. " + line)
             return proc, match[0], match[1]
 
-        md, markdown, mp = service(["bdp", "--store", f"rust:issues:{files}", "serve",
+        md, markdown, mp = service(["bdp", "serve", "--store", f"rust:issues:{files}",
                                      "--bind", "127.0.0.1:0"], "stderr")
         pg, postgres, pp = service([examples / "postgres", socket] + (["--init"] if first else []), "stdout")
 

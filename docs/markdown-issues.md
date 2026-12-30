@@ -47,7 +47,7 @@ The separate `rust:fs:` backend keeps its existing resource format.
 
 ```sh
 cargo build --locked -p bdp-cli
-target/debug/bdp --store "rust:issues:$PWD/issues" serve --bind 127.0.0.1:7345
+target/debug/bdp serve --store "rust:issues:$PWD/issues" --bind 127.0.0.1:7345
 ```
 
 In a second shell, use the installed Issue operations through reflection.

@@ -76,7 +76,7 @@ cd service
 bd init --prefix xx --server
 bd create "Hello, world" --id xx-foo
 bd serve --addr 127.0.0.1:54321
-bdp --store rust:v0:http://127.0.0.1:54321 serve --bind 127.0.0.1:12345
+bdp serve --store rust:v0:http://127.0.0.1:54321 --bind 127.0.0.1:12345
 
 # CLIENT SIDE: bdp CLI (01, 02, 03)
 cd ../client

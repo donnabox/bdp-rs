@@ -30,7 +30,7 @@ The client starts one child for the entire command. The provider defaults to a f
 
 ```sh
 store=$(mktemp -d)
-scope="pipe:'$bdp' --store 'rust:fs:$store' serve"
+scope="pipe:'$bdp' serve --store 'rust:fs:$store'"
 "$bdp" --remote "$scope" core put note-1 --type issue/task --authority pkg:test --body '{"n":77}'
 "$bdp" --remote "$scope" core show note-1 --output-format json
 ```

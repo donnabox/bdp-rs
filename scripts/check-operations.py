@@ -42,7 +42,7 @@ def launch(command, marker, **env):
 
 
 def local(scope, enabled=True):
-    return launch([binary, "--store", scope, "serve", "--rc6", "--bind", "127.0.0.1:0",
+    return launch([binary, "serve", "--store", scope, "--rc6", "--bind", "127.0.0.1:0",
                    *(["--operations"] if enabled else [])], " on ")
 
 

@@ -18,7 +18,7 @@ binary = os.environ.get("BDP", "target/debug/bdp")
 @contextmanager
 def serve(scope):
     global port
-    with subprocess.Popen([binary, "--store", scope, "serve", "--rc7", "--bind", "127.0.0.1:0"],
+    with subprocess.Popen([binary, "serve", "--store", scope, "--rc7", "--bind", "127.0.0.1:0"],
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as proc:
         try:
             for line in proc.stdout:

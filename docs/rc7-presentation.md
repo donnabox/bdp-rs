@@ -7,7 +7,7 @@ The opt-in profile targets the GET behavior in gastownhall/bdp #996 and
 cargo build --locked -p bdp-cli --bin bdp
 python3 scripts/check-rc7-presentation.py
 cargo test --locked -p bdp-protocol --test rc7_presentation
-target/debug/bdp --store rust:inmem:demo serve --rc7 --presentation-fixture --bind 127.0.0.1:41871
+target/debug/bdp serve --store rust:inmem:demo --rc7 --presentation-fixture --bind 127.0.0.1:41871
 ```
 
 From a second shell in the repository root, try the following.

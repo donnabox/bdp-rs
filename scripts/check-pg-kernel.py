@@ -72,7 +72,7 @@ def exercise(root):
             s.bind(('127.0.0.1', 0))
             addr = f'127.0.0.1:{s.getsockname()[1]}'
         url = f'http://{addr}{mount}/'
-        args = [BDP, '--store', 'rust:pg:' + conn + extra, 'serve',
+        args = [BDP, 'serve', '--store', 'rust:pg:' + conn + extra,
                 '--bind', addr, '--base-url', url]
         env = dict(PATH=os.environ['PATH'], HOME=str(root), BDP_HOME=str(directory))
         proc = sp.Popen(args, env=env, stdout=sp.PIPE, stderr=sp.PIPE)

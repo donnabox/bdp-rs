@@ -124,7 +124,7 @@ JSON
 run_local() {           # name  store  port
   local name="$1" store="$2" port="$3" tmp pid seeded=0 rc
   tmp="$(mktemp -d)"
-  "$BDP" --store "$store" serve --bind "127.0.0.1:$port" >"$tmp/serve.log" 2>&1 &
+  "$BDP" serve --store "$store" --bind "127.0.0.1:$port" >"$tmp/serve.log" 2>&1 &
   pid=$!
   # Wait on the floor answering, not on a sleep.
   curl -sS --retry 40 --retry-all-errors --retry-delay 1 -o /dev/null \

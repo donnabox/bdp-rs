@@ -11,9 +11,9 @@ cargo build --locked -p bdp-cli -p bdp-trackers --bin bdp --example tracker
 Choose one endpoint. Use a disposable directory or database for experiments. The PostgreSQL connection string uses libpq key/value syntax. The GitHub repository example reads public issues and pull requests.
 
 ```sh
-target/debug/bdp --store "rust:fs:$(mktemp -d)/store" serve --rc6 --operations --bind 127.0.0.1:47401
-target/debug/bdp --store "rust:issues:$(mktemp -d)" serve --rc6 --operations --bind 127.0.0.1:47402
-target/debug/bdp --store "rust:pg:${BDP_PG:?set a disposable PostgreSQL DSN}" serve --rc6 --operations --bind 127.0.0.1:47403
+target/debug/bdp serve --store "rust:fs:$(mktemp -d)/store" --rc6 --operations --bind 127.0.0.1:47401
+target/debug/bdp serve --store "rust:issues:$(mktemp -d)" --rc6 --operations --bind 127.0.0.1:47402
+target/debug/bdp serve --store "rust:pg:${BDP_PG:?set a disposable PostgreSQL DSN}" --rc6 --operations --bind 127.0.0.1:47403
 BDP_OPERATIONS=1 target/debug/examples/tracker github gastownhall/bdp 47404
 ```
 

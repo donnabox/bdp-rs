@@ -5,14 +5,14 @@ the service running. Use an empty directory or a disposable database.
 
 ```sh
 cargo build --locked -p bdp-cli --bin bdp
-target/debug/bdp --store "rust:fs:$(mktemp -d)" serve --rc7 --bind 127.0.0.1:8787
+target/debug/bdp serve --store "rust:fs:$(mktemp -d)" --rc7 --bind 127.0.0.1:8787
 ```
 
 For PostgreSQL, set BDP_PG to the connection string for a database where
 the provider can create its tables. Use the following server command instead.
 
 ```sh
-target/debug/bdp --store "rust:pg:${BDP_PG:?set BDP_PG first}" serve --rc7 --bind 127.0.0.1:8787
+target/debug/bdp serve --store "rust:pg:${BDP_PG:?set BDP_PG first}" --rc7 --bind 127.0.0.1:8787
 ```
 
 In another terminal at the repository root, use a subshell to keep the

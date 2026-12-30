@@ -65,7 +65,7 @@ def exercise(root, mount):
             listener.bind(('127.0.0.1', 0))
             addr = f'127.0.0.1:{listener.getsockname()[1]}'
         url = f'http://{addr}{mount}/'
-        command = [BDP, '--store', 'rust:pg:' + conn, 'serve', '--bind', addr, '--base-url', url]
+        command = [BDP, 'serve', '--store', 'rust:pg:' + conn, '--bind', addr, '--base-url', url]
         proc = sp.Popen(command, env=env, stdout=sp.PIPE, stderr=sp.PIPE)
         try:
             if refuse:

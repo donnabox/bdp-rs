@@ -24,7 +24,7 @@ def server(flags, empty=False, public=None):
     env = {"PATH": os.environ["PATH"]}
     if empty:
         env["BDP_RC6_FIXTURE"] = "empty"
-    proc = subprocess.Popen([binary, "--store", "rust:inmem:demo", "serve", "--bind", host,
+    proc = subprocess.Popen([binary, "serve", "--store", "rust:inmem:demo", "--bind", host,
                              "--base-url", public or base, *flags], stderr=subprocess.PIPE, env=env)
     try:
         line = proc.stderr.readline()

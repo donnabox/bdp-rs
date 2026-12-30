@@ -6,7 +6,7 @@ The Rust branch stacks on the RC5 stdlib work. No release is stamped here.
 ## Try the Git provider
 
 Build with `cargo build --locked -p bdp-cli`. In a disposable repository run
-`/path/to/target/debug/bdp --store "rust:git:$PWD" serve --bind 127.0.0.1:47400`.
+`/path/to/target/debug/bdp serve --store "rust:git:$PWD" --bind 127.0.0.1:47400`.
 In another shell set `BDP_REMOTE=http://127.0.0.1:47400` and try
 `bdp reflect`, `bdp show files/README.md` and `bdp versions files/README.md`.
 The [Git package](heads/git.lumen.md) describes first-parent history, deleted files,
@@ -33,7 +33,7 @@ are unadvertised. Live tracker writes were excluded.
 ## Reproduce the independent check
 
 Use a **fresh disposable** Rust service. The read/write kit mutates its target.
-Start one with `target/debug/bdp --store rust:inmem: serve --bind 127.0.0.1:47412`.
+Start one with `target/debug/bdp serve --store rust:inmem: --bind 127.0.0.1:47412`.
 From a checkout of Core at the pin above, run the following with `BDP_RS` set
 to the absolute path of this Rust checkout.
 

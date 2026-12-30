@@ -33,7 +33,7 @@ def kit(binary, backend, out):
     from witness.service_smoke import launch
     db = postgres() if backend == "pg" else contextlib.nullcontext("demo")
     with db as store, tempfile.TemporaryDirectory() as home, launch(
-        [str(binary), "--store", f"rust:{backend}:{store}", "serve", "--bind"],
+        [str(binary), "serve", "--store", f"rust:{backend}:{store}", "--bind"],
         home, {"HOME": home, "PATH": os.environ["PATH"]},
     ) as port:
         result = subprocess.run([
@@ -120,10 +120,14 @@ def client(binary, out):
 def stage_witnesses(destination):
     """Adapt only the RC6 launch selectors after verification of the vendor tree."""
     shutil.copytree(SERVICE.parent, destination)
+    backend = '"rust:" + name + ":" + ("demo" if name == "inmem" else db),'
+    sep = "\n                "
     for module, old, new in (
         ("client/witness/projected.py", 'env["BDP_SCOPE"] = url', 'env["BDP_REMOTE"] = url'),
         ("client/witness/cli_package.py", 'env["BDP_SCOPE"] = url', 'env["BDP_REMOTE"] = url'),
-        ("service/witness/identity_matrix.py", '"--scope",', '"--store",'),
+        ("service/witness/identity_matrix.py",
+         sep.join(('"--scope",', backend, '"serve",')),
+         sep.join(('"serve",', '"--store",', backend))),
     ):
         path = destination / module
         source = path.read_bytes()

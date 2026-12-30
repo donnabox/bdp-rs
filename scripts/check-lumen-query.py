@@ -28,7 +28,7 @@ def server():
                        env=env, check=True)
         try:
             scope = f"rust:pg:host={tmp} user=fixture dbname=postgres"
-            with subprocess.Popen([binary, "--store", scope, "serve", "--rc7", "--bind", "127.0.0.1:0"],
+            with subprocess.Popen([binary, "serve", "--store", scope, "--rc7", "--bind", "127.0.0.1:0"],
                                   env=env, stderr=subprocess.PIPE, text=True) as proc:
                 try:
                     line = proc.stderr.readline()

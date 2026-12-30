@@ -26,8 +26,8 @@ def exchange(port, path, body=None):
 
 @contextmanager
 def serve(root):
-    with subprocess.Popen(["target/debug/bdp", "--store", "rust:issues:" + str(root),
-                           "serve", "--bind", "127.0.0.1:0"], stderr=subprocess.PIPE, text=True) as proc:
+    with subprocess.Popen(["target/debug/bdp", "serve", "--store",
+                           "rust:issues:" + str(root), "--bind", "127.0.0.1:0"], stderr=subprocess.PIPE, text=True) as proc:
         try:
             banner = proc.stderr.readline()
             match = re.search(r"http://127.0.0.1:(\d+)", banner)

@@ -57,7 +57,7 @@ PIDS+=($!)
 wait_listen "$!" "$V0_PORT" "$ROOT/bd-serve.log"
 
 step "SERVICE: bdp serve --store rust:v0:http://127.0.0.1:$V0_PORT on :$BDP_PORT"
-"$BDP" --store "rust:v0:http://127.0.0.1:$V0_PORT" serve --bind "127.0.0.1:$BDP_PORT" \
+"$BDP" serve --store "rust:v0:http://127.0.0.1:$V0_PORT" --bind "127.0.0.1:$BDP_PORT" \
   > "$ROOT/bdp-serve.log" 2>&1 &
 PIDS+=($!)
 wait_listen "$!" "$BDP_PORT" "$ROOT/bdp-serve.log"
