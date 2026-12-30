@@ -174,3 +174,28 @@ fn require_atomic_accounting() {
         assert!(!upload.complete(&invalid), "{pointer}");
     }
 }
+
+#[test]
+fn only_data_import_offer_allows_an_unchanged_data_file() {
+    use serde_json::json;
+    let bytes = concat!(
+        r#"{"kind":"data-export-begin","cursor":"cut","scope":"https://example.org/","requirements":[]}"#, "\n",
+        r#"{"id":{"id":"item"},"type":"Note","body":{"memo": "text", "amount":1.00}}"#, "\n",
+        r#"{"kind": "export-end", "count": 1}"#, "\n"
+    ).as_bytes();
+    for preview in [Some(false), Some(true), None] {
+        let upload = Upload::new(bytes.to_vec(), None, preview).unwrap();
+        assert!(upload.data_only());
+        assert_eq!(upload.bytes, bytes);
+        let mut caps = json!({"intrinsics":{"export":{"dataOnly":true},
+            "import":{"history":false,"atomic":true}}});
+        assert!(!upload.offered(&caps));
+        caps["intrinsics"]["import"]["dataOnly"] = json!(false);
+        assert!(!upload.offered(&caps));
+        caps["intrinsics"]["import"]["dataOnly"] = json!(true);
+        assert!(upload.offered(&caps));
+        caps["intrinsics"]["import"]["dataOnlyLimits"] = json!({"maxBytes":bytes.len()-1});
+        assert!(!upload.offered(&caps));
+    }
+    assert!(Upload::new(bytes[..bytes.len() - 1].to_vec(), None, None).is_err());
+}

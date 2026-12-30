@@ -393,6 +393,68 @@ mod tests {
         p
     }
     #[test]
+    fn data_file_requires_exact_manifest_and_preserves_whole_only_store_boundary() {
+        use serde_json::json;
+        let package = |name: &str, imports: Value| {
+            json!({
+                "authority":name,"definitionAuthority":"urn:definition","version":"1.0.0",
+                "documentSha256":"a".repeat(64),"imports":imports
+            })
+        };
+        let a = package("urn:a", json!({"b":"urn:b"}));
+        let b = package("urn:b", json!({}));
+        let row =
+            json!({"id":{"id":"a","rev":"r"},"authority":"urn:a","type":"Note","body":{"key":null}});
+        let file = |requirements: Value| {
+            let begin = json!({"kind":"data-export-begin","scope":"https://example.org/",
+                "cursor":"abc","requirements":requirements});
+            format!("{begin}\n{row}\n{{\"kind\":\"export-end\",\"count\":1}}\n")
+        };
+        let valid = file(json!([b, a]));
+        let (rows, packages) = decode(valid.as_bytes(), true).unwrap();
+        assert_eq!(packages, Some(2));
+        assert_eq!(rows.as_slice(), std::slice::from_ref(&row));
+        assert_eq!(resources(valid.as_bytes()).unwrap_err().status, 501);
+        for invalid in [
+            file(json!([])),
+            file(json!([a])),
+            file(json!([b])),
+            file(json!([a, b, a])),
+            file(json!([a, b, package("urn:c", json!({}))])),
+            valid.replace("data-export-begin", "export-begin"),
+            valid.replace("data-export-begin", "unknown"),
+            valid.replace("\"cursor\":", "\"history\":false,\"cursor\":"),
+            valid.replace("\"cursor\":", "\"cursor\":\"first\",\"cursor\":"),
+            valid.replace("\"count\":1", "\"count\":0"),
+            valid.replace("\"requirements\"", "\"missing\""),
+            valid.replace(&"a".repeat(64), "invalid"),
+            valid.trim_end().to_owned(),
+            format!("{valid}{valid}"),
+        ] {
+            assert!(decode(invalid.as_bytes(), true).is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn data_offer_checks_whole_file_limits_and_direction() {
+        use serde_json::json;
+        let offer =
+            json!({"dataOnly":true,"dataOnlyLimits":{"maxPackages":2,"maxRecords":3,"maxBytes":100}});
+        assert!(data_fits(&offer, 2, 3, 100));
+        assert!(!data_fits(&offer, 3, 3, 100));
+        assert!(!data_fits(&offer, 2, 4, 100));
+        assert!(!data_fits(&offer, 2, 3, 101));
+        for bad in [
+            json!({}),
+            json!({"dataOnly":false}),
+            json!({"dataOnly":1}),
+            json!({"dataOnly":true,"dataOnlyLimits":{"maxBytes":0}}),
+        ] {
+            assert!(!data_fits(&bad, 0, 0, 0));
+        }
+    }
+
+    #[test]
     fn unsupported_data_file_cannot_become_a_whole_restore() {
         let input = START.replace("export-begin", "data-export-begin");
         let err = current_lines(input.as_bytes()).unwrap_err();
