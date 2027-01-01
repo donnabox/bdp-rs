@@ -1,3 +1,4 @@
+import './live-call.mjs'
 import {chromium} from 'playwright-core'
 import assert from 'node:assert/strict'
 import http from 'node:http'
@@ -9,12 +10,23 @@ const peer=http.createServer((req,res)=>{
  requests.push({method,url,headers})
  res.setHeader('Access-Control-Allow-Origin','http://127.0.0.1:18469')
  res.setHeader('Access-Control-Allow-Headers','BDP-Version,Accept')
- res.setHeader('Access-Control-Expose-Headers','BDP-Version,Link')
+ res.setHeader('Access-Control-Expose-Headers','BDP-Version,Link,BDP-Call-Id,BDP-Cause')
  if(method==='OPTIONS'){res.writeHead(204);res.end();return}
  if(url==='/bad/'){res.writeHead(200,{'Content-Type':'application/json','BDP-Version':'0.2.3-rc.8.1.3'});res.end('{"version":"old"}');return}
  if(url==='/redirect/'){res.writeHead(302,{Location:'/out/'});res.end();return}
  const path=url.slice('/demo'.length)
+ if(path.startsWith('/sys/packages/demo/current-report/-/call?')){
+   res.writeHead(200,{'BDP-Version':'0.2.3-rc.8.1.3','Content-Type':'application/json',
+     'BDP-Call-Id':'"id"','BDP-Cause':'"cause"'})
+   res.end('{"kind":"success","value":"From installed HTTP Call"}')
+   return
+ }
  const r=s.request({method,path,headers:{Accept:headers.accept,'BDP-Version':headers['bdp-version']}})
+ if(path==='/sys/packages/demo/current-report'){
+   const row=JSON.parse(r.body)
+   row.id.scope='http://'+headers.host+'/demo/'
+   r.body=JSON.stringify(row)
+ }
  // Give the remote installation a different binding from the sandbox.
  if(headers.accept==='application/json' && ['/-/operations','/-/list?includeSystem=true&type=Package'].includes(path)){
    const rows=JSON.parse(r.body)
@@ -151,8 +163,16 @@ const reads=requests.slice(startHelp).filter(r=>r.method!=='OPTIONS')
 assert.deepEqual(reads.map(r=>[r.method,r.url]),Array(6).fill(
   ['/demo/','/demo/-/capabilities','/demo/-/operations','/demo/-/list?includeSystem=true&type=Package']
 ).flat().map(path=>['GET',path]))
+const callStart=requests.length
+assert.match(await cmd('bdp library report --kind Issue'),/From installed HTTP Call/)
+const delivery=requests.slice(callStart).filter(r=>r.method!=='OPTIONS')
+assert.deepEqual(delivery.slice(4).map(r=>[r.method,r.url]),[
+ ['GET','/demo/sys/packages/demo/current-report'],
+ ['GET','/demo/sys/packages/demo/current-report/-/call?bdp-args=%7B%22kind%22%3A%22Issue%22%7D']
+])
+assert.equal(delivery.at(-1).headers.cookie,undefined)
+assert.equal(delivery.at(-1).headers.authorization,undefined)
 const liveStart=requests.length
-assert.match(await cmd('bdp library report --kind Issue'),/intrinsic reads/)
 for (const text of ['bdp show //sandbox/issues/checks','bdp -R sandbox show issues/checks','bdp --remote sandbox show issues/checks']) assert.match(await cmd(text),/Enable checks/)
 assert.equal(requests.length,liveStart)
 assert.match(await cmd('bd connect'),/demo/)

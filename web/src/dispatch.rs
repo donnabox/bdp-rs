@@ -9,12 +9,12 @@ impl Reflection{
  Ok(Self{base,caps,rows,packages})
  }
  // Live help reflects the selected service, including its installed Core commands.
- // This catalog is for display only. Never use it to dispatch through the sandbox.
- pub fn live_help(&self, topic:&[String])->anyhow::Result<String>{
+ // Help and live parsing share one projection. Calls additionally require a verified domain binding.
+ pub fn live_catalog(&self)->anyhow::Result<project::Catalog>{
  let rows=self.rows.iter().filter(|r|r["authority"]==MODEL && r["body"]["packageAuthority"].is_string());
  let catalog=project::Catalog::published(rows.map(|row|(row,self.binding(row))),|w|matches!(w,
  "connect"|"disconnect"|"remote"|"help"|"list"|"show"|"update"|"create"|"delete"|"operations"|"types"|"scope"|"service"|"capabilities"|"revisions"))?;
- Ok(catalog.published_help(topic)?)
+ Ok(catalog)
  }
  pub fn catalog(&self)->anyhow::Result<project::Catalog>{
  Ok(project::Catalog::published(self.domains().map(|row|(row,self.binding(row))),|w|matches!(w,"core"|"help"|"list"|"show"|"update"|"create"|"delete"|"operations"|"types"|"scope"|"service"|"capabilities"|"revisions"))?)
