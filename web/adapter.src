@@ -19,10 +19,10 @@ export function createSession(){
   return invoke({argv});
  }
  // Resume Rust parsing with completed exchanges. Each pending read is sent once.
- async function read(argv,send){
+ async function read(argv,send,base){
    const live=[];
    for (;;) {
-     const result=invoke({argv,live});
+     const result=invoke({argv,live,base});
      if(!result.pending)return result;
      if(live.length>=32)throw Error("Too many reads for one playground command");
      const request=result.pending;

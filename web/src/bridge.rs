@@ -51,6 +51,6 @@ thread_local!{
     d["version"]==crate::VERSION && crate::create::compile("ServiceDescriptor").is_valid(&d)
  });
  Value::Bool(valid)
- }else{SESSION.with(|s|if let Some(args)=x.get("argv"){current::cli(s,args,x.get("live").and_then(Value::as_array).map(Vec::as_slice))}else{response(s,&x)})};*v=answer.to_string().into_bytes();v.len()})
+ }else{SESSION.with(|s|if let Some(args)=x.get("argv"){current::cli(s,args,x["base"].as_str(),x.get("live").and_then(Value::as_array).map(Vec::as_slice))}else{response(s,&x)})};*v=answer.to_string().into_bytes();v.len()})
 }
 #[unsafe(no_mangle)]pub extern "C" fn output()->*const u8{BUF.with_borrow(|v|v.as_ptr())}

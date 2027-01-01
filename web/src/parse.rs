@@ -9,7 +9,7 @@ struct Global{
 }
 include!("type_word.rs");
 include!("write_flags.rs");
-struct Client<'a>{local:&'a Local, exchanges:Vec<Value>, supplied:Option<&'a [Value]>, pending:Option<Value>}
+struct Client<'a>{base:Option<&'a str>,local:&'a Local, exchanges:Vec<Value>, supplied:Option<&'a [Value]>, pending:Option<Value>}
 impl Client<'_>{
  fn send(&mut self,path:&str,fmt:&str,args:Option<Value>)->Result<Value>{
  let accept=match fmt{"markdown"=>"text/markdown","json"=>"application/json","jsonl"=>"application/jsonl","page"=>"application/json;bdp=page",_=>bail!("unsupported format")};
@@ -38,7 +38,7 @@ impl Client<'_>{
  ensure!(self.get("/")?["version"]==VERSION,"version mismatch");
  let caps=self.get("/-/capabilities")?;
  ensure!(caps["intrinsics"]["call"].is_object(),"Call not offered");
- Reflection::new(caps,self.get("/-/operations")?,self.get("/-/list?includeSystem=true&type=Package")?)
+ Reflection::new(self.base,caps,self.get("/-/operations")?,self.get("/-/list?includeSystem=true&type=Package")?)
  }
  fn post(&mut self,row:&Value,fmt:&str,args:Value)->Result<Value>{
  let id=row["id"]["id"].as_str().unwrap();
@@ -58,6 +58,25 @@ impl Client<'_>{
  let fmt=Global::try_parse_from(global)?.output_mode;
  let help=words.first().is_some_and(|s|s=="help");
  if help{words.remove(0);words.push("--help".into())}
+ if self.supplied.is_some(){
+   let verb=words.first().map(String::as_str).unwrap_or("");
+   let intrinsic=matches!(verb,"show"|"list"|"types"|"operations"|"scope"|"service"|"capabilities"|"revisions");
+   if !intrinsic {
+     let end=words.iter().take_while(|w|w.as_str()!="--").position(|w|w=="--help"||w=="-h")
+         .or_else(||words.is_empty().then_some(0));
+     let Some(end)=end else {
+       bail!("Live mode supports intrinsic reads and installed command help only. Try bdp --help or bdp show ID.")
+     };
+     ensure!(self.base.is_some(),"Live help requires the selected service URL.");
+     let commands=self.catalog()?.live_help(&words[..end])?;
+     let intro=if end==0 {
+        "Live BDP · anonymous intrinsic reads and installed command help only.\nReads: scope, service, capabilities, types, operations, list, show, revisions\nConnections: connect, disconnect, remote\n\n"
+     }else{
+        "Live operation reference only. The playground cannot invoke installed operations on remote services.\n\n"
+     };
+     return Ok(format!("{intro}{commands}"))
+   }
+ }
  let core=words.first().is_some_and(|s|s=="core");
  if core{words.remove(0);}
  let first=words.first().map(String::as_str).unwrap_or("");
@@ -65,9 +84,6 @@ impl Client<'_>{
  let format=match fmt.unwrap_or(if matches!(first,"scope"|"revisions"){OutputMode::Json}else{OutputMode::Markdown}){
  OutputMode::Json=>"json",OutputMode::Markdown=>"markdown",OutputMode::Page=>"page",OutputMode::Jsonl=>"jsonl",_=>bail!("unsupported format")
  };
- if self.supplied.is_some(){
- ensure!(!core && matches!(first,"show"|"list"|"types"|"operations"|"scope"|"service"|"capabilities"|"revisions"),"Live mode supports intrinsic reads only. Try bd list or bd show ID.");
- }
  if !core&&!matches!(first,"show"|"list"|"create"|"update"|"delete"|"types"|"operations"|"scope"|"service"|"capabilities"|"revisions"){
  let visible=self.catalog()?;let projected=visible.catalog()?;
  if let Some(i)=words.iter().take_while(|w|w.as_str()!="--").position(|w|w=="--help"||w=="-h").or_else(||words.is_empty().then_some(0)){
@@ -150,8 +166,8 @@ impl Client<'_>{
  Ok(text(self.post(op,format,args)?))
  }
 }
-pub fn cli(s:&Local,x:&Value,live:Option<&[Value]>)->Value{
- let mut client=Client{local:s,exchanges:vec![],supplied:live,pending:None};
+pub fn cli(s:&Local,x:&Value,base:Option<&str>,live:Option<&[Value]>)->Value{
+ let mut client=Client{base,local:s,exchanges:vec![],supplied:live,pending:None};
  let result=serde_json::from_value(x.clone()).map_err(anyhow::Error::from).and_then(|a|client.execute(a));
  if let Some(request)=client.pending{return json!({"pending":request})}
  let (mut stdout,stderr,exit)=match result{Ok(out)=>(out,String::new(),0),Err(e)=>{
