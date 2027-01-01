@@ -366,7 +366,7 @@ impl Local {
             let cut = self.store.journal().await.map_err(|_| unavailable())?;
             return Err(match cut.revisions.iter().rev().find(|r| r.id == id) {
                 None => missing(),
-                Some(r) if r.operation == "delete" => problem(410, "resource-erased"),
+                Some(r) if r.operation == "delete" => problem(410, "resource-retired"),
                 _ => method(""),
             });
         };
@@ -437,7 +437,7 @@ impl Local {
             };
             let error = |e| match e {
                 ReadError::Missing => missing(),
-                ReadError::Retired => problem(410, "resource-erased"),
+                ReadError::Retired => problem(410, "resource-retired"),
                 ReadError::Invalid => invalid(),
                 ReadError::Unavailable => unavailable(),
             };

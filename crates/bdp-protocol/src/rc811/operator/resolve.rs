@@ -45,7 +45,7 @@ impl Operator {
                 .read(&http, &base, IndexMedia::Json, caps)
                 .await?,
         )?;
-        match Self::complete(&http, &base, caps, types, operations, Points::Now).await? {
+        match Self::complete(&http, &base, caps, types, operations, Points::Now, None).await? {
             Selection::Absent => Ok(None),
             Selection::Installed(bound) => Ok(Some(*bound)),
             Selection::Refused(a) => Err(format!("installation refused: HTTP {}", a.status)),
@@ -60,6 +60,7 @@ impl Operator {
         types: Vec<Value>,
         operations: Vec<Value>,
         points: Points,
+        durable_path: Option<&str>,
     ) -> Result<Selection, String> {
         let mut packages = vec![];
         for kind in ["Package", "PackageDefinition"] {
@@ -83,10 +84,30 @@ impl Operator {
         if types.is_empty() && operations.is_empty() && packages.is_empty() {
             return Ok(Selection::Absent);
         }
-        if caps["scope"]["revisionModel"] != "versioned" {
-            return Err("versioned installation required".into());
+        let versioned = match caps["scope"]["revisionModel"].as_str() {
+            Some("versioned") => true,
+            Some("unversioned") if caps["scope"]["provenance"] == false => false,
+            _ => return Err("unsupported installation profile".into()),
+        };
+        if let Some(name) = durable_path {
+            super::placement::disjoint(base, caps, &packages, &operations, name)?;
         }
-        let bound = Self::anchored(base.as_str(), &packages, &types, &operations)?;
+        let resolved_read = durable_path.is_some_and(|name| {
+            matches!(name, "show" | "list")
+                && operations.iter().any(|r| {
+                    r["body"]["packageAuthority"] == super::inline::anchored::CORE
+                        && r["body"]["memberName"] == name
+                        && r["metadata"].get("bdp.cli.paths").is_some()
+                })
+        });
+        let bound = Self::anchored_for(
+            base.as_str(),
+            &packages,
+            &types,
+            &operations,
+            versioned,
+            resolved_read,
+        )?;
         let descriptors = bound
             .inline_types
             .as_ref()

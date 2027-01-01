@@ -5,7 +5,7 @@ use super::*;
 use bdp_postgres::history::Journal;
 use bdp_protocol::rc811::catalog::protected::protected;
 #[cfg(test)]
-use bdp_protocol::rc811::catalog::protected::{Context, matches_record};
+use bdp_protocol::rc811::catalog::protected::{matches_record, Context};
 use bdp_protocol::rc811::{predicates::Predicates, selector::Selector};
 use std::collections::BTreeMap;
 
@@ -92,6 +92,9 @@ impl View<'_> {
         }
         let mut items = vec![];
         for (id, text) in heads {
+            if query.get("afterId").is_some_and(|bound| &id <= bound) {
+                continue;
+            }
             if !system && id.starts_with("sys/") {
                 continue;
             }

@@ -183,7 +183,7 @@ impl Member {
         if self == List
             && (args
                 .get("limit")
-                .is_some_and(|v| !v.as_f64().is_some_and(|n| (0.0..=1000.0).contains(&n)))
+                .is_some_and(|v| !v.as_f64().is_some_and(|n| n >= 0.0))
                 || args["sort"]
                     .as_array()
                     .is_some_and(|keys| !keys.iter().all(known_path))
@@ -311,11 +311,11 @@ mod tests {
             json!({"where":[]}),
             json!({"limit":0}),
             json!({"limit":1000}),
+            json!({"limit":1001}),
         ] {
             assert_eq!(List.validate(BASE, &args), Ok(()));
         }
         for args in [
-            json!({"limit":1001}),
             json!({"limit":-1}),
             json!({"sort":[]}),
             json!({"select":{}}),

@@ -29,6 +29,8 @@ struct Import {
 struct Record {
     refines: String,
     properties: BTreeMap<String, Property>,
+    #[serde(skip)]
+    order: Vec<String>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -142,7 +144,7 @@ impl Installation {
             json!({
                 "packageAuthority":p.authority,"definition":definition,"memberName":member,
                 "refines":{"kind":"type-ref","id":parent},"supertypes":[parent],
-                "bodySchema":inline(&schema,&Value::Null)
+                "bodySchema":record.native(&base)
             }),
         );
         seal(
@@ -174,8 +176,8 @@ fn parse(doc: &str, expected: &str, model: &str, core: &str) -> Result<Package, 
     }
     let mapping = declaration(doc, expected)?;
     // Go through JSON so an unquoted YAML number cannot stand in for a name.
-    let p: Package =
-        serde_json::from_value(serde_json::to_value(mapping).map_err(|e| e.to_string())?)
+    let mut p: Package =
+        serde_json::from_value(serde_json::to_value(&mapping).map_err(|e| e.to_string())?)
             .map_err(|e| e.to_string())?;
     if !local(&p.package)
         || matches!(p.package.as_str(), "model" | "core")
@@ -194,10 +196,42 @@ fn parse(doc: &str, expected: &str, model: &str, core: &str) -> Result<Package, 
     {
         return Err("unsupported package or import binding".into());
     }
+    // The typed JSON check sorts map keys. Reflect the original declaration order.
+    for (name, record) in &mut p.bead_types {
+        let fields = mapping["beadTypes"][name.as_str()]["properties"]
+            .as_mapping()
+            .ok_or("expected fields")?;
+        for field in fields.keys() {
+            let key = field.as_str().ok_or("expected property name")?;
+            if !record.properties.contains_key(key) {
+                return Err("unknown property".into());
+            }
+            record.order.push(key.to_owned());
+        }
+    }
     Ok(p)
 }
 
 impl Record {
+    fn native(&self, model: &str) -> Value {
+        let fields = self
+            .order
+            .iter()
+            .map(|name| {
+                let property = &self.properties[name];
+                let ty = match property.kind.as_str() {
+                    "string" => json!({"kind":"scalar","of":"string"}),
+                    "model.integer" => {
+                        json!({"kind":"type-ref","id":{"authority":model,"memberName":"integer"}})
+                    }
+                    _ => unreachable!("already validated by schema"),
+                };
+                json!({"name":name,"type":ty,"required":!property.optional})
+            })
+            .collect::<Vec<_>>();
+        json!({"kind":"record","properties":fields})
+    }
+
     fn schema(&self) -> Result<Value, String> {
         if self.refines != "model.Bead" || self.properties.is_empty() {
             return Err("unsupported record".into());
@@ -278,13 +312,15 @@ beadTypes:
     #[test]
     fn changed_declaration() {
         let original = digest(SAMPLE.as_bytes());
-        assert!(parse(
-            &format!("{SAMPLE} "),
-            &original,
-            "urn:example:base",
-            "urn:example:core"
-        )
-        .is_err());
+        assert!(
+            parse(
+                &format!("{SAMPLE} "),
+                &original,
+                "urn:example:base",
+                "urn:example:core"
+            )
+            .is_err()
+        );
         for (from, to) in [
             ("example:base", "example:other"),
             ("0.2.3", "0.2.4"),
@@ -322,6 +358,10 @@ beadTypes:
         let pin = digest(doc.as_bytes());
         let bound = Installation::bind(&model, &core, &doc, &pin).unwrap();
         assert_eq!(bound.points().len(), 29);
+        let properties = &bound.points()["sys/packages/warehouse/Bin"]["body"]["bodySchema"]["properties"];
+        assert_eq!(properties[0]["name"], "rack");
+        assert_eq!(properties[1]["name"], "capacity");
+        assert_eq!(properties[1]["type"]["id"]["memberName"], "integer");
         let list = "sys/packages/core/list";
         let projection =
             crate::rc811::selector::Selector::parse(r#"{"omit":["/body/limits"]}"#).unwrap();

@@ -1,5 +1,5 @@
 //! Offline installation for the two fixed packages of gastownhall/bdp
-//! d69a6d4e0e889c91dc8ab1833f101620b5d81f65. See scripts/rc811-documents.py.
+//! 55ee8243499dbd1008488333eda929a7bad5044d. See scripts/rc811-documents.py.
 //! No authority or schema is obtained from the service under test.
 pub mod graph;
 pub mod leaf;
@@ -9,8 +9,8 @@ use serde_yaml::Value as Yaml;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
-const MODEL: &str = "c1fccbf52659a93a017733c85109bbc4dfc6514140c8b1660931553ee07b2d51";
-const CORE: &str = "68c592557a34783d0ee58131d1338ad883a0e26f6fd9cea1a58492173738df6e";
+const MODEL: &str = "7297e805bfe8a1bbae3ca5d8e29be360f9af51a058b7c1b67a9be66d62d22768";
+const CORE: &str = "d90610ad9e3d0a28f9231a0eea8bd790aa30402dc803d3c65dfa2daa4930bc04";
 
 pub(super) fn digest(data: &[u8]) -> String {
     Sha256::digest(data)
@@ -32,50 +32,56 @@ fn declaration(text: &str, expected: &str) -> Result<Yaml, String> {
     serde_json::from_str(&mapping).map_err(|e| e.to_string())
 }
 
-// Traverse the pinned local JSON Schema graph once per reachable definition.
-// Never fetch a URL or use a runtime resolver.
-fn inline(source: &Value, defs: &Value) -> Value {
-    fn collect(v: &Value, defs: &Value, out: &mut BTreeMap<String, Value>) {
-        match v {
-            Value::Object(m) => {
-                if let Some(r) = m.get("$ref").and_then(Value::as_str) {
-                    let key = r.strip_prefix("#/$defs/").expect("local Set 1 reference");
-                    if !out.contains_key(key) {
-                        let def = defs.get(key).expect("closed Set 1");
-                        out.insert(key.to_owned(), def.clone());
-                        collect(def, defs, out);
-                    }
-                }
-                for value in m.values() {
-                    collect(value, defs, out)
+// Lower only the declarations in the digest-pinned public pair. Named
+// references retain identity and arguments, including recursive records.
+fn native(d: &Yaml, authority: &str, model: &str) -> Value {
+    let lower = |v: &Yaml| native(v, authority, model);
+    if let Some(value) = d.get("const") {
+        return json!({"kind":"literal","value":value});
+    }
+    if let Some(fields) = d["properties"].as_mapping() {
+        let mut properties = vec![];
+        for (name, v) in fields {
+            let mut f = json!({"name":name,"type":lower(v),"required":v["optional"]!=true});
+            for k in ["access", "default"] {
+                if let Some(a) = v.get(k) {
+                    f[k] = json!(a)
                 }
             }
-            Value::Array(a) => {
-                for value in a {
-                    collect(value, defs, out)
-                }
+            properties.push(f);
+        }
+        let mut record = json!({"kind":"record","properties":properties});
+        if let Some(extra) = d.get("additionalProperties") {
+            record["additionalProperties"] = lower(extra)
+        }
+        return record;
+    }
+    if let Some(options) = d["anyOf"].as_sequence() {
+        return json!({"kind":"union","options":options.iter().map(lower).collect::<Vec<_>>()});
+    }
+    match d["type"].as_str().expect("pinned schema arm") {
+        "null" => json!({"kind":"literal","value":null}),
+        "any" => json!({"kind":"any"}),
+        k @ ("string" | "bool" | "number" | "integer") => json!({"kind":"scalar","of":k}),
+        k @ ("array" | "stream" | "sequence") => json!({"kind":k,"element":lower(&d["items"])}),
+        "rep" => json!({"kind":"rep","body":lower(&d["arguments"][0])}),
+        "ref" => json!({"kind":"ref"}),
+        t => {
+            let (owner, name) = t
+                .strip_prefix("model.")
+                .map_or((authority, t), |n| (model, n));
+            let mut node = json!({"kind":"type-ref","id":{"authority":owner,"memberName":name}});
+            if let Some(args) = d["arguments"].as_sequence() {
+                node["arguments"] = json!(args.iter().map(lower).collect::<Vec<_>>())
             }
-            _ => {}
+            node
         }
     }
-    let mut closure = BTreeMap::new();
-    collect(source, defs, &mut closure);
-    let mut schema = source.clone();
-    schema["$defs"] = json!(closure);
-    json!({"kind":"json-type","jsonSchema":{"kind":"inline","text":schema.to_string()}})
 }
-
-fn operation(name: &str, decl: &Yaml, defs: &Value) -> Value {
-    let args = &defs[format!("core.{name}.arguments")];
+fn operation(name: &str, decl: &Yaml, core: &str, model: &str) -> Value {
     let mut params = vec![];
     for (key, p) in decl["parameters"].as_mapping().unwrap() {
-        let key = key.as_str().unwrap();
-        let raw = &args["properties"][key];
-        let typ = if p["type"] == "sequence" {
-            json!({"kind":"sequence","element":inline(&raw["items"],defs)})
-        } else {
-            inline(raw, defs)
-        };
+        let typ = native(p, core, model);
         let mut entry = json!({"name":key,"type":typ,"required":p["optional"]!=true});
         if let Some(v) = p.get("default") {
             entry["default"] = json!(v);
@@ -88,14 +94,12 @@ fn operation(name: &str, decl: &Yaml, defs: &Value) -> Value {
         }
         params.push(entry);
     }
-    let success = match decl["success"]["type"].as_str() {
-        Some(kind @ ("sequence" | "stream")) => {
-            json!({"kind":kind,"element":inline(&defs[format!("core.{name}.responseItem")],defs)})
-        }
-        _ => inline(&defs[format!("core.{name}.success")], defs),
-    };
+    let success = native(&decl["success"], core, model);
     let mut body =
         json!({"signature":{"parameters":params,"success":success},"safe":decl["safe"]==true});
+    if let Some(about) = decl.get("about") {
+        body["about"] = json!(about);
+    }
     if decl["idempotent"] == true {
         body["idempotent"] = json!(true);
     }
@@ -106,7 +110,7 @@ fn operation(name: &str, decl: &Yaml, defs: &Value) -> Value {
     }
     // The development profile only supports exact revision guards.
     let limits = match name {
-        "list" => json!({"conditions":[],"sort":false,"selector":false,"maxLimit":1000}),
+        "list" => json!({"conditions":[],"sort":false,"selector":false}),
         "update" => json!({"ifRevision":true,"ifAbsent":false,"precondition":false}),
         "delete" => json!({"ifRevision":true,"ifAffected":false,"precondition":false}),
         _ => return body,
@@ -123,6 +127,17 @@ fn seal(
     kind: &str,
     body: Value,
 ) -> Value {
+    seal_with_cli(rows, model, id, kind, body, None)
+}
+
+fn seal_with_cli(
+    rows: &mut BTreeMap<String, Value>,
+    model: &str,
+    id: String,
+    kind: &str,
+    body: Value,
+    cli: Option<&Yaml>,
+) -> Value {
     let mut row = json!({"id":{"id":id},"authority":model,"type":kind,"storageClass":"intrinsic","body":body});
     // Omission means durable. Pin the complete stable template before
     // adding scope-local installation times and anonymous provenance.
@@ -132,6 +147,9 @@ fn seal(
     if kind == "Operation" {
         let name = &row["body"]["memberName"];
         row["metadata"] = json!({"bdp.cli.paths":[{"words":["core",name],"outside":false}]});
+        if let Some(hints) = cli {
+            row["metadata"]["extern.cli"] = json!(hints);
+        }
     }
     row["id"]["rev"] = json!(digest(row.to_string().as_bytes()));
     let pin = row["id"].clone();
@@ -158,6 +176,43 @@ pub(super) fn placed(
     core_doc: &str,
     locate: impl Fn(&str, &str, &str) -> Result<String, String>,
 ) -> Result<BTreeMap<String, Value>, String> {
+    render(model_doc, core_doc, locate, MODEL, CORE)
+}
+
+// The source edition keeps each complete Lumen section, including publication
+// front matter. Authenticate both whole documents before decoding either.
+// This alternative is for client verification only, never local provisioning.
+pub(super) fn durable_placement(
+    model_doc: &str,
+    core_doc: &str,
+    locate: impl Fn(&str, &str, &str) -> Result<String, String>,
+) -> Result<BTreeMap<String, Value>, String> {
+    const SOURCE_MODEL: &str = "3c5cd503e947514345be943210e6992bd936d43f5b67db1409e5c7cc80260669";
+    const SOURCE_CORE: &str = "455e3c0a56a1aa32f98796c98cd0c17c5e9fcbd739051e622da8154783c0dc6b";
+    // Same stamped YAML declarations serialized with JSON.pretty_generate,
+    // followed by the unchanged prose. Never derive document pins from HTTP.
+    const JSON_MODEL: &str = "a370230d2a7a99e64595b39d979f10d0742c3bb7fc46794b7f47f1aa22cb9339";
+    const JSON_CORE: &str = "9af9af25f43c9b627b94ce98859dcc8b6546457db46dec42b7812c4d633e4b35";
+    match (
+        digest(model_doc.as_bytes()).as_str(),
+        digest(core_doc.as_bytes()).as_str(),
+    ) {
+        (MODEL, CORE) => placed(model_doc, core_doc, locate),
+        (JSON_MODEL, JSON_CORE) => render(model_doc, core_doc, locate, JSON_MODEL, JSON_CORE),
+        (SOURCE_MODEL, SOURCE_CORE) => {
+            render(model_doc, core_doc, locate, SOURCE_MODEL, SOURCE_CORE)
+        }
+        _ => Err("wrong package document".into()),
+    }
+}
+
+fn render(
+    model_doc: &str,
+    core_doc: &str,
+    locate: impl Fn(&str, &str, &str) -> Result<String, String>,
+    model_hash: &str,
+    core_hash: &str,
+) -> Result<BTreeMap<String, Value>, String> {
     let mut used = std::collections::BTreeSet::new();
     let mut place = |pkg: &str, kind: &str, name: &str| {
         let id = locate(pkg, kind, name)?;
@@ -166,14 +221,16 @@ pub(super) fn placed(
         }
         Ok(id)
     };
-    let model = declaration(model_doc, MODEL)?;
-    let core = declaration(core_doc, CORE)?;
+    let model = declaration(model_doc, model_hash)?;
+    let core = declaration(core_doc, core_hash)?;
     let authority = model["authority"].as_str().unwrap();
-    let schema: Value = serde_json::from_str(include_str!("contract.json")).unwrap();
-    let defs = &schema["$defs"];
+
     let mut rows = BTreeMap::new();
     let mut imports = json!({});
-    for (decl, doc, hash) in [(&model, model_doc, MODEL), (&core, core_doc, CORE)] {
+    for (decl, doc, hash) in [
+        (&model, model_doc, model_hash),
+        (&core, core_doc, core_hash),
+    ] {
         let pkg = decl["package"].as_str().unwrap();
         let a = &decl["authority"];
         let prefix = place(pkg, "Package", "")?;
@@ -188,13 +245,19 @@ pub(super) fn placed(
         for (name, t) in decl["beadTypes"].as_mapping().unwrap() {
             let name = name.as_str().unwrap();
             let mut body = json!({"memberName":name,"packageAuthority":a,"definition":definition,
-                "bodySchema":inline(&defs[format!("{pkg}.{name}")],defs)});
+                "bodySchema":native(t,a.as_str().unwrap(),authority)});
             let mut supers = vec![];
             let mut node = t;
             while let Some(parent) = node["refines"].as_str() {
                 let parent = parent.strip_prefix("model.").unwrap_or(parent);
                 supers.push(json!({"authority":authority,"memberName":parent}));
                 node = &model["beadTypes"][parent];
+                let mut inherited = native(node, authority, authority)["properties"].take();
+                let own = body["bodySchema"]["properties"].as_array_mut().unwrap();
+                let base = inherited.as_array_mut().unwrap();
+                base.retain(|f| !own.iter().any(|g| g["name"] == f["name"]));
+                base.append(own);
+                body["bodySchema"]["properties"] = inherited;
             }
             if let Some(parent) = supers.first() {
                 body["refines"] = json!({"kind":"type-ref","id":parent});
@@ -210,13 +273,20 @@ pub(super) fn placed(
         if let Some(entries) = decl["operations"].as_mapping() {
             for (name, op) in entries {
                 let name = name.as_str().unwrap();
-                let mut body = operation(name, op, defs);
+                let mut body = operation(name, op, a.as_str().unwrap(), authority);
                 body["definition"] = definition.clone();
                 body["memberName"] = json!(name);
                 body["packageAuthority"] = json!(a);
                 let id = place(pkg, "Operation", name)?;
                 members[name] = json!({"id":id});
-                seal(&mut rows, authority, id, "Operation", body);
+                seal_with_cli(
+                    &mut rows,
+                    authority,
+                    id,
+                    "Operation",
+                    body,
+                    op["$metadata"].get("extern.cli"),
+                );
             }
         }
         let binding = json!({"name":pkg,"packageAuthority":a,"version":decl["version"],"definition":definition,"members":members,"imports":imports});
@@ -236,15 +306,12 @@ mod tests {
 
     #[test]
     fn recursive_refs_are_local_and_bounded() {
-        let defs = json!({"a":{"$ref":"#/$defs/b"},"b":{"$ref":"#/$defs/a"},"unused":{}});
-        let result = inline(&defs["a"], &defs);
-        let closed: Value =
-            serde_json::from_str(result["jsonSchema"]["text"].as_str().unwrap()).unwrap();
-        assert_eq!(closed["$defs"].as_object().unwrap().len(), 2);
-        assert_eq!(closed["$defs"]["a"], defs["a"]);
-        assert_eq!(closed["$defs"]["b"], defs["b"]);
+        let ty: Yaml = serde_yaml::from_str("type: BeadSchema").unwrap();
+        assert_eq!(
+            native(&ty, "model", "model"),
+            json!({"kind":"type-ref","id":{"authority":"model","memberName":"BeadSchema"}})
+        );
     }
-
     #[test]
     #[ignore = "set BDP_DOCUMENTS to the output of scripts/rc811-documents.py"]
     fn public_documents() {

@@ -159,7 +159,7 @@ fn check_target(
     };
     // A revision-only upsert may compare the current tombstone.
     if head.operation == "delete" && !upsert {
-        return Err(Fault(410, "resource-erased"));
+        return Err(Fault(410, "resource-retired"));
     }
     if expected.is_some_and(|rev| rev != head.rev) {
         return Err(Fault(412, "revision-mismatch"));
@@ -202,7 +202,7 @@ fn guard_on_locked_head() {
             } else {
                 assert_eq!(
                     check_target(Some(&head), &args),
-                    Err(Fault(410, "resource-erased"))
+                    Err(Fault(410, "resource-retired"))
                 );
             }
             head.operation = "update".into();
@@ -288,7 +288,7 @@ version: 1.0.0
 authority: urn:example:warehouse
 imports:
   model:
-    authority: urn:bdp:rc7:5999b9c0cebb08d29e7e9b880f86b759bc4b0afd0c618e287f5fbe02abd33c39:model
+    authority: urn:bdp:rc7:7073a5cac4917afd3ac9159e5b7e446cd20b090255fadf7e09dcd03b17060bf4:model
     version: 0.2.3
 beadTypes:
   Bin:
@@ -475,7 +475,7 @@ beadTypes:
             &model,
             &core,
             DOC,
-            "a7cad3d8065c32ddc10455d7e5164d34755896cd6750e5b832e212073f716451",
+            "40b9fd053a8f6b827120a3e470c12d34267ca744b187dd327127fecb57e9682c",
         )
         .unwrap()
     }

@@ -4,7 +4,7 @@ version: 1.0.0
 authority: urn:example:warehouse
 imports:
   model:
-    authority: urn:bdp:rc7:5999b9c0cebb08d29e7e9b880f86b759bc4b0afd0c618e287f5fbe02abd33c39:model
+    authority: urn:bdp:rc7:7073a5cac4917afd3ac9159e5b7e446cd20b090255fadf7e09dcd03b17060bf4:model
     version: 0.2.3
 beadTypes:
   Bin:

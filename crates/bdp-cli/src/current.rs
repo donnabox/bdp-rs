@@ -73,6 +73,12 @@ enum Command {
         projection: Projection,
         #[arg(long)]
         include_system: bool,
+        /// Request ascending local ID order within this result window.
+        #[arg(long, conflicts_with = "sort")]
+        scan: bool,
+        /// Exclude IDs at or below this decoded local ID.
+        #[arg(long, requires = "scan")]
+        after_id: Option<String>,
         /// Match this type and its refinements.
         #[arg(long="type")]
         type_name:Option<String>,
@@ -209,6 +215,9 @@ pub(super) fn emit(answer: Answer, markdown: bool) -> Result<()> {
 }
 
 fn help_notes(name: &str, core: bool, selected: Option<&bdp_protocol::rc811::operator::Selected>) {
+    if let Some(about) = selected.and_then(|s| s.installed_about()) {
+        println!("\n{about}");
+    }
     let prefix = if core { "bdp core" } else { "bdp" };
     match name {
         "list" | "show" => {
@@ -302,7 +311,7 @@ pub(super) async fn run(
     if legacy_principal {
         return Err(Refusal("use --actor-id instead of --principal".into()).into());
     }
-    let (words,conditions)=list_flags::parse(words,&selected).await?;
+    let (words,mut conditions)=list_flags::parse(words,&selected).await?;
     let cmd = match Command::try_parse_from(
         std::iter::once("bdp").chain(words.iter().map(String::as_str)),
     ) {
@@ -480,13 +489,25 @@ pub(super) async fn run(
             projection,
             include_system,
             sort,
-            limit, ..
+            limit, scan, after_id, ..
         } => {
             let select = projection.parse()?;
+            if scan && selected.installed_list() {
+                selected.sort_by(vec![serde_json::json!({"field":["id","id"],"direction":"asc"})]).map_err(Refusal)?;
+                if let Some(id) = &after_id {
+                    if !id.split('/').all(bdp_protocol::route::rc8::name_segment) {
+                        return Err(Refusal("invalid local ID".into()).into());
+                    }
+                    conditions.push(serde_json::json!({"kind":"compare","field":["id","id"],"op":"gt","value":id}));
+                }
+            }
             if !conditions.is_empty() {
                 selected
                     .filter_by(conditions)
                     .map_err(Refusal)?;
+            }
+            if scan && !selected.installed_list() {
+                selected.scan_by_id(after_id.as_deref()).map_err(Refusal)?;
             }
             if !sort.is_empty() {
                 selected.sort_by(sort_keys(&sort)?).map_err(Refusal)?;

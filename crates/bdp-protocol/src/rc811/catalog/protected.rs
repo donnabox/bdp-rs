@@ -24,6 +24,16 @@ pub fn matches_record(template: &Value, actual: &Value, context: Context) -> boo
     if !protected(template) || template["id"]["rev"].as_str().is_none_or(str::is_empty) {
         return false;
     }
+    matches_installation(template, actual, context)
+}
+
+// Compare a complete anonymous installation record after the caller has
+// independently established the template and local reference.
+pub(in crate::rc811) fn matches_installation(
+    template: &Value,
+    actual: &Value,
+    context: Context,
+) -> bool {
     static TIME: OnceLock<jsonschema::Validator> = OnceLock::new();
     let time = &actual["createdAt"];
     if !TIME

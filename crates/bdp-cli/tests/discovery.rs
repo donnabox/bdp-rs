@@ -8,7 +8,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-const V: &str = "0.2.3-rc.8.1.2";
+const V: &str = "0.2.3-rc.8.1.3";
 
 fn problem(status: u16) -> String {
     let (code, retry) = match status {

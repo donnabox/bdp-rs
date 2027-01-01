@@ -2,8 +2,10 @@
 //! attests exact local bytes. Neither the digest nor an ID is learned via HTTP.
 mod inline;
 mod resolve;
+mod placement;
+pub use placement::published_paths;
 mod visible;
-pub use visible::{Reflection, Addressed, Route, Selected, Selection};
+pub use visible::{Addressed, Reflection, Route, Selected, Selection};
 mod verify;
 use super::{VERSION, binding::Member, id_path};
 use crate::server::operation::unique_names;
@@ -257,7 +259,17 @@ impl Operator {
         Ok(())
     }
 
+    fn durable_projection(&self) -> bool {
+        self.inline_types.is_some()
+            && self
+                .points
+                .values()
+                .any(|row| row["type"] == "Operation" && durable(row))
+    }
     pub(super) fn check_backup(&self, name: &str) -> Result<(), String> {
+        if self.durable_projection() {
+            return Err("durable projection supports reads only".into());
+        }
         if !matches!(name, "export" | "import") {
             return Err("unknown backup member".into());
         }
@@ -312,7 +324,7 @@ mod tests {
     }
     #[test]
     fn reject_bad_input_before_resolution() {
-        let raw=br#"{"scope":"http://127.0.0.1:12457/v-bdp/","version":"0.2.3-rc.8.1.2","core":"k","records":[],"typeRefs":[]}"#;
+        let raw=br#"{"scope":"http://127.0.0.1:12457/v-bdp/","version":"0.2.3-rc.8.1.3","core":"k","records":[],"typeRefs":[]}"#;
         let sha = super::super::catalog::digest(raw);
         assert_eq!(read(raw).err().unwrap(), "missing Core");
         for base in ["http://127.0.0.1:12457/", "http://127.0.0.1:12458/v-bdp/"] {

@@ -19,7 +19,7 @@ impl Catalog {
         }
         let mut hosts = BTreeMap::new();
         let mut pending = BTreeMap::new();
-        'operation: for (row, package) in by_id.into_values().flatten() {
+        for (row, package) in by_id.into_values().flatten() {
             let meta = &row["metadata"];
             let hints = &meta["extern.cli"];
             if meta.get("extern.cli").is_some_and(|h| !h.is_object())
@@ -93,39 +93,9 @@ impl Catalog {
                     .or_insert(Some(index));
                 continue;
             }
-            let inferred;
-            let paths = match meta.get("bdp.cli.paths") {
-                Some(Value::Array(paths)) => paths,
-                Some(_) => continue,
-                None => {
-                    let Some(paths) = package.and_then(|pkg| infer(pkg, body, hints)) else {
-                        continue;
-                    };
-                    inferred = paths;
-                    &inferred
-                }
+            let Some(valid) = bdp_protocol::rc811::operator::published_paths(row, package) else {
+                continue;
             };
-            let mut valid = Vec::new();
-            for placement in paths {
-                let Ok(words) = serde_json::from_value::<Vec<String>>(placement["words"].clone())
-                else {
-                    continue 'operation;
-                };
-                if !placement["outside"].is_boolean()
-                    || placement.as_object().is_none_or(|m| m.len() != 2)
-                    || words.is_empty()
-                    || words.iter().any(|s| {
-                        s.is_empty()
-                            || s.starts_with('-')
-                            || s.contains('/')
-                            || s.contains(char::is_whitespace)
-                            || s.contains(char::is_control)
-                    })
-                {
-                    continue 'operation;
-                }
-                valid.push(words);
-            }
             if let (Some(pkg), Some(member)) = (package, body["memberName"].as_str()) {
                 if let Some(binding) = pkg["body"]["name"].as_str() {
                     hosts.insert((binding, member), index);
@@ -200,63 +170,6 @@ impl Catalog {
         }
         Ok(sections.join("\n\n"))
     }
-}
-
-// Split only at lower-case or digit to upper-case transitions. Legacy
-// projected commands keep their original word spelling.
-fn member_word(segment: &str) -> String {
-    let mut out = String::new();
-    let mut boundary = false;
-    for ch in segment.chars() {
-        if boundary && ch.is_uppercase() {
-            out.push('-');
-        }
-        out.extend(ch.to_lowercase());
-        boundary = ch.is_lowercase() || ch.is_ascii_digit();
-    }
-    out
-}
-
-fn infer(pkg: &Value, body: &Value, hints: &Value) -> Option<Vec<Value>> {
-    let cli = pkg["metadata"].get("extern.cli");
-    if cli.is_some_and(|v| !v.is_object()) {
-        return None;
-    }
-    let root = match cli.and_then(|h| h.get("mount")) {
-        None => vec![pkg["body"]["name"].as_str()?.to_owned()],
-        Some(m) if m == "/" => vec![],
-        Some(m) => m
-            .as_str()?
-            .strip_prefix('/')?
-            .split('/')
-            .map(String::from)
-            .collect(),
-    };
-    let mut primary = root.clone();
-    match hints.get("name") {
-        Some(name) => primary.extend(name.as_str()?.split(' ').map(String::from)),
-        None => primary.extend(body["memberName"].as_str()?.split('/').map(member_word)),
-    }
-    let mut paths = vec![json!({"words":primary,"outside":false})];
-    if let Some(aliases) = hints.get("aliases") {
-        for alias in aliases.as_array()? {
-            let alias = alias.as_str()?;
-            let mut words = if alias.starts_with('/') {
-                vec![]
-            } else {
-                root.clone()
-            };
-            words.extend(
-                alias
-                    .strip_prefix('/')
-                    .unwrap_or(alias)
-                    .split('/')
-                    .map(String::from),
-            );
-            paths.push(json!({"words":words,"outside":!words.starts_with(&root)}));
-        }
-    }
-    Some(paths)
 }
 
 #[test]
@@ -366,16 +279,12 @@ fn inferred_paths_use_binding_and_modes_not_id_segments() {
 
 #[test]
 fn inferred_acronyms_keep_uppercase_runs_together() {
-    let paths = infer(
-        &json!({"body":{"name":"sample"}}),
-        &json!({"memberName":"notes/readURL2Now"}),
-        &Value::Null,
+    let paths = bdp_protocol::rc811::operator::published_paths(
+        &json!({"body":{"memberName":"notes/readURL2Now"}}),
+        Some(&json!({"body":{"name":"sample"}})),
     )
     .unwrap();
-    assert_eq!(
-        paths[0]["words"],
-        json!(["sample", "notes", "read-url2-now"])
-    );
+    assert_eq!(paths[0], ["sample", "notes", "read-url2-now"]);
 }
 
 pub(super) fn argument(p: &Param, raw: &str, flag: &str) -> Result<Value, Refusal> {

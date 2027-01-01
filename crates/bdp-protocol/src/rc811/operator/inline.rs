@@ -5,7 +5,7 @@ use super::*;
 pub(super) mod anchored;
 use crate::rc811::catalog::{digest, fixed, protected::protected};
 
-const MANIFEST: &str = "f8c2817d9d8ed9534f530553587ff5c32ccddede8fff25f5637cb56c98e00122";
+const MANIFEST: &str = "7bc488d0c084f4b3658027e5c4de85beb14881f9ba12f62b915a809e38359909";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -70,32 +70,10 @@ fn apply_profile(expected: &mut Value) {
         let name = expected["body"]["memberName"].as_str().unwrap().to_owned();
         expected["metadata"]["bdp.path"] = json!(format!("core/{name}"));
         expected["body"]["atomic"] = json!(!matches!(name.as_str(), "changes" | "invoke"));
-        // The alternate renderer builds signatures from argument schemas.
-        // Derive its exact annotations locally, never strip peer fields.
-        for parameter in expected["body"]["signature"]["parameters"]
-            .as_array_mut()
-            .unwrap()
-        {
-            parameter.as_object_mut().unwrap().remove("about");
-            match parameter["name"].as_str() {
-                Some("includeSystem") => {
-                    parameter["about"] =
-                        json!("Include visible system resources alongside ordinary resources.");
-                }
-                Some("select") => parameter["metadata"] = json!({"extern.cli":{"flag":"select"}}),
-                Some("dataOnly") => {
-                    parameter.as_object_mut().unwrap().remove("metadata");
-                }
-                _ => {}
-            }
-        }
+        // Both renderers use the same native signature and authored CLI annotations.
         if name == "list" {
             expected["body"]["limits"] =
-                json!({"conditions":["compare"],"sort":true,"selector":true,"maxLimit":1000});
-        }
-        if name == "revisions" {
-            expected["body"]["signature"]["parameters"][0]["metadata"] =
-                json!({"extern.cli":{"positional":0,"flag":"target"}});
+                json!({"conditions":["compare"],"sort":true,"selector":true,"maxResultSize":1000});
         }
     }
 }
@@ -203,13 +181,16 @@ mod tests {
         let list = &op["body"];
         let params = list["signature"]["parameters"].as_array().unwrap();
         let param = |name: &str| params.iter().find(|p| p["name"] == name).unwrap();
-        assert_eq!(param("select")["metadata"]["extern.cli"]["flag"], "select");
-        assert!(param("where").get("about").is_none());
+        assert_eq!(
+            param("includeSystem")["metadata"]["extern.cli"]["flag"],
+            "include-system"
+        );
+        assert!(param("where")["about"].is_string());
         assert_eq!(
             param("includeSystem")["about"],
-            "Include visible system resources alongside ordinary resources."
+            "Include visible system beads alongside ordinary beads."
         );
-        assert!(!Member::List.matches_named(
+        assert!(Member::List.matches_named(
             &list["signature"],
             list["packageAuthority"].as_str().unwrap(),
             op["authority"].as_str().unwrap()
@@ -233,7 +214,7 @@ mod tests {
                 ),
                 (
                     "core/list",
-                    "/body/signature/success/element/jsonSchema/text",
+                    "/body/signature/success/element/kind",
                     json!(r#"{"$ref":"https://example.invalid"}"#),
                 ),
                 (
@@ -243,12 +224,12 @@ mod tests {
                 ),
                 (
                     "core/export",
-                    "/body/signature/parameters/0/type/jsonSchema/text",
+                    "/body/signature/parameters/0/type/kind",
                     json!(r#"{"type":"string"}"#),
                 ),
                 (
                     "core/export",
-                    "/body/signature/success/element/jsonSchema/text",
+                    "/body/signature/success/element/kind",
                     json!("{}"),
                 ),
                 ("core/export", "/body/safe", json!(false)),
@@ -264,7 +245,7 @@ mod tests {
                 ),
                 (
                     "core/import",
-                    "/body/signature/parameters/1/type/jsonSchema/text",
+                    "/body/signature/parameters/1/type/kind",
                     json!("{}"),
                 ),
                 (
@@ -274,18 +255,20 @@ mod tests {
                 ),
                 (
                     "core/import",
-                    "/body/signature/parameters/2/type/jsonSchema/text",
+                    "/body/signature/parameters/2/type/kind",
                     json!("{}"),
                 ),
-                (
-                    "core/import",
-                    "/body/signature/success/jsonSchema/text",
-                    json!("{}"),
-                ),
+                ("core/import", "/body/signature/success/kind", json!("{}")),
                 ("core/import", "/body/atomic", json!(false)),
                 ("core/import", "/body/packageAuthority", json!("urn:other")),
                 ("core/list", "/body/packageAuthority", json!("urn:other")),
-                ("core/list", "/body/limits/maxLimit", json!(1)),
+                ("core/list", "/body/limits/maxResultSize", json!(1)),
+                (
+                    "core/list",
+                    "/metadata/extern.cli/longHelp",
+                    json!("untrusted"),
+                ),
+                ("core/list", "/body/about", json!("untrusted")),
                 ("core/create", "/body/atomic", json!(false)),
                 ("core/show", "/storageClass", json!("durable")),
                 ("core/show", "/body/definition/rev", json!("other")),
