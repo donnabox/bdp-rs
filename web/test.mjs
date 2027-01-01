@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import http from 'node:http'
 import {createSession} from './site/playground/session.js'
 const s=createSession(),requests=[]
+let wrongPin=false
 const peer=http.createServer((req,res)=>{
  const {method,url,headers}=req
  requests.push({method,url,headers})
@@ -14,6 +15,18 @@ const peer=http.createServer((req,res)=>{
  if(url==='/redirect/'){res.writeHead(302,{Location:'/out/'});res.end();return}
  const path=url.slice('/demo'.length)
  const r=s.request({method,path,headers:{Accept:headers.accept,'BDP-Version':headers['bdp-version']}})
+ // Give the remote installation a different binding from the sandbox.
+ if(headers.accept==='application/json' && ['/-/operations','/-/list?includeSystem=true&type=Package'].includes(path)){
+   const rows=JSON.parse(r.body)
+   for(const row of rows){
+     row.id.scope='http://'+headers.host+'/demo/'
+     if(row.body.name==='demo'){
+       row.body.name='library'
+       if(wrongPin)row.body.definition.rev='other'
+     }
+   }
+   r.body=JSON.stringify(rows)
+ }
  res.writeHead(r.status,r.headers); res.end(r.body.replaceAll('Code flow policy','From live HTTP').replaceAll('https://playground.invalid/','http://'+headers.host+'/demo/'))
 })
 await new Promise(resolve=>peer.listen(0,'127.0.0.1',resolve))
@@ -114,6 +127,8 @@ await p.locator('#transcript>div:last-child li a').last().click()
 await p.waitForSelector('#screen:not([aria-busy=true])')
 assert.match(await p.innerText('#transcript>div:last-child'),/From live HTTP/)
 assert.match(await cmd('bd connect'),/browser:/)
+assert.match(await cmd('bdp -R test library --help'),/report/)
+assert.match(await cmd('bdp connect'),/browser:/)
 const before=requests.length
 assert.match(await cmd('bd -R test show //sandbox/issues/checks'),/only one remote/)
 assert.match(await cmd('bd show //unknown/issues/checks'),/Unknown remote/)
@@ -123,7 +138,21 @@ await cmd('bd connect test')
 assert.match(await p.innerText('#connection'),/demo/)
 await checkConnectionHelp()
 assert.match(await cmd('bdp connect'),/demo/)
+const startHelp=requests.length
+assert.match(await cmd('bdp --help'),/library/)
+assert.match(await cmd('bdp library --help'),/report/)
+assert.match(await cmd('bdp help library report'),/--include-closed/)
+assert.match(await cmd('bdp core -h'),/show/)
+assert.match(await cmd('bdp demo --help'),/unknown installed command/)
+wrongPin=true
+assert.match(await cmd('bdp library --help'),/unknown installed command/)
+wrongPin=false
+const reads=requests.slice(startHelp).filter(r=>r.method!=='OPTIONS')
+assert.deepEqual(reads.map(r=>[r.method,r.url]),Array(6).fill(
+  ['/demo/','/demo/-/capabilities','/demo/-/operations','/demo/-/list?includeSystem=true&type=Package']
+).flat().map(path=>['GET',path]))
 const liveStart=requests.length
+assert.match(await cmd('bdp library report --kind Issue'),/intrinsic reads/)
 for (const text of ['bdp show //sandbox/issues/checks','bdp -R sandbox show issues/checks','bdp --remote sandbox show issues/checks']) assert.match(await cmd(text),/Enable checks/)
 assert.equal(requests.length,liveStart)
 assert.match(await cmd('bd connect'),/demo/)

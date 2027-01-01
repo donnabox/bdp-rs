@@ -37,3 +37,9 @@ independent interoperability. Keep cross-implementation runs and shared
 client and service suite results separate. Remote access supports only
 anonymous CORS reads. There is no native filesystem, persistent login,
 live write or streaming support.
+
+On a live connection, try `bdp --help`, then `bdp PACKAGE --help` and
+`bdp PACKAGE COMMAND --help` using names from that service. The Rust
+projector reads Operations and Packages for the selected mount. Help
+uses whole JSON inventories and never invokes the advertised commands.
+Live execution stays limited to intrinsic reads.

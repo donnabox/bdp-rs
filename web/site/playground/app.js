@@ -1,5 +1,5 @@
 import {refresh} from './tree.js'
-import {connections,readLive} from './remote.js?v=routes2'
+import {connections,readLive} from './remote.js?v=live-help1'
 function browse(reset=false,captured) {
   if (targets.active && !captured) return browseLive(reset)
 
@@ -18,7 +18,7 @@ import {examples} from './requests.js'
 import {wire, commit, checkVersion} from './contract.js'
 
 // A private build can provide a standalone Rust adapter instead.
-const {createSession} = await import('./session.js?v=connect1')
+const {createSession} = await import('./session.js?v=live-help1')
 
 const session = createSession()
 const targets=connections(session)
@@ -278,13 +278,9 @@ function run(command) {
     if (result.switch) await switchView(result)
     else message(result.text)
   })
-  if (target && ['--help','-h','help',undefined].includes(argv[0])) {
-    message('Live BDP · anonymous reads only. Try bdp list, bdp show ID, bdp scope, bdp types, bdp operations, bdp revisions ID or bdp remote --help.')
-    return
-  }
   if (target) return pending(async()=>{
     if (target.base!==targets.active?.base) add(await targets.verify(target.base),'Connect',false,target)
-    const result=await session.read(argv,req=>readLive(target.base,req))
+    const result=await session.read(argv,req=>readLive(target.base,req),target.base)
     display(result,argv,target)
   })
   display(session.cli(argv),argv,target)
