@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Playground · Beads Protocol</title>
+<link rel="stylesheet" href="../assets/protocol.css">
+<link rel="stylesheet" href="style.css">
+<script type="module" src="app.js?v=routes2"></script>
+</head>
+<body>
+<header><div class="bar">
+<a class="brand" href="https://beadsprotocol.org/">Beads Protocol</a>
+<span class="crumb">/ &nbsp; Playground</span>
+<nav class="site-links" aria-label="Site">
+<a href="../">Home</a>
+<a href="https://github.com/gastownhall/bdp/blob/main/specs/README.md">Specification ↗</a>
+<a href="https://github.com/gastownhall/bdp#an-example">Example ↗</a>
+</nav>
+<button id="connect" title="Enter a BDP service URL, saved name or browser://sandbox/">Connect…</button>
+<button id="reset">↺ &nbsp; Reset store</button>
+</div></header>
+<main>
+<div class="intro"><div><div class="eyebrow">Interactive example &nbsp; / &nbsp; Code flow</div>
+<h1>Explore a bead graph</h1>
+<p>Choose a bead to run its Show command. Inspect the request, edit it, and send it again.</p></div>
+<a id="mode">Starting…</a></div>
+<div id="connection" role="status" hidden></div>
+<details class="tour"><summary>Guided examples</summary><div id="lessons" aria-label="Guided examples"></div>
+<div id="explain"></div></details>
+<div class="grid"><section id="browser"><div class="head"><h2>Browse store</h2><button id="refresh">Refresh</button></div><div id="tree"></div></section>
+<div class="left">
+<section class="terminal">
+<div class="head"><h2><span class="icon">›_</span> Command line</h2><button id="help" aria-controls="commands" aria-expanded="false">Examples</button></div>
+<div id="commands" hidden></div>
+<div id="screen">
+<div id="transcript" role="log" aria-label="Terminal output"></div>
+<form id="shell"><span aria-hidden="true">$</span><textarea id="command" aria-label="CLI command" aria-description="Enter runs the command. Up and Down browse command history. Cmd-K or Ctrl-L clears output. Ctrl-A and Ctrl-E move to the start and end." spellcheck="false" rows="1" autocomplete="off" autocapitalize="off" autocorrect="off" enterkeyhint="go"></textarea><button>Run ↵</button></form>
+</div>
+</section>
+<section class="history"><div class="head"><h2>Exchange history</h2><small id="count"></small></div><div id="log"></div></section>
+</div>
+<section class="editor">
+<div class="head"><h2>HTTP request</h2><small id="origin"></small></div>
+<div class="recipes"><select id="recipes" aria-label="Prepare a request"></select>
+<small id="hint">Choose Operations and press Send to discover installed Calls.</small></div>
+<form id="http">
+<div class="url"><select id="method" aria-label="HTTP method"><option>GET</option><option>POST</option></select><input id="path" aria-label="Local path" spellcheck="false" required><button>Send →</button></div>
+<div class="row"><label for="headers">Headers</label><button type="button" id="md">Markdown</button><button type="button" id="json">JSON</button></div>
+<textarea id="headers" rows="2" spellcheck="false"></textarea>
+<label id="payload">Body<textarea id="body" rows="7" spellcheck="false"></textarea></label>
+</form>
+<div class="head response"><h2>Response</h2><strong id="status" role="status"></strong><div class="tabs"><button id="view">Preview</button><button id="raw">Raw</button></div></div>
+<div id="answer"></div>
+</section>
+</div>
+<footer>Use bd connect URL for anonymous reads or bd connect sandbox to return to this tab’s writable store. Run bd remote --help for named services. Refreshing clears the sandbox and saved connections. A browser adapter handles a subset of CLI commands and HTTP routes. Use sample data only.</footer>
+<template data-label="Discover flags" data-lesson="Run help to inspect the installed report command. Then choose Run report and compare the CLI flags with the arguments on the wire." data-example="bdp demo report --help"></template>
+<template data-report data-label="Run report" data-lesson="Run this report. Try changing Issue to Memory or removing --include-closed. Inspect the operation address and typed arguments." data-example="bdp demo report --kind Issue --limit 2 --include-closed"></template>
+<template data-schema data-label="Inspect schema" data-lesson="Show the installed Issue type. Expand Front matter to see how bodySchema maps description to the Markdown body. Switch to JSON to compare the same record." data-example="bdp show sys/packages/demo/Issue"></template>
+<template data-issue data-label="Read issue" data-lesson="Open Front matter and look for bodyProperty. Switch to JSON to see the same text in description." data-example="bdp show issues/review"></template>
+<template data-operation data-label="Read operation" data-lesson="Read the report documentation. Expand Front matter to inspect the signature and the original about text." data-example="bdp show sys/packages/demo/current-report"></template>
+</main>
+</body></html>
