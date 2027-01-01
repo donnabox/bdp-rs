@@ -2,11 +2,12 @@
 //! Discovery can veto an operator binding but cannot supply one.
 use super::*;
 use crate::rc811::{
+    Answer,
     catalog::{
         digest,
-        protected::{matches_record, Context},
+        protected::{Context, matches_record},
     },
-    proof_get, Answer,
+    proof_get,
 };
 use reqwest::Client;
 use url::Url;
@@ -64,10 +65,12 @@ fn whole(template: &Value, mut actual: Value, when: &mut Option<Value>) -> bool 
             return false;
         }
     }
-    if !matches!(
-        template["type"].as_str(),
-        Some("Package" | "PackageDefinition")
-    ) {
+    if template["id"].get("rev").is_none()
+        || !matches!(
+            template["type"].as_str(),
+            Some("Package" | "PackageDefinition")
+        )
+    {
         return *template == actual;
     }
     // Some operator records already attest every installation fact. In
@@ -102,6 +105,9 @@ impl Operator {
         let name = text(&row["body"]["memberName"])?;
         if self.address(name)? != address {
             return Err("unbound address".into());
+        }
+        if self.durable_projection() && !matches!(name, "show" | "list") {
+            return Err("durable projection supports reads only".into());
         }
         match name {
             "list" => Ok(Member::List),
@@ -199,10 +205,17 @@ impl Operator {
         }
         if self.scope != base.as_str()
             || caps["intrinsics"]["call"] != json!({})
-            || caps["scope"]["revisionModel"] != "versioned"
-            || caps["scope"]["idModel"] != "permanent"
+            || if self.points[&self.core]["id"].get("rev").is_none() {
+                !self.durable_projection()
+                    || !matches!(member, Member::Show | Member::List)
+                    || caps["scope"]["revisionModel"] != "unversioned"
+                    || caps["scope"]["provenance"] != false
+            } else {
+                caps["scope"]["revisionModel"] != "versioned"
+                    || caps["scope"]["idModel"] != "permanent"
+            }
             || member == Member::List
-                && limits.get("maxLimit").is_some_and(|v| {
+                && limits.get("maxResultSize").is_some_and(|v| {
                     v.as_u64().is_none_or(|max| {
                         args.get("limit")
                             .is_some_and(|n| n.as_u64().is_none_or(|n| n > max))
@@ -241,7 +254,44 @@ impl Operator {
             {
                 return Err("duplicate inventory key".into());
             }
-            for row in reply.json()?.as_array().ok_or("invalid inventory")? {
+            let value = reply.json()?;
+            let rows = value.as_array().ok_or("invalid inventory")?;
+            if group == "operations" && self.durable_projection() {
+                if let Some(name) = &self.package_path {
+                    let mut packages = vec![];
+                    let requested = &self.points[&self.address(name)?];
+                    let inferred = requested["metadata"].get("bdp.cli.paths").is_none();
+                    if inferred
+                        || rows.iter().any(|r| {
+                            r["body"]["packageAuthority"] != *core
+                                && r["metadata"].get("bdp.cli.paths").is_none()
+                        })
+                    {
+                        let url = base
+                            .join("-/list?includeSystem=true&type=Package")
+                            .map_err(|e| e.to_string())?;
+                        let response = proof_get(http, url, caps).await?;
+                        if response.status != 200 {
+                            return Ok(Some(response));
+                        }
+                        packages = super::resolve::rows(response)?;
+                        if packages
+                            .iter()
+                            .filter(|p| p["body"]["name"] == "core")
+                            .count()
+                            != 1
+                            || !packages.contains(&self.points[&self.core])
+                            || inferred
+                                && super::placement::binding(base, caps, &packages, requested)
+                                    != Some(&self.points[&self.core])
+                        {
+                            return Err("changed Core package binding".into());
+                        }
+                    }
+                    super::placement::disjoint(base, caps, &packages, rows, name)?;
+                }
+            }
+            for row in rows {
                 let id = reference(&row["id"])?;
                 if !ids.insert(id.clone()) {
                     return Err("duplicate descriptor".into());
@@ -351,7 +401,7 @@ mod tests {
     #[test]
     fn whole_point_substitutions() {
         let expected = json!({"type":"Operation","id":{"id":"moved/list","rev":"p"},
-            "body":{"memberName":"list","limits":{"maxLimit":1}}});
+            "body":{"memberName":"list","limits":{"maxResultSize":1}}});
         assert!(whole(&expected, expected.clone(), &mut None));
         for (field, value) in [
             ("id", json!({"id":"moved/list","rev":"q"})),
@@ -359,7 +409,10 @@ mod tests {
                 "id",
                 json!({"id":"moved/list","rev":"p","scope":"https://example.invalid/"}),
             ),
-            ("body", json!({"memberName":"list","limits":{"maxLimit":2}})),
+            (
+                "body",
+                json!({"memberName":"list","limits":{"maxResultSize":2}}),
+            ),
             ("authority", json!("other")),
         ] {
             let mut changed = expected.clone();
@@ -389,10 +442,12 @@ fn list_limits_are_per_feature_and_cost_is_not_a_gate() {
     ] {
         assert!(check_order_and_filter(&limits, &both).is_err());
     }
-    assert!(check_order_and_filter(
-        &offered,
-        &json!({"where":[{"kind":"has","field":["body"]}]})
-    )
-    .is_err());
+    assert!(
+        check_order_and_filter(
+            &offered,
+            &json!({"where":[{"kind":"has","field":["body"]}]})
+        )
+        .is_err()
+    );
     assert!(check_order_and_filter(&json!({"sort":false}), &json!({"sort":[]})).is_err());
 }

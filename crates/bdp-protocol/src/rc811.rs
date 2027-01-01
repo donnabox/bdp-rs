@@ -24,7 +24,7 @@ pub mod settlement;
 pub mod transfer;
 pub mod upload;
 
-pub const VERSION: &str = "0.2.3-rc.8.1.2";
+pub const VERSION: &str = "0.2.3-rc.8.1.3";
 const PAGE: &str = "application/json;bdp=page";
 const JSON: &str = "application/json";
 
@@ -788,6 +788,11 @@ async fn execute(
             limit,
             page_size,
         } => {
+            if let Some(max) = doc["intrinsics"]["list"]["maxResultSize"].as_u64() {
+                if limit.is_some_and(|n| n > max) {
+                    return Err("List exceeds maxResultSize".into());
+                }
+            }
             let mut u = base.join("-/list").unwrap();
             if *include_system {
                 u.query_pairs_mut().append_pair("includeSystem", "true");
@@ -802,7 +807,7 @@ async fn execute(
             if !predicates.is_empty() {
                 let mut parts: Vec<_> = u.query().map(str::to_owned).into_iter().collect();
                 for (k, v) in predicates {
-                    if k != "type" && !k.starts_with("body.") {
+                    if !matches!(k.as_str(), "type" | "orderById" | "afterId") && !k.starts_with("body.") {
                         return Err("invalid intrinsic predicate".into());
                     }
                     parts.push(format!(

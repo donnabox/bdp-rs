@@ -167,6 +167,7 @@ impl Operator {
         let name = row["body"]["memberName"]
             .as_str()
             .ok_or("missing member name")?;
+        let durable_path = package && super::durable(&row);
         if package {
             for operation in &inventory.rows {
                 check_path(operation, name, operation == &row)?;
@@ -180,7 +181,16 @@ impl Operator {
             return Ok(Selection::Refused(reply));
         }
         let types = super::resolve::rows(reply)?;
-        let result = Self::complete(http, base, caps, types, inventory.rows, points).await?;
+        let result = Self::complete(
+            http,
+            base,
+            caps,
+            types,
+            inventory.rows,
+            points,
+            durable_path.then_some(name),
+        )
+        .await?;
         match &result {
             Selection::Refused(_) => (),
             Selection::Installed(bound)
@@ -228,6 +238,18 @@ pub(super) fn check_path(row: &Value, name: &str, intended: bool) -> Result<(), 
                 found = true;
             }
         }
+    }
+    // A missing path is only a candidate. The complete verifier must
+    // independently establish the unique visible Core Package, its exact
+    // unrenamed member, metadata and local pins before this route is usable.
+    if intended
+        && super::durable(row)
+        && row["metadata"].get("bdp.cli.paths").is_none()
+        && matches!(name, "show" | "list")
+        && row["body"]["packageAuthority"] == CORE
+        && row["body"]["memberName"] == name
+    {
+        return Ok(());
     }
     if intended && !found {
         return Err("missing Core command placement".into());
@@ -694,6 +716,12 @@ impl Selected {
     }
 
     /// Only installed List has a verified Call delivery plan.
+    pub fn installed_about(&self) -> Option<&str> {
+        let map = self.installed.as_ref()?;
+        let id = map.address(&self.name).ok()?;
+        map.points.get(&id)?["body"]["about"].as_str()
+    }
+
     pub fn installed_list(&self) -> bool {
         self.name == "list" && self.installed.is_some()
     }
@@ -738,6 +766,20 @@ impl Selected {
                 m.address("delete")
                     .is_ok_and(|id| m.points[&id]["body"]["limits"]["ifAffected"] == true)
             })
+    }
+
+    pub fn scan_by_id(&mut self, after: Option<&str>) -> Result<(), String> {
+        if self.name != "list" || self.installed.is_some() {
+            return Err("expected intrinsic List".into());
+        }
+        if let Some(id) = after {
+            crate::rc811::id_path(id)?;
+        }
+        self.predicates.push(("orderById".into(), "true".into()));
+        if let Some(id) = after {
+            self.predicates.push(("afterId".into(), id.into()));
+        }
+        Ok(())
     }
 
     /// Admit ordering only against the selected installed List. The final
@@ -1208,73 +1250,77 @@ impl Reflection {
         if needed && service.caps["intrinsics"]["list"].is_object() {
             // Partial or inaccessible bindings authorize no inferred command.
             // Explicit paths remain usable even when the Package is hidden.
-            let url = service
-                .base
-                .join("-/list?includeSystem=true&type=Package")
-                .map_err(|e| e.to_string())?;
-            service.packages = crate::rc811::proof_get(&service.http, url, &service.caps)
-                .await
-                .and_then(super::resolve::rows)
-                .unwrap_or_default();
+            service.packages = service.binding_inventory().await.unwrap_or_default();
         }
         Ok(Route::Current(Box::new(service)))
+    }
+
+    // A later Package can invalidate an earlier match. Publish no inferred
+    // spellings until the entire cut has been checked.
+    async fn binding_inventory(&self) -> Result<Vec<Value>, String> {
+        let mut url = self
+            .base
+            .join("-/list?includeSystem=true&type=Package")
+            .map_err(|e| e.to_string())?;
+        let mut rows = Vec::new();
+        let mut seen = HashSet::new();
+        loop {
+            let initial = seen.is_empty();
+            if !seen.insert(url.clone()) {
+                return Err("repeated Package continuation".into());
+            }
+            let response = self
+                .http
+                .get(url)
+                .header("BDP-Version", VERSION)
+                .header(
+                    "Accept",
+                    if initial {
+                        "application/json, application/json;bdp=page"
+                    } else {
+                        PAGE
+                    },
+                )
+                .send()
+                .await
+                .map_err(|e| e.to_string())?;
+            if response.status() != 200 {
+                return Err("Package inventory refused".into());
+            }
+            metadata::reply(&self.caps, response.headers())?;
+            let page = !initial
+                || response
+                    .headers()
+                    .get("content-type")
+                    .and_then(|h| h.to_str().ok())
+                    .is_some_and(|s| {
+                        s.split(';')
+                            .skip(1)
+                            .any(|v| v.trim().eq_ignore_ascii_case("bdp=page"))
+                    });
+            let reply = checked(response, page).await?;
+            if !page {
+                return super::resolve::rows(reply);
+            }
+            if !reply.links.iter().all(|v| transfer::final_links(v)) || !unique_names(&reply.bytes)
+            {
+                return Err("ambiguous Package page".into());
+            }
+            let value = reply.json()?;
+            let (items, next) = crate::rc811::index::page_rows(&value, &self.base, &self.caps)?;
+            rows.extend_from_slice(items);
+            let Some(next) = next else { return Ok(rows) };
+            if items.is_empty() {
+                return Err("empty nonfinal Package page".into());
+            }
+            url = next;
+        }
     }
 
     /// Join by declared member reference, never by an installed ID prefix.
     /// Keep the Operation unmodified for the point check before dispatch.
     pub fn binding(&self, row: &Value) -> Option<&Value> {
-        let op = &row["body"];
-        let key = op["memberName"].as_str()?;
-        let definition = &op["definition"];
-        let local = |id: &Value| {
-            id.get("scope")
-                .is_none_or(|s| s.as_str() == Some(self.base.as_str()))
-        };
-        if !local(definition)
-            || definition["id"].as_str()?.trim().is_empty()
-            || crate::rc811::id_path(definition["id"].as_str()?).is_err()
-            || definition["rev"].as_str()?.trim().is_empty()
-            || op["packageAuthority"].as_str()?.is_empty()
-        {
-            return None;
-        }
-        let mut matches = self.packages.iter().filter(|pkg| {
-            let body = &pkg["body"];
-            body["packageAuthority"] == op["packageAuthority"]
-                && body["members"][key]["id"] == row["id"]["id"]
-        });
-        let pkg = matches.next()?;
-        let body = &pkg["body"];
-        let pin = &body["definition"];
-        let name = body["name"].as_str()?;
-        static RESOURCE: OnceLock<jsonschema::Validator> = OnceLock::new();
-        static PACKAGE: OnceLock<jsonschema::Validator> = OnceLock::new();
-        if matches.next().is_some()
-            || pkg["type"] != "Package"
-            || pkg["authority"] != super::inline::anchored::MODEL
-            || !whole(&self.base, &self.caps, pkg)
-            || !RESOURCE
-                .get_or_init(|| create::compile("Resource"))
-                .is_valid(pkg)
-            || !PACKAGE
-                .get_or_init(|| {
-                    let mut schema: Value = serde_json::from_str(include_str!("../contract.json"))
-                        .expect("embedded Model contract");
-                    schema["$ref"] = serde_json::json!("#/$defs/model.Package");
-                    jsonschema::validator_for(&schema).expect("embedded Package schema")
-                })
-                .is_valid(body)
-            || !local(pin)
-            || pin["id"] != definition["id"]
-            || pin["rev"] != definition["rev"]
-            || self.packages.iter().any(|other| {
-                !std::ptr::eq(other, pkg)
-                    && (other["id"]["id"] == pkg["id"]["id"] || other["body"]["name"] == name)
-            })
-        {
-            return None;
-        }
-        Some(pkg)
+        super::placement::binding(&self.base, &self.caps, &self.packages, row)
     }
 
     pub fn domains(&self) -> impl Iterator<Item = &Value> {

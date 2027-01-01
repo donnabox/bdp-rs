@@ -8,7 +8,7 @@ import tempfile
 from threading import Thread
 from urllib.parse import quote
 
-VERSION = '0.2.3-rc.8.1.2'
+VERSION = '0.2.3-rc.8.1.3'
 SCALAR = dict(kind='scalar', of='bool')
 CAPS = dict(scope=dict(revisionModel='versioned', idModel='permanent',
                        storageClasses=['durable'], provenance=True),

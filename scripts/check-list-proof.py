@@ -17,7 +17,7 @@ from urllib.parse import quote, unquote, urlsplit
 
 binary, catalog = sys.argv[1:]
 rows = json.loads(Path(catalog).read_bytes())
-version = '0.2.3-rc.8.1.2'
+version = '0.2.3-rc.8.1.3'
 stamp = '2026-01-01T00:00:00Z'
 for row in rows.values():
     if row['type'] in ('Package', 'PackageDefinition'):

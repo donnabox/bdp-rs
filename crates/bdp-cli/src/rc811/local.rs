@@ -2,7 +2,7 @@
 //! stores. No fallback to the ordinary server or saved client configuration.
 mod api;
 mod changes;
-use bdp_cli::workspace::graph::{At, present};
+use bdp_cli::workspace::graph::{present, At};
 use bdp_postgres::history::Journal;
 
 // Never persist computed values. The SSE poller must apply the same
@@ -36,13 +36,13 @@ mod revisions;
 use bdp_cli::workspace::view::{ReadError, View};
 use bdp_postgres::PgScope;
 use bdp_protocol::{
-    rc811::{VERSION, binding::Failure, selector::Selector},
+    rc811::{binding::Failure, selector::Selector, VERSION},
     route::rc8::{self, Target},
     wire::WireProblem,
 };
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
-use hyper::{Request, Response, body::Incoming, header};
+use hyper::{body::Incoming, header, Request, Response};
 use media::Format;
 use serde_json::json;
 use std::{collections::BTreeMap, sync::Arc};
@@ -63,7 +63,7 @@ fn fault_problem(status: u16, code: &str) -> WireProblem {
         | "identity-taken"
         | "referential-integrity"
         | "resource-not-found"
-        | "resource-erased"
+        | "resource-retired"
         | "unauthenticated"
         | "forbidden" => "after-state-change",
         "temporarily-unavailable" | "rate-limited" => "after-delay",
@@ -79,7 +79,7 @@ fn retry_depends_on_problem_code() {
         (412, "revision-mismatch", "after-state-change"),
         (412, "precondition-failed", "after-state-change"),
         (409, "identity-taken", "after-state-change"),
-        (410, "resource-erased", "after-state-change"),
+        (410, "resource-retired", "after-state-change"),
         (410, "cursor-expired", "never"),
         (503, "temporarily-unavailable", "after-delay"),
         (503, "outcome-unknown", "never"),
@@ -274,6 +274,8 @@ impl Local {
             Target::Show(_) => &["revision", "select", "bdp-format", "bdp-page-size"],
             Target::Scope("list") => &[
                 "includeSystem",
+                "orderById",
+                "afterId",
                 "type",
                 "limit",
                 "bdp-format",
@@ -411,7 +413,7 @@ impl Local {
         let error = |e| match e {
             ReadError::Invalid => invalid(),
             ReadError::Missing => missing(),
-            ReadError::Retired => problem(410, "resource-erased"),
+            ReadError::Retired => problem(410, "resource-retired"),
             ReadError::Unavailable => problem(503, "temporarily-unavailable"),
         };
         if let Target::Show(id) = target {
@@ -427,6 +429,17 @@ impl Local {
             }
             return Ok(self.linked(json(text)));
         }
+        match q.get("orderById").map(String::as_str) {
+            None if !q.contains_key("afterId") => {}
+            Some("true") => {
+                if q.get("afterId")
+                    .is_some_and(|id| !id.split('/').all(rc8::name_segment))
+                {
+                    return Err(invalid());
+                }
+            }
+            _ => return Err(invalid()),
+        }
         let system = match q.get("includeSystem").map(String::as_str) {
             Some("true") => true,
             Some("false") | None => false,
@@ -434,8 +447,8 @@ impl Local {
         };
         let limit = match q.get("limit") {
             None => usize::MAX,
-            Some(n) if n.bytes().all(|b| b.is_ascii_digit()) => {
-                match n.parse::<usize>().map_err(|_| invalid())? {
+            Some(n) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => {
+                match n.parse::<usize>().unwrap_or(usize::MAX) {
                     0 => usize::MAX,
                     n => n,
                 }
@@ -563,15 +576,13 @@ mod conditional_tests {
         let response = conditional(true, Ok(answer));
         assert_eq!(response.status(), 304);
         assert!(response.headers().is_empty());
-        assert!(
-            response
-                .into_body()
-                .collect()
-                .await
-                .unwrap()
-                .to_bytes()
-                .is_empty()
-        );
+        assert!(response
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes()
+            .is_empty());
     }
 }
 

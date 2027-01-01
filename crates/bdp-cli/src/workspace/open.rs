@@ -117,7 +117,7 @@ mod tests {
         for name in ["model.md", "core.md"] {
             std::fs::copy(docs.join(name), dir.join(name)).unwrap();
         }
-        let digest = "a7cad3d8065c32ddc10455d7e5164d34755896cd6750e5b832e212073f716451";
+        let digest = "40b9fd053a8f6b827120a3e470c12d34267ca744b187dd327127fecb57e9682c";
         assert!(documents(&dir, digest).is_err());
         std::fs::write(dir.join("extension.md"), crate::workspace::tests::DOC).unwrap();
         let c = documents(&dir, digest).unwrap();

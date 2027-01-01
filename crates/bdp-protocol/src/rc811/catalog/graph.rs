@@ -145,7 +145,7 @@ impl Graph {
             let mut point = json!({"id":{"id":id},"type":kind,"authority":base,"storageClass":"intrinsic",
               "body":{"definition":def,"packageAuthority":authority,"memberName":name,
               "refines":{"kind":"type-ref","id":parent},"supertypes":[parent],
-              "bodySchema":{"kind":"record","open":false,"properties":properties}}});
+              "bodySchema":{"kind":"record","properties":properties}}});
             if name == &arc {
                 point["metadata"] = policy.clone();
             }
@@ -208,7 +208,7 @@ mod tests {
             let mut substituted = g.points().clone();
             let id = point["id"]["id"].as_str().unwrap();
             let row = substituted.get_mut(id).unwrap();
-            row["body"]["bodySchema"]["open"] = json!(true);
+            row["body"]["bodySchema"]["additionalProperties"] = json!({"kind":"any"});
             row["id"].as_object_mut().unwrap().remove("rev");
             row["id"]["rev"] = json!(digest(row.to_string().as_bytes()));
             let bad = digest(&serde_json::to_vec(&substituted).unwrap());

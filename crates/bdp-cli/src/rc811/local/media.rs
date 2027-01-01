@@ -192,7 +192,7 @@ fn summary(doc: &serde_json::Value) -> String {
         };
         let mut details = Vec::new();
         for (field, name) in [
-            ("maxLimit", "limit up to"),
+            (if key == "list" { "maxResultSize" } else { "maxLimit" }, "limit up to"),
             ("sse", "SSE"),
             ("tracing", "tracing"),
             ("history", "history"),
@@ -227,7 +227,7 @@ fn summary(doc: &serde_json::Value) -> String {
 fn summary_keeps_false_and_only_declared_bounds() {
     let doc = json!({
         "scope":{"storageClasses":["durable"],"revisionModel":"unversioned","idModel":"reusable","provenance":false},
-        "intrinsics":{"list":{"maxLimit":7},"revisions":{},"changes":{"sse":false},"call":{}},
+        "intrinsics":{"list":{"maxResultSize":7},"revisions":{},"changes":{"sse":false},"call":{}},
         "pages":{"minLifetimeSeconds":20}
     });
     assert_eq!(

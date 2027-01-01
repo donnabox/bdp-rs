@@ -11,7 +11,7 @@ import tempfile
 binary, directory, mount = sys.argv[1:]
 assert mount in ("/", "/v-bdp/")
 
-pin = "a7cad3d8065c32ddc10455d7e5164d34755896cd6750e5b832e212073f716451"
+pin = "40b9fd053a8f6b827120a3e470c12d34267ca744b187dd327127fecb57e9682c"
 start = [binary, "--rc811", "--remote", "rust:pg", "serve", "--mount", mount,
          "--installation", directory, "--extension-sha256", pin, "--allow-writes"]
 
@@ -23,7 +23,7 @@ def sql():
 
 def request(path, body=None, status=200, accept="application/json", mime="application/json"):
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
-    headers = {"Accept": accept, "BDP-Version": "0.2.3-rc.8.1.2"}
+    headers = {"Accept": accept, "BDP-Version": "0.2.3-rc.8.1.3"}
     if body is not None:
         headers["Content-Type"] = mime
         if not isinstance(body, bytes):
@@ -108,7 +108,7 @@ def check_client(backup):
             self.send_response(200)
             self.send_header("Content-Length", "100")
             self.send_header("Content-Type", "application/json")
-            self.send_header("BDP-Version", "0.2.3-rc.8.1.2")
+            self.send_header("BDP-Version", "0.2.3-rc.8.1.3")
             self.end_headers()
             self.wfile.write(b"{")
 
@@ -119,7 +119,7 @@ def check_client(backup):
             path = self.path[len(mount):]
             conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
             conn.request("GET", self.path, headers={"Accept": "application/json",
-                                                    "BDP-Version": "0.2.3-rc.8.1.2"})
+                                                    "BDP-Version": "0.2.3-rc.8.1.3"})
             response = conn.getresponse()
             data = response.read()
             conn.close()
@@ -163,7 +163,7 @@ def check_client(backup):
                 calls.append(self.path)
                 # Deliberately omit the required correlation headers.
             self.send_response(200)
-            self.send_header("BDP-Version", "0.2.3-rc.8.1.2")
+            self.send_header("BDP-Version", "0.2.3-rc.8.1.3")
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
@@ -258,7 +258,7 @@ def check_refusals(cases, live=None):
         if live is not None:
             assert request("a") == live
         else:
-            assert request("a", status=410)["code"] == "resource-erased"
+            assert request("a", status=410)["code"] == "resource-retired"
         print(mount, member, status, code, problem["retry"], reply["callId"],
               hashlib.sha256(before).hexdigest())
     assert request("sys/packages/core/update/-/call", {"arguments": {}}, 400)["retry"] == "never"
@@ -303,7 +303,7 @@ def failed_commit():
         args = {"type":"Bin", "requestedId":{"kind":"exact","value":"uncommitted"}, "body":{"rack":"A"}}
         conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
         conn.request("POST", mount + "sys/packages/core/create/-/call", json.dumps({"arguments":args}),
-                     {"Content-Type":"application/json", "Accept":"application/json", "BDP-Version":"0.2.3-rc.8.1.2"})
+                     {"Content-Type":"application/json", "Accept":"application/json", "BDP-Version":"0.2.3-rc.8.1.3"})
         try:
             response = conn.getresponse()
             raise AssertionError(("unexpected settlement", response.status))
@@ -424,7 +424,7 @@ def exercise():
     tomb = cli("delete", dict(delete, dryRun=False))["affected"][0]["rev"]
     # Core 750–754: retirement precedes guard comparison except for revival.
     check_refusals([
-        (member, dict(args, ifRevision=guard), 410, "resource-erased")
+        (member, dict(args, ifRevision=guard), 410, "resource-retired")
         for guard in (second["id"]["rev"], tomb)
         for member, args in (("update", edit), ("delete", dict(delete, dryRun=True)),
                              ("delete", dict(delete, dryRun=False)))

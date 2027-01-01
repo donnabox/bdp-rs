@@ -13,7 +13,7 @@ import sys
 import tempfile
 
 BDP, provision, source, extension, digest, sample = sys.argv[1:]
-wire = '0.2.3-rc.8.1.2'
+wire = '0.2.3-rc.8.1.3'
 request = json.loads(Path(sample).read_bytes())
 
 
@@ -177,6 +177,9 @@ def exercise(root, mount):
             return result.stdout
 
         run('connect', f'http://{addr}{mount}/')
+        for verb in ('list', 'show', 'create', 'update', 'delete', 'export', 'import'):
+            description = catalog['sys/packages/core/' + verb]['body']['about']
+            assert description.encode() in run('core', verb, '--help')
         before = state()
         assert not run('--requested-by=probe','scope',exit_code=1)
         assert not run('update',live['id']['id'],'--requested-by=probe','--set-property','count=7',exit_code=1)
@@ -195,6 +198,17 @@ def exercise(root, mount):
         assert state() == before
         print('no service flags', mount or '/', addr, 'PASS', flush=True)
         key = live['id']['id']
+        scan = '-/list?orderById=true'
+        assert query(scan + '&limit=1') == [live]
+        assert query(scan + '&afterId=' + quote(key, safe='')) == []
+        assert query(scan + '&afterId=0&limit=0') == ([live] if key > '0' else [])
+        for bad in ['orderById=false','orderById=true&orderById=true','afterId=a',
+                    'orderById=true&afterId=a&afterId=b','orderById=true&afterId=a%2F..']:
+            assert query('-/list?' + bad, status=400)['code'] == 'invalid-parameter'
+        for prefix in [(), ('core',)]:
+            assert not run(*prefix, 'list', '--scan', '--after-id', key, exit_code=1)
+            assert not run(*prefix, 'list', '--after-id', key, exit_code=1)
+            assert json.loads(run(*prefix,'list','--limit','1001'))['outcome']['value']==[live]
         old = key + '@' + created['id']['rev']
         assert json.loads(run('show', '--target', old)) == created
         identity = {'id': created['id'], 'type': created['type']}
@@ -280,7 +294,9 @@ def exercise(root, mount):
             value = done['outcome']['value']
             assert not value['dryRun'] and value['affected'][0]['rev'] != revision
             assert state() != stable
-            assert json.loads(run('show', key, exit_code=4))['status'] == 410
+            for prefix in [(), ('core',)]:
+                problem = json.loads(run(*prefix, 'show', key, exit_code=4))
+                assert problem['status'] == 410 and problem['code'] == 'resource-retired'
             assert json.loads(run('show', old)) == created
             history = json.loads(run('revisions', key, '-n', '1'))
             assert history[:-1] == walk and history[-1]['retired'] and history[-1]['body'] is None
@@ -302,6 +318,11 @@ def exercise(root, mount):
             rows = query('-/' + name)
             assert len(rows) == len({r['id']['id'] for r in rows})
             assert {r['id']['id']: r for r in rows} == {k: v for k, v in catalog.items() if v['type'] in kinds}
+            if name == 'operations':
+                assert len(rows) == 12
+                for row in rows:
+                    assert row['body']['about']
+                    assert query(row['id']['id']) == row
             inventory(name, rows)
         created = query('sys/packages/core/create/-/call', request)['value']
         change = created['body'].copy()

@@ -5,7 +5,7 @@ use std::{
     process::Command,
     sync::{Arc, Mutex},
 };
-const V: &str = "0.2.3-rc.8.1.2";
+const V: &str = "0.2.3-rc.8.1.3";
 const BAG: &str = r#"{"label":"π😀","n":900719925474099312345,"extra":[false,null,0]}"#;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
