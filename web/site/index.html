@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Beads Protocol for Rust</title>
+<link rel="stylesheet" href="assets/protocol.css">
+</head>
+<body class="home">
+<header><nav class="bar" aria-label="Site">
+<a class="brand" href="./">BDP for Rust</a>
+<a class="guide" href="https://beadsprotocol.org/">Protocol</a>
+<a href="https://github.com/donnabox/bdp-rs">GitHub ↗</a>
+<a class="action" href="playground/">Playground</a>
+</nav></header>
+<main>
+<div class="opening">
+<div><h1>Beads Protocol<br>for Rust</h1>
+<p>Read and update the same records from a command line, an HTTP client, or a Rust application.</p>
+<a class="action" href="playground/">Open the playground →</a></div>
+<figure aria-label="A policy guides a change and records its outcome">
+<div><b>Policy</b> Require checks on main</div>
+<div><b>Issue</b> Enable checks</div>
+<div><b>Memory</b> Record the merge rule</div>
+</figure>
+</div>
+<article>
+<h2>Follow a change</h2>
+<p>In the <a href="playground/">playground</a>, run <code>bdp show issues/checks</code>. Compare the command with its HTTP request, then edit a record and inspect its history.</p>
+<p>The sandbox runs Rust in your browser using WebAssembly. It includes a small demo catalog and a subset of the CLI. Reloading resets the store. Connections to live services support anonymous reads only.</p>
+<h2>Run it locally</h2>
+<p>The <a href="https://github.com/donnabox/bdp-rs#readme">Rust implementation guide</a> covers the CLI, storage backends and HTTP service. For the contract that systems, agents, and people share, see the <a href="https://github.com/gastownhall/bdp/tree/main/specs">BDP specification</a>.</p>
+</article>
+</main></body></html>

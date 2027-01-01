@@ -1,0 +1,33 @@
+const encoded="EMBEDDED_WASM";
+const module=await WebAssembly.compile(Uint8Array.from(atob(encoded),c=>c.charCodeAt(0)));
+const version="0.2.3-rc.8.1.3",enc=new TextEncoder(),dec=new TextDecoder();
+export function createSession(){
+ let wasm;
+ function reset(){wasm=new WebAssembly.Instance(module,{env:{random:(p,n)=>crypto.getRandomValues(new Uint8Array(wasm.memory.buffer,p,n))}}).exports}
+ reset();
+ function invoke(x){const bytes=enc.encode(JSON.stringify(x));
+  const p=wasm.reserve(bytes.length);
+  new Uint8Array(wasm.memory.buffer,p,bytes.length).set(bytes);
+  const n=wasm.invoke();
+  return JSON.parse(dec.decode(new Uint8Array(wasm.memory.buffer,wasm.output(),n)));
+ }
+ function request({method="GET",path,headers={},body=""}){
+  return invoke({method,path,headers,body:typeof body==="string"?body:JSON.stringify(body)});
+ }
+ function cli(argv){
+  if(!Array.isArray(argv)||argv.some(x=>typeof x!=="string")) throw new TypeError("expected string argv");
+  return invoke({argv});
+ }
+ // Resume Rust parsing with completed exchanges. Each pending read is sent once.
+ async function read(argv,send){
+   const live=[];
+   for (;;) {
+     const result=invoke({argv,live});
+     if(!result.pending)return result;
+     if(live.length>=32)throw Error("Too many reads for one playground command");
+     const request=result.pending;
+     live.push({request,response:await send(request)});
+   }
+ }
+ return {request,cli,read,reset,validRoot:descriptor=>invoke({descriptor})};
+}
