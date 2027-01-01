@@ -9,9 +9,15 @@ struct Global{
 }
 include!("type_word.rs");
 include!("write_flags.rs");
-struct Client<'a>{base:Option<&'a str>,local:&'a Local, exchanges:Vec<Value>, supplied:Option<&'a [Value]>, pending:Option<Value>}
+struct Client<'a>{base:Option<&'a str>,local:&'a Local, exchanges:Vec<Value>, supplied:Option<&'a [Value]>, pending:Option<Value>, unsettled:bool}
+include!("live_call.rs");
 impl Client<'_>{
  fn send(&mut self,path:&str,fmt:&str,args:Option<Value>)->Result<Value>{
+ let res=self.exchange(path,fmt,args)?;
+ ensure!(res["status"]==200,"status {}",res["status"]);
+ Ok(res)
+ }
+ fn exchange(&mut self,path:&str,fmt:&str,args:Option<Value>)->Result<Value>{
  let accept=match fmt{"markdown"=>"text/markdown","json"=>"application/json","jsonl"=>"application/jsonl","page"=>"application/json;bdp=page",_=>bail!("unsupported format")};
  let mut req=json!({"path":path,"method":"GET","headers":{"Accept":accept,"BDP-Version":VERSION},"body":""});
  if let Some(arguments)=args{
@@ -27,12 +33,13 @@ impl Client<'_>{
  reply["response"].clone()
  }else{response(self.local,&req)};
  self.exchanges.push(json!({"request":req,"response":res}));
- ensure!(res["status"]==200,"status {}",res["status"]);
  Ok(res)
  }
  fn get(&mut self,path:&str)->Result<Value>{
  let res=self.send(path,"json",None)?;
- Ok(serde_json::from_str(res["body"].as_str().unwrap())?)
+ let raw=res["body"].as_str().unwrap_or_default();
+ ensure!(crate::unique_names(raw.as_bytes()),"Invalid JSON response");
+ Ok(serde_json::from_str(raw)?)
  }
  fn catalog(&mut self)->Result<Reflection>{
  ensure!(self.get("/")?["version"]==VERSION,"version mismatch");
@@ -64,15 +71,18 @@ impl Client<'_>{
    if !intrinsic {
      let end=words.iter().take_while(|w|w.as_str()!="--").position(|w|w=="--help"||w=="-h")
          .or_else(||words.is_empty().then_some(0));
+     ensure!(self.base.is_some(),"Live mode requires the selected service URL.");
      let Some(end)=end else {
-       bail!("Live mode supports intrinsic reads and installed command help only. Try bdp --help or bdp show ID.")
+       ensure!(!matches!(verb,"core"|"create"|"update"|"delete"), "Live mode supports intrinsic reads and safe domain commands only.");
+       ensure!(matches!(fmt,None|Some(OutputMode::Json)), "Live installed commands require JSON output");
+       let visible=self.catalog()?;
+       return self.live_call(&visible,&words)
      };
-     ensure!(self.base.is_some(),"Live help requires the selected service URL.");
-     let commands=self.catalog()?.live_help(&words[..end])?;
+     let commands=self.catalog()?.live_catalog()?.published_help(&words[..end])?;
      let intro=if end==0 {
-        "Live BDP · anonymous intrinsic reads and installed command help only.\nReads: scope, service, capabilities, types, operations, list, show, revisions\nConnections: connect, disconnect, remote\n\n"
+        "Live BDP · anonymous intrinsic reads and safe domain commands (JSON GET).\nReads: scope, service, capabilities, types, operations, list, show, revisions\nConnections: connect, disconnect, remote\n\n"
      }else{
-        "Live operation reference only. The playground cannot invoke installed operations on remote services.\n\n"
+        "Live mode can run safe domain commands via anonymous JSON GET. Arguments appear in the URL.\n\n"
      };
      return Ok(format!("{intro}{commands}"))
    }
@@ -167,12 +177,12 @@ impl Client<'_>{
  }
 }
 pub fn cli(s:&Local,x:&Value,base:Option<&str>,live:Option<&[Value]>)->Value{
- let mut client=Client{base,local:s,exchanges:vec![],supplied:live,pending:None};
+ let mut client=Client{base,local:s,exchanges:vec![],supplied:live,pending:None,unsettled:false};
  let result=serde_json::from_value(x.clone()).map_err(anyhow::Error::from).and_then(|a|client.execute(a));
  if let Some(request)=client.pending{return json!({"pending":request})}
  let (mut stdout,stderr,exit)=match result{Ok(out)=>(out,String::new(),0),Err(e)=>{
  let last=client.exchanges.last().map(|v|&v["response"]);
- if let Some(r)=last.filter(|r|r["status"]!=200){(r["body"].as_str().unwrap_or("").to_owned(),format!("Error: {e}\n"),4)}else{(String::new(),format!("Error: {e}\n"),1)}
+ if let Some(r)=last.filter(|r|!client.unsettled&&r["status"]!=200){(r["body"].as_str().unwrap_or("").to_owned(),format!("Error: {e}\n"),4)}else{(String::new(),format!("Error: {e}\n"),1)}
  }};
  if !stdout.is_empty()&&!stdout.ends_with('\n'){stdout.push('\n')}
  json!({"stdout":stdout,"stderr":stderr,"exit":exit,"exchanges":client.exchanges})

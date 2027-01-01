@@ -1,5 +1,5 @@
 import {refresh} from './tree.js'
-import {connections,readLive} from './remote.js?v=live-help1'
+import {connections,readLive} from './remote.js?v=live-search1'
 function browse(reset=false,captured) {
   if (targets.active && !captured) return browseLive(reset)
 
@@ -18,7 +18,7 @@ import {examples} from './requests.js'
 import {wire, commit, checkVersion} from './contract.js'
 
 // A private build can provide a standalone Rust adapter instead.
-const {createSession} = await import('./session.js?v=live-help1')
+const {createSession} = await import('./session.js?v=live-search1')
 
 const session = createSession()
 const targets=connections(session)

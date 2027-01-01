@@ -42,4 +42,15 @@ On a live connection, try `bdp --help`, then `bdp PACKAGE --help` and
 `bdp PACKAGE COMMAND --help` using names from that service. The Rust
 projector reads Operations and Packages for the selected mount. Help
 uses whole JSON inventories and never invokes the advertised commands.
-Live execution stays limited to intrinsic reads.
+Alongside intrinsic reads, the browser can run installed domain commands
+that declare `safe: true` and accept public arguments via GET. For example,
+on a service with the corpus package, try `bdp corpus search --limit 5
+--text ATL`. Arguments appear in the URL. Keep private data out of the
+playground. Results use JSON. The service must expose `BDP-Call-Id` and
+`BDP-Cause` through CORS in addition to `BDP-Version`.
+
+This path requires a versioned service, a visible verified Package binding,
+a matching current Operation and no service metadata declarations. It
+rejects sensitive inputs, sequence or stream inputs and URLs above the
+playground's 8192-byte request path limit. It never retries or switches to
+POST. Installed Core execution remains unavailable in live mode.
