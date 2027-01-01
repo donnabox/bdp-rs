@@ -2,25 +2,92 @@ import {wire, checkVersion} from './contract.js'
 
 const sandbox = 'browser://sandbox/'
 const names = new Set(['add','list','show','remove','default','help','login','logout','whoami','status','providers'])
-const help = `bd connect URL|NAME    Select a service or browser://sandbox/
-bd connect             Display the current connection
-bd disconnect          Return to the sandbox (also bd connect --clear)
-bd remote add NAME URL Register a URL without contacting it
-bd remote list         List this tab’s saved services
-bd remote show NAME    Display a saved URL
-bd remote default [NAME|--clear]  Select or inspect a tab default
-bd remote remove NAME
+const connectHelp = `Show or change the service used by this tab.
 
-bdp -R sandbox show issues/checks
-bdp --remote sandbox show issues/checks
-bdp show //sandbox/issues/checks
-These select one command without changing the connection.
-bd connect sandbox     Return to this tab’s writable browser://sandbox/
+Usage: bdp connect [URL | NAME | --clear]
 
-Live services allow anonymous reads only. No cookies, login, or saved credentials.
-Use HTTPS or HTTP on localhost. The service must allow this origin via CORS.
-Live commands: scope, service, capabilities, list, show, types, operations, revisions.
-Disconnect clears the tab default. Use bd or bdp. This browser tab shares one BDP connection.`
+  URL      Connect to an HTTPS service, HTTP on localhost, or browser://sandbox/.
+  NAME     Connect to a saved service by name.
+  --clear  Clear the connection and default, returning to the writable sandbox.
+
+With no argument, print the current URL. Live services allow anonymous reads
+only and must permit this page through CORS. No cookies or credentials are sent.
+
+Examples:
+  bdp connect
+  bdp connect https://example.org/demo/
+  bdp connect sandbox
+  bdp connect --clear`
+
+const disconnectHelp = `Clear this tab’s connection and default and return to the writable sandbox.
+
+Usage: bdp disconnect
+
+Equivalent to bdp connect --clear.`
+
+const remoteCommands = new Map([
+  ['add', {
+    summary:'Save a service URL under a name.',
+    usage:'NAME URL [--protocol bdp]',
+    details:`Use a new name starting with a letter or digit. The remaining characters
+can be letters, digits, underscores or hyphens (63 characters total).
+Use HTTPS, HTTP on localhost or browser://sandbox/. Only BDP is supported.
+Saving a URL does not contact it or change your connection.`,
+    examples:['bdp remote add docs https://example.org/demo/', 'bdp connect docs']
+  }],
+  ['list', {
+    summary:'List saved services and their URLs.',
+    details:'The connected and default services are marked. The sandbox is always available.',
+    examples:['bdp remote list']
+  }],
+  ['show', {
+    summary:'Print the URL of a saved service.',
+    usage:'NAME',
+    details:'Look up NAME in this tab without connecting to the service.',
+    examples:['bdp remote show sandbox']
+  }],
+  ['default', {
+    summary:'Show, set or clear the default service.',
+    usage:'[NAME | --clear]',
+    details:`With no argument, print the default name. NAME selects a saved service
+and connects to it. --clear removes the default and returns to the sandbox
+if the default is currently connected.`,
+    examples:['bdp remote default', 'bdp remote default sandbox', 'bdp remote default --clear']
+  }],
+  ['remove', {
+    summary:'Forget a saved service.',
+    usage:'NAME',
+    details:`Disconnect first if NAME is connected or set as the default.
+The built-in sandbox cannot be removed. Service data is unaffected.`,
+    examples:['bdp remote remove docs']
+  }]
+])
+
+const remoteHelp = `Manage services saved in this tab until you refresh the page.
+
+Usage: bdp remote <COMMAND>
+
+Commands:
+${[...remoteCommands].map(([name,cmd])=>'  '+name.padEnd(10)+cmd.summary).join('\n')}
+
+Run bdp remote <COMMAND> --help for usage and examples.
+
+Choose a service for one command without changing the connection:
+  bdp -R sandbox show issues/checks
+  bdp --remote sandbox show issues/checks
+  bdp show //sandbox/issues/checks`
+
+function remoteReference(name,cmd) {
+  const usage=['bdp remote',name,cmd.usage].filter(Boolean).join(' ')
+  return `${cmd.summary}
+
+Usage: ${usage}
+
+${cmd.details}
+
+Examples:
+  ${cmd.examples.join('\n  ')}`
+}
 
 function require(ok, msg) { if (!ok) throw Error(msg) }
 
@@ -90,7 +157,7 @@ export function connections(session) {
   const remotes=new Map([['sandbox',sandbox]])
   let active=null, selectedName='sandbox', fallback=null
   function find(name) {
-    require(remotes.has(name),'Unknown remote. Run bd remote list.')
+    require(remotes.has(name),'Unknown remote. Run bdp remote list.')
     return remotes.get(name)
   }
   // Resolve one command separately from the persisted connection. Only target
@@ -163,7 +230,15 @@ export function connections(session) {
     return {switch:true,text:'Connected to '+sandbox+' · local, writable'}
   }
   async function manage([cmd,op,...args]) {
-    if (op==='--help'||op==='-h'||(cmd==='remote'&&op===undefined)) return {text:help}
+    const isHelp=value=>value==='--help'||value==='-h'
+    if (cmd==='remote') {
+      if (op===undefined||isHelp(op)) return {text:remoteHelp}
+      const subcommand=remoteCommands.get(op)
+      require(subcommand,'Unknown subcommand. Run bdp remote --help.')
+      if (args.some(isHelp)) return {text:remoteReference(op,subcommand)}
+    } else if (isHelp(op)||args.some(isHelp)) {
+      return {text:cmd==='connect'?connectHelp:disconnectHelp}
+    }
     if (cmd==='disconnect' && !op && !args.length) return clear()
     if (cmd==='connect'&&!args.length) {
       if (op===undefined) return {text:active?.base ?? sandbox}
@@ -178,7 +253,7 @@ export function connections(session) {
         require(!remotes.has(name),'Remote already exists.')
         const url=baseURL(raw)
         remotes.set(name,url)
-        return {text:'Saved '+name+'. Run bd connect '+name+' to connect.'}
+        return {text:'Saved '+name+'. Run bdp connect '+name+' to connect.'}
       }
       if (op==='list'&&!args.length) return {text:[...remotes].map(([k,u])=>
         k+'  '+u+(k===selectedName?'  (connected)':'')+(fallback===k?'  (default)':'')).join('\n')}
@@ -202,7 +277,8 @@ export function connections(session) {
         return result
       }
     }
-    throw Error('Check the command with bd connect --help.')
+    const command=cmd==='remote' ? 'remote '+op : cmd
+    throw Error('Check the command with bdp '+command+' --help.')
   }
   return {get active(){return active},manage,route,verify,find}
 }

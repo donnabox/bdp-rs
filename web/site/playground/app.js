@@ -279,7 +279,7 @@ function run(command) {
     else message(result.text)
   })
   if (target && ['--help','-h','help',undefined].includes(argv[0])) {
-    message('Live BDP · anonymous reads only. Try bd list, bd show ID, bd scope, bd types, bd operations, bd revisions ID or bd remote --help.')
+    message('Live BDP · anonymous reads only. Try bdp list, bdp show ID, bdp scope, bdp types, bdp operations, bdp revisions ID or bdp remote --help.')
     return
   }
   if (target) return pending(async()=>{
@@ -355,7 +355,7 @@ async function switchView(result) {
   showExamples(false)
   $('commands').replaceChildren()
   if (live) {
-    for(const command of ['bd list','bd types','bd operations','bd scope','bd remote list','bd disconnect']){
+    for(const command of ['bdp list','bdp types','bdp operations','bdp scope','bdp remote list','bdp disconnect']){
       const b=node('button',command)
       b.onclick=()=>{showExamples(false);prompt(command);$('command').focus()}
       $('commands').append(b)
@@ -374,8 +374,8 @@ async function switchView(result) {
 }
 let sandboxButtons=[]
 $('connect').onclick=()=>{
-  message('Enter a service URL, saved name or sandbox (browser://sandbox/) for this tab’s writable store. Live access is anonymous and read-only. Try bd remote --help for details.')
-  prompt('bd connect ')
+  message('Enter a service URL, saved name or sandbox (browser://sandbox/) for this tab’s writable store. Live access is anonymous and read-only. Try bdp remote --help for details.')
+  prompt('bdp connect ')
   $('command').focus()
 }
 function send() {
@@ -586,7 +586,7 @@ function reset() {
   if(matchMedia('(pointer:fine)').matches) $('command').focus({preventScroll:true})
   followPrompt()
 }
-$('reset').onclick = ()=>targets.active ? run('bd disconnect') : reset()
+$('reset').onclick = ()=>targets.active ? run('bdp disconnect') : reset()
 try {
   reset()
   // Only a fixed, read-only example may run from a shared link.
