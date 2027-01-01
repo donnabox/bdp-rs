@@ -27,6 +27,31 @@ p.setDefaultTimeout(18000)
 await p.goto('http://127.0.0.1:18469/playground/')
 await p.waitForSelector('#tree button')
 const cmd=async x=>{await p.fill('#command',x);await p.press('#command','Enter');await p.waitForSelector('#screen:not([aria-busy=true])'); const t=await p.innerText('#transcript>div:last-child');console.log(x,t.slice(0,70));return t}
+async function checkConnectionHelp(){
+  const count=requests.length
+  const connect=await cmd('bdp connect --help')
+  assert.match(connect,/Usage: bdp connect .*--clear/)
+  assert.doesNotMatch(connect,/\bremote\b|\bbd\b/)
+  assert.equal(await cmd('bd connect -h'),connect)
+  assert.match(await cmd('bdp disconnect --help'),/Usage: bdp disconnect/)
+  const branch=await cmd('bdp remote --help')
+  assert.equal(await cmd('bdp remote'),branch)
+  assert.doesNotMatch(branch,/\bbd\b/)
+  const usage={add:'NAME URL [--protocol bdp]',list:'',show:'NAME',default:'[NAME | --clear]',remove:'NAME'}
+  assert.deepEqual([...branch.split('Commands:\n')[1].split('\n\n')[0].matchAll(/^  (\w+) +\S.+$/gm)].map(m=>m[1]).sort(),Object.keys(usage).sort())
+  for(const [name,args] of Object.entries(usage)){
+    const prefix='bdp remote '+name
+    const leaf=await cmd(prefix+' --help')
+    assert.ok(leaf.split('\n').includes(('Usage: '+prefix+' '+args).trim()))
+    assert.ok(leaf.includes('Example'))
+    assert.doesNotMatch(leaf,/\bbd\b|Commands:/)
+    assert.equal(await cmd(prefix+' -h'),leaf)
+  }
+  assert.match(await cmd('bdp remote unknown --help'),/bdp remote --help/)
+  assert.equal(requests.length,count)
+}
+await checkConnectionHelp()
+assert.doesNotMatch(await p.innerText('footer'),/\bbd\b/)
 const start=requests.length
 assert.match(await cmd('bd connect'),/browser:\/\/sandbox\//)
 assert.match(await cmd('bd remote list'),/sandbox .*connected/)
@@ -96,6 +121,8 @@ assert.equal(requests.length,before)
 await cmd('bd connect '+url+'/demo/')
 await cmd('bd connect test')
 assert.match(await p.innerText('#connection'),/demo/)
+await checkConnectionHelp()
+assert.match(await cmd('bdp connect'),/demo/)
 const liveStart=requests.length
 for (const text of ['bdp show //sandbox/issues/checks','bdp -R sandbox show issues/checks','bdp --remote sandbox show issues/checks']) assert.match(await cmd(text),/Enable checks/)
 assert.equal(requests.length,liveStart)

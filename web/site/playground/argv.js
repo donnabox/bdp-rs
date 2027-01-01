@@ -22,6 +22,6 @@ export function argvFor(command) {
   }
   if (quote) throw Error('Close the quoted argument.')
   if (started) words.push(word)
-  if (!['bd','bdp'].includes(words.shift())) throw Error('Start the command with bd or bdp.')
+  if (!['bd','bdp'].includes(words.shift())) throw Error('Start the command with bdp.')
   return words
 }
